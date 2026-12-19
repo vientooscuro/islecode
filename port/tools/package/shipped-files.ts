@@ -34,17 +34,21 @@ export function packageDirs(extension: string) {
 	return ['.', ...[...new Bun.Glob('*/package.json').scanSync(extension)].map(dirname)];
 }
 
-/** The extensions port/tools/build/fetch-builtin-extensions downloads: upstream's `builtInExtensions` (js-debug), then the port's. */
-export function fetchedBuiltinNames(upstreamProduct: string, portProduct: string): string[] {
-	const list = (file: string, key: string): { name: string }[] => JSON.parse(readFileSync(file, 'utf8'))[key] ?? [];
-	return [...list(upstreamProduct, 'builtInExtensions'), ...list(portProduct, 'portBuiltInExtensions')].map(extension => extension.name);
+/** The extensions port/tools/build/fetch-builtin-extensions downloads for `target`: upstream's `builtInExtensions`
+ * (js-debug), then the port's, without those whose `platforms` leave the target's out. */
+export function fetchedBuiltinNames(upstreamProduct: string, portProduct: string, target: string): string[] {
+	const list = (file: string, key: string): { name: string; platforms?: string[] }[] => JSON.parse(readFileSync(file, 'utf8'))[key] ?? [];
+	return [...list(upstreamProduct, 'builtInExtensions'), ...list(portProduct, 'portBuiltInExtensions')]
+		.filter(extension => extension.platforms?.includes(target.split('-')[0]) ?? true)
+		.map(extension => extension.name);
 }
 
-/** Whether a fetched built-in's file ships for `target`: no types, no maps, and no Windows module of another target
- * (js-debug has win32-app-container-tokens.win32-<arch>-msvc-*.node for both, each required in a `try`). */
+/** Whether a fetched built-in's file ships for `target`: no types, no maps, no Windows module of another target
+ * (js-debug has win32-app-container-tokens.win32-<arch>-msvc-*.node for both, each required in a `try`), and not
+ * SweetPad's `native` folder, 12 MB of builds of the module its bundle loads from out/lib. */
 export function shipsFetchedFile(path: string, target: string): boolean {
 	const module = /\.(win32-(?:x64|arm64))-msvc[^/\\]*\.node$/.exec(path);
-	return !/\.(ts|map)$/.test(path) && (!module || module[1] === target);
+	return !/\.(ts|map)$|[/\\]sweetpad\.sweetpad[/\\]native([/\\]|$)/.test(path) && (!module || module[1] === target);
 }
 
 /**
@@ -59,7 +63,7 @@ export function portBuiltins(target: string): string[] {
 	if (!fetch.success) {
 		throw new Error(`port/tools/build/fetch-builtin-extensions exited ${fetch.exitCode}`);
 	}
-	const names = fetchedBuiltinNames(join(vscodeSrc, 'product.json'), join(root, 'port/product.json'));
+	const names = fetchedBuiltinNames(join(vscodeSrc, 'product.json'), join(root, 'port/product.json'), target);
 	return [...shippedBuiltins(join(root, 'port/extensions')), ...names.map(name => join(fetched, name))];
 }
 

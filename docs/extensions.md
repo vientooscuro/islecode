@@ -124,7 +124,25 @@ Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtensi
 
 ## Built-in extensions
 
-The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.
+The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions) and those of port/product.json `portBuiltInExtensions`, which `port/tools/build/fetch-builtin-extensions` puts in place.
+
+The port's list, with the reasons in `port/notes.md`, "Built-in extensions of the port":
+
+| Extension | Platforms | For |
+|---|---|---|
+| `tombi-toml.tombi` | all | TOML |
+| `christian-kohler.path-intellisense` | all | paths in strings |
+| `swiftlang.swift-vscode` | macOS | Swift, C and Objective-C through Xcode's sourcekit-lsp, SwiftPM, tests |
+| `llvm-vs-code-extensions.lldb-dap` | macOS | the `lldb-dap` debug type, with Xcode's adapter |
+| `llvm-vs-code-extensions.vscode-clangd` | macOS | C and Objective-C outside a project sourcekit-lsp knows, off until `clangd.enable` is true |
+| `sweetpad.sweetpad` | macOS | Xcode projects: schemes, simulators, devices, build and run |
+
+An entry names `name` and `version`, and optionally:
+
+- `sha256`: the VSIX's hash. The fetch fails on another one.
+- `platforms`: the first part of VS Code's target platform names (`darwin`, `linux`, `win32`) the extension is for. Another target neither fetches nor ships it (`port/tools/package/shipped-files.ts::fetchedBuiltinNames`). The app scans the names that exist on disk.
+- `activationEvents`: replaces the manifest's. The events of commands, views and task types come from `contributes` and stay. A `workspaceContains` glob matches files, never a folder, and searches the whole workspace folder; a plain name costs a stat.
+- `configurationDefaults`: added to the manifest's `contributes.configurationDefaults`.
 
 - A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`WindowExtensions::run`, `Job::Uninstall`).
 - To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.

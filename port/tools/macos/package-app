@@ -71,21 +71,22 @@ async function prepare() {
 	const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
 
 	const machO = await machOFiles();
+	const archs = async (file: string) => (await Bun.$`lipo -archs ${file}`.text()).trim().split(' ');
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
 	for (const file of machO.filter(file => file.endsWith('.node'))) {
-		if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
+		if (!(await archs(file)).includes(machOArch)) {
 			await rebuildNativeModule(file, app, copiedEntries, [`--arch=${arch}`]);
-			// kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
-			if ((await Bun.$`lipo -archs ${file}`.text()).trim() !== machOArch) {
-				await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
-			}
+		}
+		// SweetPad's module is universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
+		if ((await archs(file)).length > 1) {
+			await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
 		}
 	}
 	const wrongArch = [];
 	for (const file of machO) {
-		const archs = (await Bun.$`lipo -archs ${file}`.text()).trim();
-		if (archs !== machOArch) {
-			wrongArch.push(`${relative(out, file)} (${archs})`);
+		const found = (await archs(file)).join(' ');
+		if (found !== machOArch) {
+			wrongArch.push(`${relative(out, file)} (${found})`);
 		}
 	}
 	if (wrongArch.length) {
