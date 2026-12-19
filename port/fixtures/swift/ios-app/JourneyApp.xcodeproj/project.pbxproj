@@ -1,0 +1,405 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		12541D8935FCFE7257CCE058 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AAA4502E313C6306933E707 /* ContentView.swift */; };
+		6114B877786261A6B33F3352 /* Tally.m in Sources */ = {isa = PBXBuildFile; fileRef = 10086B447C2F1A9C01948242 /* Tally.m */; };
+		867186019234C7189F838FAF /* TallyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60981C5E606CCE2810C9C4AA /* TallyTests.swift */; };
+		AB3920119C8FEBD345DAA588 /* JourneyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7156FA0FA08E47040F64D05E /* JourneyApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		038BA9DA03BEBEF5F073B210 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 1B3F13973A3259008819B915 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9A5374EDF192C80BD0BDBF31;
+			remoteInfo = JourneyApp;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		035E751A85E40FD9F07AA253 /* JourneyApp-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "JourneyApp-Bridging-Header.h"; sourceTree = "<group>"; };
+		0AAA4502E313C6306933E707 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		10086B447C2F1A9C01948242 /* Tally.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = Tally.m; sourceTree = "<group>"; };
+		60981C5E606CCE2810C9C4AA /* TallyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TallyTests.swift; sourceTree = "<group>"; };
+		7156FA0FA08E47040F64D05E /* JourneyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneyApp.swift; sourceTree = "<group>"; };
+		8D8D7ED221D893D2EB52B0D8 /* JourneyAppTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = JourneyAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C4C08A2433A628D3310A43D4 /* Tally.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Tally.h; sourceTree = "<group>"; };
+		EBCCDA74DD0593D0D97009EE /* JourneyApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = JourneyApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		0694F1BA123881FADAB27006 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				0AAA4502E313C6306933E707 /* ContentView.swift */,
+				035E751A85E40FD9F07AA253 /* JourneyApp-Bridging-Header.h */,
+				7156FA0FA08E47040F64D05E /* JourneyApp.swift */,
+				C4C08A2433A628D3310A43D4 /* Tally.h */,
+				10086B447C2F1A9C01948242 /* Tally.m */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		5735145A911E461775DD2795 = {
+			isa = PBXGroup;
+			children = (
+				0694F1BA123881FADAB27006 /* App */,
+				97C2786FC9031FCC44FE2A28 /* Tests */,
+				CED32107573BC2A415E1CFC3 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		97C2786FC9031FCC44FE2A28 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				60981C5E606CCE2810C9C4AA /* TallyTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		CED32107573BC2A415E1CFC3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EBCCDA74DD0593D0D97009EE /* JourneyApp.app */,
+				8D8D7ED221D893D2EB52B0D8 /* JourneyAppTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7623E4CD46D663A75A53CAC8 /* JourneyAppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 906AEE8094DF2E73E5AA462D /* Build configuration list for PBXNativeTarget "JourneyAppTests" */;
+			buildPhases = (
+				65A584B7AC69A523D789D967 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				CFB3128E66627A5359895112 /* PBXTargetDependency */,
+			);
+			name = JourneyAppTests;
+			packageProductDependencies = (
+			);
+			productName = JourneyAppTests;
+			productReference = 8D8D7ED221D893D2EB52B0D8 /* JourneyAppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		9A5374EDF192C80BD0BDBF31 /* JourneyApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1B81877E685EC1D180FDAD36 /* Build configuration list for PBXNativeTarget "JourneyApp" */;
+			buildPhases = (
+				2C87C7D013BF73F29AC4754D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = JourneyApp;
+			packageProductDependencies = (
+			);
+			productName = JourneyApp;
+			productReference = EBCCDA74DD0593D0D97009EE /* JourneyApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1B3F13973A3259008819B915 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					7623E4CD46D663A75A53CAC8 = {
+						ProvisioningStyle = Automatic;
+					};
+					9A5374EDF192C80BD0BDBF31 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = BACBD2C79377723D33B9C5F0 /* Build configuration list for PBXProject "JourneyApp" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 5735145A911E461775DD2795;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = CED32107573BC2A415E1CFC3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				9A5374EDF192C80BD0BDBF31 /* JourneyApp */,
+				7623E4CD46D663A75A53CAC8 /* JourneyAppTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2C87C7D013BF73F29AC4754D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				12541D8935FCFE7257CCE058 /* ContentView.swift in Sources */,
+				AB3920119C8FEBD345DAA588 /* JourneyApp.swift in Sources */,
+				6114B877786261A6B33F3352 /* Tally.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		65A584B7AC69A523D789D967 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				867186019234C7189F838FAF /* TallyTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		CFB3128E66627A5359895112 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9A5374EDF192C80BD0BDBF31 /* JourneyApp */;
+			targetProxy = 038BA9DA03BEBEF5F073B210 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0CE1A7BC82B42EBE84819DBA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.journey.app;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/JourneyApp-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		1881337CB48141DB302F10FF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.journey.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/JourneyApp.app/JourneyApp";
+			};
+			name = Release;
+		};
+		2505F8A5D24690C6D0F18D4D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		4C6D8E4C6295236ABFAE9656 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.journey.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/JourneyApp.app/JourneyApp";
+			};
+			name = Debug;
+		};
+		691196E3CA2675ECFDD7F58F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		D3C2813E55DF61E80B5F4C62 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.journey.app;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/JourneyApp-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1B81877E685EC1D180FDAD36 /* Build configuration list for PBXNativeTarget "JourneyApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D3C2813E55DF61E80B5F4C62 /* Debug */,
+				0CE1A7BC82B42EBE84819DBA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		906AEE8094DF2E73E5AA462D /* Build configuration list for PBXNativeTarget "JourneyAppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4C6D8E4C6295236ABFAE9656 /* Debug */,
+				1881337CB48141DB302F10FF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		BACBD2C79377723D33B9C5F0 /* Build configuration list for PBXProject "JourneyApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				691196E3CA2675ECFDD7F58F /* Debug */,
+				2505F8A5D24690C6D0F18D4D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1B3F13973A3259008819B915 /* Project object */;
+}
