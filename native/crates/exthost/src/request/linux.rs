@@ -49,9 +49,11 @@ fn command(options: &Request, proxy: Option<&SessionProxy>, headers: Option<&Pat
     let mut curl = crate::background_command("curl");
     // NSURLSession's timeout is an idle timeout: give up when no byte arrived for that long.
     let idle = options.timeout.as_secs().max(1).to_string();
-    curl.args(["--silent", "--show-error", "--location", "--compressed", "--connect-timeout", &idle, "--speed-limit", "1", "--speed-time", &idle]);
-    // requestService.ts follows a redirect over http or https only; an https request never drops to http.
-    curl.args(["--proto-redir", if options.url.starts_with("https://") { "=https" } else { "=http,https" }]);
+    curl.args(["--silent", "--show-error", "--compressed", "--connect-timeout", &idle, "--speed-limit", "1", "--speed-time", &idle]);
+    if options.follow_redirects {
+        // requestService.ts follows a redirect over http or https only; an https request never drops to http.
+        curl.args(["--location", "--proto-redir", if options.url.starts_with("https://") { "=https" } else { "=http,https" }]);
+    }
     curl.args(["--request", options.method, "--write-out", "%{http_code}"]);
     if let Some(headers) = headers {
         // A relative ASCII name: a curl.exe built without Unicode reads arguments in the ANSI code page, which may not
@@ -229,6 +231,8 @@ mod tests {
         let redirect = |url| arguments(&command(&Request::get(url), None, None)).windows(2).find(|pair| pair[0] == "--proto-redir").map(|pair| pair[1].clone());
         assert_eq!(redirect("https://example.com/"), Some("=https".to_owned()));
         assert_eq!(redirect("http://example.com/"), Some("=http,https".to_owned()));
+        let refused = arguments(&command(&Request { follow_redirects: false, ..Request::get("https://example.com/") }, None, None));
+        assert!(!refused.iter().any(|argument| argument == "--location"), "{refused:?}");
     }
 
     #[test]
