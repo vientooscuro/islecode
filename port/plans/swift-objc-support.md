@@ -1,0 +1,194 @@
+# Swift and Objective-C: language support and debugging
+
+Status: accepted by the owner, 2026-12-20, on `main` at `2756d3302f6`. Nothing in this plan is measured yet: every "check" below is the check to run, not a result.
+
+## Goal
+
+A Swift or Objective-C developer opens a project in RSCode and gets what VS Code 1.151.0 gives with the same extensions: code intelligence, build, tests, and a debugger that stops on breakpoints and shows Swift and Objective-C values. For SwiftPM and Objective-C the bar is parity with the reference.
+
+## Owner decisions, 2026-12-20
+
+- The product is an IDE for macOS for developing iOS apps: a replacement for Xcode. Xcode projects, simulators and devices are in scope, so G7 is a main group, not an option.
+- macOS only. The Linux and Windows rows (A6, P2) are out of scope.
+- The extensions ship in the product, installed from the first start (group G9), so P3 (recommendations) falls away.
+- The open pull requests rscode#1315, rscode#1274 and rscode#1329 are merged into this fork.
+
+## Approach
+
+Support comes from the extensions VS Code users install, run unmodified in the extension host, from Open VSX. The port adds no LSP client, no DAP client and no Swift code of its own.
+
+| Need | Extension (Open VSX id, version seen) | What it brings |
+|---|---|---|
+| Swift | `swiftlang.swift-vscode` 2.19.x, depends on lldb-dap | sourcekit-lsp, SwiftPM tasks, Test Explorer, `swift` debug type, toolchain picker, DocC preview |
+| Debugger | `llvm-vs-code-extensions.lldb-dap` 0.7.x | `lldb-dap` debug type for Swift, C, C++, Objective-C, Objective-C++ |
+| Objective-C | `llvm-vs-code-extensions.vscode-clangd` 0.6.0 | clangd for `objective-c` and `objective-cpp` |
+| Xcode projects (G7) | `sweetpad.sweetpad` 0.2.x | xcodebuild build and run, simulators and devices, build server for sourcekit-lsp |
+| Second debugger (regression only) | `vadimcn.vscode-lldb` 1.12.x | `lldb` debug type, reported broken in rscode#1280 |
+
+Why this and not a native client: upstream ships only the two grammars for these languages (`extension/swift` and `extension/objective-c`, both `verified` in `port/ledger/units/extensions.md`), and everything else is an extension there too. `docs/debug.md` ("Who owns the adapter") already fixes that the extension host owns every debug adapter. A native sourcekit-lsp or lldb client would be a difference from upstream that the port has to keep in step with two fast-moving projects by hand. Rejected: Microsoft C/C++ (`ms-vscode.cpptools`), which is not on Open VSX and whose license limits it to Microsoft's editors.
+
+
+## What is known today
+
+- The ledger shows no gap in the areas these extensions use: `MainThreadLanguageFeatures`, `MainThreadDebugService`, `MainThreadTask`, `MainThreadTesting`, `MainThreadTerminalService`, `MainThreadDocumentContentProviders`, `workbench/contrib/debug` and `workbench/contrib/tasks` are `verified`. So the remaining defects are not listed anywhere; they show only when the real extensions run. The plan is therefore a compatibility program: build a harness, run the journey, turn each failure into a gap entry and a fix.
+- The Swift extension does not activate in the packaged app: it loads `node-pty` from `vscode.env.appRoot`, and `hostPackages` in `port/tools/package/app-files.ts` does not ship it (rscode#1256, open PR rscode#1315 by another contributor).
+- Its SwiftPM tasks look failed to it: `app/src/workbench/task_service.rs::task_process_exited` skips `$onDidEndTaskProcess` for a `CustomExecution` (rscode#1255, open PR rscode#1274).
+- A debug configuration provider can be called through a stale handle after Restart Extensions, because `app/src/workbench/extension_host_restart.rs::stop_extension_host` does not clear the debug providers (`docs/debug.md`, "Traps"; the CodeLLDB failure of rscode#1280). No open PR found for this part.
+- A task type with no listed task is dropped instead of asking the provider (`$resolveTask`; rscode#1280, open PR rscode#1329).
+- Go to Definition does nothing for a content provider URI (rscode#1150). sourcekit-lsp answers with such URIs for generated Swift interfaces and macro expansions.
+- Two open ledger gaps sit on this path: `workbench/contrib/testing` `compare_tests` can panic on mixed ranged and unranged tests (rscode#466; parameterized swift-testing cases are a likely trigger), and `MainThreadTreeViews` resource items omit file decoration colors and badges (rscode#241; the Swift project panel).
+
+## Work
+
+Owners are the roles of `.agents/profiles`. Sizes are estimates in the ledger's S/M/L. A row marked "probe" has no known failure yet: its failing condition is the acceptance case, and it turns into gap entries when the case fails.
+
+### G0: decision and harness
+
+The smallest group that proves the path end to end. Everything else depends on it.
+
+| Id | Failing condition | Depends on | Owner | Check |
+|---|---|---|---|---|
+| D1 | No recorded decision on how the port supports languages upstream leaves to extensions | owner's answer | director | A dated entry in `port/notes.md` naming the choice and the rejected options |
+| H1 [S] | No fixture to exercise: a SwiftPM package with an executable, a library, XCTest and swift-testing targets and an Objective-C target; a plain Objective-C CLI with `compile_commands.json` | D1 | developer tester | `swift build` and `swift test` pass in the fixture outside the editor, on macOS and Linux |
+| H2 [M] | `port/tools/extensions/extension-tests` runs only built-in extensions from the reference checkout, so a third-party extension's own suite cannot run against the port | H1 | developer | A sibling tool runs the integration suite of `swiftlang/vscode-swift` against the port and against the reference (`APP=reference`), and prints both mocha summaries; results in `port/results/extensions` |
+| H3 [S] | No written acceptance journey | H1 | QA | The journey of "Acceptance journey" below as a checklist with the reference's observed behavior per step, taken on VS Code 1.151.0 |
+| H4 [S] | Trust and distribution questions not reviewed: a native module added to a signed, hardened bundle; extensions that download and run binaries (clangd, swiftly); a debugger attaching to processes | D1 | security | A written review before A1 lands and before G5 design is fixed |
+
+### G1: known blockers
+
+| Id | Failing condition | Depends on | Owner | Check |
+|---|---|---|---|---|
+| A1 [M] | `swiftlang.swift-vscode` throws on load: no `node-pty` under `appRoot` (rscode#1256) | H4 | review PR rscode#1315, do not duplicate | Packaged app on each OS and architecture: the extension activates and sourcekit-lsp starts; the bundle's signature still verifies |
+| A2 [S] | `onDidEndTaskProcess` never fires for a `CustomExecution` (rscode#1255) | none | review PR rscode#1274 | A `#[gpui::test]` on `task_process_exited` with a custom execution; api-tests `MOCHA_GREP="vscode API - tasks"` |
+| A3 [S] | Debug providers of the old host survive a restart; the next start calls a provider that lacks the method (rscode#1280) | none | developer, independent developer tester | A test that restarts the host and starts a session resolves through the new host's provider only; `port/tools/checks/cargo-test -p app debug::` |
+| A4 [S] | A configured task whose type has a provider but no listed task is dropped (rscode#1280) | none | review PR rscode#1329 | `port/tools/checks/cargo-test -p app tasks::` with a `$resolveTask` case |
+| A5 [M] | Go to Definition on a symbol whose target is a content provider URI does nothing (rscode#1150) | none | developer | A workbench test with a registered `TextDocumentContentProvider` scheme as the definition target; then the SDK symbol step of the journey |
+| A6 [S] | Linux: the debug terminal reads the `.osx` profile keys and reports a missing `cwd` or shell as a bare spawn error (rscode#1280) | none | developer | `port/tools/checks/cargo-test -p app terminal::` on Linux with a missing `cwd` and with `defaultProfile.linux` set |
+
+A2 and A4 both edit `task_service.rs`: one writer at a time, in PR order.
+
+### G2: Swift code intelligence (probe)
+
+Depends on A1, A2, A5. Owner: QA runs the matrix, a developer takes each failure. Check for every row: H2's suite, plus the step compared with the reference through `port/tools/ui/ui-pair` where it has a picture.
+
+| Id | Acceptance case |
+|---|---|
+| L1 | Diagnostics arrive on open and on edit, clear when fixed, and show in Problems with the `swiftc` source |
+| L2 | Completion with snippet placeholders and documentation; signature help; hover with DocC markdown |
+| L3 | Definition, references, implementations, call hierarchy, type hierarchy; definition into a generated interface (A5) |
+| L4 | Rename across files; code actions and refactorings that apply a workspace edit; format document and selection |
+| L5 | Semantic tokens over the TextMate colors; inlay hints; folding; document and workspace symbols |
+| L6 | Code lenses (Run, Debug, playground) and Peek macro expansion |
+| L7 | Indexing progress in the status bar; the language status item; restart of the server; a multi-root workspace with two packages |
+| L8 | Editing `Package.swift` reaches the server through file watching and reloads the package |
+
+### G3: build, tasks, toolchain and views (probe)
+
+Depends on A1, A2, A4.
+
+| Id | Acceptance case |
+|---|---|
+| B1 | Build All from Run Build Task; `$swiftc` problem matcher fills Problems; the task terminal shows colored output and the exit state |
+| B2 | Toolchain selection quick pick; the Swift terminal profile; environment variables the extension contributes reach a new terminal |
+| B3 | The Swift project panel and Package Dependencies trees: items, inline actions, context menus, welcome content, file decorations (rscode#241) |
+| B4 | The walkthrough opens with its steps; DocC live preview renders in a webview and follows the cursor |
+| B5 | The extension's icons from `contributes.icons` draw in the status bar and the trees |
+
+### G4: testing (probe)
+
+Depends on G3.
+
+| Id | Acceptance case |
+|---|---|
+| T1 | XCTest and swift-testing tests appear in Test Explorer and in the gutter, and update on edit |
+| T2 | Run, Debug and Coverage profiles; a failure shows its message, diff and location in the editor and in Test Results |
+| T3 | Parameterized swift-testing cases appear as children without the `compare_tests` panic (rscode#466) |
+| T4 | Coverage decorations and the Test Coverage view after a coverage run |
+
+### G5: debugging with lldb-dap (probe)
+
+Depends on A3, A6 and G3. The check for each row is a paired run against the reference on the H1 fixture; rows that need no window get a `#[gpui::test]` on `app/src/workbench/debug_service.rs` with a recorded DAP exchange.
+
+| Id | Acceptance case |
+|---|---|
+| X1 | F5 on a SwiftPM executable builds (`preLaunchTask`), launches, and stops on a line breakpoint; Continue, Step Over, Into, Out, Restart, Stop |
+| X2 | Variables show Swift values (optionals, enums, structs, collections) and Objective-C objects; Set Value; Watch; hover; inline values |
+| X3 | Conditional, hit count, log, function and exception breakpoints (Swift, Objective-C, C++ throw and catch); data breakpoints; instruction breakpoints with the Disassembly view |
+| X4 | Debug Console evaluates expressions and LLDB commands, with completions and ANSI output |
+| X5 | Launch in the integrated terminal (`runInTerminal`); attach by process pick and by name with wait; a child session from the adapter's `startDebugging` |
+| X6 | Both adapter modes: one process per session, and the shared server the extension can start |
+| X7 | The Modules view the extension adds to Run and Debug; Read Memory; adapter progress events |
+| X8 | The extension's `onUri` start link works under the product's `rscode` URL protocol |
+| X9 | Debug a single test from the gutter and from Test Explorer (with T2) |
+| X10 | macOS: the first attach asks for Developer Tools access once and then works from the signed app |
+| X11 | CodeLLDB (`lldb` type) starts a session, as the regression case of rscode#1280 |
+
+### G6: Objective-C and Objective-C++ (probe)
+
+Depends on G0. Debugging is covered by G5 on the Objective-C fixture.
+
+| Id | Acceptance case |
+|---|---|
+| O1 | clangd activates in a trusted workspace and stays off in an untrusted one, as its manifest declares; its download prompt installs the server when none is on the path |
+| O2 | Diagnostics, completion, hover, definition, references and rename in `.m` and `.mm` with `compile_commands.json`; Switch Between Source and Header |
+| O3 | Inlay hints, type hierarchy, the AST and memory usage views |
+| O4 | `.h` resolves to the right language in an Objective-C project; an Objective-C target inside a SwiftPM package gets one language server, not two |
+
+### G7: Xcode projects and iOS (probe)
+
+Depends on G3 and G5. The backlog of what Xcode does and no extension covers comes from the architect's gap analysis.
+
+| Id | Acceptance case |
+|---|---|
+| I1 | SweetPad lists schemes and destinations, builds with xcodebuild, and shows build errors in Problems |
+| I2 | Generated build server config gives sourcekit-lsp code intelligence in an `.xcodeproj` workspace |
+| I3 | Run on a simulator, then attach the debugger and stop on a breakpoint; the same on a device |
+
+### G9: extensions in the product
+
+| Id | Failing condition | Owner | Check |
+|---|---|---|---|
+| E1 | `port/product.json` `portBuiltInExtensions` does not list the four extensions, pinned to stable versions with their hashes, for macOS only | developer | `bun test port/tools`, and the fetch into an empty folder |
+| E2 | An extension that ships must send no telemetry and start no process the session does not need (`port/notes.md`, "Built-in extensions") | developer, then security | `port/tools/privacy` checks over the fetched extensions |
+| E3 | Two debug types and two language servers must not compete for one file | developer | The journey with all four installed |
+
+### G8: after the journey passes
+
+| Id | Failing condition | Owner | Check |
+|---|---|---|---|
+| P1 | No number for the cost of these extensions on a hot path: scrolling a large Swift file with semantic tokens and inlay hints, stepping with a large Variables view | developer | The gates of `docs/performance.md` before and after, starting with `port/tools/checks/cargo-test -p app scroll_frame_time` |
+| P2 | Linux and Windows not exercised | QA | The journey on `port/tools/build/linux-build` and `port/tools/build/windows-build` with the Swift toolchains for those systems |
+| P3 | A user opening a `.swift` file gets no pointer to the extension | owner decides, then developer | If accepted: a recommendation entry in `port/product.json`, covered by the tests of `workbench/services/extensionRecommendations` |
+| P4 | Ledger and documents do not say what was verified | director | A row or evidence cell per fixed gap, `bun port/tools/ledger/ledger-check.ts`, `bun port/tools/ci/docs-check.ts`; README and `site/` updated together if the README gains a line |
+
+## Acceptance journey
+
+The one path H3 writes down and every group is judged against, on a clean profile:
+
+1. Install Swift from the Extensions view; lldb-dap installs as its dependency.
+2. Open the H1 package; the extension activates, the package resolves, indexing finishes.
+3. Complete a member, jump to a definition in another file and to one in the SDK, rename a symbol.
+4. Run Build All; introduce an error and see it in Problems; fix it.
+5. Run all tests from Test Explorer; one fails with a readable message; debug that test.
+6. Set a breakpoint in the executable, press F5, inspect a Swift struct and an Objective-C object, evaluate in the Debug Console, step, stop.
+7. Open the Objective-C CLI folder with clangd installed; navigate, then debug it with `lldb-dap`.
+8. Restart Extensions and repeat step 6.
+
+## Order
+
+1. D1, then H1, H3 and H4 in parallel. H2 after H1.
+2. G1 in parallel with G0: A3, A5 and A6 are free to start now; A1, A2 and A4 are other contributors' open PRs to review or wait for.
+3. One baseline run of the journey on a local build of `main` plus the three open PRs. Each failure becomes a gap entry in its unit's row and a GitHub issue; that list replaces the "probe" rows.
+4. G2 and G6 in parallel (different extensions, different code), then G3, G4, G5 in that order, since tests need tasks and debugging tests needs both.
+5. G7 if in scope, then G8.
+
+## Environments
+
+- macOS on Apple silicon with Xcode: the toolchain here already has `swift`, `sourcekit-lsp` and `lldb-dap`. All of G0 to G6 can run on it.
+- GUI checks (`ui-pair`, the journey) need a GUI lane. Without Studio access they run on a local build, by hand or scripted, and the report says so.
+- The reference for every comparison is VS Code 1.151.0 with the same extension versions, pinned in the results file.
+- Linux and Windows through the build tools named in P2.
+
+## First unblocked action
+
+A3: clear the debug providers when the extension host stops, with the restart test. It is small, has no dependency and no open PR, and it removes a failure on the debugging path whichever answers the questions get. In parallel, H1: the fixture package.
