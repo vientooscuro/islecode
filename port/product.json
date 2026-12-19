@@ -445,6 +445,73 @@
 			"activationEvents": [
 				"onLanguage"
 			]
+		},
+		{
+			"name": "llvm-vs-code-extensions.lldb-dap",
+			"version": "0.4.1",
+			"sha256": "8ddacbe5f5f82176ea63019b2121e52f27ff3c31ff7f734f9aa653c9e07cf071",
+			"platforms": [
+				"darwin"
+			],
+			"activationEvents": [
+				"onDebugResolve:lldb-dap",
+				"onUri"
+			]
+		},
+		{
+			"name": "swiftlang.swift-vscode",
+			"version": "2.18.1",
+			"sha256": "49acaa70b66f291119f0af2f8f71e7c64aeb0cb09f71b2487d5d3589dbcdf05d",
+			"platforms": [
+				"darwin"
+			],
+			"activationEvents": [
+				"onLanguage:swift",
+				"onLanguage:objective-c",
+				"onLanguage:objective-cpp",
+				"workspaceContains:Package.swift",
+				"workspaceContains:compile_commands.json",
+				"workspaceContains:build/compile_commands.json",
+				"workspaceContains:out/compile_commands.json",
+				"workspaceContains:compile_flags.txt",
+				"workspaceContains:buildServer.json",
+				"workspaceContains:.bsp",
+				"onDebugResolve:swift-lldb",
+				"onDebugResolve:swift"
+			]
+		},
+		{
+			"name": "llvm-vs-code-extensions.vscode-clangd",
+			"version": "0.6.0",
+			"sha256": "32030694fa6c0ef438f4e4219f84677cd32f603c7faa4c71a283efc1f5b51751",
+			"platforms": [
+				"darwin"
+			],
+			"configurationDefaults": {
+				"clangd.enable": false
+			}
+		},
+		{
+			"name": "sweetpad.sweetpad",
+			"version": "0.2.21",
+			"sha256": "2e7cc805a0ceb52fe544f1376782cee8907b077d189c09496a082045cde706fe",
+			"platforms": [
+				"darwin"
+			],
+			"activationEvents": [
+				"onLanguage:swift",
+				"onLanguage:objective-c",
+				"onLanguage:objective-cpp",
+				"workspaceContains:Package.swift",
+				"workspaceContains:Podfile",
+				"workspaceContains:project.yml",
+				"workspaceContains:Project.swift",
+				"workspaceContains:Workspace.swift",
+				"workspaceContains:*.xcodeproj/project.pbxproj",
+				"workspaceContains:*.xcodeproj/project.xcproj",
+				"workspaceContains:*.xcworkspace/contents.xcworkspacedata",
+				"onDebugResolve:sweetpad-lldb"
+			]
 		}
 	]
 }
