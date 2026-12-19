@@ -134,15 +134,25 @@ Depends on G0. Debugging is covered by G5 on the Objective-C fixture.
 | O3 | Inlay hints, type hierarchy, the AST and memory usage views |
 | O4 | `.h` resolves to the right language in an Objective-C project; an Objective-C target inside a SwiftPM package gets one language server, not two |
 
-### G7: Xcode projects and iOS (probe)
+### G7: Xcode projects and iOS
 
-Depends on G3 and G5. The backlog of what Xcode does and no extension covers comes from the architect's gap analysis.
+SweetPad covers schemes, destinations, build, run, stop and clean. Its debugger (`sweetpad-lldb`) and its default build server need the separate `sweetpad` CLI, which its VSIX does not hold, and it never uses the lldb-dap extension. The rest is a built-in extension of the port, `port/extensions/xcode` (`rscode.xcode`), off when no Xcode project is open. Its run bar is the `titleBar` menu, so it needs no Rust.
 
-| Id | Acceptance case |
-|---|---|
-| I1 | SweetPad lists schemes and destinations, builds with xcodebuild, and shows build errors in Problems |
-| I2 | Generated build server config gives sourcekit-lsp code intelligence in an `.xcodeproj` workspace |
-| I3 | Run on a simulator, then attach the debugger and stop on a breakpoint; the same on a device |
+| Id | Size | Failing condition | Depends on | Check |
+|---|---|---|---|---|
+| W1 | M | Without the `sweetpad` CLI on the machine, SweetPad's code intelligence and debugging fail in an Xcode project | owner: bundle the CLI or not; security | A package test for the binary, its hash and signature; the iOS fixture without Homebrew on PATH |
+| W2 | M | Opening an Xcode project shows no Run or Stop, and F5 without launch.json does not debug on a simulator | E1 | `bun test port/extensions`; the iOS suite of the journey |
+| W3 | L | Tests in unopened files are missing, failures carry no xcresult message, no coverage | W2 | Parser tests on recorded tool output; the iOS suite |
+| W4 | M | A new file in a classic group is not compiled: no target membership | W1, W2 | Add, rename and remove in a fixture, then compare the membership |
+| W5 | M | Groups, targets and packages are not visible | W1, W2 | Tree test on recorded output, classic and synchronized folders |
+| W6 | M | No archive, export or TestFlight upload | W1, W2 | Recorded arguments; a non-default scheme chosen in SweetPad reaches the archive |
+| W7 | M | Team, bundle id, capabilities, build settings and package dependencies need Xcode | W4 | Set in a fixture, read back |
+| W8 | M | Device debugging, pairing, sanitizers and Instruments need Xcode | W2 | Argument tests, then one run on a device by hand |
+| W9 | L | `.xcstrings` and `.xcassets` open as raw files | W2 | A round trip keeps untouched content byte for byte |
+| W10 | S | No SwiftUI previews | none | A written result: can a preview render without an Xcode window |
+| W11 | S | `.ips` crash logs open as raw JSON | W2 | A recorded crash and its dSYM give file and line |
+
+Storyboards, xibs, Core Data models, new targets and the view hierarchy debugger stay in Xcode, each one command away (Open in Xcode).
 
 ### G9: extensions in the product
 
