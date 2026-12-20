@@ -83,7 +83,7 @@ function refreshToolbar(env) {
 		const saved = remembered(env, 'destination');
 		const matches = destination && selection.sameDestination(destination, saved);
 		const device = matches && !destination.name ? saved : destination;
-		const product = env.schemeProducts?.get(scheme);
+		const product = env.productContainer === env.container.path ? env.schemeProducts?.get(scheme) : undefined;
 		toolbar = {
 			scheme: scheme && !/[\/\x00-\x1f]/.test(scheme) ? scheme : 'Choose Scheme',
 			schemeIcon: product?.icon ?? 'app',

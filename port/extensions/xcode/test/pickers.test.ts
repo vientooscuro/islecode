@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { workCopy } from './helpers';
 import { reset, state, vscode } from './vscode-mock';
 
@@ -274,4 +274,49 @@ test('destination picker keeps the existing choice on cancel and discards stale 
 	expect(picks).toHaveLength(5);
 	expect(saved.has('rscode.xcode.destination')).toBe(false);
 	expect(state.executed).not.toContain('sweetpad.destinations.select');
+});
+
+test('application pickers expose only validated PNG keys and reject links and mismatched targets', async () => {
+	sweetpad();
+	const project = work.model();
+	const target = project.targets.find((entry: any) => entry.name === 'GroupsApp');
+	const catalog = work.dir + '/App/Assets.xcassets';
+	const set = 'App/Assets.xcassets/AppIcon.appiconset/';
+	project.paths.set('ASSETS', catalog);
+	project.members.set('ASSETS', [{ id: target.id, phase: 'resources' }]);
+	env.projects = { get: async () => ({ project }) };
+	work.write(set + 'Contents.json', JSON.stringify({ images: [{ filename: 'Test.png', idiom: 'universal' }] }));
+	const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+	const image = work.write(set + 'Test.png');
+	writeFileSync(image, png);
+	const requested: string[] = [];
+	const run = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = (async (id: string, ...args: any[]) => {
+		if (id === '_islecode.xcode.appIcon') {
+			requested.push(args[0].path);
+			return 'icon1';
+		}
+		return run(id, ...args);
+	}) as any;
+	exec.capture = async () => list('GroupsApp', 'GroupsKit');
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'GroupsApp');
+	await command.chooseScheme(env);
+	expect(requested).toEqual([image]);
+	expect(picks[0].items[0].appIcon).toBe('icon1');
+	expect(picks[0].items[1].appIcon).toBeUndefined();
+	expect((toolbar() as any).appIcon).toBe('icon1');
+	expect(JSON.stringify([toolbar(), picks])).not.toContain(work.dir);
+	require('../target-settings').register(env);
+	choose = () => null;
+	await state.registered.get('rscode.xcode.targetSettings')!();
+	expect(picks.at(-1).items.find((row: any) => row.label === 'GroupsApp').appIcon).toBe('icon1');
+	rmSync(image);
+	symlinkSync(work.file, image);
+	await command.chooseScheme(env);
+	expect(picks.at(-1).items[0].appIcon).toBeUndefined();
+	rmSync(image);
+	writeFileSync(image, png);
+	project.members.get('ASSETS')[0].id = 'OTHER';
+	await command.chooseScheme(env);
+	expect(picks.at(-1).items[0].appIcon).toBeUndefined();
 });

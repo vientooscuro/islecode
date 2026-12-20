@@ -19,18 +19,19 @@ function productIcon(productType = '') {
 }
 
 function stillCurrent(env, signal) {
-	const { root, container, discovery } = env;
+	const { root, discovery } = env;
+	const container = env.container?.path;
 	return () => vscode.workspace.isTrusted && !signal?.aborted && env.root === root
-		&& env.container?.path === container?.path && env.discovery === discovery;
+		&& env.container?.path === container && env.discovery === discovery;
 }
 
 // Match extHostQuickOpen.ts::showQuickPick. Handles include separators. Neither
 // project models nor the IDs needed to apply a choice cross the UI boundary.
 async function pick(kind, title, items, signal) {
 	if (signal?.aborted || !vscode.workspace.isTrusted || !items.some(item => !item.separator)) return;
-	const rows = items.map(({ label, icon, description, active, simulator, separator }) => separator
+	const rows = items.map(({ label, icon, appIcon, description, active, simulator, separator }) => separator
 		? { label, separator: true }
-		: { label, icon, ...(description && { description }), ...(active && { active }), ...(simulator && { simulator }) });
+		: { label, icon, ...(appIcon && { appIcon }), ...(description && { description }), ...(active && { active }), ...(simulator && { simulator }) });
 	let index;
 	try {
 		index = await vscode.commands.executeCommand('_islecode.xcode.pick', { kind, title, items: rows });

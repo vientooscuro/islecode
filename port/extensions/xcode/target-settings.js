@@ -154,9 +154,12 @@ async function pickTarget(env, element) {
 		const targets = project.targets.filter(target => target.isa === 'PBXNativeTarget');
 		if (!targets.length) continue;
 		if (projects.length > 1) items.push({ label: projectLabel(project.path), separator: true });
-		for (const { name, productType } of targets) {
+		for (const target of targets) {
+			const { name, productType } = target;
 			const active = open.get(JSON.stringify([project.path, name]))?.active;
-			items.push({ label: name, description: productTypeLabel(productType), icon: productIcon(productType), active, project, name });
+			const icon = productIcon(productType);
+			const appIcon = icon === 'app' ? await require('./lib/app-icon-picker').appIcon(project, target, current).catch(() => undefined) : undefined;
+			items.push({ label: name, description: productTypeLabel(productType), icon, appIcon, active, project, name });
 		}
 	}
 	if (!current()) return;
