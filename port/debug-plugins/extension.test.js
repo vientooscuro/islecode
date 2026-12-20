@@ -43,7 +43,7 @@ test('each installed VSIX owns a distinct F5 provider, editor action and adapter
 	t.after(() => rmSync(output, { recursive: true, force: true }));
 	const paths = execFileSync('python3', [join(__dirname, 'package.py'), output], { encoding: 'utf8' }).trim().split('\n');
 	const expected = new Map([
-		['rust', []], ['cpp', []], ['python', ['-m', 'debugpy.adapter']],
+		['jvm', null], ['rust', []], ['cpp', []], ['python', ['-m', 'debugpy.adapter']],
 		['csharp', ['--interpreter=vscode']], ['dart', ['debug_adapter']],
 	]);
 	for (const path of paths) {
@@ -52,14 +52,15 @@ test('each installed VSIX owns a distinct F5 provider, editor action and adapter
 		const folder = join(dest, 'extension');
 		const packageJSON = require(join(folder, 'package.json'));
 		const { debuggers: [entry], breakpoints, commands } = packageJSON.contributes;
-		const { type, languages: [id] } = entry;
+		const { type, languages } = entry;
+		const id = languages.length === 2 ? 'jvm' : languages[0];
 		assert.equal(type, 'isle-' + id);
-		assert.equal(breakpoints[0].language, id);
+		assert.deepEqual(breakpoints.map(b => b.language), languages);
 		assert.ok(packageJSON.activationEvents.includes('onDebugResolve:' + type));
 		const workspace = { isTrusted: false, workspaceFolders: [{ uri: { fsPath: folder } }] };
 		let provider, factory, start;
 		const api = {
-			workspace, window: {}, extensions: { getExtension: () => undefined },
+			languages: { registerDefinitionProvider() {} }, workspace, window: {}, extensions: { getExtension: () => undefined },
 			commands: { registerCommand(name, action) { assert.equal(name, commands[0].command); start = action; } },
 			debug: {
 				registerDebugConfigurationProvider(name, value) { assert.equal(name, type); provider = value; },
@@ -72,6 +73,18 @@ test('each installed VSIX owns a distinct F5 provider, editor action and adapter
 		workspace.isTrusted = true;
 		const config = { program: 'test', noDebug: true, adapterPath: 'custom' };
 		assert.equal(await provider.resolveDebugConfiguration(undefined, config, { isCancellationRequested: true }), undefined);
+		if (id === 'jvm') {
+			assert.deepEqual(languages, ['java', 'kotlin']);
+			assert.equal(factory, undefined);
+			api.extensions.getExtension = name => packageJSON.extensionPack.includes(name);
+			for (const engine of languages) {
+				const launch = await provider.resolveDebugConfiguration(undefined, { engine, mainClass: 'demo.Main', build: false });
+				assert.equal(launch.type, engine);
+				assert.equal(launch.mainClass, 'demo.Main');
+			}
+			expected.delete(id);
+			continue;
+		}
 		const configuration = await provider.resolveDebugConfiguration(undefined, config);
 		assert.equal(configuration.type, type);
 		assert.equal(configuration.program, join(folder, 'test'));
@@ -99,4 +112,15 @@ test('each installed VSIX owns a distinct F5 provider, editor action and adapter
 		}
 	}
 	assert.equal(expected.size, 0);
+});
+
+test('a prebuilt Rust executable does not need an active editor for unused build flags', async () => {
+	const config = { request: 'launch', program: 'ready', compilerArgs: ['${fileDirname}'] };
+	let probes = 0;
+	const input = { root: __dirname, id: 'rust', probe: async () => { probes++; return ''; } };
+	for (const rustFormatters of [false, true]) {
+		const launch = await configure({ ...input, config: { ...config, rustFormatters } });
+		assert.equal(launch.program, join(__dirname, 'ready'));
+		assert.equal(probes, Number(rustFormatters));
+	}
 });

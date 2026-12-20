@@ -49,10 +49,11 @@ Use the call stack to change threads and frames. The variable tree can filter by
 
 ### Optional debugger extensions
 
-Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the five files in `port/debug-plugins/dist/` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
+Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the six packages in `port/debug-plugins/dist/` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
 
 | Language and launch type | Default target | Local tools and overrides |
 |---|---|---|
+| Java and Kotlin, `isle-jvm` | Use "Debug JVM Main" on a main function or specify `mainClass`. | JDK, redhat.java, vscjava.vscode-java-debug and fwcd.kotlin. Install these separately if installing the VSIX offline. |
 | Rust, `isle-rust` | Build the nearest Cargo package and pick an executable if several are built. Outside Cargo, compile the active file with symbols. | Cargo, rustc and LLDB DAP. Use `cargoArgs` for a bin or example. |
 | C++, `isle-cpp` | Compile the active translation unit with clang++, debug symbols and no optimization. | clang++ and LLDB DAP. Set `compiler` and `compilerArgs` for another compatible compiler. Use a build task and `program` for multi-file targets. |
 | Python, `isle-python` | Run the active script with the workspace .venv interpreter, falling back to python3 on Unix or python on Windows. | Install debugpy in that interpreter with `python -m pip install debugpy`. Set `python` to choose another interpreter or `module` to launch a module. |
@@ -60,6 +61,14 @@ Run `python3 port/debug-plugins/package.py` from the repository root. Install an
 | Dart, `isle-dart` | Run the active Dart CLI script through the SDK debug adapter. | Dart SDK with `dart debug_adapter`. Use `toolArgs` for tool options. Flutter device launch requires a Flutter extension. |
 
 For Rust and C++, IsleCode uses the LLVM extension when available. Otherwise it runs lldb-dap directly, locating it with xcrun on macOS. Set `adapterPath` to an absolute executable path when the adapter is outside PATH. For Dart this is the dart executable, for Python the interpreter hosting debugpy.
+
+Rust uses the active compiler's LLDB scripts for strings, collections and enums. Set `rustFormatters` to false to opt out. User `initCommands` run after the toolchain defaults. Without rustc or its scripts LLDB falls back to raw values. Apple's LLDB can still report a missing Rust language plugin. The formatters improve inspection but do not add a Rust expression parser.
+
+For the JVM, open the project as a trusted workspace. Choose "Ok, continue" on the first fwcd.kotlin prompt to enable the language server and adapter. Use `editor.semanticHighlighting.enabled` if the theme disables semantic colors. The language servers provide tokens and definitions. IsleCode also looks up Java references to Kotlin classes and generated file facades by package, filename and document symbols.
+
+Java uses the Java debugger. A Kotlin file or module with `src/main/kotlin` selects the Kotlin debugger. Override with `engine` set to `java` or `kotlin`. The Kotlin launcher runs Gradle classes or Maven compile unless `preLaunchTask` or `build: false` is set. Set `projectRoot` relative to the workspace for a different module. Attach uses `hostName` and `port`. The Kotlin adapter expects standard JVM source directories. Android deployment and standalone scripts are outside this launcher. With Kotlin 2.4 the fwcd language server 1.3.13 may report unresolved standard library references even when Gradle builds successfully.
+
+For early breakpoints with fwcd 0.4.4, run `python3 port/debug-plugins/prepare-kotlin.py <checkout> <adapter> <output>` with a checkout of [kotlin-debug-adapter](https://github.com/fwcd/kotlin-debug-adapter/tree/0.4.4) containing tag 0.4.4, the unpacked release adapter directory and a new output path. The tool uses a JDK and kotlinc (or `KOTLINC`) to build a separate copy. Point `kotlin.debugAdapter.path` at its `bin/kotlin-debug-adapter` launcher and reload the window.
 
 A `.vscode/launch.json` example for an existing build task:
 
