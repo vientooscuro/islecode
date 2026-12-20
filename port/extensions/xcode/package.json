@@ -113,6 +113,41 @@
 				"command": "rscode.xcode.openFileInXcode",
 				"title": "Open in Xcode",
 				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.newFile",
+				"title": "New File...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.addFilesToTarget",
+				"title": "Add Files to Target...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.targetMembership",
+				"title": "Target Membership...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.removeReference",
+				"title": "Remove Reference",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.renameFile",
+				"title": "Rename (Keep Target Membership)...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.moveToTrash",
+				"title": "Move to Trash and Remove Reference",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.undoProjectEdit",
+				"title": "Undo Last Project Edit",
+				"category": "Xcode Project"
 			}
 		],
 		"submenus": [
@@ -243,6 +278,34 @@
 				{
 					"command": "rscode.xcode.openFileInXcode",
 					"when": "rscode.xcode.active && false"
+				},
+				{
+					"command": "rscode.xcode.newFile",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.addFilesToTarget",
+					"when": "rscode.xcode.active && editorIsOpen"
+				},
+				{
+					"command": "rscode.xcode.targetMembership",
+					"when": "rscode.xcode.active && editorIsOpen"
+				},
+				{
+					"command": "rscode.xcode.removeReference",
+					"when": "rscode.xcode.active && false"
+				},
+				{
+					"command": "rscode.xcode.renameFile",
+					"when": "rscode.xcode.active && editorIsOpen"
+				},
+				{
+					"command": "rscode.xcode.moveToTrash",
+					"when": "rscode.xcode.active && false"
+				},
+				{
+					"command": "rscode.xcode.undoProjectEdit",
+					"when": "rscode.xcode.active"
 				}
 			],
 			"view/title": [
@@ -262,6 +325,68 @@
 					"command": "rscode.xcode.openFileInXcode",
 					"group": "2_open@2",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace|file|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.newFile",
+					"group": "1_files@1",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(group|synced|syncedDir)$/"
+				},
+				{
+					"command": "rscode.xcode.addFilesToTarget",
+					"group": "1_files@2",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.targetMembership",
+					"group": "1_files@3",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.removeReference",
+					"group": "1_files@4",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced)$/"
+				},
+				{
+					"command": "rscode.xcode.renameFile",
+					"group": "1_files@5",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.moveToTrash",
+					"group": "1_files@6",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.xcode.newFile",
+					"group": "2_xcode@1",
+					"when": "rscode.xcode.active && explorerResourceIsFolder"
+				},
+				{
+					"command": "rscode.xcode.addFilesToTarget",
+					"group": "2_xcode@2",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot"
+				},
+				{
+					"command": "rscode.xcode.targetMembership",
+					"group": "2_xcode@3",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot && !explorerResourceIsFolder"
+				},
+				{
+					"command": "rscode.xcode.removeReference",
+					"group": "2_xcode@4",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot"
+				},
+				{
+					"command": "rscode.xcode.renameFile",
+					"group": "2_xcode@5",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot"
+				},
+				{
+					"command": "rscode.xcode.moveToTrash",
+					"group": "2_xcode@6",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot"
 				}
 			]
 		},
@@ -346,6 +471,21 @@
 					"type": "string",
 					"default": "",
 					"description": "Test plan for Xcode Tests. Empty uses the scheme's default plan, or asks once when the scheme has several."
+				},
+				"rscode.xcode.projectFiles": {
+					"type": "string",
+					"enum": [
+						"ask",
+						"always",
+						"never"
+					],
+					"enumDescriptions": [
+						"Ask whether to update the Xcode project when a source file, folder or asset catalog is created, renamed or deleted in a classic group.",
+						"Update the project without asking. A new file goes to the targets that build the files next to it, or you pick them.",
+						"Never touch the project for such changes. Use the Xcode Project commands instead."
+					],
+					"default": "ask",
+					"description": "What to do with the Xcode project when a file is created, renamed or deleted in the workbench. Folders synchronized with the file system need nothing, except membership exceptions."
 				}
 			}
 		},

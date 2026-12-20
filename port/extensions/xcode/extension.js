@@ -65,6 +65,7 @@ exports.activate = async context => {
 		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
 		...require('./testing').register(env),
 		...require('./tree').register(env),
+		...require('./files').register(env),
 		{ dispose: () => stopAll(env) },
 	);
 };
