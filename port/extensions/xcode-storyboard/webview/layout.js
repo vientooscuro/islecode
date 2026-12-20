@@ -176,6 +176,7 @@
 						if (count + 2 > 2048) throw BUDGET;
 						// The scrollable content may grow past the frame. Prefer the viewport
 						// only when its descendants do not determine a size.
+						guide.contentIndex = count;
 						guide.w = variable(count++);
 						guide.h = variable(count++);
 						for (const axis of ['w', 'h']) {
@@ -240,12 +241,13 @@
 				const rejected = new Set(conflicts);
 				values = solve(rows.filter(row => !rejected.has(row)), count, budget);
 			}
-			const frames = new Map();
+			const frames = new Map(), guideSizes = new Map();
 			for (const [key, view] of views) {
+				if (view.contentIndex !== undefined) guideSizes.set(key, Array.from(values.slice(view.contentIndex, view.contentIndex + 2)));
 				if (view.guide || view === top) continue;
 				frames.set(key, Array.from(values.slice(view.index, view.index + 4)));
 			}
-			return { frames, issues };
+			return { frames, guideSizes, issues };
 		} catch (error) {
 			if (error !== BUDGET) throw error;
 			return { frames: new Map(), issues: [{ reason: 'budget' }] };

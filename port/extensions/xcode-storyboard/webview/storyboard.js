@@ -345,7 +345,8 @@
 		revealInTree(id);
 		paint();
 		renderInspector();
-		canvas?.select?.(id, sceneOfId(id)?.scene.id);
+		const selection = sceneOfId(id);
+		canvas?.select?.(id, selection?.scene.id, selection?.node.tag);
 	}
 
 	function revealInTree(id) {

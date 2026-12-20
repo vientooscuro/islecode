@@ -29,14 +29,21 @@ globalThis.StoryboardGuides = function guides(svg) {
 		let w = rect.width / zoom, h = rect.height / zoom;
 		const { top = 0, bottom = 0, left = 0, right = 0 } = box.insets;
 		if (node.kind === 'guide') {
+			const root = owner === box.body || box.body?.children.includes(owner);
 			if (node.guide === 'topLayoutGuide') h = top;
 			else if (node.guide === 'bottomLayoutGuide') { y += h - bottom; h = bottom; }
-			else if (node.guide === 'safeArea') {
-				if (owner === box.body || box.body?.children.includes(owner)) {
+			else if (node.guide === 'keyboard' && root) {
+				const height = box.insets.keyboard ?? bottom;
+				y += h - height;
+				h = height;
+			} else if (node.guide === 'contentLayoutGuide') {
+				[w, h] = box.guideSizes?.get(node.id) ?? [w, h];
+			} else if (node.guide === 'safeArea') {
+				if (root) {
 					x += left; y += top;
 					w -= left + right; h -= top + bottom;
 				}
-			} else return;
+			} else if (node.guide !== 'frameLayoutGuide') return;
 		}
 		const horizontal = /^(?:left|right|leading|trailing|centerX|width)/.test(attr);
 		const dimension = attr === 'width' || attr === 'height';

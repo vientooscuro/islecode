@@ -37,7 +37,7 @@
 		const view = { x: 40, y: 40, zoom: 0.6 };
 		const boxes = new Map();
 		let scenes = [];
-		let selected;
+		let selected, selectedTag;
 		let deviceId = '';
 		let landscape = false;
 		let dark = document.body.classList.contains('vscode-dark');
@@ -479,6 +479,7 @@
 
 		function buildScene(scene, box) {
 			box.issues = [];
+			box.guideSizes = new Map();
 			const screen = box.screen;
 			screen.replaceChildren();
 			screen.className = `cv-screen${dark ? ' dark' : ''}`;
@@ -505,7 +506,10 @@
 					if (!top.frame || top.excluded || (!scene.xib && top.draw?.bar && body.kind === 'controller')) continue;
 					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
-					if (projection) box.issues.push(...projection.issues);
+					if (projection) {
+						box.issues.push(...projection.issues);
+						for (const [id, size] of projection.guideSizes ?? []) box.guideSizes.set(id, size);
+					}
 					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets);
 					div.dataset.root = 'true';
 					screen.append(div);
@@ -591,6 +595,10 @@
 		let selectedSceneId;
 		const highlight = globalThis.StoryboardGuides(svg);
 		const highlightConstraint = () => highlight(boxes.get(selectedSceneId), state(), view.zoom);
+		function canArrange() {
+			return selected && !['tableViewCellContentView', 'collectionViewCellContentView'].includes(selectedTag);
+		}
+
 		function markSelection() {
 			const current = selected && root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
 			for (const previous of root.querySelectorAll('.cv-v.sel')) {
@@ -617,7 +625,7 @@
 				const first = issues.find(issue => issue.id);
 				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
 			}
-			arrange.disabled = !selected;
+			arrange.disabled = !canArrange();
 			const reference = boxes.get(selectedSceneId)?.body?.reference;
 			for (const option of arrange.options) option.disabled = Boolean(reference && option.value && !actions[Number(option.value)][2]);
 			highlightConstraint();
@@ -763,8 +771,8 @@
 			else if (event.key === '+' || event.key === '=') return zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2);
 			else if (event.key === '-') return zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2);
 			else if (event.key === '0') { view.zoom = 1; view.x = 40; view.y = 40; }
-			else if ((event.key === 'Delete' || event.key === 'Backspace') && selected) { api.send({ type: 'deleteObject', id: selected }); }
-			else if (event.key === 'd' && (event.metaKey || event.ctrlKey) && selected) { api.send({ type: 'duplicate', id: selected }); }
+			else if ((event.key === 'Delete' || event.key === 'Backspace') && canArrange()) { api.send({ type: 'deleteObject', id: selected }); }
+			else if (event.key === 'd' && (event.metaKey || event.ctrlKey) && canArrange()) { api.send({ type: 'duplicate', id: selected }); }
 			else return;
 			event.preventDefault();
 			apply();
@@ -836,7 +844,7 @@
 			['Delete', id => ({ type: 'deleteObject', id }), true],
 		];
 		const arrange = h('select', { 'aria-label': 'Edit Object', onchange: () => {
-			if (arrange.value && selected) api.send(actions[Number(arrange.value)][1](selected));
+			if (arrange.value && canArrange()) api.send(actions[Number(arrange.value)][1](selected));
 			arrange.value = '';
 		} }, h('option', { value: '', text: 'Arrange' }), ...actions.map(([text], value) => h('option', { value, text })));
 		const scenePicker = h('select', { 'aria-label': 'Scene', onchange: () => selectScene(state().scenes.get(scenePicker.value)) });
@@ -900,8 +908,9 @@
 				} else if (selectedSceneId) scenePicker.value = selectedSceneId;
 			},
 			highlightConstraint,
-			select(id, sceneId) {
+			select(id, sceneId, tag) {
 				selected = id;
+				selectedTag = tag;
 				library.refresh();
 				if (sceneId && selectedSceneId !== sceneId) {
 					scenePicker.value = sceneId;

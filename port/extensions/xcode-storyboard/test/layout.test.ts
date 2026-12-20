@@ -138,6 +138,8 @@ test('scroll content and keyboard guides constrain children independently of the
 	expect(open.frames.get('button')).toEqual([12, 356, 50, 44]);
 	expect(open.frames.get('body')).toEqual([10, 0, 320, 680]);
 	expect(open.frames.get('scroll')).toEqual([10, 80, 340, 320]);
+	expect(open.guideSizes.get('content')).toEqual([340, 680]);
+	expect(open.frames.has('content')).toBe(false);
 	expect(layout(view, 360, 700, { bottom: 34 }).frames.get('button')).toEqual([12, 612, 50, 44]);
 });
 

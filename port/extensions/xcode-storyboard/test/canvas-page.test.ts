@@ -184,6 +184,7 @@ test.skipIf(!existsSync(chrome))('Design previews list row text, a bounded label
 		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 		writeFileSync(file, source.replace('Hello, Storyboard', 'Storyboard '.repeat(30))
 			.replace('adjustsFontSizeToFit="NO"', 'minimumScaleFactor="0.5"')
+			.replace('<navigationController ', '<navigationController keyboardType="on" ')
 			.replace('dataMode="prototypes"', 'dataMode="static"')
 			.replace('<prototypes>', '<sections><tableViewSection id="Section-1"><cells>')
 			.replace('</prototypes>', '</cells></tableViewSection></sections>')
@@ -193,7 +194,6 @@ test.skipIf(!existsSync(chrome))('Design previews list row text, a bounded label
 			</tableViewCell>`));
 		const page = await build(file, folder, 'light');
 		appendFileSync(join(folder, 'stub.js'), `
-window.__SB.messages.find(message => message.type === 'scenes').scenes[1].keyboard = 'on';
 window.addEventListener('load', () => setTimeout(() => {
 	const size = getComputedStyle(document.querySelector('.cv-v[data-id="Ttl-lb-001"] .cv-t')).fontSize;
 	const keyboard = document.querySelector('.cv-keyboard')?.getBoundingClientRect().height > 0;
@@ -466,6 +466,41 @@ window.addEventListener('load', () => setTimeout(() => {
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1280,820', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([['Featured', true, 'true'], ['Finish', true, 'true']]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('the keyboard guide follows the simulated keyboard and system-owned cell content stays protected', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-keyboard-'));
+	try {
+		const doc = join(folder, 'Keyboard.storyboard');
+		const base = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(doc, base.replace('<viewController ', '<viewController keyboardType="on" ')
+			.replace('<viewLayoutGuide key="safeArea"', '<viewLayoutGuide key="keyboard" id="kb"/><viewLayoutGuide key="safeArea"')
+			.replace('secondItem="Saf-01-vwx" secondAttribute="top" constant="16"', 'secondItem="kb" secondAttribute="top" constant="-50"'));
+		const file = await build(doc, folder, 'dark', { pick: 'Hello, Storyboard', tab: 'size', constraint: 'Cn1-01-yza' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	document.querySelector('.equation[data-id="Cn1-01-yza"] .link-summary').click();
+	setTimeout(() => {
+		const bounds = selector => document.querySelector(selector)?.getBoundingClientRect();
+		const guide = document.querySelector('.cv-equation');
+		const near = Math.abs(bounds('.cv-keyboard').top - bounds('.cv-v[data-id="Ttl-lb-001"]').top - 50 * bounds('.cv-screen.sel, .cv-scene:has(.cv-v.sel) .cv-screen').width / 393) < 1;
+		const expected = [guide?.dataset.second, near];
+		const filter = document.getElementById('outline-filter');
+		filter.value = 'Content View'; filter.dispatchEvent(new Event('input'));
+		setTimeout(() => {
+			[...document.querySelectorAll('.row .name')].find(name => name.textContent.includes('Content View')).click();
+			const canvas = document.querySelector('.cv-root');
+			canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+			document.title = JSON.stringify([...expected, document.querySelector('[aria-label="Edit Object"]').disabled, window.__sent.some(m => m.type === 'deleteObject')]);
+		}, 180);
+	}, 150);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1300,950', '--virtual-time-budget=1600', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['kb', true, true, false]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}
