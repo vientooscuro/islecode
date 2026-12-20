@@ -1,0 +1,408 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+
+use super::super::git_branches_view::{Tree, TreeItem, tree};
+use super::*;
+use crate::git_log::tests::TestRepository;
+use crate::host_sync::HostSync;
+use crate::workspace_trust::{Startup, WorkspaceTrust};
+
+const TOGGLE: &str = "rscode.toolWindow.git";
+
+/// A window of the islands design with the repository in its source control.
+fn window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    let app_root = PathBuf::from(env!("VSCODE_SRC"));
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let user = std::env::temp_dir().join(format!("rscode-git-log-view-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let islands = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/islands"), true).unwrap();
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[("rscode.islands", &*islands.description)]), user, None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = true;
+        let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+        drop(workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": repository.root }), Value::Null, input], window, cx));
+    });
+    (workbench, cx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+    }
+    cx.run_until_parked();
+}
+
+fn run(workbench: &Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+    settle(cx);
+}
+
+fn act(workbench: &Entity<Workbench>, cx: &mut VisualTestContext, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
+    workbench.update_in(cx, run);
+    settle(cx);
+}
+
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    settle(cx);
+}
+
+/// Opens the context menu at `selector` and runs its item.
+fn menu(workbench: &Entity<Workbench>, selector: &'static str, item: &str, cx: &mut VisualTestContext) {
+    let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
+    cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    act(workbench, cx, |workbench, window, cx| {
+        let run = workbench.context_menu.as_ref().expect("a menu shows").item_runs.get(&format!("git-menu-{item}")).unwrap_or_else(|| panic!("{item} is in the menu")).clone();
+        workbench.hide_context_menu(window, cx);
+        run(workbench, window, cx);
+    });
+}
+
+fn subjects(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
+    workbench.read_with(cx, |workbench, _| workbench.git.log.commits.iter().map(|commit| commit.subject.to_string()).collect())
+}
+
+fn messages(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
+    workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.text()).collect())
+}
+
+fn repository(name: &str) -> TestRepository {
+    let test = TestRepository::new(name);
+    for file in ["one", "two", "three", "four"] {
+        test.commit(&format!("src/{file}.rs"), file, file);
+    }
+    test
+}
+
+#[test]
+fn names_become_a_tree() {
+    let names: Vec<(usize, &str)> = ["a/b/one", "a/b/two", "c", "d/e/f/three"].into_iter().enumerate().collect();
+    let rows = |join: bool, closed: &'static str| tree(&names, join, "", 0, &|key| key != closed).into_iter().map(|row| (row.depth, row.label)).collect::<Vec<_>>();
+    let expected = |rows: &[(usize, &str)]| rows.iter().map(|(depth, label)| (*depth, (*label).to_owned())).collect::<Vec<_>>();
+    assert_eq!(rows(true, ""), expected(&[(0, "a/b"), (1, "one"), (1, "two"), (0, "d/e/f"), (1, "three"), (0, "c")]));
+    assert_eq!(rows(false, "/d"), expected(&[(0, "a"), (1, "b"), (2, "one"), (2, "two"), (0, "d"), (0, "c")]));
+}
+
+#[test]
+fn days_start_at_local_midnight() {
+    let (day, next) = (day_start("2026-01-31", 0).unwrap(), day_start("2026-01-31", 1).unwrap());
+    assert!((23 * 3600..=25 * 3600).contains(&(next - day)));
+    assert_eq!(date_text(day, "%d.%m.%Y, %H:%M"), "31.01.2026, 00:00");
+    assert_eq!((day_start("31.01.2026", 0), day_start("2026-02-30", 0)), (None, None));
+}
+
+#[gpui::test]
+fn the_tool_window_opens_on_the_log_and_closes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("window");
+    let (workbench, cx) = window(&test, cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.repository.is_none()), "nothing runs before it shows");
+    run(&workbench, TOGGLE, cx);
+    assert_eq!(subjects(&workbench, cx), ["four", "three", "two", "one"]);
+    for selector in ["git-tab-Log", "git-tab-Console", "git-tab-Worktrees", "git-branches-search", "git-log-search", "git-commit-3", "git-files-diff"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector} draws");
+    }
+    let (branches, log, files) = (cx.debug_bounds("git-branches").unwrap(), cx.debug_bounds("git-log-list").unwrap(), cx.debug_bounds("git-files-diff").unwrap());
+    assert!(branches.right() <= log.left() && log.right() <= files.left());
+    run(&workbench, TOGGLE, cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.git_window_visible()));
+    assert!(cx.debug_bounds("git-log-list").is_none());
+}
+
+#[gpui::test]
+fn no_git_runs_in_an_untrusted_workspace(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("untrusted");
+    let (workbench, cx) = window(&test, cx);
+    workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted());
+    run(&workbench, TOGGLE, cx);
+    assert!(cx.debug_bounds("git-window-message").is_some());
+    act(&workbench, cx, |workbench, window, cx| {
+        workbench.refresh_git_window(Reload::Log, cx);
+        workbench.load_worktrees(cx);
+        workbench.create_git_worktree(test.sibling("tree"), "tree".into(), cx);
+        workbench.run_git(window, cx, "Fetch", |_| -> Result<(), _> { panic!("git ran") }, |_, (), _, _| {});
+    });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.repository.is_none() && workbench.git.console.last_id() == 0));
+}
+
+fn untrusted() -> WorkspaceTrust {
+    let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: std::path::Path::new("") };
+    WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup)
+}
+
+#[gpui::test]
+fn a_selected_commit_shows_its_files_and_message(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("selection");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-commit-1", cx);
+    workbench.read_with(cx, |workbench, _| {
+        let git = &workbench.git;
+        assert_eq!(git.details[0].message, "three");
+        assert_eq!(git.file_rows.iter().map(|row| row.label.as_str()).collect::<Vec<_>>(), ["src", "three.rs"]);
+        assert_eq!(git.containing.as_deref(), Some(&["main".to_owned()][..]));
+    });
+    let third = cx.debug_bounds("git-commit-3").unwrap();
+    cx.simulate_click(third.center(), Modifiers::shift());
+    settle(cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!((workbench.git.selected.len(), workbench.git.files.len(), workbench.git.details.len()), (3, 3, 3)));
+    run(&workbench, "list.focusUp", cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.git.selected, BTreeSet::from([2])));
+    // Collapsing the folder hides its file.
+    click("git-file-0", cx);
+    assert!(workbench.read_with(cx, |workbench, _| matches!(workbench.git.file_rows[..], [Tree { item: TreeItem::Folder { open: false, .. }, .. }])));
+}
+
+#[gpui::test]
+fn the_search_filters_after_a_pause_and_clears(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("search");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Log, |input| input.insert(None, "thr"), cx));
+    assert_eq!(subjects(&workbench, cx), ["three"]);
+    act(&workbench, cx, |workbench, _, cx| workbench.filter_git_log(|filter| filter.user = Some("nobody".into()), cx));
+    assert!(cx.debug_bounds("git-window-message").is_some() && cx.debug_bounds("git-filter-clear-User").is_some());
+    click("git-log-clear", cx);
+    assert_eq!(subjects(&workbench, cx).len(), 4);
+}
+
+#[gpui::test]
+fn new_commits_do_not_move_the_place_or_the_selection(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = TestRepository::new("place");
+    for index in 0..120 {
+        test.commit_staged(&format!("commit {index}"));
+    }
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.select_commits(BTreeSet::from([62]), cx);
+        workbench.git.scroll.0.borrow().base_handle.set_offset(point(px(0.), px(-60. * LOG_ROW)));
+    });
+    let place = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let top = (-f32::from(workbench.git.scroll.0.borrow().base_handle.offset().y) / LOG_ROW).round() as usize;
+            (workbench.git.log.commits[top].subject.to_string(), workbench.git.selection()[0])
+        })
+    };
+    let before = place(cx);
+    test.commit_staged("newer");
+    test.commit_staged("newest");
+    act(&workbench, cx, |workbench, _, cx| workbench.refresh_git_window(Reload::IfChanged, cx));
+    assert_eq!(subjects(&workbench, cx).len(), 122);
+    assert_eq!(place(cx), before);
+}
+
+#[gpui::test]
+fn a_late_answer_is_dropped(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("late");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    // Two filters in one turn: only the last one's answer counts.
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.filter_git_log(|filter| filter.paths = vec!["src/one.rs".into()], cx);
+        workbench.filter_git_log(|filter| filter.paths = vec!["src/two.rs".into()], cx);
+    });
+    assert_eq!(subjects(&workbench, cx), ["two"]);
+}
+
+#[gpui::test]
+fn branches_show_as_a_tree_and_filter_the_log(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("tree");
+    test.git(&["branch", "codex/one", "HEAD~2"]);
+    test.git(&["branch", "codex/two"]);
+    test.git(&["tag", "v1"]);
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let rows = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.git.branches.labels().into_iter().map(str::to_owned).collect::<Vec<_>>());
+    assert_eq!(rows(cx), ["HEAD (Current Branch)", "Local", "main", "codex", "one", "two", "Tags", "v1"]);
+    let one = cx.debug_bounds("git-branch-4").unwrap().center();
+    cx.simulate_event(gpui::MouseDownEvent { position: one, button: MouseButton::Left, click_count: 2, ..Default::default() });
+    cx.simulate_event(gpui::MouseUpEvent { position: one, button: MouseButton::Left, click_count: 2, ..Default::default() });
+    settle(cx);
+    assert_eq!(subjects(&workbench, cx), ["two", "one"]);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Branches, |input| input.insert(None, "TWO"), cx));
+    assert_eq!(rows(cx), ["Local", "codex", "two"]);
+    menu(&workbench, "git-branch-2", "Checkout", cx);
+    assert_eq!(test.git(&["symbolic-ref", "--short", "HEAD"]), "codex/two");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.refs.branch.clone()).as_deref(), Some("refs/heads/codex/two"), "the window follows");
+}
+
+#[gpui::test]
+fn deleting_a_branch_can_be_undone(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("delete");
+    test.git(&["checkout", "-q", "-b", "gone"]);
+    test.commit("extra", "x", "extra");
+    test.git(&["checkout", "-q", "main"]);
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    menu(&workbench, "git-branch-3", "Delete...", cx);
+    assert_eq!(test.git(&["branch", "--format=%(refname:short)"]), "main");
+    assert_eq!(messages(&workbench, cx), ["Deleted gone."]);
+    act(&workbench, cx, |workbench, window, cx| {
+        let key = workbench.notifications.model.items[0].key;
+        workbench.run_notification_action(key, 0, window, cx);
+    });
+    assert_eq!(test.git(&["log", "-1", "--format=%s", "gone"]), "extra");
+}
+
+#[gpui::test]
+fn commits_are_dropped_reworded_and_taken_back(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("commits");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let tip = test.head();
+    menu(&workbench, "git-commit-1", "Drop Commits...", cx);
+    assert_eq!(subjects(&workbench, cx), ["four", "two", "one"]);
+    act(&workbench, cx, |workbench, window, cx| {
+        let key = workbench.notifications.model.items[0].key;
+        workbench.run_notification_action(key, 0, window, cx);
+    });
+    assert_eq!(test.head(), tip);
+
+    menu(&workbench, "git-commit-2", "Edit Commit Message...", cx);
+    assert!(cx.debug_bounds("git-message").is_some());
+    act(&workbench, cx, |workbench, window, _| assert!(workbench.git.message.focus.is_focused(window)));
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Message, |input| input.set_value("second\n\nbody".into()), cx));
+    click("git-form-accept", cx);
+    assert_eq!(subjects(&workbench, cx), ["four", "three", "second", "one"]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.form.is_none()));
+}
+
+#[gpui::test]
+fn a_rebase_is_planned_in_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("plan");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    menu(&workbench, "git-commit-2", "Interactively Rebase from Here...", cx);
+    assert!(cx.debug_bounds("git-rebase").is_some());
+    click("git-step-1", cx);
+    click("git-step-fixup", cx);
+    click("git-step-2", cx);
+    click("git-step-reword", cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Message, |input| input.set_value("fourth".into()), cx));
+    click("git-form-accept", cx);
+    click("git-form-accept", cx);
+    assert_eq!(subjects(&workbench, cx), ["fourth", "two", "one"]);
+    assert_eq!(test.read("src/three.rs"), "three");
+}
+
+#[gpui::test]
+fn a_stopped_merge_shows_its_way_out(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = TestRepository::new("banner");
+    test.commit("file", "base", "base");
+    test.git(&["checkout", "-q", "-b", "side"]);
+    test.commit("file", "side", "side");
+    test.git(&["checkout", "-q", "main"]);
+    test.commit("file", "main", "main");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    assert!(cx.debug_bounds("git-stopped").is_none());
+    act(&workbench, cx, |workbench, window, cx| workbench.merge_git_branch("refs/heads/side".into(), window, cx));
+    assert!(cx.debug_bounds("git-stopped").is_some() && cx.debug_bounds("git-continue").is_some() && cx.debug_bounds("git-skip").is_none());
+    click("git-abort", cx);
+    assert!(cx.debug_bounds("git-stopped").is_none());
+    assert_eq!(test.read("file"), "main");
+}
+
+#[gpui::test]
+fn the_console_and_the_worktrees_have_their_tabs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("tabs");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, window, cx| workbench.check_out_git_reference("refs/heads/main".into(), window, cx));
+    click("git-tab-Console", cx);
+    let lines: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.git.console_lines.iter().filter(|(command, _)| *command).map(|(_, line)| line.to_string()).collect());
+    assert!(matches!(&lines[..], [line] if line.contains("git checkout") && line.contains(" main ")), "only what the user ran: {lines:?}");
+    click("git-console-clear", cx);
+    assert!(cx.debug_bounds("git-console").is_none());
+
+    click("git-tab-Worktrees", cx);
+    assert!(cx.debug_bounds("git-worktree-0").is_some());
+    let path = test.sibling("second tree");
+    act(&workbench, cx, |workbench, _, cx| workbench.create_git_worktree(path.clone(), "second".into(), cx));
+    assert!(path.join("src/one.rs").exists());
+    click("git-worktree-1", cx);
+    click("git-worktree-remove", cx);
+    assert!(!path.exists() && cx.debug_bounds("git-worktree-1").is_none());
+}
+
+/// The user was asked about `main`; a terminal has checked another branch with the same commits out meanwhile.
+#[gpui::test]
+fn an_answer_does_not_rewrite_another_branch(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("answer");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let tip = test.head();
+    test.git(&["checkout", "-q", "-b", "other"]);
+    menu(&workbench, "git-commit-1", "Drop Commits...", cx);
+    assert_eq!((test.head(), test.git(&["rev-parse", "main"])), (tip, tip.to_string()));
+    assert!(messages(&workbench, cx)[0].contains("has changed since the question"));
+    // The window has caught up, so the same question now is about the other branch.
+    menu(&workbench, "git-commit-1", "Drop Commits...", cx);
+    assert_eq!((test.subjects(), test.git(&["rev-parse", "main"])), (["four", "two", "one"].map(str::to_owned).to_vec(), tip.to_string()));
+}
+
+/// The subject keeps room in a small window, and the toolbar's parts do not lie on each other.
+#[gpui::test]
+fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("narrow");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    for width in [1000., 1400., 2000.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle(cx);
+        let subject = cx.debug_bounds("git-subject-0").unwrap();
+        assert!(subject.size.width >= px(150.), "{width}: {subject:?}");
+        let (search, branch, refresh) = (cx.debug_bounds("git-log-search").unwrap(), cx.debug_bounds("git-filter-Branch").unwrap(), cx.debug_bounds("git-log-refresh").unwrap());
+        assert!(search.right() <= branch.left() && search.right() <= refresh.left(), "{width}: {search:?} {branch:?} {refresh:?}");
+        assert!(refresh.right() <= cx.debug_bounds("git-files-diff").unwrap().left());
+        let mut chips = ["git-filter-Branch", "git-filter-User", "git-filter-Date", "git-filter-Paths"].map(|chip| cx.debug_bounds(chip).unwrap()).into_iter();
+        let first = chips.next().unwrap();
+        chips.fold(first, |before, chip| {
+            assert!(before.right() <= chip.left(), "{width}");
+            chip
+        });
+    }
+}
+
+#[gpui::test]
+fn a_broken_expression_stays_an_error_until_it_is_mended(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("expression");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let failed = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.git.problem.is_some());
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.git.search.input.set_value("(".into());
+        workbench.filter_git_log(|filter| filter.regex = true, cx);
+    });
+    assert!(failed(cx));
+    act(&workbench, cx, |workbench, _, cx| workbench.refresh_git_window(Reload::IfChanged, cx));
+    assert!(failed(cx), "an unchanged repository does not hide it");
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Log, |input| input.set_value("(two|one)".into()), cx));
+    assert_eq!((subjects(&workbench, cx), failed(cx)), (vec!["two".to_owned(), "one".to_owned()], false));
+}

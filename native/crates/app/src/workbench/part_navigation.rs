@@ -63,6 +63,13 @@ impl Workbench {
         if self.pull_requests_focused(bar, window) {
             return Some(FocusPart::SideBar);
         }
+        if self.git_window_focused(bar, window) {
+            return Some(match self.container_location(super::git_log_view::GIT_CONTAINER) {
+                Part::SideBar => FocusPart::SideBar,
+                Part::AuxiliaryBar => FocusPart::AuxiliaryBar,
+                _ => FocusPart::Panel,
+            });
+        }
         // The other bars are views' title actions, named by their view.
         if let Some(view) = bar.or_else(|| self.focused_movable_view(window)) {
             return Some(match self.container_location(self.view_container(&self.movable_view(view)?)) {

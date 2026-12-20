@@ -1,0 +1,433 @@
+//! The branches pane of the Git tool window: HEAD, the local and remote branches and the tags as a tree by slashes, with
+//! its toolbar. What its menu does is in `git_actions.rs`.
+
+use std::collections::HashSet;
+use std::ops::Range;
+
+use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollStrategy, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list};
+
+use super::Workbench;
+use super::git_actions::MenuItem;
+use super::git_log_view::{BRANCHES_BAR, GitField, GitWindow, TOOLBAR_WIDTH, TREE_ROW, list_target};
+use crate::git_log::{RefKind, Revisions};
+
+const FAVORITES_KEY: &str = "rscode.git.favoriteBranches";
+
+/// A row of a tree drawn as a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Tree {
+    pub depth: usize,
+    pub label: String,
+    pub item: TreeItem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum TreeItem {
+    Folder { key: String, open: bool, count: usize },
+    /// The index its caller gave the name.
+    Leaf(usize),
+}
+
+/// The names as a tree by slashes, folders first, each level in the order given. `join` shows folders that hold only a
+/// folder as one. `key` begins the folders' keys.
+pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize, open: &dyn Fn(&str) -> bool) -> Vec<Tree> {
+    let mut folders: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
+    let mut leaves = Vec::new();
+    for (index, name) in names {
+        let Some((folder, rest)) = name.split_once('/') else {
+            leaves.push(Tree { depth, label: (*name).to_owned(), item: TreeItem::Leaf(*index) });
+            continue;
+        };
+        // Sorted names keep a folder together, so the last one is nearly always it.
+        match folders.iter_mut().rev().find(|(known, _)| *known == folder) {
+            Some((_, inside)) => inside.push((*index, rest)),
+            None => folders.push((folder, vec![(*index, rest)])),
+        }
+    }
+    let mut rows = Vec::new();
+    for (folder, mut inside) in folders {
+        let mut label = folder.to_owned();
+        while join
+            && let Some((next, _)) = inside[0].1.split_once('/')
+            && inside.iter().all(|(_, name)| name.split_once('/').is_some_and(|(folder, _)| folder == next))
+        {
+            label.push('/');
+            label.push_str(next);
+            for (_, name) in &mut inside {
+                *name = &name[next.len() + 1..];
+            }
+        }
+        let key = format!("{key}/{label}");
+        let is_open = open(&key);
+        rows.push(Tree { depth, label, item: TreeItem::Folder { key: key.clone(), open: is_open, count: inside.len() } });
+        if is_open {
+            rows.extend(tree(&inside, join, &key, depth + 1, open));
+        }
+    }
+    rows.extend(leaves);
+    rows
+}
+
+/// The leaf that stands for HEAD.
+const HEAD_LEAF: usize = usize::MAX;
+
+pub(super) struct BranchesPane {
+    pub(super) focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    rows: Vec<Tree>,
+    collapsed: HashSet<String>,
+    /// The selected row's reference by its full name, or a folder's key.
+    selected: Option<String>,
+    favorites: HashSet<String>,
+}
+
+impl BranchesPane {
+    pub(super) fn new(cx: &mut gpui::App) -> Self {
+        BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), collapsed: HashSet::new(), selected: None, favorites: HashSet::new() }
+    }
+
+    #[cfg(test)]
+    pub(super) fn labels(&self) -> Vec<&str> {
+        self.rows.iter().map(|row| row.label.as_str()).collect()
+    }
+}
+
+impl GitWindow {
+    /// Puts the rows together again, after the references, the search, the favorites or a folder changed.
+    pub(super) fn build_branches(&mut self) {
+        let wanted = self.branches_search.input.value.trim().to_lowercase();
+        let searching = !wanted.is_empty();
+        let pane = &self.branches;
+        let matches = |name: &str| !searching || name.to_lowercase().contains(&wanted);
+        let open = |key: &str| searching || !pane.collapsed.contains(key);
+        let mut rows = Vec::new();
+        if self.refs.head.is_some() && matches("head") {
+            let label = if self.refs.branch.is_some() { "HEAD (Current Branch)" } else { "HEAD (Detached)" };
+            rows.push(Tree { depth: 0, label: label.to_owned(), item: TreeItem::Leaf(HEAD_LEAF) });
+        }
+        for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote), ("Tags", RefKind::Tag)] {
+            let names: Vec<(usize, &str)> = self.refs.refs.iter().enumerate().filter(|(_, reference)| reference.kind == kind && matches(reference.short())).map(|(index, reference)| (index, reference.short())).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let is_open = open(title);
+            rows.push(Tree { depth: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count: names.len() } });
+            if !is_open {
+                continue;
+            }
+            let is_favorite = |index: usize| {
+                let name = &self.refs.refs[index].name;
+                pane.favorites.contains(name) || self.refs.branch.as_ref() == Some(name)
+            };
+            let (favorites, others): (Vec<_>, Vec<_>) = names.into_iter().partition(|(index, _)| is_favorite(*index));
+            rows.extend(favorites.into_iter().map(|(index, name)| Tree { depth: 1, label: name.to_owned(), item: TreeItem::Leaf(index) }));
+            rows.extend(tree(&others, false, title, 1, &open));
+        }
+        self.branches.rows = rows;
+    }
+
+    fn row_name(&self, row: usize) -> Option<&str> {
+        match &self.branches.rows.get(row)?.item {
+            TreeItem::Folder { key, .. } => Some(key),
+            TreeItem::Leaf(HEAD_LEAF) => Some("HEAD"),
+            TreeItem::Leaf(index) => Some(&self.refs.refs[*index].name),
+        }
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        let selected = self.branches.selected.as_deref()?;
+        (0..self.branches.rows.len()).find(|row| self.row_name(*row) == Some(selected))
+    }
+
+    /// The selected branch or tag by its full name; HEAD is the current branch.
+    pub(super) fn selected_reference(&self) -> Option<String> {
+        match self.branches.selected.as_deref()? {
+            "HEAD" => self.refs.branch.clone(),
+            name => self.refs.get(name).map(|reference| reference.name.clone()),
+        }
+    }
+}
+
+impl Workbench {
+    pub(super) fn load_favorite_branches(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(FAVORITES_KEY).and_then(|stored| serde_json::from_str(stored).ok());
+        self.git.branches.favorites = stored.unwrap_or_default();
+    }
+
+    pub(super) fn toggle_favorite_branch(&mut self, name: &str, cx: &mut Context<Self>) {
+        let favorites = &mut self.git.branches.favorites;
+        if !favorites.remove(name) {
+            favorites.insert(name.to_owned());
+        }
+        let mut names: Vec<&String> = favorites.iter().collect();
+        names.sort_unstable();
+        self.workspace_storage.lock().unwrap().set(FAVORITES_KEY, serde_json::json!(names).to_string());
+        self.git.build_branches();
+        cx.notify();
+    }
+
+    /// The narrow toolbar at the window's left edge; without the branches pane only the button that shows it.
+    pub(super) fn branches_toolbar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let shown = self.git.options.branches;
+        let bar = self.action_bar(BRANCHES_BAR, true, div(), cx).debug_selector(|| "git-branches-toolbar".into()).w(px(TOOLBAR_WIDTH)).h_full().flex_none().flex().flex_col().items_center().pt(px(5.)).overflow_hidden().border_r_1().border_color(self.git_line());
+        let toggle = |icon: &str, title: &'static str, cx: &mut Context<Self>| self.git_button(BRANCHES_BAR, "git-branches-toggle", icon, title, (true, false), cx, |workbench, _, cx| workbench.show_branches_pane(!workbench.git.options.branches, cx));
+        if !shown {
+            return Some(bar.child(toggle("chevron-right", "Show Branches", cx)));
+        }
+        let idle = self.git.busy.is_none() && self.git.repository.is_some();
+        let selected = self.git.selected_reference();
+        let reference = selected.as_deref().and_then(|name| self.git.refs.get(name));
+        let is_current = selected.is_some() && selected == self.git.refs.branch;
+        let has = reference.is_some();
+        let can_update = reference.is_some_and(|reference| reference.upstream.is_some());
+        let favorite = selected.as_ref().is_some_and(|name| self.git.branches.favorites.contains(name));
+        let separator = || div().w(px(20.)).h(px(1.)).my(px(4.)).flex_none().bg(self.git_line());
+        type Act = fn(&mut Workbench, String, &mut Window, &mut Context<Workbench>);
+        let button = |id: &'static str, icon: &str, title: &'static str, state: (bool, bool), cx: &mut Context<Self>, act: Act| {
+            self.git_button(BRANCHES_BAR, id, icon, title, state, cx, move |workbench, window, cx| {
+                if let Some(name) = workbench.git.selected_reference() {
+                    act(workbench, name, window, cx);
+                }
+            })
+        };
+        Some(
+            bar.child(toggle("chevron-left", "Hide Branches", cx))
+                .child(separator())
+                .child(self.git_button(BRANCHES_BAR, "git-branch-new", "add", "New Branch...", (idle && self.git.refs.head.is_some(), false), cx, |workbench, window, cx| {
+                    let start = workbench.git.selected_reference().and_then(|name| workbench.git.refs.get(&name).map(|reference| (reference.id, reference.short().to_owned())));
+                    let start = start.or_else(|| workbench.git.refs.head.map(|head| (head, "HEAD".to_owned())));
+                    if let Some((id, from)) = start {
+                        workbench.new_git_branch(id, &from, window, cx);
+                    }
+                }))
+                .child(button("git-branch-update", "arrow-down", "Update Selected", (idle && can_update, false), cx, |workbench, name, window, cx| workbench.update_git_branch(name, window, cx)))
+                .child(button("git-branch-delete", "trash", "Delete Branch or Tag...", (idle && has && !is_current, false), cx, |workbench, name, window, cx| workbench.delete_git_reference(name, window, cx)))
+                .child(button("git-branch-compare", "compare-changes", "Compare with Current", (has && !is_current, false), cx, |workbench, name, _, cx| workbench.compare_git_branch(name, cx)))
+                .child(self.git_button(BRANCHES_BAR, "git-fetch", "repo-fetch", "Fetch All Remotes", (idle && !self.git.refs.remotes.is_empty(), false), cx, |workbench, window, cx| workbench.fetch_git_remotes(window, cx)))
+                .child(button("git-branch-favorite", if favorite { "star-full" } else { "star-empty" }, "Mark or Unmark as Favorite", (has, favorite), cx, |workbench, name, _, cx| workbench.toggle_favorite_branch(&name, cx)))
+                .child(button("git-branch-navigate", "target", "Navigate Log to Selected Branch Head", (has, false), cx, |workbench, name, _, cx| {
+                    if let Some(id) = workbench.git.refs.get(&name).map(|reference| reference.id) {
+                        workbench.reveal_commit(id, cx);
+                    }
+                }))
+                .child(separator())
+                .child(self.git_button(BRANCHES_BAR, "git-branches-expand", "expand-all", "Expand All", (true, false), cx, |workbench, _, cx| workbench.fold_branches(false, cx)))
+                .child(self.git_button(BRANCHES_BAR, "git-branches-collapse", "collapse-all", "Collapse All", (true, false), cx, |workbench, _, cx| workbench.fold_branches(true, cx))),
+        )
+    }
+
+    fn fold_branches(&mut self, collapse: bool, cx: &mut Context<Self>) {
+        self.git.branches.collapsed.clear();
+        self.git.build_branches();
+        if collapse {
+            let folders = self.git.branches.rows.iter().filter_map(|row| if let TreeItem::Folder { key, .. } = &row.item { Some(key.clone()) } else { None });
+            self.git.branches.collapsed = folders.collect();
+            self.git.build_branches();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn branches_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let search = div().flex_none().p(px(4.)).pb(px(6.)).debug_selector(|| "git-branches-search".into()).child(self.git_search(GitField::Branches, "Branch or tag", Vec::new(), window, cx));
+        let pane = div().h_full().min_w_0().flex().flex_col().child(search);
+        let rows = self.git.branches.rows.len();
+        if rows == 0 {
+            return pane.child(self.git_message(if self.git.branches_search.input.value.trim().is_empty() { "" } else { "No matching branches or tags" }));
+        }
+        let focused = self.git.branches.focus.is_focused(window);
+        let list = uniform_list("git-branch-rows", rows, cx.processor(move |workbench, range: Range<usize>, _, cx| range.map(|row| workbench.branch_row(row, focused, cx)).collect::<Vec<_>>())).track_scroll(&self.git.branches.scroll).size_full();
+        let handle = self.git.branches.scroll.0.borrow().base_handle.clone();
+        let tree = div()
+            .id("git-branches")
+            .debug_selector(|| "git-branches".into())
+            .role(Role::Tree)
+            .aria_label("Branches")
+            .track_focus(&self.git.branches.focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "f10" && event.keystroke.modifiers.shift && let (Some(row), Some(name)) = (workbench.git.selected_row(), workbench.git.selected_reference()) {
+                    cx.stop_propagation();
+                    let list = workbench.git.branches.scroll.0.borrow().base_handle.clone();
+                    let top = list.bounds().origin.y + list.offset().y + px(TREE_ROW * row as f32);
+                    workbench.show_branch_menu(name, Bounds::new(point(list.bounds().origin.x + px(40.), top), gpui::size(px(0.), px(TREE_ROW))), window, cx);
+                }
+            }))
+            .child(list)
+            .children(self.high_contrast_list_outline(focused, self.git.branches.selected.is_some()))
+            .child(self.scrollable_layer("git-branches", &handle, cx));
+        pane.child(tree)
+    }
+
+    fn branch_row(&self, row: usize, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        let git = &self.git;
+        let (Some(entry), Some(name)) = (git.branches.rows.get(row), git.row_name(row)) else { return div().into_any_element() };
+        let foreground = self.color("foreground");
+        let selected = git.branches.selected.as_deref() == Some(name);
+        let frame = self.git_tree_row("git-branch", row, entry.depth, selected, list_focused).role(Role::TreeItem);
+        let name = name.to_owned();
+        let label = div().ml(px(4.)).min_w_0().truncate().child(entry.label.clone());
+        let twistie = |icon: Option<&str>| match icon {
+            Some(icon) => self.icon(icon, 18., 14., foreground),
+            None => div().w(px(18.)).flex_none(),
+        };
+        let frame = match &entry.item {
+            TreeItem::Folder { open, .. } => {
+                let folder = (entry.depth > 0).then(|| self.icon("folder", 16., 16., foreground));
+                frame.aria_label(entry.label.clone()).aria_expanded(*open).child(twistie(Some(if *open { "chevron-down" } else { "chevron-right" }))).children(folder).child(label)
+            }
+            TreeItem::Leaf(HEAD_LEAF) => frame.aria_label(entry.label.clone()).child(twistie(None)).child(label),
+            TreeItem::Leaf(index) => {
+                let reference = &git.refs.refs[*index];
+                let current = git.refs.branch.as_ref() == Some(&reference.name);
+                let (icon, color) = match (current, git.branches.favorites.contains(&reference.name), reference.kind) {
+                    (true, ..) => ("tag", self.color("charts.yellow")),
+                    (_, true, _) => ("star-full", self.color("charts.yellow")),
+                    (.., RefKind::Tag) => ("tag", foreground),
+                    _ => ("git-branch", foreground),
+                };
+                let tracking = git.tracking.get(&reference.name).copied().unwrap_or_default();
+                let count = |icon: &str, count: u32, color: &str| (count > 0).then(|| div().ml(px(8.)).flex_none().flex().items_center().text_size(px(12.)).text_color(self.color(color)).child(self.icon(icon, 14., 12., self.color(color))).child(count.to_string()));
+                let mut aria = reference.short().to_owned();
+                for (number, word) in [(tracking.incoming, "incoming"), (tracking.outgoing, "outgoing")].into_iter().filter(|(number, _)| *number > 0) {
+                    aria.push_str(&format!(", {number} {word}"));
+                }
+                frame
+                    .aria_label(aria)
+                    .child(twistie(None))
+                    .child(self.icon(icon, 16., 15., color))
+                    .child(label)
+                    .children(count("arrow-small-down", tracking.incoming, "charts.blue"))
+                    .children(count("arrow-small-up", tracking.outgoing, "charts.green"))
+                    .children(tracking.gone.then(|| div().ml(px(8.)).flex_none().text_size(px(12.)).text_color(self.color("descriptionForeground")).child("upstream is gone")))
+            }
+        };
+        let folder = matches!(entry.item, TreeItem::Folder { .. });
+        let menu_name = name.clone();
+        frame
+            .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+                workbench.git.branches.selected = Some(name.clone());
+                window.focus(&workbench.git.branches.focus.clone(), cx);
+                match (folder, event.click_count()) {
+                    (true, _) => workbench.toggle_branch_folder(&name, cx),
+                    (false, 2) => workbench.show_branch_in_log(&name, cx),
+                    _ => {}
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.git.branches.selected = Some(menu_name.clone());
+                window.focus(&workbench.git.branches.focus.clone(), cx);
+                if let Some(name) = workbench.git.selected_reference() {
+                    workbench.show_branch_menu(name, Bounds::new(event.position, Default::default()), window, cx);
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn toggle_branch_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.git.branches.collapsed.remove(key) {
+            self.git.branches.collapsed.insert(key.to_owned());
+        }
+        self.git.build_branches();
+        cx.notify();
+    }
+
+    pub(super) fn show_branch_in_log(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        self.filter_git_log(|filter| filter.revisions = Revisions::Refs(vec![name]), cx);
+    }
+
+    /// The commits of `name` that the current branch does not have.
+    pub(super) fn compare_git_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        self.filter_git_log(|filter| filter.revisions = Revisions::Compare { base: "HEAD".into(), head: name }, cx);
+    }
+
+    pub(super) fn branches_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let row = self.git.selected_row();
+        let page = (f32::from(self.git.branches.scroll.0.borrow().base_handle.bounds().size.height) / TREE_ROW).floor().max(1.) as usize;
+        if let Some(target) = list_target(id, row, self.git.branches.rows.len(), page) {
+            self.git.branches.selected = self.git.row_name(target).map(str::to_owned);
+            self.git.branches.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+            cx.notify();
+            return true;
+        }
+        let Some(entry) = row.and_then(|row| self.git.branches.rows.get(row)).cloned() else { return true };
+        match (id, entry.item) {
+            ("list.select" | "list.toggleExpand", TreeItem::Folder { key, .. }) | ("list.expand", TreeItem::Folder { key, open: false, .. }) | ("list.collapse", TreeItem::Folder { key, open: true, .. }) => self.toggle_branch_folder(&key, cx),
+            ("list.select", TreeItem::Leaf(_)) => {
+                if let Some(name) = self.git.branches.selected.clone() {
+                    self.show_branch_in_log(&name, cx);
+                }
+            }
+            ("list.collapse", _) => {
+                // To the folder it is in.
+                let parent = row.and_then(|row| (0..row).rev().find(|above| self.git.branches.rows[*above].depth < entry.depth));
+                if let Some(parent) = parent {
+                    self.git.branches.selected = self.git.row_name(parent).map(str::to_owned);
+                    self.git.branches.scroll.scroll_to_item(parent, ScrollStrategy::Nearest);
+                }
+            }
+            ("list.clear", _) => self.git.branches.selected = None,
+            _ => {}
+        }
+        let _ = window;
+        cx.notify();
+        true
+    }
+
+    /// The menu of a branch or tag, `name` its full name.
+    fn show_branch_menu(&mut self, name: String, anchor: Bounds<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reference) = self.git.refs.get(&name).cloned() else { return };
+        let idle = self.git.busy.is_none();
+        let current = self.git.refs.branch.clone();
+        let is_current = current.as_ref() == Some(&name);
+        let on = current.as_deref().map(crate::git_log::short_name).unwrap_or("HEAD").to_owned();
+        let short = reference.short().to_owned();
+        let local = reference.kind == RefKind::Local;
+        type Act = fn(&mut Workbench, String, &mut Window, &mut Context<Workbench>);
+        let item = |title: String, enabled: bool, act: Act| {
+            let name = name.clone();
+            Some(MenuItem::new(title, move |workbench, window, cx| act(workbench, name.clone(), window, cx)).enabled(enabled))
+        };
+        let (id, from) = (reference.id, short.clone());
+        let mut items = Vec::new();
+        items.extend((!is_current).then(|| item("Checkout".into(), idle, |workbench, name, window, cx| workbench.check_out_git_reference(name, window, cx))));
+        items.push(Some(MenuItem::new(format!("New Branch from '{short}'..."), move |workbench, window, cx| workbench.new_git_branch(id, &from, window, cx)).enabled(idle)));
+        if !is_current {
+            if reference.kind != RefKind::Tag {
+                items.push(item(format!("Checkout and Rebase onto '{on}'"), idle && current.is_some(), |workbench, name, window, cx| workbench.check_out_and_rebase_git_branch(name, window, cx)));
+            }
+            items.push(None);
+            items.push(item(format!("Compare with '{on}'"), true, |workbench, name, _, cx| workbench.compare_git_branch(name, cx)));
+        }
+        items.push(item("Show in Log".into(), true, |workbench, name, _, cx| workbench.show_branch_in_log(&name, cx)));
+        items.push(item("Show Diff with Working Tree".into(), true, |workbench, name, window, cx| {
+            if let Some(id) = workbench.git.refs.get(&name).map(|reference| reference.id) {
+                workbench.compare_commit_with_local(id, crate::git_log::short_name(&name).to_owned(), window, cx);
+            }
+        }));
+        if !is_current {
+            items.push(None);
+            items.push(item(format!("Rebase '{on}' onto '{short}'"), idle && current.is_some(), |workbench, name, window, cx| workbench.rebase_git_branch_onto(name, window, cx)));
+            items.push(item(format!("Merge '{short}' into '{on}'"), idle, |workbench, name, window, cx| workbench.merge_git_branch(name, window, cx)));
+        }
+        if local {
+            items.push(None);
+            items.push(item("Update".into(), idle && reference.upstream.is_some(), |workbench, name, window, cx| workbench.update_git_branch(name, window, cx)));
+            items.push(item("Push...".into(), idle && !self.git.refs.remotes.is_empty(), |workbench, name, window, cx| workbench.push_git_branch(name, None, window, cx)));
+            items.push(None);
+            items.push(item("Rename...".into(), idle, |workbench, name, window, cx| workbench.rename_git_branch(name, window, cx)));
+        }
+        if !is_current {
+            items.push(item("Delete...".into(), idle, |workbench, name, window, cx| workbench.delete_git_reference(name, window, cx)));
+        }
+        items.push(None);
+        let favorite = self.git.branches.favorites.contains(&name);
+        items.push(item(if favorite { "Unmark as Favorite" } else { "Mark as Favorite" }.into(), true, |workbench, name, _, cx| workbench.toggle_favorite_branch(&name, cx)));
+        self.show_git_menu(items, anchor, window, cx);
+    }
+}

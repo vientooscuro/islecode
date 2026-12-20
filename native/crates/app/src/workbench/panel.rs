@@ -501,6 +501,10 @@ impl Workbench {
             let line = (self.panel.bar_end_insert.as_ref().is_some_and(|(bar, key, before)| *bar == tabs_bar && key == OVERFLOW_ITEM && !before) && cx.has_active_drag()).then(|| self.bar_insert_line(tabs_bar, part, false));
             tabs.push(self.action_bar_item(tabs_bar, OVERFLOW_ITEM, self.panel_overflow_action(part, overflowing, cx), cx).children(line).into_any_element());
         }
+        // The Git tool window has tabs of its own; the stripe switches the panel's views.
+        if part == Part::Panel && active == Some(super::git_log_view::GIT_CONTAINER) && self.islands_design() {
+            tabs = self.git_window_tabs(cx);
+        }
         let drop_feedback = active.is_none() && self.panel.drop_target == Some(part) && cx.has_active_drag();
         let (content, view_actions) = match active {
             Some(container) => self.panel_container_content(container, window, cx),

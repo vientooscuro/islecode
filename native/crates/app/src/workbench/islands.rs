@@ -8,7 +8,6 @@ use super::activity::BadgeContent;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part, Position};
 use super::part_navigation::FocusPart;
-use super::view_panes::SCM_HISTORY_VIEW;
 use super::{ACTIVITY_ITEM_GROUP, Workbench};
 use crate::commands::Outcome;
 use crate::theme::{color_mix, make_opaque};
@@ -57,12 +56,12 @@ pub(super) struct StripeButton {
 }
 
 /// The stripe's bottom buttons: command, icon, title, panel container and the command whose keybinding shows.
-const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 3] = [
+const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 4] = [
     ("rscode.toolWindow.run", "run", "Run", super::debug_console::DEBUG_PANEL_ID, "workbench.debug.action.toggleRepl"),
     ("rscode.toolWindow.terminal", "terminal", "Terminal", super::terminal_view::TERMINAL_VIEW_ID, "workbench.action.terminal.toggleTerminal"),
     ("rscode.toolWindow.problems", "warning", "Problems", super::problems_view::MARKERS_CONTAINER_ID, "workbench.actions.view.problems"),
+    ("rscode.toolWindow.git", "git-branch", "Git", super::git_log_view::GIT_CONTAINER, "rscode.toolWindow.git"),
 ];
-const GIT_COMMAND: &str = "rscode.toolWindow.git";
 
 /// FNV-1a: the same name has the same color in every window and version.
 fn project_color(name: &str) -> Rgba {
@@ -120,19 +119,6 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        self.commands.register(GIT_COMMAND, |workbench, _, window, cx| {
-            let Some(view) = workbench.movable_view(SCM_HISTORY_VIEW) else { return Outcome::done() };
-            let part = workbench.container_location(workbench.view_container(&view));
-            if part == Part::SideBar {
-                // The Git tool window is the Graph at the bottom; Reset Location puts it back in Source Control.
-                workbench.drop_view_on_location(SCM_HISTORY_VIEW, Part::Panel, None, cx);
-            } else if workbench.is_view_visible(SCM_HISTORY_VIEW) {
-                workbench.set_part_hidden(part, true, cx);
-            } else {
-                return workbench.execute_command("workbench.scm.history.focus", Vec::new(), window, cx);
-            }
-            Outcome::done()
-        });
     }
 
     /// The traffic lights center in the title bar of the design; upstream's sit 10px from the corner.
@@ -289,12 +275,6 @@ impl Workbench {
                 continue;
             }
             let button = StripeButton { icon, title, command, keybinding, state: state(self.panel_view_visible(container), part), badge: self.panel_container_badge(container) };
-            buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
-        }
-        if let Some(view) = self.movable_view(SCM_HISTORY_VIEW).filter(|view| self.movable_view_shown(view, &self.view_when_context())) {
-            let part = self.container_location(self.view_container(&view));
-            let open = part != Part::SideBar && self.is_view_visible(SCM_HISTORY_VIEW);
-            let button = StripeButton { icon: "git-branch", title: "Git", command: GIT_COMMAND, keybinding: GIT_COMMAND, state: state(open, part), badge: None };
             buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
         }
         let stripe = div()
