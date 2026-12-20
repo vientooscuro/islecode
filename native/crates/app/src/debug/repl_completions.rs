@@ -5,6 +5,19 @@ use std::ops::Range;
 
 use crate::editor::{char_column, utf16_column};
 
+/// `CompletionsArguments`: one-based line and UTF-16 column, unlike the response's absolute offsets.
+pub fn completion_position(text: &str, cursor: usize) -> (usize, usize) {
+    text.chars().take(cursor).fold((1, 1), |(line, column), ch| match ch {
+        '\n' => (line + 1, 1),
+        _ => (line, column + ch.len_utf16()),
+    })
+}
+
+/// The snippet placeholder is a UTF-16 range within the inserted text.
+pub fn completion_selection(text: &str, start: u64, length: u64) -> Range<usize> {
+    char_column(text, start as usize)..char_column(text, start.saturating_add(length) as usize)
+}
+
 /// `getReplCompletionRange`: the range a DAP completion item replaces, or `None` when it is not a single range on the
 /// cursor's line starting at or before the cursor. It always reaches the cursor, as the suggest widget replaces the
 /// typed prefix.
@@ -17,7 +30,7 @@ pub fn completion_range(text: &str, cursor: usize, start: Option<u64>, length: O
         return Some(line.start + char_column(&line_text, column.saturating_sub(length))..cursor);
     };
     let start_char = char_column(text, start as usize);
-    let end_char = char_column(text, start as usize + length);
+    let end_char = char_column(text, (start as usize).saturating_add(length));
     if !line.contains_or_ends(start_char) || !line.contains_or_ends(end_char) || start_char > cursor {
         return None;
     }
@@ -91,6 +104,13 @@ mod tests {
         assert_eq!(completion_range("foo.bar", 7, None, None), Some(7..7));
         // UTF-16 units: the emoji is two of them, one char.
         assert_eq!(completion_range("\u{1F600}.ab", 4, Some(3), Some(2)), Some(2..4));
+    }
+
+    #[test]
+    fn dap_columns_and_placeholders_count_utf16_units() {
+        assert_eq!(completion_position("abc\n🌊.ab", 7), (2, 5));
+        assert_eq!(completion_selection("🌊(café)", 3, 4), 2..6);
+        assert_eq!(completion_selection("🌊", 2, u64::MAX), 1..1);
     }
 
     #[test]

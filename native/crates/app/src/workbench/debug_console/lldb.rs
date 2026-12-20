@@ -22,7 +22,7 @@ pub(super) use inspector::Row;
 pub(super) use tree::Trees;
 
 pub(in crate::workbench) const TOOLBAR: &str = "lldb-toolbar";
-const INSERTIONS: &[(&str, &str)] = &[
+pub(super) const INSERTIONS: &[(&str, &str)] = &[
     ("po ", "Print Object Description"),
     ("p ", "Print Expression"),
     ("frame variable", "Show Local Variables"),
