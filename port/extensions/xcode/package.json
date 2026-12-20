@@ -4,7 +4,8 @@
 	"description": "Run bar, simulator debugging and Instruments for Xcode projects. Builds and runs through SweetPad.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "MIT",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"
 	},

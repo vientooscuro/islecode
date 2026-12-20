@@ -151,7 +151,7 @@ function Page() {
             <a href={latest} className="text-fg/70 underline-offset-3 hover:underline">
               All downloads
             </a>{" "}
-            · Free and open source, Apache-2.0. Extensions from Open VSX.
+            · Upstream RSCode downloads (Apache-2.0). Extensions from Open VSX.
           </p>
         </section>
 
@@ -164,7 +164,7 @@ function Page() {
           </p>
           <p>
             Same look, keyboard, mouse, settings and extension API, checked part by part against the
-            upstream source: 414 of 442 covered parts match VS Code 1:1. AI features, Microsoft
+            upstream source: 416 of 442 covered parts match VS Code 1:1. AI features, Microsoft
             services, telemetry and remote are left out on purpose.
           </p>
           <p>

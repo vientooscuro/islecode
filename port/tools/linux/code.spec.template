@@ -3,8 +3,8 @@ Version:  @@VERSION@@
 Release:  @@RELEASE@@
 Summary:  Visual Studio Code, rebuilt in Rust
 Group:    Development/Tools
-License:  Apache-2.0
-URL:      https://github.com/rokartur/rscode
+License:  LicenseRef-IsleCode-1.0 AND Apache-2.0 AND MIT
+URL:      https://github.com/vientooscuro/rscode
 Requires: @@DEPENDENCIES@@
 AutoReqProv: no
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeFolder, fakeVscodeSrc, stable } from './fixture.ts';
@@ -37,7 +37,10 @@ function build(product: Record<string, unknown> | null = stable, umask?: string)
 test.skipIf(skip)('the header names the package, its version, arch and dependencies, without Microsoft', () => {
 	const { code, query } = build();
 	expect(code).toBe(0);
-	expect(query('--qf', '%{NAME} %{VERSION} %{ARCH} %{LICENSE}')).toBe(`rscode 1.150.0.1 ${rpmArch} Apache-2.0`);
+	const appdata = readFileSync(join(import.meta.dir, 'code.appdata.xml'), 'utf8');
+	const license = appdata.match(/<project_license>([^<]+)<\/project_license>/)?.[1];
+	expect(license).toMatch(/^LicenseRef-/);
+	expect(query('--qf', '%{NAME} %{VERSION} %{ARCH} %{LICENSE}')).toBe(`rscode 1.150.0.1 ${rpmArch} ${license}`);
 	expect(query('--qf', '%{RELEASE}')).toMatch(/^\d+$/);
 	const requires = query('--requires').trim().split('\n');
 	expect(requires.some(dependency => dependency.startsWith('libc.so.6'))).toBe(true);

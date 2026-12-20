@@ -20,12 +20,17 @@ const root = join(import.meta.dir, '../../..');
 export async function buildProduct(platform: string = process.platform) {
 	const prerelease = process.env.PRERELEASE === '1';
 	const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
+	const commit = (await Bun.$`git rev-parse HEAD`.cwd(root).text()).trim();
+	const product = portProduct(platform);
+	const licenseUrl = product.licenseUrl.replace('/blob/main/', `/blob/${commit}/`);
 	return {
 		...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
-		...portProduct(platform),
+		...product,
+		licenseUrl,
+		serverLicenseUrl: licenseUrl,
 		version,
 		quality: prerelease ? 'insider' : 'stable',
-		commit: (await Bun.$`git rev-parse HEAD`.cwd(root).text()).trim(),
+		commit,
 		date: new Date().toISOString(),
 		...JSON.parse(process.env.PRODUCT ?? '{}'),
 	};
@@ -36,7 +41,9 @@ export async function buildProduct(platform: string = process.platform) {
 // On win32 the packages are real folders in a hoisted node_modules (copyHoisted): a zip and an Inno Setup installer
 // keep no symbolic links.
 export async function copyAppFiles(app: string, extensionsDir: string, platform: string, arch: string) {
-	cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
+	const manifest = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8'));
+	manifest.license = 'SEE LICENSE IN LICENSE.txt';
+	writeFileSync(join(app, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 	cpSync(join(root, 'out-exthost/bootstrap-exthost.js'), join(app, 'out-exthost/bootstrap-exthost.js'));
 	// The upstream files the workbench reads at runtime (accessibility_signals.rs, terminal_host.rs, webview_panels.rs, update_title_bar.rs).
 	for (const entry of [
@@ -126,7 +133,12 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	}
 	// The Open VSX ones ship their bundled node_modules.
 	for (const extension of portBuiltins(`${platform}-${arch}`)) {
-		copyFetchedBuiltin(extension, join(app, 'extensions', basename(extension)), `${platform}-${arch}`);
+		const target = join(app, 'extensions', basename(extension));
+		copyFetchedBuiltin(extension, target, `${platform}-${arch}`);
+		if (JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).license === 'LicenseRef-IsleCode-1.0') {
+			cpSync(join(root, 'LICENSE.txt'), join(target, 'LICENSE.txt'));
+			cpSync(join(root, 'NOTICE.txt'), join(target, 'NOTICE.txt'));
+		}
 	}
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;

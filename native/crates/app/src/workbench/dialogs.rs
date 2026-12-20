@@ -126,7 +126,8 @@ fn about_details((os_type, arch, release): &(String, String, String)) -> String 
         "Version: {0}\nCommit: {1}\nDate: {2}\nElectron: {3}\nElectronBuildId: {4}\nChromium: {5}\nNode.js: {6}\nV8: {7}\n@github/copilot: {8}\n@microsoft/copilot-sdk: {9}\nOS: {10}",
         &[&version, &commit, &date, unused, unused, unused, unused, unused, unused, unused, &os],
     );
-    details.lines().filter(|line| !line.contains(unused)).collect::<Vec<_>>().join("\n")
+    let details = details.lines().filter(|line| !line.contains(unused)).collect::<Vec<_>>().join("\n");
+    format!("{details}\nBased on IsleCode by vientooscuro (https://github.com/vientooscuro)")
 }
 
 #[cfg(test)]
@@ -141,12 +142,13 @@ mod tests {
         let release = crate::product::get("release").as_u64().unwrap();
         let version = format!("1.151.0.{release}");
         assert_eq!(lines[0], format!("Version: {version}"));
-        assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0"]);
+        let credit = "Based on IsleCode by vientooscuro (https://github.com/vientooscuro)";
+        assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0", credit]);
         let _pack = crate::nls::test_pack::set(serde_json::json!({
             "vs/platform/dialogs/electron-browser/dialog": { "aboutDetail": "System: {10}\nElectron: {3}\nWersja: {0}" }
         }));
         let localized = about_details(&("Test OS".into(), "test-arch".into(), "1.0".into()));
-        assert_eq!(localized, format!("System: Test OS test-arch 1.0\nWersja: {version}"));
+        assert_eq!(localized, format!("System: Test OS test-arch 1.0\nWersja: {version}\n{credit}"));
     }
 
     #[cfg(unix)]

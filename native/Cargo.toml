@@ -6,7 +6,9 @@ exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"
+# Unmodified RSCode crates keep Apache-2.0.
 license = "Apache-2.0"
+license-file = "../LICENSE.txt"
 
 # The memory safety gates of docs/memory-safety.md (unsafe_op_in_unsafe_fn, undocumented_unsafe_blocks) and the lints
 # that catch what agents leave behind. rustc checks the rust lints on every build; the clippy ones need

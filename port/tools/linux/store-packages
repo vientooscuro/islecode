@@ -41,7 +41,7 @@ try {
 version: '${version}'
 summary: Native code editor built with Rust and GPUI
 description: RSCode runs Visual Studio Code extensions on Bun.
-license: Apache-2.0
+license: Proprietary
 base: core24
 grade: ${insider ? 'devel' : 'stable'}
 confinement: classic

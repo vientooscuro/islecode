@@ -25,6 +25,7 @@ for (const insider of [false, true]) {
 			const snap = await Bun.$`unsquashfs -cat ${base}.snap meta/snap.yaml`.text();
 			expect(snap).toContain(`version: '${version}'`);
 			expect(snap).toContain(`grade: ${insider ? 'devel' : 'stable'}`);
+			expect(snap).toContain('license: Proprietary');
 			expect(snap).toContain('command: app/bin/rscode');
 			expect(await Bun.$`unsquashfs -cat ${base}.snap app/${file}`.json()).not.toHaveProperty('updateUrl');
 			const repo = join(dir, 'repo');

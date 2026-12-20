@@ -4,7 +4,8 @@
 	"description": "The Islands design: its color theme, window chrome, tool windows and semantic highlighting.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "MIT",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"
 	},

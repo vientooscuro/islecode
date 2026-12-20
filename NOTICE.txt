@@ -1,3 +1,9 @@
+Based on IsleCode by vientooscuro (https://github.com/vientooscuro)
+Copyright (c) 2026 vientooscuro
+IsleCode License 1.0 (LICENSE.txt)
+
+This fork modifies RSCode, including the Islands interface and Swift and Xcode support.
+
 RSCode
 Copyright (c) 2026 - present Artur Rok
 
