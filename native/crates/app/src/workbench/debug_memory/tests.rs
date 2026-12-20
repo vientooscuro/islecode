@@ -51,8 +51,13 @@ fn settled(outcome: Outcome) -> Result<Value, Value> {
 #[gpui::test]
 fn view_memory_forwards_the_focused_lldb_reference_only_while_stopped(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = stopped_session(cx, json!({ "supportsReadMemoryRequest": true }));
-    crate::workbench::islands::tests::set(&workbench, "rscode.design", json!("islands"), cx);
     workbench.update_in(cx, |wb, window, cx| {
+        {
+            let mut settings = wb.settings.lock().unwrap();
+            settings.configuration.has_workspace = true;
+            settings.configuration.workspace.set_value("rscode.design", json!("islands"));
+            settings.configuration.layers_changed();
+        }
         wb.commands.register("rscode.xcode.inspectMemory", |_, args, _, _| Outcome::Ready(Ok(Value::Array(args))));
         let session = &mut wb.debug.sessions[0];
         session.set_threads(&[json!({ "id": 1, "name": "main" })]);
