@@ -298,11 +298,10 @@ impl Workbench {
             ansi
         };
         if self.debug_console.find.open {
-            let matches = self.repl_find_highlights(text);
+            let matches = self.repl_find_bytes(text);
             if !matches.is_empty() {
-                let byte = |n| text.char_indices().nth(n).map_or(text.len(), |(index, _)| index);
                 let style = HighlightStyle { background_color: Some(self.color("editor.findMatchHighlightBackground").into()), font_weight: Some(FontWeight::BOLD), ..Default::default() };
-                styles = gpui::combine_highlights(styles, matches.into_iter().map(|range| (byte(range.start)..byte(range.end), style))).collect();
+                styles = gpui::combine_highlights(styles, matches.into_iter().map(|range| (range, style))).collect();
             }
         }
         StyledText::new(text.clone()).with_highlights(styles)
@@ -335,10 +334,49 @@ impl Workbench {
         if let Some(result) = result {
             // LLDB appends terminal line endings. Keep the untrimmed response for Copy.
             let text = result.value.trim_end_matches(['\r', '\n']);
-            if !text.is_empty() || result.error || result.variables_reference != 0 {
+            if !text.is_empty() {
                 group = group.child(line(Source::Result, text, result.error));
+            } else if let Some(summary) = empty_result_summary(result) {
+                // Metadata is a visual hint only. Never add a synthetic value to Copy or Find.
+                let (icon, color) = if result.error { ("error", view.panel.error) } else { ("symbol-object", view.panel.comment) };
+                group = group.child(div().flex().items_center().gap(px(5.)).text_color(color)
+                    .child(self.icon(icon, 16., 16., color)).child(summary));
             }
         }
         group
+    }
+}
+
+fn empty_result_summary(result: &Variable) -> Option<String> {
+    if result.error {
+        return Some("Evaluation failed".into());
+    }
+    if result.variables_reference <= 0 {
+        return None;
+    }
+    let ty = result.type_name.as_deref().filter(|name| !name.trim().is_empty()).unwrap_or("Object");
+    let count = match (result.indexed_variables, result.named_variables) {
+        (Some(items), None) | (None, Some(items)) => items,
+        (Some(items), Some(named)) => items.saturating_add(named),
+        (None, None) => return Some(ty.into()),
+    };
+    let unit = if count == 1 { "item" } else { "items" };
+    Some(format!("{ty} · {count} {unit}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_lldb_containers_keep_their_type_and_child_counts_without_fake_output() {
+        let mut result = Variable::default();
+        assert_eq!(empty_result_summary(&result), None);
+        result.variables_reference = 42;
+        assert_eq!(empty_result_summary(&result).as_deref(), Some("Object"));
+        result.type_name = Some("[String]".into());
+        result.indexed_variables = Some(3);
+        assert_eq!(empty_result_summary(&result).as_deref(), Some("[String] · 3 items"));
+        assert!(result.value.is_empty());
     }
 }
