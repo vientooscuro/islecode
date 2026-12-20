@@ -1,0 +1,108 @@
+{
+ "fill": {
+  "linear-gradient": [
+   "srgb:0.36,0.20,0.62,1",
+   "srgb:0.07,0.08,0.20,1"
+  ],
+  "orientation": {
+   "start": {
+    "x": 0.5,
+    "y": 0
+   },
+   "stop": {
+    "x": 0.5,
+    "y": 1
+   }
+  }
+ },
+ "groups": [
+  {
+   "layers": [
+    {
+     "glass": false,
+     "image-name": "prompt.svg",
+     "name": "prompt"
+    }
+   ],
+   "shadow": {
+    "kind": "layer-color",
+    "opacity": 0.5
+   },
+   "translucency": {
+    "enabled": true,
+    "value": 0.35
+   }
+  },
+  {
+   "layers": [
+    {
+     "glass": true,
+     "image-name": "palm.svg",
+     "name": "palm"
+    }
+   ],
+   "shadow": {
+    "kind": "layer-color",
+    "opacity": 0.5
+   },
+   "translucency": {
+    "enabled": true,
+    "value": 0.35
+   }
+  },
+  {
+   "layers": [
+    {
+     "glass": true,
+     "image-name": "isle.svg",
+     "name": "isle"
+    }
+   ],
+   "shadow": {
+    "kind": "layer-color",
+    "opacity": 0.5
+   },
+   "translucency": {
+    "enabled": true,
+    "value": 0.35
+   }
+  },
+  {
+   "layers": [
+    {
+     "glass": true,
+     "image-name": "trunk.svg",
+     "name": "trunk"
+    }
+   ],
+   "shadow": {
+    "kind": "layer-color",
+    "opacity": 0.5
+   },
+   "translucency": {
+    "enabled": true,
+    "value": 0.35
+   }
+  },
+  {
+   "layers": [
+    {
+     "glass": true,
+     "image-name": "sun.svg",
+     "name": "sun"
+    }
+   ],
+   "shadow": {
+    "kind": "layer-color",
+    "opacity": 0.5
+   },
+   "translucency": {
+    "enabled": true,
+    "value": 0.35
+   }
+  }
+ ],
+ "supported-platforms": {
+  "squares": "shared"
+ }
+}

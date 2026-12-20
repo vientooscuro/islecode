@@ -162,6 +162,11 @@ pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
     Ok((status, output.stdout[..split].to_vec()))
 }
 
+/// abstractUpdateService.ts `initialize`: a product without `updateUrl` never checks, whatever `update.mode` says.
+fn update_url(product: &Value) -> Result<&str, DisablementReason> {
+    product["updateUrl"].as_str().filter(|url| !url.is_empty()).ok_or(DisablementReason::MissingConfiguration)
+}
+
 /// What a check needs: product.json `updateUrl`, the running build and its bundle.
 #[derive(Clone)]
 struct Config {
@@ -180,7 +185,7 @@ struct Config {
 impl Config {
     fn current() -> Result<Config, DisablementReason> {
         let bundle = install::running_bundle().ok_or(DisablementReason::NotBuilt)?;
-        let update_url = crate::product::get("updateUrl").as_str().filter(|url| !url.is_empty()).ok_or(DisablementReason::MissingConfiguration)?;
+        let update_url = update_url(crate::product::all())?;
         let build = Build::current().ok_or(DisablementReason::MissingConfiguration)?;
         let platform = exthost::stores::CURRENT_TARGET_PLATFORM;
         // win32UpdateType.ts: the setup build's product.json names its `target`, the archive's none.

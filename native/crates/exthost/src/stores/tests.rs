@@ -108,7 +108,7 @@ fn duplicate_and_invalid_stores_are_ignored_and_reported() {
 /// Owner decision 1: Open VSX alone, enabled, in both copies of the default.
 #[test]
 fn the_product_stores_are_the_setting_default() {
-    let product: Value = serde_json::from_str(include_str!("../../../../../port/product.json")).unwrap();
+    let product = config::product::overlay();
     let registry = config::registry::Registry::core();
     let property = registry.property(SETTING).expect("extensions.stores is registered");
     assert_eq!(property.schema["default"], product["extensionStores"]);

@@ -70,6 +70,7 @@ const HELP_CATEGORIES: [(char, &str); 4] = [('o', "Options"), ('e', "Extensions 
 
 const CLI_DATA_DIR: &str = "Directory where CLI metadata should be stored.";
 const USER_DATA_DIR: Opt = string("user-data-dir").cat('o').args(&["dir"]).desc("Specifies the directory that user data is kept in. Can be used to open multiple distinct instances of Code.");
+const EXTENSIONS_DIR: Opt = string("extensions-dir").deprecates(&["extensionHomePath"]).cat('e').args(&["dir"]).desc("Set the root path for extensions.");
 const PROFILE: &str = "Opens the provided folder or workspace with the given profile and associates the profile with the workspace. If the profile does not exist, a new empty one is created.";
 
 pub const CHAT_OPTIONS: &[Opt] = &[
@@ -114,7 +115,7 @@ pub const OPTIONS: &[Opt] = &[
     USER_DATA_DIR,
     string("profile").cat('o').args(&["profileName"]).desc(PROFILE),
     boolean("help").cat('o').alias("h").desc("Print usage."),
-    string("extensions-dir").deprecates(&["extensionHomePath"]).cat('e').args(&["dir"]).desc("Set the root path for extensions."),
+    EXTENSIONS_DIR,
     string("extensions-download-dir"),
     string("builtin-extensions-dir"),
     string("shared-data-dir"),
@@ -349,11 +350,21 @@ impl Reporter {
 
 /// `userDataPath.ts` reads the same parsed flag as the CLI, before startup creates a directory.
 pub(crate) fn user_data_dir(args: &[String]) -> Option<String> {
-    if !args.iter().any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir=")) {
+    early_value(args, &USER_DATA_DIR)
+}
+
+/// `--extensions-dir`, read as early.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn extensions_dir(args: &[String]) -> Option<String> {
+    early_value(args, &EXTENSIONS_DIR)
+}
+
+fn early_value(args: &[String], option: &Opt) -> Option<String> {
+    if !args.iter().any(|arg| arg.strip_prefix("--").and_then(|arg| arg.strip_prefix(option.id)).is_some_and(|rest| rest.is_empty() || rest.starts_with('='))) {
         return None;
     }
     let mut reporter = Reporter { warnings: Vec::new(), command: None };
-    parse_options(args, &[&USER_DATA_DIR], &mut reporter).string(USER_DATA_DIR.id).filter(|path| !path.is_empty()).map(str::to_owned)
+    parse_options(args, &[option], &mut reporter).string(option.id).filter(|path| !path.is_empty()).map(str::to_owned)
 }
 
 /// argvHelper.ts `parseAndValidate`: the parsed arguments and the warnings to print, or the `--goto` validation error.

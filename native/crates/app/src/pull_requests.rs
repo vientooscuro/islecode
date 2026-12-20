@@ -224,7 +224,7 @@ impl Connection for System {
 
     fn request(&self, call: &Call) -> Result<(u16, Vec<u8>), String> {
         let authorization = call.token.map(Token::authorization);
-        let mut headers = vec![("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", API_VERSION), ("User-Agent", "RSCode")];
+        let mut headers = vec![("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", API_VERSION), ("User-Agent", crate::product::name_short())];
         headers.extend(authorization.as_deref().map(|authorization| ("Authorization", authorization)));
         if call.body.is_some() {
             headers.push(("Content-Type", "application/json"));

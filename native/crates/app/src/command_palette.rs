@@ -294,7 +294,7 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         })
         .collect();
     // update.contribution.ts `ShowReleaseNotesAction` (f1), registered only with product.json `releaseNotesUrl`, which the reference has not.
-    if crate::product::get("releaseNotesUrl").is_string() {
+    if crate::product::release_notes_url().is_some() {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }

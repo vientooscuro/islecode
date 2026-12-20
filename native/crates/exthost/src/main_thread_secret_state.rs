@@ -1,6 +1,6 @@
 //! mainThreadSecretState.ts over the macOS Keychain. Upstream encrypts each secret with Electron safeStorage,
 //! whose key lives in the Keychain, and keeps it in application storage under `secret://<key>`. The port stores
-//! each secret as a generic password item instead: service `Code - OSS Secret Storage`, account the same
+//! each secret as a generic password item instead: service `config::product::credential_service`, account the same
 //! `{"extensionId","key"}` key, so the Keychain encrypts it and no key handling is needed here. On Linux each
 //! secret is a Secret Service item with the same `service` and `account` attributes (keytar's layout), on Windows a
 //! Credential Manager credential (windows.rs).
@@ -27,7 +27,11 @@ use std::io::Error as KeychainError;
 #[cfg(target_os = "windows")]
 mod windows;
 
-const SERVICE: &str = "Code - OSS Secret Storage";
+fn service() -> &'static str {
+    static SERVICE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| config::product::credential_service("Secret Storage"));
+    &SERVICE
+}
+
 /// errSecItemNotFound.
 #[cfg(target_os = "macos")]
 const ITEM_NOT_FOUND: i32 = -25300;
@@ -64,7 +68,7 @@ impl MainThreadSecretState {
 
     #[cfg(target_os = "windows")]
     pub fn keychain() -> Result<Self, KeychainError> {
-        Ok(MainThreadSecretState { secrets: Secrets::CredentialManager { service: SERVICE.to_owned() } })
+        Ok(MainThreadSecretState { secrets: Secrets::CredentialManager { service: service().to_owned() } })
     }
 
     pub fn in_memory() -> Self {
@@ -125,14 +129,14 @@ impl MainThreadSecretState {
         match &self.secrets {
             Secrets::Memory(secrets) => Ok(secrets.get(account).cloned()),
             #[cfg(target_os = "macos")]
-            Secrets::Keychain(keychain) => match keychain.find_generic_password(SERVICE, account) {
+            Secrets::Keychain(keychain) => match keychain.find_generic_password(service(), account) {
                 Ok((password, _)) => Ok(Some(String::from_utf8_lossy(&password).into_owned())),
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
                 Err(error) => Err(error),
             },
             #[cfg(target_os = "linux")]
             Secrets::Keyring(keyring) => {
-                let Some(item) = block_on(keyring.search_items(&[("service", SERVICE), ("account", account)]))?.into_iter().next() else { return Ok(None) };
+                let Some(item) = block_on(keyring.search_items(&[("service", service()), ("account", account)]))?.into_iter().next() else { return Ok(None) };
                 Ok(Some(String::from_utf8_lossy(&block_on(item.secret())?).into_owned()))
             }
             #[cfg(target_os = "windows")]
@@ -147,9 +151,9 @@ impl MainThreadSecretState {
                 Ok(())
             }
             #[cfg(target_os = "macos")]
-            Secrets::Keychain(keychain) => keychain.set_generic_password(SERVICE, account, value.as_bytes()),
+            Secrets::Keychain(keychain) => keychain.set_generic_password(service(), account, value.as_bytes()),
             #[cfg(target_os = "linux")]
-            Secrets::Keyring(keyring) => block_on(keyring.create_item(SERVICE, &[("service", SERVICE), ("account", account)], value, true)),
+            Secrets::Keyring(keyring) => block_on(keyring.create_item(service(), &[("service", service()), ("account", account)], value, true)),
             #[cfg(target_os = "windows")]
             Secrets::CredentialManager { service } => windows::set(service, account, value),
         }
@@ -160,7 +164,7 @@ impl MainThreadSecretState {
         match &mut self.secrets {
             Secrets::Memory(secrets) => Ok(secrets.remove(account).is_some()),
             #[cfg(target_os = "macos")]
-            Secrets::Keychain(keychain) => match keychain.find_generic_password(SERVICE, account) {
+            Secrets::Keychain(keychain) => match keychain.find_generic_password(service(), account) {
                 Ok((_, item)) => {
                     item.delete();
                     Ok(true)
@@ -170,7 +174,7 @@ impl MainThreadSecretState {
             },
             #[cfg(target_os = "linux")]
             Secrets::Keyring(keyring) => {
-                let items = block_on(keyring.search_items(&[("service", SERVICE), ("account", account)]))?;
+                let items = block_on(keyring.search_items(&[("service", service()), ("account", account)]))?;
                 for item in &items {
                     block_on(item.delete())?;
                 }
@@ -189,7 +193,7 @@ impl MainThreadSecretState {
             Secrets::Keyring(keyring) => keyring,
         };
         let mut accounts = Vec::new();
-        for item in block_on(keyring.search_items(&[("service", SERVICE)]))? {
+        for item in block_on(keyring.search_items(&[("service", service())]))? {
             accounts.extend(block_on(item.attributes())?.remove("account"));
         }
         Ok(accounts)
@@ -214,7 +218,7 @@ impl MainThreadSecretState {
         let found = ItemSearchOptions::new()
             .class(ItemClass::generic_password())
             .keychains(std::slice::from_ref(keychain))
-            .service(SERVICE)
+            .service(service())
             .load_attributes(true)
             .limit(Limit::All)
             .search();
