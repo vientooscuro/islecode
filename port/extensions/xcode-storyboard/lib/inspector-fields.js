@@ -159,6 +159,8 @@ const VALUES = new Set(['string', 'color', 'fontDescription', 'inset', 'directio
 function additionalFields(doc, entry, declared) {
 	const fields = [];
 	const known = new Map();
+	// ibtool rewrites both colors from the background, losing a distinct foreground.
+	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	for (const field of declared) {
 		const name = field.attr ?? field.key ?? field.childText;
 		const el = name && holderOf(entry.el, field);

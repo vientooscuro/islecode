@@ -8,7 +8,7 @@ const VIEW_TAGS = new Set([...VIEW_KINDS, 'tableViewCell', 'collectionViewCell',
 
 const { attr, child, childrenNamed, elements } = xml;
 
-const PLATFORMS = { 'iOS.CocoaTouch': 'ios', 'iOS.CocoaTouch.iPad': 'ios', 'watchKit': 'watchos', 'MacOSX.Cocoa': 'macos', 'tvOS.CocoaTouch': 'tvos' };
+const PLATFORMS = { 'iOS.CocoaTouch': 'ios', 'iOS.CocoaTouch.iPad': 'ios', 'watchKit': 'watchos', 'MacOSX.Cocoa': 'macos', 'tvOS.CocoaTouch': 'tvos', AppleTV: 'tvos' };
 // Elements whose children are objects of the scene or the document, never views of a hierarchy.
 const NON_VIEW = new Set(['connections', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'fontDescription', 'color', 'rect', 'autoresizingMask', 'state', 'point', 'size', 'inset', 'nil', 'string', 'attributedString', 'mutableData', 'accessibility', 'edgeInsets', 'directionalEdgeInsets', 'offsetWrapper']);
 
@@ -46,7 +46,7 @@ function openDocument(text) {
 		text,
 		xml: parsed,
 		root,
-		kind: type.endsWith('.Storyboard.XIB') ? 'storyboard' : 'xib',
+		kind: type.endsWith('.Storyboard.XIB') || type === 'com.apple.InterfaceBuilder.AppleTV.Storyboard' ? 'storyboard' : 'xib',
 		runtime,
 		platform: PLATFORMS[runtime] ?? (runtime.startsWith('iOS') ? 'ios' : 'other'),
 		toolsVersion: attr(root, 'toolsVersion'),
