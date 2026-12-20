@@ -219,7 +219,7 @@ fn an_inactive_console_cannot_evaluate_or_copy_through_the_focused_session(cx: &
         let mut ended = Session::new("ended".into(), 2, json!({}), json!({}), None, json!({}));
         ended.exited = true;
         wb.debug.inactive_sessions.push(ended);
-        wb.debug.repl.push(ReplElement::Evaluation { session_id: "ended".into(), input: "a".into(), result: Some(Variable { value: "saved".into(), ..Default::default() }) });
+        wb.debug.repl.push(ReplElement::Evaluation { id: crate::debug::session::next_repl_id(), session_id: "ended".into(), input: "a".into(), result: Some(Variable { value: "saved".into(), ..Default::default() }) });
         wb.select_repl("ended", window, cx);
         wb.debug_console.input.set_value("foo()".into());
         drop(wb.execute_command("repl.action.acceptInput", vec![], window, cx));

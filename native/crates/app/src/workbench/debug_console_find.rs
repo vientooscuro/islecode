@@ -7,6 +7,7 @@ use gpui::{Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseBut
 use serde_json::json;
 
 use super::Workbench;
+use super::debug_console::REPL_TEXTS;
 use super::debug_hover::FindQuery;
 use super::explorer_find::{INPUT_WIDTH, TreeFindLook, label_matches};
 use super::input_box_view::InputId;
@@ -51,6 +52,33 @@ fn expression_label(variable: &Variable) -> String {
     format!("{}\n{}", variable.name, variable.value)
 }
 
+/// Find returns ascending character offsets. Merge touching spans before advancing one UTF-8
+/// cursor so many small matches on a long backtrace never rescan its prefix.
+fn match_bytes(text: &str, mut matches: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    matches.retain(|range| !range.is_empty());
+    matches.dedup_by(|next, current| {
+        if next.start > current.end {
+            return false;
+        }
+        current.end = current.end.max(next.end);
+        true
+    });
+    let mut chars = text.chars();
+    let mut consumed = 0;
+    let mut byte = |offset| {
+        if offset > consumed {
+            chars.nth(offset - consumed - 1);
+            consumed = offset;
+        }
+        text.len() - chars.as_str().len()
+    };
+    for range in &mut matches {
+        *range = byte(range.start)..byte(range.end);
+    }
+    matches.retain(|range| !range.is_empty());
+    matches
+}
+
 impl Workbench {
     pub(super) fn repl_find_query(&self) -> Option<FindQuery> {
         let find = &self.debug_console.find;
@@ -79,6 +107,10 @@ impl Workbench {
         self.repl_find_query().and_then(|query| label_matches(&query.pattern, label, query.fuzzy)).unwrap_or_default()
     }
 
+    pub(super) fn repl_find_bytes(&self, label: &str) -> Vec<Range<usize>> {
+        match_bytes(label, self.repl_find_highlights(label))
+    }
+
     /// replViewer.ts `renderExpression`: the matches of `name\nvalue` that fall in the name.
     pub(super) fn repl_find_name_highlights(&self, variable: &Variable) -> Vec<Range<usize>> {
         let name_chars = variable.name.chars().count();
@@ -93,8 +125,7 @@ impl Workbench {
     /// `ReplEvaluationInputsRenderer`: the input as a `HighlightedLabel`.
     pub(super) fn repl_input_label(&self, input: &str) -> StyledText {
         let color = self.color("list.highlightForeground");
-        let byte = |chars: usize| input.char_indices().nth(chars).map_or(input.len(), |(byte, _)| byte);
-        let styles: Vec<_> = self.repl_find_highlights(input).into_iter().map(|range| (byte(range.start)..byte(range.end), HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
+        let styles = self.repl_find_bytes(input).into_iter().map(|range| (range, HighlightStyle { color: Some(color.into()), ..Default::default() }));
         StyledText::new(input.to_owned()).with_highlights(styles)
     }
 
@@ -119,6 +150,7 @@ impl Workbench {
         if !find.open {
             return;
         }
+        self.text_selection.collapse_in(REPL_TEXTS);
         find.open = false;
         find.previous_pattern = std::mem::take(&mut find.input.value);
         find.input = InputBox::default();
@@ -129,6 +161,7 @@ impl Workbench {
 
     /// `FindController.mode` and `matchType`.
     pub(super) fn toggle_repl_find(&mut self, mode: bool, cx: &mut Context<Self>) {
+        self.text_selection.collapse_in(REPL_TEXTS);
         match mode {
             true => self.debug_console.find.filter_mode = Some(!self.repl_find_filter_mode()),
             false => self.debug_console.find.fuzzy = Some(!self.repl_find_fuzzy()),
@@ -137,6 +170,7 @@ impl Workbench {
     }
 
     pub(super) fn edit_repl_find_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        self.text_selection.collapse_in(REPL_TEXTS);
         edit(&mut self.debug_console.find.input);
         cx.notify();
     }
@@ -185,5 +219,21 @@ impl Workbench {
         let widget = self.tree_find_widget(look, |workbench, window, cx| workbench.close_repl_find(window, cx), window, cx);
         // The console's mouse down focuses its input.
         Some(widget.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repl_matches_keep_multiline_utf8_boundaries_across_overlaps() {
+        let text = "α🙂\nété";
+        let ranges = match_bytes(text, vec![0..2, 1..3, 4..5, 5..12]);
+        assert_eq!(ranges.iter().map(|range| &text[range.clone()]).collect::<Vec<_>>(), ["α🙂\n", "té"]);
+        let text = "🍏x\n".repeat(4096);
+        let ranges = match_bytes(&text, (0..4096).map(|row| row * 3..row * 3 + 1).collect());
+        assert_eq!(ranges.len(), 4096);
+        assert!(ranges.iter().all(|range| &text[range.clone()] == "🍏"));
     }
 }
