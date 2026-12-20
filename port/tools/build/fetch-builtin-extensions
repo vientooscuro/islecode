@@ -138,6 +138,10 @@ own_index_folder() {
   patch_sweetpad "$1" "$2" sweetpad-index.js \
     "projectPath:($name\($name\.workspacePath,$name\.xcworkspace\)),(developerDir:[^{}()]*),derivedDataPath:($name\.derivedDataPath)," \
     'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),'
+  # buildApp restarts SourceKit on success. Capture the folder used by this build even if the settings have changed.
+  patch_sweetpad "$1" "$2" sweetpad-build.js \
+    "(async buildApp\($name,($name)\)\{let [^;]*,($name)=$name\(\{workspaceRoot:$name\.workspaceRoot\}\),$name=$name\(\`build\.arch\`\)[^;]*;.*\}finally\{$name\.flush\(\)\})(await $name\(\)\}async cleanCommand)" \
+    '\1await require(`./sweetpad-build.js`)(\2,\3,require(`vscode`).workspace.isTrusted);\4'
 }
 
 # SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests. Its

@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -68,7 +68,8 @@ const lookup = [
 // What it writes to bsp.json for the build server, and its test controller.
 const config = 'function jd(e){return{workspacePath:e.workspacePath,projectPath:Md(e.workspacePath,e.xcworkspace),developerDir:e.developerDir,scheme:e.scheme,configuration:e.configuration,destinationPlatform:e.destinationPlatform,derivedDataPath:e.derivedDataPath,logPath:Id(e.workspacePath),buildArgs:e.buildArgs}}\n';
 const manager = 'var Tw=class{controller;constructor(e){this.controller=f.tests.createTestController(`sweetpad`,`SweetPad`)}};\n';
-const rest = config + manager;
+const build = 'var Build=class{async buildApp(e,t){let n=0,r=0,i=wp({workspaceRoot:t.workspaceRoot}),a=V(`build.arch`);let m=e;try{await e.execute()}finally{m.flush()}await Jp()}async cleanCommand(){}};\n';
+const rest = config + manager + build;
 const dsn = 'this.dsn=`https://0a1b@o12.ingest.us.sentry.io/345`;';
 
 test("SweetPad's error reporting endpoint is removed, and a bundle without it is refused", () => {
@@ -211,7 +212,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
 	}
 	const out = join(known.out, 'sweetpad.sweetpad/out');
-	for (const helper of ['sweetpad-index.js', 'sweetpad-tests.js']) {
+	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-tests.js']) {
 		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 	}
 	const helpers: Record<string, unknown> = {
@@ -229,7 +230,8 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 	for (const [helper, moved] of [
 		['sweetpad-index.js', config.replace('derivedDataPath:e.', 'derivedData:e.') + manager],
 		['sweetpad-index.js', config + rest],
-		['sweetpad-tests.js', config + manager.replace('`SweetPad`', '`Tests`')],
+		['sweetpad-build.js', config + manager + build.replace('flush', 'finish')],
+		['sweetpad-tests.js', config + build + manager.replace('`SweetPad`', '`Tests`')],
 		['sweetpad-tests.js', rest + manager.replace('Tw', 'Tx')],
 	]) {
 		const changed = checkout([extension], files(moved));
@@ -237,6 +239,26 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining(`the text to patch for ${helper} moved`)]);
 		expect(existsSync(join(changed.out, 'sweetpad.sweetpad'))).toBe(false);
 		changed.remove();
+	}
+});
+
+test('SweetPad syncs the index before the restart only on build success', async () => {
+	const { fetch, out, remove } = checkout([{ name: 'sweetpad.sweetpad', version: '1.0.0' }], { 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + lookup + rest });
+	try {
+		expect(fetch('darwin-arm64').exitCode).toBe(0);
+		const events: unknown[] = [];
+		const load = (name: string) => name === 'vscode' ? { workspace: { isTrusted: true } } : (...args: unknown[]) => events.push([name, ...args]);
+		const code = readFileSync(join(out, 'sweetpad.sweetpad/out/extension.js'), 'utf8');
+		const Build = new Function('require', 'wp', 'V', 'Jp', `${code};return Build`).call({}, load, () => '/dd', () => undefined, () => events.push('restart'));
+		const instance = new Build();
+		const task = { execute() {}, flush: () => events.push('flush') };
+		const options = { workspaceRoot: '/project', shouldClean: true };
+		await instance.buildApp(task, options);
+		expect(events.splice(0)).toEqual(['flush', ['./sweetpad-build.js', options, '/dd', true], 'restart']);
+		await expect(instance.buildApp({ ...task, execute() { throw Error('cancelled'); } }, options)).rejects.toThrow('cancelled');
+		expect(events).toEqual(['flush']);
+	} finally {
+		remove();
 	}
 });
 
