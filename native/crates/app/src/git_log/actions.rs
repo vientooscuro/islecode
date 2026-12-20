@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
+use sha2::{Digest, Sha256};
+
 use super::guards::Losses;
 use super::{Commit, Oid, RefKind, Refs, Repository, commits, failed, short_name, split_remote};
 use crate::git_command::{GitCommand, GitError};
@@ -166,6 +168,26 @@ pub struct PushPlan {
     pub diverged: bool,
     pub protected: bool,
     pub set_upstream: bool,
+    pub(super) destination: [u8; 32],
+}
+
+/// The destination shown before a push. A remote can be repointed under the same name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    pub remote: String,
+    pub branch: String,
+    pub known: Option<Oid>,
+    pub protected: bool,
+    destination: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PushTags {
+    #[default]
+    None,
+    /// The annotated tags of the sent commits.
+    Following,
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -834,6 +856,23 @@ impl Repository {
         self.change(["fetch", "--all"])
     }
 
+    /// A URL can contain credentials. Keep only a fingerprint and leave the query out of the Console.
+    fn push_destination(&self, remote: &str) -> Result<[u8; 32], GitError> {
+        let urls = self.run(GitCommand::query(["remote", "get-url", "--push", "--all", "--", remote]))?;
+        Ok(Sha256::digest(urls).into())
+    }
+
+    pub(crate) fn push_target(&self, refs: &Refs, remote: String, branch: String) -> Result<PushTarget, GitError> {
+        valid_name(&branch)?;
+        if !refs.remotes.contains(&remote) {
+            return Err(failed("The push remote no longer exists."));
+        }
+        let tracked = format!("refs/remotes/{remote}/{branch}");
+        let protected = refs.protected.contains(&tracked) || matches!(branch.as_str(), "main" | "master");
+        let known = refs.get(&tracked).map(|reference| reference.id);
+        Ok(PushTarget { destination: self.push_destination(&remote)?, remote, branch, protected, known })
+    }
+
     /// What a push of the branch up to `source` would do; nothing is sent.
     pub fn push_plan(&self, name: &str, source: Option<Oid>) -> Result<PushPlan, GitError> {
         let refs = Refs::load(self)?;
@@ -850,8 +889,7 @@ impl Repository {
                 (remote.clone(), branch.short().to_owned())
             }
         };
-        let tracked = format!("refs/remotes/{remote}/{target}");
-        let known = refs.get(&tracked).map(|reference| reference.id);
+        let PushTarget { remote, branch: target, known, protected, destination } = self.push_target(&refs, remote, target)?;
         let base = known.map_or_else(|| vec!["--not".to_owned(), format!("--remotes={remote}")], |known| vec![format!("^{known}")]);
         let output = self.query(["rev-list".to_owned(), "--topo-order".to_owned(), source.to_string()].into_iter().chain(base))?;
         Ok(PushPlan {
@@ -859,7 +897,8 @@ impl Repository {
             source,
             commits: commits(self, &output.lines().filter_map(Oid::parse).collect::<Vec<_>>())?,
             diverged: known.is_some_and(|known| !self.is_ancestor(known, source)),
-            protected: refs.protected.contains(&tracked) || matches!(target.as_str(), "main" | "master"),
+            protected,
+            destination,
             set_upstream: followed.is_none() && source == branch.id,
             remote,
             target,
@@ -869,27 +908,49 @@ impl Repository {
 
     /// Sends what the plan says. `force` replaces the remote branch only while it is as the plan knew it.
     pub fn push(&self, plan: &PushPlan, force: bool) -> Result<(), GitError> {
+        if force && plan.known.is_none() {
+            return Err(failed("There is no remote branch to overwrite."));
+        }
+        let target = PushTarget { remote: plan.remote.clone(), branch: plan.target.clone(), known: plan.known, protected: plan.protected, destination: plan.destination };
+        self.send_push(&target, plan.source, plan.set_upstream.then(|| short_name(&plan.branch)), force, PushTags::None)
+    }
+
+    /// Both windows push the exact commit shown. A branch name could move even after the last check.
+    pub(crate) fn send_push(&self, target: &PushTarget, source: Oid, track: Option<&str>, force: bool, tags: PushTags) -> Result<(), GitError> {
+        let refs = Refs::load(self)?;
+        let now = self.push_target(&refs, target.remote.clone(), target.branch.clone())?;
+        if now.destination != target.destination {
+            return Err(failed("The push destination changed. Review the remote and push again."));
+        }
+        if track.is_some_and(|local| refs.get(&format!("refs/heads/{local}")).is_none_or(|branch| branch.id != source)) {
+            return Err(failed("The branch has moved since its commits were shown. Check them and push again."));
+        }
+        let destination = format!("refs/heads/{}", target.branch);
         let mut arguments = vec!["push".to_owned()];
         if force {
-            if plan.protected {
-                return Err(failed(format!("{}/{} is a protected branch, so it cannot be overwritten.", plan.remote, plan.target)));
+            if target.protected || now.protected {
+                return Err(failed(format!("{}/{} is a protected branch, so it cannot be overwritten.", target.remote, target.branch)));
             }
-            let known = plan.known.ok_or_else(|| failed("There is no remote branch to overwrite."))?;
-            arguments.push(format!("--force-with-lease=refs/heads/{}:{known}", plan.target));
+            let expected = target.known.map(|oid| oid.to_string()).unwrap_or_default();
+            arguments.push(format!("--force-with-lease={destination}:{expected}"));
         }
-        let mut source = plan.source.to_string();
-        if plan.set_upstream {
-            let now = self.query(["rev-parse", "--verify", "-q", &plan.branch])?;
-            if now != source {
-                return Err(failed("The branch has changed since the commits were listed."));
+        match tags {
+            PushTags::None => arguments.push("--no-follow-tags".to_owned()),
+            PushTags::Following => arguments.extend(["--atomic", "--follow-tags"].map(str::to_owned)),
+            PushTags::All => arguments.extend(["--atomic", "--tags"].map(str::to_owned)),
+        }
+        arguments.extend(["--".to_owned(), target.remote.clone(), format!("{source}:{destination}")]);
+        let tracked = format!("refs/remotes/{}/{}", target.remote, target.branch);
+        self.judged(self.change(arguments), || now.known != Some(source) && Refs::load(self).is_ok_and(|refs| refs.get(&tracked).is_some_and(|reference| reference.id == source)))?;
+        // Pushing by OID cannot set the upstream. Only set it if the local branch still points at that commit.
+        if let Some(local) = track {
+            let current = self.query(["rev-parse", "--verify", "-q", &format!("refs/heads/{local}")]);
+            if !current.is_ok_and(|id| id == source.to_string()) {
+                return Err(failed("The push succeeded, but the local branch changed and its upstream was not set."));
             }
-            // git records the upstream only of a branch it pushes by name.
-            arguments.push("--set-upstream".to_owned());
-            source.clone_from(&plan.branch);
+            self.change(["branch", &format!("--set-upstream-to={tracked}"), "--", local]).map_err(|error| failed(format!("The push succeeded, but its upstream could not be set: {error}")))?;
         }
-        arguments.extend(["--".to_owned(), plan.remote.clone(), format!("{source}:refs/heads/{}", plan.target)]);
-        let tracked = format!("refs/remotes/{}/{}", plan.remote, plan.target);
-        self.judged(self.change(arguments), || Refs::load(self).is_ok_and(|refs| refs.get(&tracked).is_some_and(|reference| reference.id == plan.source)))
+        Ok(())
     }
 
     /// The commits that no other branch or tag has: they go with the branch.
