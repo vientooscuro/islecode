@@ -12,7 +12,7 @@ Source control is the model of the repositories that extensions register, the th
 
 ## Who owns what
 
-The extension (git) runs in the extension host and owns the truth: which repositories exist, which files changed, the history. The app holds a mirror and never computes a repository's state itself. There is no git code in the app: upstream's `MainThreadGitExtension`, `platform/git` and `contrib/git` are removed, because they serve chat and agent sessions.
+The extension (git) runs in the extension host and owns the truth: which repositories exist, which files changed, the history. The app holds a mirror and never computes a repository's state itself. Only the islands design's tool windows run git themselves (below). Upstream's `MainThreadGitExtension`, `platform/git` and `contrib/git` are removed, because they serve chat and agent sessions.
 
 The mirror keeps the host's DTOs as `serde_json::Value` wherever the app only hands them back: a resource's `uri` and `command`, a provider's `root_uri`, `action_button` and `status_bar_commands`, a history item ref. Only what a view reads is a typed field.
 
@@ -53,6 +53,18 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 - `update_quick_diff` runs in the workbench's `render`. It asks the host only when `QuickDiffs::generation` moved or an original's model is gone, and diffs only when a model version moved. A new early exit must keep both checks cheap ([performance.md](performance.md)).
 - Every `MainThreadSCM` request bumps the generation, except `$setInput*`, `$showValidation*` and the two that never reach `apply`: typing a commit message must not ask for every original again.
 - The diff runs on the main thread, capped at 1000 ms (`MAX_COMPUTATION_TIME_MS`), without moves and without subword extension.
+
+## The islands design's git tool windows
+
+`app/src/git_command.rs::GitRunner` runs git for them, on the background only, without a shell, a prompt, an editor or the caller's `GIT_*` variables, and keeps the log that the Git window's Console shows. It does not check Workspace Trust: the caller does. A command that writes gets no timeout, because a killed git leaves its lock files. It returns an error when a hook leaves a program that holds git's pipes, although git succeeded, so an action that writes is judged by the repository's state.
+
+**Git.** `app/src/git_log.rs` (references, paged log, graph, details) and `app/src/git_log/actions.rs` (what changes the repository), drawn by `app/src/workbench/git_log_view.rs`, `app/src/workbench/git_branches_view.rs` and `app/src/workbench/git_actions.rs`. Every call goes through `app/src/git_log.rs::Repository`. An action that writes files first calls `require_untouched`, because git overwrites ignored files silently.
+
+**Pull requests.** `app/src/pull_requests.rs` is the model: the remote, the token, the search query and paging. It takes the repository from the git extension's source control and reaches programs and the network through `app/src/pull_requests.rs::Connection`, which tests replace. A list older than a minute loads again, in place, when the view comes back.
+
+**Invariant:** the token is in `app/src/pull_requests.rs::Token`, whose `Debug` hides it, and goes only to the API of the remote's own host with `follow_redirects: false`. Text from GitHub reaches a git command line only after `is_ref_name` or `is_object_id`.
+
+**Invariant:** Check Out and Open Changes run no hooks: `app/src/pull_requests.rs::NoHooks` points git at an empty folder of the user's own.
 
 ## Traps
 

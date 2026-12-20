@@ -30,6 +30,9 @@ const STORAGE_PREFIX: &str = "workbench.";
 /// `LayoutStateKeys` of the panel's place: position in workspace storage, alignment in profile storage.
 const PANEL_POSITION_KEY: &str = "workbench.panel.position";
 const PANEL_ALIGNMENT_KEY: &str = "workbench.panel.alignment";
+/// Whether a top or bottom panel of the islands design spans the tool windows beside the editor. Missing is off.
+const FULL_WIDTH_PANEL_SETTING: &str = "rscode.toolWindows.fullWidthPanel";
+pub(crate) const TOGGLE_FULL_WIDTH_PANEL: &str = "rscode.toolWindows.toggleFullWidthPanel";
 /// `PANEL_LAST_NON_MAXIMIZED_HEIGHT` and `_WIDTH` (profile, default 300) and `PANEL_WAS_LAST_MAXIMIZED` (workspace).
 const PANEL_LAST_HEIGHT_KEY: &str = "workbench.panel.lastNonMaximizedHeight";
 const PANEL_LAST_WIDTH_KEY: &str = "workbench.panel.lastNonMaximizedWidth";
@@ -123,6 +126,13 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register(TOGGLE_FULL_WIDTH_PANEL, |workbench, _, _, cx| {
+            if workbench.islands_design() {
+                workbench.set_full_width_panel(workbench.arrangement().alignment != Alignment::Justify);
+                cx.notify();
+            }
+            Outcome::done()
+        });
         for (command, alignment) in [
             ("workbench.action.alignPanelLeft", Alignment::Left),
             ("workbench.action.alignPanelRight", Alignment::Right),
@@ -179,7 +189,14 @@ impl Workbench {
         let side_bar = self.setting("workbench.sideBar.location").as_str().and_then(Position::from_name).filter(|position| !position.is_horizontal()).unwrap_or(Position::Left);
         let stored_panel = self.workspace_storage.lock().unwrap().get(PANEL_POSITION_KEY).and_then(|value| value.parse::<i64>().ok()).and_then(Position::from_number);
         let panel = stored_panel.or_else(|| self.setting("workbench.panel.defaultLocation").as_str().and_then(Position::from_name)).unwrap_or(Position::Bottom);
-        let alignment = self.profile_storage.lock().unwrap().get(PANEL_ALIGNMENT_KEY).as_deref().and_then(Alignment::from_name).unwrap_or(Alignment::Center);
+        let alignment = self.profile_storage.lock().unwrap().get(PANEL_ALIGNMENT_KEY).as_deref().and_then(Alignment::from_name);
+        // In the islands design a setting chooses between the full width and the editor's; Align Panel's one-sided
+        // choices stay.
+        let alignment = match alignment {
+            Some(side @ (Alignment::Left | Alignment::Right)) => side,
+            _ if self.islands_design() => if self.setting(FULL_WIDTH_PANEL_SETTING) == true { Alignment::Justify } else { Alignment::Center },
+            alignment => alignment.unwrap_or(Alignment::Center),
+        };
         Arrangement { side_bar, panel, alignment }
     }
 
@@ -380,13 +397,32 @@ impl Workbench {
         if alignment != Alignment::Center && self.is_panel_maximized() {
             self.toggle_maximized_panel(cx);
         }
-        self.profile_storage.lock().unwrap().set(PANEL_ALIGNMENT_KEY, alignment.name().to_string());
+        match alignment {
+            Alignment::Justify | Alignment::Center if self.islands_design() => self.set_full_width_panel(alignment == Alignment::Justify),
+            _ => self.profile_storage.lock().unwrap().set(PANEL_ALIGNMENT_KEY, alignment.name().to_string()),
+        }
         if let Some(grid) = self.part_grid.grid.as_ref() {
             let arrangement = Arrangement { alignment, ..grid.arrangement() };
             let panel_size = grid.size(Part::Panel);
             self.rearrange_parts(arrangement, panel_size);
         }
         cx.notify();
+    }
+
+    /// Writes the setting; a stored one-sided alignment would win over it. The next draw moves the parts.
+    fn set_full_width_panel(&mut self, full: bool) {
+        let mut storage = self.profile_storage.lock().unwrap();
+        if storage.get(PANEL_ALIGNMENT_KEY).and_then(Alignment::from_name).is_some_and(|stored| matches!(stored, Alignment::Left | Alignment::Right)) {
+            storage.delete(PANEL_ALIGNMENT_KEY);
+        }
+        drop(storage);
+        self.update_setting(FULL_WIDTH_PANEL_SETTING, json!(full));
+    }
+
+    /// The checked item of the panel's menus in the islands design.
+    pub(super) fn full_width_panel_action(&self) -> Option<crate::menus::MenuAction> {
+        let arrangement = self.arrangement();
+        self.islands_design().then(|| crate::menus::MenuAction::Command { id: TOGGLE_FULL_WIDTH_PANEL.to_owned(), title: "Full Width".to_owned(), enabled: arrangement.panel.is_horizontal(), checked: arrangement.alignment == Alignment::Justify, alt: None })
     }
 
     /// `adjustPartPositions`: the grid again with the parts where `arrangement` puts them, at their sizes.
@@ -585,8 +621,16 @@ impl Workbench {
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
         if self.part_grid.grid.is_none() {
-            let sizes = self.stored_part_sizes(width, f32::from(viewport.height), stored.panel);
-            let hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
+            let mut sizes = self.stored_part_sizes(width, f32::from(viewport.height), stored.panel);
+            let mut hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
+            // A panel that was maximized while it was centered: only a centered one can be.
+            if stored.alignment != Alignment::Center && stored.panel.is_horizontal() && hidden.contains(&Part::Editor) && !hidden.contains(&Part::Panel) {
+                hidden.retain(|part| *part != Part::Editor);
+                sizes.panel = self.stored_panel_size(true);
+                let mut workspace = self.workspace_storage.lock().unwrap();
+                workspace.set(PANEL_WAS_LAST_MAXIMIZED_KEY, "false".to_owned());
+                workspace.set(&format!("{STORAGE_PREFIX}{}", hidden_key(Part::Editor)), "false".to_owned());
+            }
             self.part_grid.grid = Some(Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) }));
             self.restore_zen_mode(window, cx);
             self.restore_named_layout(window, cx);
@@ -594,6 +638,16 @@ impl Workbench {
         let grid = self.part_grid.grid.as_ref().expect("laid out above");
         if grid.arrangement().side_bar != stored.side_bar {
             let arrangement = Arrangement { side_bar: stored.side_bar, ..grid.arrangement() };
+            let panel_size = grid.size(Part::Panel);
+            self.rearrange_parts(arrangement, panel_size);
+        }
+        // The design or its setting changed.
+        if self.arrangement().alignment != stored.alignment {
+            if stored.alignment != Alignment::Center && self.arrangement().panel.is_horizontal() && self.is_panel_maximized() {
+                self.toggle_maximized_panel(cx);
+            }
+            let grid = self.part_grid.grid.as_ref().expect("laid out above");
+            let arrangement = Arrangement { alignment: stored.alignment, ..grid.arrangement() };
             let panel_size = grid.size(Part::Panel);
             self.rearrange_parts(arrangement, panel_size);
         }

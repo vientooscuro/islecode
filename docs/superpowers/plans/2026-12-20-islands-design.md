@@ -15,7 +15,7 @@
 
 ## Task 1: semantic highlighting
 
-Files: new `native/crates/app/src/rainbow.rs` (model) and `native/crates/app/src/workbench/rainbow.rs` (wiring), `workbench/editor_view.rs`, `treesitter` as needed, package file lists for the grammars.
+Files: new `native/crates/app/src/rainbow.rs` (model) and `native/crates/app/src/workbench/rainbow.rs` (wiring), `app/src/workbench/editor_view.rs`, `treesitter` as needed, package file lists for the grammars.
 
 - `Spectrum::new(stops)` puts 4 blended colors between neighbouring stops: 5 stops give 21 colors, in the order of the settings page screenshot.
 - Each name starts from a stable hash; within one function scope a name whose color is taken moves to the least used one. One name in one scope has one color, across edits of other lines too.
@@ -28,10 +28,10 @@ Done when: model tests for the spectrum, scopes, shadowing, the exclusions and s
 
 ## Task 2: theme and window chrome
 
-Files: `port/extensions/islands/themes/islands-dark-color-theme.json`, `workbench.rs`, `workbench/layout.rs`, `workbench/part_grid.rs`, `workbench/side_bar.rs`, `workbench/panel.rs`, `workbench/editor_groups.rs`, `workbench/status_entries.rs`, new `workbench/islands.rs`.
+Files: `port/extensions/islands/themes/islands-dark-color-theme.json`, `workbench.rs`, `app/src/workbench/layout.rs`, `app/src/workbench/part_grid.rs`, `app/src/workbench/side_bar.rs`, `app/src/workbench/panel.rs`, `app/src/workbench/editor_groups.rs`, `app/src/workbench/status_entries.rs`, new `app/src/workbench/islands.rs`.
 
 - Theme: colors sampled from the screenshots. Editor, side bar and panel `#191A1C`-like, the shell lighter, selection blue, Python as drawn: orange keywords, green strings, blue function names, yellow decorators, orange-red keyword arguments, teal numbers. Workbench colors for lists, inputs, tabs, menus, terminal, diff and git complete enough that no view falls back to a clashing default.
-- `islands_design()` in `workbench/islands.rs` is the only reader of `rscode.design`.
+- `islands_design()` in `app/src/workbench/islands.rs` is the only reader of `rscode.design`.
 - The activity bar is a 40px stripe directly on the shell without a card: 18px icons in 30px rounded cells, the active one filled with accent blue while its tool window has focus, else gray. Containers at the top; Run, Terminal, Problems and Git at the bottom, opening their panel view.
 - Side bar, editor and panel are separate cards: 10px radius, 6px gaps, no seam lines.
 - Title bar: 40px, a gradient from a color derived from the workspace name at the left into the shell; project badge with initials and name, then the branch with its icon, each opening upstream's matching picker (recent, branches); command center replaced by a search icon on the right, beside settings. A slot for Task 4's widget before them.
@@ -41,7 +41,7 @@ Done when: layout and workbench tests cover both designs, and screenshots of the
 
 ## Task 3: two tool windows and Structure (after Task 2)
 
-Files: `workbench/side_bar.rs`, `workbench/islands.rs`, `workbench/activity.rs`, new `workbench/tool_windows.rs`.
+Files: `app/src/workbench/side_bar.rs`, `app/src/workbench/islands.rs`, `app/src/workbench/activity.rs`, new `app/src/workbench/tool_windows.rs`.
 
 - The side bar part holds a top and a bottom card with a sash between them; sizes and the open tool window of each slot persist per workspace.
 - Structure is a stripe item below a separator. It opens the Outline in the bottom slot with round symbol badges (`f`, `v`, `c`), and the Explorer drops its Outline section then. A click on an open item closes its slot; with one slot open it takes the full height.
@@ -51,7 +51,7 @@ Done when: workbench tests cover open, close, resize, restart and `split` off.
 
 ## Task 4: run widget (after Task 2)
 
-Files: new `workbench/run_widget.rs`, the slot in the title bar.
+Files: new `app/src/workbench/run_widget.rs`, the slot in the title bar.
 
 - Shows the selected launch configuration with a chevron, Run (start without debugging) and Debug buttons; with a running session, Restart and Stop.
 - The chevron opens a menu with the configurations of every folder, the recent dynamic ones and Edit Configurations. Everything goes through the commands and state the Run and Debug view uses; no second copy of the selection.
@@ -60,7 +60,7 @@ Done when: workbench tests cover no configuration, selecting, running, debugging
 
 ## Task 5: Pull Requests tool window
 
-Files: new `native/crates/app/src/pull_requests.rs` (model and GitHub client), new `workbench/pull_requests_view.rs`, registration as a view container.
+Files: new `native/crates/app/src/pull_requests.rs` (model and GitHub client), new `app/src/workbench/pull_requests_view.rs`, registration as a view container.
 
 - Lists the pull requests of the repository's GitHub remote: search field, filters State, Author, Label, Assignee, Review and Sort as chips, rows with number, title, author, age, review and check state, "No Pull Requests Matching Filters" with Clear Filters.
 - A click opens the pull request's changes in the multi diff editor, with fetch of its head; the row menu has Check Out, Open in Browser and Copy Link.
@@ -71,7 +71,7 @@ Done when: model tests cover remote parsing, the query, paging and errors agains
 
 ## Task 6: Commit window
 
-Reference: the owner's screenshot of IntelliJ's Commit window. Files: new `native/crates/app/src/git_commit.rs` (model), new `workbench/commit_view.rs`. git runs through `native/crates/app/src/git_command.rs`.
+Reference: the owner's screenshot of IntelliJ's Commit window. Files: new `native/crates/app/src/git_commit.rs` (model), new `app/src/workbench/commit_view.rs`. git runs through `native/crates/app/src/git_command.rs`.
 
 - Cmd+K (Ctrl+K on Linux and Windows) opens the Commit window in the islands design, before the keybindings of other extensions (the owner's IntelliJ keymap extension binds it to `git.commitAll`), after the user's `keybindings.json`. The terminal keeps its own Cmd+K. VS Code's Cmd+K chords cannot be reached by key then; their commands stay in the palette. Cmd+Shift+K opens Push.
 - It is a window of its own; a title action docks it as the Commit tool window of the left stripe and back, and the choice is remembered.
@@ -86,7 +86,7 @@ Done when: model tests on real temporary repositories cover partial commits, ren
 
 ## Task 7: Git tool window
 
-Reference: the owner's screenshot of IntelliJ's Git window. Files: new `native/crates/app/src/git_log.rs` (model), new `workbench/git_log_view.rs`, `workbench/git_branches_view.rs`, `workbench/git_actions.rs`.
+Reference: the owner's screenshot of IntelliJ's Git window. Files: new `native/crates/app/src/git_log.rs` (model), new `app/src/workbench/git_log_view.rs`, `app/src/workbench/git_branches_view.rs`, `app/src/workbench/git_actions.rs`.
 
 - A panel view container Git with the tabs Log, Console and Worktrees, opened by the stripe's Git item and Cmd+9.
 - Branches: search, HEAD, Local, Remote and Tags in folders by slash, favorites, incoming and outgoing counts, a toolbar and a menu: Checkout, New Branch From, Checkout and Rebase, Compare, Show Diff With Working Tree, Rebase, Merge, Update, Push, Rename, Delete.

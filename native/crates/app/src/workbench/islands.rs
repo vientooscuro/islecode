@@ -376,7 +376,10 @@ impl Workbench {
             .child(self.action_bar("activity", true, top, cx));
         self.with_bar_end_drop("activity", stripe, Part::SideBar, cx)
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
-            .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx))
+            .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx).on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                workbench.show_bar_context_menu(Part::Panel, event.position, window, cx);
+            })))
     }
 
     /// The Explorer's title: the Project with its views' menu, then the tree's actions.

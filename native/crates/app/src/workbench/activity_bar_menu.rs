@@ -362,7 +362,9 @@ impl Workbench {
         let align = submenu(MenuId::PanelAlignmentMenu, &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#align panel"), "Align Panel"));
         let labels = if self.setting("workbench.panel.showLabels") == false { &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#showLabels"), "Show Labels") } else { &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#showIcons"), "Show Icons") };
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
-        actions.extend([MenuAction::Separator, position, align, command(PANEL_SHOW_LABELS, labels), command("workbench.action.togglePanel", &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#hidePanel"), "Hide Panel"))]);
+        actions.extend([MenuAction::Separator, position, align]);
+        actions.extend(self.full_width_panel_action());
+        actions.extend([command(PANEL_SHOW_LABELS, labels), command("workbench.action.togglePanel", &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#hidePanel"), "Hide Panel"))]);
     }
 
     /// auxiliaryBarPart.ts `fillExtraContextMenuActions`; labels show only beside a side activity bar (`canShowLabels`).

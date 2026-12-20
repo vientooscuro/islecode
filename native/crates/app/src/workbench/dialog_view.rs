@@ -173,6 +173,12 @@ impl Workbench {
         self.blink_caret(InputId::Dialog(0), window, cx);
     }
 
+    /// The message and the detail of the dialog that shows.
+    #[cfg(test)]
+    pub(super) fn dialog_texts(&self) -> Option<(String, String)> {
+        self.dialogs.first().map(|shown| (shown.dialog.message.clone(), shown.dialog.detail.clone().unwrap_or_default()))
+    }
+
     pub(super) fn dialog_input(&self, index: usize) -> Option<&ShownInput> {
         self.dialogs.first()?.inputs.get(index)
     }

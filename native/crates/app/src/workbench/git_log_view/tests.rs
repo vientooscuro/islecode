@@ -370,6 +370,8 @@ fn an_answer_does_not_rewrite_another_branch(cx: &mut TestAppContext) {
 fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("narrow");
+    test.git(&["tag", "a-long-name-that-does-not-fit-beside-the-others"]);
+    test.git(&["tag", "v1.0"]);
     let (workbench, cx) = window(&test, cx);
     run(&workbench, TOGGLE, cx);
     for width in [1000., 1400., 2000.] {
@@ -380,6 +382,13 @@ fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
         let (search, branch, refresh) = (cx.debug_bounds("git-log-search").unwrap(), cx.debug_bounds("git-filter-Branch").unwrap(), cx.debug_bounds("git-log-refresh").unwrap());
         assert!(search.right() <= branch.left() && search.right() <= refresh.left(), "{width}: {search:?} {branch:?} {refresh:?}");
         assert!(refresh.right() <= cx.debug_bounds("git-files-diff").unwrap().left());
+        let (labels, date) = (cx.debug_bounds("git-labels-0").unwrap(), cx.debug_bounds("git-date-0"));
+        let author = cx.debug_bounds("git-author-0");
+        assert!(subject.right() < labels.left());
+        if let Some(next) = author.or(date) {
+            assert!(labels.right() + px(8.) <= next.left(), "{width}: {labels:?} {next:?}");
+        }
+        assert!(width < 1400. || author.is_some(), "{width}");
         let mut chips = ["git-filter-Branch", "git-filter-User", "git-filter-Date", "git-filter-Paths"].map(|chip| cx.debug_bounds(chip).unwrap()).into_iter();
         let first = chips.next().unwrap();
         chips.fold(first, |before, chip| {
@@ -426,4 +435,54 @@ fn the_graph_goes_back_to_source_control_once(cx: &mut TestAppContext) {
         workbench.git.graph_checked = false;
     });
     assert_eq!(place(cx), Part::Panel, "the user's own move stays");
+}
+
+/// Return on the question about uncommitted changes keeps them; the other buttons stash or discard.
+#[gpui::test]
+fn a_hard_reset_asks_about_uncommitted_changes_and_cancels_by_default(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("discard");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let tip = test.head();
+    let target = Oid::parse(&test.git(&["rev-parse", "HEAD~1"])).unwrap();
+    let ask = |cx: &mut VisualTestContext| {
+        test.write("src/one.rs", "mine");
+        act(&workbench, cx, |workbench, window, cx| workbench.reset_git_branch_as(target, crate::git_log::actions::ResetMode::Hard, window, cx));
+        workbench.read_with(cx, |workbench, _| workbench.dialog_texts().expect("a question shows"))
+    };
+    let (message, detail) = ask(cx);
+    assert!(message.contains("discard your changes") && detail.contains("src/one.rs") && detail.contains("four"), "{message} {detail}");
+    for key in ["enter", "escape"] {
+        if workbench.read_with(cx, |workbench, _| workbench.dialog_texts().is_none()) {
+            ask(cx);
+        }
+        cx.simulate_keystrokes(key);
+        settle(cx);
+        assert_eq!((test.head(), test.read("src/one.rs").as_str()), (tip, "mine"), "{key}");
+    }
+    ask(cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(1, cx));
+    assert_eq!((test.head(), test.read("src/one.rs").as_str(), test.git(&["stash", "list"]).lines().count()), (target, "one", 1));
+    ask(cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(2, cx));
+    assert_eq!((test.read("src/one.rs").as_str(), test.git(&["stash", "list"]).lines().count()), ("one", 1));
+}
+
+#[gpui::test]
+fn a_tag_with_a_message_is_annotated(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("tag");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    for (name, message, kind) in [("light", "", "commit"), ("heavy", "The first release", "tag")] {
+        menu(&workbench, "git-commit-1", "New Tag...", cx);
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input(message);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert_eq!(test.git(&["cat-file", "-t", name]), kind);
+        assert_eq!(test.git(&["log", "-1", "--format=%s", name]), "three");
+    }
 }
