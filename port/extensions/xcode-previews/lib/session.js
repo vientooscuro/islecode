@@ -31,12 +31,13 @@ function firstCompilerError(lines) {
 }
 
 class PreviewSession extends EventEmitter {
-	constructor({ api, storageDir, kitDir, findFile }) {
+	constructor({ api, storageDir, kitDir, findFile, previewFile }) {
 		super();
 		this.api = api;
 		this.storageDir = storageDir;
 		this.kitDir = kitDir;
 		this.findFile = findFile;
+		this.previewFile = previewFile;
 		this.controller = new AbortController();
 		this.state = 'idle';
 		this.channel = undefined;
@@ -85,7 +86,8 @@ class PreviewSession extends EventEmitter {
 			signal.addEventListener('abort', cancel, { once: true });
 		});
 		try {
-			this.selection = await Promise.race([this.api.selection({ ask: true, signal }), cancelled]);
+			const previewFile = this.mode === 'host' ? this.previewFile : undefined;
+			this.selection = await Promise.race([this.api.selection({ ask: true, signal, previewFile }), cancelled]);
 		} finally {
 			signal.removeEventListener('abort', cancel);
 		}
@@ -97,6 +99,11 @@ class PreviewSession extends EventEmitter {
 		this.workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rspd-'));
 		await fs.promises.chmod(this.workDir, 0o700);
 		signal.throwIfAborted();
+		if (this.selection.createHost) {
+			const container = await this.selection.createHost(this.workDir);
+			this.selection = { ...this.selection, container, root: this.workDir };
+			signal.throwIfAborted();
+		}
 		this.status('Preparing the preview library...');
 		this.dylib = await ensureKit({ kitDir: this.kitDir, storageDir: this.storageDir, run: (file, args, options) => this.runner.capture(file, args, options), signal });
 	}

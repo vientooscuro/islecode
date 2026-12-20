@@ -53,6 +53,12 @@ class PreviewPanel {
 			this.create();
 		}
 		this.panel.reveal(vscode.ViewColumn.Beside, true);
+		if (this.session?.selection?.includesFile && !this.session.selection.includesFile(this.file?.uri.fsPath)) {
+			await this.stopSession();
+			if (generation !== this.generation) {
+				return;
+			}
+		}
 		if (!this.session) {
 			await this.startSession();
 		} else if (this.session.state === 'crashed' || this.session.state === 'failed') {
@@ -105,6 +111,7 @@ class PreviewPanel {
 		const storageDir = this.context.globalStorageUri.fsPath;
 		const session = new PreviewSession({
 			api,
+			previewFile: this.file?.uri.scheme === 'file' ? this.file.uri.fsPath : undefined,
 			storageDir,
 			kitDir: path.join(this.context.extensionPath, 'kit'),
 			findFile: name => this.findFile(name),
@@ -165,7 +172,8 @@ class PreviewPanel {
 			session.setPaused(true);
 			return;
 		}
-		this.items = this.file ? previewsOfFile({ catalog: session.catalog, filePath: this.file.uri.fsPath, declared: scanPreviews(this.file.getText()) }).sort((a, b) => a.line - b.line) : [];
+		const otherProduct = this.file && session.selection?.includesFile && !session.selection.includesFile(this.file.uri.fsPath);
+		this.items = this.file && !otherProduct ? previewsOfFile({ catalog: session.catalog, filePath: this.file.uri.fsPath, declared: scanPreviews(this.file.getText()) }).sort((a, b) => a.line - b.line) : [];
 		const inFile = this.items.find(item => item.id === this.selected);
 		let target = inFile;
 		if (this.line !== undefined) {
@@ -182,7 +190,8 @@ class PreviewPanel {
 		session.setPaused(!target);
 		this.post(this.statusText);
 		if (!target) {
-			this.panel.webview.postMessage({ type: 'clear', text: this.file ? 'This file declares no previews.' : 'Open a Swift file with a preview.' });
+			const text = this.file ? 'This file declares no previews.' : 'Open a Swift file with a preview.';
+			this.panel.webview.postMessage({ type: 'clear', text: otherProduct ? 'Use Show Preview to build the library for this file.' : text });
 		}
 	}
 

@@ -9,11 +9,22 @@ exports.create = env => ({
 	/**
 	 * { container, scheme, configuration, destination, derivedDataPath, root } for the current choices, or undefined
 	 * when the user cancels the picker. `container` is { kind: 'project'|'workspace', path }.
+	 * A standalone `previewFile` returns `createHost(folder)` to make a container in the session's private folder.
 	 */
-	async selection({ ask = true, signal } = {}) {
+	async selection({ ask = true, signal, previewFile } = {}) {
 		const ui = require('./ui');
 		if (!env.container) {
-			return undefined;
+			// Only Show Preview can request a temporary app. The inspector always needs a real project.
+			if (!previewFile || !(await ui.requireTrust())) {
+				return undefined;
+			}
+			const vscode = require('vscode');
+			const configured = vscode.workspace.getConfiguration('sweetpad.build').get('destination');
+			return require('./lib/preview-host').selection({
+				file: previewFile, folders: require('./project-edit').folders(), runner: ui.runner(env, signal), signal,
+				preferred: require('./lib/selection').normalizeDestination(configured ?? env.context.workspaceState.get('rscode.xcode.destination')),
+				pick: (items, title) => ask ? vscode.window.showQuickPick(items, { title }) : undefined,
+			});
 		}
 		const chosen = await ui.resolveSelection(env, { ask, signal });
 		if (!chosen || chosen.missing.length > 0) {
