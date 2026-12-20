@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, jest, test } from 'bun:test';
 import { posix } from 'node:path';
 
 const { attach, nearestMarker, ownerOf, start } = require('./c-family-owner.js');
@@ -144,6 +144,28 @@ test('clangd starts with its first document and stops when the last one moves to
 	expect(w.commands).toEqual(['clangd.activate']);
 	await w.marker('/w/compile_flags.txt', false);
 	expect(w.commands).toEqual(['clangd.activate', 'clangd.shutdown']);
+});
+
+test('clangd stops a minute after its last document closes, not when the next one opens', () => {
+	jest.useFakeTimers();
+	try {
+		const w = window(tree());
+		const first = w.open('/w/a.c');
+		w.close(first);
+		jest.advanceTimersByTime(59_000);
+		const second = w.open('/w/b.c');
+		jest.advanceTimersByTime(120_000);
+		expect(w.commands).toEqual(['clangd.activate']);
+		w.close(second);
+		jest.advanceTimersByTime(59_000);
+		expect(w.commands).toEqual(['clangd.activate']);
+		jest.advanceTimersByTime(1_000);
+		expect(w.commands).toEqual(['clangd.activate', 'clangd.shutdown']);
+		w.open('/w/a.c');
+		expect(w.commands).toEqual(['clangd.activate', 'clangd.shutdown', 'clangd.activate']);
+	} finally {
+		jest.useRealTimers();
+	}
 });
 
 test('swift-vscode is activated for a document it owns, after the code that opened it', async () => {
