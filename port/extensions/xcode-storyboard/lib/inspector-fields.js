@@ -17,6 +17,7 @@ const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
 const { simulatedBarSection } = require('./simulated-bars');
+const { SIZE_MODE, appContext, keyboardField, stretching } = require('./view-metrics');
 const { layoutFields } = require('./layout-guides');
 const { GESTURE_KINDS } = require('./library');
 const { gestureKinds, gestureSections, GESTURE_KEYS } = require('./gestures');
@@ -29,7 +30,7 @@ const UNDER = {
 	accessibilityConfiguration: 'accessibility', traits: 'accessibilityTraits', isElement: 'bool',
 	textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration', dataDetectorTypes: 'dataDetectorType',
 	configurationBackground: 'backgroundConfiguration', customSize: 'size', freeformSize: 'size',
-	autoresizingMask: 'autoresizingMask',
+	autoresizingMask: 'autoresizingMask', contentStretch: 'rect',
 	shadowOffset: 'size', titleShadowOffset: 'size', contentOffset: 'size', edgesForExtendedLayout: 'extendedEdge',
 	titlePositionAdjustment: 'offsetWrapper', locale: 'locale', webConfiguration: 'wkWebViewConfiguration', preferences: 'wkPreferences',
 	blurEffect: 'blurEffect', vibrancyEffect: 'vibrancyEffect',
@@ -168,7 +169,10 @@ const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
 const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
-const SPECIAL = new Set(['dataMode', 'usesAttributedText', 'modalInPopover', 'placeholderIntrinsicWidth', 'placeholderIntrinsicHeight', 'verifyAmbiguity']);
+const SPECIAL = new Set([
+	'dataMode', 'usesAttributedText', 'modalInPopover', 'placeholderIntrinsicWidth', 'placeholderIntrinsicHeight', 'verifyAmbiguity',
+	'contentStretch', 'simulatedAppContext', 'keyboardType', 'interfaceStyle', 'simulatedDestinationMetrics', 'freeformSize',
+]);
 const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !SPECIAL.has(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
 // Only descend into property containers. Subviews, references, variations, runtime attributes and connections
@@ -285,13 +289,26 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		}
 	}
 	if (tag === 'splitViewController') sections[0] = { ...sections[0], fields: [...splitFields(doc, entry), ...sections[0].fields] };
+	const metricsOwner = doc.supported && (doc.kind === 'xib' ? !entry.parent && doc.topLevel.includes(entry) : entry.scene?.controller === entry);
+	const view = entry.kind === 'view' && cls?.sections.includes(classOf('view').sections[0]);
+	if (view && doc.supported) {
+		const context = appContext(entry.el);
+		if (context) identity = [...identity, context];
+		const rect = checkedContainer(entry.el, 'contentStretch');
+		if (rect === undefined || (rect && attr(rect, 'key') === 'contentStretch' && !xml.elements(rect).length)) sections.push(stretching(rect));
+		if (metricsOwner) sections.push({ section: 'Simulated Metrics', fields: [SIZE_MODE] });
+	}
 	if (entry.kind === 'controller' && cls) {
 		const rootView = byKey(entry.el, 'view') || entry.connections.some(c => c.kind === 'outlet' && c.property === 'view');
+		if (!metricsOwner) sections = sections.filter(section => !section.fields.includes(SIZE_MODE));
 		sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => {
 			if (field.id === 'nibName') return !rootView || attr(entry.el, 'nibName') !== undefined;
 			if (field.contentAxis) return !!byKey(entry.el, 'contentSizeForViewInPopover');
 			return true;
 		}) }));
+		const keyboard = metricsOwner && keyboardField(doc, entry);
+		const metrics = keyboard && sections.find(section => section.fields.includes(SIZE_MODE));
+		if (metrics) metrics.fields.push(keyboard);
 	}
 	if (entry.tag === 'segmentedControl') {
 		const items = segments(entry.el);
@@ -307,8 +324,8 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		}
 		sections.splice(1, 0, ...(list?.sections ?? cellSections(doc, entry)));
 	}
-	if (entry.kind === 'controller' && doc.kind === 'storyboard') {
-		const bars = simulatedBarSection(entry);
+	if (metricsOwner && (view || entry.kind === 'controller')) {
+		const bars = simulatedBarSection(doc, entry);
 		if (bars) sections.push(bars);
 	}
 	if (entry.tag === 'navigationItem') {
