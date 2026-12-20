@@ -79,6 +79,7 @@
             meta = {
               description = "VS Code, rebuilt in Rust";
               homepage = "https://github.com/rokartur/rscode";
+              # This derivation installs the pinned upstream release, not a build of this fork.
               license = pkgs.lib.licenses.asl20;
               mainProgram = "rscode";
               platforms = builtins.attrNames archs;

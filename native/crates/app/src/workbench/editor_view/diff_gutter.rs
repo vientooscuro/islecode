@@ -62,6 +62,9 @@ impl Workbench {
     }
 
     pub(super) fn diff_gutter_width(&self, input: &DiffInput) -> f32 {
+        if input.commit.is_some() {
+            return crate::workbench::commit_view::GUTTER_WIDTH;
+        }
         self.gutter_width(&self.diff_hunk_actions(input, MenuId::DiffEditorHunkToolbar))
     }
 
@@ -96,6 +99,9 @@ impl Workbench {
     /// The gutter column over the modified editor's rows: per change a 2px line over its lines and the zones above
     /// them, and its toolbar centered on it, kept inside the change and the view.
     pub(super) fn diff_gutter(&self, input: &DiffInput, modified: &OpenEditor, cx: &mut Context<Self>) -> Div {
+        if input.commit.is_some() {
+            return self.commit_gutter(input, modified, cx);
+        }
         let Some(computed) = &input.diff else { return div().w(px(GUTTER_WIDTH)).flex_none().h_full() };
         let viewport = self.editors.viewport;
         let cursor = modified.selection().head.line + 1;
@@ -273,7 +279,7 @@ impl Workbench {
 
 /// The edit replacing the modified `lines` with `replacement`: whole lines, an empty range inserting before its line
 /// (or after the last), an empty replacement deleting the lines with one line break.
-fn block_edit(lines: &[String], range: diff::LineRange, replacement: &[String], eol: &str) -> (Position, Position, String) {
+pub(in crate::workbench) fn block_edit(lines: &[String], range: diff::LineRange, replacement: &[String], eol: &str) -> (Position, Position, String) {
     let (start, end) = (range.start - 1, range.end - 1);
     let joined = replacement.join(eol);
     if end < lines.len() {

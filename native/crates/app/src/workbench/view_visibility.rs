@@ -105,7 +105,8 @@ impl Workbench {
         let when_context = self.view_when_context();
         for view in self.views_in(container_id) {
             // A view lists while its `when` holds, hidden or not.
-            if self.view_when_holds(&view, &when_context) {
+            // Structure has the Outline in the islands design.
+            if self.view_when_holds(&view, &when_context) && !(view.id == super::view_panes::OUTLINE_VIEW && self.splits_tool_windows()) {
                 // explorerViewlet.ts and search.contribution.ts: Folders and Search set `canToggleVisibility: false`.
                 entries.push(ViewEntry { id: view.id, name: view.name.into(), can_toggle: view.id != FILE_VIEW && view.id != super::view_locations::SEARCH_VIEW });
             }
@@ -156,7 +157,7 @@ impl Workbench {
     pub(super) fn view_container_more_actions(&self, container: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let tracked = self.container_more_bounds.clone();
         let open = self.context_menu.as_ref().is_some_and(|menu| self.container_more_menu == Some((container, menu.shown)));
-        self.icon("ellipsis", 22., 16., self.foreground_or("icon.foreground"))
+        self.icon(if self.islands_design() { "kebab-vertical" } else { "ellipsis" }, 22., 16., self.foreground_or("icon.foreground"))
             .id(gpui::SharedString::from(format!("{container}-more")))
             .debug_selector(move || format!("{container}-more"))
             .relative()
@@ -215,7 +216,12 @@ impl Workbench {
     /// aligns it in a side bar on the left.
     fn show_views_submenu(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.view_container_context(container, window);
-        let menu_actions = self.view_container_secondary_menu(&context);
+        let mut menu_actions = self.view_container_secondary_menu(&context);
+        if container == "explorer" && self.islands_design() {
+            // What the Project title has no button for.
+            let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
+            menu_actions.extend([command("workbench.files.action.createFolderFromExplorer", "New Folder..."), command("workbench.files.action.refreshFilesExplorer", "Refresh Explorer")]);
+        }
         let actions = self.container_secondary_actions(container, menu_actions, Vec::new());
         let anchor = self.container_more_bounds.borrow()[container];
         let left_side_bar = self.container_location(self.container_id(container)) == super::layout::Part::SideBar && self.arrangement().side_bar == super::layout::Position::Left;

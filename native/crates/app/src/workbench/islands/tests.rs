@@ -1,0 +1,594 @@
+use std::sync::{Arc, Mutex};
+
+use config::registry::Registry;
+use config::service::{Settings, Target};
+use config::workspace::Workspace;
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px};
+use serde_json::{Value, json};
+
+use super::super::list_scroll::ListId;
+use super::super::layout::{ISLANDS_GAP, ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part};
+use super::super::output_view::OUTPUT_VIEW_ID;
+use super::super::part_grid::TOGGLE_FULL_WIDTH_PANEL;
+use super::super::part_grid::tests::{Stores, open, stores};
+use super::super::themes::HostColorScheme;
+use super::{PANEL_STRIPE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
+use crate::host_sync::HostSync;
+use crate::languages::Languages;
+use crate::menus::MenuAction;
+use crate::workbench::Workbench;
+
+pub(in crate::workbench) struct Folder(pub(in crate::workbench) std::path::PathBuf);
+
+impl Folder {
+    pub(in crate::workbench) fn new(name: &str) -> Folder {
+        let root = std::env::temp_dir().join(format!("rscode-islands-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("User")).unwrap();
+        std::fs::create_dir_all(root.join("OzmaBot/api")).unwrap();
+        std::fs::write(root.join("OzmaBot/api/auth.py"), "import os\n\nname = os.name\n").unwrap();
+        Folder(root)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A window on the folder with the design's setting written as the user's; the Output view is the panel's, as the
+/// Terminal view would start a shell the test scheduler cannot track.
+pub(in crate::workbench) fn window<'a>(folder: &Folder, design: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    window_on(folder, design, &stores(), cx)
+}
+
+/// `window` on the storage of an earlier one.
+pub(in crate::workbench) fn window_on<'a>(folder: &Folder, design: &str, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", OUTPUT_VIEW_ID.to_string());
+    let (workbench, cx) = open(Some(folder.0.join("OzmaBot")), stores, cx);
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[(extension.id.as_str(), &*extension.description)]), folder.0.join("User"), Some(Workspace::folder(folder.0.join("OzmaBot"))));
+    workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+    set(&workbench, "rscode.design", json!(design), cx);
+    (workbench, cx)
+}
+
+/// A user setting changed as the settings editor does it: the write, then the workbench's listeners.
+pub(in crate::workbench) fn set(workbench: &gpui::Entity<Workbench>, key: &str, value: Value, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), Target::UserLocal, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+    });
+    cx.run_until_parked();
+}
+
+pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+    cx.run_until_parked();
+}
+
+pub(in crate::workbench) fn shown(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> {
+    cx.all_debug_bounds().into_iter().find(|(name, _)| name == selector).map(|(_, bounds)| bounds)
+}
+
+pub(in crate::workbench) fn click(selector: &str, cx: &mut VisualTestContext) {
+    let bounds = shown(cx, selector).unwrap_or_else(|| panic!("{selector} shows"));
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn part(workbench: &gpui::Entity<Workbench>, part: Part, cx: &mut VisualTestContext) -> [f32; 4] {
+    workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().part_bounds(part).unwrap())
+}
+
+#[test]
+fn a_project_has_the_initials_of_its_words_and_one_color() {
+    let initials = ["OzmaBot", "rscode", "my-great-app", "web_client", "HTTPServer", "42", "", "проект Бот"].map(project_initials);
+    assert_eq!(initials, ["OB", "R", "MG", "WC", "H", "4", "", "ПБ"]);
+    assert_eq!(project_color("OzmaBot"), project_color("OzmaBot"));
+    let colors: std::collections::HashSet<String> = ["a", "b", "c", "d", "e", "f"].map(|name| format!("{:?}", project_color(name))).into_iter().collect();
+    assert!(colors.len() > 2, "names spread over the colors: {colors:?}");
+}
+
+#[test]
+fn the_branch_is_the_checkout_command_s_title_without_icon_and_marks() {
+    assert_eq!(["$(git-branch) main", "$(git-branch) feature/x*+", "$(git-commit) 1a2b3c4d!", "main", "$(sync~spin)"].map(branch_name), ["main", "feature/x", "1a2b3c4d", "main", ""]);
+}
+
+#[test]
+fn the_editor_entries_go_caret_line_ending_encoding_indentation() {
+    let mut ids = ["status.editor.mode", "status.editor.indentation", "status.editor.encoding", "status.editor.eol", "status.editor.selection"];
+    ids.sort_by_key(|id| editor_entry_rank(id));
+    assert_eq!(ids, ["status.editor.selection", "status.editor.eol", "status.editor.encoding", "status.editor.indentation", "status.editor.mode"]);
+}
+
+/// Without the extension that contributes `rscode.design` the window is upstream's; the setting changes it at once,
+/// both ways.
+#[gpui::test]
+fn the_setting_switches_the_whole_window_without_a_restart(cx: &mut TestAppContext) {
+    let folder = Folder::new("switch");
+    let stores = stores();
+    let (bare, bare_cx) = open(Some(folder.0.join("OzmaBot")), &stores, cx);
+    assert!(!bare.read_with(bare_cx, |workbench, _| workbench.islands_design()), "a missing setting is the classic design");
+    let height = |selector: &str, cx: &mut VisualTestContext| shown(cx, selector).map(|bounds| f32::from(bounds.size.height));
+    assert_eq!((height("titlebar", bare_cx), height("islands-stripe", bare_cx), height("islands-backdrop", bare_cx)), (Some(35.), None, None));
+
+    let (workbench, cx) = window(&folder, "islands", cx);
+    assert_eq!(height("titlebar", cx), Some(TITLE_BAR_HEIGHT));
+    assert!(height("islands-stripe", cx).is_some() && height("islands-backdrop", cx).is_some());
+    assert_eq!(part(&workbench, Part::ActivityBar, cx)[2], ISLANDS_STRIPE_WIDTH);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.status_bar_height()), STATUS_BAR_HEIGHT);
+    let section = part(&workbench, Part::SideBar, cx)[3];
+    assert_eq!(section, f32::from(cx.update(|window, _| window.viewport_size().height)) - TITLE_BAR_HEIGHT - STATUS_BAR_HEIGHT);
+
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!((height("titlebar", cx), height("islands-stripe", cx), height("islands-backdrop", cx)), (Some(35.), None, None));
+    assert_eq!(part(&workbench, Part::ActivityBar, cx)[2], 48.);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.status_bar_height()), 28.);
+
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(height("titlebar", cx), Some(TITLE_BAR_HEIGHT));
+}
+
+#[gpui::test]
+fn the_title_bar_has_the_project_search_and_manage_in_place_of_the_command_center(cx: &mut TestAppContext) {
+    let folder = Folder::new("title");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let project = shown(cx, "islands-project").expect("the project shows");
+    let badge = shown(cx, "islands-project-badge").expect("with its badge");
+    assert_eq!((badge.size.width, badge.size.height), (px(20.), px(20.)));
+    assert!(project.contains(&badge.center()));
+    assert_eq!(shown(cx, "islands-branch"), None, "no repository, no branch");
+    assert_eq!((shown(cx, "command-center-label"), shown(cx, "workbench.action.togglePanel")), (None, None));
+    let (search, manage) = (shown(cx, "islands-search").unwrap(), shown(cx, "manage-title").unwrap());
+    assert!(search.right() < manage.left(), "search comes before Manage");
+    assert_eq!((search.center().y, manage.center().y), (px(TITLE_BAR_HEIGHT / 2.), px(TITLE_BAR_HEIGHT / 2.)));
+
+    click("islands-search", cx);
+    assert!(workbench.update(cx, |workbench, _| workbench.quick_inputs.current_mut().is_some()), "the search icon opens Quick Open");
+    run(&workbench, "workbench.action.closeQuickOpen", cx);
+
+    set(&workbench, "window.commandCenter", json!(false), cx);
+    assert_eq!(shown(cx, "islands-search"), None, "the command center's setting hides its icon");
+
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!((shown(cx, "islands-project"), shown(cx, "manage-title")), (None, None));
+    assert!(shown(cx, "workbench.action.togglePanel").is_some());
+}
+
+#[gpui::test]
+fn the_branch_of_the_active_repository_shows_beside_the_project(cx: &mut TestAppContext) {
+    let folder = Folder::new("branch");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let root = json!({ "scheme": "file", "path": folder.0.join("OzmaBot") });
+        workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), root], window, cx);
+        workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": [{ "id": "git.checkout", "title": "$(git-branch) master*", "tooltip": "Checkout Branch/Tag..." }] })], window, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (project, branch) = (shown(cx, "islands-project").unwrap(), shown(cx, "islands-branch").expect("the branch shows"));
+    assert!(project.right() < branch.left());
+}
+
+#[gpui::test]
+fn the_cards_stand_apart_on_the_shell(cx: &mut TestAppContext) {
+    let folder = Folder::new("cards");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    let [side_bar, editor, panel] = [Part::SideBar, Part::Editor, Part::Panel].map(|shown| part(&workbench, shown, cx));
+    assert_eq!(side_bar[0], ISLANDS_STRIPE_WIDTH);
+    let margins = workbench.read_with(cx, |workbench, _| {
+        let grid = workbench.part_grid.grid.as_ref().unwrap();
+        let ([width, height], parts) = (grid.dimensions(), grid.bounds());
+        [(Part::SideBar, side_bar), (Part::Editor, editor), (Part::Panel, panel)].map(|(part, rect)| super::super::layout::island_margins(part, rect, &parts, width, height, true))
+    });
+    assert_eq!(margins[0], [0., ISLANDS_TOP_GAP, 0., 0.]);
+    assert_eq!(margins[1], [ISLANDS_GAP, ISLANDS_TOP_GAP, ISLANDS_GAP, 0.]);
+    // It starts at the stripe, as the side bar above it.
+    assert_eq!(margins[2], [0., ISLANDS_GAP, ISLANDS_GAP, 0.]);
+    // Compact density is the classic design's.
+    set(&workbench, "window.density.layout", json!("compact"), cx);
+    assert_eq!(part(&workbench, Part::SideBar, cx), side_bar);
+}
+
+#[gpui::test]
+fn the_stripe_opens_and_closes_tool_windows(cx: &mut TestAppContext) {
+    let folder = Folder::new("stripe");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let state = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.stripe_state(workbench.is_part_visible(Part::SideBar), window, cx));
+    let explorer = shown(cx, "workbench.view.explorer").expect("the Explorer is at the top");
+    assert_eq!((explorer.size.width, explorer.size.height), (px(30.), px(30.)));
+    assert_eq!(state(cx), StripeState::Open);
+    run(&workbench, "workbench.files.action.focusFilesExplorer", cx);
+    assert_eq!(state(cx), StripeState::Focused);
+    click("workbench.view.explorer", cx);
+    assert_eq!(state(cx), StripeState::Closed, "a click on the open tool window closes it");
+
+    let problems = shown(cx, "rscode.toolWindow.problems").expect("Problems is at the bottom");
+    assert!(problems.top() > explorer.bottom());
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(super::super::problems_view::MARKERS_CONTAINER_ID));
+    click("rscode.toolWindow.problems", cx);
+    assert!(visible(cx));
+    click("rscode.toolWindow.problems", cx);
+    assert!(!visible(cx) && !workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
+    // The Git tool window is the panel's own; upstream's Graph stays in Source Control.
+    run(&workbench, "rscode.toolWindow.git", cx);
+    assert!(shown(cx, "git-tab-Log").is_some() && workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(super::super::git_log_view::GIT_CONTAINER)));
+    let graph = workbench.read_with(cx, |workbench, _| {
+        let view = workbench.movable_view(super::super::view_panes::SCM_HISTORY_VIEW).unwrap();
+        workbench.container_location(workbench.view_container(&view))
+    });
+    assert_eq!(graph, Part::SideBar);
+    // The stripe's bottom is an action bar of its own for the keyboard.
+    assert!(workbench.read_with(cx, |workbench, _| workbench.drawn_action_bar_extent(PANEL_STRIPE)).is_some());
+    // Its context menu is the activity bar's.
+    let stripe = shown(cx, "islands-stripe").unwrap();
+    cx.simulate_mouse_down(stripe.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+}
+
+#[gpui::test]
+fn the_status_bar_shows_the_path_and_the_caret_and_no_breadcrumbs_row(cx: &mut TestAppContext) {
+    let folder = Folder::new("status");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let file = folder.0.join("OzmaBot/api/auth.py");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file_in_active_group("file", file, false, window, cx));
+    cx.run_until_parked();
+    let segments = |cx: &mut VisualTestContext| (0..4).filter_map(|index| shown(cx, &format!("islands-path-{index}"))).collect::<Vec<_>>();
+    let path = segments(cx);
+    assert_eq!(path.len(), 2, "api > auth.py");
+    assert!(path[0].right() < path[1].left());
+    let entry = |id: &str, cx: &mut VisualTestContext| shown(cx, &format!("status-bar-entry-{id}")).map(|bounds| bounds.left());
+    let order = ["status.rscode.path", "status.editor.selection", "status.editor.eol", "status.editor.encoding", "status.editor.indentation"].map(|id| entry(id, cx).unwrap_or_else(|| panic!("{id} shows")));
+    assert!(order.is_sorted(), "{order:?}");
+    assert_eq!(entry("status.problems", cx), None, "the stripe counts the problems");
+    let breadcrumbs = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.breadcrumbs_visible(workbench.editors.active().unwrap()));
+    assert!(!breadcrumbs(cx));
+    let tab = shown(cx, "tab-pill-0").map(|bounds| f32::from(bounds.size.height));
+
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert!(breadcrumbs(cx) && segments(cx).is_empty() && entry("status.problems", cx).is_some());
+    set(&workbench, "workbench.experimental.modernUIEditorTabStyle", json!("pill"), cx);
+    assert_eq!(shown(cx, "tab-pill-0").map(|bounds| f32::from(bounds.size.height)), Some(24.));
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(shown(cx, "tab-pill-0").map(|bounds| f32::from(bounds.size.height)), Some(28.));
+    assert!(tab.is_none_or(|height| height == 28.));
+}
+
+/// A fresh profile has the design's theme from the extension's `configurationDefaults`; a theme the user chose and the
+/// themes of `window.autoDetectColorScheme` stay theirs.
+#[gpui::test]
+fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAppContext) {
+    let folder = Folder::new("theme");
+    let extensions = crate::scan_system_extensions(std::path::Path::new(env!("VSCODE_SRC"))).unwrap();
+    let load = |user: Value| {
+        std::fs::write(folder.0.join("User/settings.json"), user.to_string()).unwrap();
+        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
+        Settings::load(Registry::with_extensions(&described), folder.0.join("User"), None)
+    };
+    let theme_of = |settings: &Settings, cx: &mut TestAppContext| cx.update(|cx| crate::settings_theme(&extensions, settings, cx).unwrap().settings_id);
+    let fresh = load(json!({}));
+    assert_eq!(theme_of(&fresh, cx), "Islands Dark");
+    assert_eq!(theme_of(&load(json!({ "workbench.colorTheme": "Dark Modern" })), cx), "Dark Modern");
+
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&extensions, "Islands Dark").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), Arc::new(Mutex::new(fresh)), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.color_themes = crate::theme::color_themes(&extensions).unwrap();
+        workbench
+    });
+    assert!(workbench.read_with(cx, |workbench, _| workbench.islands_design()), "the extension turns the design on");
+    let detected = |dark: bool, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.host_colors = HostColorScheme { dark, high_contrast: false };
+            workbench.restore_color_theme(cx);
+            workbench.theme.settings_id.clone()
+        })
+    };
+    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Islands Dark".into()));
+    set(&workbench, "window.autoDetectColorScheme", json!(true), cx);
+    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Light 2026".into()));
+    set(&workbench, "workbench.preferredDarkColorTheme", json!("Dark Modern"), cx);
+    assert_eq!(detected(true, cx), "Dark Modern");
+}
+
+/// Every design draws in light and high contrast themes.
+#[gpui::test]
+fn light_and_high_contrast_themes_draw_the_design(cx: &mut TestAppContext) {
+    let folder = Folder::new("kinds");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let app_root = std::path::Path::new(env!("VSCODE_SRC"));
+    let themes = [exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];
+    for (id, glow) in [("Light Modern", true), ("Default High Contrast", false), ("Default High Contrast Light", false), ("Dark 2026", true)] {
+        let theme = crate::theme::load_theme(&themes, id).unwrap();
+        workbench.update(cx, |workbench, cx| {
+            workbench.theme = theme;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx, "islands-backdrop").is_some(), glow, "{id}");
+        let seen = workbench.read_with(cx, |workbench, _| {
+            let border = workbench.island_card_border("sideBar.background");
+            let distance = |a: gpui::Rgba, b: gpui::Rgba| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs());
+            let shell = workbench.shell_background(true);
+            distance(border, shell) > 0.01
+        });
+        assert!(seen, "{id}: the cards stand out from the shell");
+    }
+}
+
+#[gpui::test]
+fn the_explorer_is_the_project_with_its_path_and_24px_rows(cx: &mut TestAppContext) {
+    let folder = Folder::new("project");
+    std::fs::create_dir_all(folder.0.join("OzmaBot/api/v1/.cache")).unwrap();
+    std::fs::write(folder.0.join("OzmaBot/api/v1/users.py"), "").unwrap();
+    std::fs::write(folder.0.join("OzmaBot/api/v1/.cache/x"), "").unwrap();
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let rows = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().into_iter().map(|row| row.name).collect::<Vec<_>>());
+    assert_eq!(rows(cx), ["api"]);
+    for button in ["workbench.files.action.createFileFromExplorer", "workbench.files.action.showActiveFileInExplorer", super::EXPAND_ALL_COMMAND, "workbench.files.action.collapseExplorerFolders", "explorer-more", "rscode.toolWindow.hideTop"] {
+        assert!(shown(cx, button).is_some(), "{button} is in the title");
+    }
+    assert!(shown(cx, "pane-header-workbench.explorer.fileView").is_some(), "the root row");
+    let path = workbench.update_in(cx, |workbench, window, cx| workbench.folder_view_pane(window, cx).description);
+    assert!(path.is_some_and(|path| path.ends_with("OzmaBot")));
+    // The path after the name is cut, not the name.
+    let name = |cx: &mut VisualTestContext| shown(cx, "pane-title-workbench.explorer.fileView").expect("the root's name").size.width;
+    let roomy = name(cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid.as_mut().unwrap().resize(Part::SideBar, 170.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(name(cx), roomy, "a narrow side bar keeps the name");
+    let edge = part(&workbench, Part::SideBar, cx);
+    assert!(f32::from(shown(cx, "rscode.toolWindow.hideTop").unwrap().right()) <= edge[0] + edge[2], "and the Hide button");
+
+    click(super::EXPAND_ALL_COMMAND, cx);
+    let expanded = rows(cx);
+    assert!(expanded.iter().any(|name| name == "auth.py") && expanded.iter().any(|name| name == "users.py"), "{expanded:?}");
+    assert!(!expanded.iter().any(|name| name == "x"), "hidden folders stay closed");
+    let height = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.tree_row_height(ListId::Explorer), workbench.tree_row_height(ListId::Outline), workbench.list_indent(ListId::Explorer)));
+    assert_eq!(height(cx), (24., 24., 19.));
+    click("workbench.files.action.collapseExplorerFolders", cx);
+    assert_eq!(rows(cx), ["api"]);
+    click("rscode.toolWindow.hideTop", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::SideBar)));
+
+    run(&workbench, "workbench.view.explorer", cx);
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!((height(cx), shown(cx, "islands-project-menu")), ((22., 22., 8.), None));
+}
+
+#[test]
+fn expand_all_reads_a_bounded_number_of_folders() {
+    let folder = Folder::new("bounded");
+    let root = folder.0.join("OzmaBot");
+    for index in 0..20 {
+        std::fs::create_dir_all(root.join(format!("many/{index:02}/deep"))).unwrap();
+    }
+    std::fs::create_dir_all(root.join("node_modules/a")).unwrap();
+    let folders = super::folders_under(vec![root.clone()], 10);
+    assert_eq!(folders.len(), 10);
+    assert!(!super::folders_under(vec![root], 1000).iter().any(|folder| folder.to_string_lossy().contains("node_modules")));
+}
+
+/// The extension's own icons: its default theme, with an icon file for every type it names and a page for the rest.
+#[test]
+fn the_icon_theme_names_files_that_exist() {
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    assert_eq!(extension.description["contributes"]["configurationDefaults"]["workbench.iconTheme"], "islands-icons");
+    let icons = crate::file_icons::FileIconTheme::load(std::slice::from_ref(&extension), "islands-icons").unwrap();
+    assert!(icons.has_folder_icons());
+    let theme: Value = serde_json::from_str(&std::fs::read_to_string(extension.location.join("icons/islands-icon-theme.json")).unwrap()).unwrap();
+    let definitions = theme["iconDefinitions"].as_object().unwrap();
+    for definition in definitions.values() {
+        assert!(extension.location.join("icons").join(definition["iconPath"].as_str().unwrap()).is_file(), "{definition}");
+    }
+    for section in ["fileExtensions", "fileNames", "languageIds"] {
+        for (key, icon) in theme[section].as_object().unwrap() {
+            assert!(definitions.contains_key(icon.as_str().unwrap()), "{section} {key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn run_opens_the_run_view_until_a_session_runs(cx: &mut TestAppContext) {
+    let folder = Folder::new("run-item");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let open = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.run_view_shown(), workbench.panel_view_visible(super::super::debug_console::DEBUG_PANEL_ID)));
+    click("rscode.toolWindow.run", cx);
+    assert_eq!(open(cx), (true, false));
+    click("rscode.toolWindow.run", cx);
+    assert_eq!(open(cx), (false, false));
+    workbench.update(cx, |workbench, cx| {
+        workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({})));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("rscode.toolWindow.run", cx);
+    assert_eq!(open(cx), (false, true));
+}
+
+#[gpui::test]
+fn more_lists_the_tool_windows_without_room_and_keeps_the_open_one(cx: &mut TestAppContext) {
+    let folder = Folder::new("more");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let overflow = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.tool_windows.overflow.borrow().clone());
+    assert!(overflow(cx).is_empty() && shown(cx, super::MORE_COMMAND).is_some());
+    run(&workbench, "workbench.view.extensions", cx);
+    cx.simulate_resize(gpui::size(px(1024.), px(420.)));
+    cx.run_until_parked();
+    let hidden = overflow(cx);
+    assert!(!hidden.is_empty() && !hidden.contains(&"workbench.view.extensions"), "{hidden:?}");
+    let (more, bottom) = (shown(cx, super::MORE_COMMAND).unwrap(), shown(cx, "rscode.toolWindow.run").unwrap());
+    assert!(more.bottom() <= bottom.top(), "the items stay apart: {more:?} {bottom:?}");
+    run(&workbench, &format!("{}.none", super::MORE_COMMAND), cx);
+    click(super::MORE_COMMAND, cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
+    // Commit opens a window of its own.
+    let opened = hidden.iter().find(|id| **id != crate::workbench::commit_view::COMMIT_CONTAINER).unwrap();
+    run(&workbench, &format!("{}.{opened}", super::MORE_COMMAND), cx);
+    assert!(!overflow(cx).contains(opened), "the opened one takes a place");
+}
+
+#[gpui::test]
+fn the_stripe_counts_the_problems(cx: &mut TestAppContext) {
+    let folder = Folder::new("problems");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    assert_eq!(shown(cx, "badge-rscode.toolWindow.problems"), None);
+    let resource = json!({ "scheme": "file", "path": folder.0.join("OzmaBot/api/auth.py") });
+    let marker = |line: u32| json!({ "severity": 8, "message": "no", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
+    workbench.update(cx, |workbench, cx| {
+        workbench.change_many_markers("test", &json!([[resource, [marker(1), marker(2)], false]]), cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, "badge-rscode.toolWindow.problems").is_some());
+    let badge = workbench.read_with(cx, |workbench, _| workbench.panel_container_badge(super::super::problems_view::MARKERS_CONTAINER_ID));
+    assert_eq!(badge, Some(super::BadgeContent::Text("2".into())));
+}
+
+/// The bottom tool windows span the ones at the left and leave the stripe its height. A choice of Align Panel wins, the
+/// classic design keeps the panel centered, and one at a side stands beside the editor.
+#[gpui::test]
+fn the_panel_spans_the_left_tool_windows_until_the_user_aligns_it(cx: &mut TestAppContext) {
+    let folder = Folder::new("align");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    let parts = |cx: &mut VisualTestContext| [Part::ActivityBar, Part::SideBar, Part::Editor, Part::Panel].map(|shown| part(&workbench, shown, cx));
+    let alignment = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.arrangement().alignment.name());
+    let spans = |cx: &mut VisualTestContext| {
+        let [stripe, side_bar, editor, panel] = parts(cx);
+        assert_eq!((panel[0], panel[2]), (stripe[2], editor[0] + editor[2] - stripe[2]), "from the stripe to the right edge");
+        assert_eq!((side_bar[1] + side_bar[3], editor[1] + editor[3]), (panel[1], panel[1]), "both end at the panel");
+        assert_eq!(stripe[3], panel[1] + panel[3], "the stripe keeps the full height");
+    };
+    assert_eq!(alignment(cx), "justify");
+    spans(cx);
+    // Both left cards end above it.
+    run(&workbench, "rscode.toolWindow.structure", cx);
+    spans(cx);
+    let sashes = workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().sashes());
+    let [_, side_bar, _, panel] = parts(cx);
+    assert!(sashes.iter().any(|(sash, _, [_, _, width, _])| !sash.vertical && *width >= panel[2] - ISLANDS_GAP), "one sash over the whole panel: {sashes:?}");
+    assert!(sashes.iter().any(|(sash, _, [x, _, _, height])| sash.vertical && (x - side_bar[0] - side_bar[2]).abs() < 12. && *height <= side_bar[3]), "the side bar's stops at the panel: {sashes:?}");
+
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(alignment(cx), "center");
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(alignment(cx), "justify");
+
+    run(&workbench, "workbench.action.positionPanelRight", cx);
+    let [_, side_bar, editor, panel] = parts(cx);
+    assert!(panel[0] >= editor[0] + editor[2] && side_bar[3] == editor[3] && panel[3] == editor[3]);
+    run(&workbench, "workbench.action.positionPanelBottom", cx);
+    spans(cx);
+
+    let full = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("rscode.toolWindows.fullWidthPanel"));
+    let beside = |cx: &mut VisualTestContext| {
+        let [_, side_bar, editor, panel] = parts(cx);
+        assert!(panel[0] == editor[0] && side_bar[3] == editor[3] + panel[3]);
+    };
+    // Align Panel writes the setting, and the setting moves the panel at once.
+    run(&workbench, "workbench.action.alignPanelCenter", cx);
+    beside(cx);
+    assert_eq!(full(cx), json!(false));
+    set(&workbench, "rscode.toolWindows.fullWidthPanel", json!(true), cx);
+    spans(cx);
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    beside(cx);
+    run(&workbench, "workbench.action.alignPanelJustify", cx);
+    spans(cx);
+    assert_eq!(full(cx), json!(true));
+    // A one-sided choice is not the setting's, until the user toggles it.
+    run(&workbench, "workbench.action.alignPanelLeft", cx);
+    assert_eq!((alignment(cx), full(cx)), ("left", json!(true)));
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    spans(cx);
+}
+
+/// The choice is there after a restart, and neither design changes the other's.
+#[gpui::test]
+fn the_panel_s_width_survives_a_restart_and_classic_ignores_it(cx: &mut TestAppContext) {
+    let folder = Folder::new("width");
+    let alignment = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.arrangement().alignment.name());
+    {
+        let (workbench, cx) = window(&folder, "islands", cx);
+        run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+        assert_eq!(alignment(&workbench, cx), "center");
+    }
+    let (workbench, cx) = window(&folder, "islands", cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    run(&workbench, "workbench.action.alignPanelJustify", cx);
+    assert_eq!(alignment(&workbench, cx), "justify");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("rscode.toolWindows.fullWidthPanel")), json!(false), "classic stores its own");
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(alignment(&workbench, cx), "justify");
+}
+
+/// An older extension has the design but not this setting: missing is off.
+#[gpui::test]
+fn a_missing_width_setting_leaves_the_panel_beside_the_tool_windows(cx: &mut TestAppContext) {
+    let folder = Folder::new("missing");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let mut description = (*extension.description).clone();
+    description["contributes"]["configuration"]["properties"].as_object_mut().unwrap().remove("rscode.toolWindows.fullWidthPanel").unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[(extension.id.as_str(), &description)]), folder.0.join("User"), None);
+    workbench.update(cx, |workbench, cx| {
+        *workbench.settings.lock().unwrap() = settings;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.islands_design(), workbench.arrangement().alignment.name())), (true, "center"));
+}
+
+#[gpui::test]
+fn the_panel_s_menus_have_the_checked_full_width(cx: &mut TestAppContext) {
+    let folder = Folder::new("menus");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    let item = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let found = workbench.context_menu.as_ref().expect("a menu shows").levels[0].actions.iter().find_map(|action| match action {
+                MenuAction::Command { id, title, enabled, checked, .. } if id == TOGGLE_FULL_WIDTH_PANEL => Some((title.clone(), *enabled, *checked)),
+                _ => None,
+            });
+            workbench.hide_context_menu(window, cx);
+            found
+        })
+    };
+    for (selector, checked) in [("rscode.toolWindow.problems", true), ("pane-composite-title", false)] {
+        let bounds = shown(cx, selector).unwrap();
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(item(cx), Some(("Full Width".to_owned(), true, checked)), "{selector}");
+        run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    }
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_bar_context_menu(Part::Panel, Default::default(), window, cx));
+    assert_eq!(item(cx), None);
+}
+
+/// The classic design can leave a maximized panel; the design's wide one cannot be maximized, so the editor comes back.
+#[gpui::test]
+fn a_maximized_panel_gives_the_editor_back_to_the_design(cx: &mut TestAppContext) {
+    let folder = Folder::new("maximized");
+    let (workbench, cx) = window(&folder, "classic", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor)));
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor) && workbench.is_part_visible(Part::Panel)));
+    assert!(part(&workbench, Part::Editor, cx)[3] > 100.);
+}

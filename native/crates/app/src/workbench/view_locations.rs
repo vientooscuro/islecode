@@ -286,6 +286,15 @@ impl Workbench {
 
     /// `hideIfEmpty`: the Explorer, Search and Source Control leave the activity bar while none of their views shows.
     pub(super) fn container_hidden_if_empty(&self, container: &str) -> bool {
+        if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
+            return !self.pull_requests_shown();
+        }
+        if container == super::commit_view::COMMIT_CONTAINER {
+            return !self.islands_design();
+        }
+        if container == SCM_CONTAINER && self.islands_design() {
+            return true;
+        }
         let when_context = self.view_when_context();
         [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER].contains(&container) && !self.views_in(container).iter().any(|view| self.movable_view_shown(view, &when_context))
     }
@@ -372,6 +381,8 @@ impl Workbench {
             SideBarView::Scm => Some(SCM_CONTAINER),
             SideBarView::Debug => Some(DEBUG_CONTAINER),
             SideBarView::Testing => Some(TESTING_CONTAINER),
+            SideBarView::PullRequests => Some(super::pull_requests_view::PULL_REQUESTS_CONTAINER),
+            SideBarView::Commit => Some(super::commit_view::COMMIT_CONTAINER),
             SideBarView::Contributed(id) | SideBarView::Generated(id) => Some(id),
             SideBarView::Extensions => None,
         }
@@ -403,6 +414,8 @@ impl Workbench {
         let stored = self.workspace_storage.lock().unwrap().get(ACTIVE_VIEWLET_KEY).map(str::to_owned);
         let mut containers = self.containers_in(Part::SideBar);
         containers.push(super::extensions_view::VIEWLET_ID);
+        containers.extend(self.pull_requests_shown().then_some(super::pull_requests_view::PULL_REQUESTS_CONTAINER));
+        containers.extend((self.islands_design() && self.commit.docked).then_some(super::commit_view::COMMIT_CONTAINER));
         if let Some(restored) = containers.into_iter().find(|id| Some(*id) == stored.as_deref() && self.container_location(id) == Part::SideBar) {
             self.side_bar_view = side_bar_view_of(restored);
         }
@@ -410,6 +423,9 @@ impl Workbench {
 
     /// `viewsService.isViewVisible` of a movable view: its container shows and the view's pane is expanded.
     pub(super) fn is_view_visible(&self, id: &str) -> bool {
+        if id == OUTLINE_VIEW && self.splits_tool_windows() {
+            return self.structure_shown();
+        }
         let Some(view) = self.movable_view(id) else { return false };
         let container = self.view_container(&view);
         match self.container_location(container) {
@@ -419,7 +435,7 @@ impl Workbench {
     }
 
     fn side_bar_visible_container(&self) -> Option<&'static str> {
-        self.side_bar_container().filter(|_| self.is_part_visible(Part::SideBar))
+        self.side_bar_container().filter(|_| self.top_tool_window_shown())
     }
 
     /// `viewsService.openView(id)`: shows the view's container and expands its pane; `true` if the view moved, so the
@@ -457,8 +473,8 @@ impl Workbench {
         let unpinned = self.unpinned_containers(Part::SideBar);
         for id in self.generated_containers_in(Part::SideBar).into_iter().filter(|id| !unpinned.iter().any(|other| other == id)) {
             let view = self.generated_container_view(id).expect("a container with a view");
-            let active = self.side_bar_view == SideBarView::Generated(id) && self.is_part_visible(Part::SideBar);
-            let icon = if active { self.active_view_icon(view.icon) } else { self.inactive_view_icon(view.icon, self.activity_item_foreground("activity", id, window, cx)) };
+            let active = self.side_bar_view == SideBarView::Generated(id) && self.top_tool_window_shown();
+            let icon = if active { self.active_view_icon(view.icon, window, cx) } else { self.inactive_view_icon(view.icon, self.activity_item_foreground("activity", id, window, cx)) };
             items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, view.name, self.container_drag_icon(view.icon), active, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx)))));
         }
         items
@@ -471,7 +487,7 @@ impl Workbench {
         }
         let toggles = active && self.setting("workbench.activityBar.iconClickBehavior") != "focus";
         match toggles {
-            true => self.set_part_hidden(Part::SideBar, true, cx),
+            true => self.close_top_tool_window(cx),
             false => {
                 let view = self.generated_container_view(id).expect("a container with a view");
                 self.open_view_container_of(id, view.id, cx);
@@ -615,6 +631,8 @@ impl Workbench {
             SCM_CONTAINER => crate::nls::localize_in(id, "Source Control").into_owned(),
             DEBUG_CONTAINER => crate::nls::localize_in(id, "Run and Debug").into_owned(),
             TESTING_CONTAINER => crate::nls::localize_in(id, "Testing").into_owned(),
+            super::pull_requests_view::PULL_REQUESTS_CONTAINER => "Pull Requests".to_owned(),
+            super::commit_view::COMMIT_CONTAINER => "Commit".to_owned(),
             _ if is_generated_container(id) => self.generated_container_view(id).map_or_else(String::new, |view| view.name.into()),
             _ => self.panel.views.iter().find(|view| view.id == id).map_or_else(String::new, |view| crate::nls::localize_in(id, view.title).into_owned()),
         }
@@ -764,6 +782,7 @@ fn panel_view_icon(container: &str) -> &'static str {
         super::comments_view::COMMENTS_VIEW_ID => "comment-discussion",
         super::testing_view::TEST_RESULTS_VIEW_ID => "checklist",
         super::refactor_preview::REFACTOR_PREVIEW_ID => "lightbulb",
+        super::git_log_view::GIT_CONTAINER => "git-branch",
         _ => "window",
     }
 }
@@ -788,6 +807,8 @@ pub(super) fn side_bar_view_of(container: &'static str) -> SideBarView {
         SCM_CONTAINER => SideBarView::Scm,
         DEBUG_CONTAINER => SideBarView::Debug,
         TESTING_CONTAINER => SideBarView::Testing,
+        super::pull_requests_view::PULL_REQUESTS_CONTAINER => SideBarView::PullRequests,
+        super::commit_view::COMMIT_CONTAINER => SideBarView::Commit,
         super::extensions_view::VIEWLET_ID => SideBarView::Extensions,
         other => match pane_container(other) {
             PaneContainer::Contributed(id) => SideBarView::Contributed(id),

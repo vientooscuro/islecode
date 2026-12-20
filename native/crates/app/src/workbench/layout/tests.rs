@@ -1,4 +1,4 @@
-use super::{Alignment, Arrangement, CARD_MARGIN, Grid, Part, PartSizes, Position, Sash, Surroundings, card_margins};
+use super::{Alignment, Arrangement, CARD_MARGIN, CardStyle, Grid, ISLANDS_GAP, ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part, PartSizes, Position, Sash, Surroundings, card_margins, island_margins};
 use crate::split_view::SashState;
 
 fn arrangement(side_bar: Position, panel: Position, alignment: Alignment) -> Arrangement {
@@ -217,7 +217,7 @@ fn card_margins_follow_the_floating_layout() {
 #[test]
 fn compact_density_narrows_the_rail_and_centers_the_sashes() {
     let mut grid = Grid::new(1024., 707., PartSizes::defaults(1024., 768., Position::Bottom), Arrangement::default(), |_| true);
-    grid.set_compact(true);
+    grid.set_style(CardStyle::Compact);
     assert_eq!(bounds(&grid, Part::ActivityBar), [0., 0., 40., 707.]);
     let [x, ..] = bounds(&grid, Part::Editor);
     let sashes = grid.sashes();
@@ -225,8 +225,32 @@ fn compact_density_narrows_the_rail_and_centers_the_sashes() {
     let [_, y, width, _] = bounds(&grid, Part::Panel);
     assert_eq!(sashes[3].2, [x, y - 2., width, 4.]);
     let mut grid = Grid::new(1024., 707., PartSizes::defaults(1024., 768., Position::Bottom), arrangement(Position::Right, Position::Bottom, Alignment::Center), |part| part != Part::SideBar);
-    grid.set_compact(true);
+    grid.set_style(CardStyle::Compact);
     assert_eq!(bounds(&grid, Part::ActivityBar)[2], 40., "compact density never adds the right rail's leading gap");
-    grid.set_compact(false);
+    grid.set_style(CardStyle::Floating);
     assert_eq!(bounds(&grid, Part::ActivityBar)[2], 52.);
+}
+
+/// The islands design: a 40px stripe, sashes as wide as the gaps between the cards, and a gap around every card but
+/// beside the stripe and over the status bar, with the side bar on either side.
+#[test]
+fn islands_float_on_the_shell_beside_the_stripe() {
+    for (side_bar, stripe_x) in [(Position::Left, 0.), (Position::Right, 1024. - ISLANDS_STRIPE_WIDTH)] {
+        let mut grid = Grid::new(1024., 698., PartSizes::defaults(1024., 768., Position::Bottom), arrangement(side_bar, Position::Bottom, Alignment::Center), |part| part != Part::AuxiliaryBar);
+        grid.set_style(CardStyle::Islands);
+        assert_eq!(bounds(&grid, Part::ActivityBar), [stripe_x, 0., ISLANDS_STRIPE_WIDTH, 698.]);
+        let parts = grid.bounds();
+        let margins = |part: Part, status_bar: bool| island_margins(part, bounds(&grid, part), &parts, 1024., 698., status_bar);
+        assert_eq!(margins(Part::ActivityBar, true), [0.; 4]);
+        let outer = if side_bar == Position::Left { 0. } else { ISLANDS_GAP };
+        assert_eq!(margins(Part::SideBar, true), [outer, ISLANDS_TOP_GAP, 0., 0.]);
+        assert_eq!(margins(Part::SideBar, false)[3], ISLANDS_GAP, "no status bar below");
+        let right = if side_bar == Position::Left { ISLANDS_GAP } else { 0. };
+        assert_eq!(margins(Part::Editor, true), [ISLANDS_GAP, ISLANDS_TOP_GAP, right, 0.]);
+        assert_eq!(margins(Part::Panel, true), [ISLANDS_GAP, ISLANDS_GAP, right, 0.]);
+        let widths: Vec<f32> = grid.sashes().into_iter().map(|(sash, _, [_, _, width, height])| if sash.vertical { width } else { height }).collect();
+        assert!(widths.iter().all(|width| *width == ISLANDS_GAP), "{widths:?}");
+        grid.set_style(CardStyle::Floating);
+        assert_eq!(bounds(&grid, Part::ActivityBar)[2], 48., "the classic design comes back");
+    }
 }

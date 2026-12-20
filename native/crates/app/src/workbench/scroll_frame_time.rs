@@ -438,3 +438,49 @@ fn terminal_typing_frame_time() {
     eprintln!("Terminal typing: median {median:.2} ms, p95 {p95:.2} ms, max {max:.2} ms");
     assert!(p95 < 16., "terminal typing: p95 {p95:.2} ms, the gate is 16 ms");
 }
+
+/// The Git tool window's log of 100,000 commits, every tenth one a merge, so that the graph has lanes to draw.
+#[test]
+#[ignore]
+fn git_log_scroll_frame_time() {
+    const COMMITS: usize = 100_000;
+    let mut fixture = fixture("git-log", r#"{ "rscode.design": "islands" }"#);
+    let folder = fixture.dir.join("folder");
+    let mut stream = String::from("blob\nmark :1\ndata 1\nx\n");
+    for index in 0..COMMITS {
+        let (mark, time) = (index + 2, 1_500_000_000 + index * 60);
+        stream.push_str(&format!("commit refs/heads/main\nmark :{mark}\ncommitter Author {} <author@example.com> {time} +0000\ndata <<END\nCommit number {index} changes something worth a line\nEND\n", index % 40));
+        if index > 0 {
+            stream.push_str(&format!("from :{}\n", mark - 1));
+        }
+        if index % 10 == 9 {
+            stream.push_str(&format!("merge :{}\n", mark - 6));
+        }
+        stream.push_str("M 100644 :1 file\n\n");
+    }
+    let git = crate::git_command::GitRunner::new("git", &folder, Arc::default());
+    git.run(&crate::git_command::GitCommand::new(["init", "-q", "-b", "main"])).unwrap();
+    git.run(&crate::git_command::GitCommand::new(["fast-import", "--quiet"]).input(stream)).unwrap();
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
+            drop(workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": folder }), Value::Null, input], window, cx));
+        })
+        .unwrap();
+    fixture.run("rscode.toolWindow.git", Vec::new());
+    let mut loaded = 0;
+    for _ in 0..40 {
+        fixture.frame(None);
+        fixture.cx.run_until_parked();
+        loaded = fixture.window.update(&mut fixture.cx, |workbench, _, cx| workbench.load_git_log_to_the_end(cx)).unwrap();
+        if loaded == COMMITS {
+            break;
+        }
+    }
+    assert_eq!(loaded, COMMITS);
+    fixture.cx.run_until_parked();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.git_log_center()).unwrap();
+    fixture.measure("Git log of 100,000 commits", position, 10_000., Workbench::git_log_scrolled);
+}

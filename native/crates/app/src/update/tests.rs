@@ -163,6 +163,14 @@ fn writable_bundle(name: &str) -> PathBuf {
     bundle
 }
 
+/// The macOS product has no feed: an RSCode release must never replace the app.
+#[test]
+fn only_a_product_with_an_update_url_checks() {
+    assert_eq!(update_url(&config::product::for_platform(true)), Err(DisablementReason::MissingConfiguration));
+    assert_eq!(update_url(&config::product::for_platform(false)), Ok("https://github.com/rokartur/rscode/releases"));
+    assert_eq!(update_url(&json!({ "updateUrl": "" })), Err(DisablementReason::MissingConfiguration));
+}
+
 #[gpui::test]
 fn a_build_without_a_feed_or_bundle_stays_disabled(cx: &mut gpui::TestAppContext) {
     let (service, events) = service_with(Err(DisablementReason::MissingConfiguration), cx);

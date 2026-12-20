@@ -1,4 +1,48 @@
-Apache License
+IsleCode License 1.0
+LicenseRef-IsleCode-1.0
+Copyright (c) 2026 vientooscuro (https://github.com/vientooscuro)
+
+1. Scope
+
+This license applies to the IsleCode distribution of RSCode as a whole and to original contributions by vientooscuro and other contributors released under these terms ("Covered Software"). It covers source and binary forms, including modified versions and portions of those contributions. A different license expressly stated for a component takes precedence for that component.
+
+RSCode by Artur Rok and contributors remains under Apache License 2.0, reproduced below. Visual Studio Code remains under the MIT License in NOTICE.txt. Other third-party materials retain their own licenses. Nothing here limits rights independently granted under those licenses, earlier releases, applicable law or GitHub's terms for public repositories.
+
+2. Permitted uses
+
+Subject to sections 3 and 4, each copyright holder grants you a worldwide, royalty-free, non-exclusive license to use, copy, study, modify and distribute the Covered Software.
+
+You may use the editor and your modifications for personal, educational and professional work, including paid employment, freelance work and internal business use. You may share internal builds with employees and contractors for that work. You may sell or license the work you create with the editor on any terms. This license does not apply to that output unless it incorporates Covered Software.
+
+You may publish and distribute noncommercial forks and builds free of charge, subject to the same terms for the Covered Software.
+
+3. Commercial exploitation
+
+Without prior written permission from the relevant rights holders, you may not sell, rent, commercially license or otherwise monetize the Covered Software, distribute it for commercial advantage, bundle or embed it in a commercial offering, or provide it to customers as a paid or advertising-supported hosted service. This applies even if you rename it or charge for the surrounding product instead of the editor. Ordinary professional and internal use under section 2 remains permitted.
+
+For commercial licensing inquiries contact vientooscuro at https://github.com/vientooscuro.
+
+4. Attribution and redistribution
+
+For every use, retain the following credit and full URL in all copies, including private and internal copies.
+
+    Based on IsleCode by vientooscuro (https://github.com/vientooscuro)
+
+Keep the credit visible in the About dialog or equivalent credits screen in interactive builds. When sharing copies or publishing a fork, include the credit in the README and accompanying documentation, using a clickable link to the profile wherever links are supported. For a component without a user interface, keep the credit in its accompanying notices. Private use requires no public announcement. No credit is required in work created with the editor as described in section 2.
+
+Include this license, NOTICE.txt and all applicable third-party licenses and notices with redistributed copies. Identify your changes prominently in modified files and distinguish your version from the original. Do not imply endorsement by the authors.
+
+5. Warranty and liability
+
+To the extent permitted by law, the Covered Software is provided "as is", without warranties of any kind, including merchantability, fitness for a particular purpose and noninfringement. No author or copyright holder is liable for damages arising from its use or distribution.
+
+End of IsleCode License 1.0
+
+-------------------------------------------------------------------------------
+License for the underlying RSCode port and applicable third-party components
+-------------------------------------------------------------------------------
+
+                                 Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/
 

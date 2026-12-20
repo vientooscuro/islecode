@@ -1,8 +1,12 @@
 {
+	"licenseName": "IsleCode License 1.0",
+	"licenseUrl": "https://github.com/vientooscuro/rscode/blob/main/LICENSE.txt",
+	"serverLicenseUrl": "https://github.com/vientooscuro/rscode/blob/main/LICENSE.txt",
 	"nameShort": "RSCode",
 	"nameLong": "RSCode",
 	"applicationName": "rscode",
 	"dataFolderName": ".rscode",
+	"sharedDataFolderName": ".vscode-gpui-shared",
 	"darwinBundleIdentifier": "com.rokartur.rscode",
 	"linuxDesktopName": "com.rokartur.rscode",
 	"linuxIconName": "rscode",

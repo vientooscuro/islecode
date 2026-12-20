@@ -42,6 +42,8 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 
 **Invariant:** tokenization never runs for the whole file on the main thread. A command that needs tokens for a far line uses the cheap paths upstream uses (`tokenizeIfCheap`). Comment at line 49000 of a 52000-line file took 5.3 s before this rule and 13 ms after (`port/notes.md`, "Scheduling differences").
 
+- The color of each parameter and variable (`rscode.semanticHighlighting`, off without the Islands extension) is in `app/src/rainbow.rs`. `app/src/rainbow/language.rs` has a table of node kinds per language, `app/src/rainbow/scopes.rs` the one walker that reads it. A document provider's semantic tokens say what is a variable when there are any, else the tree alone. The analysis runs on the background over a mirror of the text, 100 ms after an edit, and counts only at the model's version; until then `app/src/rainbow/ranges.rs::RainbowLines` moves the colors, at the cost of the edited lines. Lines inside a multi-line parse error keep the colors they had. To add a language, add its table and its grammar to `RAINBOW_GRAMMARS` in `app/src/languages/grammars.rs`, which the packaging reads.
+
 ## The view
 
 `app/src/workbench/editor_view.rs` draws the editor part: tabs, breadcrumbs and the code editor's view parts in upstream's order (margin, current line, selections, indent guides, text, cursors, overview ruler). `app/src/editor/view.rs` computes the viewport: which lines are in view, the scroll size, reveal. The minimap is `app/src/editor/minimap.rs`.

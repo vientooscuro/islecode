@@ -32,8 +32,9 @@ fi
 xcrun notarytool store-credentials vsrustium-notary --keychain "$keychain" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" >/dev/null
 unset APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
 umask 022
+name=$(bun -e 'import { portProduct } from "./port/tools/lib/product.ts"; console.log(portProduct("darwin").nameShort)')
 for arch in arm64 x64; do
   out="$PWD/release/$arch"
-  ditto -x -k "inputs/unsigned-darwin-$arch/RSCode.app.zip" "$out"
-  ARCH="$arch" OUT="$out/RSCode.app" RSCODE_SIGNING_KEYCHAIN="$keychain" IDENTITY="$identity" NOTARIZE=1 port/tools/macos/package-app
+  ditto -x -k "inputs/unsigned-darwin-$arch/$name.app.zip" "$out"
+  ARCH="$arch" OUT="$out/$name.app" RSCODE_SIGNING_KEYCHAIN="$keychain" IDENTITY="$identity" NOTARIZE=1 port/tools/macos/package-app
 done

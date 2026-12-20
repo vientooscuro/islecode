@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { zipSync } from "fflate";
@@ -11,6 +11,9 @@ export function brandingFiles() {
   const dir = join(root, "downloads");
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
+  for (const name of ["LICENSE.txt", "NOTICE.txt"]) {
+    copyFileSync(join("..", name), join(root, name));
+  }
   const files: Record<string, Uint8Array> = {};
   for (const collection of collections) {
     for (const item of collection.items) {

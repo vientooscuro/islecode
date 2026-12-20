@@ -304,7 +304,7 @@ impl Workbench {
     fn welcome_focus_outline(&self) -> Div {
         let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && !self.compact_density();
         let [_, _, inner_bottom_right, inner_bottom_left] = self.editor_groups.drawing_inner_corners;
-        let radius = px(super::editor_view::PART_CONTENT_RADIUS);
+        let radius = px(self.card_radius() - 1.);
         self.focus_outline().debug_selector(|| "welcome-focus-outline".into()).when(rounded && !inner_bottom_right, |outline| outline.rounded_br(radius)).when(rounded && !inner_bottom_left, |outline| outline.rounded_bl(radius))
     }
 }
@@ -1540,7 +1540,7 @@ fn side_bar_view_id(view: SideBarView) -> Option<&'static str> {
         SideBarView::Scm => Some("workbench.scm"),
         SideBarView::Debug => Some("workbench.debug.variablesView"),
         SideBarView::Testing => Some("workbench.view.testing"),
-        SideBarView::Extensions | SideBarView::Contributed(_) | SideBarView::Generated(_) => None,
+        SideBarView::Extensions | SideBarView::PullRequests | SideBarView::Commit | SideBarView::Contributed(_) | SideBarView::Generated(_) => None,
     }
 }
 
