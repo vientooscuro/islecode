@@ -12,6 +12,9 @@ use crate::menus::MenuAction;
 use crate::nls::localize_key;
 use crate::quick_input::{Event, Kind, QuickInput, Severity};
 
+#[cfg(test)]
+mod tests;
+
 const COPY: &str = "islecode.debug.copyVariable";
 const PATH: &str = "islecode.debug.copyVariablePath";
 const EDIT: &str = "islecode.debug.editVariable";
