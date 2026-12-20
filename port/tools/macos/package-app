@@ -69,8 +69,11 @@ async function prepare() {
 	const metrics = join(app, 'extensions/xcode/metrics/process-metrics');
 	await Bun.$`xcrun --sdk macosx clang -std=c11 -arch ${machOArch} -mmacosx-version-min=13.0 -O2 -framework IOKit -framework CoreFoundation ${metrics + '.c'} -o ${metrics}`;
 	rmSync(metrics + '.c');
-	const target = arch === hostArch ? [] : ['--target', rustTarget];
-	await Bun.$`cargo gc build --locked --release -p iphone_metrics ${target}`.cwd(join(root, 'native'));
+	// CI staged both binaries in the release build. Local packages also support an editor-only build.
+	if (process.env.STAGE_MACOS !== '1') {
+		const target = arch === hostArch ? [] : ['--target', rustTarget];
+		await Bun.$`cargo gc build --locked --release -p iphone_metrics ${target}`.cwd(join(root, 'native'));
+	}
 	cpSync(join('native/target', arch === hostArch ? '' : rustTarget, 'release/iphone-metrics'), join(dirname(metrics), 'iphone-metrics'));
 	const symbols = join(app, 'extensions/xcode-storyboard/host/symbols');
 	await Bun.$`xcrun --sdk macosx clang -fobjc-arc -framework AppKit -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${symbols + '.m'} -o ${symbols}`;
