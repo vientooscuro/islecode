@@ -18,7 +18,7 @@ RSCode replaces Xcode for iOS development on macOS. Nothing a developer does dai
 ## Remaining boundaries
 
 - Apple silicon was used for the simulator checks. The Intel simulator kit was cross-compiled. Device pairing and account flows require the owner.
-- Storyboard Design estimates supported UIKit layouts. Render compiles a scratch copy on a simulator and substitutes UIKit classes for application classes. Some custom or legacy encodings are preserved for editing as text. A custom Preview trigger that failed the Xcode compiler is excluded. Cross-scene data sources, full UIKit solver equivalence and native AppKit editing are outside this evidence.
+- Storyboard Design estimates supported UIKit layouts. Render compiles a scratch copy on a simulator and substitutes UIKit classes for application classes. Some custom or legacy encodings are preserved for editing as text. Xcode 27.3 reset the image picker source to Photo Library and failed to compile a custom Preview trigger. The Compatibility section can move a menu shortcut that fails nib compilation to a controller. Cross-scene data sources, full UIKit solver equivalence and native AppKit editing are outside this evidence.
 - The hierarchy shows SwiftUI hosting views and UIKit ownership. It can identify direct conflicts. The memory graph viewer presents references from an existing local graph. It does not attach a memory debugger to arbitrary processes.
 - The preview kit uses simulator-only SPI and needs another compatibility check with each Xcode upgrade. Idle frame transmission stopped in the measurement, but the higher retained memory after scrolling remains a follow-up.
 
