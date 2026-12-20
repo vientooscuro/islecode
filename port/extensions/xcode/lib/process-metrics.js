@@ -9,7 +9,7 @@ const NO_NETWORK = { networkInBps: null, networkOutBps: null };
 
 function counters(line) {
 	const fields = line.split(' ');
-	if (![14, 17].includes(fields.length) || !fields.every(field => /^(?:-1|\d+)$/.test(field))) {
+	if (![14, 17, 18].includes(fields.length) || !fields.every(field => /^(?:-1|\d+)$/.test(field))) {
 		return undefined;
 	}
 	const values = fields.map(field => field === '-1' ? null : Number(field));
@@ -20,7 +20,7 @@ function counters(line) {
 		return undefined;
 	}
 	if (appNap > 1 || idlePrevention > 1) return undefined;
-	return { timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj, ticks, idleWakeups, appNap, idlePrevention };
+	return { started: fields[17], timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj, ticks, idleWakeups, appNap, idlePrevention };
 }
 
 const delta = (a, b, interval) => interval > 0 && a != null && b != null && b >= a ? (b - a) / interval : null;
@@ -111,7 +111,7 @@ function readLines(stream, onLine, onError) {
 }
 
 /** All rates are per second, CPU is 100% per core. Missing metrics and first-sample rates are null. */
-function startMetrics({ pid, remote = false, helperPath = HELPER, network = true, onSample, onError, onExit }) {
+function startMetrics({ pid, target, remote = false, helperPath = HELPER, network = true, onSample, onError, onExit }) {
 	let stopped = false;
 	let helper;
 	let previous;
@@ -143,6 +143,11 @@ function startMetrics({ pid, remote = false, helperPath = HELPER, network = true
 		if (!current) {
 			finish(new Error('Invalid process counters.'));
 			return;
+		}
+		// A hidden view closes its helper. Keep the original process identity across a resume.
+		if (target && current.started) {
+			if (target.started && target.started !== current.started) return finish();
+			target.started = current.started;
 		}
 		const value = sample(previous, current, rates?.values(performance.now()));
 		previous = current;

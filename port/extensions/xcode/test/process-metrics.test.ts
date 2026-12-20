@@ -141,3 +141,18 @@ test.skipIf(!helperPath || process.platform !== 'darwin')('the macOS sampler fol
 		child.kill('SIGKILL');
 	}
 }, 10000);
+
+test.skipIf(!helperPath || process.platform !== 'darwin')('resuming cannot associate the selected Mac app with a replacement PID', async () => {
+	const target = { started: '1' };
+	const finished = Promise.withResolvers<void>();
+	const monitor = startMetrics({
+		helperPath, target, pid: process.pid, network: false, onError: finished.reject,
+		onExit: finished.resolve, onSample: () => finished.reject(new Error('Unexpected sample from another process.')),
+	});
+	try {
+		await finished.promise;
+		expect(target.started).toBe('1');
+	} finally {
+		monitor.dispose();
+	}
+}, 3000);

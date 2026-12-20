@@ -153,7 +153,7 @@ static int monitor(pid_t pid, mach_port_t host, pid_t parent, char *network_pid,
 		} else {
 			printf(" -1 -1 -1 -1");
 		}
-		printf(" %" PRIu64 " %d %d\n", usage.ri_pkg_idle_wkups, app_nap, idle_prevention);
+		printf(" %" PRIu64 " %d %d %" PRIu64 "\n", usage.ri_pkg_idle_wkups, app_nap, idle_prevention, started);
 		if (fflush(stdout) != 0 || stopping) return 0;
 		sleep(1);
 	}
