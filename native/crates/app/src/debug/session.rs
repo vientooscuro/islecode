@@ -178,6 +178,28 @@ pub enum ReplElement {
 /// A pending DAP request: what answers it.
 pub type Pending = oneshot::Sender<Result<Value, Value>>;
 
+/// The enabled function and its local LLDB actions, without adapter verification data.
+#[derive(PartialEq)]
+pub(crate) struct FunctionBinding {
+    id: String,
+    name: String,
+    condition: Option<String>,
+    hit_condition: Option<String>,
+    actions: Option<super::SymbolicOptions>,
+}
+
+impl From<&super::FunctionBreakpoint> for FunctionBinding {
+    fn from(point: &super::FunctionBreakpoint) -> Self {
+        Self {
+            id: point.base.id.clone(),
+            name: point.name.clone(),
+            condition: point.base.condition.clone(),
+            hit_condition: point.base.hit_condition.clone(),
+            actions: point.symbolic.clone(),
+        }
+    }
+}
+
 /// Per adapter, including when a restart reuses the workbench session id.
 #[derive(Default)]
 pub(crate) struct SymbolicState {
@@ -186,6 +208,7 @@ pub(crate) struct SymbolicState {
     pub revision: u64,
     pub functions_sent: u64,
     pub functions_bound: u64,
+    pub bindings: Option<Vec<FunctionBinding>>,
     pub hits: HashMap<String, u64>,
 }
 
@@ -290,6 +313,7 @@ impl Session {
         if self.session_type() == "lldb-dap" {
             if command == "setFunctionBreakpoints" {
                 self.symbolic.functions_sent += 1;
+                self.symbolic.bindings = None;
                 // Hit counts belong to this installation, even if a function keeps its adapter id.
                 self.symbolic.hits.clear();
             }
@@ -299,6 +323,7 @@ impl Session {
                 self.symbolic.revision += 1;
             }
             if command == "restart" {
+                self.symbolic.bindings = None;
                 self.symbolic.hits.clear();
                 self.symbolic.paused = false;
                 self.symbolic.stop += 1;

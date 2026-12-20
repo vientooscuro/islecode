@@ -185,6 +185,7 @@ fn format_message(message: &str, name: &str, thread: i64, count: u64) -> String 
 mod tests {
     use super::*;
     use crate::debug::{BaseBreakpoint, ExceptionBreakpoint, FUNCTION_BREAKPOINTS_KEY};
+    use crate::debug::{BreakpointData, BreakpointsChange, uri_from_string};
     use crate::debug::session::ReplElement;
     use crate::host_sync::{HostMessage, HostSync};
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -339,6 +340,18 @@ mod tests {
             self.send(json!({ "type": "response", "success": true, "command": request["command"], "request_seq": request["seq"], "body": body }));
         }
 
+        fn requests(&self) -> Vec<Value> {
+            self.host.try_iter().filter(|msg| msg.method == "$sendDAMessage" && msg.args[0] == 9).map(|msg| msg.args[1].clone()).collect()
+        }
+
+        fn edit(&mut self, change: impl FnOnce(&mut DebugModel) -> BreakpointsChange) -> Vec<Value> {
+            self.workbench.update(self.cx, |wb, cx| {
+                let change = change(&mut wb.debug.model);
+                wb.breakpoints_changed(change, true, cx);
+            });
+            self.requests()
+        }
+
         fn stop_at_function(&mut self) {
             self.send(json!({ "type": "event", "event": "stopped", "body": stopped() }));
             let threads = self.request("threads");
@@ -362,6 +375,61 @@ mod tests {
                 assert!(workbench.debug.repl.is_empty());
             });
         }
+    }
+
+    #[gpui::test]
+    fn lldb_source_edits_leave_module_ignore_and_hit_counts_intact(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::new(cx);
+        let modules = json!({ "modules": [{ "id": "image", "name": "Probe" }] });
+        let first = adapter.stop();
+        adapter.reply(&first, modules.clone());
+        let resume = adapter.request("continue");
+        adapter.reply(&resume, json!({ "allThreadsContinued": true }));
+        let uri = uri_from_string("file:///src/Other.swift");
+        let add = adapter.edit(|model| model.add_breakpoints(&uri, vec![BreakpointData::at(12)]));
+        assert_eq!(add.iter().map(|r| r["command"].clone()).collect::<Vec<_>>(), [json!("setBreakpoints")]);
+        adapter.workbench.update(adapter.cx, |wb, cx| wb.toggle_breakpoint(&uri, 12, None, cx));
+        let remove = adapter.requests();
+        assert_eq!(remove.len(), 1);
+        assert_eq!(remove[0]["command"], "setBreakpoints");
+        assert_eq!(remove[0]["arguments"]["breakpoints"], json!([]));
+        let second = adapter.stop();
+        adapter.reply(&second, modules);
+        adapter.request("continue");
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert!(matches!(&wb.debug.repl[..], [ReplElement::Output { value, .. }] if value == "Value %T 2 thread 7 {n} $(x)\n"));
+        });
+    }
+
+    #[gpui::test]
+    fn lldb_reinstalls_edited_actions_recreated_and_reactivated_functions_once(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::new(cx);
+        let check = |requests: Vec<Value>, installed: bool| {
+            let [request] = requests.as_slice() else { panic!("one function installation: {requests:?}") };
+            assert_eq!(request["command"], "setFunctionBreakpoints");
+            let expected = if installed { json!([{ "name": "marker_hit", "condition": "n > 0" }]) } else { json!([]) };
+            assert_eq!(request["arguments"]["breakpoints"], expected);
+        };
+        check(adapter.edit(|model| {
+            model.function_breakpoints[0].symbolic.as_mut().unwrap().message = Some("Changed %H".into());
+            BreakpointsChange { changed: vec!["point".into()], ..Default::default() }
+        }), true);
+        assert!(adapter.edit(|_| BreakpointsChange::default()).is_empty(), "do not resend an in-flight binding");
+        check(adapter.edit(|model| model.set_enablement("point", false)), false);
+        check(adapter.edit(|model| model.set_enablement("point", true)), true);
+        for active in [false, true] {
+            adapter.workbench.update_in(adapter.cx, |wb, window, cx| {
+                drop(wb.execute_command("workbench.debug.viewlet.action.toggleBreakpointsActivatedAction", vec![], window, cx));
+            });
+            check(adapter.requests(), active);
+        }
+        check(adapter.edit(|model| {
+            let mut removed = model.remove_function_breakpoints(Some("point"));
+            removed.added = model.add_function_breakpoint("marker_hit", &json!({ "condition": "n > 0" }), Some("new".into())).added;
+            removed
+        }), true);
+        check(adapter.edit(|model| model.remove_function_breakpoints(Some("new"))), false);
+        assert!(adapter.edit(|_| BreakpointsChange::default()).is_empty());
     }
 
     #[gpui::test]
