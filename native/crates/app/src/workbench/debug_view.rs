@@ -42,6 +42,7 @@ pub enum Editing {
 }
 
 pub struct DebugView {
+    pub(super) navigator: super::xcode_breakpoints::BreakpointNavigator,
     pub(super) variables: super::debug_variables::Variables,
     /// Tree rows the user expanded, by their path (`<scope reference>/<name>/...`), and the call stack's sessions.
     pub expanded: HashSet<String>,
@@ -92,6 +93,7 @@ impl DebugView {
     pub fn new(cx: &mut gpui::App) -> Self {
         DebugView {
             variables: super::debug_variables::Variables::new(cx),
+            navigator: super::xcode_breakpoints::BreakpointNavigator::new(cx),
             expanded: HashSet::new(),
             collapsed_rows: HashSet::new(),
             editing: None,
@@ -150,7 +152,7 @@ impl Workbench {
     pub(super) fn debug_views(&self) -> Vec<(&'static str, bool)> {
         if self.debug_ux_simple() {
             let mut views = vec![(DEBUG_WELCOME_VIEW, false)];
-            if !self.debug.model.breakpoints.is_empty() || !self.debug.model.function_breakpoints.is_empty() || !self.debug.model.exception_breakpoints.is_empty() {
+            if self.xcode_navigator() || !self.debug.model.breakpoints.is_empty() || !self.debug.model.function_breakpoints.is_empty() || !self.debug.model.exception_breakpoints.is_empty() {
                 views.push((BREAKPOINTS_VIEW, false));
             }
             if self.notebook_variables.registered {
@@ -380,7 +382,8 @@ impl Workbench {
         if id == NOTEBOOK_VARIABLES_VIEW {
             return self.notebook_variables_pane(window, cx);
         }
-        let (title, actions) = match id {
+        let navigator = id == BREAKPOINTS_VIEW && self.xcode_navigator();
+        let (title, mut actions) = match id {
             WATCH_VIEW => ("Watch", vec![("add", "workbench.debug.viewlet.action.addWatchExpression", true), ("close-all", "workbench.debug.viewlet.action.removeAllWatchExpressions", !self.debug.model.watch_expressions.is_empty())]),
             BREAKPOINTS_VIEW => (
                 "Breakpoints",
@@ -395,6 +398,9 @@ impl Workbench {
             LOADED_SCRIPTS_VIEW => ("Loaded Scripts", Vec::new()),
             _ => ("Run", Vec::new()),
         };
+        if navigator {
+            actions.retain(|(icon, ..)| *icon != "add");
+        }
         let list_focus = self.debug_view.list_focus.get(id);
         let menu_return = self.context_menu.as_ref().and_then(|menu| menu.focus_to_return.as_ref());
         let list_focused = list_focus.is_some_and(|focus| focus.is_focused(window) || menu_return == Some(focus));
@@ -402,6 +408,7 @@ impl Workbench {
             VARIABLES_VIEW => self.variables_rows(list_focused, window, cx),
             WATCH_VIEW => self.watch_rows(list_focused, window, cx),
             CALL_STACK_VIEW => self.call_stack_rows(list_focused, cx),
+            BREAKPOINTS_VIEW if navigator => self.xcode_breakpoint_rows(list_focused, window, cx),
             BREAKPOINTS_VIEW => self.breakpoint_rows(list_focused, window, cx),
             LOADED_SCRIPTS_VIEW => self.loaded_script_rows(list_focused, cx),
             _ => vec![(self.debug_welcome(window, cx).into_any_element(), 0, false)],
@@ -420,7 +427,12 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         let inset = self.pane_row_inset();
         let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().child(row).children(guides.row(index, inset)));
-        let body = self.scrollable(id, None, body.group(group).children(rows), cx).flex_1().into_any_element();
+        let list = self.scrollable(id, None, body.group(group).children(rows), cx).flex_1();
+        let body = if navigator {
+            div().flex().flex_col().flex_1().min_h_0().child(list.min_h_0()).child(self.navigator_footer(window, cx)).into_any_element()
+        } else {
+            list.into_any_element()
+        };
         super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, draws_more: false, show_actions: false, body }
     }
 
@@ -863,7 +875,7 @@ impl Workbench {
         let model = &self.debug.model;
         let new_function = usize::from(self.debug_view.editing == Some(Editing::NewFunctionBreakpoint));
         let rows = model.exception_breakpoints_for(self.debug.focus.session.as_deref()).count() + model.function_breakpoints.len() + new_function + model.breakpoints.len() + model.instruction_breakpoints.len();
-        let minimum = (9. * ROW_HEIGHT).min(rows as f32 * ROW_HEIGHT);
+        let minimum = if self.xcode_navigator() { self.navigator_height(rows) } else { (9. * ROW_HEIGHT).min(rows as f32 * ROW_HEIGHT) };
         let Some(view) = self.panes_mut(super::view_panes::PaneContainer::Debug).view.as_mut() else { return };
         let Some(index) = view.ids().iter().position(|&id| id == BREAKPOINTS_VIEW) else { return };
         let all_others_collapsed = (0..view.ids().len()).all(|other| other == index || !view.is_expanded(other));

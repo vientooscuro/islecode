@@ -58,6 +58,8 @@ pub enum InputId {
     CommentsFilter,
     DebugConsoleFilter,
     VariableFilter,
+    BreakpointFilter,
+    Symbolic(usize),
     TestingFilter,
     PullRequestsSearch,
     CommitMessage,
@@ -74,7 +76,7 @@ impl InputId {
     }
 }
 
-const INPUTS: [InputId; 40] = [
+const INPUTS: [InputId; 41] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -106,6 +108,7 @@ const INPUTS: [InputId; 40] = [
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
     InputId::VariableFilter,
+    InputId::BreakpointFilter,
     InputId::TestingFilter,
     InputId::PullRequestsSearch,
     InputId::CommitMessage,
@@ -400,6 +403,8 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_view,
             InputId::Rename => &self.rename.view,
             InputId::TrustedPath => &self.trust_editor.path_view,
+            InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
+            InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -447,6 +452,11 @@ impl Workbench {
             InputId::NotebookReplace => &mut self.notebook_views.find.replace_view,
             InputId::Rename => &mut self.rename.view,
             InputId::TrustedPath => &mut self.trust_editor.path_view,
+            InputId::BreakpointFilter => &mut self.debug_view.navigator.filter.view,
+            InputId::Symbolic(index) => match self.debug_view.navigator.form.as_mut().and_then(|f| f.fields.get_mut(index)) {
+                Some(field) => &mut field.view,
+                None => &mut self.rename.view,
+            },
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -494,6 +504,8 @@ impl Workbench {
             InputId::NotebookReplace => &self.notebook_views.find.replace_focus,
             InputId::Rename => &self.rename.focus,
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
+            InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
+            InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -538,6 +550,8 @@ impl Workbench {
             InputId::NotebookReplace => Some(&self.notebook_views.find.replace_input),
             InputId::Rename => self.rename.widget.as_ref().map(|widget| &widget.input),
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
+            InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
+            InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -554,7 +568,8 @@ impl Workbench {
 
     fn input_ids(&self) -> impl Iterator<Item = InputId> + use<> {
         let dialog_inputs = self.dialogs.first().map_or(0, |shown| shown.inputs.len());
-        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).chain((0..dialog_inputs).map(InputId::Dialog))
+        let symbols = self.debug_view.navigator.form.as_ref().map_or(0, |form| form.fields.len());
+        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).chain((0..dialog_inputs).map(InputId::Dialog)).chain((0..symbols).map(InputId::Symbolic))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
@@ -708,6 +723,18 @@ impl Workbench {
             }
             InputId::TrustedPath => {
                 self.edit_trusted_path_input(edit, cx);
+                Outcome::done()
+            }
+            InputId::BreakpointFilter => {
+                self.edit_breakpoint_filter(edit, cx);
+                Outcome::done()
+            }
+            InputId::Symbolic(index) => {
+                if let Some(form) = self.debug_view.navigator.form.as_mut() && let Some(field) = form.fields.get_mut(index) {
+                    edit(&mut field.input);
+                    form.error = None;
+                    cx.notify();
+                }
                 Outcome::done()
             }
             InputId::Dialog(index) => {
@@ -1123,6 +1150,8 @@ impl Workbench {
                 InputId::NotebookReplace => "notebook-replace-text".into(),
                 InputId::Rename => "rename-input-text".into(),
                 InputId::TrustedPath => "trusted-path-input-text".into(),
+                InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
+                InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

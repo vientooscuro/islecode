@@ -47,6 +47,7 @@ pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
 mod debug_variables;
+mod xcode_breakpoints;
 mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
@@ -835,6 +836,7 @@ impl Render for Workbench {
             .children(quick_input.map(|widget| webview_panels::over_webviews(div().absolute().left(px(inset)).top(px(inset)).child(widget))))
             .children(notifications.map(webview_panels::over_webviews))
             .children(accessible_view.map(webview_panels::over_webviews))
+            .children(self.symbol_form(window, cx).map(webview_panels::over_webviews))
             .children(context_menu.map(webview_panels::over_webviews))
             .children(dialog.map(webview_panels::over_webviews))
             .children(action_widget.map(webview_panels::over_webviews))

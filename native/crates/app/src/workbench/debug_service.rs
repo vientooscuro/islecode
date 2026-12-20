@@ -392,6 +392,7 @@ impl Workbench {
 
     /// The model changed: storage, the extension host (unless only sessions changed) and the sessions.
     pub(crate) fn breakpoints_changed(&mut self, change: BreakpointsChange, send_to_sessions: bool, cx: &mut Context<Self>) {
+        self.index_source_breakpoints();
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
             for session in self.debug.sessions.iter_mut().filter(|session| session.session_type() == "lldb-dap") {
@@ -440,6 +441,7 @@ impl Workbench {
         let root = storage.get(SELECTED_ROOT_KEY).and_then(crate::editor_history::file_path);
         self.debug.selected_type = storage.get(SELECTED_TYPE_KEY).map(str::to_owned);
         drop(storage);
+        self.index_source_breakpoints();
         self.debug.selected = name.map(|name| (root, name));
         let ids = self.debug.model.all_ids();
         if !ids.is_empty() {
