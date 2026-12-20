@@ -81,10 +81,33 @@ fn a_tab_row_is_inset_and_its_label_is_one_line_of_text(cx: &mut gpui::TestAppCo
     assert_eq!(icon.origin.x, prefix.right());
 }
 
+#[gpui::test]
+fn terminal_ligatures_are_independent_of_the_editor_and_invalidate_cached_metrics(cx: &mut gpui::TestAppContext) {
+    use serde_json::json;
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let home = std::env::temp_dir().join(format!("code-gpui-terminal-features-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), home.clone(), None);
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, _| {
+        assert_eq!(workbench.global_editor_font_features().is_calt_enabled(), Some(true));
+        assert_eq!(workbench.terminal_metrics(window).features.is_calt_enabled(), Some(false));
+        workbench.update_setting("terminal.integrated.fontLigatures.enabled", json!(true));
+        assert_eq!(workbench.terminal_metrics(window).features.is_calt_enabled(), Some(true));
+        workbench.update_setting("terminal.integrated.fontLigatures.featureSettings", json!("'calt' off, 'ss02'"));
+        let features = workbench.terminal_metrics(window).features;
+        assert_eq!(features.is_calt_enabled(), Some(false));
+        assert_eq!(features.tag_value_list().len(), 2);
+    });
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 /// The quiet-fail ui-pair: a 710px panel fits 97 columns in the reference, Menlo 12 at 2x taking 14 device pixels.
 #[test]
 fn columns_divide_by_the_rendered_cell_not_the_advance() {
-    let metrics = super::grid::CellMetrics { family: "Menlo".into(), fallbacks: None, font_size: 12., bold_weight: FontWeight::BOLD, normal_weight: FontWeight::NORMAL, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. };
+    let metrics = super::grid::CellMetrics { family: "Menlo".into(), fallbacks: None, features: Default::default(), font_size: 12., bold_weight: FontWeight::BOLD, normal_weight: FontWeight::NORMAL, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. };
     assert_eq!(metrics.grid_size(710. - super::grid::GUTTER - super::grid::SCROLLBAR_WIDTH_MODERN, 196.), (97, 12));
 }
 

@@ -1,15 +1,13 @@
 //! clipboard.ts and clipboardUtils.ts on the editor side: the rich text copy (`getRichTextToCopy`,
 //! textToHtmlTokenizer.ts `tokenizeLineToHTML`) and the column block paste (columnSelectionPasteCommand.ts).
 
+use config::registry::DEFAULT_EDITOR_FONT_FAMILY as DEFAULT_FONT_FAMILY;
 use serde_json::Value;
 
 use super::edit::{Command, Replace, overtype_end};
 use super::cursor::{column_from_visible, visible_column_from_column};
 use super::minimap::is_full_width_character;
 use super::{Position, Selection};
-
-/// `EDITOR_FONT_DEFAULTS.fontFamily` on macOS.
-pub const DEFAULT_FONT_FAMILY: &str = "Menlo, Monaco, 'Courier New', monospace";
 
 /// A token of a line for the HTML copy: where it ends (chars), its foreground color id and font style bits
 /// (`MetadataConsts` order: italic 1, bold 2, underline 4, strikethrough 8).
@@ -106,6 +104,9 @@ fn html_font_family(family: &str) -> String {
     let mut family = family.replace('"', "'");
     if !family.contains([',', '\'']) && family.contains(['+', ' ']) {
         family = format!("'{family}'");
+    }
+    if DEFAULT_FONT_FAMILY.strip_prefix(&family).is_some_and(|suffix| suffix.starts_with(',')) {
+        return DEFAULT_FONT_FAMILY.to_owned();
     }
     format!("{family}, {DEFAULT_FONT_FAMILY}")
 }

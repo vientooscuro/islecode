@@ -561,7 +561,7 @@ pub fn theme_data(theme: &Theme, theme_label: &str, editor: &Value, underline_li
     styles.insert("vscode-font-family".into(), json!("-apple-system, BlinkMacSystemFont, sans-serif"));
     styles.insert("vscode-font-weight".into(), json!("normal"));
     styles.insert("vscode-font-size".into(), json!("13px"));
-    styles.insert("vscode-editor-font-family".into(), json!(font("fontFamily").unwrap_or("Menlo, Monaco, 'Courier New', monospace".into())));
+    styles.insert("vscode-editor-font-family".into(), json!(font("fontFamily").unwrap_or_else(|| config::registry::DEFAULT_EDITOR_FONT_FAMILY.to_owned())));
     styles.insert("vscode-editor-font-weight".into(), json!(font("fontWeight").unwrap_or("normal".into())));
     let font_size = editor["fontSize"].as_f64().filter(|size| *size != 0.).unwrap_or(12.);
     styles.insert("vscode-editor-font-size".into(), json!(format!("{font_size}px")));
@@ -575,7 +575,7 @@ pub fn theme_data(theme: &Theme, theme_label: &str, editor: &Value, underline_li
     for (id, value) in SIZES {
         styles.insert(format!("vscode-{}", id.replace('.', "-")), json!(value));
     }
-    styles.insert("vscode-editor-font-feature-settings".into(), json!(font_ligatures(&editor["fontLigatures"])));
+    styles.insert("vscode-editor-font-feature-settings".into(), json!(crate::code_font::feature_settings(&editor["fontLigatures"])));
     let active_theme = match theme.kind {
         ThemeKind::Light => "vscode-light",
         ThemeKind::Dark => "vscode-dark",
@@ -583,17 +583,6 @@ pub fn theme_data(theme: &Theme, theme_label: &str, editor: &Value, underline_li
         ThemeKind::HighContrastLight => "vscode-high-contrast-light",
     };
     json!({ "styles": styles, "activeTheme": active_theme, "themeId": theme.settings_id, "themeLabel": theme_label, "reduceMotion": reduce_motion, "screenReader": false })
-}
-
-/// editorOptions.ts `EditorFontLigatures.validate`.
-fn font_ligatures(value: &Value) -> String {
-    match value {
-        Value::String(text) if text == "false" => "\"liga\" off, \"calt\" off".into(),
-        Value::String(text) if text == "true" => "\"liga\" on, \"calt\" on".into(),
-        Value::String(text) => text.clone(),
-        Value::Bool(true) => "\"liga\" on, \"calt\" on".into(),
-        _ => "\"liga\" off, \"calt\" off".into(),
-    }
 }
 
 /// color.ts `Color.Format.CSS.format`: `#rrggbb` when opaque, else `rgba(…)` with the alpha to 2 decimals.
@@ -1013,7 +1002,7 @@ mod tests {
     fn formats_colors_as_css_does() {
         assert_eq!(css_color(gpui::Rgba { r: 1., g: 0., b: 0.5, a: 1. }), "#ff0080");
         assert_eq!(css_color(gpui::Rgba { r: 1., g: 1., b: 1., a: 0.333 }), "rgba(255, 255, 255, 0.33)");
-        assert_eq!(font_ligatures(&json!(false)), "\"liga\" off, \"calt\" off");
+        assert_eq!(crate::code_font::feature_settings(&json!(false)), "\"liga\" off, \"calt\" off");
     }
 
     /// themeing.test.ts "Webview find colors" (1.151.0, #352678): both high contrast themes export the find match

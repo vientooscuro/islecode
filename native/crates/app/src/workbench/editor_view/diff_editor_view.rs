@@ -695,6 +695,7 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_features(self.editor_font_features(original))
             .font_weight(metrics.font_weight)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))

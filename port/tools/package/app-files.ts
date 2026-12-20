@@ -181,6 +181,8 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
 	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8');
 	notices += notice('iconv-lite 0.7.2 (cp950 table)', 'https://github.com/pillarjs/iconv-lite', cp950License);
+	const jetBrainsMonoLicense = readFileSync(join(root, 'native/crates/app/fonts/jetbrains-mono/OFL.txt'), 'utf8');
+	notices += notice('JetBrains Mono 2.304', 'https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304', jetBrainsMonoLicense);
 	// The terminal links libghostty-vt and the libraries it bundles (native/crates/ghostty_vt).
 	notices += `\n${readFileSync(join(root, 'native/crates/ghostty_vt/NOTICES.txt'), 'utf8')}`;
 	writeFileSync(join(app, 'ThirdPartyNotices.txt'), notices);

@@ -17,6 +17,7 @@ mod backups;
 mod brackets;
 mod bulk_edit_preview;
 mod clipboard;
+mod code_font;
 mod codicons;
 // wu's gpui_platform `current_headless_renderer` is Metal only, None elsewhere.
 #[cfg(all(test, target_os = "macos"))]
@@ -340,6 +341,9 @@ fn main() -> anyhow::Result<()> {
     let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
+        if let Err(error) = code_font::register(cx.text_system()) {
+            eprintln!("Cannot load the bundled JetBrains Mono fonts: {error:#}");
+        }
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
         {

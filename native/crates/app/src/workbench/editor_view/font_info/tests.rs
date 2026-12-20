@@ -89,7 +89,7 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     let dir = std::env::temp_dir().join(format!("code-gpui-editor-font-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
-    let settings = r#"{ "editor.fontSize": 13.5, "editor.fontFamily": "'No Such Font', monospace", "editor.fontWeight": "bold", "[plaintext]": { "editor.lineHeight": 24, "editor.fontWeight": "300" } }"#;
+    let settings = r#"{ "editor.fontSize": 13.5, "editor.fontFamily": "'No Such Font', monospace", "editor.fontWeight": "bold", "editor.fontLigatures": false, "[plaintext]": { "editor.fontLigatures": "'calt' off, 'cv01'", "editor.lineHeight": 24, "editor.fontWeight": "300" } }"#;
     std::fs::write(dir.join("User/settings.json"), settings).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
@@ -103,8 +103,14 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     cx.run_until_parked();
     // `GOLDEN_LINE_HEIGHT_RATIO` of 13.5: 20.25 on macOS, 18.225 elsewhere.
     let golden = if cfg!(target_os = "macos") { 20. } else { 18. };
-    workbench.update_in(cx, |workbench, window, _| {
-        let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
+    workbench.update_in(cx, |workbench, window, cx| {
+        use gpui::{FontFeatureTag, Styled};
+        let editor = workbench.editors.active().unwrap();
+        let mut area = workbench.text_area(editor, window, cx);
+        let features = area.text_style().font_features.as_ref().expect("editor.fontLigatures must reach the text rows");
+        assert_eq!(features.tag_value_list(), &[(FontFeatureTag::CALT, 0), (FontFeatureTag::expect_valid(*b"cv01"), 1)]);
+        assert_eq!(workbench.global_editor_font_features().is_calt_enabled(), Some(false));
+        let metrics = workbench.editor_metrics(editor, window);
         assert_eq!((metrics.font_size, metrics.line_height, metrics.font_weight), (13.5, 24., gpui::FontWeight(300.)));
         assert!(MONOSPACE_FAMILIES.contains(&metrics.font_family) || metrics.font_family == EDITOR_FONT, "{}", metrics.font_family);
         assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, weight: gpui::FontWeight::BOLD, size: 13.5, line_height: golden });

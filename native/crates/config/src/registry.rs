@@ -11,6 +11,15 @@ use serde_json::{Map, Value, json};
 use crate::external_terminal;
 use crate::model::{ConfigurationModel, is_override_key};
 
+/// The bundled editor family followed by fontInfo.ts `EDITOR_FONT_DEFAULTS.fontFamily` for this platform.
+pub const DEFAULT_EDITOR_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+    "'JetBrains Mono', Menlo, Monaco, 'Courier New', monospace"
+} else if cfg!(windows) {
+    "'JetBrains Mono', Consolas, 'Courier New', monospace"
+} else {
+    "'JetBrains Mono', 'Droid Sans Mono', monospace"
+};
+
 /// `ConfigurationScope`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
@@ -154,6 +163,9 @@ impl Registry {
             unreachable!("port-settings.json holds an object")
         };
         settings.extend(port);
+        // Apply before extension defaults and user, workspace and language overrides.
+        settings.get_mut("editor.fontFamily").expect("core font setting")["default"] = json!(DEFAULT_EDITOR_FONT_FAMILY);
+        settings.get_mut("editor.fontLigatures").expect("core ligatures setting")["default"] = Value::Bool(true);
         if cfg!(windows) {
             settings.extend(windows_settings());
         }

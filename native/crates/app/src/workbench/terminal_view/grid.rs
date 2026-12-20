@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
-use gpui::{BoxShadow, Bounds, ContentMask, Corners, Font, FontFallbacks, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
+use gpui::{BoxShadow, Bounds, ContentMask, Corners, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, PathBuilder, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
 use crate::editor::Scrollbar;
 use crate::terminal::TerminalInstance;
@@ -24,6 +24,7 @@ pub const PADDING_BLOCK: f32 = 8.;
 pub struct CellMetrics {
     pub family: SharedString,
     pub fallbacks: Option<FontFallbacks>,
+    pub features: FontFeatures,
     pub font_size: f32,
     pub bold_weight: FontWeight,
     pub normal_weight: FontWeight,
@@ -39,9 +40,9 @@ pub struct CellMetrics {
 }
 
 impl CellMetrics {
-    pub fn measure(window: &Window, family: SharedString, fallbacks: Option<FontFallbacks>, font_size: f32, line_height: f32, letter_spacing: f32, normal_weight: FontWeight, bold_weight: FontWeight) -> Self {
+    pub fn measure(window: &Window, family: SharedString, fallbacks: Option<FontFallbacks>, features: FontFeatures, font_size: f32, line_height: f32, letter_spacing: f32, normal_weight: FontWeight, bold_weight: FontWeight) -> Self {
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&Font { fallbacks: fallbacks.clone(), ..font(family.clone()) });
+        let font_id = text_system.resolve_font(&Font { fallbacks: fallbacks.clone(), features: features.clone(), ..font(family.clone()) });
         let char_width = f32::from(text_system.advance(font_id, px(font_size), 'W').map(|advance| advance.width).unwrap_or(px(font_size * 0.6)));
         let ascent = f32::from(text_system.ascent(font_id, px(font_size)));
         let descent = f32::from(text_system.descent(font_id, px(font_size))).abs();
@@ -54,6 +55,7 @@ impl CellMetrics {
         CellMetrics {
             family,
             fallbacks,
+            features,
             font_size,
             bold_weight,
             normal_weight,
@@ -84,6 +86,7 @@ impl CellMetrics {
             weight: if bold { self.bold_weight } else { self.normal_weight },
             style: if italic { FontStyle::Italic } else { FontStyle::Normal },
             fallbacks: self.fallbacks.clone(),
+            features: self.features.clone(),
             ..font(self.family.clone())
         }
     }
@@ -723,9 +726,10 @@ mod tests {
         use gpui::{FontFallbacks, FontWeight};
         let fallbacks = FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into(), "MesloLGS NF".into()]);
         cx.add_empty_window().update(|window, _| {
-            let metrics = super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks.clone()), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD);
+            let metrics = super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks.clone()), gpui::FontFeatures::disable_ligatures(), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD);
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                 assert_eq!(metrics.font(bold, italic).fallbacks.as_ref(), Some(&fallbacks));
+                assert_eq!(metrics.font(bold, italic).features.is_calt_enabled(), Some(false));
             }
         });
     }
@@ -744,7 +748,7 @@ mod tests {
         use gpui::{FontFallbacks, FontWeight};
         let fallbacks = FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into(), "MesloLGS NF".into()]);
         let mut metrics = cx.add_empty_window().update(|window, _| {
-            super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
+            super::CellMetrics::measure(window, "Menlo".into(), Some(fallbacks), gpui::FontFeatures::default(), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
         });
         let mut runs = Vec::new();
         super::row_runs(&row(&["a", "b", "c"]), &metrics, &mut runs);
@@ -777,7 +781,7 @@ mod tests {
         let text = WindowTextSystem::new(std::sync::Arc::new(TextSystem::new(platform)));
         let fallbacks = FontFallbacks::from_fonts(vec!["DejaVu Serif".into(), "DejaVu Sans".into()]);
         let metrics = cx.add_empty_window().update(|window, _| {
-            super::CellMetrics::measure(window, "DejaVu Sans Mono".into(), Some(fallbacks), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
+            super::CellMetrics::measure(window, "DejaVu Sans Mono".into(), Some(fallbacks), gpui::FontFeatures::default(), 12., 1., 0., FontWeight::NORMAL, FontWeight::BOLD)
         });
         let glyph = |cells: &[&str]| {
             let line = row(cells);

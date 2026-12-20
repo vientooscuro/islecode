@@ -42,14 +42,6 @@ impl Workbench {
 const MAX_SAFE_SMALL_INTEGER: usize = (1 << 30) - 1;
 /// fontInfo.ts `EDITOR_FONT_DEFAULTS.fontSize`.
 const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 12. } else { 14. };
-/// fontInfo.ts `EDITOR_FONT_DEFAULTS.fontFamily`.
-const DEFAULT_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
-    "Menlo, Monaco, 'Courier New', monospace"
-} else if cfg!(windows) {
-    "Consolas, 'Courier New', monospace"
-} else {
-    "'Droid Sans Mono', monospace"
-};
 const CURSOR_STYLES: &[&str] = &["line", "block", "underline", "line-thin", "block-outline", "underline-thin"];
 
 pub(super) const ACCESSIBILITY_PAGE_SIZE: EditorOption<usize> = EditorOption { key: "editor.accessibilityPageSize", validate: |value| clamped_int(value, 500, 1, MAX_SAFE_SMALL_INTEGER) };
@@ -73,7 +65,8 @@ pub(super) const FIND_GLOBAL_FIND_CLIPBOARD: EditorOption<bool> = EditorOption {
 pub(super) const FIND_LOOP: EditorOption<bool> = EditorOption { key: "editor.find.loop", validate: |value| boolean(value, true) };
 pub(super) const FIND_SEED_SEARCH_STRING_FROM_SELECTION: EditorOption<&str> = EditorOption { key: "editor.find.seedSearchStringFromSelection", validate: |value| find_string_set(value, "always", &["never", "always", "selection"]) };
 pub(super) const FOLDING: EditorOption<bool> = EditorOption { key: "editor.folding", validate: |value| boolean(value, true) };
-pub(super) const FONT_FAMILY: EditorOption<String> = EditorOption { key: "editor.fontFamily", validate: |value| string(value, DEFAULT_FONT_FAMILY) };
+pub(super) const FONT_FAMILY: EditorOption<String> = EditorOption { key: "editor.fontFamily", validate: |value| string(value, config::registry::DEFAULT_EDITOR_FONT_FAMILY) };
+pub(super) const FONT_LIGATURES: EditorOption<gpui::FontFeatures> = EditorOption { key: "editor.fontLigatures", validate: crate::code_font::features };
 /// `EditorFontSize.validate`: 0 is the default, else clamped to 6 to 100.
 pub(super) const FONT_SIZE: EditorOption<f32> = EditorOption { key: "editor.fontSize", validate: |value| match float(value, DEFAULT_FONT_SIZE as f64) { 0. => DEFAULT_FONT_SIZE, size => size.clamp(6., 100.) as f32 } };
 /// `EditorFontWeight.validate`: "normal" (400), "bold" (700), else a number clamped to 1 to 1000; anything else is "normal".

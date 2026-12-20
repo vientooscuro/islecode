@@ -2350,6 +2350,12 @@ impl Workbench {
             _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
         };
         let (family, fallbacks) = super::editor_view::font_info::resolve_family_with_fallbacks(&family, window);
+        // xtermTerminal.ts _refreshLigaturesAddon: inherit the editor family, but never its ligature switch.
+        let features = if self.setting("terminal.integrated.fontLigatures.enabled") == true {
+            crate::code_font::features(&self.setting("terminal.integrated.fontLigatures.featureSettings"))
+        } else {
+            crate::code_font::features(&Value::Bool(false))
+        };
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
@@ -2363,9 +2369,9 @@ impl Workbench {
         let (normal, bold) = (weight("terminal.integrated.fontWeight", FontWeight::NORMAL), weight("terminal.integrated.fontWeightBold", FontWeight::BOLD));
         let family = SharedString::new_static(family);
         let current = self.terminal_view.metrics.as_ref();
-        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.fallbacks != fallbacks || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
+        let stale = current.is_none_or(|metrics| metrics.family != family || metrics.fallbacks != fallbacks || metrics.features != features || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
         if stale {
-            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, fallbacks, font_size, line_height, letter_spacing, normal, bold));
+            self.terminal_view.metrics = Some(CellMetrics::measure(window, family, fallbacks, features, font_size, line_height, letter_spacing, normal, bold));
         }
         self.terminal_view.metrics.clone().expect("measured above")
     }

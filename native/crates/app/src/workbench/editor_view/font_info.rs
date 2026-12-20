@@ -10,7 +10,7 @@ use gpui::{FontFallbacks, FontWeight, Window, font};
 use super::EDITOR_FONT;
 use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
-use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, FONT_WEIGHT, LINE_HEIGHT};
+use crate::workbench::editor_options::{FONT_FAMILY, FONT_LIGATURES, FONT_SIZE, FONT_WEIGHT, LINE_HEIGHT};
 
 /// fontInfo.ts `GOLDEN_LINE_HEIGHT_RATIO`.
 const GOLDEN_LINE_HEIGHT_RATIO: f32 = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
@@ -31,6 +31,14 @@ impl Workbench {
     pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
         let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
         bare_font_info(family, self.editor_option(editor, &FONT_WEIGHT), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+    }
+
+    pub(in crate::workbench) fn editor_font_features(&self, editor: &OpenEditor) -> gpui::FontFeatures {
+        self.editor_option(editor, &FONT_LIGATURES)
+    }
+
+    pub(in crate::workbench) fn global_editor_font_features(&self) -> gpui::FontFeatures {
+        self.global_editor_option(&FONT_LIGATURES)
     }
 
     /// `editor_font` outside a code editor: no language override.
