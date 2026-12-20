@@ -98,12 +98,12 @@ impl Document {
                     }
                 }
                 Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image) => {
-                    marks = stack.pop().unwrap_or_default();
+                    let closed = std::mem::replace(&mut marks, stack.pop().unwrap_or_default());
                     if stack.is_empty()
                         && let Some((i, first)) = fragment.take()
                     {
                         if lines[i].runs.len() == first && (raw.starts_with("![]") || raw.starts_with("[]")) {
-                            append(&mut lines[i], if raw.starts_with('!') { "🖼" } else { "↗" }, Marks::default(), None);
+                            append(&mut lines[i], if raw.starts_with('!') { "🖼" } else { "↗" }, closed, None);
                         }
                         retain_fragment(&mut lines[i], first, raw);
                     }
@@ -192,7 +192,22 @@ impl Document {
                 Event::Rule => lines[row].block.kind = Kind::Rule,
                 Event::HardBreak => lines[row].hard_break = true,
                 Event::Code(text) if row == last => append(&mut lines[row], &text, Marks { code: true, ..marks.clone() }, Some(raw)),
-                Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) if !in_code => {
+                Event::Code(_) => {
+                    let delimiter = raw.chars().take_while(|&ch| ch == '`').count();
+                    let body = &raw[delimiter..raw.len() - delimiter];
+                    for (i, part) in body.split('\n').enumerate() {
+                        let line = &mut lines[row + i];
+                        line.join_left |= i > 0;
+                        line.join_right |= row + i < last;
+                        append(line, part.trim_end_matches('\r'), Marks { code: true, ..marks.clone() }, None);
+                    }
+                }
+                Event::InlineHtml(text) | Event::Html(text) => {
+                    for (line, body) in lines[row..=last].iter_mut().zip(text.lines()) {
+                        append(line, body, marks.clone(), Some(body));
+                    }
+                }
+                Event::Text(text) if !in_code => {
                     for (i, part) in text.split('\n').enumerate() {
                         if let Some(line) = lines.get_mut(row + i) {
                             let literal = row == last && raw != part && !raw.contains('\n');
@@ -219,9 +234,21 @@ impl Document {
             }
             // Uninterpreted constructs (including reference definitions) remain editable
             // and retain their original bytes when an adjacent paragraph is modified.
-            if line.block == Block::default() && line.runs.is_empty() && !line.markdown.is_empty() {
-                let raw = line.markdown.clone();
-                append(&mut line, &raw, Marks::default(), Some(&raw));
+            if line.block == Block::default() && !line.markdown.is_empty() {
+                if line.runs.is_empty() {
+                    let raw = line.markdown.clone();
+                    append(&mut line, &raw, Marks::default(), Some(&raw));
+                } else {
+                    let leading = line.markdown.len() - line.markdown.trim_start_matches(' ').len();
+                    let trailing = line.markdown.len() - line.markdown.trim_end_matches(' ').len();
+                    if leading > 0 && !line.runs[0].text.starts_with(' ') {
+                        line.runs.insert(0, Run::new(" ".repeat(leading), Marks::default()));
+                        line.len += leading;
+                    }
+                    if trailing > 0 && !line.hard_break && !line.runs.last().unwrap().text.ends_with(' ') {
+                        line.push(Run::new(" ".repeat(trailing), Marks::default()));
+                    }
+                }
             }
             visible.push(Rc::new(line));
         }

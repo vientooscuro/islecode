@@ -979,9 +979,12 @@ impl Workbench {
         let clipboard = (command == "editor.action.clipboardPasteAction").then(|| cx.read_from_clipboard()).flatten();
         let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
         if id == InputId::Ozma(true)
-            && let Some(metadata) = clipboard.as_ref().and_then(|item| item.metadata())
-            && self.ozma_paste_note(&pasted, metadata, cx)
+            && command == "editor.action.clipboardPasteAction"
+            && self.ozma_paste_note(&pasted, clipboard.as_ref().and_then(|item| item.metadata()).map(String::as_str), cx)
         {
+            let view = self.input_view_mut(id);
+            view.caret_moved = cx.background_executor().now();
+            view.row_end = None;
             return Some(Outcome::done());
         }
         Some(self.edit_input_box(id, window, cx, |input| match command {
@@ -1277,6 +1280,12 @@ impl Workbench {
         let range = range.or(self.input_view(id).marked.clone()).map(|range| utf16_to_chars(&input.value, range.start)..utf16_to_chars(&input.value, range.end));
         let start = range.as_ref().map_or(input.selected_range().start, |range| range.start);
         let start_utf16 = chars_to_utf16(&input.value, start);
+        if id == InputId::Ozma(true) {
+            let continuing = self.input_view(id).marked.is_some();
+            if continuing || mark {
+                self.ozma_compose_note(continuing);
+            }
+        }
         self.input_view_mut(id).marked = (mark && !text.is_empty()).then(|| start_utf16..start_utf16 + text.encode_utf16().count());
         if !mark && id == InputId::DebugConsole && self.lldb_input_active() && text.contains(['\r', '\n']) {
             let text = super::find_widget::textarea_value(text);
