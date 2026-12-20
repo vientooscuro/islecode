@@ -69,7 +69,36 @@ Files: new `native/crates/app/src/pull_requests.rs` (model and GitHub client), n
 
 Done when: model tests cover remote parsing, the query, paging and errors against recorded answers; workbench tests cover the list, the filters, the empty and signed-out states.
 
-## Task 6: integration
+## Task 6: Commit window
+
+Reference: the owner's screenshot of IntelliJ's Commit window. Files: new `native/crates/app/src/git_commit.rs` (model), new `workbench/commit_view.rs`. git runs through `native/crates/app/src/git_command.rs`.
+
+- Cmd+K (Ctrl+K on Linux and Windows) opens the Commit window in the islands design, before the keybindings of other extensions (the owner's IntelliJ keymap extension binds it to `git.commitAll`), after the user's `keybindings.json`. The terminal keeps its own Cmd+K. VS Code's Cmd+K chords cannot be reached by key then; their commands stay in the palette. Cmd+Shift+K opens Push.
+- It is a window of its own; a title action docks it as the Commit tool window of the left stripe and back, and the choice is remembered.
+- Toolbar: Refresh, Rollback, Show Diff, Stash Silently, View Options (Group By Directory, Show Ignored), Show Diff Preview, Select Opened File, Expand All, Collapse All.
+- Tree: Merge Conflicts, changelists (Changes is the default; new, rename, delete, set active, move files), Unversioned Files; three-state checkboxes, counts, status colors, keyboard use, a context menu (Commit File, Rollback, Show Diff, Jump to Source, Move to Changelist, Add to .gitignore, Delete, Show History).
+- Diff pane: side by side or unified, next and previous change and file, collapse unchanged, ignore whitespace, the current version editable, a rollback arrow and a checkbox per change so a commit can take part of a file.
+- Message: the editor with history, Amend (the last commit with its message, or a fixup of a chosen unpushed one), added and modified counts, author, sign-off, skip hooks, Commit, Commit and Push.
+- A commit takes exactly the checked files and changes, whatever is staged, runs the hooks, and leaves the rest of the working tree and index as they were, also when it fails.
+- Push: the outgoing commits with their files, the target branch, tags, Push, and Force With Lease behind a confirmation.
+
+Done when: model tests on real temporary repositories cover partial commits, renames, deletions, modes, CRLF, a file without a last newline, a first commit, failing hooks, amend, conflicts and a busy index; workbench tests cover the window, the tree, the keys and the states.
+
+## Task 7: Git tool window
+
+Reference: the owner's screenshot of IntelliJ's Git window. Files: new `native/crates/app/src/git_log.rs` (model), new `workbench/git_log_view.rs`, `workbench/git_branches_view.rs`, `workbench/git_actions.rs`.
+
+- A panel view container Git with the tabs Log, Console and Worktrees, opened by the stripe's Git item and Cmd+9.
+- Branches: search, HEAD, Local, Remote and Tags in folders by slash, favorites, incoming and outgoing counts, a toolbar and a menu: Checkout, New Branch From, Checkout and Rebase, Compare, Show Diff With Working Tree, Rebase, Merge, Update, Push, Rename, Delete.
+- Log: the graph, subject, reference labels, author and date, paged and virtual; filters for text or hash with regex and case, Branch, User, Date and Paths; sort, refresh, Go to Hash, view options; new commits appear without losing the place.
+- Details: the changed files as a tree, which open the diff, and the message, hash, author, dates and containing branches. Several selected commits show their joint changes.
+- Commit menu: Copy Revision Number, Create Patch, Cherry-Pick, Checkout Revision, Compare With Local, Reset Current Branch to Here, Revert, Undo Commit, Edit Commit Message, Fixup, Squash, Drop, Interactively Rebase From Here, Push All up to Here, New Branch, New Tag, Open on GitHub.
+- What rewrites or discards asks first and says what is lost; commits already pushed to a protected branch are refused. A rebase, merge or cherry-pick that stops shows Continue, Skip and Abort.
+- Console lists the git commands that ran with their output. Worktrees lists, adds, opens and removes them.
+
+Done when: model tests on real temporary repositories cover paging, filters, the graph, and each action with its refusal; workbench tests cover the three tabs; scrolling a log of 100,000 commits stays in the frame budget.
+
+## Task 8: integration
 
 - Merge the branches, resolve, run the crate tests, clippy with `-D warnings`, `ledger-check.ts` and `docs-check.ts`.
 - Build the release app and compare it with the screenshots in OzmaBot-like Python code; measure typing and scroll gates against the base.
