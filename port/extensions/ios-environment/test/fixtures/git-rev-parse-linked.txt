@@ -1,0 +1,3 @@
+/Users/dev/src/App/.git/worktrees/App-feature
+/Users/dev/src/App/.git
+/Users/dev/src/App-feature
