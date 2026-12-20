@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reset, state, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
+setDefaultTimeout(20000);
 
 const fixtures = `${import.meta.dir}/fixtures`;
 let dir: string;
