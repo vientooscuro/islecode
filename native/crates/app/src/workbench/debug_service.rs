@@ -1068,6 +1068,7 @@ impl Workbench {
             self.debug_view.collapsed_rows.remove(&format!("thread/{session}/{thread}"));
         }
         if session_changed {
+            self.reset_repl_selection();
             self.debug_console.selected_session = None;
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
@@ -1134,6 +1135,7 @@ impl Workbench {
     /// The adapter may reuse a variablesReference on the next stop, even in the same frame.
     pub(super) fn clear_debug_variables(&mut self) {
         use super::debug_view::Editing;
+        self.hide_repl_suggest();
         self.debug.scopes.clear();
         self.debug.children.clear();
         self.debug.watch_values.clear();
@@ -1621,6 +1623,7 @@ impl Workbench {
                 .detach(),
         }
         if self.debug.focus.session.as_deref() == Some(session_id) {
+            self.reset_repl_selection();
             self.debug.focus = self.debug.focus_target(None, None);
             self.close_exception_widget(cx);
             self.clear_debug_variables();
@@ -2134,7 +2137,11 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         if workbench.debug.state() == State::Inactive {
             workbench.clear_disassembly();
         }
+        let previous_rows = workbench.debug.repl.len();
         workbench.debug.add_session(session);
+        if workbench.debug.repl.len() != previous_rows {
+            workbench.reset_repl_selection();
+        }
         // debug.openDebug: the view opens on the first session start, not for Run Without Debugging.
         let open_debug = workbench.setting("debug.openDebug");
         if config["noDebug"] != true && options["suppressDebugView"] != true && (open_debug == "openOnSessionStart" || open_debug == "openOnFirstSessionStart" && !workbench.debug.first_session_started) {
