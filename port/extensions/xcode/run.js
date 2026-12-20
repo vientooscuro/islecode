@@ -69,8 +69,12 @@ async function launch({ runner, container, selection, cwd, signal, options, appO
 	signal.throwIfAborted();
 	runner.log('Running ' + app.bundleId + ' on ' + selection.destination.name);
 	const listeners = appOutput?.();
+	// Piped, stdout is block-buffered (print shows up only in 4 KB blocks or at exit) unless Foundation turns buffering
+	// off, as Xcode asks it to.
+	const spawnOptions = !process.env.SIMCTL_CHILD_NSUnbufferedIO && !launchOptions.env?.SIMCTL_CHILD_NSUnbufferedIO
+		? { ...launchOptions, env: { ...(launchOptions.env ?? process.env), SIMCTL_CHILD_NSUnbufferedIO: 'YES' } } : launchOptions;
 	const result = await exec.run(ui.tool('xcrun'), simctl.runArgs(udid, app.bundleId, args), {
-		...launchOptions, stopSignal: 'SIGINT',
+		...spawnOptions, stopSignal: 'SIGINT',
 		onStdout: forward(listeners, runner.log, { udid, bundleId: app.bundleId, stream: 'stdout' }),
 		onStderr: forward(listeners, runner.log, { udid, bundleId: app.bundleId, stream: 'stderr' }),
 	});
@@ -128,15 +132,23 @@ async function run(env, delegate) {
 	}
 	const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
 	const optionsFor = async name => withScheme(settings, await selectedScheme(container, name, folders));
+	// An extension that observes app output can ask for the Run's output (api.js::observeAppOutput, captureRun): SweetPad
+	// prints it to its own terminal, which no extension can read, so a Run on a chosen iOS simulator then takes this
+	// extension's own path. Devices and a destination not chosen yet stay with SweetPad.
+	const destination = require('./lib/selection').normalizeDestination(build.get('destination') ?? env.context.workspaceState.get('rscode.xcode.destination'));
+	const capture = destination?.type === 'iOSSimulator' && [...(env.appOutputCapture ?? [])].some(wants => wants());
 	try {
-		if (!scheme && !diagnostics.isActive(settings)) return await sweetPadRun();
+		if (!capture && !scheme && !diagnostics.isActive(settings)) return await sweetPadRun();
 		const initial = await optionsFor(scheme);
-		if (!diagnostics.isActive(initial)) return await sweetPadRun();
+		const active = diagnostics.isActive(initial);
+		if (!capture && !active) return await sweetPadRun();
 		const invalid = diagnostics.validate(initial);
 		if (invalid) throw new Error(invalid);
-		if (!container || !env.root || vscode.env?.remoteName) throw new Error('Run with diagnostics needs a local Xcode project.');
+		const local = container && env.root && !vscode.env?.remoteName;
+		if (!local && !active) return await sweetPadRun();
+		if (!local) throw new Error('Run with diagnostics needs a local Xcode project.');
 		const cwd = vscode.workspace.getWorkspaceFolder?.(vscode.Uri.file(container.path))?.uri.fsPath ?? env.root;
-		await ui.withProgress(env, 'Xcode: Run With Diagnostics', async signal => {
+		await ui.withProgress(env, active ? 'Xcode: Run With Diagnostics' : 'Xcode: Run', async signal => {
 			const signals = env.runSignals ??= new Set();
 			signals.add(signal);
 			try {

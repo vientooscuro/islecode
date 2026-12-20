@@ -22,13 +22,18 @@ exports.create = env => ({
 		return selection;
 	},
 	/**
-	 * Lines a simulator Run prints, as { udid, bundleId, stream: 'stdout'|'stderr', text }. A Run that starts while no
-	 * extension has ever observed passes its lines to the Xcode output alone (run.js::forward).
+	 * Lines a simulator Run or debug session prints, as { udid, bundleId, stream: 'stdout'|'stderr', text }, with
+	 * `source: 'debug'` for a debug session. A Run that
+	 * starts while no extension has ever observed passes its lines to the Xcode output alone (run.js::forward).
+	 * `captureRun()`, while true, makes a simulator Run launch through this extension instead of SweetPad's terminal,
+	 * so that its output reaches the listener.
 	 */
-	observeAppOutput(listener) {
+	observeAppOutput(listener, { captureRun } = {}) {
 		const listeners = env.appOutput ??= new Set();
+		const capture = env.appOutputCapture ??= new Set();
 		listeners.add(listener);
-		return { dispose: () => void listeners.delete(listener) };
+		if (captureRun) capture.add(captureRun);
+		return { dispose: () => void (listeners.delete(listener), capture.delete(captureRun)) };
 	},
 	/** Resolves true when the workspace is trusted (asks otherwise). */
 	requireTrust: () => require('./ui').requireTrust(),

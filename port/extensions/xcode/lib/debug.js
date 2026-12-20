@@ -134,15 +134,20 @@ async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings((
 	return { app, udid, launchOptions, args: diagnosticsLib.launchArguments(diagnostics) };
 }
 
+// `output` ({ stdout, stderr } files) keeps the app's streams; onLaunch({ udid, bundleId, pid }) follows the launch.
 async function prepareSimulatorSession(options) {
-	const { runner, selection: { destination }, adapterPath, cwd, sourceMap = [], log } = options;
+	const { runner, selection: { destination }, adapterPath, cwd, sourceMap = [], log, output, onLaunch } = options;
 	const { app, udid, launchOptions, args } = await prepareSimulatorApp(options);
-	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, args), launchOptions);
+	// Written to a file, stdout is block-buffered unless Foundation turns buffering off, as Xcode asks it to.
+	const unbuffered = output && !process.env.SIMCTL_CHILD_NSUnbufferedIO && !launchOptions.env?.SIMCTL_CHILD_NSUnbufferedIO
+		? { ...launchOptions, env: { ...(launchOptions.env ?? process.env), SIMCTL_CHILD_NSUnbufferedIO: 'YES' } } : launchOptions;
+	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, args, output), unbuffered);
 	if (launch.aborted) {
 		throw aborted();
 	}
 	const { pid } = simctl.parseLaunch(launch.code === 0 ? launch.stdout : launch.stderr || launch.stdout);
 	log(`Launched ${app.bundleId}, pid ${pid}, waiting for the debugger`);
+	onLaunch?.({ udid, bundleId: app.bundleId, pid });
 	return {
 		type: 'lldb-dap',
 		request: 'attach',

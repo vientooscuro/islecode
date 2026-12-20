@@ -39,7 +39,11 @@ function parseLaunch(text) {
 	return { bundleId: match[1], pid: Number(match[2]) };
 }
 
-const launchArgs = (udid, bundleId, appArgs = []) => ['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', udid, bundleId, ...appArgs];
+// `output` ({ stdout, stderr } host paths) redirects the app's streams to files; without it they are discarded.
+const launchArgs = (udid, bundleId, appArgs = [], output) => [
+	'simctl', 'launch', '--wait-for-debugger', '--terminate-running-process',
+	...(output ? [`--stdout=${output.stdout}`, `--stderr=${output.stderr}`] : []), udid, bundleId, ...appArgs,
+];
 const runArgs = (udid, bundleId, args) => ['simctl', 'launch', '--console', udid, bundleId, ...args];
 const installArgs = (udid, appPath) => ['simctl', 'install', udid, appPath];
 const bootArgs = udid => ['simctl', 'boot', udid];

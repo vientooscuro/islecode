@@ -32,6 +32,35 @@ function release(sessions, app) {
 	clearTimeout(app.timeout);
 	sessions.delete(app);
 	app.use.dispose();
+	void app.output?.stop();
+}
+
+// The launched app's stdout and stderr, as Xcode shows them: in the session's Debug Console while it is the active
+// one (the console API appends to the focused session), and to the extensions observing app output.
+async function followOutput(env, app) {
+	const { simulatorTemp, createFiles, OutputTail, notify } = require('./lib/app-output');
+	let files;
+	try {
+		const tmp = await simulatorTemp(app.udid);
+		if (!tmp) return undefined;
+		files = await createFiles(tmp);
+	} catch {
+		return undefined;
+	}
+	let launched;
+	const tail = new OutputTail(files, (stream, lines) => {
+		notify(env.appOutput, { ...launched, stream, source: 'debug' }, lines);
+		const console = vscode.debug.activeDebugConsole;
+		if (app.sessionId && console && vscode.debug.activeDebugSession?.id === app.sessionId) console.append(lines.join('\n') + '\n');
+	});
+	return app.output = {
+		files,
+		start({ udid, bundleId }) {
+			launched = { udid, bundleId };
+			tail.start();
+		},
+		stop: () => tail.stop(),
+	};
 }
 
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
@@ -114,7 +143,10 @@ async function prepareAttach(env, folder, chosen, signal, app) {
 	const lines = [];
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
 	env.output.show(true);
+	const output = await followOutput(env, app);
 	return prepareSimulatorSession({
+		output: output?.files,
+		onLaunch: started => output?.start(started),
 		runner,
 		container: env.container,
 		selection: chosen,
