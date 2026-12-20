@@ -1,7 +1,7 @@
 //! LLDB DAP binds function names and evaluates conditions. The workbench owns module filtering,
 //! per-session counts and ordered actions: LLDB ignores `module` and `logMessage` on a function.
 
-use super::{AsyncWindowContext, Context, DebugService, Session, Severity, Value, WeakEntity, Workbench, answer, json, on_workbench};
+use super::{AsyncWindowContext, Context, DebugService, Reply, Session, Severity, Value, WeakEntity, Workbench, answer, json, on_workbench, oneshot};
 use crate::debug::{DebugModel, FunctionBreakpoint, SymbolicOptions};
 use crate::debug::symbolic::{Action, ActionKind};
 use futures::future::{AbortHandle, Abortable, Either, select};
@@ -17,6 +17,37 @@ pub(super) fn for_adapter(point: &FunctionBreakpoint, lldb: bool) -> Value {
         fields.remove("hitCondition");
     }
     dap
+}
+
+impl Workbench {
+    /// Retire a timed-out or abandoned action's request on its original adapter, even after a restart.
+    fn breakpoint_request(&mut self, id: &str, command: &'static str, args: Value, limit: Duration, cx: &mut Context<Self>) -> Reply {
+        let (sender, response) = oneshot::channel();
+        let Some((handle, seq)) = self.send_dap_request(id, command, args, sender) else { return response };
+        let (mut sender, reply) = oneshot::channel();
+        let timer = cx.background_executor().timer(limit);
+        cx.spawn(async move |this, cx| {
+            let received = match select(response, select(timer, sender.cancellation())).await {
+                Either::Left((result, _)) => Some(result),
+                Either::Right(_) => None,
+            };
+            if let Some(result) = received {
+                if let Ok(result) = result {
+                    let _ = sender.send(result);
+                }
+                return;
+            }
+            let _ = this.update(cx, |wb, _| {
+                if let Some(session) = wb.debug.sessions.iter_mut().find(|s| s.handle == handle)
+                    && let Some(cancel) = session.cancel_request(seq)
+                {
+                    wb.host.send("ExtHostDebugService", "$sendDAMessage", vec![json!(handle), cancel]);
+                }
+            });
+            let _ = sender.send(Err(json!({ "message": format!("LLDB took too long to answer {command}.") })));
+        }).detach();
+        reply
+    }
 }
 
 #[derive(PartialEq)]
@@ -118,7 +149,7 @@ impl Hit {
         &self, this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: &str, frame: i64, action: &Action,
     ) -> Result<String, String> {
         let command = action.kind == ActionKind::DebuggerCommand;
-        let reply = self.while_paused(this, cx, id, |wb, _| {
+        let reply = self.while_paused(this, cx, id, |wb, cx| {
             let config = &wb.debug.session(id).expect("checked above").configuration;
             let prefix = config["commandEscapePrefix"].as_str().unwrap_or("`");
             let expression = if command && !action.value.starts_with(prefix) {
@@ -127,13 +158,10 @@ impl Hit {
                 action.value.clone()
             };
             let context = if command { "repl" } else { "watch" };
-            wb.dap_request(id, "evaluate", json!({ "expression": expression, "frameId": frame, "context": context }))
+            let args = json!({ "expression": expression, "frameId": frame, "context": context });
+            wb.breakpoint_request(id, "evaluate", args, Duration::from_secs(10), cx)
         })?;
-        let timeout = cx.background_executor().timer(Duration::from_secs(10));
-        let Either::Left((response, _)) = select(Box::pin(answer(reply)), timeout).await else {
-            return Err("LLDB took too long to evaluate a breakpoint action.".into());
-        };
-        let body = response?;
+        let body = answer(reply).await?;
         let result = body["result"].as_str().ok_or("LLDB returned no evaluation result.")?;
         // lldb-dap reports some invalid commands as successful replies, sometimes after a note.
         if command && command_failed(result) {
@@ -191,13 +219,12 @@ impl Hit {
             if !module.is_i64() && module.as_str().is_none_or(str::is_empty) {
                 return false;
             }
-            let reply = self.while_paused(this, cx, id, |wb, _| {
+            let reply = self.while_paused(this, cx, id, |wb, cx| {
                 (wb.debug.session(id)?.capabilities["supportsModulesRequest"] == true)
-                    .then(|| wb.dap_request(id, "modules", json!({ "startModule": 0 })))
+                    .then(|| wb.breakpoint_request(id, "modules", json!({ "startModule": 0 }), Duration::from_secs(3), cx))
             });
             let Ok(Some(reply)) = reply else { return false };
-            let timeout = cx.background_executor().timer(Duration::from_secs(3));
-            let Either::Left((Ok(body), _)) = select(Box::pin(answer(reply)), timeout).await else { return false };
+            let Ok(body) = answer(reply).await else { return false };
             let Some(name) = module_name(&body, module) else { return false };
             name == self.options.module
         };
@@ -769,6 +796,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn symbolic_evaluation_timeout_cancels_only_the_expired_request(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Evaluate, "n")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.session_mut("test").unwrap().capabilities["supportsCancelRequest"] = json!(true));
+        adapter.stop_at_function();
+        let pending = adapter.request("evaluate");
+        adapter.cx.executor().advance_clock(Duration::from_secs(11));
+        adapter.cx.run_until_parked();
+        let cancel = adapter.request("cancel");
+        assert_eq!(cancel["arguments"]["requestId"], pending["seq"]);
+        adapter.reply(&pending, json!({ "result": "late" }));
+        adapter.reply(&cancel, json!({}));
+        assert!(matches!(&adapter.transcript()[..], [line] if line.contains("too long")));
+        assert!(adapter.requests().is_empty());
+    }
+
+    #[gpui::test]
+    fn symbolic_module_timeout_retires_the_request_without_cancel_support(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::new(cx);
+        let pending = adapter.stop();
+        adapter.cx.executor().advance_clock(Duration::from_secs(4));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().is_empty());
+        adapter.workbench.update(adapter.cx, |wb, _| {
+            let session = wb.debug.session_mut("test").unwrap();
+            session.capabilities["supportsCancelRequest"] = json!(true);
+            assert!(session.cancel_request(pending["seq"].as_i64().unwrap()).is_none());
+        });
+        adapter.reply(&pending, json!({ "modules": [{ "id": "image", "name": "ProbeKit" }] }));
+        adapter.expect_pause();
+    }
+
+    #[gpui::test]
     fn a_changed_breakpoint_aborts_a_long_pause_before_the_next_action(cx: &mut TestAppContext) {
         let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Evaluate, "n")]);
         adapter.stop_at_function();
@@ -785,9 +844,11 @@ mod tests {
     #[gpui::test]
     fn a_late_evaluation_cannot_write_to_a_new_stop_or_resume_it(cx: &mut TestAppContext) {
         let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Evaluate, "n")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.session_mut("test").unwrap().capabilities["supportsCancelRequest"] = json!(true));
         adapter.stop_at_function();
         let pending = adapter.request("evaluate");
         adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
+        assert_eq!(adapter.request("cancel")["arguments"]["requestId"], pending["seq"]);
         adapter.send(json!({ "type": "event", "event": "stopped", "body": { "threadId": 7, "reason": "exception", "allThreadsStopped": true } }));
         let threads = adapter.request("threads");
         adapter.reply(&threads, json!({ "threads": [{ "id": 7 }] }));

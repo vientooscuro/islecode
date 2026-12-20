@@ -384,6 +384,15 @@ impl Session {
         let _ = reply.send(result);
     }
 
+    /// rawDebugSession.ts cancels by request id. A late response to either message can be ignored.
+    pub(crate) fn cancel_request(&mut self, seq: i64) -> Option<Value> {
+        self.pending.remove(&seq)?;
+        if self.capabilities["supportsCancelRequest"] != true || self.exited || self.terminated {
+            return None;
+        }
+        Some(self.number(json!({ "type": "request", "command": "cancel", "arguments": { "requestId": seq } })))
+    }
+
     /// The adapter is gone: every request still waiting fails (rawDebugSession.ts `cancelPendingRequests`).
     pub fn cancel_pending(&mut self) {
         self.symbolic.invalidate();

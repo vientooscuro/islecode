@@ -499,14 +499,19 @@ impl Workbench {
     /// rawDebugSession.ts `send`: a request to the session's adapter; the answer is its body or the adapter's error.
     pub(crate) fn dap_request(&mut self, session_id: &str, command: &str, arguments: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
+        let _ = self.send_dap_request(session_id, command, arguments, sender);
+        receiver
+    }
+
+    fn send_dap_request(&mut self, session_id: &str, command: &str, arguments: Value, sender: session::Pending) -> Option<(u32, i64)> {
         let Some(session) = self.debug.session_mut(session_id).filter(|session| !session.exited) else {
             let _ = sender.send(Err(json!({ "message": crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugSession#noDebugAdapter", "No debugger available, can not send '{0}'", &[command]) })));
-            return receiver;
+            return None;
         };
         let message = session.request(command, arguments, sender);
         let handle = session.handle;
         self.host.send("ExtHostDebugService", "$sendDAMessage", vec![json!(handle), session::to_adapter_paths(&message)]);
-        receiver
+        Some((handle, message["seq"].as_i64().expect("numbered DAP request")))
     }
 
     fn send_response(&mut self, session_id: &str, request: &Value, result: Result<Value, String>) {
