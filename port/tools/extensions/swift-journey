@@ -10,7 +10,8 @@
 # four extensions as unpacked folders (the fetched built-ins) or as *.vsix files; the runner makes its own built-ins
 # folder out of upstream's extensions plus those and points VSCODE_GPUI_EXTENSIONS at it, so nothing is written to
 # VSCODE_SRC. Everything else (user data, extensions dir, workspace, DerivedData, the simulator) is new and removed at
-# the end, and only processes this run started are stopped. SWEETPAD_CLI=<binary> runs the steps that need SweetPad's
+# the end, and only processes this run started are stopped. JOURNEY_SETTINGS=<json> are the user's settings,
+# JOURNEY_ONLY=<regular expression> repeats the matching steps alone, JOURNEY_TIMEOUT_SCALE=<n> is for a loaded machine. SWEETPAD_CLI=<binary> runs the steps that need SweetPad's
 # own CLI. JOURNEY_TIMEOUT=<seconds> bounds the run (default 1800). Exit 1 if a step failed or the app did not finish.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
@@ -89,6 +90,7 @@ if [[ -n ${SWEETPAD_CLI:-} ]]; then
   mkdir "$work/bin" && ln -s "$SWEETPAD_CLI" "$work/bin/sweetpad" && export PATH=$work/bin:$PATH
 fi
 : >"$work/report.txt"
+if [[ -n ${JOURNEY_SETTINGS:-} ]]; then mkdir -p "$work/user-data/User" && printf '%s\n' "$JOURNEY_SETTINGS" >"$work/user-data/User/settings.json"; fi
 export SHELL=${SHELL:-/bin/zsh}
 if [[ -n $packaged ]]; then unset VSCODE_GPUI_EXTENSIONS; else export VSCODE_GPUI_EXTENSIONS=$work/builtins; fi
 export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_DERIVED_DATA=$folder/derived-data JOURNEY_USER_DATA=$work/user-data
