@@ -122,7 +122,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
         "Process Argv:     /tmp/w",
         "GPU Status:       ",
     ]);
-    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\trscode", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
+    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", &format!("    3\t   300\t    10\t{}", crate::product::get("applicationName").as_str().unwrap()), "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
     let expected = [
         "Workspace Stats: ",
         "|  Window (a.ts \u{2014} w)",
