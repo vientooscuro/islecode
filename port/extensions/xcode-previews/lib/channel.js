@@ -114,6 +114,7 @@ class Channel extends EventEmitter {
 			return;
 		}
 		this.closed = true;
+		this.emit('closed');
 		for (const socket of this.pending) {
 			socket.destroy();
 		}

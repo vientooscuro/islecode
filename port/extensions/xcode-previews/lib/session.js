@@ -41,7 +41,6 @@ class PreviewSession extends EventEmitter {
 		this.channel = undefined;
 		this.catalog = [];
 		this.screen = undefined;
-		this.current = undefined;
 		this.bootedByUs = false;
 		this.workDir = undefined;
 		this.selection = undefined;
@@ -62,53 +61,108 @@ class PreviewSession extends EventEmitter {
 	}
 
 	/** Builds, installs and launches; resolves when the kit has sent its catalog. */
-	async start() {
-		this.workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rspd-'));
-		await fs.promises.chmod(this.workDir, 0o700);
-		this.selection = await this.api.selection({ ask: true, signal: this.controller.signal });
+	start() {
+		if (this.state !== 'idle') {
+			return this.busy;
+		}
+		this.state = 'selecting';
+		const start = this.prepare().then(() => this.buildAndLaunch());
+		this.busy = start.catch(() => {
+			if (!this.controller.signal.aborted && this.state !== 'crashed') {
+				this.state = 'failed';
+			}
+		});
+		return start;
+	}
+
+	async prepare() {
+		const { signal } = this.controller;
+		// A picker may still be open when its panel closes.
+		let cancel;
+		const cancelled = new Promise((_, reject) => {
+			cancel = () => reject(new Error('Cancelled'));
+			signal.addEventListener('abort', cancel, { once: true });
+		});
+		try {
+			this.selection = await Promise.race([this.api.selection({ ask: true, signal }), cancelled]);
+		} finally {
+			signal.removeEventListener('abort', cancel);
+		}
 		if (!this.selection) {
 			throw new Error('Choose a scheme and a simulator first.');
 		}
-		if (this.selection.destination.type !== 'iOSSimulator') {
-			throw new Error('Previews run on an iOS simulator: choose one as the destination.');
-		}
+		this.udid = build.validateSelection(this.selection);
+		this.checkSimulator();
+		this.workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rspd-'));
+		await fs.promises.chmod(this.workDir, 0o700);
+		signal.throwIfAborted();
 		this.status('Preparing the preview library...');
-		this.dylib = await ensureKit({ kitDir: this.kitDir, storageDir: this.storageDir, run: (file, args, options) => this.runner.capture(file, args, options), signal: this.controller.signal });
-		await this.buildAndLaunch();
+		this.dylib = await ensureKit({ kitDir: this.kitDir, storageDir: this.storageDir, run: (file, args, options) => this.runner.capture(file, args, options), signal });
+	}
+
+	checkSimulator() {
+		this.controller.signal.throwIfAborted();
+		if (this.api.isDebuggingSimulator(this.udid)) {
+			throw new Error('A debug session is using this simulator. Choose another simulator or stop debugging.');
+		}
 	}
 
 	async buildAndLaunch() {
+		this.checkSimulator();
 		await this.compile();
-		await this.launch();
+		await this.closeChannel();
+		try {
+			await this.launch();
+		} catch (error) {
+			await this.closeChannel();
+			throw error;
+		}
+	}
+
+	async closeChannel() {
+		const channel = this.channel;
+		this.channel = undefined;
+		await channel?.close();
 	}
 
 	async compile() {
 		this.state = 'building';
 		this.status(`Building ${this.selection.scheme}...`);
-		const lines = [];
+		let error;
+		const runner = this.runner;
 		const record = line => {
-			lines.push(line);
-			this.runner.log(line);
+			if (!error?.file && line.includes('error:')) {
+				const next = firstCompilerError([line]);
+				if (!error || next?.file) {
+					error = next;
+				}
+			}
+			runner.log(line);
 		};
-		const result = await this.runner.stream('xcodebuild', build.buildArgs(this.selection), { cwd: this.selection.root, onStdout: record, onStderr: record });
+		const result = await runner.stream('xcodebuild', build.buildArgs(this.selection), { cwd: this.selection.root, onStdout: record, onStderr: record });
 		if (result.aborted) {
 			throw new Error('Cancelled');
 		}
 		if (result.code !== 0) {
-			const error = firstCompilerError(lines) ?? { message: `The build failed (exit ${result.code}).` };
-			const failure = new Error(error.message);
-			failure.location = error.file ? { file: error.file, line: error.line } : undefined;
+			const failure = new Error(error?.message ?? `The build failed (exit ${result.code}).`);
+			const file = error?.file && await this.findFile?.(error.file);
+			failure.location = file ? { file, line: error.line } : undefined;
 			failure.kind = 'build';
 			throw failure;
 		}
-		const settings = await this.runner.capture('xcodebuild', build.settingsArgs(this.selection), { cwd: this.selection.root });
+		const settings = await runner.capture('xcodebuild', build.settingsArgs(this.selection), { cwd: this.selection.root });
+		if (settings.code !== 0) {
+			throw new Error('Could not read the build settings.');
+		}
 		this.app = build.parseApp(settings.stdout);
 	}
 
 	async launch() {
-		const { destination } = this.selection;
-		const udid = destination.id;
-		const capture = (args, options) => this.runner.capture('xcrun', args, options);
+		const { udid } = this;
+		const capture = (args, options) => {
+			this.checkSimulator();
+			return this.runner.capture('xcrun', args, options);
+		};
 		const boot = await capture(['simctl', 'boot', udid]);
 		if (boot.code === 0) {
 			this.bootedByUs = true;
@@ -119,40 +173,80 @@ class PreviewSession extends EventEmitter {
 		if (install.code !== 0) {
 			throw new Error(`Could not install the app: ${install.stderr.trim()}`);
 		}
-		await this.channel?.close();
+		this.checkSimulator();
 		const channel = new Channel();
 		this.channel = channel;
 		const { socketPath, token } = await channel.listen();
 		this.stderrPath = path.join(this.workDir, 'stderr.txt');
 		this.crashPath = path.join(this.workDir, 'crash.txt');
-		await fs.promises.rm(this.crashPath, { force: true });
-		channel.on('message', message => this.onMessage(message));
+		await Promise.all([this.stderrPath, this.crashPath].map(file => fs.promises.rm(file, { force: true })));
+		this.checkSimulator();
+		let pid;
+		channel.once('connected', hello => { pid = hello.pid; });
+		channel.on('message', message => {
+			if (message.type !== 'catalog') {
+				this.onMessage(message);
+			}
+		});
 		channel.on('frame', frame => this.emit('frame', frame));
 		channel.on('disconnected', () => channel === this.channel && this.onDisconnected());
 		this.state = 'launching';
 		this.status('Starting the app...');
-		const env = build.launchEnvironment({ dylib: this.dylib, mode: this.mode, socketPath, token, crashPath: this.crashPath });
-		const launch = await capture(build.launchArgs({ udid, bundleId: this.app.bundleId, stderrPath: this.stderrPath }), { env: { ...process.env, ...env } });
-		if (launch.code !== 0) {
-			throw new Error(`Could not launch the app: ${(launch.stderr || launch.stdout).trim().split('\n')[0]}`);
+		const env = { ...process.env, ...build.launchEnvironment({ dylib: this.dylib, mode: this.mode, socketPath, token, crashPath: this.crashPath }) };
+		if (this.mode === 'inspect') {
+			delete env.SIMCTL_CHILD_RSPREVIEW_CRASH;
 		}
-		await this.waitFor(channel, 'catalog');
+		const launch = async () => {
+			const result = await capture(build.launchArgs({ udid, bundleId: this.app.bundleId, stderrPath: this.stderrPath }), { env });
+			if (result.code !== 0) {
+				throw new Error(`Could not launch the app: ${(result.stderr || result.stdout).trim().split('\n')[0]}`);
+			}
+			return this.api.parseLaunch(result.stdout);
+		};
+		// The app can send the entire catalog before simctl has returned its pid.
+		const [ready, launched] = await Promise.all([this.waitFor(channel, this.mode === 'host' ? 'catalog' : 'connected'), launch()]);
+		this.controller.signal.throwIfAborted();
+		if (!channel.connected || launched.pid !== pid || launched.bundleId !== this.app.bundleId) {
+			throw new Error('The preview host did not match the app just launched.');
+		}
 		this.state = 'ready';
+		if (this.mode === 'host') {
+			const previous = this.lastShow;
+			this.lastShow = undefined;
+			if (this.paused) {
+				channel.send({ type: 'pause' });
+			}
+			this.onMessage(ready);
+			if (!this.lastShow && !this.paused && previous && this.catalog.some(item => item.id === previous.id)) {
+				this.show(previous);
+			}
+		}
 	}
 
-	waitFor(channel, event) {
+	waitFor(channel, event, timeout = CONNECT_TIMEOUT_MS) {
+		const { signal } = this.controller;
+		signal.throwIfAborted();
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => done(new Error('The app did not start the preview host in time. It may have crashed at launch.')), CONNECT_TIMEOUT_MS);
-			const done = error => {
+			const timer = setTimeout(() => done(new Error('The app did not answer in time.')), timeout);
+			const source = event === 'connected' ? 'connected' : 'message';
+			const done = (error, value) => {
 				clearTimeout(timer);
-				this.off('catalog', onEvent);
-				this.off('lost', onLost);
-				error ? reject(error) : resolve();
+				channel.off(source, onEvent);
+				channel.off('disconnected', onLost);
+				channel.off('closed', onLost);
+				signal.removeEventListener('abort', onLost);
+				error ? reject(error) : resolve(value);
 			};
-			const onEvent = () => done();
+			const onEvent = message => {
+				if (event === 'connected' || message.type === event) {
+					done(undefined, message);
+				}
+			};
 			const onLost = () => done(new Error('The app ended before the preview was ready.'));
-			this.on(event, onEvent);
-			this.on('lost', onLost);
+			channel.on(source, onEvent);
+			channel.once('disconnected', onLost);
+			channel.once('closed', onLost);
+			signal.addEventListener('abort', onLost, { once: true });
 		});
 	}
 
@@ -163,7 +257,7 @@ class PreviewSession extends EventEmitter {
 			this.emit('catalog', message);
 		} else if (message.type === 'shown') {
 			this.emit('shown', message);
-		} else if (message.type === 'error' || message.type === 'warning') {
+		} else if ((message.type === 'error' && this.listenerCount('error')) || message.type === 'warning') {
 			this.emit(message.type, message);
 		} else if (message.type === 'hierarchy') {
 			this.emit('hierarchy', message);
@@ -174,9 +268,13 @@ class PreviewSession extends EventEmitter {
 		if (this.state === 'stopped' || this.state === 'building') {
 			return;
 		}
-		this.emit('lost');
+		const channel = this.channel;
 		this.state = 'crashed';
-		this.emit('crashed', await this.diagnose());
+		this.emit('lost');
+		const diagnosis = await this.diagnose().catch(() => ({ message: 'The preview ended unexpectedly.' }));
+		if (this.state === 'crashed' && this.channel === channel) {
+			this.emit('crashed', diagnosis);
+		}
 	}
 
 	/** What killed the app: the runtime's message with file and line, else the first frame in the workspace. */
@@ -188,12 +286,13 @@ class PreviewSession extends EventEmitter {
 		const parsed = crash.parseCrashFile(frames);
 		let location;
 		if (runtime?.file && runtime.line) {
-			const file = await this.findFile(runtime.file);
+			const file = await this.findFile?.(runtime.file);
 			location = file ? { file, line: runtime.line } : undefined;
 		}
-		if (!location && parsed.frames.length > 0) {
+		if (this.findFile && !location && parsed.frames.length > 0) {
 			const symbolicated = [];
-			for (const plan of crash.atosPlans(parsed.frames)) {
+			for (const plan of crash.atosPlans(parsed.frames).slice(0, 16)) {
+				this.controller.signal.throwIfAborted();
 				const result = await this.runner.capture('xcrun', plan.args);
 				symbolicated.push(...crash.parseAtos(result.stdout));
 			}
@@ -231,38 +330,36 @@ class PreviewSession extends EventEmitter {
 	/** Rebuilds after a save and starts the host again, showing the same preview. */
 	async refresh() {
 		const run = async () => {
-			if (this.state === 'stopped') {
+			if (!this.dylib || this.controller.signal.aborted) {
 				return;
 			}
 			try {
 				await this.buildAndLaunch();
-				if (this.lastShow) {
-					this.show(this.lastShow);
-				}
 				this.emit('refreshed');
 			} catch (error) {
-				this.state = 'failed';
-				this.emit('failed', error);
+				if (!this.controller.signal.aborted) {
+					this.state = 'failed';
+					this.emit('failed', error);
+				}
 			}
 		};
 		this.busy = this.busy.then(run);
 		return this.busy;
 	}
 
-	async stop() {
-		if (this.state === 'stopped') {
-			return;
-		}
+	stop({ terminate = true } = {}) {
+		this.closing ??= this.cleanup(terminate);
+		return this.closing;
+	}
+
+	async cleanup(terminate) {
 		this.state = 'stopped';
 		this.controller.abort();
-		await this.channel?.close();
-		const udid = this.selection?.destination.id;
-		const quiet = { signal: undefined };
-		if (udid && this.app) {
-			await this.api.runner(quiet.signal).capture('xcrun', ['simctl', 'terminate', udid, this.app.bundleId]).catch(() => {});
-		}
-		if (udid && this.bootedByUs) {
-			await this.api.runner(quiet.signal).capture('xcrun', ['simctl', 'shutdown', udid]).catch(() => {});
+		await this.busy;
+		// EOF exits just our preview host. A new process may already own the same bundle id.
+		await this.closeChannel();
+		if (terminate && this.bootedByUs && !this.api.isDebuggingSimulator(this.udid)) {
+			await this.api.runner(AbortSignal.timeout(5000)).capture('xcrun', ['simctl', 'shutdown', this.udid]).catch(() => {});
 		}
 		if (this.workDir) {
 			await fs.promises.rm(this.workDir, { recursive: true, force: true });
