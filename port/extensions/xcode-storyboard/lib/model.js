@@ -9,7 +9,7 @@ const PLATFORMS = { 'iOS.CocoaTouch': 'ios', 'iOS.CocoaTouch.iPad': 'ios', 'watc
 // Elements whose children are objects of the scene or the document, never views of a hierarchy.
 const NON_VIEW = new Set(['connections', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'fontDescription', 'color', 'rect', 'autoresizingMask', 'state', 'point', 'size', 'inset', 'nil', 'string', 'attributedString', 'mutableData', 'accessibility', 'edgeInsets', 'directionalEdgeInsets', 'offsetWrapper']);
 
-const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells', 'gestureRecognizers', 'children']);
+const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells', 'gestureRecognizers']);
 
 const num = (value, fallback) => {
 	const parsed = value === undefined ? NaN : Number(value);
@@ -160,7 +160,7 @@ function register(doc, el, parent, scene) {
 					}
 					current.connections.push(item);
 				}
-			} else if (CONTAINERS.has(kid.name)) {
+			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children')) {
 				for (const sub of elements(kid)) {
 					const made = makeEntry(doc, sub, current, scene);
 					current.children.push(made);

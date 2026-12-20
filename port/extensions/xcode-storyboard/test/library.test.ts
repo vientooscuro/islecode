@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { brokenConnections, frameOf, openDocument, segues } from '../lib/model.js';
 import { applyEdits, attr, child, elements } from '../lib/xml.js';
-import { addObject, addScene, deleteObject, kindsFor, KINDS, SCENE_KINDS, GESTURE_KINDS } from '../lib/structure.js';
+import { addObject, addScene, deleteObject, duplicate, moveTo, kindsFor, KINDS, SCENE_KINDS, GESTURE_KINDS } from '../lib/structure.js';
 import { newStoryboard, newXib } from '../lib/templates.js';
 
 const story = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
@@ -159,4 +159,48 @@ test('adding the first scene installs it and embedding a container creates an at
 	expect(frameOf(root)).toMatchObject({ width, height });
 	expect(elements(child(container.doc.root, 'scenes')!)).toHaveLength(2);
 	expect(brokenConnections(container.doc)).toEqual([]);
+});
+
+test('library edits preserve unknown attributes, comments and siblings even when removing the last gesture', () => {
+	const source = newXib().replace('<viewLayoutGuide ', '<subviews dataVersion="3"><!-- keep --></subviews>\n            <connections future="metadata"><!-- note --></connections>\n            <viewLayoutGuide ');
+	const root = openDocument(source).topLevel.find(entry => entry.tag === 'view')!;
+	const added = add(source, root.id, 'tapGestureRecognizer');
+	const removed = applyEdits(added.text, deleteObject(added.doc, added.id));
+	expect(removed).toContain('connections future="metadata"');
+	expect(removed).toContain('<!-- note -->');
+	const control = add(removed, root.id, 'stepper');
+	expect(control.text).toContain('<subviews dataVersion="3"><!-- keep -->');
+	const deleted = applyEdits(control.text, deleteObject(control.doc, control.id));
+	expect(deleted).toContain('<subviews dataVersion="3"><!-- keep -->');
+	expect(deleted).toContain('key="safeArea"');
+});
+
+test('managed roots, prototype cells and content views cannot be moved to an arbitrary subview list', () => {
+	const doc = openDocument(story);
+	for (const id of [table, 'Cel-01-pqr', 'Ctv-01-stu', 'Nbr-01-xyz']) {
+		expect(() => moveTo(doc, id, view)).toThrow();
+		expect(() => duplicate(doc, id)).toThrow();
+	}
+	const nested = add(story, view, 'containerView');
+	expect(() => duplicate(nested.doc, nested.id)).toThrow();
+	expect(kindsFor(nested.doc, 'Ctv-01-stu')).not.toContain('containerView');
+	expect(() => moveTo(nested.doc, nested.id, 'Cel-01-pqr')).toThrow(/repeated/);
+	const inner = add(nested.text, 'Cel-01-pqr', 'view');
+	expect(() => addObject(inner.doc, inner.id, 'containerView')).toThrow();
+});
+
+test('duplicating nested views remaps their masks and deleting views leaves no orphan mask references', () => {
+	const text = story
+		.replace('</stackView>', '<variation key="heightClass=compact"><mask key="subviews"><exclude reference="Lb1-01-pqr"/></mask></variation></stackView>')
+		.replace('<mask key="constraints"/>', '<mask key="constraints"><exclude reference="Cn1-01-yza"/></mask>');
+	const doc = openDocument(text);
+	const clone = openDocument(applyEdits(text, duplicate(doc, 'Stk-01-mno')));
+	const copy = clone.objects.get(view)!.children.find(item => item.tag === 'stackView' && item.id !== 'Stk-01-mno')!;
+	const mask = child(child(copy.el, 'variation')!, 'mask')!;
+	expect(attr(child(mask, 'exclude')!, 'reference')).toBe(copy.children[0].id);
+	const withoutLabel = applyEdits(text, deleteObject(doc, 'Ttl-lb-001'));
+	expect(withoutLabel).not.toContain('Cn1-01-yza');
+	const withoutItem = applyEdits(text, deleteObject(doc, 'Lb1-01-pqr'));
+	expect(withoutItem).not.toContain('Lb1-01-pqr');
+	expect(withoutItem).toContain('Lb2-01-stu');
 });

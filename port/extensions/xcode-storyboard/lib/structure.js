@@ -68,6 +68,13 @@ function availableBarSlot(entry) {
 const tableController = entry => entry.tag === 'tableViewController' ? entry : entry.parent?.tag === 'tableViewController' ? entry.parent : undefined;
 const objectList = (doc, entry) => doc.kind === 'xib' ? child(doc.root, 'objects') : entry.scene && child(entry.scene.el, 'objects');
 
+function repeated(entry) {
+	for (let current = entry; current; current = current.parent) {
+		if (['tableViewCell', 'collectionViewCell', 'collectionReusableView'].includes(current.tag)) return true;
+	}
+	return false;
+}
+
 /** Exact targets for both the palette and host-side validation. A layout object is never a drop target. */
 function kindsFor(doc, id) {
 	const selected = doc.objects.get(id);
@@ -77,7 +84,7 @@ function kindsFor(doc, id) {
 	const result = [];
 	if (contentOf(entry)) {
 		for (const kind of VIEW_KINDS) {
-			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene)) continue;
+			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene || repeated(entry))) continue;
 			if (!doc.launchScreen || LAUNCH_KINDS.has(kind)) result.push(kind);
 		}
 	}
@@ -96,7 +103,7 @@ function kindsFor(doc, id) {
 	if (entry.tag === 'navigationBar' && entry.parent?.tag !== 'navigationController') result.push('navigationItem');
 	if (entry.tag === 'tabBar' && entry.parent?.tag !== 'tabBarController') result.push('tabBarItem');
 	if (entry.tag === 'menu') result.push('menu', 'command');
-	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
+	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !named(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
 	return result;
 }
 
@@ -207,7 +214,9 @@ function removeMany(doc, elements) {
 	const edits = [];
 	for (const [container, items] of byContainer) {
 		const all = xml.elements(container);
-		if (all.length === items.length && ['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes'].includes(container.name)) {
+		if (all.length === items.length && !container.attrs.length &&
+			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children'].includes(container.name) &&
+			container.kids.every(kid => kid.t === 'e' || (kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim()))) {
 			edits.push(...xml.removeElement(doc.xml, container));
 		} else {
 			for (const item of items) {
@@ -227,12 +236,25 @@ function deleteObject(doc, id) {
 	}
 	const gone = idsUnder(target);
 	const doomed = [target];
+	const owners = new Set(entry.parent ? [entry.parent.el] : []);
 	for (const constraint of doc.constraints.values()) {
 		if (isInside(constraint.el, target)) {
 			continue;
 		}
 		if (gone.has(constraint.first) || gone.has(constraint.second)) {
 			doomed.push(constraint.el);
+			owners.add(constraint.owner.el);
+			if (constraint.id) gone.add(constraint.id);
+		}
+	}
+	for (const parent of owners) {
+		for (const variation of xml.childrenNamed(parent, 'variation')) {
+			for (const mask of xml.childrenNamed(variation, 'mask')) {
+				if (!['subviews', 'constraints'].includes(attr(mask, 'key'))) continue;
+				for (const item of xml.elements(mask)) {
+					if (['include', 'exclude'].includes(item.name) && gone.has(attr(item, 'reference'))) doomed.push(item);
+				}
+			}
 		}
 	}
 	for (const connection of doc.connections.values()) {
@@ -257,6 +279,7 @@ function cloneText(doc, el, offset) {
 	const walk = [sub.root];
 	while (walk.length) {
 		const current = walk.pop();
+		if (current.name === 'containerView') throw new Error('A container view needs its own embedded scene. Add a new container view.');
 		const id = attr(current, 'id');
 		if (id !== undefined) {
 			map.set(id, newId(used));
@@ -272,7 +295,8 @@ function cloneText(doc, el, offset) {
 			continue;
 		}
 		for (const a of current.attrs) {
-			if (['id', 'firstItem', 'secondItem', 'tableViewCell', 'textLabel', 'detailTextLabel'].includes(a.n) && map.has(a.v)) {
+			const maskItem = a.n === 'reference' && ['include', 'exclude'].includes(current.name) && current.parent?.name === 'mask';
+			if ((maskItem || ['id', 'firstItem', 'secondItem', 'tableViewCell', 'textLabel', 'detailTextLabel'].includes(a.n)) && map.has(a.v)) {
 				edits.push({ start: a.vs, end: a.ve, text: map.get(a.v) });
 			}
 		}
@@ -293,6 +317,9 @@ function openDocumentLike(slice) {
 
 function duplicate(doc, id) {
 	const entry = viewEntry(doc, id);
+	if (entry.el.parent.name !== 'subviews' && !(doc.kind === 'xib' && entry.el.parent.name === 'objects')) {
+		throw new Error('Add another cell or item from the object library.');
+	}
 	const siblings = xml.elements(entry.el.parent);
 	const index = siblings.indexOf(entry.el);
 	const indent = xml.indentOf(doc.text, entry.el) ?? '';
@@ -382,11 +409,15 @@ function embed(doc, ids, kind) {
 /** Moves a view into another view's subviews (at the end), dropping the constraints that tied it to its old place. */
 function moveTo(doc, id, parentId, index) {
 	const entry = viewEntry(doc, id);
+	if (entry.el.parent.name !== 'subviews') throw new Error('Only a subview can be moved.');
 	const parent = containerOf(doc, parentId);
 	if (isInside(parent.el, entry.el)) {
 		throw new Error('A view cannot go inside itself.');
 	}
 	const gone = idsUnder(entry.el);
+	if (repeated(parent) && Array.from(gone).some(item => doc.objects.get(item)?.tag === 'containerView')) {
+		throw new Error('An embedded scene cannot be repeated inside a reusable cell.');
+	}
 	const doomed = [];
 	for (const constraint of doc.constraints.values()) {
 		if (!isInside(constraint.el, entry.el) && (gone.has(constraint.first) || gone.has(constraint.second))) {
