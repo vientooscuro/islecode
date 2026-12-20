@@ -33,10 +33,33 @@ function register() {
 			collection.set(document.uri, toDiagnostics(document, structural(document)));
 		}
 	};
+	// On open only: outlets and actions the class no longer declares (a workspace symbol lookup per class).
+	const codeCheck = async document => {
+		if (!isIb(document) || !vscode.workspace.isTrusted || /LaunchScreen/.test(document.uri.path)) {
+			return;
+		}
+		try {
+			const { openDocument } = require('./lib/model');
+			const { codeProblems } = require('./lib/problems');
+			const codeconn = require('./lib/codeconn');
+			const { classSource } = require('./code');
+			const doc = openDocument(document.getText());
+			const classes = new Set([...doc.connections.values()].filter(c => c.owner.kind === 'controller').map(c => c.owner.el.attrs.find(a => a.n === 'customClass')?.v).filter(Boolean));
+			const texts = new Map();
+			for (const name of classes) {
+				const { files } = await classSource(name);
+				if (files.length > 0) {
+					texts.set(name, files.map(file => file.text).join('\n'));
+				}
+			}
+			const found = codeProblems(doc, name => texts.get(name), codeconn);
+			collection.set(document.uri, toDiagnostics(document, [...structural(document), ...found]));
+		} catch {}
+	};
 	let timer;
 	return vscode.Disposable.from(
 		collection,
-		vscode.workspace.onDidOpenTextDocument(refresh),
+		vscode.workspace.onDidOpenTextDocument(document => { refresh(document); void codeCheck(document); }),
 		vscode.workspace.onDidChangeTextDocument(event => {
 			clearTimeout(timer);
 			timer = setTimeout(() => refresh(event.document), 400);

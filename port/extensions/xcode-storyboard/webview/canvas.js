@@ -430,8 +430,8 @@
 		bar.append(library, ...ops, button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)), status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)), button('Fit', 'Fit all scenes', fit), device, orientation, appearance, modeSelect, renderButton, framesButton);
 
 		return {
-			init() { for (const box of boxes.values()) box.node.remove(); boxes.clear(); rendered.clear(); stale = false; },
-			update() { relayout(); if (!this.fitted && boxes.size > 0) { this.fitted = true; fit(); } stale = rendered.size > 0; },
+			init() { for (const box of boxes.values()) box.node.remove(); boxes.clear(); rendered.clear(); stale = false; this.fitted = false; },
+			update() { relayout(); const total = state().meta?.count ?? 0; if (!this.fitted && boxes.size > 0 && boxes.size >= total) { this.fitted = true; fit(); } stale = rendered.size > 0; },
 			select(id) { selected = id; markSelection(); },
 			rendering(message) { status.textContent = message.text ?? ''; },
 			rendered(message) { rendered.set(message.scene, { png: message.png, frames: message.frames }); stale = false; if (mode !== 'rendered') { mode = 'rendered'; modeSelect.value = 'rendered'; } const box = boxes.get(message.scene); if (box) { box.built = false; apply(); } },

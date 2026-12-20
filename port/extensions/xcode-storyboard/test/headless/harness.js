@@ -26,7 +26,7 @@ function build(documentPath, outDir, theme = 'dark', options = {}) {
 		fs.mkdirSync(outDir, { recursive: true });
 		const webview = path.resolve(__dirname, '../../webview');
 		const vars = Object.entries(THEMES[theme]).map(([key, value]) => `${key}:${value}`).join(';');
-		const data = `window.__SB = ${JSON.stringify({ messages: posted, inspectors, pick: options.pick, tab: options.tab, zoom: options.zoom })};`;
+		const data = `window.__SB = ${JSON.stringify({ messages: posted, inspectors, pick: options.pick, tab: options.tab, zoom: options.zoom, bench: options.bench })};`;
 		fs.writeFileSync(path.join(outDir, 'data.js'), data);
 		const stub = `
 const sent = [];
@@ -45,7 +45,20 @@ window.addEventListener('load', () => setTimeout(() => {
 		setTimeout(() => { [...document.querySelectorAll('.row .name')].find(n => n.textContent.includes(pick))?.click(); filter.value = ''; filter.dispatchEvent(new Event('input')); }, 60);
 	}
 	if (tab) setTimeout(() => document.getElementById('tab-' + tab)?.click(), 200);
-	setTimeout(() => document.title = 'ready', 350);
+	if (window.__SB.bench) setTimeout(async () => {
+		const root = document.querySelector('.cv-root');
+		const t0 = performance.now();
+		const times = [];
+		let last = performance.now();
+		for (let i = 0; i < 240; i++) {
+			root.dispatchEvent(new WheelEvent('wheel', { deltaX: i < 120 ? -30 : 30, deltaY: 6, cancelable: true }));
+			await new Promise(r => requestAnimationFrame(r));
+			const now = performance.now(); times.push(now - last); last = now;
+		}
+		times.sort((a, b) => a - b);
+		document.title = JSON.stringify({ frames: times.length, p50: +times[Math.floor(times.length * .5)].toFixed(1), p95: +times[Math.floor(times.length * .95)].toFixed(1), max: +times.at(-1).toFixed(1), domNodes: document.querySelectorAll('*').length, built: document.querySelectorAll('.cv-screen > *').length, ms: +(performance.now() - t0).toFixed(0), scenes: document.querySelectorAll('.cv-scene').length, outlineRows: document.querySelectorAll('#tree .row:not([hidden])').length });
+	}, 700);
+	else setTimeout(() => document.title = 'ready', 350);
 }, 150));`;
 		fs.writeFileSync(path.join(outDir, 'stub.js'), stub);
 		fs.writeFileSync(path.join(outDir, 'index.html'), `<!DOCTYPE html><html style="${vars}"><head><meta charset="UTF-8"><link rel="stylesheet" href="file://${webview}/storyboard.css"><title>harness</title></head><body class="vscode-${theme}" style="${vars}"><script src="data.js"></script><script src="stub.js"></script>${(options.scripts ?? ['canvas.js', 'storyboard.js']).map(file => `<script src="file://${webview}/${file}"></script>`).join('')}</body></html>`);
