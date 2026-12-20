@@ -4,7 +4,9 @@
 # VSX into <folder>, by default .build/builtInExtensions of the VS Code tree (VSCODE_SRC), where the app scans them as
 # upstream's dev build does. A platform-specific extension (tombi) is downloaded for <target>, VS Code's target platform
 # name, by default the host's (darwin-arm64); one with `platforms` only for a target of those. MIT or Apache-2.0, with or
-# without LLVM's exceptions (port/notes.md).
+# without LLVM's exceptions (port/notes.md). Every entry needs a `sha256`, one hash or one per target platform.
+# An extension's `download` (SweetPad's CLI) is a .tar.gz: its `files` go into `folder` inside the extension, so they ship
+# with it, and `links` are made there.
 # Usage: port/tools/build/fetch-builtin-extensions [<folder> <target>]
 set -euo pipefail
 source "$(dirname "$0")/../lib/vscode-src.sh"
@@ -15,6 +17,24 @@ folder=$(cd "$folder" && pwd)
 case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) os=win32 ;; esac
 case "$(uname -m)" in arm64 | aarch64) arch=arm64 ;; *) arch=x64 ;; esac
 target=${2:-$os-$arch}
+tools=$(cd "$(dirname "$0")" && pwd)
+
+# Downloads <url> to <file>. GitHub and Open VSX redirect to their storage: never out of HTTPS.
+download_file() {
+  curl -sfL --proto =https --proto-redir =https -o "$1" "$2"
+}
+
+# Fails when <file> does not have the SHA-256 the product.json pins for <label>. macOS has shasum, Git Bash and Linux
+# sha256sum.
+check_sha256() {
+  local label=$1 file=$2 expected=$3 actual
+  actual=$(if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi <"$file" | cut -d' ' -f1)
+  if [[ $actual != "$expected" ]]; then
+    echo "$label: sha256 $actual, product.json has $expected" >&2
+    rm "$file"
+    exit 1
+  fi
+}
 
 # Removes a telemetry endpoint (an extended regular expression without `#`) from a bundle, so no build holds one
 # (telemetry-source-check). A new download without it fails: the endpoint moved, and the expression must follow it.
@@ -30,27 +50,75 @@ strip_endpoint() {
   fi
 }
 
+# SweetPad finds the `sweetpad` CLI in one function, which the build server's setup and the debugger share
+# (src/common/cli/scripts.ts getSweetpadCliPath), and starts `sweetpad` by name for its version and the Tools view. The
+# function asks sweetpad-cli.js first, the other two ask the function. A bundle these expressions do not match is refused.
+patch_cli_lookup() {
+  local extension=$1 label=$2 bundle=$1/out/extension.js locate configured expression
+  cp "$tools/sweetpad-cli.js" "$extension/out/sweetpad-cli.js"
+  if grep -qF '`./sweetpad-cli.js`' "$bundle"; then
+    return
+  fi
+  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  local setting="function ($name)\(\)\{let $name=$name\(\`debugger\.cliPath\`\)"
+  local which="async function ($name)\(\)\{(try\{let $name=\(await $name\(\{command:\`which\`,args:\[\`sweetpad\`\],cwd:null\}\)\)\.trim\(\);return $name\.length>0\?$name:void 0\}catch\{return\}\})"
+  local version='command:`sweetpad`,args:\[`--version`\],cwd:null'
+  local check="command:($name)\.check\.command,args:"
+  for expression in "$setting" "$which" "$version" "$check"; do
+    if [[ $(LC_ALL=C grep -oE "$expression" "$bundle" | wc -l) -ne 1 ]]; then
+      echo "$label: the CLI lookup moved, no single match of $expression" >&2
+      rm -rf "$extension"
+      exit 1
+    fi
+  done
+  configured=$(LC_ALL=C grep -oE "$setting" "$bundle" | LC_ALL=C sed -E "s#^$setting.*#\1#")
+  locate=$(LC_ALL=C grep -oE "$which" "$bundle" | LC_ALL=C sed -E "s#^$which.*#\1#")
+  LC_ALL=C sed -E -e "s#$which#async function \1(){let own=require(\`./sweetpad-cli.js\`)($configured());if(own)return own;\2#" \
+    -e "s#$version#command:(await $locate())??\`sweetpad\`,args:[\`--version\`],cwd:null#" \
+    -e "s#$check#command:\1.id===\`sweetpad-cli\`?(await $locate())??\1.check.command:\1.check.command,args:#" "$bundle" >"$bundle.tmp"
+  mv "$bundle.tmp" "$bundle"
+}
+
+# Puts the named files of port/product.json's `download` of an extension into <destination>, and its links.
+fetch_download() {
+  local label=$1 destination=$2 sha256=$3 url=$4 files=$5 links=$6 archive link
+  archive=$(mktemp)
+  download_file "$archive" "$url"
+  check_sha256 "$label" "$archive" "$sha256"
+  rm -rf "$destination"
+  mkdir -p "$destination"
+  # shellcheck disable=SC2086 # `files` is a list
+  tar -xzf "$archive" -C "$destination" $files
+  rm "$archive"
+  for link in $links; do
+    ln -s "${link#*=}" "$destination/${link%%=*}"
+  done
+  echo "$label"
+}
+
 cd "$VSCODE_SRC"
 # jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
-jq -r --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[]
+jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[]
   | select(.platforms == null or (.platforms | index($platform)))
-  | "\(.name) \(.version) \(.sha256 // "-") \({activationEvents, configurationDefaults} | tojson)"' product.json "$port_product" | tr -d '\r' | while read -r name version sha256 patch; do
+  | (.sha256 | if type == "object" then .[$target] else . end) as $sha256
+  | (.download | if . and (.platforms == null or (.platforms | index($platform))) then . else null end) as $download
+  | "\(.name) \(.version) \($sha256 // "-") \($download.sha256 // "-") \({download: $download, activationEvents, configurationDefaults} | tojson)"' product.json "$port_product" | tr -d '\r' | while read -r name version sha256 download_sha256 patch; do
   downloaded=false
-  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" ]]; then
+  has_download=$(jq '.download != null' <<<"$patch")
+  if [[ $sha256 == - || ($has_download == true && $download_sha256 == -) ]]; then
+    echo "$name $version: no sha256 for $target in product.json" >&2
+    exit 1
+  fi
+  # What is in place, beside the extension's folder so that it does not ship. The version alone would accept any folder.
+  record=$folder/.$name.sha256
+  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" || "$(cat "$record" 2>/dev/null)" != "$sha256 $download_sha256" ]]; then
+    rm -f "$record"
     publisher=${name%%.*}
     extension=${name#*.}
-    url=$(curl -sf "https://open-vsx.org/api/$publisher/$extension/$version" | jq -r --arg target "$target" '.downloads[$target] // .downloads.universal')
+    url=$(curl -sf --proto =https --proto-redir =https "https://open-vsx.org/api/$publisher/$extension/$version" | jq -r --arg target "$target" '.downloads[$target] // .downloads.universal')
     vsix=$(mktemp)
-    curl -sfL -o "$vsix" "$url"
-    # Upstream's product.json names the hash of each of its extensions; macOS has shasum, Git Bash and Linux sha256sum.
-    if [[ $sha256 != - ]]; then
-      actual=$(if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi <"$vsix" | cut -d' ' -f1)
-      if [[ $actual != "$sha256" ]]; then
-        echo "$name $version: sha256 $actual, product.json has $sha256" >&2
-        rm "$vsix"
-        exit 1
-      fi
-    fi
+    download_file "$vsix" "$url"
+    check_sha256 "$name $version" "$vsix" "$sha256"
     unpacked=$(mktemp -d)
     # Git Bash on the Windows runners has no unzip; 7-Zip is on their PATH.
     if command -v unzip > /dev/null; then
@@ -69,15 +137,25 @@ jq -r --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltIn
     # stays off while `env.isTelemetryEnabled` is false.
     ms-vscode.js-debug) strip_endpoint "$folder/$name/src/extension.js" 'https://default\.exp-tas\.com/vscode/ab' ;;
     # SweetPad reports errors to Sentry when `sweetpad.system.enableSentry` is on; without an address its client sends nothing.
-    sweetpad.sweetpad) strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+' ;;
+    sweetpad.sweetpad)
+      strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+'
+      patch_cli_lookup "$folder/$name" "$name $version"
+      ;;
   esac
+  if [[ $downloaded == true && $has_download == true ]]; then
+    IFS='|' read -r into tool_version url files links < <(jq -r '.download | [.folder, .version, .url, (.files | join(" ")), (.links // {} | to_entries | map("\(.key)=\(.value)") | join(" "))] | join("|")' <<<"$patch" | tr -d '\r')
+    fetch_download "$name $into $tool_version" "$folder/$name/$into" "$download_sha256" "$url" "$files" "$links"
+  fi
   # port/product.json may replace an extension's activation events (tombi's `workspaceContains:**/*.toml` searched every
   # opened folder and started its server with no TOML file open) and add configuration defaults.
-  if [[ $patch != '{"activationEvents":null,"configurationDefaults":null}' ]]; then
+  if [[ "$(jq '.activationEvents != null or .configurationDefaults != null' <<<"$patch")" == true ]]; then
     manifest=$(jq --argjson patch "$patch" '
       if $patch.activationEvents then .activationEvents = $patch.activationEvents else . end
       | if $patch.configurationDefaults then .contributes.configurationDefaults += $patch.configurationDefaults else . end
     ' "$folder/$name/package.json")
     printf '%s\n' "$manifest" >"$folder/$name/package.json"
+  fi
+  if [[ $downloaded == true ]]; then
+    echo "$sha256 $download_sha256" >"$record"
   fi
 done
