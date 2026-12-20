@@ -171,7 +171,7 @@ function createController(env) {
 			if (!found || !current()) return;
 			if (found.errors.length > 0 && build) {
 				env.output.show(true);
-				const built = await launch(() => runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
+				const built = await launch(() => runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line), report: require('./lib/xcodebuild').report('build-for-testing', target) }));
 				if (!built || built.aborted) return;
 				if (built.code === 0) {
 					found = await enumerate();
@@ -284,6 +284,7 @@ function createController(env) {
 				cwd: env.root,
 				...(Object.keys(environment).length > 0 ? { env: { ...process.env, ...environment } } : {}),
 				signal: controllerAbort.signal,
+				report: require('./lib/xcodebuild').report('test', { ...base(), ...selection }),
 				onStdout: line => testRun.appendOutput(`${line}\r\n`),
 				onStderr: line => testRun.appendOutput(`${line}\r\n`),
 			}, clear);

@@ -29,7 +29,7 @@ async function plan({ extension, id, has }) {
 function message(reason) {
 	switch (reason) {
 		case 'missing':
-			return 'SweetPad (sweetpad.sweetpad) is not installed or disabled. Enable it to build and run Xcode projects.';
+			return 'SweetPad (sweetpad.sweetpad) is not installed or disabled. Enable it to launch Xcode projects on devices and simulators.';
 		case 'command':
 			return 'SweetPad is enabled but does not provide this command. Update SweetPad.';
 		default:

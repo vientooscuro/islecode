@@ -50,6 +50,8 @@ async function refresh(env) {
 		env.refreshTree();
 	}
 	env.destinationChanged?.fire();
+	if (env.registered) require('./ui').refreshToolbar(env);
+	env.refreshReports?.();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
 }
 
@@ -103,6 +105,8 @@ exports.activate = async context => {
 
 function registerProject(env) {
 	const { context } = env;
+	env.destinationChanged ??= new vscode.EventEmitter();
+	context.subscriptions.push(env.destinationChanged);
 	for (const name of COMMANDS) {
 		// The modules load on first use.
 		context.subscriptions.push(vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => require('./commands')[name](env, ...args)));
@@ -115,6 +119,7 @@ function registerProject(env) {
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
 		require('./ui').watchDestination(env),
 		...require('./testing').register(env),
+		...require('./reports').register(env),
 		...require('./diagnostics-commands').register(env),
 		...require('./distribution').register(env),
 		...require('./tree').register(env),

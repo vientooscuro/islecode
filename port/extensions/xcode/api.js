@@ -12,6 +12,19 @@ exports.create = env => ({
 		listener(!!env.tests);
 		return subscription;
 	},
+	syncBuildSelection(selection) {
+		return require('./ui').syncBuildSelection(env, selection);
+	},
+	/** The bundled Swift integration refreshes its own build server after a direct Build or Clean. */
+	observeBuildProducts(listener) {
+		env.syncProducts = listener;
+		return { dispose() { if (env.syncProducts === listener) delete env.syncProducts; } };
+	},
+	beginSweetPadBuild({ action, scheme, configuration, destination, cancel }) {
+		if (!env.container || !env.reports || !require('vscode').workspace.isTrusted) return;
+		const label = typeof destination?.type === 'string' ? require('./lib/xcodebuild').destinationLabel(destination) : undefined;
+		return env.reports.start({ action, scheme, configuration, destination: label, container: env.container, cancel });
+	},
 	/** Share only the effective Mac selection with the bundled SweetPad status item. */
 	observeDestination(listener) {
 		const vscode = require('vscode');

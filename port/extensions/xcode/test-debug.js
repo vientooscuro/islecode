@@ -66,7 +66,7 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 	const scheme = require('./diagnostics-commands').current();
 	signal.throwIfAborted();
 	const target = { container: env.container, ...selection, derivedDataPath: ui.derivedDataPath(env) };
-	const built = await runner.stream('xcodebuild', diagnostics.withFlags([...xcodebuild.selectionArgs(target), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), ...(testPlan ? ['-testPlan', testPlan] : []), 'build-for-testing'], diagnostics.buildFlags(scheme)), { cwd: env.root, onStdout: output, onStderr: output });
+	const built = await runner.stream('xcodebuild', diagnostics.withFlags([...xcodebuild.selectionArgs(target), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), ...(testPlan ? ['-testPlan', testPlan] : []), 'build-for-testing'], diagnostics.buildFlags(scheme)), { cwd: env.root, onStdout: output, onStderr: output, report: xcodebuild.report('build-for-testing', target) });
 	if (built.aborted || signal.aborted) {
 		throw new Error('Cancelled');
 	}

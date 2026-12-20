@@ -3,6 +3,17 @@ const path = require('node:path');
 const { mac, isMac } = require('./selection');
 const { LOCKED } = require('./build-lock');
 
+function destinationLabel({ name, type }) {
+	if (type === 'macCatalyst') return 'My Mac (Mac Catalyst)';
+	if (type === 'macOS') return 'My Mac';
+	if (type.endsWith('Simulator') && name) return name;
+	return type.replace(/(Simulator|Device)$/, ' $1');
+}
+
+function report(action, { container, scheme, configuration, destination }) {
+	return { action, container, scheme, configuration, destination: destinationLabel(destination) };
+}
+
 function containerArgs(container) {
 	return [container.kind === 'workspace' ? '-workspace' : '-project', container.path];
 }
@@ -119,4 +130,4 @@ function firstError(lines) {
 	return errors.find(line => !LOCKED.test(line)) ?? errors[0];
 }
 
-module.exports = { containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };
+module.exports = { destinationLabel, report, containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };

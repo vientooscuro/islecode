@@ -38,10 +38,8 @@ async function run(env) {
 }
 
 async function buildAction(env, action) {
-	if (!env || !ui.selectedMac(env)) return delegate(action);
-	if (!(await ui.requireTrust())) return;
 	try {
-		return await require('./mac').build(env, action);
+		return await require('./build').perform(env, action);
 	} catch (error) {
 		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
 	}

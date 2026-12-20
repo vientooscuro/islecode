@@ -26,9 +26,18 @@ async function requireTrust() {
 }
 
 /** A build that meets another one in its derived data folder waits for it (lib/build-lock.js). */
-function waitForBuilds(env, run, options, beforeRetry) {
+function waitForBuilds(env, run, { report, ...options }, beforeRetry) {
 	const onWait = () => env.output.appendLine('Another build uses the same derived data folder. Waiting for it to finish...');
-	return runWhenUnlocked(run, options, { onWait, beforeRetry });
+	if (!report || !env.reports) return runWhenUnlocked(run, options, { onWait, beforeRetry });
+	// Only an explicitly identified build can report, and only its two line streams leave the runner.
+	const { signal, onStdout, onStderr } = options;
+	return env.reports.run(report, { signal, onStdout, onStderr }, (streams, retry) => runWhenUnlocked(run, { ...options, ...streams }, {
+		onWait,
+		async beforeRetry() {
+			retry();
+			await beforeRetry?.();
+		},
+	}));
 }
 
 /** Spawns through the shared output channel; `signal` stops the whole process tree. */

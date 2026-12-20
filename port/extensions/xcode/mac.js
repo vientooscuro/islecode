@@ -47,17 +47,6 @@ async function perform(env, title, job) {
 	});
 }
 
-async function build(env, action) {
-	return perform(env, action === 'clean' ? 'Xcode: Clean' : 'Xcode: Build', async (selection, signal) => {
-		const runner = ui.runner(env, signal);
-		const flags = action === 'build' ? diagnostics.buildFlags(await options(env, selection)) : [];
-		const args = [...xcodebuild.selectionArgs({ ...selection, container: env.container }), ...flags, action];
-		env.output.show(true);
-		const result = await runner.stream('xcodebuild', args, { cwd: env.root, signal, onStdout: runner.log, onStderr: runner.log });
-		if (!result.aborted && result.code !== 0) throw new Error(`Mac ${action} failed. See the Xcode output.`);
-	});
-}
-
 async function run(env) {
 	return perform(env, 'Xcode: Run on Mac', async (selection, signal) => {
 		const signals = env.runSignals ??= new Set();
@@ -77,4 +66,4 @@ async function run(env) {
 	});
 }
 
-module.exports = { build, run, prepare };
+module.exports = { options, run, prepare };

@@ -284,6 +284,28 @@
 				"command": "rscode.xcode.updateProvisioningProfile",
 				"title": "Create or Update Provisioning Profile...",
 				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.filterIssues",
+				"title": "Filter Issues…",
+				"category": "Xcode",
+				"icon": "$(filter)"
+			},
+			{
+				"command": "rscode.xcode.openLatestReport",
+				"title": "Open Latest Build Report",
+				"category": "Xcode",
+				"icon": "$(go-to-file)"
+			},
+			{
+				"command": "rscode.xcode.openIssue",
+				"title": "Open Issue",
+				"category": "Xcode"
+			},
+			{
+				"command": "rscode.xcode.openReport",
+				"title": "Open Build Report",
+				"category": "Xcode"
 			}
 		],
 		"submenus": [
@@ -571,6 +593,22 @@
 				{
 					"command": "rscode.xcode.updateProvisioningProfile",
 					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.filterIssues",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.openLatestReport",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.openIssue",
+					"when": "rscode.xcode.active && false"
+				},
+				{
+					"command": "rscode.xcode.openReport",
+					"when": "rscode.xcode.active && false"
 				}
 			],
 			"view/title": [
@@ -578,6 +616,21 @@
 					"command": "rscode.xcode.refreshProjectTree",
 					"group": "navigation",
 					"when": "view == rscode.xcode.project"
+				},
+				{
+					"command": "rscode.xcode.filterIssues",
+					"group": "navigation@2",
+					"when": "view == rscode.xcode.issues"
+				},
+				{
+					"command": "rscode.xcode.openLatestReport",
+					"group": "navigation@2",
+					"when": "view == rscode.xcode.reports"
+				},
+				{
+					"command": "rscode.xcode.build",
+					"group": "navigation@1",
+					"when": "view == rscode.xcode.reports"
 				}
 			],
 			"view/item/context": [
@@ -941,6 +994,20 @@
 					"name": "Xcode Project",
 					"when": "rscode.xcode.active"
 				}
+			],
+			"xcode-issues": [
+				{
+					"id": "rscode.xcode.issues",
+					"name": "Issues",
+					"when": "rscode.xcode.active"
+				}
+			],
+			"xcode-reports": [
+				{
+					"id": "rscode.xcode.reports",
+					"name": "Build Reports",
+					"when": "rscode.xcode.active"
+				}
 			]
 		},
 		"viewsWelcome": [
@@ -949,6 +1016,20 @@
 				"contents": "[New Xcode Project...](command:rscode.xcode.newProject)",
 				"when": "isMac && workbenchState == empty"
 			}
-		]
+		],
+		"viewsContainers": {
+			"activitybar": [
+				{
+					"id": "xcode-issues",
+					"title": "Issues",
+					"icon": "$(warning)"
+				},
+				{
+					"id": "xcode-reports",
+					"title": "Build Reports",
+					"icon": "$(tasklist)"
+				}
+			]
+		}
 	}
 }

@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { reset, state, vscode } from './vscode-mock';
+
+mock.module('vscode', () => vscode);
+const exec = require('../lib/exec');
+const commands = require('../commands');
+const ui = require('../ui');
+const originals = { ...exec };
+const logs: string[] = [];
+const calls: any[] = [];
+const journal: any[] = [];
+const env: any = {
+	root: '/w',
+	container: { kind: 'workspace', path: '/w/Trail Suite.xcworkspace' },
+	context: { workspaceState: { get() {} } },
+	output: { show() {}, appendLine(line: string) { logs.push(line); } },
+	running: new Set(),
+	reports: {
+		run(meta: any, options: any, launch: any) {
+			const lines: string[] = [];
+			journal.push({ meta, lines });
+			return launch({ ...options, onStdout(line: string) { lines.push(line); options.onStdout?.(line); } }, () => lines.splice(0));
+		},
+	},
+};
+beforeEach(() => {
+	reset();
+	logs.length = calls.length = journal.length = 0;
+	state.folders = ['/w'];
+	state.config['sweetpad.build.scheme'] = 'Trail';
+	state.config['sweetpad.build.configuration'] = 'QA';
+	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-123', name: 'iPhone Air' };
+	state.config['sweetpad.build.allowProvisioningUpdates'] = false;
+	exec.capture = async (_file: string, args: string[]) => {
+		expect(args).toContain('-list');
+		return { code: 0, stdout: JSON.stringify({ workspace: { schemes: ['Trail'] } }) };
+	};
+	exec.run = async (file: string, args: string[], options: any) => {
+		calls.push({ file, args, options });
+		options.onStdout?.('SwiftCompile normal arm64 Trail.swift');
+		return { code: 0, aborted: false };
+	};
+});
+afterEach(() => {
+	Object.assign(exec, originals);
+	delete env.syncProducts;
+});
+
+test('Build and Clean use the chosen Xcode destination without SweetPad and preserve the build configuration', async () => {
+	const updates: any[] = [];
+	env.syncProducts = (value: unknown) => updates.push(value);
+	state.config['sweetpad.build.args'] = ['-parallelizeTargets', 'MY_SETTING=sample value'];
+	state.config['sweetpad.build.env'] = { BUILD_REGION: 'private fixture' };
+	state.config['sweetpad.build.arch'] = 'arm64';
+	await commands.build(env);
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'iosdevice-456', name: 'Personal Device' };
+	await commands.clean(env);
+	expect(state.messages).toEqual([]);
+	expect(calls.map(call => call.file)).toEqual(['/usr/bin/xcodebuild', '/usr/bin/xcodebuild']);
+	expect(calls.map(call => call.args.at(-1))).toEqual(['build', 'clean']);
+	for (const [index, { args, options }] of calls.entries()) {
+		expect(args.slice(0, 8)).toEqual(['-workspace', '/w/Trail Suite.xcworkspace', '-scheme', 'Trail', '-configuration', 'QA', '-destination', index ? 'id=456' : 'id=123']);
+		expect(args).toContain('-parallelizeTargets');
+		expect(args).toContain('MY_SETTING=sample value');
+		expect(args).toContain('ARCHS=arm64');
+		expect(args).not.toContain('-allowProvisioningUpdates');
+		expect(options.env.BUILD_REGION).toBe('private fixture');
+	}
+	expect(updates.map(u => [u.sdk, u.shouldClean])).toEqual([['iphonesimulator', false], ['iphoneos', true]]);
+	expect(journal.map(item => [item.meta.action, item.meta.scheme, item.meta.destination, item.lines.length])).toEqual([
+		['build', 'Trail', 'iPhone Air', 1], ['clean', 'Trail', 'iOS Device', 1],
+	]);
+	expect(logs.join(' ')).toContain('SwiftCompile');
+	expect(JSON.stringify({ logs, journal })).not.toMatch(/Personal Device|private fixture|MY_SETTING|id=456/);
+	expect(env.running.size).toBe(0);
+});
+
+test('failed and cancelled builds never refresh the index and cancellation is quiet', async () => {
+	let updates = 0;
+	env.syncProducts = () => updates++;
+	exec.run = async () => ({ code: 65 });
+	await commands.build(env);
+	expect(state.messages).toHaveLength(1);
+	exec.run = async (_: string, __: string[], { signal }: any) => {
+		expect(signal.aborted).toBe(false);
+		for (const job of env.running) job.abort();
+		return { code: null, aborted: signal.aborted };
+	};
+	await commands.build(env);
+	expect(state.messages).toHaveLength(1);
+	expect(journal).toHaveLength(2);
+	expect(updates).toBe(0);
+	expect(env.running.size).toBe(0);
+});
+
+test('an untrusted project or a project replaced during selection never starts a build', async () => {
+	state.trusted = false;
+	await commands.build(env);
+	state.trusted = true;
+	const initial = env.container;
+	const list = exec.capture;
+	exec.capture = async (...args: any[]) => {
+		env.container = { kind: 'project', path: '/w/Other.xcodeproj' };
+		return list(...args);
+	};
+	try {
+		await commands.build(env);
+	} finally {
+		env.container = initial;
+	}
+	expect(calls).toEqual([]);
+	expect(journal).toEqual([]);
+});
+
+test('archive exports and external runner streams cannot accidentally appear as builds', async () => {
+	await ui.runner(env).stream('xcodebuild', ['-exportArchive', '-archivePath', '/w/App.xcarchive'], { cwd: '/w' });
+	await require('../api').create(env).runner().stream('xcodebuild', ['build'], { cwd: '/w' });
+	expect(calls).toHaveLength(2);
+	expect(journal).toEqual([]);
+});

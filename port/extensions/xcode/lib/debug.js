@@ -74,7 +74,7 @@ async function buildApplication({ runner, container, selection, cwd, derivedData
 	const target = { container, scheme, configuration, destination, derivedDataPath };
 	const options = { cwd, signal };
 	log(`Building ${scheme} (${configuration}) for ${destination.name ?? destination.id}`);
-	const build = await runner.stream('xcodebuild', diagnosticsLib.withFlags(xcodebuild.buildArgs(target), diagnosticsLib.buildFlags(diagnostics)), { ...options, onStdout: log, onStderr: log });
+	const build = await runner.stream('xcodebuild', diagnosticsLib.withFlags(xcodebuild.buildArgs(target), diagnosticsLib.buildFlags(diagnostics)), { ...options, onStdout: log, onStderr: log, report: xcodebuild.report('run', target) });
 	if (build.aborted || signal?.aborted) {
 		throw aborted();
 	}
