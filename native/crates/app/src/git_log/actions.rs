@@ -2,15 +2,18 @@
 //! commits of a protected branch alone, and that nothing uncommitted is lost. The view asks before it calls one that
 //! discards something.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use super::guards::Losses;
 use super::{Commit, Oid, RefKind, Refs, Repository, commits, failed, short_name, split_remote};
 use crate::git_command::{GitCommand, GitError};
 use crate::pull_requests::is_ref_name;
 
-/// Messages of a running rewrite, in the worktree's git directory, so that Continue finds them after a restart too.
-const MESSAGES: &str = "rscode-rewrite";
+/// Where the steps of a rewrite wait for git to take them, in the worktree's git directory.
+const TODO: &str = "rscode-rewrite";
+/// What the configuration must not add to a rebase: stashes of its own, joined commits and other branches moved along,
+/// which Undo would not bring back.
+const REBASE: [&str; 10] = ["-c", "rebase.autoSquash=false", "-c", "rebase.autoStash=false", "-c", "rebase.updateRefs=false", "-c", "rebase.missingCommitsCheck=ignore", "rebase", "--no-rebase-merges"];
 
 /// An operation git left unfinished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +22,8 @@ pub enum Operation {
     Merge,
     CherryPick,
     Revert,
+    /// `git am`, which shares its folder with the older kind of rebase.
+    Mail,
 }
 
 impl Operation {
@@ -28,6 +33,7 @@ impl Operation {
             Operation::Merge => "Merge",
             Operation::CherryPick => "Cherry-Pick",
             Operation::Revert => "Revert",
+            Operation::Mail => "Patch",
         }
     }
 
@@ -37,6 +43,7 @@ impl Operation {
             Operation::Merge => "merge",
             Operation::CherryPick => "cherry-pick",
             Operation::Revert => "revert",
+            Operation::Mail => "am",
         }
     }
 
@@ -220,74 +227,23 @@ impl Repository {
         Oid::parse(&self.query(["rev-parse", "--verify", "-q", "HEAD^{commit}"]).unwrap_or_default()).ok_or_else(|| failed("The branch has no commits yet."))
     }
 
-    fn head_branch(&self) -> Option<String> {
+    pub(super) fn head_branch(&self) -> Option<String> {
         self.query(["symbolic-ref", "-q", "HEAD"]).ok().filter(|name| !name.is_empty())
-    }
-
-    /// The tracked files with changes that no commit has, staged or not.
-    pub fn uncommitted(&self) -> Result<Vec<String>, GitError> {
-        let output = self.run(GitCommand::query(["status", "--porcelain=v1", "-z", "--untracked-files=no"]))?;
-        let mut fields = output.split(|byte| *byte == 0).filter(|field| field.len() > 3);
-        let mut files = Vec::new();
-        while let Some(field) = fields.next() {
-            files.push(String::from_utf8_lossy(&field[3..]).into_owned());
-            // A rename's old path follows.
-            if matches!(field[0], b'R' | b'C') {
-                fields.next();
-            }
-        }
-        Ok(files)
-    }
-
-    fn require_clean(&self, action: &str) -> Result<(), GitError> {
-        let files = self.uncommitted()?;
-        if files.is_empty() {
-            return Ok(());
-        }
-        Err(failed(format!("{action} needs a working tree without uncommitted changes. Commit or stash them first: {}.", listed(&files))))
-    }
-
-    /// Refuses when an action would write over a file that is not under version control, such as an ignored `.env`:
-    /// git protects those only in some commands, and by default in none. `steps` are the trees the action goes through,
-    /// each as the one before and the one after.
-    fn require_untouched(&self, action: &str, steps: &[(Oid, Oid)]) -> Result<(), GitError> {
-        let mut written = BTreeSet::new();
-        for (from, to) in steps {
-            let output = self.run(GitCommand::query(["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=d", &from.to_string(), &to.to_string()]))?;
-            for path in output.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
-                let path = PathBuf::from(String::from_utf8_lossy(path).into_owned());
-                // Also a file where the action needs a folder.
-                let there = path.ancestors().find(|path| !path.as_os_str().is_empty() && self.git.root.join(path).symlink_metadata().is_ok());
-                if let Some(there) = there.filter(|there| *there == path || !self.git.root.join(there).is_dir() || self.git.root.join(there).is_symlink()) {
-                    written.insert(format!(":(top,literal){}", there.to_string_lossy().replace('\\', "/")));
-                }
-            }
-        }
-        let written: Vec<String> = written.into_iter().collect();
-        let mut lost = Vec::new();
-        for paths in written.chunks(500) {
-            let arguments = ["ls-files", "--others", "-z", "--"].map(str::to_owned).into_iter().chain(paths.iter().cloned());
-            lost.extend(self.run(GitCommand::query(arguments))?.split(|byte| *byte == 0).filter(|path| !path.is_empty()).map(|path| String::from_utf8_lossy(path).into_owned()));
-        }
-        match lost.is_empty() {
-            true => Ok(()),
-            false => Err(failed(format!("{action} would overwrite files that are not under version control: {}. Move or commit them first.", listed(&lost)))),
-        }
     }
 
     /// The steps a replay of the commits goes through: each from its parent, or back to it.
     fn replayed(&self, ids: &[Oid], back: bool) -> Result<Vec<(Oid, Oid)>, GitError> {
-        let root = Oid::parse(&super::empty_tree(self)?).ok_or_else(|| failed("git gave no empty tree."))?;
+        let root = self.empty_tree()?;
         let steps = commits(self, ids)?.into_iter().map(|commit| (commit.parents.first().copied().unwrap_or(root), commit.id));
         Ok(steps.map(|(parent, id)| if back { (id, parent) } else { (parent, id) }).collect())
     }
 
     /// The steps of moving HEAD to `to`.
-    fn moved_to(&self, to: Oid) -> Vec<(Oid, Oid)> {
+    pub(super) fn moved_to(&self, to: Oid) -> Vec<(Oid, Oid)> {
         self.head().map(|head| vec![(head, to)]).unwrap_or_default()
     }
 
-    fn require_idle(&self) -> Result<(), GitError> {
+    pub(super) fn require_idle(&self) -> Result<(), GitError> {
         match self.stopped()? {
             Some(stopped) => Err(failed(format!("A {} is in progress. Continue or abort it first.", stopped.operation.label().to_lowercase()))),
             None => Ok(()),
@@ -297,7 +253,9 @@ impl Repository {
     /// The operation that waits for Continue, Skip or Abort, read from the files git keeps for it.
     pub fn stopped(&self) -> Result<Option<Stopped>, GitError> {
         let has = |name: &str| self.git_dir.join(name).exists();
-        let operation = if has("rebase-merge") || has("rebase-apply") {
+        let operation = if has("rebase-apply/applying") {
+            Operation::Mail
+        } else if has("rebase-merge") || has("rebase-apply") {
             Operation::Rebase
         } else if has("MERGE_HEAD") {
             Operation::Merge
@@ -324,14 +282,26 @@ impl Repository {
         if let Some(stopped) = self.stopped()? {
             return Ok(Outcome::Stopped(stopped));
         }
-        let _ = std::fs::remove_dir_all(self.git_dir.join(MESSAGES));
+        let _ = std::fs::remove_dir_all(self.git_dir.join(TODO));
         // What waited is over, or HEAD has moved: git got through.
         self.judged(result, || waited || self.head().is_ok_and(|head| head != before))?;
         let new = self.head()?;
         Ok(Outcome::Done(undo.filter(|(_, old)| *old != new).map(|(branch, old)| UndoPoint { branch, old, new, reset: ResetMode::Keep })))
     }
 
+    /// Refuses Skip and Abort where they discard something; `proceed_losing` takes the user's agreement.
     pub fn proceed(&self, operation: Operation, how: Continuation) -> Result<Outcome, GitError> {
+        self.proceed_losing(operation, how, &Losses::default())
+    }
+
+    pub fn proceed_losing(&self, operation: Operation, how: Continuation, agreed: &Losses) -> Result<Outcome, GitError> {
+        let settings = match how {
+            Continuation::Continue => self.keep_whole_message(operation)?,
+            _ => {
+                self.require_agreed(operation, how, agreed)?;
+                Vec::new()
+            }
+        };
         // Where a rebase started, for Undo once it is through.
         let state = self.git_dir.join("rebase-merge");
         let read = |name: &str| std::fs::read_to_string(state.join(name)).ok().map(|text| text.trim().to_owned());
@@ -342,7 +312,28 @@ impl Repository {
             Continuation::Skip => "--skip",
             Continuation::Abort => "--abort",
         };
-        self.run_stoppable(GitCommand::new([operation.command(), how]), undo)
+        self.run_stoppable(GitCommand::new(settings.into_iter().flat_map(|setting| ["-c".to_owned(), setting]).chain([operation.command().to_owned(), how.to_owned()])), undo)
+    }
+
+    /// Continue commits with the message git saved, and would drop its lines that start with `#`. Only git's own list of
+    /// conflicts at the end goes; the settings this gives keep the rest.
+    fn keep_whole_message(&self, operation: Operation) -> Result<Vec<String>, GitError> {
+        let file = self.git_dir.join(if operation == Operation::Rebase { "rebase-merge/message" } else { "MERGE_MSG" });
+        let Ok(message) = std::fs::read_to_string(&file) else { return Ok(Vec::new()) };
+        let lines: Vec<&str> = message.lines().collect();
+        let listed = lines.iter().rposition(|line| line.ends_with(" Conflicts:") && line.chars().count() == " Conflicts:".len() + 1);
+        let end = listed.filter(|at| lines[*at..].iter().all(|line| line.starts_with(&lines[*at][..lines[*at].len() - " Conflicts:".len()])));
+        let lines = &lines[..end.unwrap_or(lines.len())];
+        if end.is_some() {
+            std::fs::write(&file, lines.join("\n").trim_end().to_owned() + "\n").map_err(|error| failed(format!("{}: {error}", file.display())))?;
+        }
+        if operation == Operation::Rebase {
+            // Its list of steps has comments of its own. Without the status git adds no help text, which would stay too.
+            return Ok(vec!["commit.cleanup=whitespace".to_owned(), "commit.status=false".to_owned()]);
+        }
+        // The others always drop comments, so a character that begins no line has to mark them.
+        let unused = ";@!$%^&|:~".chars().find(|mark| !lines.iter().any(|line| line.starts_with(*mark)));
+        Ok(unused.map(|mark| format!("core.commentChar={mark}")).into_iter().collect())
     }
 
     /// Refuses when HEAD is not where it was when the user was asked.
@@ -414,8 +405,10 @@ impl Repository {
         Ok(range)
     }
 
-    /// `git rebase -i` with our own list of steps. The list gets into place with `cp`, whose source is an environment
-    /// variable, and messages are read by `git commit -F` from the git directory, so no path is ever quoted for a shell.
+    /// `git rebase -i` with our own list of steps. Reworded and joined commits are made beforehand and only picked: an
+    /// amend after a pick would change whatever commit HEAD is at once a skipped or empty pick has left nothing, even
+    /// one below the range. The list gets into place with `cp`, whose source is an environment variable, so no path is
+    /// ever quoted for a shell.
     pub fn rebase_steps(&self, steps: &[Step]) -> Result<Outcome, GitError> {
         let Some(first) = steps.iter().position(|step| step.action != StepAction::Drop) else {
             return Err(failed("The rebase would drop every commit. Reset the branch instead."));
@@ -432,55 +425,96 @@ impl Repository {
             return Err(failed("The branch has changed since the commits were listed."));
         }
         self.require_clean("Rewriting the history")?;
-        // A file that one commit adds and a later one takes out of git is written again on the way.
-        self.require_untouched("Rewriting the history", &self.replayed(&wanted, false)?)?;
+        let picks = self.prepared(steps, &range)?;
         let old = self.head()?;
-        let directory = self.git_dir.join(MESSAGES);
-        let write = |name: &str, text: &str| std::fs::write(directory.join(name), text).map_err(|error| failed(error.to_string()));
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).map_err(|error| failed(error.to_string()))?;
-        let mut todo = String::new();
-        let mut message = String::new();
-        for (index, step) in steps.iter().enumerate() {
-            let mut reworded = false;
-            let command = match &step.action {
-                StepAction::Pick => "pick",
-                StepAction::Edit => "edit",
-                StepAction::Drop => "drop",
-                StepAction::Fixup => "fixup",
-                StepAction::Reword(_) => "pick",
-                StepAction::Squash => "fixup",
-            };
-            match &step.action {
-                StepAction::Pick | StepAction::Edit => message = super::details(self, step.id)?.message,
-                StepAction::Reword(text) => {
-                    message = text.trim().to_owned();
-                    reworded = true;
-                }
-                StepAction::Squash => {
-                    message = format!("{message}\n\n{}", super::details(self, step.id)?.message);
-                    reworded = true;
-                }
-                StepAction::Fixup | StepAction::Drop => {}
-            }
-            todo.push_str(&format!("{command} {}\n", step.id));
-            if reworded {
-                if message.trim().is_empty() {
-                    return Err(failed("The commit message is empty."));
-                }
-                write(&index.to_string(), &message)?;
-                todo.push_str(&format!("exec git commit --amend --quiet --no-verify --allow-empty --cleanup=whitespace -F \"$(git rev-parse --git-path {MESSAGES}/{index})\"\n"));
-            }
-        }
-        write("todo", &todo)?;
-        let mut arguments: Vec<String> = Vec::new();
-        for setting in ["rebase.autoSquash=false", "rebase.autoStash=false", "rebase.updateRefs=false", "rebase.missingCommitsCheck=ignore"] {
-            arguments.extend(["-c".to_owned(), setting.to_owned()]);
-        }
-        arguments.extend(["rebase", "--interactive", "--no-rebase-merges"].map(str::to_owned));
-        arguments.push(range[0].parents.first().map_or_else(|| "--root".to_owned(), Oid::to_string));
-        let command = GitCommand::new(arguments).env("GIT_SEQUENCE_EDITOR", "cp \"$RSCODE_REBASE_TODO\"").env("RSCODE_REBASE_TODO", directory.join("todo").to_string_lossy());
+        let root = self.empty_tree()?;
+        let base = range[0].parents.first().copied();
+        let ids: Vec<Oid> = picks.iter().map(|(_, id)| *id).collect();
+        // A file that one commit adds and a later one takes out of git is written again on the way.
+        let mut trees = self.replayed(&ids, false)?;
+        trees.extend(self.tried_out(base.unwrap_or(root), &trees));
+        trees.extend(base.map(|base| (old, base)));
+        self.require_untouched("Rewriting the history", &trees)?;
+        let directory = self.git_dir.join(TODO);
+        let todo: String = picks.iter().map(|(command, id)| format!("{command} {id}\n")).collect();
+        std::fs::create_dir_all(&directory).and_then(|()| std::fs::write(directory.join("todo"), todo)).map_err(|error| failed(error.to_string()))?;
+        let onto = base.map_or_else(|| "--root".to_owned(), |base| base.to_string());
+        let command = GitCommand::new(REBASE.into_iter().map(str::to_owned).chain(["--interactive".to_owned(), onto])).env("GIT_SEQUENCE_EDITOR", "cp \"$RSCODE_REBASE_TODO\"").env("RSCODE_REBASE_TODO", directory.join("todo").to_string_lossy());
         self.run_stoppable(command, Some((self.head_branch(), old)))
+    }
+
+    fn empty_tree(&self) -> Result<Oid, GitError> {
+        Oid::parse(&super::empty_tree(self)?).ok_or_else(|| failed("git gave no empty tree."))
+    }
+
+    /// The commits to pick for the steps, each with its command: the original one, or a new one with the message and the
+    /// changes of those it joins. Nothing in the repository refers to a new one yet.
+    fn prepared(&self, steps: &[Step], range: &[Commit]) -> Result<Vec<(&'static str, Oid)>, GitError> {
+        struct Pick {
+            command: &'static str,
+            id: Oid,
+            base: Option<Oid>,
+            tree: Oid,
+            /// The last commit of the branch that the tree is the same as.
+            last: Option<Oid>,
+            message: Option<String>,
+        }
+        let root = self.empty_tree()?;
+        let parent = |id: Oid| range.iter().find(|commit| commit.id == id).and_then(|commit| commit.parents.first().copied());
+        let mut picks: Vec<Pick> = Vec::new();
+        for step in steps {
+            let id = step.id;
+            let own = |command, message| Pick { command, id, base: parent(id), tree: id, last: Some(id), message };
+            match &step.action {
+                StepAction::Drop => {}
+                StepAction::Pick => picks.push(own("pick", None)),
+                StepAction::Edit => picks.push(own("edit", None)),
+                StepAction::Reword(text) => picks.push(own("pick", Some(text.clone()))),
+                StepAction::Squash | StepAction::Fixup => {
+                    let into = picks.last_mut().expect("checked by the caller");
+                    let mut message = match into.message.take() {
+                        Some(message) => message,
+                        None => super::details(self, into.id)?.message,
+                    };
+                    if step.action == StepAction::Squash {
+                        message = format!("{message}\n\n{}", super::details(self, id)?.message);
+                    }
+                    into.message = Some(message);
+                    if into.last.is_some() && into.last == parent(id) {
+                        (into.tree, into.last) = (id, Some(id));
+                        continue;
+                    }
+                    let joined = self.merged_trees(parent(id).unwrap_or(root), into.tree, id).ok_or_else(|| failed("Joining commits that are not next to each other needs git 2.38 or newer."))?;
+                    let (tree, true) = joined else {
+                        return Err(failed(format!("Commit {} cannot be joined with {} without conflicts, as commits between them change the same lines. Nothing was changed.", id.short(), into.id.short())));
+                    };
+                    (into.tree, into.last) = (tree, None);
+                }
+            }
+        }
+        picks.into_iter().map(|pick| Ok((pick.command, match &pick.message {
+            Some(message) => self.commit_like(pick.id, pick.tree, pick.base.as_slice(), message)?,
+            None => pick.id,
+        }))).collect()
+    }
+
+    /// A commit of `tree` with the author of `id` and another message, which no hook sees and no branch has.
+    fn commit_like(&self, id: Oid, tree: Oid, parents: &[Oid], message: &str) -> Result<Oid, GitError> {
+        let message = self.text(GitCommand::query(["stripspace"]).input(format!("{message}\n")))?;
+        if message.is_empty() {
+            return Err(failed("The commit message is empty."));
+        }
+        let author = self.query(["log", "-1", "--no-color", "--no-show-signature", "--encoding=UTF-8", "--date=raw", "--format=%an%x00%ae%x00%ad", &id.to_string()])?;
+        let [name, email, date] = author.split('\0').collect::<Vec<_>>()[..] else { return Err(failed("git gave no author.")) };
+        let mut arguments = ["-c", "i18n.commitEncoding=UTF-8", "commit-tree"].map(str::to_owned).to_vec();
+        if self.query(["config", "--type=bool", "--get", "commit.gpgSign"]).is_ok_and(|signs| signs == "true") {
+            arguments.push("-S".to_owned());
+        }
+        arguments.push(format!("{tree}^{{tree}}"));
+        arguments.extend(parents.iter().flat_map(|parent| ["-p".to_owned(), parent.to_string()]));
+        let command = GitCommand { quiet: true, ..GitCommand::new(arguments) }.input(format!("{message}\n"));
+        let command = command.env("GIT_AUTHOR_NAME", name).env("GIT_AUTHOR_EMAIL", email).env("GIT_AUTHOR_DATE", format!("@{date}"));
+        Oid::parse(&self.text(command)?).ok_or_else(|| failed("git gave no commit."))
     }
 
     /// The selected commit that all the others follow.
@@ -500,10 +534,10 @@ impl Repository {
         }
         self.require_idle()?;
         self.require_unprotected(id)?;
-        // The tip needs no rebase, so uncommitted changes may stay; `--only` leaves what is staged out.
-        let amended = self.run(GitCommand::new(["commit", "--amend", "--only", "--quiet", "--no-verify", "--allow-empty", "--cleanup=whitespace", "-F", "-"]).input(message)).map(drop);
-        self.judged(amended, || self.head().is_ok_and(|head| head != old))?;
-        let new = self.head()?;
+        // The last commit needs no rebase, so uncommitted changes may stay, staged or not.
+        let parents = commits(self, &[id])?.first().map(|commit| commit.parents.clone()).unwrap_or_default();
+        let new = self.commit_like(id, id, &parents, message)?;
+        self.judged(self.change(["update-ref", "-m", "commit (amend): message", "HEAD", &new.to_string(), &old.to_string()]), || self.head().is_ok_and(|head| head == new))?;
         Ok(Outcome::Done((new != old).then(|| UndoPoint { branch: self.head_branch(), old, new, reset: ResetMode::Soft })))
     }
 
@@ -560,6 +594,9 @@ impl Repository {
         if mode == ResetMode::Hard {
             self.require_clean("A hard reset")?;
         }
+        if mode == ResetMode::Mixed {
+            self.require_nothing_only_staged("A mixed reset")?;
+        }
         if matches!(mode, ResetMode::Hard | ResetMode::Keep) {
             self.require_untouched("The reset", &[(old, to)])?;
         }
@@ -576,13 +613,14 @@ impl Repository {
         if self.uncommitted()? != files {
             return Err(failed("Other files have changed since the question, so nothing was reset. Try again."));
         }
+        self.require_recoverable("The reset", files)?;
         if !stash {
             self.change_to(to, ["reset", "--hard", &to.to_string()])?;
             // git can also have ended before it wrote the files.
             self.require_clean("A hard reset")?;
             return Ok(Outcome::Done((old != to).then(|| UndoPoint { branch: self.head_branch(), old, new: to, reset: ResetMode::Keep })));
         }
-        self.change(["stash", "push", "--message", &format!("Before the reset to {}", to.short())])?;
+        self.stash(&format!("Before the reset to {}", to.short()))?;
         // Refuses what did not get into the stash.
         self.reset(to, ResetMode::Hard).map_err(|error| failed(format!("The changes are in the stash, but the branch was not reset: {}", error.message)))
     }
@@ -598,7 +636,9 @@ impl Repository {
     pub fn cherry_pick(&self, ids: &[Oid]) -> Result<Outcome, GitError> {
         self.require_idle()?;
         self.require_no_merges(ids, "Cherry-Pick")?;
-        self.require_untouched("The cherry-pick", &self.replayed(ids, false)?)?;
+        let mut trees = self.replayed(&ids.iter().rev().copied().collect::<Vec<_>>(), false)?;
+        trees.extend(self.tried_out(self.head()?, &trees));
+        self.require_untouched("The cherry-pick", &trees)?;
         let command = ["cherry-pick".to_owned()].into_iter().chain(ids.iter().rev().map(Oid::to_string));
         self.run_stoppable(GitCommand::new(command), None)
     }
@@ -607,7 +647,9 @@ impl Repository {
     pub fn revert(&self, ids: &[Oid]) -> Result<Outcome, GitError> {
         self.require_idle()?;
         self.require_no_merges(ids, "Revert")?;
-        self.require_untouched("The revert", &self.replayed(ids, true)?)?;
+        let mut trees = self.replayed(ids, true)?;
+        trees.extend(self.tried_out(self.head()?, &trees));
+        self.require_untouched("The revert", &trees)?;
         let command = ["revert", "--no-edit"].map(str::to_owned).into_iter().chain(ids.iter().map(Oid::to_string));
         self.run_stoppable(GitCommand::new(command), None)
     }
@@ -623,30 +665,39 @@ impl Repository {
     }
 
     /// Detaches HEAD at the commit. git refuses where a local change would be lost, as in every checkout here.
-    pub fn check_out_commit(&self, id: Oid) -> Result<(), GitError> {
+    /// `leaving` are the commits of a detached HEAD that the user agreed to leave behind, as in the next ones.
+    pub fn check_out_commit(&self, id: Oid, leaving: &[Oid]) -> Result<(), GitError> {
+        self.require_idle()?;
+        self.require_kept(id, leaving)?;
         self.require_untouched("The checkout", &self.moved_to(id))?;
         self.change_to(id, ["checkout", "--no-overwrite-ignore", "--detach", &id.to_string(), "--"])
     }
 
     /// Checks a branch or tag out: a remote's branch as the local one that follows it, a tag as its commit. Gives the
     /// name of what is checked out.
-    pub fn check_out(&self, name: &str) -> Result<String, GitError> {
+    pub fn check_out(&self, name: &str, leaving: &[Oid]) -> Result<String, GitError> {
+        self.require_idle()?;
         let refs = Refs::load(self)?;
         let reference = refs.get(name).ok_or_else(|| failed(format!("{} no longer exists.", short_name(name))))?;
+        self.require_kept(reference.id, leaving)?;
         self.require_untouched("The checkout", &self.moved_to(reference.id))?;
         match reference.kind {
             RefKind::Local => self.change_branch(reference.short(), reference.id, ["checkout", "--no-overwrite-ignore", valid_name(reference.short())?, "--"])?,
-            RefKind::Tag => self.check_out_commit(reference.id)?,
+            RefKind::Tag => self.check_out_commit(reference.id, leaving)?,
             RefKind::Remote => {
                 let (_, branch) = split_remote(&refs.remotes, name).ok_or_else(|| failed("The branch's remote no longer exists."))?;
                 let local = format!("refs/heads/{branch}");
                 match refs.get(&local) {
                     Some(existing) if existing.upstream.as_deref() == Some(name) || existing.id == reference.id => {
+                        self.require_kept(existing.id, leaving)?;
                         self.require_untouched("The checkout", &self.moved_to(existing.id))?;
                         self.change_branch(branch, existing.id, ["checkout", "--no-overwrite-ignore", valid_name(branch)?, "--"])?;
                     }
                     Some(_) => return Err(failed(format!("A local branch {branch} exists and does not follow {}.", reference.short()))),
-                    None => self.change_branch(branch, reference.id, ["checkout", "--no-overwrite-ignore", "-b", valid_name(branch)?, "--track", name, "--"])?,
+                    None => {
+                        self.require_free_name(branch, &refs)?;
+                        self.change_branch(branch, reference.id, ["checkout", "--no-overwrite-ignore", "-b", valid_name(branch)?, "--track", name, "--"])?;
+                    }
                 }
                 return Ok(branch.to_owned());
             }
@@ -654,9 +705,12 @@ impl Repository {
         Ok(reference.short().to_owned())
     }
 
-    pub fn create_branch(&self, name: &str, start: Oid, check_out: bool) -> Result<(), GitError> {
+    pub fn create_branch(&self, name: &str, start: Oid, check_out: bool, leaving: &[Oid]) -> Result<(), GitError> {
         let name = valid_name(name)?;
+        self.require_free_name(name, &Refs::load(self)?)?;
         if check_out {
+            self.require_idle()?;
+            self.require_kept(start, leaving)?;
             self.require_untouched("The checkout", &self.moved_to(start))?;
         }
         let commit = start.to_string();
@@ -670,12 +724,17 @@ impl Repository {
         let name = valid_name(name)?;
         match message.trim() {
             "" => self.change(["tag", "--", name, &id.to_string()]),
-            message => self.run(GitCommand::new(["tag", "--annotate", "-F", "-", "--", name, &id.to_string()]).input(message)).map(drop),
+            message => self.run(GitCommand::new(["tag", "--annotate", "--cleanup=whitespace", "-F", "-", "--", name, &id.to_string()]).input(message)).map(drop),
         }
     }
 
     pub fn rename_branch(&self, name: &str, new: &str) -> Result<(), GitError> {
-        self.change(["branch", "-m", "--", short_name(name), valid_name(new)?])
+        self.require_idle()?;
+        let (old, new) = (short_name(name), valid_name(new)?);
+        if old.to_lowercase() != new.to_lowercase() {
+            self.require_free_name(new, &Refs::load(self)?)?;
+        }
+        self.change(["branch", "-m", "--", old, new])
     }
 
     /// Merges `name`, a full name, into the current branch.
@@ -683,8 +742,15 @@ impl Repository {
         self.require_idle()?;
         let old = self.head()?;
         let other = Refs::load(self)?.get(name).map(|reference| reference.id).ok_or_else(|| failed(format!("{} no longer exists.", short_name(name))))?;
-        self.require_untouched("The merge", &self.merged(old, other))?;
-        self.run_stoppable(GitCommand::new(["merge", "--no-overwrite-ignore", "--no-edit", name]), Some((self.head_branch(), old)))
+        // The result also has what followed a renamed folder; without it, what the other side did.
+        let trees = self.merged_commits(old, other).map_or_else(|| self.merged(old, other), |(tree, _)| vec![(old, tree)]);
+        self.require_untouched("The merge", &trees)?;
+        let command = ["-c", "merge.autoStash=false", "merge", "--no-overwrite-ignore", "--no-edit", "--commit", "--no-squash", name];
+        let outcome = self.run_stoppable(GitCommand::new(command), Some((self.head_branch(), old)))?;
+        match matches!(outcome, Outcome::Stopped(_)) || self.is_ancestor(other, self.head()?) {
+            true => Ok(outcome),
+            false => Err(failed(format!("Git ended without merging {}.", short_name(name)))),
+        }
     }
 
     /// The steps of a merge: what the other side did since the two parted.
@@ -697,8 +763,13 @@ impl Repository {
     fn require_rebasable(&self, branch: Oid, onto: Oid) -> Result<(), GitError> {
         self.require_idle()?;
         self.require_clean("A rebase")?;
-        let output = self.text(GitCommand::query(["rev-list", "--no-merges", "--stdin"]).input(format!("{branch}\n^{onto}\n")))?;
+        let merges = self.text(GitCommand::query(["rev-list", "--merges", "--stdin"]).input(format!("{branch}\n^{onto}\n")))?;
+        if !merges.is_empty() {
+            return Err(failed("The branch has merge commits of its own, which a rebase would flatten. Merge instead."));
+        }
+        let output = self.text(GitCommand::query(["rev-list", "--reverse", "--topo-order", "--stdin"]).input(format!("{branch}\n^{onto}\n")))?;
         let mut steps = self.replayed(&output.lines().filter_map(Oid::parse).collect::<Vec<_>>(), false)?;
+        steps.extend(self.tried_out(onto, &steps));
         steps.extend(self.moved_to(branch));
         steps.push((branch, onto));
         self.require_untouched("The rebase", &steps)?;
@@ -719,7 +790,7 @@ impl Repository {
         let target = Refs::load(self)?.get(onto).map(|reference| reference.id).ok_or_else(|| failed(format!("{} no longer exists.", short_name(onto))))?;
         let old = self.head()?;
         self.require_rebasable(old, target)?;
-        self.run_stoppable(GitCommand::new(["-c", "rebase.autoStash=false", "rebase", "--no-autosquash", onto]), Some((self.head_branch(), old)))
+        self.run_stoppable(GitCommand::new(REBASE.into_iter().chain([onto])), Some((self.head_branch(), old)))
     }
 
     /// Checks `name` out and moves it onto the branch that was current.
@@ -728,12 +799,13 @@ impl Repository {
         let current = refs.branch.clone().ok_or_else(|| failed("No branch is checked out to rebase onto."))?;
         let (Some(branch), Some(target)) = (refs.get(name), refs.head) else { return Err(failed(format!("{} no longer exists.", short_name(name)))) };
         self.require_rebasable(branch.id, target)?;
-        self.check_out(name)?;
+        self.check_out(name, &[])?;
         self.rebase_onto(&current)
     }
 
     /// Brings a local branch up to its upstream, without a merge or a rebase.
     pub fn update(&self, name: &str) -> Result<Update, GitError> {
+        self.require_idle()?;
         let refs = Refs::load(self)?;
         let upstream = refs.get(name).and_then(|branch| branch.upstream.clone()).ok_or_else(|| failed(format!("{} follows no remote branch.", short_name(name))))?;
         let (remote, branch) = split_remote(&refs.remotes, &upstream).ok_or_else(|| failed(format!("{} follows no remote branch.", short_name(name))))?;
@@ -818,12 +890,15 @@ impl Repository {
 
     /// The commits that no other branch or tag has: they go with the branch.
     pub fn only_in(&self, name: &str) -> Result<Vec<Commit>, GitError> {
-        let output = self.query(["rev-list", "--topo-order", name, "--not", &format!("--exclude={name}"), "--all", "--"])?;
+        // Each `--exclude` counts for the next `--glob` only. `--all` would also have the stash and HEAD.
+        let others = ["refs/heads", "refs/remotes", "refs/tags"].into_iter().flat_map(|space| [format!("--exclude={name}"), format!("--glob={space}")]);
+        let output = self.query(["rev-list", "--topo-order", name, "--not"].map(str::to_owned).into_iter().chain(others).chain(["--".to_owned()]))?;
         commits(self, &output.lines().filter_map(Oid::parse).collect::<Vec<_>>())
     }
 
     /// Deletes a local branch or a tag that is still at `id`. git refuses a branch that a worktree has checked out.
     pub fn delete(&self, name: &str, id: Oid) -> Result<(), GitError> {
+        self.require_idle()?;
         let refs = Refs::load(self)?;
         let reference = refs.get(name).filter(|reference| reference.id == id).ok_or_else(|| failed(format!("{} has changed since.", short_name(name))))?;
         match reference.kind {
@@ -871,7 +946,9 @@ impl Repository {
     pub fn add_worktree(&self, path: &Path, branch: &str) -> Result<(), GitError> {
         let branch = valid_name(branch)?;
         let folder = path.to_string_lossy();
-        let added = match Refs::load(self)?.get(&format!("refs/heads/{branch}")) {
+        let refs = Refs::load(self)?;
+        self.require_free_name(branch, &refs)?;
+        let added = match refs.get(&format!("refs/heads/{branch}")) {
             Some(_) => self.change(["worktree", "add", "--", &folder, branch]),
             None => self.change(["worktree", "add", "-b", branch, "--", &folder, "HEAD"]),
         };
@@ -879,8 +956,12 @@ impl Repository {
         self.judged(added, || path.join(".git").exists())
     }
 
-    /// git refuses to remove one with changes or untracked files.
-    pub fn remove_worktree(&self, path: &Path) -> Result<(), GitError> {
+    /// git refuses to remove one with changes or untracked files, but not with ignored ones.
+    pub fn remove_worktree(&self, path: &Path, agreed: &Losses) -> Result<(), GitError> {
+        let losses = self.worktree_losses(path)?;
+        if losses.files.iter().any(|file| !agreed.files.contains(file)) || losses.commits.iter().any(|commit| !agreed.commits.contains(commit)) {
+            return Err(failed(format!("Only this worktree has {}.", super::guards::lost(&losses))));
+        }
         self.change(["worktree", "remove", "--", &path.to_string_lossy()])
     }
 }

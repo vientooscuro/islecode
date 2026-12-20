@@ -344,7 +344,12 @@ fn the_console_and_the_worktrees_have_their_tabs(cx: &mut TestAppContext) {
     act(&workbench, cx, |workbench, _, cx| workbench.create_git_worktree(path.clone(), "second".into(), cx));
     assert!(path.join("src/one.rs").exists());
     click("git-worktree-1", cx);
+    std::fs::write(path.join(".git-ignored"), "mine").unwrap();
+    std::fs::write(test.root.join(".git/info/exclude"), ".git-ignored\n").unwrap();
     click("git-worktree-remove", cx);
+    let (_, detail) = workbench.read_with(cx, |workbench, _| workbench.dialog_texts().expect("a question shows"));
+    assert!(detail.contains(".git-ignored"), "{detail}");
+    act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(1, cx));
     assert!(!path.exists() && cx.debug_bounds("git-worktree-1").is_none());
 }
 
@@ -485,4 +490,50 @@ fn a_tag_with_a_message_is_annotated(cx: &mut TestAppContext) {
         assert_eq!(test.git(&["cat-file", "-t", name]), kind);
         assert_eq!(test.git(&["log", "-1", "--format=%s", name]), "three");
     }
+}
+
+/// Return keeps a detached HEAD with commits of its own; the other buttons make a branch of it or leave them.
+#[gpui::test]
+fn leaving_a_detached_head_asks_about_its_commits(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("leave");
+    test.git(&["checkout", "-q", "--detach"]);
+    let own = test.commit("own", "x", "only here");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    let check_out = |cx: &mut VisualTestContext| {
+        act(&workbench, cx, |workbench, window, cx| workbench.check_out_git_reference("refs/heads/main".into(), window, cx));
+        workbench.read_with(cx, |workbench, _| workbench.dialog_texts().expect("a question shows"))
+    };
+    let (_, detail) = check_out(cx);
+    assert!(detail.contains("only here"), "{detail}");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(test.head(), own);
+    check_out(cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(1, cx));
+    cx.simulate_input("kept");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!((test.git(&["symbolic-ref", "--short", "HEAD"]).as_str(), test.head()), ("kept", own));
+    // On a branch there is nothing to ask.
+    act(&workbench, cx, |workbench, window, cx| workbench.check_out_git_reference("refs/heads/main".into(), window, cx));
+    assert_eq!(test.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+}
+
+#[gpui::test]
+fn a_refused_message_comes_back_to_its_form(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("typed");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    menu(&workbench, "git-commit-2", "Edit Commit Message...", cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Message, |input| input.set_value("typed at length".into()), cx));
+    test.write("src/one.rs", "changed meanwhile");
+    click("git-form-accept", cx);
+    assert!(messages(&workbench, cx)[0].contains("src/one.rs"));
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.git.form.is_some(), workbench.git.message.input.value.clone())), (true, "typed at length".to_owned()));
+    test.git(&["checkout", "--", "src/one.rs"]);
+    click("git-form-accept", cx);
+    assert_eq!(subjects(&workbench, cx), ["four", "three", "typed at length", "one"]);
 }

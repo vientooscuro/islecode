@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::git_command::{GitCommand, GitError, GitRunner};
 
 pub mod actions;
+pub mod guards;
 
 #[cfg(test)]
 pub mod tests;
