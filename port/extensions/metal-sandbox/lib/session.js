@@ -159,7 +159,15 @@ class SandboxSession {
 	}
 
 	async scratchDir() {
-		this.scratch ??= await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-metal-sandbox-'));
+		if (!this.scratch) {
+			const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-metal-sandbox-'));
+			// Closed while the folder was being made: nobody will remove it later.
+			if (this.disposed) {
+				await fs.promises.rm(dir, { recursive: true, force: true });
+				throw Object.assign(new Error('Closed.'), { name: 'AbortError' });
+			}
+			this.scratch ??= dir;
+		}
 		return this.scratch;
 	}
 
@@ -354,6 +362,7 @@ class SandboxSession {
 	}
 
 	dispose() {
+		this.disposed = true;
 		this.scheduler.dispose();
 		if (this.persistTimer) {
 			clearTimeout(this.persistTimer);

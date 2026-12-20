@@ -73,8 +73,9 @@ function harness({ files = { '/w/k.metal': SOURCE, '/w/Params.h': 'struct Params
 }
 
 const sessions: any[] = [];
-afterEach(() => {
+afterEach(async () => {
 	for (const session of sessions.splice(0)) session.dispose();
+	await Bun.sleep(20);
 });
 const settle = () => Bun.sleep(30);
 const compiles = (calls: string[][]) => calls.filter(call => call.includes('metal'));

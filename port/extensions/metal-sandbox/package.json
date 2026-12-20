@@ -1,0 +1,101 @@
+{
+	"name": "metal-sandbox",
+	"displayName": "Metal Sandbox",
+	"description": "Run a Metal compute or Core Image kernel on test images with this Mac's GPU, see the result and its GPU time, without building the app.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Programming Languages",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCommand:rscode.metalSandbox.open"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "The sandbox compiles the workspace's shaders and runs them on the GPU."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.metalSandbox.open",
+				"title": "Open in Sandbox",
+				"category": "Metal",
+				"icon": "$(beaker)"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.metalSandbox.open",
+					"when": "isMac && resourceExtname == .metal && resourceScheme == file",
+					"group": "navigation"
+				}
+			],
+			"editor/context": [
+				{
+					"command": "rscode.metalSandbox.open",
+					"when": "isMac && resourceExtname == .metal && resourceScheme == file",
+					"group": "navigation@90"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.metalSandbox.open",
+					"when": "isMac && resourceExtname == .metal",
+					"group": "navigation@90"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.metalSandbox.open",
+					"when": "isMac && resourceExtname == .metal"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Metal Sandbox",
+			"properties": {
+				"rscode.metalSandbox.includePaths": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"scope": "resource",
+					"markdownDescription": "Folders searched for `#include` files, after the folder of the `.metal` file. `${workspaceFolder}` and `~` are expanded; a relative path starts at the workspace folder."
+				},
+				"rscode.metalSandbox.compilerArguments": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"scope": "resource",
+					"markdownDescription": "Extra arguments for `xcrun -sdk macosx metal`, such as `-DSANDBOX=1` or `-std=metal3.1`."
+				},
+				"rscode.metalSandbox.iterations": {
+					"type": "number",
+					"default": 20,
+					"minimum": 1,
+					"maximum": 500,
+					"description": "How many timed runs the GPU time takes its median and 90th percentile from. A run of more than 3 seconds in all stops early."
+				},
+				"rscode.metalSandbox.runOnSave": {
+					"type": "boolean",
+					"default": true,
+					"description": "Compile and run again when the file or a header it includes is saved."
+				}
+			}
+		}
+	}
+}
