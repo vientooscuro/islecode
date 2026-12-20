@@ -181,7 +181,7 @@ impl Workbench {
     /// layout.ts `canShowPaneComposite`: the container is registered in the part.
     pub(in crate::workbench) fn part_shows_container(&self, part: Part, id: &str) -> bool {
         match part {
-            Part::SideBar => self.containers_in(Part::SideBar).contains(&id) || id == super::super::extensions_view::VIEWLET_ID && self.container_location(id) == Part::SideBar || id == super::super::pull_requests_view::PULL_REQUESTS_CONTAINER && self.pull_requests_shown(),
+            Part::SideBar => self.containers_in(Part::SideBar).contains(&id) || id == super::super::extensions_view::VIEWLET_ID && self.container_location(id) == Part::SideBar || id == super::super::pull_requests_view::PULL_REQUESTS_CONTAINER && self.pull_requests_shown() || id == super::super::commit_view::COMMIT_CONTAINER && self.islands_design(),
             _ => self.part_composites(part).iter().any(|tab| tab.id == id),
         }
     }

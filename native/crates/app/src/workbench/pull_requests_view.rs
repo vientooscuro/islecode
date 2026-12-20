@@ -173,7 +173,7 @@ impl Workbench {
     }
 
     /// `git.path`, a path or a list of them, else the git on PATH.
-    fn git_program(&self) -> String {
+    pub(super) fn git_program(&self) -> String {
         let setting = self.setting("git.path");
         let paths = setting.as_array().map_or(std::slice::from_ref(&setting), Vec::as_slice);
         paths.iter().filter_map(Value::as_str).find(|path| Path::new(path).is_absolute() && Path::new(path).is_file()).unwrap_or("git").to_owned()
@@ -416,7 +416,7 @@ impl Workbench {
     }
 
     /// A menu whose items run closures, checked as their flag says; None is a separator.
-    fn show_pull_requests_menu(&mut self, items: Vec<Option<(String, bool, super::context_menu::ItemRun)>>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_pull_requests_menu(&mut self, items: Vec<Option<(String, bool, super::context_menu::ItemRun)>>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut runs = HashMap::new();
         let actions = items
             .into_iter()
@@ -830,7 +830,7 @@ impl Workbench {
 }
 
 /// `toGitUri` of the git extension: the file at a commit.
-fn git_uri(path: &Path, commit: &str) -> Value {
+pub(super) fn git_uri(path: &Path, commit: &str) -> Value {
     let uri = crate::editor::uri_value("file", path);
     json!({ "scheme": "git", "path": uri["path"], "query": json!({ "path": path.to_string_lossy(), "ref": commit }).to_string() })
 }

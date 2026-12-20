@@ -60,7 +60,7 @@ impl Workbench {
         if self.status_bar_focus.is_focused(window) {
             return Some(FocusPart::StatusBar);
         }
-        if self.pull_requests_focused(bar, window) {
+        if self.pull_requests_focused(bar, window) || self.commit.docked && self.commit_focused(bar, window) {
             return Some(FocusPart::SideBar);
         }
         // The other bars are views' title actions, named by their view.
@@ -133,6 +133,9 @@ impl Workbench {
         }
         if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
             return self.open_pull_requests(window, cx);
+        }
+        if container == super::commit_view::COMMIT_CONTAINER {
+            return self.open_commit(window, cx);
         }
         let views = self.views_in(container);
         if let Some(view) = views.iter().find(|view| self.is_view_visible(view.id)).or(views.first()) {
