@@ -7,3 +7,17 @@ const endpoints = /[a-z0-9.-]*events\.data\.microsoft\.com|vortex\.data\.microso
 export function telemetryEndpoints(text: string): string[] {
 	return [...new Set([...text.matchAll(endpoints)].map(match => match[0]))];
 }
+
+/** Endpoints a shipped executable names and reaches only on a command its user types. Each entry was read for the download
+ * with `sha256`: another one is read again before its hash goes here. */
+export const gatedEndpoints = [{
+	file: 'sweetpad.sweetpad/cli/sweetpad',
+	sha256: '9b07a06a13639ec1367d7f58c2ad1a5abfd04d0630bf673dc2d13535a58ba5c8',
+	endpoint: 'o325723.ingest.us.sentry.io',
+	gate: 'only `sweetpad feedback submit <file> --approve <digest>` sends, the report it printed before; SweetPad never runs it',
+}];
+
+/** Why `endpoint` in `file` is no finding, or undefined when it is one. */
+export function endpointGate(file: string, endpoint: string): string | undefined {
+	return gatedEndpoints.find(gated => file.endsWith(`/${gated.file}`) && gated.endpoint === endpoint)?.gate;
+}

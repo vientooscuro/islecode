@@ -4,11 +4,12 @@
 // resolve (port/tools/package/shipped-files.ts). Run on the Studio after a release build and port/tools/build/build-exthost:
 //   port/tools/infra/studio 'port/tools/privacy/telemetry-source-check'   (env VSCODE_GPUI_EXTENSIONS, default the reference's extensions)
 // SELF_TEST=1 also scans the inert packages, which hold the endpoints, to show the search finds them.
-// Exits 1 and lists each file and endpoint when one is found.
-import { readFileSync } from 'node:fs';
+// Exits 1 and lists each file and endpoint when one is found. An endpoint behind a command of the user's
+// (telemetry-endpoints.ts gatedEndpoints) is listed with its gate and is no failure.
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { inertPackages, portBuiltins, runtimeFiles, shippedBuiltins, shippedPackages } from '../package/shipped-files.ts';
-import { telemetryEndpoints } from './telemetry-endpoints.ts';
+import { endpointGate, telemetryEndpoints } from './telemetry-endpoints.ts';
 
 // The endpoints are in telemetry-endpoints.ts. Bun's crash reporter (bun.report, in the bun binary) is off through
 // DO_NOT_TRACK, set by native/crates/exthost/src/lib.rs.
@@ -17,7 +18,7 @@ const builtins = [...shippedBuiltins(extensionsDir), ...portBuiltins(`${process.
 const packages = shippedPackages(builtins);
 const files = ['native/target/release/rscode', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];
 if (process.env.SELF_TEST) {
-	const { realpathSync, existsSync } = await import('node:fs');
+	const { existsSync } = await import('node:fs');
 	for (const dir of builtins) {
 		for (const name of inertPackages) {
 			const path = join(dir, 'node_modules', name);
@@ -29,14 +30,24 @@ if (process.env.SELF_TEST) {
 }
 
 const found = new Map<string, string[]>();
+const gates: string[] = [];
 for (const file of files) {
+	// SweetPad's cli/sweetpad-dap is a link to the executable beside it.
+	if (lstatSync(file).isSymbolicLink() && files.includes(realpathSync(file))) {
+		continue;
+	}
 	// latin1 keeps every byte, so the binary is searched as well as the text files.
 	const names = telemetryEndpoints(readFileSync(file, 'latin1'));
-	if (names.length) {
-		found.set(file, names);
+	const open = names.filter(name => !endpointGate(file, name));
+	gates.push(...names.filter(name => !open.includes(name)).map(name => `${file}: ${name}, gated: ${endpointGate(file, name)}`));
+	if (open.length) {
+		found.set(file, open);
 	}
 }
 console.log(`scanned ${files.length} files: the binary, the extension host bundle, ${builtins.length} built-in extensions, ${packages.size} packages (inert, not loaded: ${inertPackages.join(', ')})`);
+for (const gate of gates) {
+	console.log(gate);
+}
 for (const [file, names] of found) {
 	console.log(`${file}: ${names.join(', ')}`);
 }
