@@ -247,6 +247,14 @@ impl Workbench {
         owner.to_owned()
     }
 
+    /// repl.ts acceptReplInput: an inactive console cannot evaluate through another session.
+    /// A focused child with a merged REPL still evaluates in its own stack frame.
+    fn repl_matches_focus(&self) -> bool {
+        let Some(shown) = self.shown_repl_session() else { return self.debug.focus.session.is_none() };
+        self.debug.session(&shown).is_some_and(|session| !session.exited)
+            && self.debug.focused_session().is_some_and(|session| !session.exited && self.repl_owner(&session.id) == shown)
+    }
+
     fn shown_repl_elements(&self) -> Vec<&ReplElement> {
         let shown = self.shown_repl_session();
         self.debug.repl.iter().filter(|element| Some(self.repl_owner(repl_element_session(element))) == shown).collect()
@@ -422,6 +430,9 @@ impl Workbench {
         });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             workbench.hide_repl_suggest();
+            if !workbench.repl_matches_focus() {
+                return Outcome::done();
+            }
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
             if expression.trim().is_empty() {
                 return Outcome::done();
@@ -451,13 +462,18 @@ impl Workbench {
 
     /// `debugService.addReplExpression`: the input as an element, then the `repl` evaluation's result below it.
     pub(crate) fn evaluate_in_repl(&mut self, expression: String, window: &mut Window, cx: &mut Context<Self>) {
-        let session_id = self.debug.focus.session.clone().unwrap_or_default();
+        if !self.repl_matches_focus() {
+            return;
+        }
+        let Some(session_id) = self.debug.focus.session.clone() else {
+            // The history also works before the first session. There is no REPL tree to append to.
+            cx.notify();
+            return;
+        };
         let index = self.debug.repl.len();
         self.debug.repl.push(ReplElement::Evaluation { session_id: session_id.clone(), input: expression.clone(), result: None });
         cx.notify();
-        if self.debug.session(&session_id).is_none() {
-            return;
-        }
+        let revision = self.debug_view.variables.revision;
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": self.debug.focus.frame, "context": "repl" }));
         cx.spawn_in(window, async move |this, cx| {
             let mut result = match reply.await {
@@ -466,15 +482,20 @@ impl Workbench {
                 Err(_) => return,
             };
             // debugModel.ts `evaluateExpression` without `keepLazyVars`.
-            if result.is_lazy() {
+            if result.is_lazy() && super::debug_service::current_variables(&this, cx, revision) {
                 super::debug_service::evaluate_lazy(&this, cx, &session_id, &mut result).await;
             }
             let _ = this.update_in(cx, |workbench, window, cx| {
-                if let Some(ReplElement::Evaluation { result: slot, .. }) = workbench.debug.repl.get_mut(index) {
+                if let Some(ReplElement::Evaluation { session_id: owner, input, result: slot }) = workbench.debug.repl.get_mut(index)
+                    && *owner == session_id && *input == expression && slot.is_none()
+                {
                     *slot = Some(result);
+                    cx.notify();
                 }
-                // repl.ts: evaluating may have side effects, so the variables and watches are fetched again.
-                workbench.refresh_focus(window, cx);
+                // An intervening invalidated event already refreshed this frame.
+                if revision == workbench.debug_view.variables.revision && workbench.debug.focus.session.as_deref() == Some(&session_id) {
+                    workbench.invalidate_debug_variables(window, cx);
+                }
             });
         })
         .detach();
@@ -714,7 +735,9 @@ impl Workbench {
         let text = strip_ansi(&text);
         let expression = expression.map(str::to_owned);
         let session_id = self.debug.focus.session.clone();
-        let supported = session_id.as_deref().and_then(|id| self.debug.session(id)).is_some_and(|session| session.capabilities["supportsClipboardContext"] == true);
+        let supported = self.repl_matches_focus() && self.debug.focused_session().is_some_and(|session| {
+            session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index as usize).is_some_and(|row| repl_element_session(row) == session.id)
+        });
         let (Some(expression), Some(session_id), Some(frame), true) = (expression, session_id, self.debug.focus.frame, supported) else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             return;

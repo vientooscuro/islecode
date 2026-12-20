@@ -33,9 +33,14 @@ pub(super) struct Variables {
 
 #[derive(Default)]
 struct Order {
-    // Indices into the adapter's reply. Absent in the ordinary, unfiltered case.
-    visible: Option<Vec<usize>>,
-    // Positions in visible order which may have open subtrees, including above the viewport.
+    // Positions in adapter order which may have open subtrees, including above the viewport.
+    branches: Vec<usize>,
+    // A split-only projection. The sidebar has no controls for its filter or ordering.
+    split: Option<Projection>,
+}
+
+struct Projection {
+    indices: Vec<usize>,
     branches: Vec<usize>,
 }
 
@@ -50,6 +55,10 @@ impl Variables {
 
     pub(super) fn clear_rows(&mut self) {
         self.orders.clear();
+        self.advance_revision();
+    }
+
+    pub(super) fn advance_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
 }
@@ -87,8 +96,10 @@ impl Workbench {
         let Some(session) = &self.debug.focus.session else { return };
         let query = if xcode { variables.filter.value.trim().to_lowercase() } else { String::new() };
         let sorted = xcode && variables.sorted;
-        let open: HashSet<_> = self.debug_view.expanded.iter()
-            .filter_map(|s| s.strip_prefix("scope/")?.rsplit_once('/').map(|(_, name)| name)).collect();
+        let open: HashSet<_> = self.debug_view.expanded.iter().filter_map(|key| {
+            let path = key.strip_prefix("scope/").or_else(|| key.strip_prefix("watch/"))?;
+            path.rsplit_once('/').map(|(_, name)| name)
+        }).collect();
         if query.is_empty() && !sorted && open.is_empty() {
             return;
         }
@@ -126,17 +137,54 @@ impl Workbench {
                 }
                 indices
             });
-            let mut branches = Vec::new();
-            if !open.is_empty() {
-                let count = visible.as_ref().map_or(rows.len(), Vec::len);
-                for position in 0..count {
-                    let variable = &rows[visible.as_ref().map_or(position, |indices| indices[position])];
-                    if variable.has_children() && open.contains(variable.name.rsplit('/').next().unwrap_or_default()) {
-                        branches.push(position);
-                    }
+            let branches = |indices: Option<&[usize]>| {
+                if open.is_empty() {
+                    return Vec::new();
+                }
+                (0..indices.map_or(rows.len(), <[usize]>::len)).filter(|&position| {
+                    let variable = &rows[indices.map_or(position, |indices| indices[position])];
+                    variable.has_children() && open.contains(variable.name.rsplit('/').next().unwrap_or_default())
+                }).collect()
+            };
+            let split = visible.map(|indices| {
+                let projected = branches(Some(&indices));
+                Projection { indices, branches: projected }
+            });
+            variables.orders.insert(*reference, Order { branches: branches(None), split });
+        }
+    }
+
+    /// Restore the expanded paths from variablesView.ts and watchExpressionsView.ts. References
+    /// belong to this stop, so follow only returned ancestors and request the next missing level.
+    pub(super) fn load_expanded_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.debug.focus.session.clone() else { return };
+        let first = self.debug.scopes.iter().position(|scope| !scope.expensive);
+        let mut paths = Vec::new();
+        for (index, scope) in self.debug.scopes.iter().enumerate() {
+            let key = format!("scope/{}", scope.name);
+            if scope.has_children() && self.row_expanded(&key, self.debug_view.expand_first_scope && first == Some(index)) {
+                paths.push((scope.variables_reference, key));
+            }
+        }
+        for (id, watch) in &self.debug.watch_values {
+            let key = format!("watch/{id}");
+            if watch.has_children() && self.debug_view.expanded.contains(&key) {
+                paths.push((watch.variables_reference, key));
+            }
+        }
+        while let Some((reference, path)) = paths.pop() {
+            let Some(rows) = self.debug.children.get(&(session.clone(), reference)) else {
+                self.fetch_children(&session, reference, window, cx);
+                continue;
+            };
+            let Some(order) = self.debug_view.variables.orders.get(&reference) else { continue };
+            for &position in &order.branches {
+                let Some(row) = rows.get(position) else { continue };
+                let key = format!("{path}/{}", row.name);
+                if self.debug_view.expanded.contains(&key) {
+                    paths.push((row.variables_reference, key));
                 }
             }
-            variables.orders.insert(*reference, Order { visible, branches });
         }
     }
 
@@ -155,6 +203,7 @@ impl Workbench {
 pub(super) struct Viewport {
     visible: Range<usize>,
     position: usize,
+    split: bool,
 }
 
 impl Viewport {
@@ -163,11 +212,12 @@ impl Viewport {
         Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
+            split: workbench.xcode_split(),
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0 }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
@@ -180,8 +230,12 @@ impl Viewport {
         mut draw: impl FnMut(&mut Viewport, &Variable, &mut Vec<DebugTreeRow>)) {
         let unlimited = self.visible.end == usize::MAX;
         let order = (!unlimited).then(|| workbench.debug_view.variables.orders.get(&reference)).flatten();
-        let indices = order.and_then(|order| order.visible.as_deref());
-        let branches = order.map_or(&[][..], |order| &order.branches);
+        let projection = order.filter(|_| self.split).and_then(|order| order.split.as_ref());
+        let indices = projection.map(|projection| projection.indices.as_slice());
+        let branches = match projection {
+            Some(projection) => projection.branches.as_slice(),
+            None => order.map_or(&[][..], |order| &order.branches),
+        };
         let count = indices.map_or(list.len(), <[usize]>::len);
         let clip = !unlimited && list.len() > 100 && workbench.debug.visualizers.visualized.is_empty();
         let gap = |length, rows: &mut Vec<DebugTreeRow>| {
