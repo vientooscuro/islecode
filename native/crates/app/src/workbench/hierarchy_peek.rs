@@ -271,7 +271,7 @@ impl Workbench {
                 Some(&first) => {
                     widget.state = State::Data;
                     widget.focused = Some(first);
-                    self.update_hierarchy_preview();
+                    self.update_hierarchy_preview(cx);
                     window.focus(&self.hierarchy_peek.tree_focus, cx);
                 }
             }
@@ -281,10 +281,27 @@ impl Workbench {
 
     /// `_updatePreview`: the focused row's file (`createModelReference`: a file no editor has open becomes a model) in
     /// the preview editor, its ranges decorated and revealed in the center.
-    fn update_hierarchy_preview(&mut self) {
+    fn update_hierarchy_preview(&mut self, cx: &mut Context<Self>) {
         let Some(widget) = self.hierarchy_peek.widget.as_ref() else { return };
         let (Some(tree), Some(focused)) = (&widget.tree, widget.focused) else { return };
         let (uri, resource, ranges) = tree.preview(focused);
+        let zone = widget.layout.zone_id;
+        if let Some(model) = self.resolve_text_model(&resource, cx) {
+            cx.spawn(async move |workbench, cx| {
+                // A rejected reference keeps the preview.
+                if model.await.is_err() {
+                    return;
+                }
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if workbench.hierarchy_peek.widget.as_ref().is_some_and(|widget| widget.layout.zone_id == zone && widget.focused == Some(focused)) {
+                        workbench.update_hierarchy_preview(cx);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let mut documents = std::mem::take(&mut self.hierarchy_peek.widget.as_mut().expect("checked above").documents);
         self.read_peek_document(&uri, &resource, &mut documents);
         let (scheme, path) = super::host_requests::uri_parts(&resource).map(|(scheme, path)| (scheme.to_string(), path)).unwrap_or_default();
@@ -303,7 +320,12 @@ impl Workbench {
         let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::Hierarchy).expect("just shown");
         peek.viewport = viewport;
         let preview = &mut peek.editor;
-        let position = |(line, column): (usize, usize)| Position::new(line - 1, char_column(&preview.document().lines[line - 1], column - 1));
+        // A provider's text can be shorter than the item says.
+        let last_line = preview.document().lines.len() - 1;
+        let position = |(line, column): (usize, usize)| {
+            let line = (line - 1).min(last_line);
+            Position::new(line, char_column(&preview.document().lines[line], column - 1))
+        };
         // callHierarchyPeek.ts and typeHierarchyPeek.ts decorations.
         let decorations = ranges.iter().map(|range| TextDecoration { stickiness: Stickiness::NeverGrowsWhenTypingAtEdges, ..TextDecoration::new(HIERARCHY_DECORATION, position(range.start), position(range.end)) }).collect();
         let full_range = ranges.iter().map(|range| range.start).min().zip(ranges.iter().map(|range| range.end).max()).map(|(start, end)| (position(start), position(end)));
@@ -361,13 +383,16 @@ impl Workbench {
         self.close_hierarchy_peek(false, window, cx);
         let start = item.selection_range.start;
         let selection = json!({ "startLineNumber": start.0, "startColumn": start.1, "endLineNumber": start.0, "endColumn": start.1 });
-        if self.try_show_text_document(&item.resource, &json!({ "selection": selection }), window, cx).is_err() {
-            return;
-        }
-        let position = self.editors.active().expect("just shown").selection().head;
-        self.open_hierarchy_peek(kind, handle, position, direction, cx);
-        self.hierarchy_peek.widget.as_mut().expect("just opened").roots = vec![item];
-        self.show_hierarchy_model(window, cx);
+        let resource = item.resource.clone();
+        self.open_code_editor(&resource, json!({ "selection": selection }), window, cx, move |workbench, opened, window, cx| {
+            if !opened {
+                return;
+            }
+            let position = workbench.editors.active().expect("just shown").selection().head;
+            workbench.open_hierarchy_peek(kind, handle, position, direction, cx);
+            workbench.hierarchy_peek.widget.as_mut().expect("just opened").roots = vec![item];
+            workbench.show_hierarchy_model(window, cx);
+        });
     }
 
     /// A double click or Enter on a row: the peek closes and the item opens pinned at its name.
@@ -377,7 +402,7 @@ impl Workbench {
         self.close_hierarchy_peek(true, window, cx);
         let range = item.selection_range;
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.end.0, "endColumn": range.end.1 });
-        let _ = self.try_show_text_document(&item.resource, &json!({ "selection": selection, "pinned": true }), window, cx);
+        self.open_code_editor(&item.resource, json!({ "selection": selection, "pinned": true }), window, cx, |_, _, _, _| {});
     }
 
     fn hierarchy_rows(&self) -> Vec<usize> {
@@ -393,7 +418,7 @@ impl Workbench {
             let top = index as f32 * ROW_HEIGHT;
             widget.tree_scroll = widget.tree_scroll.min(top).max(top + ROW_HEIGHT - body_height);
         }
-        self.update_hierarchy_preview();
+        self.update_hierarchy_preview(cx);
         cx.notify();
     }
 

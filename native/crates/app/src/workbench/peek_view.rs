@@ -351,7 +351,8 @@ impl Workbench {
         if self.peek_document(uri, read).is_some() {
             return;
         }
-        if let Ok((_, path)) = super::host_requests::uri_parts(resource)
+        if let Ok((scheme, path)) = super::host_requests::uri_parts(resource)
+            && crate::editor::on_disk(scheme)
             && let Ok(document) = TextDocument::read(&path, &self.languages, &self.settings.lock().unwrap())
         {
             read.push(document);
