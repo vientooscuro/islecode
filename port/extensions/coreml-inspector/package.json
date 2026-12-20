@@ -1,0 +1,165 @@
+{
+	"name": "coreml-inspector",
+	"displayName": "Core ML Inspector",
+	"description": "Inspect Core ML models (.mlmodel, .mlpackage, .mlmodelc): metadata, inputs and outputs, the compute plan per device and latency measured on this Mac.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Machine Learning",
+		"Visualization",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCustomEditor:rscode.coremlInspector.editor",
+		"onCommand:rscode.coremlInspector.open",
+		"onView:rscode.coremlInspector.models"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "A model's files are read and shown in any workspace. Load, Compute Plan and Measure Latency compile the model and run Core ML on it, so they need a trusted workspace.",
+			"restrictedConfigurations": [
+				"rscode.coremlInspector.exclude"
+			]
+		}
+	},
+	"contributes": {
+		"customEditors": [
+			{
+				"viewType": "rscode.coremlInspector.editor",
+				"displayName": "Core ML Model",
+				"selector": [
+					{
+						"filenamePattern": "*.mlmodel"
+					},
+					{
+						"filenamePattern": "**/*.mlpackage/Manifest.json"
+					},
+					{
+						"filenamePattern": "**/*.mlmodelc/coremldata.bin"
+					}
+				],
+				"priority": "default"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.coremlInspector.open",
+				"title": "Open in Core ML Inspector",
+				"category": "Core ML"
+			},
+			{
+				"command": "rscode.coremlInspector.refreshModels",
+				"title": "Refresh",
+				"category": "Core ML",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.coremlInspector.sortModels",
+				"title": "Sort By...",
+				"category": "Core ML",
+				"icon": "$(list-filter)"
+			},
+			{
+				"command": "rscode.coremlInspector.clearCache",
+				"title": "Remove Compiled Model Copies",
+				"category": "Core ML"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.coremlInspector.open",
+					"when": "resourceFilename =~ /\\.mlmodel$/ || resourcePath =~ /\\.(mlpackage|mlmodelc)\\//"
+				},
+				{
+					"command": "rscode.coremlInspector.refreshModels",
+					"when": "view == rscode.coremlInspector.models"
+				},
+				{
+					"command": "rscode.coremlInspector.sortModels",
+					"when": "view == rscode.coremlInspector.models"
+				},
+				{
+					"command": "rscode.coremlInspector.clearCache",
+					"when": "isMac"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.coremlInspector.open",
+					"when": "resourceFilename =~ /\\.(mlmodel|mlpackage|mlmodelc)$/",
+					"group": "navigation@60"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.coremlInspector.sortModels",
+					"when": "view == rscode.coremlInspector.models",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.coremlInspector.refreshModels",
+					"when": "view == rscode.coremlInspector.models",
+					"group": "navigation@2"
+				}
+			]
+		},
+		"views": {
+			"explorer": [
+				{
+					"id": "rscode.coremlInspector.models",
+					"name": "Core ML Models",
+					"when": "rscode.xcode.active",
+					"visibility": "collapsed"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Core ML Inspector",
+			"properties": {
+				"rscode.coremlInspector.latencyIterations": {
+					"type": "number",
+					"default": 50,
+					"minimum": 1,
+					"maximum": 10000,
+					"description": "The number of timed predictions per compute unit setting that Measure Latency starts with, after three untimed ones."
+				},
+				"rscode.coremlInspector.compiledCacheLimit": {
+					"type": "number",
+					"default": 2048,
+					"minimum": 64,
+					"description": "The disk space, in megabytes, that compiled copies of .mlmodel files and .mlpackage folders may take. The least recently used copies are removed first; at most six are kept."
+				},
+				"rscode.coremlInspector.exclude": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"scope": "resource",
+					"default": [
+						"**/DerivedData/**",
+						"**/build/**",
+						"**/.build/**",
+						"**/Build/Products/**",
+						"**/Pods/**",
+						"**/Carthage/Build/**",
+						"**/SourcePackages/**",
+						"**/node_modules/**",
+						"**/.git/**",
+						"**/*.xcarchive/**",
+						"**/*.app/**",
+						"**/*.framework/**"
+					],
+					"markdownDescription": "Glob patterns of folders the Core ML Models view does not search: build products and dependencies, which hold copies of models or models that are not the workspace's."
+				}
+			}
+		}
+	}
+}

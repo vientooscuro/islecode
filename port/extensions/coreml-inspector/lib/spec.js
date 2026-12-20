@@ -296,13 +296,15 @@ async function program(source, entry) {
 
 /**
  * One Model message at [start, end) of `source`: { specificationVersion, isUpdatable, description, type, details }.
- * `depth` bounds a pipeline's nesting.
+ * `depth` bounds a pipeline's nesting; `shallow` reads only the version and the type (the Core ML Models view).
  */
-async function readModel(source, start = 0, end = source.size, depth = 0) {
+async function readModel(source, start = 0, end = source.size, depth = 0, { shallow = false } = {}) {
 	const model = { specificationVersion: 0, isUpdatable: false, description: undefined, type: undefined, details: {} };
 	for await (const field of source.fields(start, end)) {
 		if (field.field === 1 && field.wire === VARINT) {
 			model.specificationVersion = field.value;
+		} else if (shallow && field.wire === BYTES && field.field < 200) {
+			continue;
 		} else if (field.field === 2 && field.wire === BYTES) {
 			model.description = description(await source.message(field));
 		} else if (field.field === 10 && field.wire === VARINT) {
@@ -310,6 +312,9 @@ async function readModel(source, start = 0, end = source.size, depth = 0) {
 		} else if (field.field >= 200 && (field.wire === BYTES || field.wire === FIXED32 || field.wire === FIXED64)) {
 			model.type = modelType(field.field);
 			model.typeBytes = field.end - field.start;
+			if (shallow) {
+				continue;
+			}
 			if (NEURAL_NETWORKS.has(field.field)) {
 				model.details = await neuralNetwork(source, field, field.field);
 			} else if (field.field === 502) {

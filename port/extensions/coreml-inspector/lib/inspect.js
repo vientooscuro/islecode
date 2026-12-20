@@ -234,4 +234,52 @@ function stripEmpty(object) {
 	return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined && value !== '' && !Array.isArray(value)));
 }
 
-module.exports = { inspect, locate, editorFile, listFiles, packageSpec, typeInfo, modelType };
+/** What the Core ML Models view shows of a model: size, type and version, read from headers and small files only. */
+async function summary(model) {
+	const out = { kind: model.kind, root: model.root, name: path.basename(model.root) };
+	const listing = await listFiles(model.root).catch(() => ({ files: [], size: undefined }));
+	out.size = listing.size;
+	if (model.kind === 'mlmodelc') {
+		const top = new Set(listing.files.map(file => file.path.split(path.sep)[0]));
+		out.encrypted = top.has('encryptionInfo');
+		let meta;
+		if (top.has('metadata.json')) {
+			meta = readMetadataJson((await readSmall(path.join(model.root, 'metadata.json')).catch(() => Buffer.alloc(0))).toString('utf8'));
+		}
+		let data = {};
+		if (!meta && top.has('coremldata.bin')) {
+			data = readCoreMLData(await readHead(path.join(model.root, 'coremldata.bin'), 4096).catch(() => Buffer.alloc(0)));
+		}
+		out.encrypted ||= Boolean(data.encrypted);
+		out.specificationVersion = meta?.specificationVersion ?? data.specificationVersion;
+		out.typeLabel = typeInfo(meta?.typeId ?? typeFromFiles(top))?.label;
+		return out;
+	}
+	const file = model.kind === 'mlpackage' ? (await packageSpec(model.root)).file : model.root;
+	const source = await FileSource.open(file).catch(() => undefined);
+	if (source) {
+		try {
+			const spec = await readModel(source, 0, source.size, 0, { shallow: true });
+			out.specificationVersion = spec.specificationVersion || undefined;
+			out.typeLabel = spec.type?.label;
+		} catch {
+			out.typeLabel = 'Unreadable';
+		} finally {
+			await source.close();
+		}
+	}
+	return out;
+}
+
+async function readHead(file, length) {
+	const handle = await fs.promises.open(file, 'r');
+	try {
+		const buffer = Buffer.alloc(length);
+		const { bytesRead } = await handle.read(buffer, 0, length, 0);
+		return buffer.subarray(0, bytesRead);
+	} finally {
+		await handle.close();
+	}
+}
+
+module.exports = { summary, inspect, locate, editorFile, listFiles, packageSpec, typeInfo, modelType };
