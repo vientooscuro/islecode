@@ -58,7 +58,9 @@ test('new table sections and static rows are editable and can be reordered and r
 	const header = edit(label.text, added.id, 'headerTitle', 'A & B');
 	const footer = edit(header, added.id, 'footerTitle', 'Last');
 	let doc = openDocument(footer);
-	expect(inspect(doc, added.id)!.sections[0].fields.map(field => field.value)).toEqual(['A & B', 'Last']);
+	expect(Object.fromEntries(inspect(doc, added.id)!.sections[0].fields.map(field => [field.id, field.value]))).toEqual({
+		rowCount: 2, headerTitle: 'A & B', footerTitle: 'Last',
+	});
 	expect(doc.objects.get(label.id).parent.parent.id).toBe(row.id);
 	expect(attr(doc.objects.get(row.id).el, 'reuseIdentifier')).toBeUndefined();
 	expect(attr(child(doc.objects.get(row.id).el, 'rect'), 'width')).toBe('393');

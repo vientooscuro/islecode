@@ -7,10 +7,11 @@ const { ambiguousIds, constraintScope } = require('./constraint-fields');
 const { editableReference, frameOf, openDocument } = require('./model');
 const { pinGuides } = require('./layout-guides');
 const { gestureKinds } = require('./gestures');
-const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
+const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem } = require('./library');
 const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
 const { editableXib, rootSpec, checkRootDeletion } = require('./xib');
-const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
+const { tableModes, changeTableMode, staticHost, canReorderTableItem } = require('./table');
+const { itemGroup, appendItems } = require('./item-counts');
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { collectionContent, isCollectionContent } = require('./collection-cell');
 const { buttonGroup } = require('./button-groups');
@@ -139,20 +140,13 @@ function kindsFor(doc, id) {
 	}
 	if (!entry) return result;
 	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...gestureKinds(doc));
+	const group = itemGroup(doc, entry);
+	if (group) result.push(group.kind);
 	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
-		if (prototypeHost(doc, entry)) {
-			result.push(entry.tag === 'tableView' ? 'tableViewCell' : 'collectionViewCell');
-		}
-		if (staticHost(doc, entry)) result.push('tableViewSection');
 		const controller = tableController(entry);
 		if (controller && doc.platform !== 'tvos' && !child(controller.el, 'refreshControl')) result.push('refreshControl');
 	}
-	if (entry.tag === 'tableViewSection' && staticHost(doc, entry)) result.push('tableViewCell');
 	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');
-	if (entry.tag === 'toolbar') result.push('barButtonItem');
-	// Controller-owned bars get their items from the child controllers instead of an <items> list.
-	if (entry.tag === 'navigationBar' && entry.parent?.tag !== 'navigationController') result.push('navigationItem');
-	if (entry.tag === 'tabBar' && entry.parent?.tag !== 'tabBarController') result.push('tabBarItem');
 	if (entry.tag === 'menu') result.push('menu', 'command');
 	if (entry.tag === 'command' && newAlternate(doc, entry)) result.push('commandAlternate');
 	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !named(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
@@ -169,24 +163,8 @@ function insertGesture(doc, entry, kind, id, nextId) {
 	return edits;
 }
 
-function insertCell(doc, entry, kind, id, nextId) {
-	if (entry.tag === 'tableViewSection') {
-		const spec = cellSpec(kind, id, nextId, undefined, frameOf(entry.parent.el)?.width || 320);
-		return insertIn(doc, entry.el, 'cells', spec);
-	}
-	const table = kind === 'tableViewCell';
-	const prefix = table ? 'Cell' : 'Item';
-	const used = new Set(entry.children.map(kid => attr(kid.el, 'reuseIdentifier')));
-	let identifier = prefix;
-	for (let n = 2; used.has(identifier); n++) identifier = prefix + n;
-	const spec = cellSpec(kind, id, nextId, identifier, frameOf(entry.el)?.width || 320);
-	const edits = insertIn(doc, entry.el, table ? 'prototypes' : 'cells', spec);
-	if (attr(entry.el, 'dataMode') === undefined) edits.push(...xml.setAttr(doc.xml, entry.el, 'dataMode', 'prototypes'));
-	return edits;
-}
-
 function insertAccessory(doc, entry, kind, id, nextId) {
-	const titles = { barButtonItem: 'Item', tabBarItem: 'Item', navigationItem: 'Title', menu: 'Menu', command: 'Action' };
+	const titles = { barButtonItem: 'Item', menu: 'Menu', command: 'Action' };
 	const spec = titleItem(kind, titles[kind], id);
 	if (kind === 'menu') spec.kids = [{ name: 'children', kids: [titleItem('command', 'Action', nextId())] }];
 	if (entry.tag === 'menu') return insertIn(doc, entry.el, 'children', spec);
@@ -198,11 +176,8 @@ function insertAccessory(doc, entry, kind, id, nextId) {
 		}
 		return edits;
 	}
-	if (entry.tag === 'navigationItem') {
-		spec.attrs.unshift(['key', availableBarSlot(entry)]);
-		return before(doc, entry.el, spec);
-	}
-	return insertIn(doc, entry.el, 'items', spec);
+	spec.attrs.unshift(['key', availableBarSlot(entry)]);
+	return before(doc, entry.el, spec);
 }
 
 function addObject(doc, parentId, kind, at = {}) {
@@ -210,6 +185,8 @@ function addObject(doc, parentId, kind, at = {}) {
 	const selected = need(doc.objects.get(parentId), 'The object is gone.');
 	if (!kindsFor(doc, parentId).includes(kind)) throw new Error('This object cannot contain the selected component.');
 	const entry = rootOf(selected);
+	const group = itemGroup(doc, entry);
+	if (group?.kind === kind) return appendItems(doc, entry, group, group.count + 1);
 	const nextId = idFactory(doc);
 	const id = nextId();
 	if (kind === 'commandAlternate') {
@@ -229,8 +206,6 @@ function addObject(doc, parentId, kind, at = {}) {
 	}
 	if (GESTURE_KINDS.includes(kind)) return { edits: insertGesture(doc, entry, kind, id, nextId), id };
 	if (ACCESSORIES.includes(kind)) return { edits: insertAccessory(doc, entry, kind, id, nextId), id };
-	if (kind === 'tableViewSection') return { edits: insertIn(doc, entry.el, 'sections', { name: kind, attrs: [['id', id]] }), id };
-	if (kind === 'tableViewCell' || kind === 'collectionViewCell') return { edits: insertCell(doc, entry, kind, id, nextId), id };
 	if (kind === 'refreshControl') {
 		const frame = { x: 0, y: -60, width: frameOf(entry.el)?.width || 320, height: 60 };
 		const spec = { name: kind, attrs: [['key', kind], ['contentMode', 'scaleToFill'], ['id', id]], kids: [
