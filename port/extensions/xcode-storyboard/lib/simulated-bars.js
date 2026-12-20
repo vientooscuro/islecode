@@ -38,10 +38,12 @@ function simulatedBars(el) {
 	return result;
 }
 
-function simulatedBarSection(entry) {
-	if (entry.scene?.controller !== entry || !SIMULATED_CONTROLLERS.includes(entry.tag)) return;
+function simulatedBarSection(doc, entry) {
+	if (entry.kind === 'controller' && !SIMULATED_CONTROLLERS.includes(entry.tag)) return;
 	const fields = [];
 	for (const [name, { label, tags }] of Object.entries(METRICS)) {
+		if (doc.platform === 'tvos' && name !== 'top') continue;
+		if (doc.kind === 'xib' && name === 'status') continue;
 		const bar = metric(entry.el, name);
 		if (!bar) continue;
 		const id = 'simulated' + label.replace(' ', '');

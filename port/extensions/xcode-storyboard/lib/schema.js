@@ -8,6 +8,7 @@
 //   path: nested [element, key] pairs for containers that share keys but have class-specific tags
 
 const { mediaPath, detectorPath } = require('./webkit');
+const { SIZE_MODE } = require('./view-metrics');
 const { CONTENT_TYPES } = require('./text-input');
 const E = (...values) => values;
 const f = (id, label, type, extra = {}) => ({ id, label, type, ...extra });
@@ -71,12 +72,12 @@ const SCROLL = { section: 'Scroll View', fields: [
 
 const VIEW = [
 	{ section: 'Attributes', fields: [
-		choice('contentMode', 'Content Mode', CONTENT_MODES),
-		choice('semanticContentAttribute', 'Semantic', E('unspecified', 'playback', 'spatial', 'forceLeftToRight', 'forceRightToLeft')),
+		choice('contentMode', 'Content Mode', CONTENT_MODES, { def: 'scaleToFill' }),
+		choice('semanticContentAttribute', 'Semantic', E('unspecified', 'playback', 'spatial', 'forceLeftToRight', 'forceRightToLeft'), { def: 'unspecified' }),
 		int('tag', 'Tag', { def: 0 }),
 		bool('userInteractionEnabled', 'User Interaction Enabled'),
 		bool('multipleTouchEnabled', 'Multiple Touch'),
-		num('alpha', 'Alpha', { min: 0, max: 1, step: 0.1, def: 1 }),
+		num('alpha', 'Alpha', { min: 0, max: 1, step: 0.05, def: 1 }),
 		color('backgroundColor', 'Background'),
 		color('tintColor', 'Tint'),
 		bool('opaque', 'Opaque'),
@@ -964,8 +965,8 @@ const ITEM_CONTROLLERS = Object.freeze([
 ]);
 const SIMULATED_CONTROLLERS = Object.freeze([...ITEM_CONTROLLERS, 'navigationController', 'tabBarController']);
 for (const tag of SIMULATED_CONTROLLERS) {
-	CLASSES[tag].sections.push({ section: 'Simulated Size', fields: [
-		f('simulatedSizeMode', 'Size', 'enum', { simulatedMode: true, values: E('inferred', 'freeform') }),
+	CLASSES[tag].sections.push({ section: 'Simulated Metrics', fields: [
+		SIZE_MODE,
 		...size('freeformSize', 'Freeform', 1),
 	] });
 }

@@ -8,7 +8,8 @@ const { effectiveEntry, effectiveConstraint } = require('./variations');
 const { readModifier } = require('./key-commands');
 const { drawOf } = require('./draw');
 const { simulatedBars } = require('./simulated-bars');
-const { simulatedSize } = require('./simulated-size');
+const { simulatedSize, simulatedSizeMode } = require('./simulated-size');
+const { keyboardField } = require('./view-metrics');
 const { textValue, imageValue } = require('./props');
 
 const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
@@ -154,7 +155,16 @@ function sceneOutline(doc, scene, traits) {
 			children: entry.children.map(node),
 		};
 	};
-	return { id: scene.id, title: sceneTitle(scene), freeform: simulatedSize(scene.controller?.el), bars: scene.controller && simulatedBars(scene.controller.el), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
+	// A XIB can contain independent roots with different simulated metrics.
+	const roots = scene.xib && scene.objects.filter(entry => entry.kind === 'view' || entry.kind === 'controller');
+	const owner = scene.controller ?? (roots?.length === 1 ? roots[0] : undefined);
+	const keyboard = keyboardField(doc, owner);
+	return {
+		id: scene.id, title: sceneTitle(scene), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y },
+		sizeMode: simulatedSizeMode(owner?.el), freeform: simulatedSize(owner?.el), bars: owner && simulatedBars(owner.el),
+		keyboard: keyboard && (attr(owner.el, keyboard.attr) ?? keyboard.def),
+		initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node),
+	};
 }
 
 /** The scenes of a storyboard; a xib has one synthetic scene holding its top-level objects. */

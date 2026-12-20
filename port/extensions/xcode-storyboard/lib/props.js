@@ -25,6 +25,7 @@ const { decodedInput, encodedInput, readPasswordRules, editPasswordRules } = req
 const { defaultElement, readTrait, checkedAccessibility, editTrait } = require('./accessibility');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
+const { editStretch } = require('./view-metrics');
 const { layoutFields, editLayoutField } = require('./layout-guides');
 const { editGesture } = require('./gestures');
 const { textValue } = richText;
@@ -673,6 +674,7 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.contentSize || field.contentAxis) return editPreferredContentSize(doc, el, field, coerced);
 	if (field.simulatedMode || field.under === 'freeformSize') return editSimulatedSize(doc, entry, field, coerced);
 	if (field.simulatedBar) return editSimulatedBar(doc, el, field.simulatedBar, coerced, addChild);
+	if (field.under === 'contentStretch') return editStretch(doc, el, holder, field.attr, coerced, addChild);
 	if (field.fontWeight) {
 		const type = coerced === 'bold' ? 'boldSystem' : 'system';
 		const weight = !coerced || coerced === 'regular' || coerced === 'bold' ? xml.removeAttr(doc.xml, holder, 'weight') : xml.setAttr(doc.xml, holder, 'weight', coerced);
