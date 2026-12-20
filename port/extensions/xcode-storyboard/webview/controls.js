@@ -184,12 +184,25 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				div.style.backgroundColor ||= (dark ? '#202022' : '#f0f0f4') + (/thin/i.test(d.blur) ? '55' : 'b0');
 				break;
 			}
+			case 'colorWell': {
+				const well = h('span', { class: 'cv-color-well' }, h('i', { style: { backgroundColor: colorOf(d.color, 'transparent') } }));
+				div.classList.add('cv-color-host');
+				div.append(well);
+				break;
+			}
+			case 'mtkView':
+			case 'glkView':
+			case 'skView':
+				div.classList.add('cv-graphics');
+				if (d.clear) div.style.backgroundColor = colorOf(d.clear);
+				div.append(h('span', { text: d.scene || node.cls }));
+				break;
 			case 'wkWebView':
 			case 'webView':
 			case 'mapView':
 			case 'sceneKitView':
 				div.classList.add('cv-ph');
-				div.append(h('span', { text: node.cls }));
+				div.append(h('span', { text: d.scene || node.cls }));
 				break;
 		}
 	}

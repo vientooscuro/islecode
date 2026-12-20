@@ -215,6 +215,8 @@ test.skipIf(!existsSync(chrome))('Design reflects control values and lets the in
 		const path = join(folder, 'controls.storyboard');
 		const base = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 		writeFileSync(path, base.replace('<subviews>', `<subviews>
+			<colorWell id="well"><rect key="frame" x="256" y="340" width="32" height="32"/><color key="selectedColor" red="0.3" green="0.4" blue="0.2" alpha="1" colorSpace="custom" customColorSpace="displayP3"/></colorWell>
+			<mtkView id="metal"><rect key="frame" x="20" y="752" width="160" height="70"/><color key="clearColor" red="0" green="1" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></mtkView>
 			<stepper id="steps" minimumValue="1" maximumValue="3" value="3"><rect key="frame" x="16" y="340" width="94" height="32"/></stepper>
 			<activityIndicatorView id="busy" animating="YES"><rect key="frame" x="150" y="340" width="20" height="20"/></activityIndicatorView>
 			<datePicker id="picker" style="inline" datePickerMode="date" useCurrentDate="NO"><rect key="frame" x="20" y="390" width="353" height="262"/><date key="date" timeIntervalSinceReferenceDate="803260800"/></datePicker>
@@ -233,11 +235,13 @@ window.addEventListener('load', () => setTimeout(() => {
 	document.title = JSON.stringify([document.querySelector('.cv-stepper span:last-child').style.opacity,
 		document.querySelectorAll('.cv-spinner span').length, document.querySelectorAll('.cv-weekday').length,
 		symbol.style.maskImage.startsWith('url("data:image/png;base64,'), symbol.style.backgroundColor, item.textContent,
-		window.__sent.some(item => item.type === 'select' && item.id === 'save')]);
+		window.__sent.some(item => item.type === 'select' && item.id === 'save'),
+		document.querySelector('.cv-color-well i')?.style.backgroundColor,
+		document.querySelector('.cv-v[data-id="metal"]')?.style.backgroundColor]);
 }, 800));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=965,775', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['0.3', 8, 7, true, 'rgb(255, 0, 0)', 'Save', true]);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['0.3', 8, 7, true, 'rgb(255, 0, 0)', 'Save', true, 'color(display-p3 0.3 0.4 0.2)', 'rgb(0, 255, 0)']);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}
@@ -403,7 +407,7 @@ window.addEventListener('load', () => setTimeout(() => {
 	const bar = document.querySelector('[data-scene="Hsc-02-def"] .cv-nav');
 	const result = ['Lbl-01-ttl','Lbl-02-cst'].map(id => {
 		const label = bar?.querySelector('[data-id="' + id + '"]');
-		return [label?.textContent, label?.getBoundingClientRect().width > 0, label?.dataset.managed];
+		return [label?.textContent, label?.getBoundingClientRect().width > 0 && getComputedStyle(label).pointerEvents !== 'none', label?.dataset.managed];
 	});
 	document.title = JSON.stringify(result);
 }, 600));`);

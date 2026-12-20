@@ -209,6 +209,16 @@ function drawOf(entry) {
 			set('accessory', attr(el, 'accessoryType'));
 			d.cell = true;
 			break;
+		case 'colorWell':
+			set('color', keep(color(el, 'selectedColor')));
+			break;
+		case 'mtkView':
+			set('clear', keep(color(el, 'clearColor')));
+			break;
+		case 'sceneKitView':
+		case 'skView':
+			set('scene', attr(el, 'sceneName'));
+			break;
 		case 'activityIndicatorView':
 			d.animating = yes(el, 'animating', false);
 			set('style', attr(el, 'style'));

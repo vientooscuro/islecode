@@ -88,6 +88,7 @@
 			let rgba;
 			if (c.kind === 'system' && table[c.name]) rgba = table[c.name][dark ? 1 : 0];
 			else if (c.kind === 'named') rgba = variant(colors.get(c.name));
+			else if (c.kind === 'rgb' && c.space === 'displayP3') return `color(display-p3 ${c.r} ${c.g} ${c.b} / ${c.a})`;
 			else if (c.kind === 'rgb') rgba = [c.r, c.g, c.b, c.a];
 			else if (c.kind === 'gray') rgba = [c.w, c.w, c.w, c.a];
 			if (!rgba) return fallback;
