@@ -644,7 +644,10 @@
 				rendered.clear();
 				stale = false;
 				this.fitted = false;
-				landscape = state().meta?.device?.orientation === 'landscape';
+				const device = state().meta?.device;
+				landscape = device?.orientation === 'landscape';
+				dark = ['light', 'dark'].includes(device?.appearance) ? device.appearance === 'dark' : document.body.classList.contains('vscode-dark');
+				appearance.textContent = dark ? 'Dark' : 'Light';
 				deviceTraits();
 			},
 			update() {

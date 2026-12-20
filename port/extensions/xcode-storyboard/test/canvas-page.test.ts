@@ -92,6 +92,8 @@ window.addEventListener('load', () => setTimeout(() => {
 	const light = 'data:image/png;base64,AA==';
 	const dark = 'data:image/png;base64,AQ==';
 	window.dispatchEvent(new MessageEvent('message', { data: { type: 'assets', images: [{ name: 'Coast', light, dark, scale: 2 }], colors: [{ name: 'Sea', light: [1,1,1,1], dark: [0,0,0,1] }] } }));
+	const initial = document.querySelector('.cv-v[data-id="im"] img').src === light;
+	document.querySelector('[title="Light or dark appearance"]').click();
 	const node = document.querySelector('.cv-v[data-id="im"]');
 	const image = node.querySelector('img');
 	const traits = document.querySelector('[aria-label="Size Class"]');
@@ -101,12 +103,12 @@ window.addEventListener('load', () => setTimeout(() => {
 	const field = document.querySelector('[data-id="Cn1-01-yza"] [aria-label="Constant"]');
 	field.value = '29';
 	field.dispatchEvent(new Event('change'));
-	document.title = JSON.stringify([image.src === dark, image.style.objectFit, node.style.backgroundColor, ...window.__sent.filter(m => ['traits', 'removeVariation', 'setVariation'].includes(m.type)).slice(-3)]);
+	document.title = JSON.stringify([initial, image.src === dark, image.style.objectFit, node.style.backgroundColor, ...window.__sent.filter(m => ['traits', 'removeVariation', 'setVariation'].includes(m.type)).slice(-3)]);
 }, 800));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1220,900', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([
-			true, 'contain', 'rgb(0, 0, 0)',
+			true, true, 'contain', 'rgb(0, 0, 0)',
 			{ type: 'traits', widthClass: 'regular', heightClass: 'any' },
 			{ type: 'removeVariation', id: 'Ttl-lb-001', key: 'widthClass=regular', field: 'hidden' },
 			{ type: 'setVariation', id: 'Cn1-01-yza', key: 'widthClass=regular', field: 'constant', value: 29 },
