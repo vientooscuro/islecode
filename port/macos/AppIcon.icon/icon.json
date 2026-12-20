@@ -73,19 +73,7 @@
      "glass": true,
      "image-name": "trunk.svg",
      "name": "trunk"
-    }
-   ],
-   "shadow": {
-    "kind": "layer-color",
-    "opacity": 0.5
-   },
-   "translucency": {
-    "enabled": true,
-    "value": 0.35
-   }
-  },
-  {
-   "layers": [
+    },
     {
      "glass": true,
      "image-name": "sun.svg",
