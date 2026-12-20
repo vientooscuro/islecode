@@ -126,7 +126,7 @@ const hostProduct = (project, hostName) => {
 	return host && project.objects[project.objects[host.id].productReference]?.path;
 };
 
-async function schemeFiles(project) {
+async function schemeFiles(project, names) {
 	const files = [];
 	const real = async file => (await fs.lstat(file).catch(() => undefined))?.isSymbolicLink() === false;
 	const shared = path.join(project.path, 'xcshareddata', 'xcschemes');
@@ -135,10 +135,14 @@ async function schemeFiles(project) {
 		return [];
 	}
 	// A link (a file, or a folder on the way) could lead out of the workspace: it is skipped, never followed.
-	const folder = async dir => ((await real(path.dirname(dir))) && (await real(dir)) ? (await fs.readdir(dir).catch(() => [])).filter(name => name.endsWith('.xcscheme')).map(name => path.join(dir, name)) : []);
-	const plain = async list => (await Promise.all(list.map(async file => ((await real(file)) ? file : undefined)))).filter(Boolean);
+	const folder = async dir => ((await real(path.dirname(dir))) && (await real(dir)) ? (await fs.readdir(dir).catch(() => [])).filter(name => name.endsWith('.xcscheme') && (!names || names.has(path.basename(name, '.xcscheme')))).map(name => path.join(dir, name)) : []);
+	const plain = async list => (await Promise.all(list.map(async file => {
+		const stat = await fs.lstat(file).catch(() => undefined);
+		if (stat?.isFile() && (!names || stat.size <= 2 * 1024 * 1024)) return file;
+	}))).filter(Boolean);
 	files.push(...(await plain(await folder(shared))));
 	for (const entry of (await real(user)) ? await fs.readdir(user).catch(() => []) : []) {
+		if (names && entry !== require('node:os').userInfo().username + '.xcuserdatad') continue;
 		const dir = path.join(user, entry);
 		if (await real(dir)) {
 			files.push(...(await plain(await folder(path.join(dir, 'xcschemes')))));

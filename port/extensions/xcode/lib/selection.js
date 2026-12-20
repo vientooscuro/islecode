@@ -14,6 +14,10 @@ function normalizeDestination(value) {
 	return value.name ? { ...normalized, name: value.name } : normalized;
 }
 
+function sameDestination(a, b) {
+	return a?.type === b?.type && (isMac(a) || a?.id?.toLowerCase() === b?.id?.toLowerCase());
+}
+
 const text = value => (typeof value === 'string' && value ? value : undefined);
 
 // Settings first, then what the user chose before (workspaceState). `missing` lists what must be asked.
@@ -26,4 +30,4 @@ function pick({ settings, remembered, container }) {
 	return { scheme, configuration, destination, missing };
 }
 
-module.exports = { pick, normalizeDestination, mac, isMac };
+module.exports = { pick, normalizeDestination, sameDestination, mac, isMac };

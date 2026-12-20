@@ -6,6 +6,8 @@ const exec = require('./lib/exec');
 const xcodebuild = require('./lib/xcodebuild');
 const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
+const { pick, stillCurrent } = require('./lib/picker');
+const { deviceIcon, destinationName } = require('./lib/destination-picker');
 const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
@@ -66,6 +68,108 @@ function withProgress(env, title, task) {
 
 const KEY = name => `rscode.xcode.${name}`;
 
+function remembered(env, name) {
+	const state = env.context.workspaceState;
+	const container = state?.get(KEY('selectionContainer'));
+	if (!container || container === env.container?.path) return state?.get(KEY(name));
+}
+
+async function saveChoices(env, choices) {
+	const state = env.context.workspaceState;
+	const container = env.container?.path;
+	const prior = state.get(KEY('selectionContainer'));
+	if (prior && prior !== container) {
+		choices = { scheme: undefined, configuration: undefined, destination: undefined, macDestination: undefined, recent: undefined, ...choices };
+	}
+	if (prior !== container) choices.selectionContainer = container;
+	await Promise.all(Object.entries(choices).map(([key, value]) => {
+		if (state.get(KEY(key)) !== value) return state.update(KEY(key), value);
+	}));
+}
+
+// Restore only the selected product. Read project metadata asynchronously
+// and never run xcodebuild just to fill in the toolbar.
+async function restoreProduct(env, scheme) {
+	const current = stillCurrent(env);
+	const request = env.loadingProduct = { scheme, current };
+	try {
+		const products = await require('./lib/scheme-picker').products(env, [scheme], current);
+		if (!current() || env.loadingProduct !== request || currentSelection(env).scheme !== scheme) return;
+		if (env.productContainer === env.container.path && env.schemeProducts?.has(scheme)) return;
+		env.productContainer = env.container.path;
+		env.schemeProducts = products;
+		refreshToolbar(env);
+	} catch (error) {
+		if (current()) env.output.appendLine(error.message);
+	} finally {
+		if (env.loadingProduct === request) env.loadingProduct = undefined;
+	}
+}
+
+function refreshToolbar(env) {
+	let toolbar;
+	let pending;
+	if (env.container && vscode.workspace.isTrusted) {
+		const { scheme, destination } = currentSelection(env);
+		const saved = remembered(env, 'destination');
+		const matches = destination && selection.sameDestination(destination, saved);
+		const device = matches && !destination.name ? saved : destination;
+		const product = env.productContainer === env.container.path ? env.schemeProducts?.get(scheme) : undefined;
+		if (env.registered && scheme && !product && (env.loadingProduct?.scheme !== scheme || !env.loadingProduct.current())) {
+			pending = restoreProduct(env, scheme);
+		}
+		toolbar = {
+			scheme: scheme && !/[\/\x00-\x1f]/.test(scheme) ? scheme : 'Choose Scheme',
+			schemeIcon: product?.icon ?? 'app',
+			...(product?.appIcon && { appIcon: product.appIcon }),
+			destination: destinationName(device),
+			destinationIcon: matches && saved.icon || deviceIcon(device),
+			simulator: !!device?.type.endsWith('Simulator'),
+		};
+	} else {
+		env.loadingProduct = undefined;
+		env.schemeProducts = undefined;
+	}
+	const key = JSON.stringify(toolbar);
+	if (Object.hasOwn(env, 'lastToolbar') && env.lastToolbar === key) return pending;
+	env.lastToolbar = key;
+	vscode.commands.executeCommand('setContext', KEY('toolbar'), toolbar).then(undefined, error => env.output.appendLine(error.message));
+	return pending;
+}
+
+function selectionChanged(env) {
+	refreshToolbar(env);
+	env.destinationChanged?.fire();
+}
+
+// The bundled SweetPad stores unpinned selections in its own workspaceState.
+// Mirror its status changes without writing settings or launching any tools.
+async function syncBuildSelection(env, { scheme, destination, explicit }) {
+	if (!env.container || !vscode.workspace.isTrusted) return;
+	const current = stillCurrent(env);
+	const choices = {};
+	if (typeof scheme === 'string' && scheme && scheme !== remembered(env, 'scheme')) choices.scheme = scheme;
+	const next = selection.normalizeDestination(destination);
+	if (next) {
+		const previous = remembered(env, 'destination');
+		const same = selection.sameDestination(previous, next);
+		const mac = remembered(env, 'macDestination');
+		if (!same || next.name && next.name !== next.id && next.name !== previous.name) {
+			choices.destination = { ...next, icon: same && previous.icon || deviceIcon(next) };
+		}
+		if (explicit || !same && (!mac || !matchesPrevious(mac, next))) {
+			choices.macDestination = undefined;
+			choices.recent = recentChoices(env, next);
+		}
+	}
+	if (Object.keys(choices).length) {
+		await saveChoices(env, choices);
+		if (current()) selectionChanged(env);
+	} else {
+		refreshToolbar(env);
+	}
+}
+
 function settingsSelection(overrides = {}) {
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
 	const read = name => overrides[name] ?? build.get(name) ?? undefined;
@@ -74,10 +178,26 @@ function settingsSelection(overrides = {}) {
 
 async function listContainer(env, signal) {
 	const result = await exec.capture(tool('xcodebuild'), ['-list', '-json', ...xcodebuild.containerArgs(env.container)], { cwd: env.root, signal });
+	signal?.throwIfAborted();
 	if (result.code !== 0) {
 		throw new Error(`xcodebuild -list failed: ${result.stderr.trim().split('\n').at(-1)}`);
 	}
 	return xcodebuild.parseList(result.stdout);
+}
+
+async function selectScheme(env, delegate, signal) {
+	if (!env.container) return;
+	const current = stillCurrent(env, signal);
+	const info = await listContainer(env, signal);
+	if (!current()) return;
+	const active = currentSelection(env, info).scheme;
+	const valid = () => current() && currentSelection(env, info).scheme === active;
+	const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, active, signal, true);
+	if (!scheme || !valid()) return;
+	if (await delegate(scheme, valid) && current()) {
+		await saveChoices(env, { scheme });
+		if (current()) selectionChanged(env);
+	}
 }
 
 async function compatibleDestinations(env, scheme, signal) {
@@ -88,37 +208,43 @@ async function compatibleDestinations(env, scheme, signal) {
 	if (result.code === 0) return xcodebuild.schemeDestinations(result.stdout);
 }
 
-function macItems(destinations) {
-	return destinations.map(destination => ({ label: `$(device-desktop) ${destination.name}`, description: 'macOS', destination }));
+function recentChoices(env, destination) {
+	const choices = remembered(env, 'recent') ?? [];
+	if (!destination) return choices;
+	const { type, id } = destination;
+	return [{ type, id }, ...choices.filter(item => !selection.sameDestination(item, destination))].slice(0, 3);
 }
 
 async function pickDestination(signal, env, scheme, compatible) {
-	const available = compatible ?? await compatibleDestinations(env, scheme, signal);
-	const filter = available?.macs.length ? available : undefined;
-	const result = !filter || filter.simulators.size ? await exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined;
-	const devices = !result || result.code ? [] : simctl.parseDevices(result.stdout)
-		.filter(device => !filter || filter.simulators.has(device.udid.toLowerCase()))
-		.sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
-	const items = devices.map(device => ({ label: device.name, description: `${device.runtime}${device.state === 'Booted' ? ' (Booted)' : ''}`, destination: simctl.toDestination(device) }));
-	const physical = !filter || filter.devices.size
-		? (await require('./device-commands').destinationItems({ capture: (file, args, options) => exec.capture(tool(file), args, options) }, signal))
-			.filter(item => !filter || filter.devices.has(item.destination.type))
-		: [];
-	const all = macItems(available?.macs ?? []);
-	if (items.length) all.push({ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items);
-	if (physical.length) all.push({ label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical);
-	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: scheme }))?.destination;
+	const current = stillCurrent(env, signal);
+	const available = compatible === undefined ? await compatibleDestinations(env, scheme, signal) : compatible;
+	if (!current()) return;
+	const [listed, devices] = await Promise.all([
+		!available || available.simulators.size ? exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined,
+		!available || available.devices.size ? require('./device-commands').destinationItems(runner(env, signal), signal) : [],
+	]);
+	if (!current()) return;
+	const simulators = listed?.code === 0 ? simctl.parseDevices(listed.stdout, { includeDeviceType: true }) : [];
+	const active = currentSelection(env, undefined, { scheme }).destination;
+	const items = require('./lib/destination-picker').rows(available, devices, simulators, active, recentChoices(env));
+	if (!items.length) {
+		vscode.window.showInformationMessage('No compatible destinations are available for this scheme.');
+		return;
+	}
+	const choice = await pick('destination', 'Choose Destination', items, signal);
+	if (choice && current()) return { ...choice.destination, icon: choice.icon };
 }
 
 function matchesPrevious(stored, current) {
-	return stored.previous === current?.id && stored.previousType === current?.type;
+	const prior = selection.normalizeDestination({ type: stored.previousType, id: stored.previous });
+	return selection.sameDestination(prior, selection.normalizeDestination(current));
 }
 
 function watchDestination(env) {
 	const state = env.context.workspaceState;
 	const invalidate = () => {
-		const stored = state?.get(KEY('macDestination'));
-		if (stored && !matchesPrevious(stored, settingsSelection().destination)) {
+		const stored = remembered(env, 'macDestination');
+		if (stored && !matchesPrevious(stored, settingsSelection().destination ?? remembered(env, 'destination'))) {
 			// Returning to the old simulator must not revive the intervening Mac choice.
 			state.update(KEY('macDestination'), undefined).then(undefined, error => env.output.appendLine(error.message));
 		}
@@ -127,7 +253,7 @@ function watchDestination(env) {
 	return vscode.workspace.onDidChangeConfiguration(event => {
 		if (!event.affectsConfiguration('sweetpad.build')) return;
 		invalidate();
-		env.destinationChanged?.fire();
+		selectionChanged(env);
 	});
 }
 
@@ -135,53 +261,69 @@ function watchDestination(env) {
 // only, until the user selects another destination in SweetPad or supplies a launch override.
 function selectedMac(env, scheme) {
 	const settings = settingsSelection();
-	const state = env.context.workspaceState;
-	const name = scheme ?? settings.scheme ?? state?.get(KEY('scheme'));
-	const stored = state?.get(KEY('macDestination'));
-	if (stored && stored.scheme === name && matchesPrevious(stored, settings.destination)) {
+	const name = scheme ?? settings.scheme ?? remembered(env, 'scheme');
+	const stored = remembered(env, 'macDestination');
+	const destination = settings.destination ?? remembered(env, 'destination');
+	if (stored && stored.scheme === name && matchesPrevious(stored, destination)) {
 		return stored.destination;
 	}
-	const value = selection.normalizeDestination(settings.destination);
+	const value = selection.normalizeDestination(destination);
 	if (selection.isMac(value)) return value;
 }
 
 async function rememberMac(env, scheme, destination) {
-	const state = env.context.workspaceState;
-	const { destination: previous } = settingsSelection();
-	await state.update(KEY('macDestination'), destination && { scheme, destination, previous: previous?.id, previousType: previous?.type });
-	env.destinationChanged?.fire();
+	const previous = settingsSelection().destination ?? remembered(env, 'destination');
+	const macDestination = { scheme, destination, previous: previous?.id, previousType: previous?.type };
+	await saveChoices(env, { scheme, macDestination, recent: recentChoices(env, destination) });
+	selectionChanged(env);
 }
 
-async function selectDestination(env, delegate) {
-	const info = await listContainer(env);
-	const state = env.context.workspaceState;
-	const known = settingsSelection().scheme ?? state.get(KEY('scheme'));
-	const scheme = info.schemes.includes(known) ? known : info.schemes.length === 1 ? info.schemes[0]
-		: await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme' });
-	if (!scheme) return;
-	const available = await compatibleDestinations(env, scheme);
-	if (!available?.macs.length) return delegate();
-	const picked = await pickDestination(undefined, env, scheme, available);
-	if (!picked) return;
-	if (selection.isMac(picked)) {
-		await state.update(KEY('scheme'), scheme);
-		await rememberMac(env, scheme, picked);
-	} else if (await delegate(picked)) {
-		await state.update(KEY('scheme'), scheme);
-		await state.update(KEY('destination'), picked);
-		await rememberMac(env, scheme, undefined);
+async function rememberDevice(env, scheme, destination, icon) {
+	const recent = recentChoices(env, destination);
+	await saveChoices(env, { ...(scheme && { scheme }), destination: { ...destination, icon }, macDestination: undefined, recent });
+	selectionChanged(env);
+}
+
+async function selectDestination(env, delegate, chooseScheme, signal) {
+	if (!env.container) return;
+	const current = stillCurrent(env, signal);
+	const previous = currentSelection(env);
+	const valid = () => {
+		const now = currentSelection(env);
+		return current() && previous.scheme === now.scheme && selection.sameDestination(previous.destination, now.destination);
+	};
+	// A valid known scheme needs just one xcodebuild. List schemes only when
+	// choosing one or recovering after a rename in the project.
+	let scheme = previous.scheme;
+	const available = await compatibleDestinations(env, scheme, signal);
+	if (!valid()) return;
+	if (!available) {
+		const info = await listContainer(env, signal);
+		if (!valid()) return;
+		scheme = currentSelection(env, info).scheme ?? await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
+	}
+	if (!scheme || !valid()) return;
+	const picked = await pickDestination(signal, env, scheme, scheme === previous.scheme ? available ?? null : undefined);
+	if (!picked || !valid()) return;
+	const { icon, ...destination } = picked;
+	if (scheme !== previous.scheme && chooseScheme) {
+		if (!await chooseScheme(scheme, valid) || !current()) return;
+	}
+	if (selection.isMac(destination)) {
+		await rememberMac(env, scheme, destination);
+	} else if (await delegate(destination, scheme === previous.scheme ? valid : current) && current()) {
+		await rememberDevice(env, scheme, destination, icon);
 	}
 }
 
 // Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
 function currentSelection(env, container = { schemes: [], configurations: [] }, overrides) {
-	const state = env.context.workspaceState;
-	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
+	const saved = { scheme: remembered(env, 'scheme'), configuration: remembered(env, 'configuration'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
-	const chosen = selection.pick({ settings, remembered, container });
+	const chosen = selection.pick({ settings, remembered: saved, container });
 	if (overrides?.destination) return chosen;
 	const mac = selectedMac(env, chosen.scheme);
-	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered, container }) : chosen;
+	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered: saved, container }) : chosen;
 }
 
 /**
@@ -189,34 +331,40 @@ function currentSelection(env, container = { schemes: [], configurations: [] }, 
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
 async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
-	const state = env.context.workspaceState;
+	const current = stillCurrent(env, signal);
+	if (!current()) return;
 	const info = await listContainer(env, signal);
+	if (!current()) return;
 	const choose = () => currentSelection(env, info, overrides);
 	let chosen = choose();
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
 	}
 	if (!chosen.scheme) {
-		const scheme = await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme', placeHolder: 'Scheme to build' });
-		if (!scheme || signal?.aborted || choose().scheme || !acceptChoice({ scheme })) return;
-		await state.update(KEY('scheme'), scheme);
+		const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
+		if (!scheme || !current() || choose().scheme || !acceptChoice({ scheme })) return;
+		await saveChoices(env, { scheme });
+		if (!current()) return;
+		selectionChanged(env);
 		chosen = choose();
 		if (chosen.scheme !== scheme) return;
 	}
 	if (!chosen.destination) {
-		const destination = selection.normalizeDestination(await chooseDestination(signal, env, chosen.scheme));
-		if (!destination || signal?.aborted) return;
+		const picked = await chooseDestination(signal, env, chosen.scheme);
+		const destination = selection.normalizeDestination(picked);
+		if (!destination || !current()) return;
 		const latest = choose();
 		if (latest.scheme !== chosen.scheme || latest.configuration !== chosen.configuration || latest.destination) return;
 		if (!acceptChoice({ scheme: chosen.scheme, destination })) return;
 		if (selection.isMac(destination)) {
-			await state.update(KEY('scheme'), chosen.scheme);
+			await saveChoices(env, { scheme: chosen.scheme });
 			const afterSave = choose();
-			if (signal?.aborted || afterSave.destination || afterSave.scheme !== chosen.scheme || afterSave.configuration !== chosen.configuration) return;
+			if (!current() || afterSave.destination || afterSave.scheme !== chosen.scheme || afterSave.configuration !== chosen.configuration) return;
 			await rememberMac(env, chosen.scheme, destination);
 		} else {
-			await state.update(KEY('destination'), destination);
+			await rememberDevice(env, undefined, destination, picked.icon);
 		}
+		if (!current()) return;
 		const result = choose();
 		if (result.scheme !== chosen.scheme || result.destination?.id !== destination.id || result.destination.type !== destination.type) return;
 		return result;
@@ -229,4 +377,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectDestination, watchDestination, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };

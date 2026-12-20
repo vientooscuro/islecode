@@ -5,7 +5,7 @@ const sweetpad = require('./lib/sweetpad');
 const { DEBUG_TYPE } = require('./lib/debug');
 const ui = require('./ui');
 
-async function delegate(key, { trusted = true, destination } = {}) {
+async function delegate(key, { trusted = true, destination, scheme, current } = {}) {
 	if (trusted && !(await ui.requireTrust())) {
 		return;
 	}
@@ -15,12 +15,17 @@ async function delegate(key, { trusted = true, destination } = {}) {
 		id,
 		has: async command => (await vscode.commands.getCommands(true)).includes(command),
 	});
+	if (current && !current()) return;
 	if (!result.ok) {
 		const show = 'Show SweetPad';
 		if ((await vscode.window.showWarningMessage(sweetpad.message(result.reason), show)) === show) {
 			await vscode.commands.executeCommand('workbench.extensions.search', `@id:${sweetpad.EXTENSION_ID}`);
 		}
 		return;
+	}
+	if (scheme) {
+		await vscode.commands.executeCommand(id, { scheme });
+		return true;
 	}
 	if (destination) {
 		// SweetPad's tree-item command accepts a destination with the same prefixed ID as its own picker.
@@ -59,15 +64,38 @@ const stop = env => {
 		return delegate('stop', { trusted: false });
 	}
 };
-const chooseScheme = () => delegate('chooseScheme');
-async function chooseDestination(env) {
-	if (!(await ui.requireTrust())) return;
+
+async function pickCommand(env, task) {
+	if (!await ui.requireTrust() || !env.container) return;
+	env.activePicker?.abort();
+	const controller = env.activePicker = new AbortController();
+	const current = require('./lib/picker').stillCurrent(env, controller.signal);
+	env.running.add(controller);
 	try {
-		return await ui.selectDestination(env, destination => delegate('chooseDestination', { trusted: false, destination }));
+		return await task(controller.signal);
 	} catch (error) {
-		vscode.window.showErrorMessage('Xcode: ' + error.message);
+		if (current() && error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	} finally {
+		env.running.delete(controller);
+		if (env.activePicker === controller) env.activePicker = undefined;
 	}
 }
+
+function applyScheme(scheme, current) {
+	const pinned = vscode.workspace.getConfiguration('sweetpad.build').get('scheme');
+	if (pinned === scheme || (!pinned && !vscode.extensions.getExtension(sweetpad.EXTENSION_ID))) return current();
+	return delegate('chooseScheme', { trusted: false, scheme, current });
+}
+
+const chooseScheme = env => pickCommand(env, signal => ui.selectScheme(env, applyScheme, signal));
+
+function applyDestination(destination, current) {
+	const pinned = vscode.workspace.getConfiguration('sweetpad.build').get('destination');
+	if (!pinned && !vscode.extensions.getExtension(sweetpad.EXTENSION_ID)) return current();
+	return delegate('chooseDestination', { trusted: false, destination, current });
+}
+
+const chooseDestination = env => pickCommand(env, signal => ui.selectDestination(env, applyDestination, applyScheme, signal));
 
 // Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {
