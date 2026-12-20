@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::editor_message::MessagePart;
-use super::host_requests::uri_parts;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position, utf16_column};
 use crate::language_features::Candidate;
@@ -234,18 +233,18 @@ impl Workbench {
 
     /// `_sortedAndDeduped`: an `_execute*Provider` command's links of a model at a position, as `ReferencesModel` orders them.
     fn execute_location_provider(&mut self, kind: SymbolKind, args: &[Value], cx: &mut Context<Self>) -> Outcome {
-        let uri = args.first().unwrap_or(&Value::Null);
-        let Some(editor) = uri_parts(uri).ok().and_then(|(scheme, path)| self.editors.model(scheme, &path)) else {
-            return Outcome::Ready(Err(crate::commands::error_value("Illegal argument")));
-        };
-        let task = self.provide_locations(kind, editor, args.get(1).cloned().unwrap_or_default(), false, cx);
-        let (sender, receiver) = oneshot::channel();
-        cx.background_spawn(async move {
-            let model = ReferencesModel::new(task.await, "");
-            let _ = sender.send(Ok(Value::Array(model.references.into_iter().map(|reference| reference.location.link).collect())));
+        let [uri, position, ..] = args else { return Outcome::error("Illegal argument") };
+        if !crate::commands::is_position(position) {
+            return Outcome::error("Illegal argument");
+        }
+        let position = position.clone();
+        self.run_model_command(uri, cx, move |workbench, editor, cx| {
+            let task = workbench.provide_locations(kind, editor, position, false, cx);
+            cx.background_spawn(async move {
+                let model = ReferencesModel::new(task.await, "");
+                Value::Array(model.references.into_iter().map(|reference| reference.location.link).collect())
+            })
         })
-        .detach();
-        Outcome::Pending(receiver)
     }
 
     /// goToDefinitionAtPosition.ts `gotoDefinition`: the cursor moves to the clicked position, then a muted Go to

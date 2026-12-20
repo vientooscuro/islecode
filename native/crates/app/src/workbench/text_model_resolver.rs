@@ -3,19 +3,30 @@
 //! lifetime of `ResourceModelCollection` is `EditorGroup::release_models`. The providers live on the session thread
 //! (main_thread.rs), so `resolve_text_model` asks them for a model the workbench needs without blocking.
 
+use std::rc::Rc;
+
 use config::service::layout::LAYOUT_SETTINGS_SCHEME;
 use exthost::main_thread::serialized_error;
-use gpui::{Context, Task, Window};
+use exthost::main_thread_files::resource;
+use futures::channel::oneshot;
+use gpui::{AppContext, Context, Task, Window};
 use serde_json::Value;
 
 use super::Workbench;
 use super::host_requests::uri_parts;
-use crate::editor::{OpenError, TextDocument, on_disk};
+use crate::commands::Outcome;
+use crate::editor::{OpenEditor, OpenError, TextDocument, on_disk};
 use crate::notebook::CELL_SCHEME;
 
 /// Handles and schemes, newest first.
 #[derive(Default)]
 pub struct ContentProviders(Vec<(Value, String)>);
+
+/// A file system provider returns encoded bytes, a text content provider returns a read-only string.
+enum ModelContent {
+    Bytes(Vec<u8>),
+    Text(String),
+}
 
 impl ContentProviders {
     /// `registerTextModelContentProvider`: `unshift`, the newest provider of a scheme is asked first.
@@ -38,6 +49,92 @@ impl ContentProviders {
 }
 
 impl Workbench {
+    fn read_command_model(&self, uri: &Value, scheme: &str, cx: &mut Context<Self>) -> Task<Result<ModelContent, Value>> {
+        // Keep disk reads on the session thread without converting each byte to a JSON value.
+        if on_disk(scheme) {
+            let read = self.host.read_file(resource(uri));
+            return cx.background_spawn(async move {
+                read.await.map_err(|_| serialized_error("Canceled"))?.map(ModelContent::Bytes).map_err(|error| serialized_error(&error.to_string()))
+            });
+        }
+        let provider = self.host.call("workbench", "resolveTextContent", vec![uri.clone()]);
+        cx.background_spawn(async move {
+            match provider.await.map_err(|_| serialized_error("Canceled"))?? {
+                Value::String(text) => Ok(ModelContent::Text(text)),
+                bytes => serde_json::from_value(bytes).map(ModelContent::Bytes).map_err(|_| serialized_error("Unable to resolve text model")),
+            }
+        })
+    }
+
+    /// editorExtensions.ts `registerModelAndPositionCommand`: use the live model, or hold a reference just for
+    /// the handler's promise. Only the document, never a tab or an editor selection, changes in the host.
+    pub(super) fn run_model_command(&self, uri: &Value, cx: &mut Context<Self>, invoke: impl FnOnce(&Self, &OpenEditor, &mut Context<Self>) -> Task<Value> + 'static) -> Outcome {
+        let Ok((scheme, path)) = uri_parts(uri) else { return Outcome::error("Illegal argument") };
+        let start = move |workbench: &Self, editor: &OpenEditor, cx: &mut Context<Self>| {
+            if !workbench.host.is_document(editor) {
+                return Err(serialized_error("Unable to resolve text model"));
+            }
+            Ok((editor.text_model().command_reference.upgrade(), invoke(workbench, editor, cx)))
+        };
+        let request = if let Some(editor) = self.editors.model(scheme, &path) {
+            Task::ready(start(self, editor, cx))
+        } else {
+            let read = self.read_command_model(uri, scheme, cx);
+            let scheme = scheme.to_owned();
+            cx.spawn(async move |workbench, cx| {
+                let content = read.await;
+                workbench.update(cx, |workbench, cx| {
+                    // An editor or another command may have resolved this resource during the read.
+                    if let Some(editor) = workbench.editors.model(&scheme, &path) {
+                        return start(workbench, editor, cx);
+                    }
+                    let content = content?;
+                    let document = {
+                        let settings = workbench.settings.lock().unwrap();
+                        match &content {
+                            ModelContent::Bytes(bytes) => TextDocument::from_bytes(&scheme, &path, bytes, None, &workbench.languages, &settings),
+                            ModelContent::Text(text) => TextDocument::from_text(&scheme, &path, text, "utf8".into(), None, &workbench.languages, &settings),
+                        }
+                    };
+                    if document.too_large_for_syncing {
+                        return Err(serialized_error("Files above 50MB cannot be synchronized with extensions."));
+                    }
+                    let reference = Rc::new(());
+                    let index = workbench.editors.open_model(document);
+                    let mut model = workbench.editors.models[index].text_model_mut();
+                    model.command_reference = Rc::downgrade(&reference);
+                    model.content_provided = matches!(content, ModelContent::Text(_));
+                    drop(model);
+                    workbench.send_host_changes();
+                    let request = start(workbench, &workbench.editors.models[index], cx);
+                    if request.is_err() {
+                        workbench.editors.release_command_model(reference);
+                    }
+                    request
+                }).map_err(|_| serialized_error("Canceled"))?
+            })
+        };
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            let result = match request.await {
+                Ok((reference, task)) => {
+                    let result = task.await;
+                    if let Some(reference) = reference {
+                        let _ = workbench.update(cx, |workbench, _| {
+                            if workbench.editors.release_command_model(reference) {
+                                workbench.send_host_changes();
+                            }
+                        });
+                    }
+                    Ok(result)
+                }
+                Err(error) => Err(error),
+            };
+            let _ = sender.send(result);
+        }).detach();
+        Outcome::Pending(receiver)
+    }
+
     /// `createModelReference` of a resource no model holds: its text comes from the content or file system provider the
     /// extension host has for its scheme. `None` when a model holds it or the workbench reads its scheme itself; an error
     /// placeholder is no model, and takes the text once there is one.

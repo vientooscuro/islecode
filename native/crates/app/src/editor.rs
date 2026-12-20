@@ -779,6 +779,8 @@ pub struct TextModel {
     pub host_reference: Option<Instant>,
     /// The text length when the host last opened it: `BoundModelReferenceCollection` holds 80 MB at most.
     pub host_reference_length: usize,
+    /// Commands sharing a model opened by `registerModelAndPositionCommand` hold it until the last result.
+    pub command_reference: std::rc::Weak<()>,
     /// An untitled model the host opened for a path (`hasAssociatedFilePath`): dirty from the start, saved to that file.
     pub associated_file: bool,
     /// textResourceEditorModel.ts `TextResourceEditorModel`: the text came from a content provider, so the model is
@@ -906,7 +908,7 @@ impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, content_provided: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default(), rainbow: None };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, command_reference: Default::default(), associated_file: false, content_provided: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default(), rainbow: None };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -1448,6 +1450,21 @@ impl EditorGroup {
         self.models.len() - 1
     }
 
+    /// `reference.dispose()` for a command: keep a model another request, editor or working copy still needs.
+    pub fn release_command_model(&mut self, reference: Rc<()>) -> bool {
+        if Rc::strong_count(&reference) > 1 {
+            return false;
+        }
+        let released = Rc::downgrade(&reference);
+        drop(reference);
+        let Some(index) = self.models.iter().position(|editor| editor.text_model().command_reference.ptr_eq(&released)) else { return false };
+        if self.is_referenced(&self.models[index], Instant::now()) {
+            return false;
+        }
+        self.disposed.insert(self.models.remove(index));
+        true
+    }
+
     /// `ModelService.createModel`, with the undo stack a closed model of the same text left; an editor of the
     /// model another group shows when there is one.
     fn create_model(&mut self, document: TextDocument, preview: bool) -> OpenEditor {
@@ -1797,7 +1814,7 @@ impl EditorGroup {
             || self.multi_diffs.values().any(|input| input.shows(model))
             || self.merges.values().any(|merge| [&merge.base, &merge.input1.side, &merge.input2.side, &merge.result].into_iter().any(shows))
             || self.peek_editors.iter().any(|peek| Rc::ptr_eq(&peek.editor.model, &model.model));
-        model.is_dirty() || shown_in_diff || model.text_model().host_reference.is_some_and(|opened| now.duration_since(opened) < HOST_REFERENCE_AGE)
+        model.is_dirty() || shown_in_diff || model.text_model().command_reference.strong_count() != 0 || model.text_model().host_reference.is_some_and(|opened| now.duration_since(opened) < HOST_REFERENCE_AGE)
     }
 
     /// Forgets the diff, multi diff, merge or side by side editor whose entry was `model_id`.

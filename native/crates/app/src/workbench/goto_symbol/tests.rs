@@ -73,6 +73,59 @@ fn execute_definition_provider_sorts_and_drops_duplicates(cx: &mut TestAppContex
     assert_eq!(lines, [json!(1), json!(2)]);
 }
 
+/// editorExtensions.ts `registerModelAndPositionCommand` resolves a closed file for `_executeReferenceProvider`.
+/// The extension can read it during each request, without changing the user's tabs or keeping it open afterwards.
+#[gpui::test]
+fn execute_reference_provider_resolves_a_closed_file_until_the_last_reply(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "closed-references", "foo()\n");
+    let path = dir.join("b.txt");
+    let uri = exthost::scan::file_uri(&path);
+    let position = json!({ "lineNumber": 1, "column": 4 });
+    std::fs::write(&path, "old text").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.clone(), true, window, cx));
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.model("file", &path).is_none()));
+    std::fs::write(&path, "💬 foo").unwrap();
+    receiver.try_iter().for_each(drop);
+
+    let execute = |cx: &mut VisualTestContext| {
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeReferenceProvider", vec![uri.clone(), position.clone()], window, cx));
+        let Outcome::Pending(result) = outcome else { panic!("references should wait for the provider") };
+        cx.run_until_parked();
+        result
+    };
+    let mut first = execute(cx);
+    receiver.try_iter().find_map(|message| message.files).expect("the file is read off the UI thread").run(&mut files::disk::Disk);
+    cx.run_until_parked();
+    let mut events = receiver.try_iter().filter(|message| matches!(message.method, "$acceptDocumentsAndEditorsDelta" | "$provideReferences"));
+    let added = events.next().expect("document before provider");
+    assert_eq!(added.method, "$acceptDocumentsAndEditorsDelta");
+    assert_eq!(added.args[0]["addedDocuments"][0]["lines"], json!(["💬 foo"]));
+    assert!(added.args[0].get("addedEditors").is_none());
+    let request = events.next().expect("references");
+    assert_eq!(request.args, [json!(8), uri.clone(), position.clone(), json!({ "includeDeclaration": true })]);
+
+    let mut second = execute(cx);
+    let concurrent = receiver.try_iter().find(|message| message.method == "$provideReferences").expect("the same model is still live");
+    workbench.update(cx, |workbench, cx| workbench.release_host_models(cx));
+    let locations = json!([link(&dir, 1, 1, 4)]);
+    request.reply.unwrap().send(Ok(locations.clone())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(first.try_recv().unwrap(), Some(Ok(locations)));
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.editors.model("file", &path).is_some());
+        assert_eq!(workbench.editors.editors.len(), 1);
+        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("a.txt"));
+    });
+    concurrent.reply.unwrap().send(Ok(json!([]))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(second.try_recv().unwrap(), Some(Ok(json!([]))));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.model("file", &path).is_none()));
+    let removed = receiver.try_iter().find(|message| message.method == "$acceptDocumentsAndEditorsDelta").expect("released after the last request");
+    assert_eq!(removed.args[0]["removedDocuments"], json!([uri]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn one_definition_moves_the_cursor_and_none_shows_a_message(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "reveal", "foo\nbar foo\n");
@@ -282,6 +335,30 @@ fn provide_text(receiver: &Receiver<HostMessage>, answer: Result<Value, Value>, 
     let _ = message.reply.expect("a call").send(answer);
     cx.run_until_parked();
     message.args[0].clone()
+}
+
+#[gpui::test]
+fn execute_reference_provider_keeps_a_generated_document_the_user_opened_while_waiting(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "reference-interface", "view\n");
+    let uri = generated("UIKit", 1)["uri"].clone();
+    let args = vec![uri.clone(), json!({ "lineNumber": 1, "column": 12 })];
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeReferenceProvider", args, window, cx));
+    let Outcome::Pending(mut result) = outcome else { panic!("the content provider resolves the model") };
+    cx.run_until_parked();
+    assert_eq!(provide_text(&receiver, Ok(json!("open class View {}")), cx), uri);
+    let request = receiver.try_iter().find(|message| message.method == "$provideReferences").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.try_show_text_document(&uri, &json!({}), window, cx).unwrap());
+    request.reply.unwrap().send(Err(json!({ "message": "No references" }))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(result.try_recv().unwrap(), Some(Ok(json!([]))));
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(editor.document().uri_string(), GENERATED_URI);
+        assert!(editor.text_model().content_provided);
+    });
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.all_editors().all(|editor| editor.document().uri_string() != GENERATED_URI)));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// goToCommands.ts `_openReference`: `openCodeEditor` resolves the model (`createModelReference`) through its content
