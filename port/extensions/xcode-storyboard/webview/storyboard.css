@@ -61,3 +61,4 @@ input[type="color"] { padding: 0; width: 28px; height: 22px; }
 .constraint .line input[type="number"], .constraint .line input[type="text"] { width: 4.5em; }
 .hint { padding: 2px 8px; opacity: .7; font-size: .9em; }
 .runtime-add { display: grid; grid-template-columns: 1fr 5.5em 1fr auto; gap: 4px; padding: 4px 8px; }
+#issues { max-height: 30%; overflow: auto; border-top: 1px solid var(--vscode-panel-border, transparent); }

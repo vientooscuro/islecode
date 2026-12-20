@@ -69,6 +69,10 @@ const SHAPES = {
 	embedInNavigation: { id: isId },
 	moveTo: { id: isId, parent: isId, index: optional(isIndex) },
 	addConstraint: { spec: value => isObject(value) },
+	connect: { kind: value => value === 'outlet' || value === 'action', source: isId, controller: isId, name: value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value), event: optional(value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value)), collection: optional(value => typeof value === 'boolean') },
+	addSegue: { from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover'].includes(value), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
+	gotoCode: { id: isId, member: optional(value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_:]{0,80}$/.test(value)) },
+	validate: {},
 	render: { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value)), landscape: optional(value => typeof value === 'boolean') },
 	updateFrames: {},
 };

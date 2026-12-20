@@ -13,7 +13,10 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onCustomEditor:rscode.storyboard"
+		"onCustomEditor:rscode.storyboard",
+		"onCommand:rscode.xcodeStoryboard.newStoryboard",
+		"onCommand:rscode.xcodeStoryboard.newXib",
+		"onCommand:rscode.xcodeStoryboard.validate"
 	],
 	"capabilities": {
 		"untrustedWorkspaces": {
@@ -43,6 +46,21 @@
 				"title": "Reopen as Text",
 				"category": "Xcode Storyboard",
 				"icon": "$(file-code)"
+			},
+			{
+				"command": "rscode.xcodeStoryboard.newStoryboard",
+				"title": "New Storyboard...",
+				"category": "Xcode Storyboard"
+			},
+			{
+				"command": "rscode.xcodeStoryboard.newXib",
+				"title": "New XIB...",
+				"category": "Xcode Storyboard"
+			},
+			{
+				"command": "rscode.xcodeStoryboard.validate",
+				"title": "Validate",
+				"category": "Xcode Storyboard"
 			}
 		],
 		"menus": {
@@ -51,12 +69,41 @@
 					"command": "rscode.xcodeStoryboard.reopenAsText",
 					"when": "activeCustomEditorId == rscode.storyboard",
 					"group": "navigation"
+				},
+				{
+					"command": "rscode.xcodeStoryboard.validate",
+					"when": "activeCustomEditorId == rscode.storyboard",
+					"group": "navigation"
 				}
 			],
 			"commandPalette": [
 				{
 					"command": "rscode.xcodeStoryboard.reopenAsText",
 					"when": "activeCustomEditorId == rscode.storyboard"
+				},
+				{
+					"command": "rscode.xcodeStoryboard.newStoryboard",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcodeStoryboard.newXib",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcodeStoryboard.validate",
+					"when": "rscode.xcode.active || activeCustomEditorId == rscode.storyboard"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.xcodeStoryboard.newStoryboard",
+					"when": "explorerResourceIsFolder && rscode.xcode.active",
+					"group": "2_workspace@20"
+				},
+				{
+					"command": "rscode.xcodeStoryboard.newXib",
+					"when": "explorerResourceIsFolder && rscode.xcode.active",
+					"group": "2_workspace@21"
 				}
 			]
 		}

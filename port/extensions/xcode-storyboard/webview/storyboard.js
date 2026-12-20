@@ -31,10 +31,12 @@
 	const filter = outlinePane.appendChild(h('input', { id: 'outline-filter', type: 'search', placeholder: 'Filter', 'aria-label': 'Filter the outline', oninput: event => { state.filter = event.target.value.toLowerCase(); rebuild(); } }));
 	const tree = outlinePane.appendChild(h('div', { id: 'tree', role: 'tree', tabindex: '0', 'aria-label': 'Document Outline' }));
 	const spacer = tree.appendChild(h('div', { class: 'spacer' }));
+	const issuesPane = outlinePane.appendChild(h('div', { id: 'issues', role: 'region', 'aria-label': 'Issues', hidden: true }));
 	const canvasPane = main.appendChild(h('div', { id: 'canvas-pane' }));
 	const inspectorPane = main.appendChild(h('div', { id: 'inspector' }));
 	const title = toolbar.appendChild(h('span', { class: 'title', text: 'Loading...' }));
 	toolbar.append(h('span', { class: 'spacer' }));
+	toolbar.append(h('button', { text: 'Validate', title: 'Compile with ibtool and list its errors and warnings', onclick: () => send({ type: 'validate' }) }));
 	toolbar.append(h('button', { text: 'Open as Text', title: 'Reopen this file in the text editor', onclick: () => send({ type: 'openText' }) }));
 
 	// Outline
@@ -417,6 +419,53 @@
 			h('div', { class: 'line' }, relation, h('label', {}, 'Constant ', constant), h('label', {}, '× ', multiplier), h('label', {}, 'Priority ', priority), h('label', {}, active, ' On'), h('button', { class: 'icon', text: 'Delete', 'aria-label': `Delete constraint ${c.label}`, onclick: () => send({ type: 'removeConstraint', id: c.id }) })));
 	}
 
+	function constraintAdder(data) {
+		const kind = h('select', { 'aria-label': 'Kind' }, ...[['pin', 'Pin to Safe Area'], ['pinSuper', 'Pin to Superview'], ['pinMargin', 'Pin to Superview Margin'], ['width', 'Width'], ['height', 'Height'], ['center', 'Center in Superview'], ['ratio', 'Aspect Ratio'], ['equalWidth', 'Equal Widths (with Shift-clicked)'], ['equalHeight', 'Equal Heights (with Shift-clicked)'], ['alignX', 'Align Center X (with Shift-clicked)'], ['alignY', 'Align Center Y (with Shift-clicked)']].map(([value, text]) => h('option', { value, text })));
+		const edge = h('select', { 'aria-label': 'Edge' }, ...['top', 'bottom', 'leading', 'trailing'].map(value => h('option', { value, text: value })));
+		const constant = h('input', { type: 'number', step: 'any', value: '8', 'aria-label': 'Constant', style: 'width:5em' });
+		const ratio = h('input', { type: 'text', value: '16:9', 'aria-label': 'Ratio', style: 'width:4em' });
+		const add = h('button', { class: 'primary', text: 'Add', onclick: () => {
+			const id = data.id, c = Number(constant.value || 0), k = kind.value;
+			let spec;
+			if (k === 'pin' || k === 'pinSuper' || k === 'pinMargin') spec = { kind: 'pin', view: id, edge: edge.value, to: k === 'pin' ? 'safeArea' : 'superview', margin: k === 'pinMargin', constant: c };
+			else if (k === 'width' || k === 'height') spec = { kind: 'size', view: id, attribute: k, constant: c };
+			else if (k === 'center') spec = { kind: 'center', view: id, axis: 'both' };
+			else if (k === 'ratio') spec = { kind: 'ratio', view: id, ratio: ratio.value.trim() };
+			else if (!state.second) { send({ type: 'select', id }); return; }
+			else spec = k.startsWith('equal') ? { kind: 'equal', views: [id, state.second], attribute: k === 'equalWidth' ? 'width' : 'height' } : { kind: 'align', views: [id, state.second], attribute: k === 'alignX' ? 'centerX' : 'centerY' };
+			send({ type: 'addConstraint', spec });
+		} });
+		return h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, edge), h('div', { class: 'line' }, h('label', {}, 'Constant ', constant), h('label', {}, 'Ratio ', ratio), add), h('div', { class: 'hint', text: state.second ? `Second view: ${state.second}` : 'Shift-click a second view on the canvas for equal and align.' }));
+	}
+
+	function codeSections(data) {
+		const sections = [];
+		const controllerId = api.controllerOf(data.id);
+		if (data.kind === 'view' && controllerId) {
+			const kind = h('select', { 'aria-label': 'Connection' }, ...[['outlet', 'Outlet'], ['collection', 'Outlet Collection'], ['action', 'Action']].map(([value, text]) => h('option', { value, text })));
+			const name = h('input', { type: 'text', placeholder: 'Name', 'aria-label': 'Name', maxlength: '64' });
+			const event = h('select', { 'aria-label': 'Event' }, ...['', 'touchUpInside', 'valueChanged', 'editingChanged', 'editingDidEnd', 'primaryActionTriggered'].map(value => h('option', { value, text: value || '(Default Event)' })));
+			const add = h('button', { class: 'primary', text: 'Connect', onclick: () => {
+				const message = { type: 'connect', kind: kind.value === 'action' ? 'action' : 'outlet', source: data.id, controller: controllerId, name: name.value.trim() };
+				if (kind.value === 'collection') message.collection = true;
+				if (kind.value === 'action' && event.value) message.event = event.value;
+				send(message);
+				name.value = '';
+			} });
+			sections.push(h('div', { class: 'section' }, h('h3', { text: 'Connect to Code' }), h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, event), h('div', { class: 'line' }, name, add), h('div', { class: 'hint', text: 'The line is added to the view controller\'s class (Swift or Objective-C) and connected here.' }))));
+		}
+		if (data.kind === 'controller' || data.kind === 'view') {
+			const targets = [...state.scenes.values()].flatMap(scene => scene.objects.filter(o => o.kind === 'controller').map(o => ({ id: o.id, name: `${scene.title}` })));
+			const to = h('select', { 'aria-label': 'Destination' }, ...targets.map(t => h('option', { value: t.id, text: t.name })));
+			const kind = h('select', { 'aria-label': 'Kind' }, ...[['show', 'Show'], ['showDetail', 'Show Detail'], ['presentation', 'Present Modally'], ['popover', 'Present as Popover']].map(([value, text]) => h('option', { value, text })));
+			const identifier = h('input', { type: 'text', placeholder: 'Identifier', 'aria-label': 'Identifier', maxlength: '80' });
+			const add = h('button', { text: 'Add Segue', onclick: () => { const message = { type: 'addSegue', from: data.id, to: to.value, kind: kind.value }; if (identifier.value.trim()) message.identifier = identifier.value.trim(); send(message); } });
+			sections.push(h('div', { class: 'section' }, h('h3', { text: 'New Segue' }), h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, to), h('div', { class: 'line' }, identifier, add))));
+			sections.push(h('div', { class: 'section' }, h('div', { class: 'field' }, h('span'), h('div', { class: 'value' }, h('button', { text: 'Go to Class', onclick: () => send({ type: 'gotoCode', id: data.id }) })))));
+		}
+		return sections;
+	}
+
 	function connectionList(items, empty, incoming) {
 		if (items.length === 0) return h('div', { class: 'hint', text: empty });
 		return h('ul', { class: 'list' }, ...items.map(item => h('li', { class: item.broken ? 'broken' : '' },
@@ -456,10 +505,12 @@
 			else {
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Frame' }), frameEditor(data)));
 				if (data.size.fields.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Layout' }), ...data.size.fields.map(field => fieldRow(field, data.id))));
+				out.push(h('div', { class: 'section' }, h('h3', { text: 'Add Constraint' }), constraintAdder(data)));
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Constraints' }), data.size.constraints.length ? data.size.constraints.map(constraintEditor) : h('div', { class: 'hint', text: 'No constraints of its own.' })));
 				if (data.size.referencing.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Referenced by' }), h('ul', { class: 'list' }, ...data.size.referencing.map(item => h('li', {}, h('span', { class: 'text', title: item.label, text: item.label }))))));
 			}
 		} else {
+			out.push(...codeSections(data));
 			out.push(h('div', { class: 'section' }, h('h3', { text: 'Outgoing' }), connectionList(data.connections.outgoing, 'No outlets, actions or segues.')));
 			out.push(h('div', { class: 'section' }, h('h3', { text: 'Referencing' }), connectionList(data.connections.incoming, 'Nothing refers to this object.', true)));
 		}
@@ -482,7 +533,7 @@
 		}
 	}
 
-	function renderInspector() {
+	function renderInspector(force) {
 		const data = state.inspect;
 		if (!data || data.id !== state.selected) {
 			inspectorSignature = '';
@@ -491,7 +542,7 @@
 			return;
 		}
 		const sig = signature(data);
-		if (sig === inspectorSignature) {
+		if (sig === inspectorSignature && !force) {
 			applyValues(data);
 			return;
 		}
@@ -568,6 +619,12 @@
 					renderInspector();
 				}
 				break;
+			case 'issues': {
+				issuesPane.hidden = message.issues.length === 0;
+				issuesPane.replaceChildren(h('div', { class: 'head', text: `Issues (${message.issues.length})` }), h('ul', { class: 'list' }, ...message.issues.map(issue => h('li', { class: issue.severity === 'error' ? 'broken' : '' }, h('button', { class: 'icon', text: issue.severity, disabled: !issue.objects.length, onclick: () => issue.objects.length && choose(issue.objects[0]) }), h('span', { class: 'text', title: issue.message, text: issue.message })))));
+				if (message.issues.length === 0) title.textContent += ' - ibtool found no problems';
+				break;
+			}
 			case 'focus':
 				requestAnimationFrame(() => choose(message.id));
 				break;
@@ -584,7 +641,31 @@
 		}
 	});
 
-	canvas = globalThis.StoryboardCanvas?.create(canvasPane, { state, send, choose: id => choose(id) });
+	// The controller of the scene an object is in, and the view a new object goes into (the object itself when it can hold views).
+	function sceneOfId(id) {
+		for (const scene of state.scenes.values()) {
+			const stack = [...scene.objects];
+			while (stack.length) {
+				const node = stack.pop();
+				if (node.id === id) return { scene, node };
+				stack.push(...node.children);
+			}
+		}
+		return undefined;
+	}
+	const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView']);
+	const api = {
+		state, send, choose: id => choose(id),
+		secondary: id => { state.second = id; renderInspector(true); },
+		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
+		containerOf: id => {
+			const found = sceneOfId(id);
+			if (!found) return id;
+			if (found.node.kind === 'controller' || (found.node.kind === 'view' && !LEAVES.has(found.node.tag))) return id;
+			return found.node.parent ?? found.scene.objects.find(o => o.kind === 'controller')?.id ?? id;
+		},
+	};
+	canvas = globalThis.StoryboardCanvas?.create(canvasPane, api);
 	if (!canvas) canvasPane.append(h('div', { class: 'message', text: 'The canvas is not available.' }));
 	renderInspector();
 	send({ type: 'ready' });

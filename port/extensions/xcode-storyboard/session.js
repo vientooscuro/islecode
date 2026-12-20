@@ -8,6 +8,8 @@ const { inspect } = require('./lib/inspect');
 const { setField } = require('./lib/props');
 const edit = require('./lib/edit');
 const structure = require('./lib/structure');
+const codeconn = require('./lib/codeconn');
+const { attr } = require('./lib/xml');
 const { validate } = require('./messages');
 const { SYSTEM_COLORS } = require('./lib/colors');
 
@@ -116,6 +118,58 @@ function createSession(host) {
 		return entry;
 	};
 
+	// A connection to code: the line goes into the class found by the host, the element into the document.
+	async function connect(m) {
+		const controller = entryOf(m.controller);
+		const source = entryOf(m.source);
+		const className = attr(controller.el, 'customClass');
+		if (controller.kind !== 'controller' || !className) {
+			throw new Error('Set the Class of the view controller in the Identity inspector first.');
+		}
+		const found = await host.classSource?.(className);
+		if (!found || found.files.length === 0) {
+			throw new Error(`The class ${className} was not found in the Swift or Objective-C files of the workspace.`);
+		}
+		const spec = { name: m.name, type: codeconn.outletType(source), collection: m.collection };
+		const swiftFile = found.files.find(file => file.path.endsWith('.swift') && codeconn.findSwiftClass(file.text, className));
+		const code = [];
+		if (swiftFile) {
+			const edit = codeconn.swiftOutline(swiftFile.text, className, m.kind, spec);
+			code.push({ path: swiftFile.path, ...edit });
+		} else {
+			const h = found.files.find(file => file.path.endsWith('.h'));
+			const mm = found.files.find(file => file.path.endsWith('.m') || file.path.endsWith('.mm'));
+			const edits = codeconn.objcEdits({ h: h?.text, m: mm?.text }, className, m.kind, spec);
+			if (!edits) {
+				throw new Error(`No place for the ${m.kind} was found in ${className}.`);
+			}
+			for (const { part, ...edit } of edits) {
+				code.push({ path: (part === 'h' ? h : mm).path, ...edit });
+			}
+		}
+		if (code.length === 0 || code.some(edit => edit.start === undefined)) {
+			throw new Error(`No place for the ${m.kind} was found in ${className}.`);
+		}
+		const { owner, spec: element } = codeconn.connectionElement(doc, m.kind, { source: m.source, controller: m.controller, name: m.name, event: m.event, collection: m.collection });
+		const docEdits = codeconn.addConnectionEdits(doc, owner, element);
+		if (!(await host.applyAll(docEdits, code, version))) {
+			host.showError('The file changed while it was edited. Try again.');
+		}
+	}
+
+	async function runValidate() {
+		if (!host.validate) {
+			throw new Error('Validation is not available here.');
+		}
+		host.post({ type: 'rendering', text: 'Validating...' });
+		try {
+			const issues = await host.validate(doc.text);
+			host.post({ type: 'issues', issues: issues.map(i => ({ severity: i.severity, message: i.message, objects: i.objects })) });
+		} finally {
+			host.post({ type: 'rendering', text: '' });
+		}
+	}
+
 	let lastRender;
 	async function renderScenes(options) {
 		if (!host.render) {
@@ -160,6 +214,7 @@ function createSession(host) {
 		reorder: m => structure.reorder(doc, m.id, m.direction),
 		embed: m => structure.embed(doc, m.ids, m.kind),
 		moveTo: m => structure.moveTo(doc, m.id, m.parent, m.index),
+		addSegue: m => codeconn.addSegue(doc, m),
 		addConstraint: m => structure.addConstraint(doc, m.spec).edits,
 		setField: m => setField(doc, entryOf(m.id), m.field, m.value),
 		setFrame: m => edit.setFrame(doc, m.id, m),
@@ -202,6 +257,17 @@ function createSession(host) {
 			} else if (message.type === 'reveal') {
 				const entry = entryOf(message.id);
 				host.reveal(entry.el.s, entry.el.e);
+			} else if (message.type === 'connect') {
+				await connect(message);
+			} else if (message.type === 'validate') {
+				await runValidate();
+			} else if (message.type === 'gotoCode') {
+				const entry = entryOf(message.id);
+				const className = attr((entry.kind === 'controller' ? entry : entry.scene?.controller ?? entry).el, 'customClass');
+				if (!className) {
+					throw new Error('This object has no custom class.');
+				}
+				await host.gotoCode?.(className, message.member);
 			} else if (message.type === 'render') {
 				await renderScenes({ dark: message.dark, deviceId: message.device, orientation: message.landscape ? 'landscape' : undefined });
 			} else if (message.type === 'updateFrames') {

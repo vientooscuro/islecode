@@ -335,19 +335,42 @@
 			if (event.button !== 0) return;
 			root.focus();
 			const target = event.target.closest?.('.cv-v');
-			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id: target?.dataset.id };
+			const handle = event.target.classList?.contains('cv-handle');
+			const id = handle ? selected : target?.dataset.id;
+			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
+			const edit = Boolean(id) && id === selected && mode === 'approx' && target && !target.dataset.root && event.altKey !== true;
+			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: handle ? target : target, shift: event.shiftKey };
+			if (drag.edit) {
+				const node = root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
+				drag.node = node;
+				drag.box = node && { left: parseFloat(node.style.left), top: parseFloat(node.style.top), width: parseFloat(node.style.width), height: parseFloat(node.style.height) };
+			}
 			root.setPointerCapture(event.pointerId);
 		});
 		root.addEventListener('pointermove', event => {
 			if (!drag) return;
 			const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
 			if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
-			if (drag.moved) { view.x = drag.vx + dx; view.y = drag.vy + dy; apply(); }
+			if (!drag.moved) return;
+			if (drag.edit && drag.node && drag.box) {
+				const ux = dx / view.zoom, uy = dy / view.zoom;
+				if (drag.resize) { drag.node.style.width = `${Math.max(1, drag.box.width + ux)}px`; drag.node.style.height = `${Math.max(1, drag.box.height + uy)}px`; }
+				else { drag.node.style.left = `${drag.box.left + ux}px`; drag.node.style.top = `${drag.box.top + uy}px`; }
+				return;
+			}
+			view.x = drag.vx + dx; view.y = drag.vy + dy; apply();
 		});
 		root.addEventListener('pointerup', () => {
-			if (drag && !drag.moved) {
-				const id = drag.id;
-				if (id) api.choose(id);
+			if (drag && drag.moved && drag.edit && drag.node) {
+				const n = drag.node;
+				const message = { type: 'setFrame', id: selected };
+				const round = value => Math.round(parseFloat(value) * 2) / 2;
+				if (drag.resize) { message.width = round(n.style.width); message.height = round(n.style.height); }
+				else { message.x = round(n.style.left); message.y = round(n.style.top); }
+				api.send(message);
+			} else if (drag && !drag.moved && drag.id) {
+				if (drag.shift && api.secondary) api.secondary(drag.id);
+				else api.choose(drag.id);
 			}
 			drag = undefined;
 		});
@@ -374,6 +397,8 @@
 			else if (event.key === '+' || event.key === '=') return zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2);
 			else if (event.key === '-') return zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2);
 			else if (event.key === '0') { view.zoom = 1; view.x = 40; view.y = 40; }
+			else if ((event.key === 'Delete' || event.key === 'Backspace') && selected) { api.send({ type: 'deleteObject', id: selected }); }
+			else if (event.key === 'd' && (event.metaKey || event.ctrlKey) && selected) { api.send({ type: 'duplicate', id: selected }); }
 			else return;
 			event.preventDefault();
 			apply();
@@ -398,7 +423,11 @@
 		const modeSelect = h('select', { 'aria-label': 'Drawing', onchange: () => { mode = modeSelect.value; relayout(); } }, h('option', { value: 'approx', text: 'Approximate' }), h('option', { value: 'rendered', text: 'Rendered' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
 		const framesButton = h('button', { text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
-		bar.append(button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)), status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)), button('Fit', 'Fit all scenes', fit), device, orientation, appearance, modeSelect, renderButton, framesButton);
+		const KINDS = [['label', 'Label'], ['button', 'Button'], ['imageView', 'Image View'], ['textField', 'Text Field'], ['textView', 'Text View'], ['switch', 'Switch'], ['slider', 'Slider'], ['segmentedControl', 'Segmented Control'], ['stackView', 'Stack View'], ['scrollView', 'Scroll View'], ['pageControl', 'Page Control'], ['progressView', 'Progress View'], ['activityIndicatorView', 'Activity Indicator'], ['view', 'View']];
+		const library = h('select', { 'aria-label': 'Add Object', onchange: () => { if (library.value && selected) api.send({ type: 'addObject', parent: api.containerOf?.(selected) ?? selected, kind: library.value }); library.value = ''; } }, h('option', { value: '', text: 'Add...' }), ...KINDS.map(([value, text]) => h('option', { value, text })));
+		const op = (text, label, message) => h('button', { text, title: label, 'aria-label': label, onclick: () => { if (selected) api.send(message(selected)); } });
+		const ops = [op('Delete', 'Delete the selected object', id => ({ type: 'deleteObject', id })), op('Duplicate', 'Duplicate the selected view', id => ({ type: 'duplicate', id })), op('Forward', 'Bring the view forward', id => ({ type: 'reorder', id, direction: 'forward' })), op('Back', 'Send the view backward', id => ({ type: 'reorder', id, direction: 'backward' })), op('Embed Stack', 'Embed the view in a stack view', id => ({ type: 'embed', ids: [id], kind: 'stackView' })), op('Embed Nav', 'Embed the scene in a navigation controller', id => ({ type: 'embedInNavigation', id: api.controllerOf?.(id) ?? id }))];
+		bar.append(library, ...ops, button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)), status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)), button('Fit', 'Fit all scenes', fit), device, orientation, appearance, modeSelect, renderButton, framesButton);
 
 		return {
 			init() { for (const box of boxes.values()) box.node.remove(); boxes.clear(); rendered.clear(); stale = false; },

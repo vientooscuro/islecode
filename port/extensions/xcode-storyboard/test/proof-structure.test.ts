@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { compile } from '../lib/ibtool.js';
 import * as edit from '../lib/edit.js';
 import * as s from '../lib/structure.js';
+import { newStoryboard, newXib } from '../lib/templates.js';
+import * as cc from '../lib/codeconn.js';
 import { updateFrames } from '../lib/frames.js';
 import { openDocument } from '../lib/model.js';
 import { applyEdits } from '../lib/xml.js';
@@ -48,6 +50,13 @@ const CASES: [string, string, (d: any) => any[]][] = [
 	['update frames', main, d => updateFrames(d, { 'Ttl-lb-001': { f: [16, 75, 361, 28.5] } }).edits],
 	['add runtime attribute', main, d => edit.addRuntime(d, 'Btn-01-xyz', { type: 'number', keyPath: 'layer.cornerRadius', value: 8 })],
 	['set initial controller', main, d => edit.setInitial(d, 'Hom-e1-vc1')],
+	['new storyboard', newStoryboard(), () => []],
+	['new xib', newXib(), () => []],
+	['outlet connection', main, d => { const c = cc.connectionElement(d, 'outlet', { source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'second' }); return cc.addConnectionEdits(d, c.owner, c.spec); }],
+	['outlet collection connection', main, d => { const c = cc.connectionElement(d, 'outlet', { source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'more', collection: true }); return cc.addConnectionEdits(d, c.owner, c.spec); }],
+	['action connection', main, d => { const c = cc.connectionElement(d, 'action', { source: 'Btn-01-xyz', controller: 'Hom-e1-vc1', name: 'save' }); return cc.addConnectionEdits(d, c.owner, c.spec); }],
+	['action on a view with no connections', main, d => { const c = cc.connectionElement(d, 'action', { source: 'Lb1-01-pqr', controller: 'Hom-e1-vc1', name: 'save' }); return cc.addConnectionEdits(d, c.owner, c.spec); }],
+	['new segue', main, d => cc.addSegue(d, { from: 'Hom-e1-vc1', to: 'Det-a1-vc2', kind: 'presentation', identifier: 'present' })],
 	['xib: add switch', cell, d => s.addObject(d, 'Xvw-01-abc', 'switch', { x: 100, y: 60 }).edits],
 	['xib: delete label', cell, d => s.deleteObject(d, 'Xlb-01-def')],
 	['xib: pin', cell, d => s.addConstraint(d, { kind: 'pin', view: 'Xsw-01-ghi', edge: 'bottom', to: 'superview', constant: 12 }).edits],
@@ -60,7 +69,7 @@ test.skipIf(!hasIbtool)('ibtool accepts the result of every structural edit', as
 		const doc = openDocument(text);
 		const out = applyEdits(text, make(doc));
 		openDocument(out);
-		const ext = text === cell ? 'xib' : 'storyboard';
+		const ext = /CocoaTouch\.XIB"/.test(text.slice(0, 200)) && !/Storyboard/.test(text.slice(0, 200)) ? 'xib' : 'storyboard';
 		const result = await compile(work.write(`s${index}.${ext}`, out), join(work.dir, `s${index}.${ext === 'xib' ? 'nib' : 'storyboardc'}`));
 		if (!result.ok || result.issues.some(i => i.severity !== 'notice' && !(name === 'set initial controller' && /unreachable/.test(i.message)))) failures.push(`${name}: ${JSON.stringify(result.issues)} ${result.stderr}`);
 	};

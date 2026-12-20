@@ -4,7 +4,12 @@ const vscode = require('vscode');
 const VIEW_TYPE = 'rscode.storyboard';
 
 exports.activate = context => {
+	const problems = require('./problems');
 	context.subscriptions.push(
+		problems.register(context),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.newStoryboard', uri => require('./new-document').create(uri, 'storyboard')),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.newXib', uri => require('./new-document').create(uri, 'xib')),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.validate', uri => problems.validate(context, uri)),
 		vscode.window.registerCustomEditorProvider(VIEW_TYPE, { resolveCustomTextEditor: (document, panel) => resolve(context, document, panel) }, { supportsMultipleEditorsPerDocument: false }),
 		vscode.commands.registerCommand('rscode.xcodeStoryboard.reopenAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
 	);
@@ -34,6 +39,15 @@ function resolve(context, document, panel) {
 			return vscode.workspace.applyEdit(change);
 		},
 		render: options => renderOn(context, document, options),
+		validate: text => validateText(context, document, text),
+		classSource: className => require('./code').classSource(className),
+		gotoCode: (className, member) => require('./code').gotoCode(className, member),
+		applyAll: async (docEdits, codeEdits, version) => {
+			if (document.version !== version) {
+				return false;
+			}
+			return require('./code').applyAll(document, docEdits, codeEdits);
+		},
 		showInfo: message => void vscode.window.showInformationMessage(message),
 		showError: message => void vscode.window.showErrorMessage(message),
 		openText: () => void vscode.commands.executeCommand('workbench.action.reopenTextEditor'),
@@ -54,6 +68,10 @@ function resolve(context, document, panel) {
 let idleTimer;
 
 // Rendering runs Xcode's tools and a simulator, so it needs a trusted workspace; the simulator is shut down when idle.
+async function validateText(context, document, text) {
+	return require('./problems').compileIssues(context, document, text);
+}
+
 async function renderOn(context, document, options) {
 	if (!vscode.workspace.isTrusted) {
 		throw new Error('Rendering runs Xcode tools. Trust this workspace to use it.');

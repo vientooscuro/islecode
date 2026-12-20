@@ -142,3 +142,27 @@ test('render posts each scene, and Update Frames writes the simulator frames of 
 	expect(text).toContain('<rect key="frame" x="16" y="75" width="361" height="28"/>');
 	expect(text).not.toContain('x="1" y="1"');
 });
+
+test('connect writes the class line and the document element together, and refuses without a class or a found class', async () => {
+	const swift = 'final class HomeViewController: UIViewController {\n    @IBOutlet weak var titleLabel: UILabel!\n}\n';
+	const calls: any[] = [];
+	let text = fixture;
+	let version = 1;
+	let found: any = { files: [{ path: '/w/HomeViewController.swift', text: swift }] };
+	const errors: string[] = [];
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: () => {}, applyEdits: async () => true, showError: (m: string) => void errors.push(m), openText: () => {}, reveal: () => {},
+		classSource: async () => found,
+		applyAll: async (docEdits: any[], code: any[]) => { calls.push({ docEdits, code }); text = applyEdits(text, docEdits); version++; return true; },
+	} as any);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'second' });
+	expect(calls[0].code).toEqual([{ path: '/w/HomeViewController.swift', start: swift.indexOf('UILabel!') + 8, end: swift.indexOf('UILabel!') + 8, text: '\n    @IBOutlet weak var second: UILabel!' }]);
+	expect(text).toContain('<outlet property="second" destination="Lb2-01-stu"');
+	await session.onMessage({ type: 'connect', kind: 'action', source: 'Btn-01-xyz', controller: 'Hom-e1-vc1', name: 'save' });
+	expect(calls[1].code[0].text).toContain('@IBAction func save(_ sender: Any) {');
+	found = { files: [] };
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'third' });
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Det-a1-vc2', name: 'third' });
+	expect(errors).toEqual(['The class HomeViewController was not found in the Swift or Objective-C files of the workspace.', 'Set the Class of the view controller in the Identity inspector first.']);
+});

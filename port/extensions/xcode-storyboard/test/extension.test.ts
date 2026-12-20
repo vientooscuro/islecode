@@ -21,7 +21,9 @@ mock.module('vscode', () => ({
 		showErrorMessage: async (message: string) => void errors.push(message),
 	},
 	commands: { registerCommand: (id: string, fn: Function) => ((commands[id] = fn), { dispose() {} }), executeCommand: async (id: string, ...args: unknown[]) => void executed.push([id, ...args]) },
-	workspace: { applyEdit: async () => true, onDidChangeTextDocument: (fn: (event: any) => void) => ((listener = fn), { dispose() {} }) },
+	languages: { createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }) },
+	Disposable: { from: (...items: any[]) => ({ dispose() { items.forEach(item => item.dispose?.()); } }) },
+	workspace: { applyEdit: async () => true, onDidChangeTextDocument: (fn: (event: any) => void) => ((listener = fn), { dispose() {} }), onDidOpenTextDocument: () => ({ dispose() {} }), onDidCloseTextDocument: () => ({ dispose() {} }) },
 }));
 
 const { activate } = await import('../extension.js');
@@ -29,7 +31,7 @@ activate({ subscriptions: [], extensionUri: { path: '/ext' } });
 
 test('registers the editor and the command', () => {
 	expect(Object.keys(registered)).toEqual(['rscode.storyboard']);
-	expect(Object.keys(commands)).toEqual(['rscode.xcodeStoryboard.reopenAsText']);
+	expect(Object.keys(commands).sort()).toEqual(['rscode.xcodeStoryboard.newStoryboard', 'rscode.xcodeStoryboard.newXib', 'rscode.xcodeStoryboard.reopenAsText', 'rscode.xcodeStoryboard.validate']);
 });
 
 test('a document opens in a locked down webview and edits go through a WorkspaceEdit', async () => {

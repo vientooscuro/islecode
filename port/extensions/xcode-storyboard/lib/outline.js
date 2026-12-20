@@ -105,6 +105,7 @@ function sceneOutline(doc, scene) {
 		return {
 			id: entry.id,
 			tag: entry.tag,
+			parent: entry.parent?.id,
 			kind: entry.kind,
 			name: nameOf(entry),
 			cls: uikitName(entry.tag),
