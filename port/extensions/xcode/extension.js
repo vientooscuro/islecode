@@ -48,6 +48,8 @@ exports.activate = async context => {
 	if (process.platform !== 'darwin') {
 		return;
 	}
+	// A crash report opens in its editor in any folder, with or without an Xcode project.
+	context.subscriptions.push(...require('./crash-editor').register(context));
 	await refresh(env);
 	if (env.containers.length === 0) {
 		return;

@@ -65,6 +65,7 @@ export const vscode = {
 		showInformationMessage: async (text: string) => (state.messages.push(text), undefined),
 		showQuickPick: async (items: any[]) => items[0],
 		createOutputChannel: () => ({ appendLine() {}, show() {} }),
+		registerCustomEditorProvider: () => ({ dispose() {} }),
 		withProgress: async (_: unknown, task: (progress: unknown, token: any) => Promise<any>) => task({}, { onCancellationRequested: () => ({ dispose() {} }) }),
 	},
 	languages: { createDiagnosticCollection: () => ({ clear() {}, set(uri: { fsPath: string }, list: any[]) { state.diagnostics.push([uri.fsPath, list]); } }) },

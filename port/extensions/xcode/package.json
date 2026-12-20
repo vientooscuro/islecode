@@ -14,7 +14,8 @@
 	"main": "./extension.js",
 	"activationEvents": [
 		"workspaceContains:**/project.pbxproj",
-		"workspaceContains:**/contents.xcworkspacedata"
+		"workspaceContains:**/contents.xcworkspacedata",
+		"onCustomEditor:rscode.crashReport"
 	],
 	"enabledApiProposals": [
 		"contribTitleBar"
@@ -464,6 +465,18 @@
 					"description": "Issuer ID of the App Store Connect API key."
 				}
 			}
-		}
+		},
+		"customEditors": [
+			{
+				"viewType": "rscode.crashReport",
+				"displayName": "Crash Report",
+				"selector": [
+					{
+						"filenamePattern": "*.ips"
+					}
+				],
+				"priority": "default"
+			}
+		]
 	}
 }
