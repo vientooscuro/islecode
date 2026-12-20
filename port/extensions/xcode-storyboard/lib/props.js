@@ -7,6 +7,7 @@ const { stringProperty } = require('./model');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { addCellSlot } = require('./cell-fields');
+const { editListStyle } = require('./list-content');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
@@ -226,6 +227,7 @@ function readStrategy(node) {
 function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.newSlot || field.newBackButton) return;
+	if (field.listStyle) return field.current;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
@@ -604,6 +606,7 @@ function editControlString(doc, holder, field, value) {
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
+	if (field.listStyle) return editListStyle(doc, entry, coerced, addChild);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);

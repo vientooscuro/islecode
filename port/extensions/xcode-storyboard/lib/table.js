@@ -3,6 +3,7 @@
 // collection. The mode and the collection must change in the same WorkspaceEdit.
 const xml = require('./xml');
 const { idFactory, insertSpec } = require('./scenes');
+const { listConfiguration } = require('./cell-fields');
 const { attr, child, childrenNamed, elements } = xml;
 
 function tableRoot(doc, table) {
@@ -63,6 +64,9 @@ function readRows(doc, table, current) {
 		const id = attr(node, 'id');
 		if (node.name === 'tableViewCell') {
 			if (!id || doc.duplicates?.includes(id)) return { reason: unsupported };
+			if (fromStatic && listConfiguration(node) !== undefined) {
+				return { reason: 'Switch each configured cell to a legacy style such as Subtitle before switching to prototypes.' };
+			}
 			if (fromStatic && elements(node).some(kid => attr(kid, 'key') === 'reuseIdentifier')) return { reason: unsupported };
 			const identifier = attr(node, 'reuseIdentifier');
 			if (fromStatic && identifier?.trim() && names.has(identifier)) return { reason: 'Give each row a unique reuse identifier before switching to prototypes.' };

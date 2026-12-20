@@ -9,6 +9,7 @@ const { editableReference } = require('./model');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
+const { listInspector } = require('./list-content');
 const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
@@ -161,6 +162,7 @@ const VALUES = new Set(['string', 'color', 'fontDescription', 'inset', 'directio
 function additionalFields(doc, entry, declared) {
 	const fields = [];
 	const known = new Map();
+	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	for (const field of declared) {
@@ -259,7 +261,14 @@ function fieldsOf(tag, doc, entry) {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
-	if (entry.tag === 'tableViewCell') sections.splice(1, 0, ...cellSections(doc, entry));
+	if (entry.tag === 'tableViewCell') {
+		const list = listInspector(doc, entry);
+		if (list) {
+			const fields = sections[0].fields.flatMap(field => field.id === 'style' ? list.style ?? [] : field);
+			sections[0] = { ...sections[0], fields };
+		}
+		sections.splice(1, 0, ...(list?.sections ?? cellSections(doc, entry)));
+	}
 	if (entry.kind === 'controller' && doc.kind === 'storyboard') {
 		const bars = simulatedBarSection(entry);
 		if (bars) sections.push(bars);
