@@ -132,8 +132,12 @@ function register(env) {
 	const watchers = ['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata'].map(glob => {
 		const watcher = vscode.workspace.createFileSystemWatcher(glob);
 		watcher.onDidChange(uri => changed(uri.fsPath));
-		watcher.onDidCreate(uri => changed(uri.fsPath));
-		watcher.onDidDelete(uri => changed(uri.fsPath));
+		const membershipChanged = async uri => {
+			await env.refreshProjects(uri);
+			changed(uri.fsPath);
+		};
+		watcher.onDidCreate(membershipChanged);
+		watcher.onDidDelete(membershipChanged);
 		return watcher;
 	});
 

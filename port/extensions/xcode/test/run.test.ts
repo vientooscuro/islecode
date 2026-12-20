@@ -326,6 +326,7 @@ test('the bundled destination item follows Catalyst, scheme changes and a return
 		return { dispose() { changed = undefined; } };
 	}) as any;
 	try {
+		const watcher = require('../ui').watchDestination(env);
 		const bridge = status({ ...vscode, extensions: { getExtension: () => ({ activate: async () => api }) } }, item);
 		bridge.command = 'sweetpad.destinations.select';
 		bridge.text = 'Phone Simulator';
@@ -346,10 +347,14 @@ test('the bundled destination item follows Catalyst, scheme changes and a return
 		state.config['sweetpad.build.destination'] = { id: 'second', type: 'iOSSimulator' };
 		update();
 		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-' + udid };
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
 		state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
 		update();
 		expect(item.text).toBe('$(device-desktop) My Mac');
 		bridge.dispose();
+		watcher.dispose();
 		expect(changed).toBeUndefined();
 		expect(item.dispose).toHaveBeenCalledTimes(1);
 	} finally {

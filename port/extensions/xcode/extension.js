@@ -13,7 +13,9 @@ function createEnvironment(context) {
 	return {
 		context,
 		containers: [],
-		refreshProjects() { return refresh(this); },
+		refreshProjects(uri) {
+			if (!uri || containersFrom([uri.fsPath]).length) return refresh(this);
+		},
 		running: new Set(),
 		get output() {
 			output ??= vscode.window.createOutputChannel('Xcode');
@@ -38,7 +40,15 @@ async function discover(env) {
 }
 
 async function refresh(env) {
-	env.containers = await discover(env);
+	const pending = env.discovery = discover(env);
+	const containers = await pending;
+	if (env.discovery !== pending) return;
+	env.containers = containers;
+	if (containers.length && !env.registered) {
+		env.registered = true;
+		env.waitingForProject.dispose();
+		registerProject(env);
+	}
 	env.destinationChanged?.fire();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
 }
@@ -64,10 +74,20 @@ exports.activate = async context => {
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.selectVersion', () => require('./lib/xcode-version').selectVersion(vscode)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
+	// SweetPad and the debugger can activate us before the first project exists.
+	env.waitingForProject = vscode.workspace.createFileSystemWatcher(`{${ACTIVATION_GLOBS.join(',')}}`, false, true, true);
+	env.waitingForProject.onDidCreate(uri => env.refreshProjects(uri));
+	context.subscriptions.push(
+		env.waitingForProject,
+		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		{ dispose: () => stopAll(env) },
+	);
 	await refresh(env);
-	if (env.containers.length === 0) {
-		return api;
-	}
+	return api;
+};
+
+function registerProject(env) {
+	const { context } = env;
 	for (const name of COMMANDS) {
 		// The modules load on first use.
 		context.subscriptions.push(vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => require('./commands')[name](env, ...args)));
@@ -78,7 +98,7 @@ exports.activate = async context => {
 	};
 	context.subscriptions.push(
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
-		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		require('./ui').watchDestination(env),
 		...require('./testing').register(env),
 		...require('./diagnostics-commands').register(env),
 		...require('./distribution').register(env),
@@ -89,12 +109,11 @@ exports.activate = async context => {
 		...require('./targets').register(env),
 		...require('./schemes-commands').register(env),
 		...require('./signing').register(env),
-		{ dispose: () => stopAll(env) },
 	);
-	return api;
-};
+}
 
 function stopAll(env) {
+	env.discovery = undefined;
 	env.destinationChanged?.dispose();
 	for (const controller of env.running) {
 		controller.abort();

@@ -94,6 +94,27 @@ async function pickDestination(signal, env, scheme, compatible) {
 	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: scheme }))?.destination;
 }
 
+function matchesPrevious(stored, current) {
+	return stored.previous === current?.id && stored.previousType === current?.type;
+}
+
+function watchDestination(env) {
+	const state = env.context.workspaceState;
+	const invalidate = () => {
+		const stored = state?.get(KEY('macDestination'));
+		if (stored && !matchesPrevious(stored, settingsSelection().destination)) {
+			// Returning to the old simulator must not revive the intervening Mac choice.
+			state.update(KEY('macDestination'), undefined).then(undefined, error => env.output.appendLine(error.message));
+		}
+	};
+	invalidate();
+	return vscode.workspace.onDidChangeConfiguration(event => {
+		if (!event.affectsConfiguration('sweetpad.build')) return;
+		invalidate();
+		env.destinationChanged?.fire();
+	});
+}
+
 // SweetPad cannot represent the Catalyst variant. An explicit choice applies to this scheme
 // only, until the user selects another destination in SweetPad or supplies a launch override.
 function selectedMac(env, scheme) {
@@ -101,7 +122,7 @@ function selectedMac(env, scheme) {
 	const state = env.context.workspaceState;
 	const name = scheme ?? settings.scheme ?? state?.get(KEY('scheme'));
 	const stored = state?.get(KEY('macDestination'));
-	if (stored && stored.scheme === name && stored.previous === settings.destination?.id && stored.previousType === settings.destination?.type) {
+	if (stored && stored.scheme === name && matchesPrevious(stored, settings.destination)) {
 		return stored.destination;
 	}
 	const value = selection.normalizeDestination(settings.destination);
@@ -136,21 +157,25 @@ async function selectDestination(env, delegate) {
 	}
 }
 
+// Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
+function currentSelection(env, container = { schemes: [], configurations: [] }, overrides) {
+	const state = env.context.workspaceState;
+	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
+	const settings = settingsSelection(overrides);
+	const chosen = selection.pick({ settings, remembered, container });
+	if (overrides?.destination) return chosen;
+	const mac = selectedMac(env, chosen.scheme);
+	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered, container }) : chosen;
+}
+
 /**
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
 async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination }) {
 	const state = env.context.workspaceState;
-	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
 	const info = await listContainer(env, signal);
-	const choose = () => {
-		const settings = settingsSelection(overrides);
-		const values = { ...remembered, scheme: state.get(KEY('scheme')), destination: state.get(KEY('destination')) };
-		const first = selection.pick({ settings, remembered: values, container: info });
-		if (!overrides?.destination) settings.destination = selectedMac(env, first.scheme) ?? settings.destination;
-		return selection.pick({ settings, remembered: values, container: info });
-	};
+	const choose = () => currentSelection(env, info, overrides);
 	let chosen = choose();
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
@@ -183,4 +208,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, resolveSelection, selectedMac, selectDestination, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectDestination, watchDestination, derivedDataPath, tool };

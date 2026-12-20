@@ -34,6 +34,38 @@ test('an empty window can create projects, choose Xcode and monitor apps', async
 	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
 });
 
+test('an early status subscription follows the first project and registers commands only once', async () => {
+	setPlatform('darwin');
+	state.found = [];
+	const workspace = vscode.workspace as any;
+	const previous = workspace.createFileSystemWatcher;
+	let created: any;
+	workspace.createFileSystemWatcher = (glob: string) => {
+		const watcher = previous(glob);
+		if (!created) watcher.onDidCreate = (fn: any) => { created = fn; };
+		return watcher;
+	};
+	const ctx = context();
+	const changes: any[] = [];
+	try {
+		const api = await require('../extension').activate(ctx);
+		ctx.subscriptions.push(api.observeDestination((item: any) => changes.push(item)));
+		expect(changes).toEqual([undefined]);
+		expect(registered.has('rscode.xcode.chooseDestination')).toBe(false);
+		const project = { fsPath: '/w/App.xcodeproj/project.pbxproj' };
+		state.found = [project];
+		await Promise.all([created(project), created(project)]);
+		expect(contextKeys.get('rscode.xcode.active')).toBe(true);
+		expect(changes.at(-1)).toEqual({ mac: undefined });
+		expect(registered.has('rscode.xcode.chooseDestination')).toBe(true);
+		expect(debugProviders).toHaveLength(1);
+		expect(state.controllers).toHaveLength(1);
+	} finally {
+		workspace.createFileSystemWatcher = previous;
+		for (const item of ctx.subscriptions) item?.dispose();
+	}
+});
+
 test('active with a project: key true, commands and a dynamic debug provider', async () => {
 	setPlatform('darwin');
 	const { activate } = require('../extension');
