@@ -32,7 +32,7 @@ mock.module('vscode', () => ({
 		isTrusted: true,
 		applyEdit: async () => true,
 		onDidChangeTextDocument: (fn: (event: any) => void) => ((listener = fn), { dispose() {} }),
-		getWorkspaceFolder: () => ({}),
+		workspaceFolders: [{ uri: { fsPath: join(import.meta.dir, 'fixtures') } }],
 		fs: {
 			readDirectory: async (uri: any) => (uri.path.endsWith('versioned.xcdatamodeld') ? [['Shop.xcdatamodel', 2], ['Shop 2.xcdatamodel', 2], ['Shop 3.xcdatamodel', 2], ['.xccurrentversion', 1]] : [['Simple.xcdatamodel', 2], ['.xccurrentversion', 1]]),
 			readFile: async (uri: any) => readFileSync(uri.path),

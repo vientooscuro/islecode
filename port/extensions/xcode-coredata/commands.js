@@ -70,6 +70,14 @@ async function versionInfo(contentsUri) {
 	return { names, current: names.includes(current) ? current : names[0], active: name, versioned: true, model: path.posix.basename(models.path) };
 }
 
+/** A folder this extension writes into must be in a workspace folder, symlinks resolved. */
+async function requireInside(uri, what) {
+	const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
+	if (uri.scheme !== 'file' || !(await lib('paths').insideWorkspace(uri.fsPath, folders))) {
+		throw new Error(`${what} must be inside a workspace folder.`);
+	}
+}
+
 function requireTrust(action) {
 	if (!vscode.workspace.isTrusted) {
 		throw new Error(`${action} runs Xcode's tools or writes files, so it needs a trusted workspace.`);
@@ -134,9 +142,11 @@ async function newModel(context, arg) {
 		const { newModelFiles, isModelName } = lib('new-model');
 		let folder = toUri(arg);
 		folder ??= vscode.workspace.workspaceFolders?.[0]?.uri;
-		if (!folder || folder.scheme !== 'file' || !vscode.workspace.getWorkspaceFolder(folder)) {
+		if (!folder) {
 			throw new Error('Choose a folder inside the workspace.');
 		}
+		requireTrust('Creating a model');
+		await requireInside(folder, 'The folder');
 		const name = await vscode.window.showInputBox({ title: 'New Core Data Model', prompt: 'Model name', value: 'Model', validateInput: value => (isModelName(value) ? undefined : 'Use letters, digits, spaces, dashes and underscores, starting with a letter or underscore.') });
 		if (name === undefined) {
 			return;
@@ -191,6 +201,8 @@ async function addVersion(context, arg) {
 		if (!models) {
 			throw new Error('Versions need a .xcdatamodeld folder.');
 		}
+		requireTrust('Adding a version');
+		await requireInside(models, 'The model folder');
 		const info = await versionInfo(uri);
 		const suggestion = versions.nextVersionName(info.names, active).replace(/\.xcdatamodel$/, '');
 		const typed = await vscode.window.showInputBox({ title: 'Add Model Version', prompt: `Name of the new version, based on ${active.replace(/\.xcdatamodel$/, '')}`, value: suggestion, validateInput: value => (versions.isVersionName(`${value}.xcdatamodel`) && !info.names.includes(`${value}.xcdatamodel`) ? undefined : 'Use a name that is not taken, without slashes.') });
@@ -225,6 +237,8 @@ async function setCurrentVersion(context, arg) {
 		if (!models) {
 			throw new Error('Versions need a .xcdatamodeld folder.');
 		}
+		requireTrust('Changing the current version');
+		await requireInside(models, 'The model folder');
 		const file = vscode.Uri.joinPath(models, '.xccurrentversion');
 		const change = new vscode.WorkspaceEdit();
 		if (await exists(file)) {
@@ -326,9 +340,7 @@ async function generateSubclasses(context, arg) {
 		if (!target) {
 			return;
 		}
-		if (!vscode.workspace.getWorkspaceFolder(target)) {
-			throw new Error('Choose a folder inside the workspace.');
-		}
+		await requireInside(target, 'The folder');
 		const files = picks.flatMap(pick => generateEntity(model, pick.label, { language, modelName }));
 		const existing = [];
 		for (const file of files) {

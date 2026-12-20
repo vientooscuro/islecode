@@ -23,7 +23,7 @@ function swiftAttributeType(a) {
 		return SWIFT_SCALARS[a.attributeType];
 	}
 	if (a.attributeType === 'Transformable') {
-		return `${a.customClassName || 'NSObject'}?`;
+		return `${a.customClassName && SAFE_TYPE.test(a.customClassName) ? a.customClassName : 'NSObject'}?`;
 	}
 	return `${SWIFT_OBJECTS[a.attributeType] ?? 'NSObject'}?`;
 }
@@ -34,7 +34,24 @@ const destinationClass = (model, name) => {
 	return represented ? classOf(represented) : 'NSManagedObject';
 };
 
-const header = (file, model) => `//\n//  ${file}\n//\n//  Generated from the Core Data model${model ? ` ${model}` : ''}.\n//\n`;
+// A model file is untrusted: a name that is not an identifier would end the comment or the declaration it is written into.
+const SAFE_LABEL = /^[A-Za-z0-9_ .-]{1,80}$/;
+const SAFE_TYPE = /^[A-Za-z_\[][A-Za-z0-9_.<>,:?\[\] ]{0,100}$/;
+const header = (file, model) => `//\n//  ${file}\n//\n//  Generated from the Core Data model${model && SAFE_LABEL.test(model) ? ` ${model}` : ''}.\n//\n`;
+
+function checkNames(entity, model) {
+	const names = [entity.name, classOf(entity.attrs.representedClassName ?? ''), ...entity.attributes.map(item => item.name), ...entity.relationships.map(item => item.name)];
+	for (const relationship of entity.relationships) {
+		names.push(classOf(model.entities.find(item => item.name === relationship.attrs.destinationEntity)?.attrs.representedClassName ?? 'NSManagedObject'));
+	}
+	if (entity.attrs.parentEntity) {
+		names.push(classOf(model.entities.find(item => item.name === entity.attrs.parentEntity)?.attrs.representedClassName ?? 'NSManagedObject'));
+	}
+	const bad = names.find(name => !IDENTIFIER.test(name));
+	if (bad !== undefined) {
+		throw new Error(`"${bad.slice(0, 40)}" is not a name Swift or Objective-C can declare; fix it in the model first.`);
+	}
+}
 
 function swiftProperties(model, entity, modelName) {
 	const className = classOf(entity.attrs.representedClassName);
@@ -190,6 +207,7 @@ function generateEntity(model, name, { language, modelName, parts }) {
 	if (!IDENTIFIER.test(className)) {
 		throw new Error(`"${className}" is not a class name.`);
 	}
+	checkNames(entity, model);
 	const kind = entity.attrs.codeGenerationType ?? 'none';
 	const withClass = parts ? parts === 'both' : kind !== 'category';
 	if (language === 'Objective-C') {
