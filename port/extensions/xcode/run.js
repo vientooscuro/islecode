@@ -37,7 +37,22 @@ async function choose(env, runner, signal) {
 	return { ...chosen, destination: simctl.toDestination(simulator) };
 }
 
-async function launch({ runner, container, selection, cwd, signal, options }) {
+// The Xcode output gets every line; the extensions observing app output (api.js::observeAppOutput) get them too.
+function forward(listeners, log, line) {
+	if (!listeners) return log;
+	return text => {
+		log(text);
+		if (!listeners.size) return;
+		const event = { ...line, text };
+		for (const listener of listeners) {
+			try {
+				listener(event);
+			} catch {}
+		}
+	};
+}
+
+async function launch({ runner, container, selection, cwd, signal, options, appOutput }) {
 	const { app, udid, launchOptions, args } = await prepareSimulatorApp({
 		runner, container, selection, cwd, signal, diagnostics: options, log: runner.log,
 		onBuildSettings(text) {
@@ -53,8 +68,11 @@ async function launch({ runner, container, selection, cwd, signal, options }) {
 	// Avoid the build runner here: it logs arguments (possibly private) and retries on a build database lock.
 	signal.throwIfAborted();
 	runner.log('Running ' + app.bundleId + ' on ' + selection.destination.name);
+	const listeners = appOutput?.();
 	const result = await exec.run(ui.tool('xcrun'), simctl.runArgs(udid, app.bundleId, args), {
-		...launchOptions, stopSignal: 'SIGINT', onStdout: runner.log, onStderr: runner.log,
+		...launchOptions, stopSignal: 'SIGINT',
+		onStdout: forward(listeners, runner.log, { udid, bundleId: app.bundleId, stream: 'stdout' }),
+		onStderr: forward(listeners, runner.log, { udid, bundleId: app.bundleId, stream: 'stderr' }),
 	});
 	if (!result.aborted && result.code !== 0) throw new Error('The simulator run failed. See the Xcode output.');
 }
@@ -77,7 +95,7 @@ async function runSelected(env, { cwd, container, scheme, initial, optionsFor, b
 		await use.ready(signal);
 		env.output.show(true);
 		if (build.get('args')?.length) runner.log('Run with diagnostics uses the simulator build settings and ignores sweetpad.build.args.');
-		await launch({ runner, container, selection, cwd, signal, options });
+		await launch({ runner, container, selection, cwd, signal, options, appOutput: () => env.appOutput });
 	} finally {
 		simulators.delete(udid);
 	}

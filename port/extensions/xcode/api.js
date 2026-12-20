@@ -21,6 +21,15 @@ exports.create = env => ({
 		update();
 		return selection;
 	},
+	/**
+	 * Lines a simulator Run prints, as { udid, bundleId, stream: 'stdout'|'stderr', text }. A Run that starts while no
+	 * extension has ever observed passes its lines to the Xcode output alone (run.js::forward).
+	 */
+	observeAppOutput(listener) {
+		const listeners = env.appOutput ??= new Set();
+		listeners.add(listener);
+		return { dispose: () => void listeners.delete(listener) };
+	},
 	/** Resolves true when the workspace is trusted (asks otherwise). */
 	requireTrust: () => require('./ui').requireTrust(),
 	/**
