@@ -91,35 +91,55 @@ function itemsOf(doc, name, screen) {
 }
 
 /**
- * Renders a document. Options: text, fileName (`Main.storyboard`), root (scratch folder), simName (base name of our
- * simulator), dark, scale, orientation, signal, only (scene ids). Resolves with { scenes: { id: { png: Buffer, size,
- * frames, class, error } }, issues, screen }. A scene that could not be instantiated has `error`.
+ * Renders documents in one launch of the host. `docs` is [{ key, text, fileName }]; options: root (scratch folder),
+ * simName, dark, scale, orientation, deviceId, signal. Resolves with { results: { key: { scenes: { id: { png: Buffer, size,
+ * frames, class, error } }, issues, screen } }, udid }. A document that cannot be prepared or compiled has `error`.
  */
-async function render({ text, fileName, root, simName = process.env.RSCODE_STORYBOARD_SIM_NAME ?? 'RSCode Storyboard', dark = false, scale = 2, orientation, deviceId, signal, only }) {
-	const { text: prepared, doc } = prepareForRender(text);
-	if (!doc.supported) {
-		throw new Error('Only UIKit documents can be rendered.');
-	}
-	const screen = screenOf(deviceId ?? doc.device?.id, orientation ?? doc.device?.orientation);
-	const name = path.basename(fileName).replace(/\.(storyboard|xib)$/, '').replace(/[^\w.-]/g, '_') || 'Document';
-	let items = itemsOf(doc, name, screen);
-	if (only) {
-		items = items.filter(item => only.includes(item.id));
-	}
-	if (items.length === 0) {
-		return { scenes: {}, issues: [], screen };
-	}
+async function renderBatch({ docs, root, simName = process.env.RSCODE_STORYBOARD_SIM_NAME ?? 'RSCode Storyboard', dark = false, scale = 2, orientation, deviceId, signal, only }) {
 	await fs.mkdir(root, { recursive: true });
 	const work = await fs.mkdtemp(path.join(root, 'render-'));
 	try {
-		const source = path.join(work, `${name}.${doc.kind === 'storyboard' ? 'storyboard' : 'xib'}`);
-		await fs.writeFile(source, prepared);
 		const bundleDir = path.join(work, 'bundle');
 		await fs.mkdir(bundleDir);
-		const out = path.join(bundleDir, `${name}.${doc.kind === 'storyboard' ? 'storyboardc' : 'nib'}`);
-		const compiled = await compile(source, out, { signal });
-		if (!compiled.ok) {
-			throw new Error(`ibtool could not compile the document: ${compiled.issues.find(i => i.severity === 'error')?.message ?? compiled.stderr}`);
+		const results = {};
+		const items = [];
+		const owner = new Map();
+		let screen;
+		for (const [index, entry] of docs.entries()) {
+			let prepared;
+			try {
+				prepared = prepareForRender(entry.text);
+			} catch (caught) {
+				results[entry.key] = { scenes: {}, issues: [], error: caught.message };
+				continue;
+			}
+			const { doc, text } = prepared;
+			if (!doc.supported) {
+				results[entry.key] = { scenes: {}, issues: [], error: 'Only UIKit documents can be rendered.' };
+				continue;
+			}
+			const own = screenOf(deviceId ?? doc.device?.id, orientation ?? doc.device?.orientation);
+			screen ??= own;
+			const name = `d${index}`;
+			const ext = doc.kind === 'storyboard' ? 'storyboard' : 'xib';
+			const source = path.join(work, `${name}.${ext}`);
+			await fs.writeFile(source, text);
+			const compiled = await compile(source, path.join(bundleDir, `${name}.${doc.kind === 'storyboard' ? 'storyboardc' : 'nib'}`), { signal });
+			results[entry.key] = { scenes: {}, issues: compiled.issues, screen: own };
+			if (!compiled.ok) {
+				results[entry.key].error = `ibtool could not compile the document: ${compiled.issues.find(i => i.severity === 'error')?.message ?? compiled.stderr}`;
+				continue;
+			}
+			for (const item of itemsOf(doc, name, own)) {
+				if (!only || only.includes(item.id)) {
+					const id = `${index}_${item.id}`;
+					owner.set(id, [entry.key, item.id]);
+					items.push({ ...item, id });
+				}
+			}
+		}
+		if (items.length === 0) {
+			return { results, udid: undefined };
 		}
 		const host = await ensureHost(root, { signal });
 		const udid = await simulator.ensureBooted({ name: `${simName} ${screen.name}`, type: screen.type, signal });
@@ -138,14 +158,26 @@ async function render({ text, fileName, root, simName = process.env.RSCODE_STORY
 		} catch {
 			throw new Error(`The render host did not answer (exit ${launched.code}): ${(launched.stderr || launched.stdout).trim().slice(-400)}`);
 		}
-		const scenes = {};
 		for (const [id, scene] of Object.entries(result.scenes ?? {})) {
-			scenes[id] = scene.error ? { error: String(scene.error) } : { png: await fs.readFile(path.join(outDir, path.basename(String(scene.image)))), size: scene.size, frames: scene.frames, class: scene.class };
+			const [key, sceneId] = owner.get(id) ?? [];
+			if (key !== undefined) {
+				results[key].scenes[sceneId] = scene.error ? { error: String(scene.error) } : { png: await fs.readFile(path.join(outDir, path.basename(String(scene.image)))), size: scene.size, frames: scene.frames, class: scene.class };
+			}
 		}
-		return { scenes, issues: compiled.issues, screen, scale: result.scale, udid };
+		return { results, udid, scale: result.scale };
 	} finally {
 		await fs.rm(work, { recursive: true, force: true });
 	}
 }
 
-module.exports = { render, ensureHost, itemsOf, BUNDLE_ID };
+/** Renders one document: the same as a batch of one. Throws when the document cannot be rendered. */
+async function render({ text, fileName, ...options }) {
+	const { results, udid, scale } = await renderBatch({ docs: [{ key: 'doc', text, fileName }], ...options });
+	const one = results.doc;
+	if (one.error) {
+		throw new Error(one.error);
+	}
+	return { scenes: one.scenes, issues: one.issues, screen: one.screen, scale, udid };
+}
+
+module.exports = { render, renderBatch, ensureHost, itemsOf, BUNDLE_ID };

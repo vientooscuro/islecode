@@ -113,9 +113,31 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 			if let id = current.restorationIdentifier, id.hasPrefix("rsc_") {
 				let f = current.frame
 				let a = current.convert(current.bounds, to: window)
-				frames[String(id.dropFirst(4))] = ["f": [f.minX, f.minY, f.width, f.height], "a": [a.minX, a.minY, a.width, a.height], "class": String(describing: type(of: current))]
+				frames[String(id.dropFirst(4))] = ["f": [f.minX, f.minY, f.width, f.height], "a": [a.minX, a.minY, a.width, a.height], "class": String(describing: type(of: current)), "p": properties(current)]
 			}
 			stack.append(contentsOf: current.subviews)
 		}
+	}
+
+	private func rgba(_ color: UIColor?, _ view: UIView) -> [Double]? {
+		guard let color else { return nil }
+		var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+		color.resolvedColor(with: view.traitCollection).getRed(&r, green: &g, blue: &b, alpha: &a)
+		return [Double(r), Double(g), Double(b), Double(a)]
+	}
+
+	// The properties an edit can change, as the running object has them.
+	private func properties(_ view: UIView) -> [String: Any] {
+		var p: [String: Any] = ["alpha": view.alpha, "hidden": view.isHidden, "tag": view.tag, "ambiguous": view.hasAmbiguousLayout, "cornerRadius": view.layer.cornerRadius, "userInteraction": view.isUserInteractionEnabled]
+		if let bg = rgba(view.backgroundColor, view) { p["bg"] = bg }
+		if let label = view.accessibilityLabel { p["accLabel"] = label }
+		if let identifier = view.accessibilityIdentifier { p["accId"] = identifier }
+		if let l = view as? UILabel { p["text"] = l.text ?? ""; p["lines"] = l.numberOfLines; p["align"] = l.textAlignment.rawValue; p["fontSize"] = l.font.pointSize; p["fontName"] = l.font.fontName; if let c = rgba(l.textColor, view) { p["textColor"] = c } }
+		if let b = view as? UIButton { p["title"] = b.configuration?.title ?? b.title(for: .normal) ?? ""; p["enabled"] = b.isEnabled }
+		if let s = view as? UIStackView { p["axis"] = s.axis.rawValue; p["spacing"] = s.spacing; p["distribution"] = s.distribution.rawValue; p["alignment"] = s.alignment.rawValue }
+		if let s = view as? UISwitch { p["on"] = s.isOn }
+		if let t = view as? UITextField { p["text"] = t.text ?? ""; p["placeholder"] = t.placeholder ?? ""; p["border"] = t.borderStyle.rawValue }
+		if let t = view as? UITableView { p["style"] = t.style.rawValue; p["separator"] = t.separatorStyle.rawValue }
+		return p
 	}
 }
