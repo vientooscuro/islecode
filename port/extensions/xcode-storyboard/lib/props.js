@@ -16,6 +16,7 @@ const { readModifier, editKeyCommand } = require('./key-commands');
 const { readSplit, editSplit } = require('./split-controller');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
+const { autoshrinkMode, editAutoshrink } = require('./text-sizing');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
 const { textValue } = richText;
@@ -226,6 +227,7 @@ function readStrategy(node) {
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
 	const el = entry.el;
+	if (field.id === 'autoshrink') return autoshrinkMode(el);
 	if (field.newSlot || field.newBackButton) return;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
@@ -655,7 +657,7 @@ function editsFor(doc, entry, field, coerced) {
 		if (byKey(holder, field.childText)) throw new Error('This text contains other objects.');
 		return addChild(doc, holder, { name: 'string', attrs: [['key', field.childText]], text: coerced });
 	}
-	const clear = !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
+	const clear = field.omitDefault && coerced === field.def || !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
 	if (field.imageEdit || (imageField(field) && !field.additional && field.type === 'string')) {
 		const pair = pairedIndicator(doc, holder, field, coerced);
 		if (pair) return pair;
@@ -810,6 +812,7 @@ function setField(doc, entry, fieldId, value) {
 	if (!field) {
 		throw new Error('This object has no such property.');
 	}
+	if (field.id === 'autoshrink' || field.limitMode) return editAutoshrink(doc, entry.el, field, coerce(field, value));
 	if (unchanged(value, readField(doc, entry, field))) return [];
 	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
 	checkRelated(doc, entry, field, value, coerced);

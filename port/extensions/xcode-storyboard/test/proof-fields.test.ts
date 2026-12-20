@@ -18,7 +18,7 @@ const CASES: [string, string, unknown][] = [
 	['Ttl-lb-001', 'textAlignment', 'center'],
 	['Ttl-lb-001', 'numberOfLines', 0],
 	['Ttl-lb-001', 'lineBreakMode', 'wordWrap'],
-	['Ttl-lb-001', 'adjustsFontSizeToFit', true],
+	['Ttl-lb-001', 'autoshrink', 'minimumScale'],
 	['Ttl-lb-001', 'alpha', 0.5],
 	['Ttl-lb-001', 'hidden', true],
 	['Ttl-lb-001', 'tag', 7],

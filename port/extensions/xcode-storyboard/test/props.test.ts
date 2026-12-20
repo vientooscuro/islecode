@@ -30,7 +30,7 @@ test('a new attribute lands before id, a controller one before sceneMemberID', (
 });
 
 test('booleans are YES or NO, and a default that is not written stays unwritten', () => {
-	expect(lineOf(edit('Ttl-lb-001', 'adjustsFontSizeToFit', true), 'Ttl-lb-001')).toContain('adjustsFontSizeToFit="YES"');
+	expect(lineOf(edit('Ttl-lb-001', 'highlighted', true), 'Ttl-lb-001')).toContain('highlighted="YES"');
 	expect(edit('Btn-01-xyz', 'userInteractionEnabled', true)).toBe(text);
 	expect(lineOf(edit('Btn-01-xyz', 'userInteractionEnabled', false), 'Btn-01-xyz')).toContain('userInteractionEnabled="NO"');
 	expect(lineOf(edit('Btn-01-xyz', 'hidden', true), 'Btn-01-xyz')).toContain('hidden="YES"');
