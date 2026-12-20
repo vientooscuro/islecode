@@ -66,10 +66,12 @@ test('a paused app is evaluated on the main thread and left paused', async () =>
 	expect(session.calls.some(call => call.startsWith('77:'))).toBe(true);
 });
 
-test('a running app is paused, evaluated and resumed; a missing kit is loaded after asking', async () => {
-	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '(const char *) $2 = 0x0000000100000020 "/tmp/rsh-2/hierarchy.json"'], false);
-	const result = await dumpThroughDebugger(session, '/tmp/rsh-2', { loadKit: async () => '/s/kit.dylib', wait: async () => {} });
+test('a running app is paused only to load the kit and ask; the dump runs after it continues', async () => {
+	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '(int) $2 = 1'], false);
+	const waited: string[] = [];
+	const result = await dumpThroughDebugger(session, '/tmp/rsh-2', { loadKit: async () => '/s/kit.dylib', wait: async () => {}, waitForFile: async (file: string) => (waited.push(file), file) });
 	expect(result.file).toBe('/tmp/rsh-2/hierarchy.json');
+	expect(waited).toEqual(['/tmp/rsh-2/hierarchy.json']);
 	expect(session.calls.filter(call => call === 'pause' || call === 'continue')).toEqual(['pause', 'continue']);
 });
 

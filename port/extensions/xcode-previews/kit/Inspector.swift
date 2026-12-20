@@ -20,6 +20,14 @@ import UIKit
     UnsafePointer(strdup(RSInspectorEntry.dump(to: String(cString: path))))
 }
 
+/// For a running app: the debugger pauses it only long enough to call this, then lets it go; the dump runs on the main
+/// run loop at a point where UIKit is consistent. The answer arrives as hierarchy.json in `path`.
+@_cdecl("RSInspectorRequest") public func inspectorRequest(_ path: UnsafePointer<CChar>) -> Int32 {
+    let folder = String(cString: path)
+    DispatchQueue.main.async { _ = RSInspectorEntry.dump(to: folder) }
+    return 1
+}
+
 enum RSInspectorEntry {
     /// Writes hierarchy.json and the images into `path`; returns the JSON file's path, or "error:..." text.
     static func dump(to path: String) -> String {

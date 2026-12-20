@@ -16,6 +16,7 @@ function assertPath(value) {
 // RTLD_DEFAULT is -2 on Darwin. Symbols without debug info need their types cast.
 const loadedExpression = () => lldb('-- (int)((void *)dlsym((void *)-2, "RSInspectorDump") != 0)');
 const dlopenExpression = dylib => lldb(`-- (void *)dlopen("${assertPath(dylib)}", 2)`);
+const requestExpression = dir => lldb(`-- (int)RSInspectorRequest("${assertPath(dir)}")`);
 const dumpExpression = dir => lldb(`-- (const char *)RSInspectorDump("${assertPath(dir)}")`);
 
 /** The last integer of lldb's "(int) $0 = 1" style answer. */
@@ -49,7 +50,7 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 	if (!frame) {
 		throw new Error('The app did not stop in time.');
 	}
-	return { frameId: frame.id, resume: paused ? () => session.customRequest('continue', { threadId: main.id }).catch(() => {}) : async () => {} };
+	return { frameId: frame.id, paused, resume: paused ? () => session.customRequest('continue', { threadId: main.id }).catch(() => {}) : async () => {} };
 }
 
 async function evaluate(session, frameId, expression) {
@@ -61,8 +62,9 @@ async function evaluate(session, frameId, expression) {
  * Writes the hierarchy of the debugged app into `dir`. `loadKit` is asked once when the library is missing and returns
  * the dylib path to load, or undefined when the user declines.
  */
-async function dumpThroughDebugger(session, dir, { loadKit, ...options } = {}) {
-	const { frameId, resume } = await enterMainThread(session, options);
+async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFor, ...options } = {}) {
+	const { frameId, resume, paused } = await enterMainThread(session, options);
+	let resumed = false;
 	try {
 		if (resultNumber(await evaluate(session, frameId, loadedExpression())) !== 1) {
 			const dylib = await loadKit?.();
@@ -73,6 +75,15 @@ async function dumpThroughDebugger(session, dir, { loadKit, ...options } = {}) {
 				throw new Error('The debugger could not load the inspector library into the app.');
 			}
 		}
+		if (paused) {
+			// We stopped it at an arbitrary point: let the app read itself at a safe one.
+			if (resultNumber(await evaluate(session, frameId, requestExpression(dir))) !== 1) {
+				throw new Error('The inspector did not accept the request.');
+			}
+			await resume();
+			resumed = true;
+			return { file: await waitForFile(`${dir}/hierarchy.json`) };
+		}
 		const answer = (await evaluate(session, frameId, dumpExpression(dir))).trim();
 		const file = /"(\/[^"]+hierarchy\.json)"/.exec(answer)?.[1];
 		if (!file) {
@@ -80,8 +91,21 @@ async function dumpThroughDebugger(session, dir, { loadKit, ...options } = {}) {
 		}
 		return { file };
 	} finally {
-		await resume();
+		if (!resumed) {
+			await resume();
+		}
 	}
 }
 
-module.exports = { dumpThroughDebugger, enterMainThread, loadedExpression, dlopenExpression, dumpExpression, resultNumber, assertPath };
+async function waitFor(file, { timeoutMs = 15_000 } = {}) {
+	const fs = require('node:fs');
+	for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
+		if (fs.existsSync(file)) {
+			return file;
+		}
+		await new Promise(resolve => setTimeout(resolve, 100));
+	}
+	throw new Error('The app did not write its view hierarchy in time.');
+}
+
+module.exports = { dumpThroughDebugger, requestExpression, enterMainThread, loadedExpression, dlopenExpression, dumpExpression, resultNumber, assertPath };
