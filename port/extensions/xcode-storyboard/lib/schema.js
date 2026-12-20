@@ -660,4 +660,26 @@ const UIKIT_NAMES = {
 const uikitName = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].uikit : Object.hasOwn(UIKIT_NAMES, tag) ? UIKIT_NAMES[tag] : `${tag[0].toUpperCase()}${tag.slice(1)}`;
 const labelOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].label : tag === 'tableViewCellContentView' ? 'Content View' : tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
 
-module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES };
+// IB drops unsupported properties on --write even when --compile accepts them. Only offer values retained
+// inside a size-class variation and reuse the base field's validation and display type.
+const VARYING = new Set([
+	'hidden', 'preservesSuperviewLayoutMargins', 'insetsLayoutMarginsFromSafeArea', 'layoutMarginsFollowReadableWidth', 'layoutMargins',
+	'backgroundColor', 'tintColor', 'font', 'textColor', 'highlightedColor', 'shadowColor', 'background', 'disabledBackground',
+	'image', 'highlightedImage', 'minimumValueImage', 'maximumValueImage', 'minimumTrackTintColor', 'maximumTrackTintColor',
+	'thumbTintColor', 'onTintColor', 'selectedSegmentTintColor', 'currentPageIndicatorTintColor', 'pageIndicatorTintColor',
+	'trackImage', 'progressImage', 'progressTintColor', 'trackTintColor', 'color', 'separatorColor', 'barTintColor',
+	'alignment', 'axis', 'baselineRelativeArrangement', 'distribution', 'spacing',
+]);
+const VARYING_BY_CLASS = new Map();
+function varyingFields(tag) {
+	const cls = classOf(tag);
+	if (!cls) return [];
+	if (!VARYING_BY_CLASS.has(cls)) {
+		const fields = cls.sections.flatMap(section => section.fields);
+		if (cls.sections.includes(VIEW[0])) fields.push(...SIZE_FIELDS);
+		VARYING_BY_CLASS.set(cls, fields.filter(field => VARYING.has(field.id) && !field.under && !field.state));
+	}
+	return VARYING_BY_CLASS.get(cls);
+}
+
+module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, varyingFields };

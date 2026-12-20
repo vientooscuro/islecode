@@ -52,7 +52,7 @@ function addHolder(doc, el, field, value, kids) {
 }
 
 function actualImage(el, field) {
-	if (el && field.attr && /(?:^image|Image)$/.test(field.attr) && attr(el, field.attr) === undefined) {
+	if (el && field.attr && /(?:^image|Image|^background|^disabledBackground)$/.test(field.attr) && attr(el, field.attr) === undefined) {
 		const ref = byKey(el, field.attr);
 		if (ref?.name === 'imageReference') return ref;
 	}
@@ -323,7 +323,14 @@ const LATE = ['userDefinedRuntimeAttributes', 'connections', 'variation', 'const
 
 function addChild(doc, parent, spec) {
 	const kids = xml.elements(parent);
-	const at = kids.findIndex(kid => LATE.includes(kid.name));
+	if (spec.name === 'variation' && !parent.self && !doc.text.slice(parent.oe, parent.cs).includes('\n')) {
+		return [{ start: parent.cs, end: parent.cs, text: xml.render(spec, '') }];
+	}
+	if (!kids.length && !parent.self && doc.text.slice(parent.oe, parent.cs).trim()) {
+		// The XML helper replaces an empty element's contents. Keep a standalone comment or instruction.
+		return [{ start: parent.cs, end: parent.cs, text: xml.render(spec, '') }];
+	}
+	const at = spec.name === 'variation' ? -1 : kids.findIndex(kid => LATE.includes(kid.name));
 	if (at !== -1 && xml.indentOf(doc.text, kids[at]) === undefined) {
 		return [{ start: kids[at].s, end: kids[at].s, text: xml.render(spec, '') }];
 	}
@@ -437,6 +444,17 @@ function editEffect(doc, el, field, style) {
 	return [{ start: blur.s, end: blur.e, text: `<vibrancyEffect style="${xml.encode(style)}">${doc.text.slice(blur.s, blur.e)}</vibrancyEffect>` }];
 }
 
+/** A keyed child and any document resources it requires, for base properties and size-class overrides alike. */
+function propertyElement(doc, field, coerced) {
+	if (field.type === 'color') {
+		const edits = coerced.kind === 'system' ? [...ensureSystemColor(doc, coerced.name), ...ensureCapability(doc)] : [];
+		return { spec: colorSpec(field.key, coerced), edits };
+	}
+	if (field.type === 'font') return { spec: fontSpec(field.key, coerced), edits: [] };
+	const sides = Object.entries(insetKeys(field)).map(([key, side]) => [key, ibNumber(coerced[side])]);
+	return { spec: { name: field.tag, attrs: [['key', field.key], ...sides] }, edits: [] };
+}
+
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
@@ -444,22 +462,10 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.list) return editStrings(doc, el, field.list, coerced);
 	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
-	if (field.type === 'color') {
-		let edits = [];
-		if (coerced.kind === 'system') {
-			edits = [...ensureSystemColor(doc, coerced.name), ...ensureCapability(doc)];
-		}
-		const spec = colorSpec(field.key, coerced);
-		return [...edits, ...(holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]))];
-	}
-	if (field.type === 'font') {
-		const spec = fontSpec(field.key, coerced);
-		return holder ? setKeyed(doc, holder, field.key, spec) : spec ? addHolder(doc, el, field, undefined, [spec]) : [];
-	}
-	if (field.type === 'insets') {
-		const sides = Object.entries(insetKeys(field)).map(([key, side]) => [key, ibNumber(coerced[side])]);
-		const spec = { name: field.tag, attrs: [['key', field.key], ...sides] };
-		return holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]);
+	if (field.type === 'color' || field.type === 'font' || field.type === 'insets') {
+		const { spec, edits } = propertyElement(doc, field, coerced);
+		if (holder) return [...edits, ...setKeyed(doc, holder, field.key, spec)];
+		return spec ? [...edits, ...addHolder(doc, el, field, undefined, [spec])] : [];
 	}
 	const string = actualString(holder, field);
 	if (string) return editString(doc, string, coerced);
@@ -590,4 +596,4 @@ function setField(doc, entry, fieldId, value) {
 	return edits;
 }
 
-module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf };
+module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };

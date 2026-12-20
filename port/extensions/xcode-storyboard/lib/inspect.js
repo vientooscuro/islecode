@@ -4,6 +4,7 @@ const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf } = require('./props');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
+const { variationFields, variationKeys } = require('./variations');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
@@ -30,7 +31,11 @@ function autoresizing(entry) {
 }
 
 function describeConstraint(doc, c) {
-	return { id: c.id, label: constraintLabel(doc, c), relation: c.relation, constant: c.constant, multiplier: c.multiplier, priority: c.priority, isActive: c.isActive, firstAttribute: c.firstAttribute, secondAttribute: c.secondAttribute, hasSecond: c.second !== undefined, variations: c.variations.map(v => v.key) };
+	return {
+		id: c.id, label: constraintLabel(doc, c), relation: c.relation, constant: c.constant, multiplier: c.multiplier,
+		priority: c.priority, isActive: c.isActive, firstAttribute: c.firstAttribute, secondAttribute: c.secondAttribute,
+		hasSecond: c.second !== undefined, variations: c.variations.map(v => v.key), variationFields: variationFields(doc, c),
+	};
 }
 
 function inspect(doc, id) {
@@ -69,6 +74,8 @@ function inspect(doc, id) {
 	};
 	out.runtime = userDefinedAttributes(el).map((a, index) => ({ index, type: a.type, keyPath: a.keyPath, value: a.value ?? (a.element ? `<${a.element.name}>` : '') }));
 	out.variations = variationsOf(el).map(v => v.key);
+	out.variationKeys = variationKeys(doc);
+	out.variationFields = variationFields(doc, entry);
 	out.canHaveRuntime = entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'object';
 	return out;
 }
