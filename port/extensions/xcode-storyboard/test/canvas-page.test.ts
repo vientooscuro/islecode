@@ -375,6 +375,14 @@ window.addEventListener('load', () => setTimeout(() => {
 	const current = next.value;
 	next.value = 'New draft';
 	next.dispatchEvent(new Event('change'));
+	const lines = document.getElementById('f-numberOfLines');
+	lines.focus();
+	lines.value = '27';
+	const saved = structuredClone(after);
+	saved.revision++;
+	field(saved, 'text').value = 'New draft';
+	window.dispatchEvent(new MessageEvent('message', { data: { type: 'inspect', id: saved.id, data: saved } }));
+	lines.dispatchEvent(new Event('change'));
 	document.title = JSON.stringify([current, window.__sent.filter(message => message.type === 'setField')]);
 }, 700));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1340,890', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
@@ -384,6 +392,7 @@ window.addEventListener('load', () => setTimeout(() => {
 		expect(commands).toEqual([
 			{ type: 'setField', id: 'Ttl-lb-001', revision: 11, field: 'textColor', value: {kind: 'rgb', r: 0.3, g: 0, b: 0.2345678912345, a: 0.45} },
 			{ type: 'setField', id: 'Ttl-lb-001', revision: 12, field: 'text', value: 'New draft' },
+			{ type: 'setField', id: 'Ttl-lb-001', revision: 13, field: 'numberOfLines', value: 27 },
 		]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });

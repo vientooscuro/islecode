@@ -709,16 +709,22 @@
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
+	// An unrelated save can arrive while typing. Rebase only if the original value
+	// is unchanged and the field cannot point at a different segment or text run.
+	function canKeepDraft(previous, field, revision) {
+		return previous && field && previous.type === field.type && previous.multiline === field.multiline &&
+			(previous.revision === revision || (!previous.indexed && !field.indexed &&
+				JSON.stringify(previous.value) === JSON.stringify(field.value)));
+	}
+
 	function applyValues(data) {
 		const all = [...data.identity, ...data.sections.flatMap(s => s.fields), ...(data.size?.fields ?? [])];
 		for (const field of all) {
 			const control = fieldSetters.get(field.id);
 			if (!control) continue;
-			// A numbered segment or text run can now refer to a different object.
-			if (control.field.revision !== data.revision || !control.node.contains(document.activeElement)) {
-				control.field.revision = data.revision;
-				control.set(field.value);
-			}
+			const keep = control.node.contains(document.activeElement) && canKeepDraft(control.field, field, data.revision);
+			Object.assign(control.field, { revision: data.revision, value: field.value, indexed: field.indexed });
+			if (!keep) control.set(field.value);
 		}
 		for (const name of ['x', 'y', 'width', 'height']) {
 			const control = fieldSetters.get(`frame.${name}`);
@@ -747,6 +753,8 @@
 			return;
 		}
 		inspectorSignature = sig;
+		const focusedId = document.activeElement?.closest('[data-field]')?.dataset.field;
+		const previous = fieldSetters.get(focusedId)?.field;
 		fieldSetters.clear();
 		const tabs = h('div', { role: 'tablist', 'aria-label': 'Inspector' }, ...TABS.map(([id, label]) => h('button', { role: 'tab', id: `tab-${id}`, 'aria-controls': 'inspector-panel', 'aria-selected': String(state.tab === id), tabindex: state.tab === id ? '0' : '-1', text: label, onclick: () => { state.manualTab = true; state.tab = id; renderInspector(); inspectorPane.querySelector(`#tab-${id}`)?.focus(); } })));
 		tabs.addEventListener('keydown', event => {
@@ -808,7 +816,7 @@
 		}
 		if (active && !state.focus && !state.addFocus) {
 			const next = active.classList.contains('property-search') ? search : active.id && document.getElementById(active.id);
-			if (next && next.tagName === active.tagName && (sameRevision || next === search)) {
+			if (next && next.tagName === active.tagName && (sameRevision || next === search || canKeepDraft(previous, fieldSetters.get(focusedId)?.field, data.revision))) {
 				if (next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
 					next.value = active.value;
 					if (active.selectionStart !== null) next.setSelectionRange(active.selectionStart, active.selectionEnd);
