@@ -37,7 +37,8 @@ function createSession(host) {
 		}
 	}
 
-	const meta = () => ({ kind: doc.kind, platform: doc.platform, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: doc.resources.images.map(i => i.name), colors: doc.resources.colors.map(c => c.name) } });
+	const meta = () => ({ kind: doc.kind, platform: doc.platform, launchScreen: doc.launchScreen,
+		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: doc.resources.images.map(i => i.name), colors: doc.resources.colors.map(c => c.name) } });
 
 	function sendInspect() {
 		host.post({ type: 'inspect', id: selected, data: selected && doc ? inspect(doc, selected) ?? null : null });

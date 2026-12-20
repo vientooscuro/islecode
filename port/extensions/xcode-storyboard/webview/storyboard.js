@@ -3,8 +3,8 @@
 // drawn with textContent; the extension sends outlines and inspector data, the page sends small messages back.
 (function () {
 	const vscode = acquireVsCodeApi();
-	const ROW = 22;
-	const state = { scenes: new Map(), order: [], meta: undefined, selected: undefined, inspect: undefined, expanded: new Set(), collapsed: new Set(), filter: '', error: undefined, tab: 'identity' };
+	const ROW = 25;
+	const state = { scenes: new Map(), order: [], meta: undefined, selected: undefined, inspect: undefined, expanded: new Set(), collapsed: new Set(), filter: '', error: undefined, tab: 'attributes' };
 	const send = message => vscode.postMessage(message);
 
 	function h(tag, props, ...kids) {
@@ -29,21 +29,113 @@
 	const toolbar = app.appendChild(h('div', { id: 'toolbar', role: 'toolbar', 'aria-label': 'Storyboard' }));
 	const main = app.appendChild(h('div', { id: 'main' }));
 	const outlinePane = main.appendChild(h('div', { id: 'outline' }));
-	const filter = outlinePane.appendChild(h('input', { id: 'outline-filter', type: 'search', placeholder: 'Filter', 'aria-label': 'Filter the outline', oninput: event => { state.filter = event.target.value.toLowerCase(); rebuild(); } }));
+	outlinePane.append(h('h2', { text: 'Document Outline' }));
+	const filter = outlinePane.appendChild(h('input', { id: 'outline-filter', type: 'search', placeholder: 'Filter objects', 'aria-label': 'Filter the outline', oninput: event => { state.filter = event.target.value.toLowerCase(); rebuild(); } }));
 	const tree = outlinePane.appendChild(h('div', { id: 'tree', role: 'tree', tabindex: '0', 'aria-label': 'Document Outline' }));
 	const spacer = tree.appendChild(h('div', { class: 'spacer' }));
 	const issuesPane = outlinePane.appendChild(h('div', { id: 'issues', role: 'region', 'aria-label': 'Issues', hidden: true }));
 	const canvasPane = main.appendChild(h('div', { id: 'canvas-pane' }));
 	const inspectorPane = main.appendChild(h('div', { id: 'inspector' }));
-	const title = toolbar.appendChild(h('span', { class: 'title', text: 'Loading...' }));
+	const launchNote = app.insertBefore(h('div', { class: 'launch-note', hidden: true }), main);
+	const title = toolbar.appendChild(h('span', { class: 'title', text: 'Loading…' }));
+	const tools = toolbar.appendChild(h('div', { class: 'tools' }));
 	toolbar.append(h('span', { class: 'spacer' }));
 	toolbar.append(h('button', { text: 'Validate', title: 'Compile with ibtool and list its errors and warnings', onclick: () => send({ type: 'validate' }) }));
-	toolbar.append(h('button', { text: 'Open as Text', title: 'Reopen this file in the text editor', onclick: () => send({ type: 'openText' }) }));
+	toolbar.append(h('button', { class: 'secondary', text: 'Open as Text', title: 'Reopen this file in the text editor', onclick: () => send({ type: 'openText' }) }));
+
+	const layout = vscode.getState?.() ?? {};
+	const compact = matchMedia('(max-width: 860px)');
+	const narrow = matchMedia('(max-width: 599px)');
+	function saveLayout() {
+		vscode.setState?.(layout);
+	}
+	function sidebar(side, pane, label) {
+		const left = side === 'outline';
+		const button = h('button', { class: `pane-button ${side}`, title: label, 'aria-label': label, 'aria-controls': side });
+		if (left) toolbar.prepend(button);
+		else toolbar.append(button);
+		const grip = h('div', { class: `grip ${side}`, role: 'separator', tabindex: '0', 'aria-orientation': 'vertical', 'aria-label': `Resize ${label}` });
+		if (left) pane.after(grip);
+		else pane.before(grip);
+		let forced;
+		const width = (value) => {
+			layout[side] = Math.round(Math.max(left ? 162 : 274, Math.min(value, window.innerWidth * .44, left ? 420 : 530)));
+			main.style.setProperty(`--${side}-width`, `${layout[side]}px`);
+			grip.setAttribute('aria-valuenow', String(layout[side]));
+		};
+		if (layout[side]) width(layout[side]);
+		const update = () => {
+			const hidden = forced ?? (left ? compact.matches : narrow.matches);
+			pane.hidden = hidden;
+			grip.hidden = hidden;
+			main.classList.toggle(`hide-${side}`, hidden);
+			button.setAttribute('aria-pressed', String(!hidden));
+		};
+		button.onclick = () => {
+			forced = !pane.hidden;
+			if (!forced && compact.matches) {
+				const other = toolbar.querySelector(`.pane-button.${left ? 'inspector' : 'outline'}`);
+				if (other?.getAttribute('aria-pressed') === 'true') other.click();
+			}
+			update();
+		};
+		const reset = () => { forced = undefined; update(); };
+		compact.addEventListener('change', reset);
+		narrow.addEventListener('change', reset);
+		let drag;
+		grip.onpointerdown = event => {
+			if (event.button !== 0) return;
+			drag = { x: event.clientX, width: pane.clientWidth };
+			grip.setPointerCapture(event.pointerId);
+			event.preventDefault();
+		};
+		grip.onpointermove = event => { if (drag) width(drag.width + (event.clientX - drag.x) * (left ? 1 : -1)); };
+		grip.onlostpointercapture = () => { drag = undefined; saveLayout(); };
+		grip.onkeydown = event => {
+			if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+			width(pane.clientWidth + ((event.key === 'ArrowLeft') === left ? -12 : 12));
+			saveLayout();
+			event.preventDefault();
+		};
+		update();
+		return button;
+	}
+	const outlineButton = sidebar('outline', outlinePane, 'Outline');
+	const inspectorButton = sidebar('inspector', inspectorPane, 'Inspector');
 
 	// Outline
 
 	let rows = [];
-	const GLYPHS = { viewController: 'VC', tableViewController: 'TC', collectionViewController: 'CC', navigationController: 'NC', tabBarController: 'TB', splitViewController: 'SP', view: 'V', label: 'Aa', button: 'Bt', imageView: 'Im', textField: 'Tf', textView: 'Tv', stackView: 'St', scrollView: 'Sc', tableView: 'Tb', collectionView: 'Cl', switch: 'Sw', slider: 'Sl', segmentedControl: 'Sg', placeholder: 'FR', tableViewCell: 'Ce', collectionViewCell: 'Ce', navigationItem: 'Ni', tabBarItem: 'Ti', barButtonItem: 'Bb', viewLayoutGuide: 'SA' };
+	const ICONS = {
+		scene: 'M2 2h12v12H2z M2 5h12 M5 5v9',
+		controller: 'M4 2h8v12H4z M7 11.5h2',
+		view: 'M2 3h12v10H2z',
+		label: 'M3 5V3h10v2M8 3v10m-3 0h6',
+		button: 'M5 4h6a4 4 0 0 1 0 8H5a4 4 0 0 1 0-8Z M6 8h4',
+		text: 'M1.5 4h13v8h-13z M5 6v4 M8 8h4',
+		stackView: 'M2 2h12v3H2z M2 8h12 M2 11h12v3H2z',
+		list: 'M2 3h2m3 0h7M2 8h2m3 0h7M2 13h2m3 0h7',
+		imageView: 'M2 2h12v12H2z M2 11l4-4 3 3 2-2 3 3 M11 5h.1',
+		guide: 'M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3',
+		constraint: 'M2 3v10M14 3v10M4 8h8M6 6 4 8l2 2m4-4 2 2-2 2',
+		link: 'M2 3v5h11m-4-4 4 4-4 4',
+		item: 'M3 5h10v6H3z M5 8h6',
+		switch: 'M5 4h6a4 4 0 0 1 0 8H5a4 4 0 0 1 0-8Z M10.5 6.5a1.5 1.5 0 1 0 .1 0',
+		placeholder: 'M5 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 14a6 5 0 1 1 12 0',
+	};
+	function badge(row) {
+		const tag = row.node?.tag;
+		const kind = row.node?.kind ?? row.kind;
+		const glyph = ICONS[tag] ?? (/^text/.test(tag) ? ICONS.text : /^(table|collection)/.test(tag) ? ICONS.list : ICONS[kind] ?? ICONS.view);
+		const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		icon.setAttribute('viewBox', '0 0 16 16');
+		icon.setAttribute('class', `badge ${kind}`);
+		icon.setAttribute('aria-hidden', 'true');
+		const path = document.createElementNS(icon.namespaceURI, 'path');
+		path.setAttribute('d', glyph);
+		icon.append(path);
+		return icon;
+	}
 
 	function isOpen(id, depth) {
 		if (state.filter) return true;
@@ -150,8 +242,8 @@
 			node.replaceChildren(
 				h('span', { style: { display: 'inline-block', width: `${row.depth * 12}px` } }),
 				h('span', { class: 'twisty', text: row.hasKids ? (open ? '▾' : '▸') : '' }),
-				h('span', { class: 'badge', text: row.kind === 'node' ? GLYPHS[row.node.tag] ?? '▫' : row.kind === 'scene' ? '▭' : row.kind === 'link' ? '↪' : row.kind === 'constraint' ? '⟷' : '' }),
-				h('span', { class: 'name', text: labelOf(row) }),
+				badge(row),
+				h('span', { class: 'name', title: labelOf(row), text: labelOf(row) }),
 			);
 		});
 		const current = tree.querySelector('.row.selected:not([hidden])');
@@ -179,7 +271,10 @@
 		if (row.kind === 'node' || row.kind === 'scene') choose(id);
 		else if (row.kind === 'constraint' || row.kind === 'link') {
 			const owner = ownerOf(row.id);
-			if (owner) choose(owner, row.id);
+			if (owner) {
+				state.tab = row.kind === 'constraint' ? 'size' : 'connections';
+				choose(owner, row.id);
+			}
 		} else if (row.kind === 'group') toggle(row, !row.open);
 	}
 
@@ -197,6 +292,9 @@
 	}
 
 	function choose(id, focus) {
+		if (compact.matches && !outlinePane.hidden) outlineButton.click();
+		if (focus && inspectorPane.hidden) inspectorButton.click();
+		if (id && state.selected !== id && !focus && state.tab === 'identity' && !state.manualTab) state.tab = 'attributes';
 		state.selected = id;
 		state.focus = focus;
 		state.inspect = state.inspect?.id === id ? state.inspect : undefined;
@@ -204,7 +302,7 @@
 		revealInTree(id);
 		paint();
 		renderInspector();
-		canvas?.select?.(id);
+		canvas?.select?.(id, sceneOfId(id)?.scene.id);
 	}
 
 	function revealInTree(id) {
@@ -243,7 +341,7 @@
 		if (!node) return;
 		const row = rows[Number(node.dataset.index)];
 		if (!row) return;
-		if (event.target.classList.contains('twisty') && row.hasKids) toggle(row, !(row.kind === 'group' ? row.open : isOpen(row.id, row.depth)));
+		if (event.target.closest('.twisty') && row.hasKids) toggle(row, !(row.kind === 'group' ? row.open : isOpen(row.id, row.depth)));
 		else activate(row);
 		tree.focus();
 	});
@@ -293,14 +391,18 @@
 
 	function colorControl(field, id) {
 		const systems = globalThis.StoryboardColors?.names ?? [];
-		const kind = h('select', { 'aria-label': `${field.label} kind` }, ...[['default', 'Default'], ['system', 'System'], ['rgb', 'Custom'], ['gray', 'Gray']].map(([value, label]) => h('option', { value, text: label })));
+		const kind = h('select', { 'aria-label': `${field.label} kind` }, ...[['default', 'Default'], ['system', 'System'], ['named', 'Named'], ['rgb', 'Custom'], ['gray', 'Gray']].map(([value, label]) => h('option', { value, text: label })));
 		const name = h('select', { 'aria-label': `${field.label} system color` }, ...systems.map(item => h('option', { value: item, text: item.replace(/Color$/, '') })));
+		const named = h('input', { type: 'text', 'aria-label': `${field.label} color name`, placeholder: 'Asset name', list: 'color-names' });
 		const picker = h('input', { type: 'color', 'aria-label': `${field.label} color` });
 		const alpha = h('input', { type: 'number', min: '0', max: '1', step: '0.05', class: 'n', 'aria-label': `${field.label} alpha`, style: { width: '4em' } });
 		const commit = () => {
 			let value;
 			if (kind.value === 'system') value = { kind: 'system', name: name.value };
-			else if (kind.value === 'rgb') {
+			else if (kind.value === 'named') {
+				if (!named.value.trim()) { named.focus(); return; }
+				value = { kind: 'named', name: named.value.trim() };
+			} else if (kind.value === 'rgb') {
 				const m = /^#(..)(..)(..)$/.exec(picker.value);
 				value = { kind: 'rgb', r: parseInt(m[1], 16) / 255, g: parseInt(m[2], 16) / 255, b: parseInt(m[3], 16) / 255, a: Number(alpha.value || 1) };
 			} else if (kind.value === 'gray') {
@@ -311,23 +413,26 @@
 		};
 		const show = () => {
 			name.hidden = kind.value !== 'system';
+			named.hidden = kind.value !== 'named';
 			picker.hidden = kind.value !== 'rgb' && kind.value !== 'gray';
 			alpha.hidden = picker.hidden;
 		};
 		kind.onchange = () => { show(); if (kind.value === 'rgb' && !picker.value) picker.value = '#000000'; commit(); };
 		name.onchange = commit;
+		named.onchange = commit;
 		picker.onchange = commit;
 		alpha.onchange = commit;
 		const set = value => {
 			const v = value ?? { kind: 'default' };
-			kind.value = v.kind === 'named' ? 'default' : v.kind;
+			kind.value = v.kind;
+			if (v.kind === 'named') named.value = v.name;
 			if (v.kind === 'system') name.value = v.name;
 			if (v.kind === 'rgb') { picker.value = hex(v); alpha.value = String(v.a); }
 			if (v.kind === 'gray') { picker.value = hex({ r: v.w, g: v.w, b: v.w }); alpha.value = String(v.a); }
 			show();
 		};
 		set(field.value);
-		return { node: h('div', { class: 'value' }, kind, name, picker, alpha), set };
+		return { node: h('div', { class: 'value' }, kind, name, named, picker, alpha), set };
 	}
 
 	function fontControl(field, id) {
@@ -347,7 +452,11 @@
 			style.hidden = kind.value !== 'style';
 			custom.hidden = kind.value !== 'custom';
 		};
-		for (const control of [kind, size, style, custom]) control.onchange = () => { show(); commit(); };
+		for (const control of [kind, size, style, custom]) control.onchange = () => {
+			show();
+			if (kind.value === 'custom' && !custom.value.trim()) custom.focus();
+			else commit();
+		};
 		const set = value => {
 			const v = value ?? { kind: 'default' };
 			kind.value = v.kind;
@@ -361,20 +470,24 @@
 	}
 
 	function fieldControl(field, id) {
-		const base = { id: `f-${field.id}` };
+		const base = { id: `f-${field.id}`, 'aria-label': field.label };
 		switch (field.type) {
 			case 'bool': {
 				const input = h('input', { ...base, type: 'checkbox', onchange: () => send({ type: 'setField', id, field: field.id, value: input.checked }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.checked = Boolean(value); }, focusable: input };
 			}
 			case 'enum': {
-				const input = h('select', { ...base, onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) }, h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value })));
+				const input = h('select', { ...base, onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) }, h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'number':
 			case 'int': {
 				const input = h('input', { ...base, type: 'number', step: field.type === 'int' ? '1' : field.step ?? 'any', min: field.min, max: field.max, onchange: () => { if (input.value !== '') send({ type: 'setField', id, field: field.id, value: Number(input.value) }); } });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value === undefined ? '' : String(value); }, focusable: input };
+			}
+			case 'text': {
+				const input = h('textarea', { ...base, rows: 3, maxlength: 100000, onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) });
+				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'color': return colorControl(field, id);
 			case 'font': return fontControl(field, id);
@@ -385,7 +498,7 @@
 				return { node: h('div', { class: 'value' }, ...inputs), set: value => sides.forEach((side, i) => { inputs[i].value = value ? String(value[side]) : ''; }), focusable: inputs[0] };
 			}
 			default: {
-				const input = h('input', { ...base, type: 'text', maxlength: '10000', onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) });
+				const input = h('input', { ...base, type: 'text', list: /image$/i.test(field.id) ? 'image-names' : undefined, maxlength: '10000', onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 		}
@@ -395,7 +508,11 @@
 		const control = fieldControl(field, id);
 		control.set(field.value);
 		fieldSetters.set(field.id, control);
-		return h('div', { class: 'field' }, h('label', { for: `f-${field.id}`, text: field.label }), control.node);
+		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
+		element.id = `f-${field.id}`;
+		const row = h('div', { class: `field ${field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
+		row.dataset.field = field.id;
+		return row;
 	}
 
 	function frameEditor(data) {
@@ -406,12 +523,12 @@
 			fieldSetters.set(`frame.${name}`, { set: value => { input.value = String(value); }, focusable: input });
 			return h('label', {}, name === 'width' ? 'W' : name === 'height' ? 'H' : name.toUpperCase(), input);
 		});
-		return h('div', {}, h('div', { class: 'frame' }, ...inputs), h('div', { class: 'hint', text: data.size.fixedFrame ? 'Frame is fixed (Autoresizing).' : 'With Auto Layout the frame is where Xcode last put the view; constraints decide at run time.' }));
+		return h('div', {}, h('div', { class: 'frame' }, ...inputs), h('div', { class: 'hint', text: data.size.fixedFrame ? 'Fixed frame with autoresizing.' : 'Auto Layout uses constraints at runtime. These values are the saved frame.' }));
 	}
 
 	function constraintEditor(c) {
 		const constant = h('input', { type: 'number', step: 'any', value: String(c.constant), 'aria-label': 'Constant', onchange: () => { if (constant.value !== '') send({ type: 'setConstraint', id: c.id, field: 'constant', value: Number(constant.value) }); } });
-		const multiplier = h('input', { type: 'text', value: String(c.multiplier), 'aria-label': 'Multiplier', disabled: !c.hasSecond && c.multiplier === '1' && false, onchange: () => send({ type: 'setConstraint', id: c.id, field: 'multiplier', value: multiplier.value.trim() }) });
+		const multiplier = h('input', { type: 'text', value: String(c.multiplier), 'aria-label': 'Multiplier', disabled: !c.hasSecond, onchange: () => send({ type: 'setConstraint', id: c.id, field: 'multiplier', value: multiplier.value.trim() }) });
 		const priority = h('input', { type: 'number', min: '1', max: '1000', step: '1', value: String(c.priority), 'aria-label': 'Priority', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'priority', value: Number(priority.value) }) });
 		const relation = h('select', { 'aria-label': 'Relation', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'relation', value: relation.value }) }, ...[['equal', '='], ['lessThanOrEqual', '≤'], ['greaterThanOrEqual', '≥']].map(([value, text]) => h('option', { value, text, selected: value === c.relation })));
 		const active = h('input', { type: 'checkbox', checked: c.isActive, 'aria-label': 'Installed', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'isActive', value: active.checked }) });
@@ -508,10 +625,10 @@
 				if (data.size.fields.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Layout' }), ...data.size.fields.map(field => fieldRow(field, data.id))));
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Add Constraint' }), constraintAdder(data)));
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Constraints' }), data.size.constraints.length ? data.size.constraints.map(constraintEditor) : h('div', { class: 'hint', text: 'No constraints of its own.' })));
-				if (data.size.referencing.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Referenced by' }), h('ul', { class: 'list' }, ...data.size.referencing.map(item => h('li', {}, h('span', { class: 'text', title: item.label, text: item.label }))))));
+				if (data.size.referencing.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Referenced by' }), ...data.size.referencing.map(constraintEditor)));
 			}
 		} else {
-			out.push(...codeSections(data));
+			if (!state.meta?.launchScreen) out.push(...codeSections(data));
 			out.push(h('div', { class: 'section' }, h('h3', { text: 'Outgoing' }), connectionList(data.connections.outgoing, 'No outlets, actions or segues.')));
 			out.push(h('div', { class: 'section' }, h('h3', { text: 'Referencing' }), connectionList(data.connections.incoming, 'Nothing refers to this object.', true)));
 		}
@@ -519,14 +636,14 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints.map(c => [c.id, c.label]), data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
+		return JSON.stringify([state.tab, data.id, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
 	}
 
 	function applyValues(data) {
 		const all = [...data.identity, ...data.sections.flatMap(s => s.fields), ...(data.size?.fields ?? [])];
 		for (const field of all) {
 			const control = fieldSetters.get(field.id);
-			if (control && control.focusable !== document.activeElement) control.set(field.value);
+			if (control && !control.node.contains(document.activeElement)) control.set(field.value);
 		}
 		for (const name of ['x', 'y', 'width', 'height']) {
 			const control = fieldSetters.get(`frame.${name}`);
@@ -534,6 +651,8 @@
 		}
 	}
 
+	const folded = new Set();
+	let currentPanel;
 	function renderInspector(force) {
 		const data = state.inspect;
 		if (!data || data.id !== state.selected) {
@@ -543,24 +662,72 @@
 			return;
 		}
 		const sig = signature(data);
-		if (sig === inspectorSignature && !force) {
+		if (sig === inspectorSignature && !force && !state.focus) {
+			const name = inspectorPane.querySelector('.head strong');
+			if (name) name.title = name.textContent = data.name;
 			applyValues(data);
 			return;
 		}
 		inspectorSignature = sig;
 		fieldSetters.clear();
-		const tabs = h('div', { role: 'tablist', 'aria-label': 'Inspector' }, ...TABS.map(([id, label]) => h('button', { role: 'tab', id: `tab-${id}`, 'aria-selected': String(state.tab === id), tabindex: state.tab === id ? '0' : '-1', text: label, onclick: () => { state.tab = id; renderInspector(); } })));
+		const tabs = h('div', { role: 'tablist', 'aria-label': 'Inspector' }, ...TABS.map(([id, label]) => h('button', { role: 'tab', id: `tab-${id}`, 'aria-controls': 'inspector-panel', 'aria-selected': String(state.tab === id), tabindex: state.tab === id ? '0' : '-1', text: label, onclick: () => { state.manualTab = true; state.tab = id; renderInspector(); inspectorPane.querySelector(`#tab-${id}`)?.focus(); } })));
 		tabs.addEventListener('keydown', event => {
 			const index = TABS.findIndex(([id]) => id === state.tab);
-			const next = event.key === 'ArrowRight' ? (index + 1) % TABS.length : event.key === 'ArrowLeft' ? (index + TABS.length - 1) % TABS.length : -1;
+			const next = event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : event.key === 'ArrowRight' ? (index + 1) % TABS.length : event.key === 'ArrowLeft' ? (index + TABS.length - 1) % TABS.length : -1;
 			if (next === -1) return;
+			state.manualTab = true;
 			state.tab = TABS[next][0];
 			event.preventDefault();
 			renderInspector();
 			inspectorPane.querySelector(`#tab-${state.tab}`)?.focus();
 		});
-		const panel = h('div', { role: 'tabpanel', 'aria-labelledby': `tab-${state.tab}` }, ...renderTab(data));
-		inspectorPane.replaceChildren(tabs, h('div', { class: 'head' }, h('strong', { text: data.name }), h('span', { class: 'cls', text: data.cls })), panel);
+		const scope = `${data.id}:${state.tab}`;
+		const scroll = scope === currentPanel ? inspectorPane.querySelector('[role="tabpanel"]')?.scrollTop ?? 0 : 0;
+		currentPanel = scope;
+		const panel = h('div', { id: 'inspector-panel', role: 'tabpanel', 'aria-labelledby': `tab-${state.tab}` }, ...renderTab(data));
+		for (const section of panel.querySelectorAll(':scope > .section')) {
+			const heading = section.querySelector('h3');
+			if (!heading) continue;
+			const name = heading.textContent;
+			const key = `${data.tag}:${state.tab}:${name}`;
+			const toggle = h('button', { class: 'fold', text: name });
+			const update = () => {
+				section.classList.toggle('folded', folded.has(key));
+				toggle.setAttribute('aria-expanded', String(!folded.has(key)));
+			};
+			toggle.onclick = () => {
+				if (folded.has(key)) folded.delete(key);
+				else folded.add(key);
+				update();
+			};
+			heading.replaceChildren(toggle);
+			update();
+		}
+		const search = h('input', { class: 'property-search', type: 'search', 'aria-label': 'Filter Properties', placeholder: 'Filter properties' });
+		const noResults = h('p', { class: 'empty', text: 'No matching properties.', hidden: true });
+		search.addEventListener('input', () => {
+			const term = search.value.trim().toLowerCase();
+			panel.classList.toggle('searching', Boolean(term));
+			for (const section of panel.querySelectorAll('.section')) {
+				const match = section.querySelector('h3')?.textContent.toLowerCase().includes(term);
+				const fields = [...section.querySelectorAll('.field')];
+				for (const field of fields) field.hidden = !match && ![field.dataset.field, field.querySelector('label')?.textContent].join(' ').toLowerCase().includes(term);
+				section.hidden = !match && (fields.length ? fields.every(field => field.hidden) : !section.textContent.toLowerCase().includes(term));
+			}
+			noResults.hidden = !term || Boolean(panel.querySelector('.section:not([hidden])'));
+		});
+		panel.append(noResults);
+		const head = h('div', { class: 'head' }, h('strong', { title: data.name, text: data.name }), h('span', { class: 'cls', text: data.cls }));
+		inspectorPane.replaceChildren(head, tabs);
+		if (state.tab === 'attributes' && !data.generic) inspectorPane.append(search);
+		inspectorPane.append(panel);
+		panel.scrollTop = scroll;
+		if (state.focus) {
+			const target = panel.querySelector(`[data-id="${CSS.escape(state.focus)}"]`);
+			target?.scrollIntoView({ block: 'nearest' });
+			target?.classList.add('focused');
+			state.focus = undefined;
+		}
 		applyValues(data);
 	}
 
@@ -569,13 +736,23 @@
 	let canvas;
 	function showError(message) {
 		state.error = message;
-		main.replaceChildren(h('div', { class: 'message error', role: 'alert' }, h('div', { text: `This file cannot be opened as a storyboard: ${message}` }), h('div', { text: 'The file was left as it is.' }), h('button', { class: 'primary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) })));
+		main.replaceChildren(h('div', { class: 'message error', role: 'alert' }, h('div', { text: `This file cannot be opened as a storyboard: ${message}` }), h('div', { text: 'The file was left as it is.' }), h('button', { class: 'primary', class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) })));
 	}
 
 	function setTitle() {
 		const meta = state.meta;
 		if (!meta) return;
-		const kind = meta.kind === 'storyboard' ? 'Storyboard' : 'XIB';
+		const kind = meta.launchScreen ? 'Launch Screen' : meta.kind === 'storyboard' ? 'Storyboard' : 'XIB';
+		launchNote.hidden = !meta.launchScreen;
+		if (meta.launchScreen) {
+			launchNote.replaceChildren(h('span', { text: 'Launch screens support static content. Custom classes, actions, outlets and segues are unavailable.' }));
+			for (const issue of meta.limitations ?? []) launchNote.append(h('button', { class: 'quiet', text: issue.message, onclick: () => choose(issue.id) }));
+		}
+		for (const key of ['image', 'color']) {
+			const id = `${key}-names`;
+			document.getElementById(id)?.remove();
+			app.append(h('datalist', { id }, ...(meta.resources?.[key + 's'] ?? []).map(value => h('option', { value }))));
+		}
 		title.textContent = `${kind}${meta.platform === 'ios' ? '' : ` (${meta.platform})`}`;
 	}
 
@@ -604,7 +781,8 @@
 				break;
 			}
 			case 'patch': {
-				state.meta = message;
+				state.meta = { ...state.meta, ...message };
+				setTitle();
 				for (const scene of message.scenes) state.scenes.set(scene.id, scene);
 				for (const id of message.remove) state.scenes.delete(id);
 				state.order = message.order ?? state.order.filter(id => state.scenes.has(id));
@@ -616,6 +794,7 @@
 			case 'inspect':
 				if (message.id === state.selected) {
 					state.inspect = message.data ?? undefined;
+					if (message.data?.generic && state.tab === 'attributes' && !state.manualTab) state.tab = 'identity';
 					if (!message.data) state.selected = undefined;
 					renderInspector();
 				}
@@ -623,7 +802,8 @@
 			case 'issues': {
 				issuesPane.hidden = message.issues.length === 0;
 				issuesPane.replaceChildren(h('div', { class: 'head', text: `Issues (${message.issues.length})` }), h('ul', { class: 'list' }, ...message.issues.map(issue => h('li', { class: issue.severity === 'error' ? 'broken' : '' }, h('button', { class: 'icon', text: issue.severity, disabled: !issue.objects.length, onclick: () => issue.objects.length && choose(issue.objects[0]) }), h('span', { class: 'text', title: issue.message, text: issue.message })))));
-				if (message.issues.length === 0) title.textContent += ' - ibtool found no problems';
+				setTitle();
+				if (message.issues.length === 0) title.textContent += ' · Validated';
 				break;
 			}
 			case 'focus':
@@ -656,7 +836,7 @@
 	}
 	const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView']);
 	const api = {
-		state, send, choose: id => choose(id),
+		state, tools, send, choose: id => choose(id),
 		secondary: id => { state.second = id; renderInspector(true); },
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 		containerOf: id => {

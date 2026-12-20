@@ -6,7 +6,7 @@ const { readColor, readFont } = require('./props');
 
 const { attr, child } = xml;
 const yes = (el, name, fallback) => (attr(el, name) === undefined ? fallback : attr(el, name) === 'YES');
-const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, key === undefined ? 'key' : 'key') === key);
+const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
 const color = (el, key) => {
 	const found = keyed(el, key);
 	return found ? readColor(found) : undefined;
@@ -29,14 +29,15 @@ function fontOf(el) {
 function buttonParts(el) {
 	const normal = el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === 'normal');
 	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
-	const image = (configuration && child(configuration, 'imageReference')) ?? (normal && child(normal, 'imageReference'));
+	const source = configuration && (attr(configuration, 'image') || child(configuration, 'imageReference')) ? configuration : normal;
+	const image = source && child(source, 'imageReference');
 	return {
 		title: (configuration && attr(configuration, 'title')) ?? (normal && attr(normal, 'title')),
 		titleColor: normal && keep(color(normal, 'titleColor')),
 		style: configuration && attr(configuration, 'style'),
 		corner: configuration && attr(configuration, 'cornerStyle'),
-		image: (normal && attr(normal, 'image')) ?? (image && attr(image, 'image')),
-		symbol: Boolean(image && attr(image, 'image')) && !(normal && attr(normal, 'image')),
+		image: (source && attr(source, 'image')) ?? (image && attr(image, 'image')),
+		symbol: Boolean(image && attr(image, 'catalog') === 'system'),
 	};
 }
 
@@ -82,7 +83,7 @@ function drawOf(entry) {
 			break;
 		case 'textView': {
 			const text = el.kids.find(kid => kid.t === 'e' && kid.name === 'string' && attr(kid, 'key') === 'text');
-			set('text', text && !text.self ? xml.decode(entry.source.slice(text.oe, text.cs)) : undefined);
+			set('text', text && !text.self ? xml.decode(entry.source.slice(text.oe, text.cs)) : attr(el, 'text'));
 			set('font', fontOf(el));
 			set('color', keep(color(el, 'textColor')));
 			break;
@@ -100,7 +101,8 @@ function drawOf(entry) {
 		}
 		case 'imageView':
 			set('image', attr(el, 'image') ?? (child(el, 'imageReference') && attr(child(el, 'imageReference'), 'image')));
-			set('symbol', child(el, 'imageReference') ? true : undefined);
+			set('symbol', attr(el, 'catalog') === 'system' || (child(el, 'imageReference') && attr(child(el, 'imageReference'), 'catalog') === 'system') || undefined);
+			set('mode', attr(el, 'contentMode'));
 			break;
 		case 'switch':
 			d.on = yes(el, 'on', false);
@@ -115,7 +117,7 @@ function drawOf(entry) {
 			break;
 		case 'segmentedControl':
 			d.segments = segments(el);
-			set('selected', num(el, 'selectedSegmentIndex'));
+			set('selected', num(el, 'selectedSegmentIndex') ?? -1);
 			break;
 		case 'pageControl':
 			set('pages', num(el, 'numberOfPages'));
@@ -123,6 +125,9 @@ function drawOf(entry) {
 			break;
 		case 'stackView':
 			set('axis', attr(el, 'axis'));
+			set('spacing', num(el, 'spacing'));
+			set('distribution', attr(el, 'distribution'));
+			set('alignment', attr(el, 'alignment'));
 			break;
 		case 'tableViewCell':
 			d.cell = true;

@@ -19,7 +19,7 @@ function contentText(el) {
 	}
 	const state = el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === 'normal');
 	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
-	return (state && attr(state, 'title')) ?? (configuration && attr(configuration, 'title'));
+	return (configuration && attr(configuration, 'title')) ?? (state && attr(state, 'title'));
 }
 
 function nameOf(entry) {

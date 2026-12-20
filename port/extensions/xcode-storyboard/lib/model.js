@@ -9,7 +9,7 @@ const PLATFORMS = { 'iOS.CocoaTouch': 'ios', 'iOS.CocoaTouch.iPad': 'ios', 'watc
 // Elements whose children are objects of the scene or the document, never views of a hierarchy.
 const NON_VIEW = new Set(['connections', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'fontDescription', 'color', 'rect', 'autoresizingMask', 'state', 'point', 'size', 'inset', 'nil', 'string', 'attributedString', 'mutableData', 'accessibility', 'edgeInsets', 'directionalEdgeInsets', 'offsetWrapper']);
 
-const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells']);
+const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells', 'gestureRecognizers']);
 
 const num = (value, fallback) => {
 	const parsed = value === undefined ? NaN : Number(value);
@@ -47,6 +47,7 @@ function openDocument(text) {
 		runtime,
 		platform: PLATFORMS[runtime] ?? (runtime.startsWith('iOS') ? 'ios' : 'other'),
 		toolsVersion: attr(root, 'toolsVersion'),
+		launchScreen: attr(root, 'launchScreen') === 'YES',
 		initialViewController: attr(root, 'initialViewController'),
 		scenes: [],
 		topLevel: [],
@@ -116,7 +117,7 @@ function index(doc) {
 }
 
 const KIND_OF = (el, parent) => {
-	if (attr(el, 'sceneMemberID') === 'viewController') {
+	if (attr(el, 'sceneMemberID') === 'viewController' || el.name.endsWith('Controller')) {
 		return 'controller';
 	}
 	if (el.name === 'placeholder') {
@@ -125,9 +126,9 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'viewLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
-	if (el.name.endsWith('Item') || el.name === 'toolbarItems' || el.name === 'navigationBar' || el.name === 'tabBar' || el.name === 'toolbar') {
-		return 'item';
-	}
+	if (el.name.endsWith('Item') || el.name === 'toolbarItems') return 'item';
+	if (['navigationBar', 'tabBar', 'toolbar'].includes(el.name)) return 'view';
+	if (el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
 	return frameOf(el) || attr(el, 'key') === 'view' || parent?.kind === 'view' ? 'view' : 'object';
 };
 
@@ -269,7 +270,7 @@ function variationsOf(el) {
 /** `widthClass=compact,heightClass=regular` -> { widthClass: 'compact', heightClass: 'regular' }; `default` -> {}. */
 function parseTraits(key) {
 	const out = {};
-	for (const part of (key ?? '').split(/\s+/)) {
+	for (const part of (key ?? '').split(/\s+|-(?=[a-zA-Z]+=)/)) {
 		const [name, value] = part.split('=');
 		if (value !== undefined && /^[A-Za-z]+$/.test(name)) {
 			out[name] = value;

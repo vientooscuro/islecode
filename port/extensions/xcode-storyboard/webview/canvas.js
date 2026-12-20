@@ -210,7 +210,7 @@
 			}
 			const device = deviceId || state().meta?.device?.id || 'retina6_12';
 			const base = SIZES[device] ?? SIZES.retina6_12;
-			const orientation = landscape || (!deviceId && state().meta?.device?.orientation === 'landscape');
+			const orientation = landscape;
 			return orientation ? [base[1], base[0]] : base;
 		}
 		const state = () => api.state;
@@ -226,7 +226,7 @@
 		function buildScene(scene, box) {
 			const screen = box.screen;
 			screen.replaceChildren();
-			screen.className = `cv-screen${dark ? ' dark' : ''}${selectedScene(scene) ? ' sel' : ''}`;
+			screen.className = `cv-screen${dark ? ' dark' : ''}`;
 			const shot = rendered.get(scene.id);
 			const [w, hgt] = [box.rect.w, box.rect.h];
 			if (mode === 'rendered' && shot) {
@@ -240,9 +240,9 @@
 					if (!top.frame) continue;
 					const rootNode = { ...top, frame: scene.xib ? top.frame : [0, 0, w, hgt] };
 					const div = buildNode(rootNode, [w, hgt], undefined, 0);
+					div.dataset.root = 'true';
 					screen.append(div);
 					// The root view fills the screen; its children follow their masks from the saved size.
-					div.querySelectorAll(':scope > .cv-v').forEach(() => {});
 					if (!scene.xib && orig(top) && (orig(top)[0] !== w || orig(top)[1] !== hgt)) {
 						div.replaceChildren();
 						for (const child of top.children) if (child.frame) div.append(buildNode(child, [w, hgt], orig(top), 1));
@@ -254,13 +254,12 @@
 				if (nav) screen.append(h('div', { class: 'cv-v cv-ph', style: { inset: '0' } }, h('span', { text: nav.name })));
 			}
 		}
-		const selectedScene = scene => selected && JSON.stringify(scene.objects).includes(`"id":"${selected}"`) && false;
 
 		function placeScene(scene, index) {
 			let box = boxes.get(scene.id);
 			const rect = locate(scene, index);
 			if (!box) {
-				const title = h('div', { class: 'cv-title' });
+				const title = h('div', { class: 'cv-title', onclick: () => selectScene(box.scene) });
 				const screen = h('div', { class: 'cv-screen' });
 				const node = h('div', { class: 'cv-scene', 'data-scene': scene.id }, title, screen);
 				world.append(node);
@@ -270,8 +269,8 @@
 			box.rect = rect;
 			box.scene = scene;
 			box.index = index;
-			box.node.style.cssText = `left:${rect.x}px;top:${rect.y - TITLE_H}px;width:${rect.w}px`;
-			box.screen.style.cssText = `width:${rect.w}px;height:${rect.h}px`;
+			Object.assign(box.node.style, { left: `${rect.x}px`, top: `${rect.y - TITLE_H}px`, width: `${rect.w}px` });
+			Object.assign(box.screen.style, { width: `${rect.w}px`, height: `${rect.h}px` });
 			box.title.textContent = scene.title;
 			box.built = false;
 			return box;
@@ -322,10 +321,26 @@
 			markSelection();
 		}
 
+		let selectedSceneId;
 		function markSelection() {
-			root.querySelectorAll('.cv-v.sel').forEach(node => node.classList.remove('sel'));
-			if (selected) for (const node of root.querySelectorAll(`.cv-v[data-id="${CSS.escape(selected)}"]`)) node.classList.add('sel');
-			for (const box of boxes.values()) box.title.classList.toggle('sel', Boolean(selected) && box.screen.querySelector(`[data-id="${CSS.escape(selected ?? '')}"]`) !== null);
+			const current = selected && root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
+			for (const previous of root.querySelectorAll('.cv-v.sel')) {
+				if (previous === current) continue;
+				previous.classList.remove('sel');
+				previous.querySelector(':scope > .cv-handle')?.remove();
+			}
+			if (current && !current.classList.contains('sel')) {
+				current.classList.add('sel');
+				if (!current.dataset.root && mode === 'approx') {
+					current.append(h('span', { class: 'cv-handle', 'aria-hidden': 'true', title: 'Resize' }));
+				}
+			}
+			for (const [id, box] of boxes) {
+				box.title.classList.toggle('sel', id === selectedSceneId);
+				box.screen.classList.toggle('sel', id === selectedSceneId && !current);
+			}
+			library.disabled = !selected;
+			arrange.disabled = !selected;
 		}
 
 		function relayout() {
@@ -346,7 +361,7 @@
 			const id = handle ? selected : target?.dataset.id;
 			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
 			const edit = Boolean(id) && id === selected && mode === 'approx' && target && !target.dataset.root && event.altKey !== true;
-			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: handle ? target : target, shift: event.shiftKey };
+			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: target, shift: event.shiftKey };
 			if (drag.edit) {
 				const node = root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
 				drag.node = node;
@@ -365,6 +380,7 @@
 				else { drag.node.style.left = `${drag.box.left + ux}px`; drag.node.style.top = `${drag.box.top + uy}px`; }
 				return;
 			}
+			autoFit = false;
 			view.x = drag.vx + dx; view.y = drag.vy + dy; apply();
 		});
 		root.addEventListener('pointerup', () => {
@@ -381,7 +397,9 @@
 			}
 			drag = undefined;
 		});
+		root.addEventListener('pointercancel', () => { drag = undefined; relayout(); });
 		root.addEventListener('wheel', event => {
+			autoFit = false;
 			event.preventDefault();
 			if (event.ctrlKey || event.metaKey) {
 				const rect = root.getBoundingClientRect();
@@ -389,6 +407,7 @@
 			} else { view.x -= event.deltaX; view.y -= event.deltaY; apply(); }
 		}, { passive: false });
 		function zoomAt(next, cx, cy) {
+			autoFit = false;
 			next = Math.max(0.05, Math.min(4, next));
 			view.x = cx - (cx - view.x) * next / view.zoom;
 			view.y = cy - (cy - view.y) * next / view.zoom;
@@ -397,6 +416,10 @@
 		}
 		root.addEventListener('keydown', event => {
 			const step = 60;
+			if (event.key.startsWith('Arrow') || ['0', '+', '-', '='].includes(event.key)) {
+				autoFit = false;
+				event.preventDefault();
+			}
 			if (event.key === 'ArrowLeft') view.x += step;
 			else if (event.key === 'ArrowRight') view.x -= step;
 			else if (event.key === 'ArrowUp') view.y += step;
@@ -411,35 +434,106 @@
 			apply();
 		});
 
-		function fit() {
-			if (boxes.size === 0) return;
+		let fittedScene;
+		let autoFit = true;
+		function fit(sceneId) {
+			if (boxes.size === 0 || !root.clientWidth || !root.clientHeight) return;
+			const scene = boxes.get(sceneId);
+			const active = scene ? [scene] : boxes.values();
+			autoFit = true;
+			fittedScene = scene?.scene.id;
 			let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-			for (const { rect } of boxes.values()) { minX = Math.min(minX, rect.x); minY = Math.min(minY, rect.y - TITLE_H); maxX = Math.max(maxX, rect.x + rect.w); maxY = Math.max(maxY, rect.y + rect.h); }
-			const zoom = Math.max(0.05, Math.min(1, Math.min((root.clientWidth - 80) / (maxX - minX), (root.clientHeight - 80) / (maxY - minY))));
+			for (const { rect } of active) {
+				minX = Math.min(minX, rect.x);
+				minY = Math.min(minY, rect.y - TITLE_H);
+				maxX = Math.max(maxX, rect.x + rect.w);
+				maxY = Math.max(maxY, rect.y + rect.h);
+			}
+			const zoom = Math.max(.05, Math.min(1.25, (root.clientWidth - 70) / (maxX - minX || 1), (root.clientHeight - 44) / (maxY - minY || 1)));
 			view.zoom = zoom;
-			view.x = 40 - minX * zoom + Math.max(0, (root.clientWidth - 80 - (maxX - minX) * zoom) / 2);
-			view.y = 40 - minY * zoom;
+			view.x = (root.clientWidth - (maxX + minX) * zoom) / 2;
+			view.y = (root.clientHeight - (maxY + minY) * zoom) / 2;
 			apply();
+		}
+		const resize = new ResizeObserver(() => { if (autoFit) fit(fittedScene); else apply(); });
+		resize.observe(root);
+		function firstScene() {
+			return scenes.find(scene => scene.objects.some(node => node.frame || node.children.some(child => child.frame && !child.draw?.bar))) ?? scenes[0];
+		}
+		function selectScene(scene) {
+			if (!scene) return;
+			fit(scene.id);
+			const first = scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.frame);
+			if (first?.id) api.choose(first.id);
+		}
+		function refreshDevice() {
+			mode = 'approx';
+			modeSelect.value = mode;
+			relayout();
+			fit(fittedScene);
 		}
 
 		// Toolbar
 		const button = (text, label, onclick) => h('button', { class: 'icon', text, 'aria-label': label, title: label, onclick });
-		const device = h('select', { 'aria-label': 'Device', onchange: () => { deviceId = device.value; relayout(); } }, h('option', { value: '', text: 'Document Device' }), ...Object.keys(SIZES).map(id => h('option', { value: id, text: `${id.replace('retina', 'iPhone ').replace('ipad', 'iPad ').replace('_', '.')} (${SIZES[id][0]}×${SIZES[id][1]})` })));
-		const orientation = h('button', { text: 'Rotate', title: 'Portrait or landscape', onclick: () => { landscape = !landscape; relayout(); } });
-		const appearance = h('button', { text: dark ? 'Dark' : 'Light', title: 'Light or dark appearance', onclick: () => { dark = !dark; appearance.textContent = dark ? 'Dark' : 'Light'; relayout(); } });
-		const modeSelect = h('select', { 'aria-label': 'Drawing', onchange: () => { mode = modeSelect.value; relayout(); } }, h('option', { value: 'approx', text: 'Approximate' }), h('option', { value: 'rendered', text: 'Rendered' }));
+		const device = h('select', { 'aria-label': 'Device', onchange: () => { deviceId = device.value; refreshDevice(); } }, h('option', { value: '', text: 'Document Device' }), ...Object.keys(SIZES).map(id => h('option', { value: id, text: `${id.replace('retina', 'iPhone ').replace('ipad', 'iPad ').replace('_', '.')} (${SIZES[id][0]}×${SIZES[id][1]})` })));
+		const orientation = h('button', { text: 'Rotate', title: 'Portrait or landscape', onclick: () => { landscape = !landscape; refreshDevice(); } });
+		const appearance = h('button', { text: dark ? 'Dark' : 'Light', title: 'Light or dark appearance', onclick: () => { dark = !dark; appearance.textContent = dark ? 'Dark' : 'Light'; refreshDevice(); } });
+		const modeSelect = h('select', { 'aria-label': 'Drawing', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'rendered', text: 'Simulator' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
-		const framesButton = h('button', { text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
+		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
 		const KINDS = [['label', 'Label'], ['button', 'Button'], ['imageView', 'Image View'], ['textField', 'Text Field'], ['textView', 'Text View'], ['switch', 'Switch'], ['slider', 'Slider'], ['segmentedControl', 'Segmented Control'], ['stackView', 'Stack View'], ['scrollView', 'Scroll View'], ['pageControl', 'Page Control'], ['progressView', 'Progress View'], ['activityIndicatorView', 'Activity Indicator'], ['view', 'View']];
-		const library = h('select', { 'aria-label': 'Add Object', onchange: () => { if (library.value && selected) api.send({ type: 'addObject', parent: api.containerOf?.(selected) ?? selected, kind: library.value }); library.value = ''; } }, h('option', { value: '', text: 'Add...' }), ...KINDS.map(([value, text]) => h('option', { value, text })));
-		const op = (text, label, message) => h('button', { text, title: label, 'aria-label': label, onclick: () => { if (selected) api.send(message(selected)); } });
-		const ops = [op('Delete', 'Delete the selected object', id => ({ type: 'deleteObject', id })), op('Duplicate', 'Duplicate the selected view', id => ({ type: 'duplicate', id })), op('Forward', 'Bring the view forward', id => ({ type: 'reorder', id, direction: 'forward' })), op('Back', 'Send the view backward', id => ({ type: 'reorder', id, direction: 'backward' })), op('Embed Stack', 'Embed the view in a stack view', id => ({ type: 'embed', ids: [id], kind: 'stackView' })), op('Embed Nav', 'Embed the scene in a navigation controller', id => ({ type: 'embedInNavigation', id: api.controllerOf?.(id) ?? id }))];
-		bar.append(library, ...ops, button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)), status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)), button('Fit', 'Fit all scenes', fit), device, orientation, appearance, modeSelect, renderButton, framesButton);
+		const library = h('select', { class: 'add-object', 'aria-label': 'Add Object', onchange: () => { if (library.value && selected) api.send({ type: 'addObject', parent: api.containerOf?.(selected) ?? selected, kind: library.value }); library.value = ''; } }, h('option', { value: '', text: '+  Add Object' }), ...KINDS.map(([value, text]) => h('option', { value, text })));
+		const actions = [
+			['Duplicate', id => ({ type: 'duplicate', id })],
+			['Bring Forward', id => ({ type: 'reorder', id, direction: 'forward' })],
+			['Send Backward', id => ({ type: 'reorder', id, direction: 'backward' })],
+			['Embed in Stack View', id => ({ type: 'embed', ids: [id], kind: 'stackView' })],
+			['Embed in Navigation Controller', id => ({ type: 'embedInNavigation', id: api.controllerOf?.(id) ?? id })],
+			['Delete', id => ({ type: 'deleteObject', id })],
+		];
+		const arrange = h('select', { 'aria-label': 'Edit Object', onchange: () => {
+			if (arrange.value && selected) api.send(actions[Number(arrange.value)][1](selected));
+			arrange.value = '';
+		} }, h('option', { value: '', text: 'Arrange' }), ...actions.map(([text], value) => h('option', { value, text })));
+		const scenePicker = h('select', { 'aria-label': 'Scene', onchange: () => selectScene(state().scenes.get(scenePicker.value)) });
+		const viewBar = h('div', { class: 'cv-device', role: 'group', 'aria-label': 'Device and Appearance' }, scenePicker, device, orientation, appearance);
+		pane.prepend(viewBar);
+		api.tools.append(library, arrange, renderButton, framesButton);
+		bar.append(modeSelect, h('span', { class: 'spacer' }),
+			button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)),
+			status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)),
+			button('Fit', 'Fit selected scene', () => fit(selectedSceneId ?? firstScene()?.id)), button('All', 'Fit all scenes', () => fit()));
 
 		return {
-			init() { for (const box of boxes.values()) box.node.remove(); boxes.clear(); rendered.clear(); stale = false; this.fitted = false; },
-			update() { relayout(); const total = state().meta?.count ?? 0; if (!this.fitted && boxes.size > 0 && boxes.size >= total) { this.fitted = true; fit(); } stale = rendered.size > 0; },
-			select(id) { selected = id; markSelection(); },
+			init() {
+				for (const box of boxes.values()) box.node.remove();
+				boxes.clear();
+				rendered.clear();
+				stale = false;
+				this.fitted = false;
+				landscape = state().meta?.device?.orientation === 'landscape';
+			},
+			update() {
+				stale = rendered.size > 0;
+				if (stale) modeSelect.value = mode = 'approx';
+				relayout();
+				scenePicker.replaceChildren(...scenes.map(scene => h('option', { value: scene.id, text: scene.title })));
+				scenePicker.hidden = scenes.length < 2;
+				device.disabled = orientation.disabled = Boolean(scenes[0]?.xib);
+				if (!this.fitted && scenes.length && scenes.length >= (state().meta?.count ?? 0)) {
+					this.fitted = true;
+					selectScene(firstScene());
+				} else if (selectedSceneId) scenePicker.value = selectedSceneId;
+			},
+			select(id, sceneId) {
+				selected = id;
+				if (sceneId && selectedSceneId !== sceneId) {
+					scenePicker.value = sceneId;
+					selectedSceneId = sceneId;
+					if (fittedScene || !boxes.get(sceneId)?.built) fit(sceneId);
+				}
+				markSelection();
+			},
 			rendering(message) { status.textContent = message.text ?? ''; },
 			rendered(message) { rendered.set(message.scene, { png: message.png, frames: message.frames }); stale = false; if (mode !== 'rendered') { mode = 'rendered'; modeSelect.value = 'rendered'; } const box = boxes.get(message.scene); if (box) { box.built = false; apply(); } },
 			fit,

@@ -29,6 +29,10 @@ function autoresizing(entry) {
 	return flags;
 }
 
+function describeConstraint(doc, c) {
+	return { id: c.id, label: constraintLabel(doc, c), relation: c.relation, constant: c.constant, multiplier: c.multiplier, priority: c.priority, isActive: c.isActive, firstAttribute: c.firstAttribute, secondAttribute: c.secondAttribute, hasSecond: c.second !== undefined, variations: c.variations.map(v => v.key) };
+}
+
 function inspect(doc, id) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
@@ -55,7 +59,7 @@ function inspect(doc, id) {
 			fixedFrame: attr(el, 'fixedFrame') === 'YES',
 			autoresizing: autoresizing(entry),
 			fields: entry.kind === 'view' ? SIZE_FIELDS.map(field => ({ id: field.id, label: field.label, type: field.type, min: field.min, max: field.max, value: readField(doc, entry, field), def: field.def })) : [],
-			constraints: entry.constraints.map(c => ({ id: c.id, label: constraintLabel(doc, c), relation: c.relation, constant: c.constant, multiplier: c.multiplier, priority: c.priority, isActive: c.isActive, firstAttribute: c.firstAttribute, secondAttribute: c.secondAttribute, hasSecond: c.second !== undefined, variations: c.variations.map(v => v.key) })),
+			constraints: entry.constraints.map(c => describeConstraint(doc, c)),
 			referencing: referencingConstraints(doc, entry),
 		};
 	}
@@ -74,7 +78,7 @@ function referencingConstraints(doc, entry) {
 	const out = [];
 	for (const c of doc.constraints.values()) {
 		if ((c.first === entry.id || c.second === entry.id) && c.owner !== entry) {
-			out.push({ id: c.id, label: constraintLabel(doc, c) });
+			out.push(describeConstraint(doc, c));
 		}
 	}
 	return out;
