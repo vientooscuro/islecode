@@ -774,6 +774,9 @@ impl Workbench {
         if view.text_edit.is_some() {
             if !view.composing_comment() {
                 body = body.child(self.ozma_input(view, window, cx));
+                if view.expanded_note() {
+                    return body.into_any_element();
+                }
             }
         } else {
             if layout == Layout::Table && view.show_controls() {

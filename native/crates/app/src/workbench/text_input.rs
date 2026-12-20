@@ -241,7 +241,13 @@ impl EntityInputHandler for Workbench {
     /// moves each cursor back from the marked text's end (`positionDelta` of `compositionType`).
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, new_text, true, window, cx);
+            self.input_replace(id, range, new_text, true, window, cx);
+            if id == super::input_box_view::InputId::Ozma(true)
+                && let Some(selection) = new_selected_range
+            {
+                self.ozma_select_composition(selection);
+            }
+            return;
         }
         if self.edit_blocked(true, cx) {
             return;

@@ -86,6 +86,9 @@ impl Selection {
         })
     }
 
+    pub fn args(&self) -> &Value {
+        &self.views[self.index].target["args"]
+    }
     pub fn creating(&self) -> bool {
         self.views[self.index].target["new"] == true
     }

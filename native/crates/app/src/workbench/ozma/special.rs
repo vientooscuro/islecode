@@ -88,7 +88,7 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link(link.clone(), None, window, cx))),
+                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx))),
                 );
             }
             if view.idle() && view.can_edit_at(scope) && model.can_delete(row) {

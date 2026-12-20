@@ -59,6 +59,13 @@ fn reference(model: &Model, row: usize, col: usize) -> Option<Value> {
     Some(json!({"schema":"user","name":name}))
 }
 
+pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
+    if reference(model, row, col).is_some() || model.attr(row, col, "iframe_srcdoc").is_string() {
+        return None;
+    }
+    model.attr(row, col, "iframe_src").as_str().filter(|s| !s.trim().is_empty())
+}
+
 pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
     if reference(model, row, col).is_some() {
         model.frame_markup.get(&(row, col)).map(AsRef::as_ref)

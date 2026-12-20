@@ -85,6 +85,9 @@ impl Workbench {
         let control = model.control(row, col);
         let kind = cell.kind["type"].as_str().unwrap_or_default();
         let scope = model.scope;
+        if form && let Some(note) = self.ozma_note_at(view, scope, row, col, window, cx) {
+            return note;
+        }
         if view.editing(scope, row, col) {
             return self.ozma_input_field(view, window, cx);
         }

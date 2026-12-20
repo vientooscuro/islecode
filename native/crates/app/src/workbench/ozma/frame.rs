@@ -77,8 +77,12 @@ impl Frame {
 
     fn hide(&self) {
         self.visible.set(false);
+        self.webview.release_keyboard();
         if let Some(clip) = &self.clip {
             clip.hide();
+            // WebView2 keeps the child visible inside a hidden clip. ClipView::place
+            // restores only the parent window when the field returns to the viewport.
+            #[cfg(not(target_os = "windows"))]
             self.webview.hide();
         }
     }
@@ -145,8 +149,16 @@ fn initial_height(value: &Value, viewport: f32) -> f32 {
 }
 
 impl Workbench {
-    fn ozma_frame_available(&self) -> bool {
-        self.workspace_trust.is_trusted()
+    pub(in crate::workbench) fn hide_ozma_frame_for_project_switch(&self) {
+        if let Some(frame) = self.ozma.as_ref().and_then(|view| view.frames.current.as_ref()) {
+            frame.hide();
+        }
+    }
+
+    fn ozma_frame_available(&self, window: &Window, cx: &Context<Self>) -> bool {
+        window.is_visible()
+            && Self::owns_window_focus(window, cx)
+            && self.workspace_trust.is_trusted()
             && self.editors.active().is_some_and(|editor| editor.document().scheme == SCHEME)
             && !self.webview_covered()
             && !self.modal_group_open()
@@ -157,7 +169,7 @@ impl Workbench {
     }
 
     pub(super) fn ozma_open_frame(&mut self, scope: usize, row: usize, col: usize, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ozma_frame_available() {
+        if !self.ozma_frame_available(window, cx) {
             return;
         }
         let address = Address { scope, row, col };
@@ -217,7 +229,7 @@ impl Workbench {
         cx.notify();
     }
 
-    pub(super) fn ozma_frame(&self, view: &View, scope: usize, row: usize, col: usize, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn ozma_frame(&self, view: &View, scope: usize, row: usize, col: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let height = view.frames.height(scope, row, col)?;
         let frame = view.frames.current.as_ref()?;
         let palette = self.ozma_palette();
@@ -249,7 +261,7 @@ impl Workbench {
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(palette.muted).child(title.clone()))
             .child(close);
         let mut body = div().w_full().flex_none().h(px(height)).bg(palette.surface);
-        if self.ozma_frame_available() {
+        if self.ozma_frame_available(window, cx) {
             body = body.child(frame.body(palette.surface));
         } else {
             body = body.flex().items_center().justify_center().text_color(palette.muted).child("Embedded Page Paused");
@@ -283,7 +295,7 @@ impl Workbench {
             view.grid.forms.remeasure();
             return;
         }
-        if !self.ozma_frame_available() {
+        if !self.ozma_frame_available(window, cx) {
             return frame.hide();
         }
         if window.focused(cx).is_some() {
@@ -302,8 +314,8 @@ impl Workbench {
                     if !frame.visible.get() {
                         return frame.hide();
                     }
-                    let pending = frame.pending_ready.take();
-                    if wb.ozma_frame_available() {
+                    if wb.ozma_frame_available(window, cx) {
+                        let pending = wb.ozma.as_mut().and_then(|v| v.frames.current.as_mut()).and_then(|f| f.pending_ready.take());
                         if let Some(call) = pending {
                             wb.ozma_frame_request(call, window, cx);
                         } else {
@@ -319,7 +331,7 @@ impl Workbench {
         if let Some(read) = event.read {
             return (read.respond)(None);
         }
-        let available = self.ozma_frame_available();
+        let available = self.ozma_frame_available(window, cx);
         let Some(view) = &mut self.ozma else { return };
         let Some(frame) = view.frames.current.as_ref().filter(|frame| frame.id == event.id) else {
             return;

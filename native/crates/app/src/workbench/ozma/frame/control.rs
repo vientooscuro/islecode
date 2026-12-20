@@ -53,7 +53,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let id = model.ui_id(format!("ozma-frame-open-{row}-{col}"));
         let inline = markup::document(model, row, col).is_some();
-        let url = model.attr(row, col, "iframe_src").as_str().filter(|s| !s.trim().is_empty());
+        let url = markup::page_url(model, row, col);
         let mut body = div()
             .id(model.ui_id(format!("ozma-embedded-{row}-{col}")))
             .role(Role::Group)
@@ -75,7 +75,9 @@ impl Workbench {
             );
         }
         let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));
-        let origin = url.and_then(|url| bridge::page_url(url).ok()).map(|url| url.origin().ascii_serialization());
+        let page = url.and_then(|url| bridge::page_url(url).ok());
+        let external = page.as_ref().is_some_and(|url| !bridge::interactive_url(url));
+        let origin = page.map(|url| url.origin().ascii_serialization());
         if form {
             let caption = if inline {
                 "Embedded Control".to_owned()
@@ -90,15 +92,25 @@ impl Workbench {
             bar = bar.child(div().text_size(px(12.)).text_color(p.muted).child("No Document"));
         } else if enabled {
             let address = Address { scope, row, col };
-            bar = bar.child(self.ozma_button(id, if inline { "Activate" } else { "Open Here…" }, false, cx, move |wb, w, cx| {
-                wb.activate_ozma_frame(address, w, cx)
-            }));
+            bar = bar.child(self.ozma_button(
+                id,
+                if inline {
+                    "Activate With Field Value"
+                } else if external {
+                    "Open in Browser…"
+                } else {
+                    "Open Here…"
+                },
+                false,
+                cx,
+                move |wb, w, cx| wb.activate_ozma_frame(address, w, cx),
+            ));
         }
         body.child(bar).into_any_element()
     }
 
     fn activate_ozma_frame(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ozma_frame_available() {
+        if !self.ozma_frame_available(window, cx) {
             return;
         }
         let Address { scope, row, col } = address;
@@ -114,13 +126,14 @@ impl Workbench {
             }
             return self.ozma_open_frame(scope, row, col, Source::Markup(document.to_owned()), window, cx);
         }
-        let url = match bridge::page_url(model.attr(row, col, "iframe_src").as_str().unwrap_or_default()) {
+        let url = match bridge::page_url(markup::page_url(model, row, col).unwrap_or_default()) {
             Ok(url) => url,
             Err(message) => return self.ozma_error(message, cx),
         };
         let origin = url.origin().ascii_serialization();
         let label = &model.columns[col];
-        let detail = if bridge::interactive_url(&url) {
+        let interactive = bridge::interactive_url(&url);
+        let detail = if interactive {
             let access = if view.can_edit_at(scope) && model.rows[row][col].editable {
                 "read and propose changes to"
             } else {
@@ -128,17 +141,25 @@ impl Workbench {
             };
             format!("This page can {access} the value of \"{label}\". Changes stay in the form until you save.\n\n{url}")
         } else {
-            format!("This page uses HTTP. The field value will not be shared.\n\n{url}")
+            format!("This HTTP page opens in the browser. The field value stays in IsleCode.\n\n{url}")
         };
         let ticket = view.ticket();
-        let answer = self.show_input_dialog(dialog(format!("Open {origin}?"), detail, None, "Open Here"), window, cx);
+        let answer = self.show_input_dialog(
+            dialog(format!("Open {origin}?"), detail, None, if interactive { "Open Here" } else { "Open in Browser" }),
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |wb, cx| {
             if !matches!(answer.await,Ok(r) if r.button==0) {
                 return;
             }
             let _ = wb.update_in(cx, |wb, w, cx| {
-                if wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket)) {
-                    wb.ozma_open_frame(scope, row, col, Source::Url(url.to_string()), w, cx);
+                if wb.ozma_frame_available(w, cx) && wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket)) {
+                    if interactive {
+                        wb.ozma_open_frame(scope, row, col, Source::Url(url.to_string()), w, cx);
+                    } else {
+                        wb.ozma_link(url.to_string().into(), None, w, cx);
+                    }
                 }
             });
         })
@@ -154,6 +175,7 @@ impl Workbench {
             .as_mut()
             .filter(|v| v.idle() && v.frames.active(scope, row, col) && v.can_edit_at(scope))
             .ok_or("The embedded field is not editable.")?;
+        view.guard_related(scope, row, col)?;
         let model = view.model_at_mut(scope).ok_or("Missing UserView.")?;
         if !model.patch_embedded(row, col, raw)? {
             return Ok(());
@@ -189,10 +211,11 @@ impl Workbench {
                 return;
             }
             let _ = wb.update_in(cx, |wb, w, cx| {
-                if wb
-                    .ozma
-                    .as_ref()
-                    .is_some_and(|v| v.matches(&ticket) && v.frames.current.as_ref().is_some_and(|f| f.id == id))
+                if wb.ozma_frame_available(w, cx)
+                    && wb
+                        .ozma
+                        .as_ref()
+                        .is_some_and(|v| v.matches(&ticket) && v.frames.current.as_ref().is_some_and(|f| f.id == id))
                 {
                     wb.ozma_link_at(scope, link, None, w, cx);
                 }

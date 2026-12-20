@@ -17,6 +17,7 @@ pub(in crate::workbench::ozma) struct TextEdit {
     multiline: bool,
     nullable: bool,
     inline: bool,
+    expanded: bool,
     pub(super) source: Option<super::source::Source>,
     pub(super) note: Option<super::note::Note>,
 }
@@ -44,6 +45,41 @@ impl View {
             .is_some_and(|edit| edit.inline && edit.target.scope == scope && edit.target.row == Some(row) && edit.target.col == col)
     }
 
+    pub(in crate::workbench::ozma) fn expanded_note(&self) -> bool {
+        self.text_edit.as_ref().is_some_and(|e| e.expanded && e.note.is_some())
+    }
+
+    pub(in crate::workbench::ozma) fn inline_note(&self) -> bool {
+        self.text_edit.as_ref().is_some_and(|e| {
+            e.note.is_some() && !e.expanded && e.target.row.is_some() && (self.layout_at(e.target.scope) == Layout::Form || self.detail_at(e.target.scope).is_some())
+        })
+    }
+
+    pub(in crate::workbench::ozma) fn note_height(&self, window: &Window) -> f32 {
+        let available = f32::from(window.viewport_size().height);
+        if self.expanded_note() {
+            let narrow = window.viewport_size().width < px(800.);
+            let editor = available - if narrow { 284. } else { 242. };
+            if narrow && self.text_edit.as_ref().and_then(|e| e.note.as_ref()).is_some_and(|n| n.previewing()) {
+                ((editor - 8.) * 0.5).max(90.)
+            } else {
+                editor.max(148.)
+            }
+        } else {
+            (available * 0.34).clamp(148., 336.)
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn remeasure_note(&self) {
+        if let Some(edit) = self.text_edit.as_ref().filter(|e| e.note.is_some()) {
+            let scope = edit.target.scope;
+            if self.model_at(scope).is_some() {
+                self.grid_at(scope).forms.remeasure();
+                self.remeasure_ancestors(scope);
+            }
+        }
+    }
+
     pub(in crate::workbench) fn input_id(&self) -> InputId {
         InputId::Ozma(self.text_edit.as_ref().is_some_and(|e| e.multiline))
     }
@@ -53,6 +89,7 @@ impl View {
     }
 
     pub(in crate::workbench::ozma) fn reset_input(&mut self) {
+        self.remeasure_note();
         self.text_edit = None;
         self.input.view = InputView::default();
         self.input.input = InputBox::new(self.grid.filter.clone());
@@ -108,13 +145,16 @@ impl View {
             multiline,
             nullable,
             inline,
+            expanded: false,
         });
+        self.remeasure_note();
         self.status.clear();
         window.focus(&self.input.focus, cx);
         cx.notify();
     }
 
     pub(in crate::workbench::ozma) fn apply_input(&mut self, null: bool) -> bool {
+        self.remeasure_note();
         let Some(edit) = self.text_edit.take() else { return true };
         let target = &edit.target;
         let Some(cell) = self.model_at(target.scope).and_then(|m| m.field_cell(target.row, target.col)) else {
@@ -134,6 +174,10 @@ impl View {
         }
         let result = if !self.matches(&target.ticket) || !self.can_edit_at(target.scope) {
             Err("The view has changed. Reopen this field.".to_owned())
+        } else if let Some(row) = target.row
+            && let Err(message) = self.guard_related(target.scope, row, target.col)
+        {
+            Err(message)
         } else if let Some(row) = target.row {
             let text = (!null).then(|| text.to_owned());
             self.model_at_mut(target.scope)
@@ -270,6 +314,7 @@ impl Workbench {
             return false;
         };
         match key.key.as_str() {
+            "escape" if view.expanded_note() => self.ozma_toggle_note_size(window, cx),
             "escape" if view.text_edit.is_some() => self.ozma_finish_input(None, window, cx),
             "escape" if !view.grid.filter.is_empty() => self.edit_ozma_input(|input| input.set_value(String::new()), cx),
             "enter" if view.text_edit.as_ref().is_some_and(|e| e.multiline) && !(key.modifiers.platform || key.modifiers.control) => return false,
@@ -279,6 +324,26 @@ impl Workbench {
             _ => return false,
         }
         true
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_toggle_note_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.ozma.as_mut().filter(|view| view.input.view.marked.is_none())
+            && let Some(edit) = view.text_edit.as_mut().filter(|e| e.note.is_some())
+        {
+            edit.expanded = !edit.expanded;
+            view.input.view.reveal_caret();
+            view.remeasure_note();
+            window.focus(&view.input.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_note_at(&self, view: &View, scope: usize, row: usize, col: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = view.text_edit.as_ref()?;
+        if edit.target.scope != scope || edit.target.row != Some(row) || edit.target.col != col || !view.inline_note() {
+            return None;
+        }
+        Some(self.ozma_note_editor(view, edit.note.as_ref()?, window, cx))
     }
 
     pub(in crate::workbench::ozma) fn ozma_input_field(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -312,7 +377,7 @@ impl Workbench {
             .h(px(if view.composing_comment() {
                 82.
             } else if edit.is_some_and(|e| e.note.is_some()) {
-                174.
+                view.note_height(window)
             } else if multiline {
                 142.
             } else {
@@ -375,6 +440,17 @@ impl Workbench {
             })
             .unwrap_or_default();
         let mut bar = div().flex().items_center().gap(px(6.)).child(div().flex_1().truncate().child(format!("{label} · {kind}")));
+        if edit.note.is_some() {
+            let (icon, caption) = if edit.expanded {
+                ("screen-normal", "Restore Editor")
+            } else {
+                ("screen-full", "Expand Editor")
+            };
+            bar = bar.child(
+                self.ozma_icon_button("ozma-note-expand", icon, caption, cx, |wb, w, cx| wb.ozma_toggle_note_size(w, cx))
+                    .tooltip(self.title_tooltip(caption.to_owned())),
+            );
+        }
         if edit.nullable {
             bar = bar.child(self.ozma_button("ozma-null", "Set to NULL", false, cx, |wb, w, cx| wb.ozma_finish_input(Some(true), w, cx)));
         }
@@ -390,7 +466,7 @@ impl Workbench {
             .gap(px(6.))
             .pb(px(6.))
             .child(bar)
-            .when(!edit.inline, |d| {
+            .when(!edit.inline && !view.inline_note(), |d| {
                 if let Some(note) = &edit.note {
                     d.child(self.ozma_note_editor(view, note, window, cx))
                 } else {

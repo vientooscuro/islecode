@@ -45,7 +45,12 @@ impl Workbench {
         let parent = model.scope;
         let disabled = disabled || model.attr(row, col, "soft_disabled") == true;
         let limit = view.nested_limit(parent, &target);
-        let entry = view.nested.placements.get(&(parent, row, col)).and_then(|s| view.nested.entries.get(s));
+        let entry = view
+            .nested
+            .placements
+            .get(&(parent, row, col))
+            .and_then(|s| view.nested.entries.get(s))
+            .filter(|child| child.matches(&target, link));
         let loaded = entry.and_then(|c| c.model.as_ref());
         let title = label(&link["caption"])
             .or_else(|| label(&loaded?.attrs["title"]))
@@ -65,7 +70,7 @@ impl Workbench {
             if m.dirty() {
                 header = header.child(div().size(px(7.)).rounded_full().bg(self.color("editorWarning.foreground")));
             }
-            if !m.blank && !m.rows.is_empty() {
+            if !m.blank && !m.rows.is_empty() && (m.rows.len() > 1 || view.layout_at(m.scope) != Layout::Form) {
                 let count = m.rows.len();
                 let offset = view.offset_at(m.scope);
                 header = header.child(div().text_size(px(12.)).text_color(p.muted).child(if offset == 0 {
@@ -76,7 +81,7 @@ impl Workbench {
             }
         }
         if !disabled && view.idle() {
-            if form && limit.is_none() && (loaded.is_none() || entry.is_some_and(|e| e.error.is_some())) {
+            if form && limit.is_none() && (loaded.is_none() || (entry.is_some_and(|e| e.error.is_some()) && loaded.is_some_and(|m| !view.nested.dirty_below(m.scope)))) {
                 header = header.child(
                     self.ozma_button(format!("{key}-load"), if entry.is_some() { "Retry" } else { "Load" }, false, cx, move |wb, _, cx| {
                         if wb.workspace_trust.is_trusted()
@@ -93,6 +98,9 @@ impl Workbench {
                 && let Some(m) = loaded
             {
                 let scope = m.scope;
+                if m.rows.len() == 1 && view.layout_at(scope) == Layout::Form && !m.deleted(0) && !m.is_new(0) && label(&m.row_attrs[0]["title"]).is_none() {
+                    header = header.child(self.ozma_row_tools_at(scope, 0, cx));
+                }
                 if child.detail.is_some() && child.target["new"] != true {
                     header = header.child(
                         self.ozma_icon_button(m.ui_id("ozma-close-detail"), "arrow-left", "Back to Related Records", cx, move |wb, _, cx| {

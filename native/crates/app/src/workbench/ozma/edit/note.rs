@@ -45,6 +45,10 @@ impl Note {
         self.editor.visual
     }
 
+    pub(super) fn previewing(&self) -> bool {
+        self.preview && !self.visual()
+    }
+
     pub(super) fn edit(&mut self, input: &mut InputBox, edit: impl FnOnce(&mut InputBox)) -> bool {
         let changed = self.editor.edit(input, edit);
         if changed {
@@ -141,35 +145,40 @@ impl Workbench {
                     {
                         note.preview = !note.preview;
                         note.refresh();
+                        view.remeasure_note();
                         w.focus(&view.input.focus, cx);
                         cx.notify();
                     }
                 }),
             );
         }
-        let narrow = window.viewport_size().width < px(800.);
+        let narrow = window.viewport_size().width < px(800.) || view.inline_note();
         let bar = div()
             .flex()
             .min_w_0()
             .gap(px(6.))
             .when(narrow, |d| d.flex_col())
             .when(!narrow, |d| d.items_center())
-            .child(tools)
-            .child(modes);
+            .child(tools.when(narrow, |d| d.flex_none().h(px(32.)).w_full()))
+            .child(modes.when(narrow, |d| d.self_start()));
         let mut editor = div()
             .flex()
             .gap(px(8.))
             .min_w_0()
             .when(narrow, |d| d.flex_col())
             .child(div().min_w_0().when(!narrow, |d| d.flex_1()).child(self.ozma_input_field(view, window, cx)));
-        if note.preview && !visual {
+        if note.previewing() {
             editor = editor.child(
                 div()
                     .id("ozma-live-preview")
                     .debug_selector(|| "ozma-live-preview".into())
                     .min_w_0()
                     .when(!narrow, |d| d.flex_1())
-                    .h(px(if narrow { 96. } else { 174. }))
+                    .h(px(if narrow {
+                        if view.expanded_note() { view.note_height(window) } else { 154. }
+                    } else {
+                        view.note_height(window)
+                    }))
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(p.surface)
@@ -179,6 +188,6 @@ impl Workbench {
                     .child(self.markdown_blocks("ozma-note", &note.blocks, p.markdown_style(), "plaintext", cx)),
             );
         }
-        div().flex().flex_col().gap(px(4.)).child(bar).child(editor).into_any_element()
+        div().flex().w_full().min_w_0().flex_col().gap(px(6.)).child(bar).child(editor).into_any_element()
     }
 }

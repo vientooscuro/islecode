@@ -233,7 +233,16 @@ fn visual_child_note_undo_redo_and_save_all_target_only_the_child(cx: &mut gpui:
         assert!(!v.dirty());
         wb.edit_ozma_input(|input| input.select(8, 13), cx);
     });
+    click(cx, "ozma-note-expand");
+    wb.update(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.expanded_note());
+        assert_eq!(v.input.input.selected_range(), 8..13);
+    });
     click(cx, "ozma-format-bold");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().inline_note()));
     wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().dirty()));
     click(cx, "ozma-note-undo");
     wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
@@ -246,4 +255,146 @@ fn visual_child_note_undo_redo_and_save_all_target_only_the_child(cx: &mut gpui:
     );
     reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":35}]}));
     assert_eq!(saved.try_recv(), Ok(Some(true)));
+}
+
+#[gpui::test]
+fn retry_after_a_failed_child_page_cannot_replace_later_edits(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, project(9, "Parent", json!({"name":"child"})));
+    sent(&mut request);
+    let Outcome::Pending(mut more) = reply(&wb, cx, json!({"session":"related","view":project(22,"A",Value::Null),"more":true})) else {
+        panic!()
+    };
+    click(cx, "ozma-child-1-next");
+    assert_eq!(sent(&mut more)["target"]["name"], "child");
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Page unavailable"})) else {
+        panic!()
+    };
+    assert!(cx.debug_bounds("ozma-related-0-2-load").is_some());
+    type_in(cx, "ozma-child-1-value-0-0", "Updated");
+    assert!(cx.debug_bounds("ozma-related-0-2-load").is_none());
+    click(cx, "ozma-save");
+    let op = sent(&mut retry);
+    assert_eq!(op["operations"][0]["id"], 22);
+    assert_eq!(op["operations"][0]["fields"]["title"], "Updated");
+}
+
+#[gpui::test]
+fn removing_a_creation_draft_restores_empty_form_with_defaults(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(
+        &wb,
+        cx,
+        project(9, "Parent", json!({"ref":{"name":"contact"},"new":true,"default_values":{"title":"Default"}})),
+    );
+    sent(&mut request);
+    let mut save = load(&wb, cx, model::records::tests::writable());
+    type_in(cx, "ozma-child-1-value-0-0", "Discard me");
+    click(cx, "ozma-child-1-delete-0");
+    wb.update(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(!v.dirty());
+        assert_eq!(v.model_at(1).unwrap().value(0, 0), "Default");
+    });
+    type_in(cx, "ozma-child-1-value-0-0", "Keep me");
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["fields"]["title"], "Keep me");
+}
+
+#[gpui::test]
+fn joined_parent_cannot_hide_an_edited_child_by_deleting_an_alias(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = project(7, "First", json!({"name":"child"}));
+    let second = parent["result"]["rows"][0].clone();
+    parent["result"]["rows"].as_array_mut().unwrap().push(second);
+    let mut request = open(&wb, cx, parent);
+    sent(&mut request);
+    let mut save = load(&wb, cx, project(24, "Child", Value::Null));
+    type_in(cx, "ozma-child-1-value-0-0", "Important change");
+    wb.update_in(cx, |wb, w, cx| wb.ozma_delete_at(0, vec![1], w, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(!v.model_at(0).unwrap().deleted(0));
+        assert!(v.status.contains("related changes"));
+    });
+    click(cx, "ozma-save");
+    assert_eq!(
+        sent(&mut save)["operations"],
+        json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":24,"fields":{"title":"Important change"}}])
+    );
+}
+
+#[gpui::test]
+fn editing_the_relation_json_invalidates_only_a_clean_branch(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let target = json!({"name":"child","args":{"id":44}});
+    let mut parent = project(18, "Parent", target.clone());
+    let entity = json!({"schema":"crm","name":"deals"});
+    let column = json!({"access":{"update":true},"fieldType":{"type":"json"}});
+    let spec = json!({"idColumn":1,"field":column,"ref":{"entity":entity,"name":"configuration"}});
+    parent["info"]["domains"]["1"]["computed"] = spec.clone();
+    parent["info"]["domains"]["1"]["config"] = spec;
+    parent["info"]["columns"].as_array_mut().unwrap().push(json!({"name":"config"}));
+    parent["permissions"]["crm.deals"]["columnFields"]["configuration"] = column;
+    parent["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":target}));
+    let mut request = open(&wb, cx, parent);
+    assert_eq!(sent(&mut request)["target"]["args"]["id"], 44);
+    let mut pending = load(&wb, cx, project(44, "Old", Value::Null));
+    let next = json!({"name":"child","args":{"id":55}});
+    type_in(cx, "ozma-child-1-value-0-0", "Keep this");
+    wb.update(cx, |wb, cx| {
+        wb.ozma_patch(0, vec![(0, 3, next.clone())], cx);
+        let v = wb.ozma.as_ref().unwrap();
+        assert_eq!(v.model_at(0).unwrap().value(0, 2), &target);
+        assert_eq!(v.model_at(1).unwrap().value(0, 0), "Keep this");
+        wb.discard_ozma(cx);
+        wb.ozma_patch(0, vec![(0, 3, next)], cx);
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.model_at(1).is_none());
+    });
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut pending)["target"]["args"]["id"], 55);
+}
+
+#[test]
+fn selected_form_mode_is_resolved_before_mapping_permissions_and_controls() {
+    let mut page = project(31, "Read only", Value::Null);
+    page["result"]["attributes"]["form_mode_argument"] = "mode".into();
+    page["result"]["attributes"]["form_mode_overrides"] = json!({"review":{"read_only":true}});
+    page["result"]["columnAttributes"][0]["form_mode_overrides"] = json!({"review":{"control":"static_text"}});
+    let model = Model::parse_with_args(&page, &json!({"mode":"review"})).unwrap();
+    assert_eq!(model.control(0, 0), "static_text");
+    assert!(!model.rows[0][0].editable && !model.can_insert() && !model.can_delete(0));
+}
+
+#[gpui::test]
+fn composition_in_nested_note_keeps_utf16_selection_and_a_single_undo(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, project(9, "Parent", json!({"name":"child"})));
+    sent(&mut request);
+    let mut page = project(35, "**A📎B**", Value::Null);
+    page["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+    let _pending = load(&wb, cx, page);
+    click(cx, "ozma-child-1-value-0-0");
+    wb.update_in(cx, |wb, w, cx| {
+        wb.edit_ozma_input(|i| i.select(2, 2), cx);
+        wb.replace_and_mark_text_in_range(None, "📐あ", Some(2..2), w, cx);
+        assert_eq!(wb.marked_text_range(w, cx), Some(3..6));
+        assert_eq!(wb.input_selected_range(wb.ozma.as_ref().unwrap().input_id()).unwrap().range, 5..5);
+        wb.replace_and_mark_text_in_range(None, "📐あい", Some(2..4), w, cx);
+        assert_eq!(wb.input_selected_range(wb.ozma.as_ref().unwrap().input_id()).unwrap().range, 5..7);
+        wb.replace_text_in_range(None, "📐愛", w, cx);
+        assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "A📎📐愛B");
+        assert_eq!(wb.marked_text_range(w, cx), None);
+    });
+    click(cx, "ozma-note-undo");
+    wb.update(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert_eq!(v.input.input.value, "A📎B");
+        assert!(!v.dirty());
+    });
 }

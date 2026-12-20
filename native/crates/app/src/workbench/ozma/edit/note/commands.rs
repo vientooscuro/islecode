@@ -65,6 +65,7 @@ impl Workbench {
             source.update(&view.input.input.value, &self.theme);
         }
         view.input.view.reset();
+        view.remeasure_note();
         window.focus(&view.input.focus, cx);
         cx.notify();
     }
@@ -254,6 +255,19 @@ impl Workbench {
             text.to_owned(),
             serde_json::json!({"isle.note.markdown": markdown}),
         ))
+    }
+
+    pub(in crate::workbench) fn ozma_select_composition(&mut self, selection: std::ops::Range<usize>) {
+        use crate::workbench::input_box_view::utf16_to_chars;
+        let Some(view) = self.ozma.as_mut().filter(|v| v.text_edit.as_ref().is_some_and(|e| e.note.is_some())) else {
+            return;
+        };
+        let Some(mark) = view.input.view.marked.as_ref() else { return };
+        // GPUI supplies UTF-16 offsets relative to the marked run, including for non-BMP text.
+        let input = &mut view.input.input;
+        let position = |offset: usize| utf16_to_chars(&input.value, mark.start + offset.min(mark.len()));
+        input.selection = (position(selection.start), position(selection.end));
+        view.input.view.reveal_caret();
     }
 
     pub(in crate::workbench) fn ozma_compose_note(&mut self, continuing: bool) {

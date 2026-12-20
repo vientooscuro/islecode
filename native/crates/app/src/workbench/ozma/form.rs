@@ -82,7 +82,13 @@ impl Workbench {
             .flex_col()
             .gap(px(8.))
             .when(!editorial, |card| card.bg(p.surface).border_1().border_color(p.border).rounded(px(5.)).p(px(12.)));
-        if scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail.is_some() || !editorial {
+        let single_child = scope != 0
+            && model.rows.len() == 1
+            && view.layout_at(scope) == super::Layout::Form
+            && !model.deleted(row)
+            && !model.is_new(row)
+            && super::model::label(&model.row_attrs[row]["title"]).is_none();
+        if !single_child && (scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail_at(scope).is_some() || !editorial) {
             card = card.child(
                 div()
                     .flex()
@@ -106,9 +112,16 @@ impl Workbench {
                 let key = (row, block_index, sec);
                 let collapsed = grid.collapsed.contains(&key);
                 let span = if wide { section.span } else { 12 };
+                let standalone = editorial
+                    && section.title.is_none()
+                    && section.fields.len() == 1
+                    && section.inset.is_empty()
+                    && section.right.is_empty()
+                    && matches!(model.control(row, section.fields[0].col), "user_view" | "iframe");
+                let embedded = scope != 0 && editorial && section.title.is_none();
                 let mut section_view = div()
                     .w_full()
-                    .when(editorial, |d| {
+                    .when(editorial && !standalone && !embedded, |d| {
                         d.bg(p.surface)
                             .border_1()
                             .border_color(p.border)
@@ -144,6 +157,7 @@ impl Workbench {
                             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 14., p.muted))
                             .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
                                 if let Some(view) = &mut wb.ozma
+                                    && view.text_edit.is_none()
                                     && let Some((_, grid)) = view.grid_data(scope)
                                 {
                                     if !grid.collapsed.remove(&key) {
@@ -160,7 +174,7 @@ impl Workbench {
                 }
                 if !collapsed {
                     let split = !section.right.is_empty() && wide;
-                    let mut content = div().w_full().flex().when(!split, |el| el.flex_col()).items_start().when(editorial, |d| {
+                    let mut content = div().w_full().flex().when(!split, |el| el.flex_col()).items_start().when(editorial && !standalone, |d| {
                         d.px(px(if narrow {
                             12.
                         } else if view.design.native() {
@@ -195,14 +209,14 @@ impl Workbench {
                     div()
                         .w(relative(span as f32 / 12.))
                         .min_w_0()
-                        .when(editorial, |d| d.px(px(if narrow { 2. } else { 10. })).pb(px(20.)))
+                        .when(editorial, |d| d.px(px(if narrow { 2. } else { 10. })).pb(px(if embedded { 0. } else { 20. })))
                         .child(section_view),
                 );
             }
             layout = layout.child(container);
         }
         card = card.child(layout);
-        div().w_full().pb(px(14.)).flex().justify_center().items_start().child(card)
+        div().w_full().when(!single_child, |d| d.pb(px(14.))).flex().justify_center().items_start().child(card)
     }
 
     fn ozma_form_fields(&self, view: &View, model: &Model, row: usize, fields: &[Field], narrow: bool, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -220,13 +234,18 @@ impl Workbench {
                 && cell.media.is_none()
                 && !matches!(model.control(row, col), "user_view" | "buttons" | "iframe" | "static_text")
                 && model.attr(row, col, "text_type") != "multiline";
+            let embed = matches!(model.control(row, col), "user_view" | "iframe");
             let mut container = div()
-                .w(relative(if narrow { 1. } else { field.span as f32 / 12. }))
+                .w(relative(if narrow || embed && model.attrs["block_sizes"].is_null() {
+                    1.
+                } else {
+                    field.span as f32 / 12.
+                }))
                 .min_w_0()
                 .flex()
                 .gap(px(6.))
                 .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
-                .when(!inline, |d| d.flex_col().p(px(7.)));
+                .when(!inline, |d| d.flex_col().when(!embed || labelled || fields.len() > 1, |d| d.p(px(7.))));
             if labelled {
                 let mut label = div()
                     .flex()

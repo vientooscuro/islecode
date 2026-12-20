@@ -9,6 +9,23 @@ pub(in crate::workbench::ozma) struct Change {
 }
 
 impl Model {
+    pub fn same_record(&self, row: usize, other: &Self, index: usize) -> bool {
+        let Some(record) = self.records.get(row).and_then(Option::as_ref) else {
+            return false;
+        };
+        (matches!(record.id, Key::Existing(_)) || self.scope == other.scope) && other.records.get(index).and_then(Option::as_ref) == Some(record)
+    }
+
+    pub fn same_binding(&self, row: usize, col: usize, other: &Self, index: usize, field: usize) -> bool {
+        fn binding(m: &Model, r: usize, c: usize) -> Option<&Field> {
+            m.rows.get(r)?.get(c)?.field.as_ref()
+        }
+        let Some(left) = binding(self, row, col) else {
+            return false;
+        };
+        (matches!(left.0.id, Key::Existing(_)) || self.scope == other.scope) && binding(other, index, field) == Some(left)
+    }
+
     pub fn change(&self, row: usize, col: Option<usize>) -> Option<Change> {
         if let Some(col) = col {
             let field = self.rows.get(row)?.get(col)?.field.as_ref()?;

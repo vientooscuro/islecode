@@ -31,6 +31,9 @@ impl View {
         if !self.can_edit_at(scope) {
             return Err("This form is read-only.".into());
         }
+        if let Some(row) = target.row {
+            self.guard_related(scope, row, target.col)?;
+        }
         let layout = self.layout_at(scope);
         let prefill = target.row.is_none().then(|| self.defaults_at(scope).clone());
         let model = self.model_at_mut(scope).ok_or("No view loaded.")?;
@@ -83,6 +86,7 @@ impl View {
         for &row in rows[existing.len()..].iter().rev() {
             self.nested.remove_draft(scope, row);
         }
+        self.nested.reset_creation(scope);
         self.frames.clear();
         if let Some((_, grid)) = self.grid_data(scope) {
             grid.selected.clear();
@@ -118,8 +122,13 @@ impl Workbench {
         }
         if let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
             && view.can_edit_at(scope)
-            && let Some(model) = view.model_at_mut(scope)
         {
+            if let Err(message) = changes.iter().try_for_each(|(r, c, _)| view.guard_related(scope, *r, *c)) {
+                return self.ozma_error(message, cx);
+            }
+            let Some(model) = view.model_at_mut(scope) else {
+                return;
+            };
             let cells = changes.iter().map(|(r, c, _)| (*r, Some(*c))).collect::<Vec<_>>();
             match model.patch(changes) {
                 Ok(()) => view.changed_at(scope, cells),

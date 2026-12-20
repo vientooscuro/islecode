@@ -34,6 +34,12 @@ struct Child {
     error: Option<String>,
 }
 
+impl Child {
+    fn matches(&self, target: &Value, link: &Value) -> bool {
+        self.target == *target && self.defaults == *link.get("default_values").unwrap_or(&link["defaultValues"])
+    }
+}
+
 impl Nested {
     fn contains(&self, ancestor: usize, mut scope: usize) -> bool {
         while let Some(child) = self.entries.get(&scope) {
@@ -74,6 +80,19 @@ impl Nested {
                 c.row -= 1;
             }
             self.placements.insert((c.parent, c.row, c.col), scope);
+        }
+    }
+
+    pub fn reset_creation(&mut self, scope: usize) {
+        if let Some(child) = self.entries.get_mut(&scope)
+            && child.target["new"] == true
+            && let Some(model) = &mut child.model
+            && model.rows.is_empty()
+        {
+            match model.insert(&child.defaults, vec![]) {
+                Ok(_) => model.blank = true,
+                Err(message) => child.error = Some(message),
+            }
         }
     }
 
@@ -247,14 +266,59 @@ impl View {
                 }
             }
         }
+        self.drop_stale_related();
         self.changed();
     }
 
+    // A second column or even another UserView can expose the JSON behind a relation.
+    // A child with edits must remain reachable until the transaction is resolved.
+    pub(super) fn guard_related(&self, scope: usize, row: usize, col: usize) -> Result<(), String> {
+        let model = self.model_at(scope).ok_or("No view loaded.")?;
+        for (&s, c) in &self.nested.entries {
+            if let Some(parent) = self.model_at(c.parent)
+                && model.same_binding(row, col, parent, c.row, c.col)
+                && self.nested.dirty_below(s)
+            {
+                return Err("Save or discard the related records before changing their link.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn drop_stale_related(&mut self) {
+        let stale = self
+            .nested
+            .entries
+            .iter()
+            .filter_map(|(&s, child)| {
+                let Some(parent) = self.model_at(child.parent) else {
+                    return Some(s);
+                };
+                if parent.deleted(child.row) {
+                    return None;
+                }
+                let Some(target) = self.nested_target(parent, child.row, child.col) else {
+                    return Some(s);
+                };
+                (!child.matches(&target, parent.value(child.row, child.col))).then_some(s)
+            })
+            .collect::<Vec<_>>();
+        for s in stale {
+            if !self.nested.dirty_below(s) {
+                self.nested.prune(s);
+                let Some(child) = self.nested.entries.remove(&s) else { continue };
+                self.nested.placements.remove(&(child.parent, child.row, child.col));
+                self.frames.clear();
+            }
+        }
+    }
+
     pub(super) fn dirty_children(&self, scope: usize, rows: &[usize]) -> bool {
+        let Some(model) = self.model_at(scope) else { return false };
         self.nested
             .entries
             .iter()
-            .any(|(&s, c)| c.parent == scope && rows.contains(&c.row) && self.nested.dirty_below(s))
+            .any(|(&s, c)| self.model_at(c.parent).is_some_and(|parent| rows.iter().any(|&row| model.same_record(row, parent, c.row))) && self.nested.dirty_below(s))
     }
 
     fn nested_target(&self, model: &Model, row: usize, col: usize) -> Option<Value> {
@@ -305,13 +369,13 @@ impl View {
         let slot = (parent, row, col);
         if let Some(&s) = self.nested.placements.get(&slot) {
             let entry = &self.nested.entries[&s];
-            if entry.target == target && entry.defaults == defaults {
+            if self.nested.dirty_below(s) {
+                return;
+            }
+            if entry.matches(&target, link) {
                 if manual && entry.error.is_some() {
                     self.nested.queue.push_back(s);
                 }
-                return;
-            }
-            if self.nested.dirty_below(s) {
                 return;
             }
             self.nested.prune(s);
@@ -377,11 +441,15 @@ impl View {
     }
 
     fn next_related(&mut self) {
-        if let Some(scope) = self.nested.queue.pop_front() {
+        while let Some(scope) = self.nested.queue.pop_front() {
+            if self.nested.dirty_below(scope) {
+                continue;
+            }
             let entry = &self.nested.entries[&scope];
             let request = json!({"type":"load","target":entry.target,"offset":entry.requested,"limit":PAGE});
             self.phase = Phase::Related(scope);
             self.send(request);
+            break;
         }
     }
 

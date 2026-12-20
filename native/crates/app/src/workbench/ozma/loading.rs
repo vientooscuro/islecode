@@ -29,10 +29,10 @@ impl View {
             _ => 0,
         };
         let home = self.home_at(scope).to_owned();
-        let args = if matches!(phase, Phase::Loading(_) | Phase::Related(_)) {
-            self.args_at(scope).clone()
-        } else {
-            Value::Null
+        let args = match phase {
+            Phase::Selecting => self.selection.as_ref().map_or(Value::Null, |s| s.args().clone()),
+            Phase::Loading(_) | Phase::Related(_) => self.args_at(scope).clone(),
+            _ => Value::Null,
         };
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {

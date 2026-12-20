@@ -259,13 +259,10 @@ impl View {
                 self.status = message;
                 return;
             }
-            let (mut operations, created) = Model::operations_for(self.models());
+            let (batch, created) = Model::operations_for(self.models());
+            let operations = batch.iter().map(|op| json!({"type":op["type"],"id":op["id"]})).collect();
             let mut request = json!({"type":"save"});
-            request["operations"] = Value::Array(operations.clone());
-            // Retain just the expected response shape, not a second copy of every value.
-            for op in &mut operations {
-                op.as_object_mut().unwrap().remove("fields");
-            }
+            request["operations"] = Value::Array(batch);
             self.phase = Phase::Saving { action, operations, created };
             self.send(request);
         } else if let Some(action) = action {
@@ -494,6 +491,7 @@ impl Workbench {
             model.discard();
             view.frames.clear();
             view.nested.discard();
+            view.drop_stale_related();
             view.selection = None;
             view.picker = None;
             view.reset_input();
