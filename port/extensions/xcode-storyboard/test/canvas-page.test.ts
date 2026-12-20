@@ -317,3 +317,32 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('Connections expands one real segue, sends a typed edit, and reuses an existing selector', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-links-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light', { pick: 'Button - Go', tab: 'connections', link: 'Sg1-01-jkl' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	document.querySelector('[data-id="Sg1-01-jkl"] .link-summary').click();
+	setTimeout(() => {
+		const change = (id, value) => { const el = document.getElementById(id); el.value = value; el.dispatchEvent(new Event('change')); };
+		change('link-Sg1-01-jkl-identifier', 'detail');
+		change('link-mode', 'action');
+		change('link-source', 'existing');
+		change('link-name', 'bringToFront:');
+		document.getElementById('link-name').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+		const pane = document.getElementById('inspector-panel');
+		document.title = JSON.stringify([pane.scrollWidth <= pane.clientWidth, window.__sent.filter(item => ['setConnection','connect'].includes(item.type))]);
+	}, 80);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1090,830', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([true, [
+			{ type: 'setConnection', id: 'Sg1-01-jkl', field: 'identifier', value: 'detail' },
+			{ type: 'connect', source: 'Btn-01-xyz', controller: 'Hom-e1-vc1', name: 'bringToFront:', kind: 'action', existing: true, event: 'touchUpInside' },
+		]]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

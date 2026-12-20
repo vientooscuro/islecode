@@ -79,7 +79,8 @@ function constraintLabel(doc, constraint) {
 
 function connectionLabel(doc, connection) {
 	const target = connection.destination === undefined ? undefined : doc.objects.get(connection.destination);
-	const to = target ? nameOf(target) : connection.destination === undefined ? '' : '?';
+	const constraint = doc.constraints.get(connection.destination);
+	const to = target ? nameOf(target) : constraint ? constraintLabel(doc, constraint) : connection.destination === undefined ? '' : '?';
 	switch (connection.kind) {
 		case 'outlet':
 			return `${connection.property} → ${to}`;

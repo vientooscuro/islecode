@@ -56,7 +56,7 @@ const rendering = { dark: optional(value => typeof value === 'boolean'), device:
 const SHAPES = {
 	ready: {},
 	openText: {},
-	select: { id: optional(isId) },
+	select: { id: optional(isId), connection: optional(isId) },
 	reveal: { id: isId },
 	setField: { id: isId, field: isField, value: isValue },
 	traits: { widthClass: isSize, heightClass: isSize },
@@ -65,7 +65,8 @@ const SHAPES = {
 	setFrame: { id: isId, x: optional(isNumber), y: optional(isNumber), width: optional(isNumber), height: optional(isNumber) },
 	setConstraint: { id: isId, field: value => ['constant', 'multiplier', 'priority', 'relation', 'isActive'].includes(value), value: isValue },
 	removeConstraint: { id: isId },
-	removeConnection: { id: isId },
+	removeConnection: { id: isId, revision: optional(isRevision) },
+	setConnection: { id: isId, revision: optional(isRevision), field: isField, value: isValue },
 	addRuntime: { id: isId, revision: optional(isRevision), spec: value => isObject(value) },
 	setRuntime: { id: isId, revision: optional(isRevision), index: isIndex, spec: value => isObject(value) },
 	removeRuntime: { id: isId, revision: optional(isRevision), index: isIndex },
@@ -80,7 +81,7 @@ const SHAPES = {
 	embedInNavigation: { id: isId },
 	moveTo: { id: isId, parent: isId, index: optional(isIndex) },
 	addConstraint: { spec: value => isObject(value) },
-	connect: { kind: value => value === 'outlet' || value === 'action', source: isId, controller: isId, name: value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value), event: optional(value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value)), collection: optional(value => typeof value === 'boolean') },
+	connect: { kind: value => value === 'outlet' || value === 'action', source: isId, controller: isId, name: value => typeof value === 'string' && value.length <= 700, existing: optional(value => typeof value === 'boolean'), event: optional(value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value)), collection: optional(value => typeof value === 'boolean') },
 	addSegue: { from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover'].includes(value), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
 	gotoCode: { id: isId, member: optional(value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_:]{0,80}$/.test(value)) },
 	validate: {},
@@ -128,6 +129,10 @@ function validate(message) {
 		if (value !== undefined && !Object.hasOwn(clean, field)) {
 			clean[field] = value;
 		}
+	}
+	if (clean.type === 'connect') {
+		const { validIdent, validSelector } = require('./lib/codeconn');
+		if (!(clean.existing && clean.kind === 'action' ? validSelector : validIdent)(clean.name)) return;
 	}
 	if (clean.type === 'addConstraint') {
 		clean.spec = constraintSpec(clean.spec);

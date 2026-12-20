@@ -219,6 +219,9 @@ function fieldsOf(tag, doc, entry) {
 	let identity = cls?.identity ?? [];
 	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	if (entry.kind === 'placeholder' && attr(entry.el, 'placeholderIdentifier') === 'IBFilesOwner') {
+		identity = classOf('view').identity.slice(0, 4);
+	}
 	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
 		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.
 		const base = classOf(entry.kind === 'view' ? 'view' : 'viewController');

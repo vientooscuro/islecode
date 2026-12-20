@@ -282,8 +282,11 @@ function deleteObject(doc, id) {
 		}
 	}
 	for (const connection of doc.connections.values()) {
-		if (!isInside(connection.el, target) && gone.has(connection.destination)) {
+		if (isInside(connection.el, target)) continue;
+		if (gone.has(connection.destination)) {
 			doomed.push(connection.el);
+		} else if (['popoverAnchorView', 'popoverAnchorBarButtonItem'].some(key => gone.has(attr(connection.el, key)))) {
+			throw new Error('Change the popover anchor in Connections before deleting this object.');
 		}
 	}
 	const edits = removeMany(doc, doomed.filter(el => el !== target));

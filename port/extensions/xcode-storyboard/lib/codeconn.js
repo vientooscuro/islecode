@@ -6,6 +6,7 @@ const xml = require('./xml');
 const { newId } = require('./format');
 const { uikitName } = require('./schema');
 const { need } = require('./edit');
+const { popoverAnchor, actionEvents } = require('./connection-fields');
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$/;
@@ -282,17 +283,27 @@ function locate(text, className, member) {
 }
 
 /** The element a connection adds to the document, and the owner it belongs under. */
-function connectionElement(doc, kind, { source, controller, name, event, collection }) {
-	requireValid(validIdent(name), `The name "${String(name).slice(0, 40)}"`);
+function connectionElement(doc, kind, { source, controller, name, event, collection, existing }) {
+	if (doc.launchScreen) throw new Error('Launch screens cannot connect to code.');
+	requireValid(existing && kind === 'action' ? validSelector(name) : validIdent(name), `The name "${String(name).slice(0, 40)}"`);
 	requireValid(event === undefined || (typeof event === 'string' && EVENT.test(event)), 'The event');
 	const used = new Set(doc.ids);
 	const owner = need(doc.objects.get(kind === 'outlet' ? controller : source), 'The object is gone.');
 	const dest = need(doc.objects.get(kind === 'outlet' ? source : controller), 'The object is gone.');
 	const id = newId(used);
+	if (owner.scene !== dest.scene) throw new Error('Connections must stay in one scene.');
 	if (kind === 'outlet') {
+		if (owner.connections.some(c => c.property === name && (!collection || c.kind !== 'outletCollection' || c.destination === dest.id))) {
+			throw new Error('This outlet is already connected.');
+		}
 		return { owner, spec: { name: collection ? 'outletCollection' : 'outlet', attrs: [['property', name], ['destination', dest.id], ...(collection ? [['collectionClass', 'NSMutableArray']] : []), ['id', id]] } };
 	}
-	return { owner, spec: { name: 'action', attrs: [['selector', `${name}:`], ['destination', dest.id], ['eventType', event ?? EVENTS[owner.tag] ?? 'touchUpInside'], ['id', id]] } };
+	const events = actionEvents(owner);
+	if (event && !events.includes(event)) throw new Error('This event is not available on the selected control.');
+	const type = event ?? events[0];
+	const selector = existing ? name : `${name}:`;
+	if (owner.connections.some(c => c.selector === selector && c.eventType === type && c.destination === dest.id)) throw new Error('This action is already connected.');
+	return { owner, spec: { name: 'action', attrs: [['selector', selector], ['destination', dest.id], ...(type ? [['eventType', type]] : []), ['id', id]] } };
 }
 
 function addConnectionEdits(doc, owner, spec) {
@@ -318,8 +329,16 @@ function addSegue(doc, { from, to, kind, identifier }) {
 	if (identifier !== undefined && !/^[\w .-]{1,80}$/.test(identifier)) {
 		throw new Error('The identifier may hold letters, digits, spaces, dots, dashes and underscores.');
 	}
+	if (doc.launchScreen || doc.kind !== 'storyboard') throw new Error('Add segues to a storyboard, outside the launch screen.');
+	if (source.scene === target.scene) throw new Error('Select another scene.');
 	const used = new Set(doc.ids);
-	const spec = { name: 'segue', attrs: [['destination', target.id], ['kind', kind], ...(identifier ? [['identifier', identifier]] : []), ['id', newId(used)]] };
+	const popover = kind === 'popover';
+	const spec = { name: 'segue', attrs: [['destination', target.id], ['kind', popover ? 'popoverPresentation' : kind], ...(identifier ? [['identifier', identifier]] : []), ['id', newId(used)]] };
+	if (popover) {
+		if (doc.platform === 'tvos') throw new Error('Popover presentations are not available on tvOS.');
+		spec.attrs.push(need(popoverAnchor(source), 'Choose a view or bar button to anchor this popover.'));
+		spec.kids = [{ name: 'popoverArrowDirection', attrs: [['key', 'popoverArrowDirection'], ...['up', 'down', 'left', 'right'].map(side => [side, 'YES'])] }];
+	}
 	return addConnectionEdits(doc, source, spec);
 }
 

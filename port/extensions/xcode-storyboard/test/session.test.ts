@@ -344,3 +344,40 @@ test('custom properties respect selection, cache classes and reject a stale runt
 	session.dispose();
 	expect(requests.at(-1).signal.aborted).toBe(true);
 });
+
+test('selecting an incoming connection edits the sender and keeps the inspected destination selected', async () => {
+	const { session, posted, text, errors } = setup();
+	await session.onMessage({ type: 'ready' });
+	const select = { type: 'select', id: 'Hom-e1-vc1', connection: 'Act-01-ghi' };
+	await session.onMessage(select);
+	expect(posted.at(-1).data.connections.selected).toBe('Act-01-ghi');
+	expect(posted.at(-1).data.connections.fields.find((f: any) => f.id === 'eventType').value).toBe('touchUpInside');
+	await session.onMessage({ type: 'setConnection', id: 'Act-01-ghi', field: 'eventType', value: 'touchDown', revision: 1 });
+	expect(text()).toContain('eventType="touchDown"');
+	expect(posted.at(-1).id).toBe(select.id);
+	await session.onMessage({ ...select, connection: 'Ds1-01-vwx' });
+	expect(posted.at(-1).data.connections.selected).toBeUndefined();
+	expect(errors).toEqual([]);
+});
+
+test('a XIB owner accepts an existing selector with no source edit or duplicate connection', async () => {
+	const xib = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+	const { session, text, posted, errors } = setup(xib);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: '-1' });
+	expect(posted.at(-1).data.identity.map((field: any) => field.id)).toContain('customClass');
+	await session.onMessage({ type: 'setField', id: '-1', field: 'customClass', value: 'Editor' });
+	expect(text()).toContain('customClass="Editor"');
+	const view = session.doc.topLevel.find((item: any) => item.kind === 'view');
+	await session.onMessage({ type: 'addObject', kind: 'button', parent: view.id });
+	const source = posted.at(-1).id;
+	await session.onMessage({ type: 'select', id: source });
+	expect(posted.at(-1).data.connections).toMatchObject({ owner: '-1', action: true });
+	const link = { type: 'connect', controller: '-1', source, kind: 'action', name: 'apply:forEvent:', existing: true };
+	await session.onMessage(link);
+	expect(text()).toContain('selector="apply:forEvent:" destination="-1" eventType="touchUpInside"');
+	const original = text();
+	await session.onMessage(link);
+	expect(text()).toBe(original);
+	expect(errors).toEqual(['This action is already connected.']);
+});

@@ -311,8 +311,8 @@
 		if (id && state.selected !== id && !focus && state.tab === 'identity' && !state.manualTab) state.tab = 'attributes';
 		state.selected = id;
 		state.focus = focus;
-		state.inspect = state.inspect?.id === id ? state.inspect : undefined;
-		send({ type: 'select', id });
+		state.inspect = !focus && state.inspect?.id === id ? state.inspect : undefined;
+		send({ type: 'select', id, connection: state.tab === 'connections' ? focus : undefined });
 		revealInTree(id);
 		paint();
 		renderInspector();
@@ -580,41 +580,7 @@
 		return h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, edge), h('div', { class: 'line' }, h('label', {}, 'Constant ', constant), h('label', {}, 'Ratio ', ratio), add), h('div', { class: 'hint', text: state.second ? `Second view: ${state.second}` : 'Shift-click a second view on the canvas for equal and align.' }));
 	}
 
-	function codeSections(data) {
-		const sections = [];
-		const controllerId = api.controllerOf(data.id);
-		if (data.kind === 'view' && controllerId) {
-			const kind = h('select', { 'aria-label': 'Connection' }, ...[['outlet', 'Outlet'], ['collection', 'Outlet Collection'], ['action', 'Action']].map(([value, text]) => h('option', { value, text })));
-			const name = h('input', { type: 'text', placeholder: 'Name', 'aria-label': 'Name', maxlength: '64' });
-			const event = h('select', { 'aria-label': 'Event' }, ...['', 'touchUpInside', 'valueChanged', 'editingChanged', 'editingDidEnd', 'primaryActionTriggered'].map(value => h('option', { value, text: value || '(Default Event)' })));
-			const add = h('button', { class: 'primary', text: 'Connect', onclick: () => {
-				const message = { type: 'connect', kind: kind.value === 'action' ? 'action' : 'outlet', source: data.id, controller: controllerId, name: name.value.trim() };
-				if (kind.value === 'collection') message.collection = true;
-				if (kind.value === 'action' && event.value) message.event = event.value;
-				send(message);
-				name.value = '';
-			} });
-			sections.push(h('div', { class: 'section' }, h('h3', { text: 'Connect to Code' }), h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, event), h('div', { class: 'line' }, name, add), h('div', { class: 'hint', text: 'The line is added to the view controller\'s class (Swift or Objective-C) and connected here.' }))));
-		}
-		if (data.kind === 'controller' || data.kind === 'view') {
-			const targets = [...state.scenes.values()].flatMap(scene => scene.objects.filter(o => o.kind === 'controller').map(o => ({ id: o.id, name: `${scene.title}` })));
-			const to = h('select', { 'aria-label': 'Destination' }, ...targets.map(t => h('option', { value: t.id, text: t.name })));
-			const kind = h('select', { 'aria-label': 'Kind' }, ...[['show', 'Show'], ['showDetail', 'Show Detail'], ['presentation', 'Present Modally'], ['popover', 'Present as Popover']].map(([value, text]) => h('option', { value, text })));
-			const identifier = h('input', { type: 'text', placeholder: 'Identifier', 'aria-label': 'Identifier', maxlength: '80' });
-			const add = h('button', { text: 'Add Segue', onclick: () => { const message = { type: 'addSegue', from: data.id, to: to.value, kind: kind.value }; if (identifier.value.trim()) message.identifier = identifier.value.trim(); send(message); } });
-			sections.push(h('div', { class: 'section' }, h('h3', { text: 'New Segue' }), h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, to), h('div', { class: 'line' }, identifier, add))));
-			sections.push(h('div', { class: 'section' }, h('div', { class: 'field' }, h('span'), h('div', { class: 'value' }, h('button', { text: 'Go to Class', onclick: () => send({ type: 'gotoCode', id: data.id }) })))));
-		}
-		return sections;
-	}
-
-	function connectionList(items, empty, incoming) {
-		if (items.length === 0) return h('div', { class: 'hint', text: empty });
-		return h('ul', { class: 'list' }, ...items.map(item => h('li', { class: item.broken ? 'broken' : '' },
-			h('span', { class: 'text', title: item.label, text: incoming ? `${item.property ?? item.selector ?? item.kind} ← ${item.from}` : item.label + (item.broken ? ' (missing)' : '') }),
-			incoming ? undefined : h('button', { class: 'icon', text: 'Remove', 'aria-label': `Remove ${item.label}`, onclick: () => send({ type: 'removeConnection', id: item.id }) }))));
-	}
-
+	const connectionSections = globalThis.StoryboardConnections({ h, send, state, choose });
 	const runtime = globalThis.StoryboardRuntime({ h, send, colorControl });
 
 	const className = (key, axis) => key.includes(axis + 'Class=compact') ? 'compact' : key.includes(axis + 'Class=regular') ? 'regular' : 'any';
@@ -711,16 +677,14 @@
 				if (data.size.referencing.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Referenced by' }), ...data.size.referencing.map(constraintEditor)));
 			}
 		} else {
-			if (!state.meta?.launchScreen) out.push(...codeSections(data));
-			out.push(h('div', { class: 'section' }, h('h3', { text: 'Outgoing' }), connectionList(data.connections.outgoing, 'No outlets, actions or segues.')));
-			out.push(h('div', { class: 'section' }, h('h3', { text: 'Referencing' }), connectionList(data.connections.incoming, 'Nothing refers to this object.', true)));
+			out.push(...connectionSections(data));
 		}
 		return out;
 	}
 
 	function signature(data) {
 		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
-			(state.tab === 'identity' || data.inspectables?.length) && data.revision, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
+			(state.tab === 'identity' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
 	function applyValues(data) {
@@ -947,9 +911,9 @@
 			state.deviceKey = key;
 			refreshTraits();
 		},
+		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 		revealConstraint: id => activate({ kind: 'constraint', id, constraint: {} }),
 		secondary: id => { state.second = id; renderInspector(true); },
-		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 	};
 	canvas = globalThis.StoryboardCanvas?.create(canvasPane, api);
 	if (!canvas) canvasPane.append(h('div', { class: 'message', text: 'The canvas is not available.' }));

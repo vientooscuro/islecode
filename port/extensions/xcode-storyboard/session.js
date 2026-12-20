@@ -55,6 +55,7 @@ function createSession(host) {
 	let version = -1;
 	let error;
 	let selected;
+	let selectedConnection;
 	let traits;
 	let started = false;
 	// The outline of each scene as last sent (its JSON), to find the scenes an edit or another writer changed.
@@ -80,7 +81,7 @@ function createSession(host) {
 	const classes = new Map();
 	let loading;
 	function sendInspect() {
-		const data = selected && doc ? inspect(doc, selected) ?? null : null;
+		const data = selected && doc ? inspect(doc, selected, selectedConnection) ?? null : null;
 		const name = data?.canHaveRuntime && !doc.launchScreen && attr(doc.objects.get(selected).el, 'customClass');
 		if (data) data.revision = version;
 		if (loading && loading.name !== name) {
@@ -203,7 +204,14 @@ function createSession(host) {
 		if (className && !codeconn.validClass(className)) {
 			throw new Error('The class name of the view controller is not a valid name.');
 		}
-		if (controller.kind !== 'controller' || !className) {
+		const filesOwner = doc.kind === 'xib' && attr(controller.el, 'placeholderIdentifier') === 'IBFilesOwner';
+		if (controller.kind !== 'controller' && !filesOwner) throw new Error('Select a view controller or the File\'s Owner.');
+		if (m.existing) {
+			const { owner, spec } = codeconn.connectionElement(doc, m.kind, m);
+			return apply(codeconn.addConnectionEdits(doc, owner, spec));
+		}
+		if (!className) {
+			if (filesOwner) throw new Error("Set the Class of the File's Owner in Identity first.");
 			throw new Error('Set the Class of the view controller in the Identity inspector first.');
 		}
 		const before = version;
@@ -215,6 +223,10 @@ function createSession(host) {
 		if (!found || found.files.length === 0) {
 			throw new Error(`The class ${className} was not found in the Swift or Objective-C files of the workspace.`);
 		}
+		const declared = found.files.some(file => m.kind === 'outlet'
+			? codeconn.hasMember(file.text, className, m.name)
+			: codeconn.hasAction(file.text, m.name));
+		if (declared) throw new Error('This member already exists. Select Connect Existing to use it.');
 		const spec = { name: m.name, type: codeconn.outletType(source), collection: m.collection };
 		const swiftFile = found.files.find(file => file.path.endsWith('.swift') && codeconn.findSwiftClass(file.text, className));
 		const code = [];
@@ -322,6 +334,7 @@ function createSession(host) {
 		setConstraint: m => edit.setConstraint(doc, m.id, m.field, m.value),
 		removeConstraint: m => edit.removeConstraint(doc, m.id),
 		removeConnection: m => edit.removeConnection(doc, m.id),
+		setConnection: m => require('./lib/connection-fields').setConnection(doc, m.id, m.field, m.value),
 		addRuntime: m => edit.addRuntime(doc, m.id, m.spec),
 		setRuntime: m => edit.setRuntime(doc, m.id, m.index, m.spec),
 		removeRuntime: m => edit.removeRuntime(doc, m.id, m.index),
@@ -359,6 +372,7 @@ function createSession(host) {
 			}
 			if (message.type === 'select') {
 				selected = message.id;
+				selectedConnection = message.connection;
 				sendInspect();
 			} else if (message.type === 'traits') {
 				if (traits?.widthClass !== message.widthClass || traits?.heightClass !== message.heightClass) {
@@ -374,7 +388,8 @@ function createSession(host) {
 				await runValidate();
 			} else if (message.type === 'gotoCode') {
 				const entry = entryOf(message.id);
-				const className = attr((entry.kind === 'controller' ? entry : entry.scene?.controller ?? entry).el, 'customClass');
+				const owner = entry.scene?.controller ?? doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner');
+				const className = attr((owner || entry).el, 'customClass');
 				if (!className || !codeconn.validClass(className)) {
 					throw new Error('This object has no valid custom class.');
 				}

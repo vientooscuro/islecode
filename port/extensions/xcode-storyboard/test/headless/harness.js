@@ -18,15 +18,17 @@ function build(documentPath, outDir, theme = 'dark', options = {}) {
 	return session.onMessage({ type: 'ready' }).then(() => {
 		const doc = session.doc;
 		const inspectors = {};
+		const links = {};
 		if (doc) {
 			for (const id of doc.objects.keys()) {
 				inspectors[id] = inspect(doc, id);
+				if (options.link) links[id] = inspect(doc, id, options.link);
 			}
 		}
 		fs.mkdirSync(outDir, { recursive: true });
 		const webview = path.resolve(__dirname, '../../webview');
 		const vars = Object.entries(THEMES[theme]).map(([key, value]) => `${key}:${value}`).join(';');
-		const data = `window.__SB = ${JSON.stringify({ messages: posted, inspectors, pick: options.pick, tab: options.tab, zoom: options.zoom, bench: options.bench })};`;
+		const data = `window.__SB = ${JSON.stringify({ messages: posted, inspectors, links, pick: options.pick, tab: options.tab, zoom: options.zoom, bench: options.bench })};`;
 		fs.writeFileSync(path.join(outDir, 'data.js'), data);
 		const stub = `
 const sent = [];
@@ -35,7 +37,7 @@ window.acquireVsCodeApi = () => ({ postMessage(message) {
 	sent.push(message);
 	const reply = m => window.dispatchEvent(new MessageEvent('message', { data: m }));
 	if (message.type === 'ready') for (const m of window.__SB.messages) setTimeout(() => reply(JSON.parse(JSON.stringify(m))), 0);
-	if (message.type === 'select') setTimeout(() => reply({ type: 'inspect', id: message.id, data: window.__SB.inspectors[message.id] ?? null }), 0);
+	if (message.type === 'select') setTimeout(() => reply({ type: 'inspect', id: message.id, data: (message.connection && window.__SB.links[message.id]) || window.__SB.inspectors[message.id] || null }), 0);
 }, getState() {}, setState() {} });
 window.addEventListener('load', () => setTimeout(() => {
 	const { pick, tab } = window.__SB;
@@ -61,7 +63,7 @@ window.addEventListener('load', () => setTimeout(() => {
 	else setTimeout(() => document.title = 'ready', 350);
 }, 150));`;
 		fs.writeFileSync(path.join(outDir, 'stub.js'), stub);
-		fs.writeFileSync(path.join(outDir, 'index.html'), `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="style-src file: 'nonce-test'"><style nonce="test">:root{${vars}}</style><link rel="stylesheet" href="file://${webview}/storyboard.css"><title>harness</title></head><body class="vscode-${theme}"><script src="data.js"></script><script src="stub.js"></script>${(options.scripts ?? ['layout.js', 'library.js', 'controls.js', 'runtime.js', 'canvas.js', 'storyboard.js']).map(file => `<script src="file://${webview}/${file}"></script>`).join('')}</body></html>`);
+		fs.writeFileSync(path.join(outDir, 'index.html'), `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="style-src file: 'nonce-test'"><style nonce="test">:root{${vars}}</style><link rel="stylesheet" href="file://${webview}/storyboard.css"><title>harness</title></head><body class="vscode-${theme}"><script src="data.js"></script><script src="stub.js"></script>${(options.scripts ?? ['layout.js', 'library.js', 'controls.js', 'runtime.js', 'connections.js', 'canvas.js', 'storyboard.js']).map(file => `<script src="file://${webview}/${file}"></script>`).join('')}</body></html>`);
 		return path.join(outDir, 'index.html');
 	});
 }

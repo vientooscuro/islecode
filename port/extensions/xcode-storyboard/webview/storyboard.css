@@ -279,3 +279,17 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 	.cv-spinner.moving { animation: cv-pulse .8s steps(8) infinite; }
 }
 @keyframes cv-pulse { to { transform: rotate(1turn); } }
+
+.connection + .connection { border-top: 1px solid var(--edge); }
+.link-end { display: flex; justify-content: flex-end; gap: 5px; align-items: center; margin-top: 6px; }
+.connection .link-summary {
+	display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; min-width: 0; font-weight: 500;
+	background: transparent; border-color: transparent; color: var(--ink); padding: 5px;
+}
+.connection .link-summary:hover:enabled { background: var(--hover); }
+.connection .link-summary[aria-expanded="true"], .connection.focused .link-summary { color: var(--accent); background: var(--tint); }
+.connection.broken .link-summary { color: var(--error); }
+.link-summary::before { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); flex: none; }
+.link-summary[aria-expanded="true"]::before { transform: rotate(45deg); }
+.link-label { min-width: 0; overflow-wrap: anywhere; }
+.link-fields { padding: 5px 2px 8px; }

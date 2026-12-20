@@ -3,6 +3,7 @@
 const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf, readColor } = require('./props');
+const { actionEvents, connectionFields, popoverAnchor } = require('./connection-fields');
 const { RUNTIME_AXES } = require('./edit');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
@@ -68,7 +69,7 @@ function runtimeAttribute({ keyPath, type, value, element }, index) {
 	return { index, type, keyPath, value };
 }
 
-function inspect(doc, id) {
+function inspect(doc, id, selectedConnection) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
 		return undefined;
@@ -100,10 +101,18 @@ function inspect(doc, id) {
 			referencing: referencingConstraints(doc, entry),
 		};
 	}
+	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
+	const events = actionEvents(entry);
 	out.connections = {
+		owner: owner?.id, events, action: Boolean(events.length || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
+		popover: doc.platform !== 'tvos' && Boolean(popoverAnchor(entry)),
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),
 		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry && c.kind !== 'relationship').map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),
 	};
+	if (selectedConnection && [out.connections.outgoing, out.connections.incoming].some(list => list.some(c => c.id === selectedConnection))) {
+		out.connections.selected = selectedConnection;
+		out.connections.fields = connectionFields(doc, selectedConnection);
+	}
 	out.runtime = userDefinedAttributes(el).map(runtimeAttribute);
 	out.variations = variationsOf(el).map(v => v.key);
 	out.variationKeys = variationKeys(doc);
@@ -124,8 +133,8 @@ function referencingConstraints(doc, entry) {
 }
 
 function connectionRow(doc, c) {
-	const broken = c.destination !== undefined && !doc.objects.has(c.destination);
-	return { id: c.id, kind: c.kind, label: connectionLabel(doc, c), property: c.property, selector: c.selector, eventType: c.eventType, segueKind: c.segueKind, identifier: c.identifier, relationship: c.relationship, destination: c.destination, collectionClass: c.collectionClass, broken };
+	const broken = c.destination !== undefined && !doc.objects.has(c.destination) && !doc.constraints.has(c.destination);
+	return { id: c.id, constraint: doc.constraints.has(c.destination), kind: c.kind, label: connectionLabel(doc, c), property: c.property, selector: c.selector, eventType: c.eventType, segueKind: c.segueKind, identifier: c.identifier, relationship: c.relationship, destination: c.destination, collectionClass: c.collectionClass, broken };
 }
 
 module.exports = { inspect, describeField };
