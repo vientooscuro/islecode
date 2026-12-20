@@ -309,7 +309,16 @@ const pan = [
 	int('minimumNumberOfTouches', 'Minimum Touches', { min: 1, def: 1 }),
 	int('maximumNumberOfTouches', 'Maximum Touches', { min: 1 }),
 ];
-const imageInsets = f('imageInsets', 'Image Insets', 'insets', { key: 'imageInsets', tag: 'inset' });
+const barImages = [
+	str('image', 'Image'),
+	str('landscapeImage', 'Landscape Image (iPhone)', { iosOnly: true }),
+	str('largeContentSizeImage', 'Large Content Image'),
+];
+const barInsets = [
+	f('imageInsets', 'Image Insets', 'insets', { key: 'imageInsets', tag: 'inset' }),
+	f('landscapeImageInsets', 'Landscape Image Insets', 'insets', { key: 'landscapeImageInsets', tag: 'inset', iosOnly: true }),
+	f('largeContentSizeImageInsets', 'Large Content Image Insets', 'insets', { key: 'largeContentSizeImageInsets', tag: 'inset' }),
+];
 const BLUR_STYLES = E('extraLight', 'light', 'dark', 'regular', 'prominent',
 	...['UltraThin', 'Thin', '', 'Thick', 'Chrome'].flatMap(weight => ['', 'Light', 'Dark'].map(tint => 'system' + weight + 'Material' + tint)));
 const SCENE_FIELDS = [
@@ -846,10 +855,11 @@ const CLASSES = {
 	navigationItem: { label: 'Navigation Item', uikit: 'UINavigationItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Navigation Item', fields: [
 			str('title', 'Title'),
-			str('prompt', 'Prompt'),
-			choice('style', 'Style', E('navigator', 'browser', 'editor'), { def: 'navigator' }),
-			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never'), { def: 'automatic' }),
-			bool('leftItemsSupplementBackButton', 'Supplement Back Button'),
+			str('prompt', 'Prompt', { iosOnly: true }),
+			choice('style', 'Style', E('navigator', 'browser', 'editor'), { def: 'navigator', iosOnly: true }),
+			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never'), { def: 'automatic', iosOnly: true }),
+			bool('leftItemsSupplementBackButton', 'Supplement Back Button', { iosOnly: true }),
+			str('customizationIdentifier', 'Customization Identifier', { iosOnly: true, def: '' }),
 		] },
 	] },
 	menu: { label: 'Menu', uikit: 'UIMenu', identity: [str('userLabel', 'Label')], sections: [
@@ -885,30 +895,30 @@ const CLASSES = {
 	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Tab Bar Item', fields: [
 			str('title', 'Title'),
-			str('image', 'Image'),
+			...barImages,
 			choice('systemItem', 'System Item', E('more', 'favorites', 'featured', 'topRated', 'recents', 'contacts', 'history', 'bookmarks', 'search', 'downloads', 'mostRecent', 'mostViewed'), { optionalEmpty: true }),
-			int('tag', 'Tag'),
+			int('tag', 'Tag', { def: 0 }),
 			str('selectedImage', 'Selected Image'),
 			str('badgeValue', 'Badge'),
 			color('badgeColor', 'Badge Color'),
-			imageInsets,
-			num('titlePositionX', 'Title Offset X', { under: 'titlePositionAdjustment', attr: 'horizontal', def: 0 }),
-			num('titlePositionY', 'Title Offset Y', { under: 'titlePositionAdjustment', attr: 'vertical', def: 0 }),
+			...barInsets,
+			...barOffset('titlePosition', 'Title Position', [], 'titlePositionAdjustment'),
+			springLoaded,
 			bool('enabled', 'Enabled'),
 		] },
 	] },
 	barButtonItem: { label: 'Bar Button Item', uikit: 'UIBarButtonItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Bar Button Item', fields: [
 			str('title', 'Title'),
-			str('image', 'Image'),
+			...barImages,
 			choice('style', 'Style', E('bordered', 'plain', 'done'), { def: 'bordered' }),
 			int('tag', 'Tag', { def: 0 }),
 			num('width', 'Width', { min: 0, def: 0 }),
 			bool('changesSelectionAsPrimaryAction', 'Toggle Selection on Tap'),
 			springLoaded,
-			bool('hidden', 'Hidden'),
+			bool('hidden', 'Hidden', { iosOnly: true }),
 			color('tintColor', 'Tint'),
-			imageInsets,
+			...barInsets,
 			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo'), { optionalEmpty: true }),
 			bool('enabled', 'Enabled'),
 		] },
