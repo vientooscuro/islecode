@@ -306,8 +306,19 @@ fn variable_symbol(variable: &Variable) -> &'static str {
         "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
         _ => {}
     }
-    if ty.starts_with('[') {
-        return if ty.contains(':') { "symbol-object" } else { "symbol-array" };
+    if let Some(element) = ty.strip_prefix('[') {
+        let mut depth = 0;
+        for (index, byte) in element.bytes().enumerate() {
+            match byte {
+                b'[' | b'(' | b'<' => depth += 1,
+                b']' if depth == 0 => break,
+                b'>' if index > 0 && element.as_bytes()[index - 1] == b'-' => {}
+                b']' | b')' | b'>' if depth > 0 => depth -= 1,
+                b':' if depth == 0 => return "symbol-object",
+                _ => {}
+            }
+        }
+        return "symbol-array";
     }
     if matches!(value, "true" | "false" | "YES" | "NO") {
         return "symbol-boolean";
@@ -650,6 +661,10 @@ mod tests {
             ("Swift.Int?", "0xff", "symbol-number"),
             ("NSString *", "0x1", "symbol-string"),
             ("[Int]", "3 values", "symbol-array"),
+            ("[[String: Int]]", "2 values", "symbol-array"),
+            ("[(id: Int, count: Int)]", "2 values", "symbol-array"),
+            ("[(handler: () -> Int, count: Int)]", "2 values", "symbol-array"),
+            ("[String: [Int: Int]]", "2 key/value pairs", "symbol-object"),
             ("[String: Item]", "2 key/value pairs", "symbol-object"),
             ("Swift.UnsafePointer<Swift.Int>", "0x12345678", "link"),
             ("", "YES", "symbol-boolean"),
