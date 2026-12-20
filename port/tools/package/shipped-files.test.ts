@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchedBuiltinNames, shipsFetchedFile } from './shipped-files.ts';
+import { copyFetchedBuiltin, fetchedBuiltinNames, shipsFetchedFile } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -36,4 +36,23 @@ test("a package ships the copy of SweetPad's native module its bundle loads, not
 	const ships = (path: string) => shipsFetchedFile(`builtins/sweetpad.sweetpad/${path}`, 'darwin-arm64');
 	expect([ships('out/lib/index.js'), ships('out/lib/sweetpad-native.darwin-universal.node')]).toEqual([true, true]);
 	expect([ships('native'), ships('native/sweetpad-native.darwin-x64.node')]).toEqual([false, false]);
+});
+
+test("a package ships SweetPad's CLI with its mode bits, its relative link and its licenses", () => {
+	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
+	const [source, target] = [join(tmp, 'sweetpad.sweetpad'), join(tmp, 'app/sweetpad.sweetpad')];
+	for (const folder of ['cli/licenses/lzraven', 'native']) {
+		mkdirSync(join(source, folder), { recursive: true });
+	}
+	writeFileSync(join(source, 'cli/sweetpad'), 'binary', { mode: 0o755 });
+	symlinkSync('sweetpad', join(source, 'cli/sweetpad-dap'));
+	writeFileSync(join(source, 'cli/licenses/lzraven/LICENSE'), 'license');
+	writeFileSync(join(source, 'native/a.node'), '');
+	copyFetchedBuiltin(source, target, 'darwin-arm64');
+	expect(readdirSync(target)).toEqual(['cli']);
+	expect(readdirSync(join(target, 'cli')).sort()).toEqual(['licenses', 'sweetpad', 'sweetpad-dap']);
+	expect(statSync(join(target, 'cli/sweetpad')).mode & 0o777).toBe(0o755);
+	expect([lstatSync(join(target, 'cli/sweetpad-dap')).isSymbolicLink(), readlinkSync(join(target, 'cli/sweetpad-dap'))]).toEqual([true, 'sweetpad']);
+	expect(readdirSync(join(target, 'cli/licenses/lzraven'))).toEqual(['LICENSE']);
+	rmSync(tmp, { recursive: true, force: true });
 });

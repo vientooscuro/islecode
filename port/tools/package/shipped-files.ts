@@ -1,7 +1,7 @@
 // The files a RSCode build loads at runtime: the native binary, the extension host bundle and the built-in
 // extensions with every package they resolve, transitively. Shared by port/tools/privacy/telemetry-source-check and the
 // app packaging (port/tools/macos/package-app), so the check covers exactly what ships.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
@@ -49,6 +49,12 @@ export function fetchedBuiltinNames(upstreamProduct: string, portProduct: string
 export function shipsFetchedFile(path: string, target: string): boolean {
 	const module = /\.(win32-(?:x64|arm64))-msvc[^/\\]*\.node$/.exec(path);
 	return !/\.(ts|map)$|[/\\]sweetpad\.sweetpad[/\\]native([/\\]|$)/.test(path) && (!module || module[1] === target);
+}
+
+/** Copies a fetched built-in into a package. Links stay as written: SweetPad's cli/sweetpad-dap is a relative one, which
+ * cpSync would otherwise turn into an absolute link out of the app. */
+export function copyFetchedBuiltin(extension: string, to: string, target: string) {
+	cpSync(extension, to, { recursive: true, verbatimSymlinks: true, filter: source => shipsFetchedFile(source, target) });
 }
 
 /**
