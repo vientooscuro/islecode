@@ -9,7 +9,7 @@ const PLATFORMS = { 'iOS.CocoaTouch': 'ios', 'iOS.CocoaTouch.iPad': 'ios', 'watc
 // Elements whose children are objects of the scene or the document, never views of a hierarchy.
 const NON_VIEW = new Set(['connections', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'fontDescription', 'color', 'rect', 'autoresizingMask', 'state', 'point', 'size', 'inset', 'nil', 'string', 'attributedString', 'mutableData', 'accessibility', 'edgeInsets', 'directionalEdgeInsets', 'offsetWrapper']);
 
-const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells', 'gestureRecognizers']);
+const CONTAINERS = new Set(['subviews', 'prototypes', 'items', 'objects', 'layoutGuides', 'cells', 'gestureRecognizers', 'children']);
 
 const num = (value, fallback) => {
 	const parsed = value === undefined ? NaN : Number(value);
@@ -126,7 +126,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'viewLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
-	if (el.name.endsWith('Item') || el.name === 'toolbarItems') return 'item';
+	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command'].includes(el.name)) return 'item';
 	if (['navigationBar', 'tabBar', 'toolbar'].includes(el.name)) return 'view';
 	if (el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
 	return frameOf(el) || attr(el, 'key') === 'view' || parent?.kind === 'view' ? 'view' : 'object';
@@ -139,7 +139,11 @@ function register(doc, el, parent, scene) {
 	while (stack.length > 0) {
 		const current = stack.pop();
 		const holder = current.el;
-		for (const kid of elements(holder)) {
+		// IB serializes a collection cell's content view without an id. Its subviews remain selectable
+		// children of the cell, and their original XML parent is retained for edits.
+		const kids = current.tag === 'collectionViewCell' ? elements(holder).flatMap(kid =>
+			kid.name === 'view' && attr(kid, 'key') === 'contentView' && attr(kid, 'id') === undefined ? elements(kid) : [kid]) : elements(holder);
+		for (const kid of kids) {
 			if (kid.name === 'constraints') {
 				for (const constraint of childrenNamed(kid, 'constraint')) {
 					const item = readConstraint(constraint, current);

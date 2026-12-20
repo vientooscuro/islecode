@@ -4,7 +4,8 @@
 const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
 const { frameOf, openDocument } = require('./model');
-const { make, KINDS } = require('./library');
+const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
+const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -12,7 +13,10 @@ const EDGES = ['top', 'bottom', 'leading', 'trailing', 'left', 'right'];
 const SIZE_ATTRS = ['width', 'height'];
 const ALIGN_ATTRS = ['top', 'bottom', 'leading', 'trailing', 'left', 'right', 'centerX', 'centerY', 'firstBaseline', 'baseline'];
 
-const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView', 'navigationBar', 'tabBar', 'toolbar', 'searchBar']);
+const HOSTS = new Set(['view', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionReusableView']);
+const CONTENT_HOSTS = new Set(['tableViewCell', 'collectionViewCell', 'visualEffectView']);
+const LAUNCH_KINDS = new Set(['view', 'label', 'imageView', 'stackView', 'visualEffectView', 'progressView', 'activityIndicatorView']);
+const ACCESSORIES = ['navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command'];
 
 const viewEntry = (doc, id) => {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
@@ -22,42 +26,150 @@ const viewEntry = (doc, id) => {
 	return entry;
 };
 
-/** The element that holds subviews for a view or a controller (its root view). */
+const rootOf = entry => entry.kind === 'controller' ? entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view') : entry;
+const named = (el, key) => xml.elements(el).find(kid => attr(kid, 'key') === key);
+const contentOf = entry => {
+	if (entry?.kind !== 'view') return;
+	if (HOSTS.has(entry.tag)) return entry;
+	if (!CONTENT_HOSTS.has(entry.tag)) return;
+	const el = named(entry.el, 'contentView');
+	if (!el || !['view', 'tableViewCellContentView'].includes(el.name)) return;
+	return entry.children.find(kid => kid.el === el) ?? { ...entry, el, tag: el.name };
+};
+
 function containerOf(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	if (entry.kind === 'controller') {
-		const root = entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view');
-		return need(root, 'The controller has no view.');
-	}
-	if (entry.kind !== 'view' || LEAVES.has(entry.tag)) {
-		throw new Error('This object cannot contain views.');
-	}
-	return entry;
+	return need(contentOf(rootOf(entry)), 'This object cannot contain views.');
 }
 
 const BEFORE_SUBVIEWS = ['viewLayoutGuide', 'color', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'connections', 'fontDescription'];
+const BEFORE_LINKS = ['userDefinedRuntimeAttributes', 'connections', 'variation'];
 
-/** Inserts a spec into the parent's `<subviews>`, creating it after the frame and mask when missing. */
+function before(doc, parent, spec, names = BEFORE_LINKS) {
+	const index = xml.elements(parent).findIndex(kid => names.includes(kid.name));
+	return insertSpec(doc, parent, spec, index === -1 ? undefined : index);
+}
+
+function insertIn(doc, el, key, spec, at, names) {
+	const holders = xml.childrenNamed(el, key);
+	if (holders.length > 1) throw new Error('This object has more than one matching collection.');
+	if (holders.length) return insertSpec(doc, holders[0], spec, at);
+	return before(doc, el, { name: key, kids: [spec] }, names);
+}
+
 function insertSubview(doc, parent, spec, at) {
-	const holder = child(parent.el, 'subviews');
-	if (holder) {
-		return xml.insertChild(doc.xml, holder, spec, at);
+	return insertIn(doc, parent.el, 'subviews', spec, at, BEFORE_SUBVIEWS);
+}
+
+function availableBarSlot(entry) {
+	return ['rightBarButtonItem', 'leftBarButtonItem'].find(key => !named(entry.el, key) && !named(entry.el, key + 's') && !child(entry.el, key + 's'));
+}
+
+const tableController = entry => entry.tag === 'tableViewController' ? entry : entry.parent?.tag === 'tableViewController' ? entry.parent : undefined;
+const objectList = (doc, entry) => doc.kind === 'xib' ? child(doc.root, 'objects') : entry.scene && child(entry.scene.el, 'objects');
+
+/** Exact targets for both the palette and host-side validation. A layout object is never a drop target. */
+function kindsFor(doc, id) {
+	const selected = doc.objects.get(id);
+	if (!selected || !doc.supported || doc.duplicates?.includes(id)) return [];
+	const entry = rootOf(selected);
+	if (!entry) return [];
+	const result = [];
+	if (contentOf(entry)) {
+		for (const kind of VIEW_KINDS) {
+			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene)) continue;
+			if (!doc.launchScreen || LAUNCH_KINDS.has(kind)) result.push(kind);
+		}
 	}
-	const kids = xml.elements(parent.el);
-	const index = kids.findIndex(kid => BEFORE_SUBVIEWS.includes(kid.name));
-	return xml.insertChild(doc.xml, parent.el, { name: 'subviews', kids: [spec] }, index === -1 ? undefined : index);
+	if (doc.launchScreen) return result;
+	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...GESTURE_KINDS);
+	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
+		if (doc.kind === 'storyboard' && (attr(entry.el, 'dataMode') ?? 'prototypes') === 'prototypes') {
+			result.push(entry.tag === 'tableView' ? 'tableViewCell' : 'collectionViewCell');
+		}
+		const controller = tableController(entry);
+		if (controller && !child(controller.el, 'refreshControl')) result.push('refreshControl');
+	}
+	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');
+	if (entry.tag === 'toolbar') result.push('barButtonItem');
+	// Controller-owned bars get their items from the child controllers instead of an <items> list.
+	if (entry.tag === 'navigationBar' && entry.parent?.tag !== 'navigationController') result.push('navigationItem');
+	if (entry.tag === 'tabBar' && entry.parent?.tag !== 'tabBarController') result.push('tabBarItem');
+	if (entry.tag === 'menu') result.push('menu', 'command');
+	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
+	return result;
+}
+
+function insertGesture(doc, entry, kind, id, nextId) {
+	const link = { name: 'outletCollection', attrs: [['property', 'gestureRecognizers'], ['destination', id], ['appends', 'YES'], ['id', nextId()]] };
+	const edits = insertIn(doc, entry.el, 'connections', link, undefined, ['variation']);
+	edits.push(...insertSpec(doc, objectList(doc, entry), { name: kind, attrs: [['id', id]] }));
+	if (attr(entry.el, 'userInteractionEnabled') === 'NO' || (['label', 'imageView'].includes(entry.tag) && attr(entry.el, 'userInteractionEnabled') === undefined)) {
+		edits.push(...xml.setAttr(doc.xml, entry.el, 'userInteractionEnabled', 'YES'));
+	}
+	return edits;
+}
+
+function insertCell(doc, entry, kind, id, nextId) {
+	const table = kind === 'tableViewCell';
+	const prefix = table ? 'Cell' : 'Item';
+	const used = new Set(entry.children.map(kid => attr(kid.el, 'reuseIdentifier')));
+	let identifier = prefix;
+	for (let n = 2; used.has(identifier); n++) identifier = prefix + n;
+	const spec = cellSpec(kind, id, nextId, identifier, frameOf(entry.el)?.width || 320);
+	return insertIn(doc, entry.el, table ? 'prototypes' : 'cells', spec);
+}
+
+function insertAccessory(doc, entry, kind, id, nextId) {
+	const titles = { barButtonItem: 'Item', tabBarItem: 'Item', navigationItem: 'Title', menu: 'Menu', command: 'Action' };
+	const spec = titleItem(kind, titles[kind], id);
+	if (kind === 'menu') spec.kids = [{ name: 'children', kids: [titleItem('command', 'Action', nextId())] }];
+	if (entry.tag === 'menu') return insertIn(doc, entry.el, 'children', spec);
+	if (kind === 'menu') {
+		spec.attrs.unshift(['key', 'menu']);
+		const edits = before(doc, entry.el, spec, ['state', 'buttonConfiguration', ...BEFORE_LINKS]);
+		if (entry.tag === 'button' && attr(entry.el, 'showsMenuAsPrimaryAction') === undefined) {
+			edits.push(...xml.setAttr(doc.xml, entry.el, 'showsMenuAsPrimaryAction', 'YES'));
+		}
+		return edits;
+	}
+	if (entry.tag === 'navigationItem') {
+		spec.attrs.unshift(['key', availableBarSlot(entry)]);
+		return before(doc, entry.el, spec);
+	}
+	return insertIn(doc, entry.el, 'items', spec);
 }
 
 function addObject(doc, parentId, kind, at = {}) {
-	if (!KINDS.includes(kind)) {
-		throw new Error('Unknown object.');
+	if (!KINDS.includes(kind)) throw new Error('Unknown object.');
+	const selected = need(doc.objects.get(parentId), 'The object is gone.');
+	if (!kindsFor(doc, parentId).includes(kind)) throw new Error('This object cannot contain the selected component.');
+	const entry = rootOf(selected);
+	const nextId = idFactory(doc);
+	const id = nextId();
+	if (GESTURE_KINDS.includes(kind)) return { edits: insertGesture(doc, entry, kind, id, nextId), id };
+	if (ACCESSORIES.includes(kind)) return { edits: insertAccessory(doc, entry, kind, id, nextId), id };
+	if (kind === 'tableViewCell' || kind === 'collectionViewCell') return { edits: insertCell(doc, entry, kind, id, nextId), id };
+	if (kind === 'refreshControl') {
+		const frame = { x: 0, y: -60, width: frameOf(entry.el)?.width || 320, height: 60 };
+		const spec = { name: kind, attrs: [['key', kind], ['contentMode', 'scaleToFill'], ['id', id]], kids: [
+			{ name: 'rect', attrs: [['key', 'frame'], ...rectAttrs(frame)] }, { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] },
+		] };
+		return { edits: before(doc, tableController(entry).el, spec), id };
 	}
 	const parent = containerOf(doc, parentId);
-	const used = new Set(doc.ids);
-	const x = Number.isFinite(at.x) ? at.x : 20;
-	const y = Number.isFinite(at.y) ? at.y : 20;
-	const id = newId(used);
-	return { edits: insertSubview(doc, parent, make(kind, id, { x, y })), id };
+	const position = { x: finite(at.x ?? 20, 'X'), y: finite(at.y ?? 20, 'Y') };
+	const options = { prototypes: doc.kind === 'storyboard' };
+	const edits = [];
+	if (kind === 'containerView') {
+		const [width, height] = SIZES.containerView;
+		const embedded = addScene(doc, 'viewController', nextId, { width, height });
+		options.destination = embedded.id;
+		edits.push(...embedded.edits);
+	}
+	const spec = make(kind, id, position, nextId, options);
+	if (parent.tag === 'stackView') spec.attrs = spec.attrs.filter(([name]) => name !== 'fixedFrame');
+	return { edits: [...edits, ...insertSubview(doc, parent, spec)], id };
 }
 
 /** Elements under `el` (inclusive) that carry ids, for deletion bookkeeping. */
@@ -109,8 +221,8 @@ function removeMany(doc, elements) {
 /** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	const target = entry.kind === 'controller' ? entry.scene.el : entry.el;
-	if (entry.kind !== 'controller' && entry.kind !== 'view') {
+	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
+	if (entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag)) {
 		throw new Error('This object cannot be deleted here.');
 	}
 	const gone = idsUnder(target);
@@ -445,4 +557,4 @@ function addConstraint(doc, spec) {
 	return { edits };
 }
 
-module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, KINDS };
+module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };

@@ -1,7 +1,7 @@
 'use strict';
 // The object library: what Interface Builder writes for a view dropped on a canvas that uses Autoresizing (fixed frame).
 // Each template returns an element spec for xml.render, with fresh ids from `id()`.
-const { rectAttrs } = require('./format');
+const { rectAttrs, newId } = require('./format');
 
 const common = (spec, id, frame) => [
 	...spec,
@@ -35,14 +35,115 @@ function frameOf(kind, at) {
 	return { x: at?.x ?? 0, y: at?.y ?? 0, width, height };
 }
 
-const KINDS = Object.keys(TEMPLATES);
+Object.assign(SIZES, {
+	stepper: [94, 32], datePicker: [260, 44], pickerView: [320, 216], searchBar: [320, 56],
+	tableView: [320, 220], collectionView: [320, 220], visualEffectView: [240, 128], containerView: [240, 180],
+	mapView: [260, 180], wkWebView: [280, 200], sceneKitView: [260, 180],
+	navigationBar: [320, 44], toolbar: [320, 44], tabBar: [320, 49],
+});
+
+const VIEW_KINDS = Object.freeze(Object.keys(SIZES));
+const GESTURE_KINDS = Object.freeze(['tapGestureRecognizer', 'swipeGestureRecognizer', 'panGestureRecognizer', 'screenEdgePanGestureRecognizer', 'pinchGestureRecognizer', 'rotationGestureRecognizer', 'pongPressGestureRecognizer']);
+const KINDS = Object.freeze([...VIEW_KINDS, 'tableViewCell', 'collectionViewCell', 'refreshControl', 'navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command', ...GESTURE_KINDS]);
+
+const origin = (width, height) => rect({ x: 0, y: 0, width, height });
+const emptyMask = () => ({ name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] });
+const titleItem = (name, title, id) => ({ name, attrs: [['title', title], ['id', id]] });
+const size = (key, width, height) => ({ name: 'size', attrs: [['key', key], ['width', String(width)], ['height', String(height)]] });
+
+function cellSpec(kind, id, nextId, reuseIdentifier, tableWidth) {
+	const table = kind === 'tableViewCell';
+	const width = table ? tableWidth : 80;
+	const height = table ? 44 : 80;
+	const attributes = [['clipsSubviews', 'YES'], ['contentMode', 'scaleToFill']];
+	const content = [['key', 'contentView'], ['opaque', 'NO'], ['clipsSubviews', 'YES'], ['multipleTouchEnabled', 'YES'], ['contentMode', 'center']];
+	if (table) {
+		attributes.push(['preservesSuperviewLayoutMargins', 'YES'], ['selectionStyle', 'default'], ['indentationWidth', '10']);
+		content.push(['preservesSuperviewLayoutMargins', 'YES'], ['tableViewCell', id], ['id', nextId()]);
+	}
+	return {
+		name: kind, attrs: [...attributes, ['reuseIdentifier', reuseIdentifier], ['id', id]],
+		kids: [origin(width, height), emptyMask(), {
+			name: table ? 'tableViewCellContentView' : 'view', attrs: content, kids: [origin(width, height), emptyMask()],
+		}],
+	};
+}
+
+function listParts(kind, nextId, width, prototypes) {
+	const table = kind === 'tableView';
+	const attrs = [['clipsSubviews', 'YES'], ['contentMode', 'scaleToFill'], ['alwaysBounceVertical', 'YES'], ['dataMode', 'prototypes']];
+	const kids = [];
+	if (table) {
+		attrs.push(['style', 'plain'], ['separatorStyle', 'default'], ['rowHeight', '44']);
+	} else {
+		kids.push({
+			name: 'collectionViewFlowLayout', attrs: [['key', 'collectionViewLayout'], ['minimumLineSpacing', '10'], ['minimumInteritemSpacing', '10'], ['id', nextId()]],
+			kids: [size('itemSize', 80, 80), size('headerReferenceSize', 0, 0), size('footerReferenceSize', 0, 0),
+				{ name: 'inset', attrs: [['key', 'sectionInset'], ['minX', '0.0'], ['minY', '0.0'], ['maxX', '0.0'], ['maxY', '0.0']] }],
+		});
+	}
+	if (prototypes) {
+		const cell = cellSpec(table ? 'tableViewCell' : 'collectionViewCell', nextId(), nextId, table ? 'Cell' : 'Item', width);
+		kids.push({ name: table ? 'prototypes' : 'cells', kids: [cell] });
+	}
+	return { attrs, kids };
+}
+
+function extendedView(kind, id, frame, nextId, options) {
+	const attrs = [['contentMode', 'scaleToFill']];
+	const kids = [rect(frame), mask()];
+	const items = (...entries) => kids.push({ name: 'items', kids: entries });
+	switch (kind) {
+		case 'tableView':
+		case 'collectionView': {
+			const parts = listParts(kind, nextId, frame.width, options.prototypes);
+			return { name: kind, attrs: common(parts.attrs, id), kids: [...kids, ...parts.kids] };
+		}
+		case 'datePicker':
+			attrs.push(['datePickerMode', 'dateAndTime'], ['style', 'compact']);
+			break;
+		case 'searchBar':
+			attrs.push(['placeholder', 'Search']);
+			kids.push({ name: 'textInputTraits', attrs: [['key', 'textInputTraits']] });
+			break;
+		case 'navigationBar':
+			items(titleItem('navigationItem', 'Title', nextId()));
+			break;
+		case 'toolbar':
+			items(titleItem('barButtonItem', 'Item', nextId()), { name: 'barButtonItem', attrs: [['systemItem', 'flexibleSpace'], ['id', nextId()]] }, { name: 'barButtonItem', attrs: [['systemItem', 'done'], ['id', nextId()]] });
+			break;
+		case 'tabBar':
+			items(titleItem('tabBarItem', 'First', nextId()), titleItem('tabBarItem', 'Second', nextId()));
+			break;
+		case 'visualEffectView':
+			kids.push({ name: 'view', attrs: [['key', 'contentView'], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [origin(frame.width, frame.height)] }, { name: 'blurEffect', attrs: [['style', 'regular']] });
+			break;
+		case 'containerView':
+			if (!options.destination) throw new Error('A container view needs an embedded scene.');
+			kids.push({ name: 'connections', kids: [{ name: 'segue', attrs: [['destination', options.destination], ['kind', 'embed'], ['id', nextId()]] }] });
+			break;
+		case 'mapView':
+			attrs.push(['mapType', 'standard']);
+			break;
+		case 'wkWebView':
+			kids.push({ name: 'wkWebViewConfiguration', attrs: [['key', 'configuration']], kids: [{ name: 'wkPreferences', attrs: [['key', 'preferences']] }] });
+			break;
+	}
+	return { name: kind, attrs: common(attrs, id), kids };
+}
 
 /** A template with its frame placed at `at` (x, y in the parent). */
-function make(kind, id, at) {
+function make(kind, id, at, nextId, options = {}) {
+	if (!VIEW_KINDS.includes(kind)) throw new Error('Unknown view.');
+	if (!nextId) {
+		const used = new Set([id]);
+		nextId = () => newId(used);
+	}
+	if (!Object.hasOwn(TEMPLATES, kind)) return extendedView(kind, id, frameOf(kind, at), nextId, options);
 	const spec = TEMPLATES[kind](id);
 	const frame = spec.kids.find(kid => kid.name === 'rect');
 	frame.attrs = [['key', 'frame'], ...rectAttrs(frameOf(kind, at))];
 	return spec;
 }
 
-module.exports = { KINDS, make, SIZES };
+module.exports = { KINDS, VIEW_KINDS, GESTURE_KINDS, make, SIZES, cellSpec, listParts, titleItem };

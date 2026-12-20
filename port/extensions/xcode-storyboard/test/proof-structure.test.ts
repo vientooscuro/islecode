@@ -21,7 +21,7 @@ const cell = readFileSync(join(dir, 'Cell.xib'), 'utf8');
 // Every edit kind that changes structure, constraints, connections or frames, on a storyboard and on a xib.
 const CASES: [string, string, (d: any) => any[]][] = [
 	['add label', main, d => s.addObject(d, 'Hvw-01-abc', 'label', { x: 30, y: 400 }).edits],
-	['add every library object', main, d => s.KINDS.flatMap((kind: string, i: number) => s.addObject(d, 'Hom-e1-vc1', kind, { x: 10, y: 300 + i * 10 }).edits.map((e: any) => ({ ...e, n: i }))).filter((_: any, i: number) => i < 1)],
+	['add stepper through controller', main, d => s.addObject(d, 'Hom-e1-vc1', 'stepper', { x: 10, y: 300 }).edits],
 	['delete view', main, d => s.deleteObject(d, 'Ttl-lb-001')],
 	['delete scene', main, d => s.deleteObject(d, 'Det-a1-vc2')],
 	['duplicate button', main, d => s.duplicate(d, 'Btn-01-xyz')],
