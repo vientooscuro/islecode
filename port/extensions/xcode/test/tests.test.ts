@@ -169,3 +169,31 @@ test('the test navigator opens a repeated test name in the correct suite or Swif
 	const locations = t.locate([{ path: '/p/Tests.swift', text }], ids);
 	expect(ids.map(id => locations[id]?.line)).toEqual([5, 9, 12, 14]);
 });
+
+test('the test navigator distinguishes a suite from its namesake target in xcresult', () => {
+	const data = JSON.parse(fixture('xcresult-tests.json'));
+	const bundle = data.testNodes[0].children[0];
+	bundle.name = 'GreeterTests';
+	const failed = bundle.children[0].children[1];
+	const expected = 'GreeterTests/GreeterTests/testFailing()';
+	for (const identifier of ['GreeterTests/testFailing()', expected]) {
+		failed.nodeIdentifier = identifier;
+		const result = t.parseResults(JSON.stringify(data)).find((entry: any) => entry.result === 'failed');
+		expect(result.id).toBe(expected);
+		expect(result.messages[0].line).toBe(15);
+	}
+});
+
+test('the test navigator locates Swift overloads by argument labels', () => {
+	const text = [
+		'import Testing',
+		'@Suite struct Tests {',
+		'  @Test func check(name: String) {}',
+		'  @Test func check(value: Int) {}',
+		'  @Test func check(_ value: Int, named name: String) {}',
+		'}',
+	].join('\n');
+	const ids = ['App/Tests/check(value:)', 'App/Tests/check(name:)', 'App/Tests/check(_:named:)'];
+	const locations = t.locate([{ path: '/p/Tests.swift', text }], ids);
+	expect(ids.map(id => locations[id]?.line)).toEqual([4, 3, 5]);
+});

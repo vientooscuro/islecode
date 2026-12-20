@@ -137,17 +137,23 @@ function parseResults(text) {
 		throw new Error('xcresulttool did not print JSON');
 	}
 	const results = [];
-	const visit = (node, bundle) => {
+	const visit = (node, bundle, suites = 0) => {
 		if (node.nodeType === 'Unit test bundle' || node.nodeType === 'UI test bundle') {
 			bundle = node.name;
+			suites = 0;
 		}
+		if (node.nodeType === 'Test Suite') suites++;
 		if (node.nodeType === 'Test Case') {
 			const args = (node.children ?? []).filter(child => child.nodeType === 'Arguments').map(child => {
 				const messages = failures(child);
 				return { name: child.name, result: normalizeResult(child.result), duration: child.durationInSeconds, ...(messages.length && { messages }) };
 			});
+			// A suite can have the same name as its target. A qualified identifier
+			// has one more component than the path from the bundle to this case.
+			const id = node.nodeIdentifier ?? node.name;
+			const qualified = id.startsWith(bundle + '/') && id.split('/').length > suites + 1;
 			results.push({
-				id: node.nodeIdentifier?.startsWith(bundle + '/') ? node.nodeIdentifier : bundle + '/' + node.nodeIdentifier,
+				id: qualified || !bundle ? id : bundle + '/' + id,
 				result: normalizeResult(node.result),
 				duration: node.durationInSeconds,
 				messages: failures(node).concat(args.flatMap(arg => arg.messages ?? [])),
@@ -156,7 +162,7 @@ function parseResults(text) {
 			return;
 		}
 		for (const child of node.children ?? []) {
-			visit(child, bundle);
+			visit(child, bundle, suites);
 		}
 	};
 	for (const node of json.testNodes ?? []) {
@@ -175,6 +181,16 @@ function splitEqualFailure(text) {
 	return { actual: unquote(match[1]), expected: unquote(match[2]) };
 }
 
+// Prefer an exact Swift argument list when available. Complex types and
+// attributes still use the enclosing suite and base name as a fallback.
+function swiftLabels(signature) {
+	const match = /^\s*\(([^()]*)\)/.exec(signature);
+	if (!match) return;
+	if (!match[1].trim()) return '()';
+	const labels = match[1].split(',').map(parameter => /^\s*([\p{ID_Continue}]+)(?:\s+[\p{ID_Continue}]+)?\s*:/u.exec(parameter)?.[1]);
+	if (labels.every(Boolean)) return '(' + labels.join(':') + ':)';
+}
+
 // The enumeration carries no locations. Index Swift declarations once per file, using the
 // enclosing type names to distinguish identical function names in nested suites.
 function locate(sources, ids) {
@@ -189,12 +205,14 @@ function locate(sources, ids) {
 
 	const found = {};
 	const extensions = {};
+	const overloads = {};
 	// Skip comments and strings before counting braces. An unnamed scope is a function or closure.
 	const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|[{}\n]|\b(class(?!\s+func\b)|struct|actor|enum|extension|func)\s+([^\s(:<>,{};]+)/gu;
 	for (const { path, text } of sources) {
 		const scopes = [''];
 		let line = 1, pending;
-		for (const [token, kind, name] of text.matchAll(tokens)) {
+		for (const match of text.matchAll(tokens)) {
+			const [token, kind, name] = match;
 			if (token === '{') {
 				scopes.push(pending);
 				pending = undefined;
@@ -204,8 +222,10 @@ function locate(sources, ids) {
 			} else if (kind && scopes.at(-1) !== undefined) {
 				const key = scopes.at(-1) + name.replaceAll('\x60', '').replaceAll('.', '/') + (kind === 'func' ? '()' : '');
 				pending = kind === 'func' ? undefined : key + '/';
-				const declarations = kind === 'extension' ? extensions : found;
-				for (const id of wanted.get(key) ?? []) {
+				const ids = wanted.get(key);
+				const labels = ids && kind === 'func' ? swiftLabels(text.slice(match.index + token.length)) : undefined;
+				for (const id of ids ?? []) {
+					const declarations = kind === 'extension' ? extensions : labels && id.endsWith(labels) ? overloads : found;
 					if (!declarations[id] || path.includes('/' + id.split('/')[0] + '/')) declarations[id] = { path, line };
 				}
 			}
@@ -213,7 +233,7 @@ function locate(sources, ids) {
 			else if (token.includes('\n')) line += token.split('\n').length - 1;
 		}
 	}
-	return { ...extensions, ...found };
+	return { ...extensions, ...found, ...overloads };
 }
 
 module.exports = { showTestPlansArgs, parseTestPlans, enumerateArgs, buildForTestingArgs, parseEnumeration, flatten, itemsFromResults, onlyTestingArgs, testArgs, resultArgs, normalizeResult, parseResults, splitEqualFailure, locate };
