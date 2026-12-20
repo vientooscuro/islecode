@@ -132,3 +132,69 @@ fn build_progress_title_fits_and_opens_only_the_current_report(cx: &mut TestAppC
     publish(Value::Null, cx);
     assert!(shown(cx, BUTTON).is_none());
 }
+
+#[gpui::test]
+fn build_progress_classic_keeps_the_command_center_or_plain_title(cx: &mut TestAppContext) {
+    let folder = Folder::new("build-progress-classic");
+    let (wb, cx) = super::super::islands::tests::window(&folder, "classic", cx);
+    if cfg!(target_os = "linux") {
+        let window = cx.update(|window, _| window.window_handle());
+        cx.simulate_window_decorations_change(
+            window,
+            gpui::Decorations::Client {
+                tiling: gpui::Tiling::default(),
+            },
+        );
+    }
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    let extension = exthost::scan::scan_extension(
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../port/extensions/xcode"
+        )),
+        true,
+    )
+    .unwrap();
+    wb.update_in(cx, |wb, window, cx| {
+        wb.settings
+            .lock()
+            .unwrap()
+            .set_registry(config::registry::Registry::with_extensions(&[(
+                extension.id.as_str(),
+                &*extension.description,
+            )]));
+        drop(wb.execute_command("_setContext", vec![json!(KEY), report()], window, cx));
+    });
+    cx.run_until_parked();
+    assert!(
+        shown(cx, BUTTON).is_none(),
+        "an inactive Xcode project has no report"
+    );
+    wb.update_in(cx, |wb, window, cx| {
+        drop(wb.execute_command(
+            "_setContext",
+            vec![json!("rscode.xcode.active"), json!(true)],
+            window,
+            cx,
+        ));
+    });
+    cx.run_until_parked();
+    let bar = shown(cx, "titlebar").unwrap();
+    let caption = shown(cx, "build-progress-caption").unwrap();
+    assert!(bar.top() <= caption.top() && caption.bottom() <= bar.bottom());
+    assert!(
+        shown(cx, "command-center-label").unwrap().right() <= shown(cx, BUTTON).unwrap().left()
+    );
+    assert!(shown(cx, "xcode-scheme").is_none());
+
+    set(&wb, "window.commandCenter", json!(false), cx);
+    let title = shown(cx, "window-title").unwrap();
+    let button = shown(cx, BUTTON).unwrap();
+    assert!(title.contains(&button.center()) && title.right() > button.right());
+    assert!(shown(cx, "build-progress-ring").is_some());
+    assert!(shown(cx, "build-progress-caption").is_none());
+
+    set(&wb, "rscode.xcode.titleBar", json!(false), cx);
+    assert!(shown(cx, BUTTON).is_none());
+    assert!(shown(cx, "window-title").is_some());
+}

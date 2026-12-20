@@ -1610,9 +1610,9 @@ impl Workbench {
             && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
-        let mut progress = (!auxiliary && (islands || command_center_visible)).then(|| self.build_progress_title(foreground, cx)).flatten();
+        let mut progress = (!auxiliary && (islands || command_center_visible || !native_title)).then(|| self.build_progress_title(foreground, cx)).flatten();
         // In classic mode the indicator shares the command center's 38vw, leaving navigation and window controls in place.
-        let progress_width = if !islands && progress.is_some() { build_progress::classic_width(viewport_width) } else { 0. };
+        let progress_width = if command_center_visible && progress.is_some() { build_progress::classic_width(viewport_width) } else { 0. };
         let center_width = viewport_width * 0.38 + 2. - progress_width;
         let command_center = div()
             .id("command-center-center")
@@ -1675,7 +1675,16 @@ impl Workbench {
                     .child(div().w(px(6.)))
             }
             false if native_title || islands => title,
-            false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(self.window_title()),
+            false => {
+                let title = title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into());
+                // Keep the plain title draggable and its context menu available alongside the ring.
+                match progress.take() {
+                    Some(ring) => title.max_w(px(center_width))
+                        .child(ring.flex_none().w(px(build_progress::MIN_WIDTH)).h(px(22.)))
+                        .child(div().min_w_0().truncate().child(self.window_title())),
+                    None => title.child(self.window_title()),
+                }
+            }
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
         let title = title

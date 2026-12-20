@@ -110,6 +110,13 @@ impl TaskService {
     /// mainThreadTask.ts `dispose`: the next host numbers its providers from 0 again.
     pub(super) fn dispose_host_providers(&mut self) {
         self.providers.clear();
+        // Only CustomExecution loses its output and exit producer with the host.
+        // A local PTY keeps running even when an extension provided the task.
+        for active in &mut self.active {
+            if active.task.execution.as_ref().is_some_and(is_custom_execution) {
+                active.build = None;
+            }
+        }
     }
 }
 
@@ -572,7 +579,7 @@ impl Workbench {
         let (reply, receiver) = oneshot::channel();
         // `CustomExecutionAccepted` (`reserveCustomExecution`): the host keeps a custom execution's callback from
         // the moment the run is accepted, before its dependencies, until `$OnDidEndTask` with the start id.
-        let custom = task.execution.as_ref().is_some_and(|execution| execution["customExecution"] == "customExecution");
+        let custom = task.execution.as_ref().is_some_and(is_custom_execution);
         let start_id = custom.then(exthost::main_thread_storage::generate_uuid);
         if let Some(start_id) = &start_id {
             self.host.send("ExtHostTask", "$onWillStartTask", vec![json!(task.id), json!(start_id)]);
@@ -650,7 +657,7 @@ impl Workbench {
             let _ = reply.send(Some(0));
             return;
         };
-        let custom = execution["customExecution"] == "customExecution";
+        let custom = is_custom_execution(&execution);
         // `resolveVariablesFromSet`: the command, args and options of a shell or process task.
         let execution = match custom {
             true => execution,
@@ -724,7 +731,10 @@ impl Workbench {
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
         let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
         self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
-        let pid = self.terminal_view.instance(terminal).and_then(|instance| instance.pid);
+        let instance = self.terminal_view.instance(terminal);
+        // A failed spawn has no PTY to deliver Exit. A custom execution normally has no PID.
+        let build = instance.filter(|instance| instance.spawn_error.is_none()).and_then(|_| BuildProgress::for_task(&task, &execution));
+        let pid = instance.and_then(|instance| instance.pid);
         if let Some(pid) = pid {
             self.host.send("ExtHostTask", "$onDidStartTaskProcess", vec![json!({ "id": task.id, "processId": pid })]);
         }
@@ -738,7 +748,6 @@ impl Workbench {
         }
         let has_collector = collector.is_some();
         let busy = !task.is_background;
-        let build = BuildProgress::for_task(&task, &execution);
         self.tasks.active.push(ActiveTask { task, key, terminal, start_id, process_started: pid.is_some(), collector, build, waiters: vec![reply], busy, started: busy });
         // `addTerminal`, then `ProcessStarted`.
         if let Some(instance) = self.terminal_view.instance_mut(terminal) {
@@ -1174,6 +1183,10 @@ fn merge_tasks(configured: Vec<Task>, provided: Vec<Task>) -> Vec<Task> {
     result
 }
 
+fn is_custom_execution(execution: &Value) -> bool {
+    execution["customExecution"] == "customExecution"
+}
+
 /// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
 /// they hold spaces.
 fn shell_command_line(execution: &Value) -> String {
@@ -1190,6 +1203,50 @@ fn shell_command_line(execution: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_progress_keeps_local_builds_when_the_extension_host_stops() {
+        let mut tasks = TaskService::default();
+        for (terminal, execution) in [
+            (1, json!({ "process": "swift", "args": ["build"] })),
+            (2, json!({ "commandLine": "ninja" })),
+            (3, json!({ "customExecution": "customExecution" })),
+        ] {
+            let task = Task { group: Some(json!({ "_id": "build" })), execution: Some(execution.clone()), ..Task::default() };
+            let build = BuildProgress::for_task(&task, &execution);
+            tasks.active.push(ActiveTask { task, key: terminal.to_string(), terminal, start_id: None, process_started: true, collector: None, build, waiters: Vec::new(), busy: true, started: true });
+        }
+        assert_eq!(tasks.build_progress().unwrap().terminal, 3);
+        tasks.dispose_host_providers();
+        assert_eq!(tasks.build_progress().unwrap().terminal, 2);
+        assert_eq!(tasks.active.iter().map(|active| active.build.is_some()).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[gpui::test]
+    fn build_progress_distinguishes_a_failed_spawn_from_a_custom_execution_without_a_pid(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut task = Task {
+                id: "build".into(), name: "Build".into(), label: "Build".into(),
+                group: Some(json!({ "_id": "build" })),
+                execution: Some(json!({ "customExecution": "customExecution" })),
+                presentation: json!({ "reveal": REVEAL_NEVER }),
+                ..Task::default()
+            };
+            workbench.launch_task(task.clone(), None, oneshot::channel().0, window, cx);
+            let terminal = workbench.tasks.build_progress().unwrap().terminal;
+            assert!(workbench.terminal_view.instance(terminal).unwrap().pid.is_none());
+            workbench.terminal_process_exited(terminal, Some(0), window, cx);
+
+            task.execution = Some(json!({ "process": app_root.join("package.json/missing-build-tool") }));
+            workbench.launch_task(task, None, oneshot::channel().0, window, cx);
+            assert!(workbench.terminal_view.instance(terminal).unwrap().spawn_error.is_some());
+            assert!(workbench.tasks.build_progress().is_none());
+        });
+    }
 
     #[gpui::test]
     fn build_progress_tracks_tasks_without_matchers_until_exit_and_reuse(cx: &mut gpui::TestAppContext) {
