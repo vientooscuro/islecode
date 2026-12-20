@@ -65,6 +65,11 @@ async function prepare() {
 	// codesign --strict refuses a bundle with a dangling link: copyAppFiles removes them.
 	const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
 
+	// Compile before thinning and signing so the helper goes through the same checks as every bundled executable.
+	const metrics = join(app, 'extensions/xcode/metrics/process-metrics');
+	await Bun.$`xcrun --sdk macosx clang -std=c11 -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${metrics + '.c'} -o ${metrics}`;
+	rmSync(metrics + '.c');
+
 	const machO = await machOFiles(contents);
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
 	// SweetPad's module and CLI are universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
