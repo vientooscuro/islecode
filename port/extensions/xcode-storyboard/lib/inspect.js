@@ -2,7 +2,8 @@
 // The inspector of one object as data: Identity, Attributes, Size, Connections and runtime attributes.
 const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
-const { readField, fieldsOf } = require('./props');
+const { readField, fieldsOf, readColor } = require('./props');
+const { RUNTIME_AXES } = require('./edit');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
 const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
@@ -57,6 +58,16 @@ function libraryFor(doc, entry) {
 	return result;
 }
 
+function runtimeAttribute({ keyPath, type, value, element }, index) {
+	if (type === 'number') value = Number((element && attr(element, 'value')) ?? value);
+	else if (type === 'boolean') value = /^(yes|1|true)$/i.test(value);
+	else if (type === 'color') value = readColor(element);
+	else if (element && Object.hasOwn(RUNTIME_AXES, type)) {
+		value = Object.fromEntries(RUNTIME_AXES[type].map(axis => [axis, Number(attr(element, axis))]));
+	}
+	return { index, type, keyPath, value };
+}
+
 function inspect(doc, id) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
@@ -93,7 +104,7 @@ function inspect(doc, id) {
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),
 		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry && c.kind !== 'relationship').map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),
 	};
-	out.runtime = userDefinedAttributes(el).map((a, index) => ({ index, type: a.type, keyPath: a.keyPath, value: a.value ?? (a.element ? `<${a.element.name}>` : '') }));
+	out.runtime = userDefinedAttributes(el).map(runtimeAttribute);
 	out.variations = variationsOf(el).map(v => v.key);
 	out.variationKeys = variationKeys(doc);
 	out.variationFields = variationFields(doc, entry);

@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { ibNumber } = require('./format');
 const { frameOf } = require('./model');
-const { coerceColor, colorSpecOf } = require('./props');
+const { coerceColor, propertyElement } = require('./props');
 
 const { attr } = xml;
 const RELATIONS = ['equal', 'lessThanOrEqual', 'greaterThanOrEqual'];
@@ -94,17 +94,23 @@ const removeConstraint = (doc, id) => removeFromContainer(doc, need(doc.constrai
 const removeConnection = (doc, id) => removeFromContainer(doc, need(doc.connections.get(id), 'The connection is gone.').el);
 
 const KEY_PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,8}$/;
-const RUNTIME_TYPES = ['string', 'number', 'boolean', 'nil', 'color'];
+const RUNTIME_AXES = { point: ['x', 'y'], size: ['width', 'height'], rect: ['x', 'y', 'width', 'height'] };
+const RUNTIME_TYPES = ['string', 'number', 'boolean', 'nil', 'color', 'image', ...Object.keys(RUNTIME_AXES)];
 
-function runtimeSpec(spec) {
+function runtimeSpec(doc, holder, spec, previous) {
 	if (typeof spec?.keyPath !== 'string' || !KEY_PATH.test(spec.keyPath) || spec.keyPath.length > 200) {
 		throw new Error('The key path is not valid.');
 	}
 	if (!RUNTIME_TYPES.includes(spec.type)) {
 		throw new Error('Unknown attribute type.');
 	}
+	if (holder && xml.childrenNamed(holder, 'userDefinedRuntimeAttribute').some(item => item !== previous && attr(item, 'keyPath') === spec.keyPath)) {
+		throw new Error('An attribute with this key path already exists.');
+	}
+	let edits = [];
 	const out = { name: 'userDefinedRuntimeAttribute', attrs: [['type', spec.type], ['keyPath', spec.keyPath]] };
 	switch (spec.type) {
+		case 'image':
 		case 'string':
 			if (typeof spec.value !== 'string' || spec.value.length > 10000) {
 				throw new Error('The value must be text.');
@@ -112,7 +118,16 @@ function runtimeSpec(spec) {
 			out.attrs.push(['value', spec.value]);
 			break;
 		case 'number':
-			out.attrs.push(['value', ibNumber(finite(spec.value, 'The value'))]);
+			// Xcode reads a numeric attribute's child only. A value on the wrapper silently becomes zero.
+			{
+				const value = finite(spec.value, 'The value');
+				out.kids = [{ name: Number.isInteger(value) ? 'integer' : 'real', attrs: [['key', 'value'], ['value', String(value)]] }];
+			}
+			break;
+		case 'point':
+		case 'size':
+		case 'rect':
+			out.kids = [{ name: spec.type, attrs: [['key', 'value'], ...RUNTIME_AXES[spec.type].map(axis => [axis, ibNumber(finite(spec.value?.[axis], axis))])] }];
 			break;
 		case 'boolean':
 			if (typeof spec.value !== 'boolean') {
@@ -120,35 +135,43 @@ function runtimeSpec(spec) {
 			}
 			out.attrs.push(['value', spec.value ? 'YES' : 'NO']);
 			break;
-		case 'color':
-			out.kids = [colorSpecOf('value', coerceColor(spec.value))];
+		case 'color': {
+			const color = coerceColor(spec.value);
+			if (color.kind === 'default') throw new Error('Choose a color or remove this attribute.');
+			const property = propertyElement(doc, { type: 'color', key: 'value' }, color);
+			out.kids = [property.spec];
+			edits = property.edits;
 			break;
+		}
 		default:
 	}
-	return out;
+	return { item: out, edits };
 }
 
 function addRuntime(doc, id, spec) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	const item = runtimeSpec(spec);
 	const holder = xml.child(entry.el, 'userDefinedRuntimeAttributes');
+	const { item, edits } = runtimeSpec(doc, holder, spec);
 	if (holder) {
-		return xml.insertChild(doc.xml, holder, item);
+		return [...xml.insertChild(doc.xml, holder, item), ...edits];
 	}
 	const kids = xml.elements(entry.el);
 	const at = kids.findIndex(kid => ['connections', 'variation'].includes(kid.name));
-	return xml.insertChild(doc.xml, entry.el, { name: 'userDefinedRuntimeAttributes', kids: [item] }, at === -1 ? undefined : at);
+	return [...xml.insertChild(doc.xml, entry.el, { name: 'userDefinedRuntimeAttributes', kids: [item] }, at === -1 ? undefined : at), ...edits];
 }
 
 function runtimeAt(doc, id, index) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	const holder = need(xml.child(entry.el, 'userDefinedRuntimeAttributes'), 'The attribute is gone.');
-	return { holder, item: need(xml.elements(holder)[index], 'The attribute is gone.') };
+	return { holder, item: need(xml.childrenNamed(holder, 'userDefinedRuntimeAttribute')[index], 'The attribute is gone.') };
 }
 
 function setRuntime(doc, id, index, spec) {
-	const { item } = runtimeAt(doc, id, index);
-	return [{ start: item.s, end: item.e, text: xml.render(runtimeSpec(spec), '', xml.eolOf(doc.text)) }];
+	const { item, holder } = runtimeAt(doc, id, index);
+	const next = runtimeSpec(doc, holder, spec, item);
+	const indent = xml.indentOf(doc.text, item) ?? '';
+	const text = xml.render(next.item, indent, xml.eolOf(doc.text)).slice(indent.length);
+	return [{ start: item.s, end: item.e, text }, ...next.edits];
 }
 
 function removeRuntime(doc, id, index) {
@@ -168,4 +191,4 @@ function setInitial(doc, id, initial = true) {
 	return xml.removeAttr(doc.xml, doc.root, 'initialViewController');
 }
 
-module.exports = { setFrame, setConstraint, removeConstraint, removeConnection, addRuntime, setRuntime, removeRuntime, setInitial, removeFromContainer, need, finite };
+module.exports = { RUNTIME_AXES, setFrame, setConstraint, removeConstraint, removeConnection, addRuntime, setRuntime, removeRuntime, setInitial, removeFromContainer, need, finite };

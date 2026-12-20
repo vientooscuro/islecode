@@ -1,0 +1,64 @@
+import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import * as edit from '../lib/edit.js';
+import { inspect } from '../lib/inspect.js';
+import { openDocument } from '../lib/model.js';
+import { applyEdits } from '../lib/xml.js';
+import { hasIbtool, scratch } from './helpers';
+
+const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+const id = 'Btn-01-xyz';
+const specs = [
+	{ type: 'number', keyPath: 'layer.cornerRadius', value: 8.5 },
+	{ type: 'number', keyPath: 'tag', value: 0 },
+	{ type: 'boolean', keyPath: 'hidden', value: false },
+	{ type: 'string', keyPath: 'accessibilityLabel', value: 'A & B' },
+	{ type: 'point', keyPath: 'center', value: { x: -2, y: 4 } },
+	{ type: 'size', keyPath: 'contentSize', value: { width: 12, height: 23 } },
+	{ type: 'rect', keyPath: 'bounds', value: { x: 0, y: -3, width: 12, height: 23 } },
+	{ type: 'image', keyPath: 'badge', value: 'Logo' },
+	{ type: 'color', keyPath: 'tintColor', value: { kind: 'system', name: 'systemIndigoColor' } },
+	{ type: 'nil', keyPath: 'accessibilityHint' },
+];
+
+function edited() {
+	return specs.reduce((text, spec) => applyEdits(text, edit.addRuntime(openDocument(text), id, spec)), source);
+}
+
+function check(text: string) {
+	const values = inspect(openDocument(text), id)!.runtime;
+	expect(values).toHaveLength(specs.length);
+	for (const [index, spec] of specs.entries()) expect(values[index]).toMatchObject({ index, ...spec });
+}
+
+test('a runtime edit round trips every supported type and preserves unknown siblings', () => {
+	const text = edited().replace('<userDefinedRuntimeAttribute type="number"', '<metadata/><userDefinedRuntimeAttribute type="number"');
+	check(text);
+	const updated = applyEdits(text, edit.setRuntime(openDocument(text), id, 0, { ...specs[0], value: 42 }));
+	expect(updated).toContain('<metadata/>');
+	expect(inspect(openDocument(updated), id)!.runtime[0].value).toBe(42);
+	expect(inspect(openDocument(applyEdits(updated, edit.removeRuntime(openDocument(updated), id, 0))), id)!.runtime[0].keyPath).toBe('tag');
+});
+
+test('a duplicate key path, a missing component and an invalid color never create an ambiguous attribute', () => {
+	const doc = openDocument(edited());
+	expect(() => edit.addRuntime(doc, id, specs[0])).toThrow(/already/);
+	expect(() => edit.setRuntime(doc, id, 1, specs[0])).toThrow(/already/);
+	expect(() => edit.addRuntime(doc, id, { type: 'rect', keyPath: 'frame', value: { width: 1, y: 2 } })).toThrow(/number/);
+	expect(() => edit.addRuntime(doc, id, { type: 'color', keyPath: 'fill', value: { kind: 'default' } })).toThrow(/color/);
+});
+
+test.skipIf(!hasIbtool)('Interface Builder preserves nonzero numeric values and typed runtime properties on rewrite', () => {
+	const work = scratch();
+	try {
+		const file = work.write('Original.storyboard', edited());
+		const rewritten = join(work.dir, 'Rewritten.storyboard');
+		execFileSync('/usr/bin/xcrun', ['ibtool', '--upgrade', '--write', rewritten, file], { timeout: 12000 });
+		check(readFileSync(rewritten, 'utf8'));
+		execFileSync('/usr/bin/xcrun', ['ibtool', '--compile', join(work.dir, 'Compiled.storyboardc'), rewritten], { timeout: 12000 });
+	} finally {
+		work.remove();
+	}
+}, 30000);

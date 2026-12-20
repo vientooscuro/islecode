@@ -47,7 +47,7 @@ test('removing a constraint or a connection removes its line, and an emptied con
 
 test('runtime attributes: add (creating the container), set, remove (dropping it)', () => {
 	let out = run(edit.addRuntime(doc, 'Btn-01-xyz', { type: 'number', keyPath: 'layer.cornerRadius', value: 8 }));
-	expect(out).toContain('<userDefinedRuntimeAttributes>\n                                    <userDefinedRuntimeAttribute type="number" keyPath="layer.cornerRadius" value="8"/>\n                                </userDefinedRuntimeAttributes>');
+	expect(out).toContain('<userDefinedRuntimeAttributes>\n                                    <userDefinedRuntimeAttribute type="number" keyPath="layer.cornerRadius">\n                                        <integer key="value" value="8"/>\n                                    </userDefinedRuntimeAttribute>\n                                </userDefinedRuntimeAttributes>');
 	expect(out.indexOf('userDefinedRuntimeAttributes')).toBeLessThan(out.indexOf('<connections>', out.indexOf('Btn-01-xyz')));
 	const next = openDocument(out);
 	out = applyEdits(out, edit.addRuntime(next, 'Btn-01-xyz', { type: 'boolean', keyPath: 'clipsToBounds', value: true }));
