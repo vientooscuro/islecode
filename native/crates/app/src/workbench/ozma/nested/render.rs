@@ -3,6 +3,29 @@ use super::{Layout, Model, PAGE, View, navigation};
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
 
 impl Workbench {
+    // GPUI also measures rows outside the viewport. ListState is borrowed until layout ends.
+    fn defer_ozma_form_row(view: &View, scope: usize, row: usize, cx: &mut Context<Self>) {
+        let ticket = view.ticket();
+        let workbench = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = workbench.update(cx, |wb, cx| {
+                if !wb.workspace_trust.is_trusted() {
+                    return;
+                }
+                let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&ticket) && v.model_at(scope).is_some() && v.detail_at(scope).is_none()) else {
+                    return;
+                };
+                let forms = &view.grid_at(scope).forms;
+                if forms.bounds_for_item(row).is_some_and(|bounds| bounds.intersects(&forms.viewport_bounds())) {
+                    view.load_visible_row(scope, row);
+                    if !view.idle() {
+                        cx.notify();
+                    }
+                }
+            });
+        });
+    }
+
     fn ozma_child_page(&mut self, scope: usize, offset: usize, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
@@ -32,6 +55,28 @@ impl Workbench {
     ) -> AnyElement {
         let p = self.ozma_palette();
         let link = model.value(row, col);
+        // Form.vue::gridBlocks resolves field captions before row and cell attributes.
+        let field_attr = |key: &str| model.column_attrs[col].get(key).unwrap_or(&model.attrs[key]);
+        let field_caption = model
+            .user_label(field_attr("caption"))
+            .filter(|s| form && !s.trim().is_empty() && field_attr("show_caption") != false);
+        if form && link.is_null() {
+            let title = field_caption.or_else(|| model.column_info[col]["name"].as_str()).unwrap_or("Related Records").to_owned();
+            let message = "Data will load after save";
+            return div()
+                .id(model.ui_id(format!("ozma-related-{row}-{col}")))
+                .role(Role::Group)
+                .aria_label(title.clone())
+                .aria_description(message)
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .p(px(8.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_color(p.muted).child(message))
+                .into_any_element();
+        }
+        let link_caption = || model.user_label(&link["caption"]).filter(|s| !s.trim().is_empty());
         let Some(target) = view.nested_target(model, row, col) else {
             let text = if link.is_null() {
                 ""
@@ -40,10 +85,10 @@ impl Workbench {
             } else {
                 "Invalid UserView"
             };
-            return div().text_color(p.muted).child(text).into_any_element();
+            return div().text_color(p.muted).children(field_caption.or_else(link_caption).map(str::to_owned)).child(text).into_any_element();
         };
         let parent = model.scope;
-        let disabled = disabled || model.attr(row, col, "soft_disabled") == true;
+        let disabled = disabled || model.attr(row, col, "soft_disabled") == true || !view.allows_actions_at(parent);
         let limit = view.nested_limit(parent, &target);
         let entry = view
             .nested
@@ -52,9 +97,11 @@ impl Workbench {
             .and_then(|s| view.nested.entries.get(s))
             .filter(|child| child.matches(&target, link));
         let loaded = entry.and_then(|c| c.model.as_ref());
-        let title = label(&link["caption"])
-            .or_else(|| label(&loaded?.attrs["title"]))
+        // UserView.vue emits the source name until it has a title, including after a failed load.
+        let title = field_caption
+            .or_else(|| loaded.and_then(|child| child.user_label(&child.attrs["title"])).filter(|s| !s.trim().is_empty()))
             .or_else(|| target["name"].as_str())
+            .or_else(link_caption)
             .unwrap_or("Related Records")
             .to_owned();
         let key = model.ui_id(format!("ozma-related-{row}-{col}"));
@@ -80,7 +127,10 @@ impl Workbench {
                 }));
             }
         }
-        if !disabled && view.idle() {
+        if view.idle() && (!disabled || (form && model.attrs["type"] == "form")) {
+            if row != 0 && form && entry.is_none() && limit.is_none() && view.detail_at(parent).is_none() && view.nested.can_auto_load(parent) {
+                Self::defer_ozma_form_row(view, parent, row, cx);
+            }
             if form && limit.is_none() && (loaded.is_none() || (entry.is_some_and(|e| e.error.is_some()) && loaded.is_some_and(|m| !view.nested.dirty_below(m.scope)))) {
                 header = header.child(
                     self.ozma_button(format!("{key}-load"), if entry.is_some() { "Retry" } else { "Load" }, false, cx, move |wb, _, cx| {
@@ -134,10 +184,12 @@ impl Workbench {
                     );
                 }
             }
-            let open = navigation::with_id(link, model.rows[row][col].origin.or_else(|| model.main_id(row)));
-            header = header.child(self.ozma_icon_button(format!("{key}-open"), "link-external", "Open UserView", cx, move |wb, w, cx| {
-                wb.ozma_link_at(parent, open.clone(), None, w, cx)
-            }));
+            if !disabled {
+                let open = navigation::with_id(link, model.rows[row][col].origin);
+                header = header.child(self.ozma_icon_button(format!("{key}-open"), "link-external", "Open UserView", cx, move |wb, w, cx| {
+                    wb.ozma_link_at(parent, open.clone(), None, w, cx)
+                }));
+            }
         }
         if !form {
             return header.w_full().into_any_element();

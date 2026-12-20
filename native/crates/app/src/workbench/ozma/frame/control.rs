@@ -81,7 +81,7 @@ impl Workbench {
                     .py(px(8.))
                     .max_h(px(200.))
                     .overflow_y_scroll()
-                    .child(self.markdown_blocks(&id, &preview.blocks, p.markdown_style(), "plaintext", cx)),
+                    .child(self.markdown_blocks(&id, &preview.blocks, p.markdown_style(enabled), "plaintext", cx)),
             );
         }
         let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));

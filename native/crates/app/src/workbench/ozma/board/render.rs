@@ -350,7 +350,7 @@ impl Workbench {
                 }));
         }
         let mut body = div().id(("ozma-board-content", row)).p(px(12.)).flex().flex_col().gap(px(8.));
-        if let Some(col) = card.link.filter(|_| view.idle()) {
+        if let Some(col) = card.link.filter(|_| view.idle() && view.allows_actions_at(scope)) {
             let link = super::super::navigation::with_id(model.attr(row, col, "row_link"), model.rows[row][col].origin);
             body = body
                 .tab_index(0)

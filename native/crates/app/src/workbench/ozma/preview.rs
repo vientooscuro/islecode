@@ -126,9 +126,9 @@ impl Preview {
 }
 
 impl Workbench {
-    pub(super) fn ozma_preview(&self, id: &str, preview: &Preview, pictures: &Rc<Pictures>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ozma_preview(&self, id: &str, preview: &Preview, pictures: &Rc<Pictures>, links_enabled: bool, cx: &mut Context<Self>) -> Div {
         let p = self.ozma_palette();
-        let style = p.markdown_style();
+        let style = p.markdown_style(links_enabled);
         if preview.inserts.is_empty() {
             return self.markdown_blocks(id, &preview.blocks, style, "plaintext", cx);
         }

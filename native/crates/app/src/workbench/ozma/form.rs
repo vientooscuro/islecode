@@ -14,7 +14,7 @@ impl View {
                 &model.column_info,
                 &model.row_attrs[row],
                 &cells,
-                self.args_at(model.scope),
+                model.form_mode.as_deref(),
                 self.design.cards(),
             )
         })
@@ -165,7 +165,7 @@ impl Workbench {
                                     }
                                     grid.forms.remeasure_items(row..row + 1);
                                     view.remeasure_ancestors(scope);
-                                    view.load_visible(scope);
+                                    view.load_visible_row(scope, row);
                                     cx.notify();
                                 }
                             }));
@@ -225,16 +225,18 @@ impl Workbench {
         for (index, field) in fields.iter().enumerate() {
             let col = field.col;
             let cell = &model.rows[row][col];
-            let caption = field.caption.as_ref().unwrap_or(&model.columns[col]);
-            let labelled = !caption.is_empty() && model.attr(row, col, "show_caption") != false && model.attr(row, col, "caption") != false;
+            let control = model.control(row, col);
+            let caption = field
+                .input_label(control, &model.columns[col])
+                .filter(|_| model.attr(row, col, "show_caption") != false && model.attr(row, col, "caption") != false);
             let inline = view.design.cards()
                 && !model.is_new(row)
-                && labelled
+                && caption.is_some()
                 && cell.rich.is_none()
                 && cell.media.is_none()
-                && !matches!(model.control(row, col), "user_view" | "buttons" | "iframe" | "static_text")
+                && !matches!(control, "buttons" | "iframe" | "static_text" | "static_image")
                 && model.attr(row, col, "text_type") != "multiline";
-            let embed = matches!(model.control(row, col), "user_view" | "iframe");
+            let embed = matches!(control, "user_view" | "iframe");
             let mut container = div()
                 .w(relative(if narrow || embed && model.attrs["block_sizes"].is_null() {
                     1.
@@ -245,8 +247,8 @@ impl Workbench {
                 .flex()
                 .gap(px(6.))
                 .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
-                .when(!inline, |d| d.flex_col().when(!embed || labelled || fields.len() > 1, |d| d.p(px(7.))));
-            if labelled {
+                .when(!inline, |d| d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| d.p(px(7.))));
+            if let Some(caption) = caption {
                 let mut label = div()
                     .flex()
                     .items_center()
@@ -255,7 +257,7 @@ impl Workbench {
                     .text_size(px(if inline { 13. } else { 12. }))
                     .when(!inline, |d| d.font_weight(FontWeight::MEDIUM))
                     .when(inline, |d| d.max_w(relative(0.48)).min_w_0())
-                    .child(div().truncate().child(caption.clone()));
+                    .child(div().truncate().child(caption.to_owned()));
                 if cell.required || (cell.editable && !cell.nullable && !inline) {
                     label = label.child(div().text_color(self.color("errorForeground")).child("*"));
                 }

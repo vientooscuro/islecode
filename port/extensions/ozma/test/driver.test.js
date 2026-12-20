@@ -380,6 +380,35 @@ test('native UserString bridge projects only displayed cell labels and leaves bu
 	});
 });
 
+test('native UserString projection uses the form mode default for omitted and null arguments', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const value = { ref: item, caption: { schema: 'crm', message: 'Tasks' } };
+	const mode = { name: 'mode', argType: { type: 'enum', values: ['review', 'edit'] }, defaultValue: 'review' };
+	const info = { arguments: [mode], columns: [{ name: 'tasks' }] };
+	const result = {
+		attributes: { type: 'form', form_mode_argument: 'mode', visible: false, form_mode_overrides: { review: { visible: true } } },
+		columnAttributes: [{ form_mode_overrides: { review: { control: 'user_view' } } }],
+		rows: [{ values: [{ value }] }],
+	};
+	await fixture(async url => url.endsWith('/translations_by_language/entries')
+		? entries(['schema_name', 'message', 'translation'], [['crm', 'Tasks', 'Tarefas']])
+		: Response.json({ info, result }), async () => {
+		const db = await connect({ host: 'sample' });
+		const load = args => db.userView({ item, args, language: 'pt', operation: { type: 'load', offset: 0, limit: 1 } });
+		const initial = await load({});
+		assert.deepEqual(structuredClone(initial.view.userStrings), { crm: { Tasks: 'Tarefas' } });
+		assert.deepEqual(initial.view.result.rows[0].values[0].value, value);
+		mode.argType = { type: 'string' };
+		assert.deepEqual(structuredClone((await load({ mode: null })).view.userStrings), { crm: { Tasks: 'Tarefas' } });
+		assert.equal((await load({ mode: 'edit' })).view.userStrings, undefined);
+		result.attributes.type = 'table';
+		assert.equal((await load({})).view.userStrings, undefined);
+		result.attributes.type = 'form';
+		mode.argType = { type: 'int' };
+		assert.equal((await load({ mode: 'review' })).view.userStrings, undefined);
+	});
+});
+
 test('native UserString bridge follows only content in one-column menus, including prototype-like labels', async () => {
 	const item = { schema: 'crm', name: 'menu' };
 	const label = message => ({ schema: '__proto__', message });

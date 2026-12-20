@@ -137,7 +137,12 @@ async function localizeView(view, locale = 'en', translations, args) {
 	attributes(result.attributes);
 	for (const attrs of result.columnAttributes ?? []) attributes(attrs);
 	for (const attrs of Object.values(result.argumentAttributes ?? {})) attributes(attrs);
-	const mode = args?.[result.attributes?.form_mode_argument];
+	// form_modes.ts::currentFormMode resolves a declared string or enum before applying overrides.
+	const modeName = result.attributes?.type === 'form' ? result.attributes.form_mode_argument : undefined;
+	const argument = typeof modeName === 'string' && Array.isArray(info.arguments)
+		? info.arguments.find(arg => arg?.name === modeName) : undefined;
+	const mode = ['enum', 'string'].includes(argument?.argType?.type)
+		? (args?.[modeName] ?? argument.defaultValue) : null;
 	function effective(attrs) {
 		const overrides = typeof mode === 'string' && attrs?.form_mode_overrides?.[mode];
 		return object(overrides) ? { ...attrs, ...overrides } : attrs;

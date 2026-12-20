@@ -15,14 +15,15 @@ fn markdown_link(wb: &mut Workbench, href: &str, window: &mut Window, cx: &mut C
 }
 
 impl super::palette::Palette {
-    pub(super) fn markdown_style(self) -> MarkdownStyle {
+    pub(super) fn markdown_style(self, links_enabled: bool) -> MarkdownStyle {
         let p = self;
         MarkdownStyle {
             font_size: 14.,
             line_height: 23.,
             foreground: p.text,
-            link_foreground: p.link,
-            action_handler: Some(markdown_link),
+            link_foreground: if links_enabled { p.link } else { p.muted },
+            // None delegates to the workbench opener, including for a disabled panel.
+            action_handler: Some(if links_enabled { markdown_link } else { |_, _, _, _| {} }),
             code_foreground: None,
             code_background: Some(p.header),
             selectable: false,
@@ -91,11 +92,19 @@ impl Workbench {
         if view.editing(scope, row, col) {
             return self.ozma_input_field(view, window, cx);
         }
-        let enabled = view.idle() && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
-        let editable = cell.editable && view.can_edit_at(scope) && !disabled && !model.deleted(row) && (enabled || view.text_edit.is_some());
+        let allows_actions = view.allows_actions_at(scope);
+        let enabled = view.idle() && allows_actions && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
+        let text_type = attr("text_type").as_str().unwrap_or("");
+        let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
+        // A picker or a related request suspends interaction, not the field's layout.
+        let writable = cell.editable && view.can_edit_at(scope) && !disabled && !model.deleted(row) && (!text_editor || attr("read_only") != true);
+        let editable = writable && (enabled || view.text_edit.is_some());
+        let show_editor = text_editor && writable;
+        let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         let selector = id.clone();
         let height = attr("control_height").as_f64().map(|h| h.clamp(26., 600.) as f32);
+        let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
@@ -128,7 +137,7 @@ impl Workbench {
             } else {
                 model.table_media_height(row, col)
             };
-            if control == "static_image"
+            if allows_actions && control == "static_image"
                 && let Some(href) = value.as_str().filter(|s| s.starts_with("https://") || s.starts_with("http://"))
             {
                 let link = Value::from(href);
@@ -147,7 +156,6 @@ impl Workbench {
             && link["disabled"] != true
             && link["soft_disabled"] != true
             && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"));
-        let text_type = attr("text_type").as_str().unwrap_or("");
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
         let multi = form && (rich || text_type == "multiline" || static_text);
@@ -162,10 +170,9 @@ impl Workbench {
                 .font_weight(FontWeight::MEDIUM)
                 .when(cell.dirty, |d| d.text_color(p.link).border_b_1().border_color(p.accent));
         }
-        if form && !static_text && !inline {
+        if form && !static_text && (!inline || show_editor) {
             content = content
-                .px(px(10.))
-                .py(px(6.))
+                .when(!note, |d| d.px(px(10.)).py(px(6.)))
                 .rounded(px(7.))
                 .border_1()
                 .border_color(if cell.dirty {
@@ -175,14 +182,15 @@ impl Workbench {
                 } else {
                     p.control
                 })
-                .bg(if editable { p.surface } else { p.header })
-                .min_h(px(height.unwrap_or(if multi { 80. } else { 36. })));
+                .bg(if editable || show_editor { p.surface } else { p.header })
+                .when(!show_editor, |d| d.min_h(px(height.unwrap_or(if multi { 80. } else { 36. }))))
+                .when_some(text_area, |d, h| d.h(px(h)).items_start().overflow_y_scroll());
         }
         if editable {
             content = content
                 .tab_index(0)
                 .cursor_pointer()
-                .hover(|el| el.bg(p.hover).border_color(p.accent))
+                .hover(|el| el.bg(if note { p.surface } else { p.hover }).border_color(p.accent))
                 .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
         } else if linked {
             content = content
@@ -213,10 +221,24 @@ impl Workbench {
             .size(px(18.))
         });
         if rich && let Some(preview) = &cell.rich {
+            let body = if show_editor && cell.display.is_empty() {
+                div().text_color(p.muted).child(model.user_label(attr("placeholder")).unwrap_or("Empty").to_owned())
+            } else {
+                self.ozma_preview(&id, preview, &view.pictures, enabled, cx)
+            };
+            if note {
+                return content
+                    .h(px(model.note_control_height(row, col)))
+                    .items_stretch()
+                    .overflow_hidden()
+                    .child(self.ozma_note_preview(model, row, col, body, editable, cx))
+                    .children(link_button.map(|button| button.self_center().mr(px(6.))))
+                    .into_any_element();
+            }
             return content
                 .max_h(px(height.unwrap_or(220.)))
                 .overflow_y_scroll()
-                .child(self.ozma_preview(&id, preview, &view.pictures, cx).flex_1().min_w_0())
+                .child(body.flex_1().min_w_0())
                 .children(link_button)
                 .into_any_element();
         }
@@ -284,13 +306,12 @@ impl Workbench {
                 }
             }
             _ if value.is_null() || cell.display.is_empty() => {
-                content = content.child(
-                    text.text_color(p.muted).child(
-                        label(attr("placeholder"))
-                            .unwrap_or(if form && editable { "Select or enter a value" } else { "" })
-                            .to_owned(),
-                    ),
-                );
+                let placeholder = if show_editor {
+                    model.user_label(attr("placeholder")).unwrap_or("Empty")
+                } else {
+                    label(attr("placeholder")).unwrap_or(if form && editable { "Select or enter a value" } else { "" })
+                };
+                content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
             }
             "array" => {
                 let mut tags = div().flex().flex_1().gap(px(4.)).min_w_0().overflow_hidden().when(form, |e| e.flex_wrap());

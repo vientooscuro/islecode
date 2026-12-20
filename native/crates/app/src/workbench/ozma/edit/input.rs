@@ -55,6 +55,25 @@ impl View {
         })
     }
 
+    pub(super) fn note_at(&self, scope: usize, row: usize, col: usize) -> Option<&super::note::Note> {
+        let edit = self.text_edit.as_ref()?;
+        if edit.target.scope != scope || edit.target.row != Some(row) || edit.target.col != col || !self.inline_note() {
+            return None;
+        }
+        edit.note.as_ref()
+    }
+
+    pub(super) fn form_note_height(&self) -> Option<f32> {
+        let edit = self.text_edit.as_ref().filter(|_| self.inline_note())?;
+        let note = edit.note.as_ref()?;
+        if note.previewing() || note.accessory_height() > 0. {
+            return None;
+        }
+        let target = &edit.target;
+        let model = self.model_at(target.scope)?;
+        Some(model.note_control_height(target.row?, target.col))
+    }
+
     pub(in crate::workbench::ozma) fn note_height(&self, window: &Window) -> f32 {
         let available = f32::from(window.viewport_size().height);
         if self.expanded_note() {
@@ -355,11 +374,7 @@ impl Workbench {
     }
 
     pub(in crate::workbench::ozma) fn ozma_note_at(&self, view: &View, scope: usize, row: usize, col: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let edit = view.text_edit.as_ref()?;
-        if edit.target.scope != scope || edit.target.row != Some(row) || edit.target.col != col || !view.inline_note() {
-            return None;
-        }
-        Some(self.ozma_note_editor(view, edit.note.as_ref()?, window, cx))
+        Some(self.ozma_note_editor(view, scope, view.note_at(scope, row, col)?, window, cx))
     }
 
     pub(in crate::workbench::ozma) fn ozma_input_field(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -406,6 +421,7 @@ impl Workbench {
             } else {
                 32.
             }))
+            .when(view.form_note_height().is_some(), |d| d.h_full())
             .gap(px(7.))
             .px(px(10.))
             .py(px(3.))
@@ -491,7 +507,7 @@ impl Workbench {
             .child(bar)
             .when(!edit.inline && !view.inline_note(), |d| {
                 if let Some(note) = &edit.note {
-                    d.child(self.ozma_note_editor(view, note, window, cx))
+                    d.child(self.ozma_note_editor(view, edit.target.scope, note, window, cx))
                 } else {
                     d.child(self.ozma_input_field(view, window, cx))
                 }

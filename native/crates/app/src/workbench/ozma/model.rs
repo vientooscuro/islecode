@@ -73,6 +73,8 @@ pub struct Model {
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
+    pub(super) form_mode: Option<Box<str>>,
+    user_strings: Value,
     pub attrs: Value,
     pub column_attrs: Vec<Value>,
     pub column_info: Vec<Value>,
@@ -120,6 +122,19 @@ pub(super) fn label(value: &Value) -> Option<&str> {
         .or_else(|| value["default"].as_str())
         .or_else(|| variants.get("en")?.as_str())
         .or_else(|| variants.values().find_map(Value::as_str))
+}
+
+// form_modes.ts::currentFormMode uses the declared default for absent or null arguments.
+fn form_mode<'a>(attrs: &Value, info: &'a Value, args: &'a Value) -> Option<&'a str> {
+    if attrs["type"] != "form" {
+        return None;
+    }
+    let name = attrs["form_mode_argument"].as_str()?;
+    let argument = info["arguments"].as_array()?.iter().find(|a| a["name"] == name)?;
+    if !matches!(argument["argType"]["type"].as_str(), Some("enum" | "string")) {
+        return None;
+    }
+    args.get(name).filter(|v| !v.is_null()).unwrap_or(&argument["defaultValue"]).as_str()
 }
 
 pub(super) fn display(value: &Value) -> String {
@@ -274,6 +289,16 @@ pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
 }
 
 impl Model {
+    // A label embedded in cell JSON must not replace the value used for edits or navigation.
+    pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
+        if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
+            && let Some(text) = self.user_strings[schema][message].as_str()
+        {
+            return Some(text);
+        }
+        label(value)
+    }
+
     #[cfg(test)]
     pub fn parse(payload: &Value) -> Result<Self, String> {
         Self::parse_with_args(payload, &Value::Null)
@@ -283,7 +308,7 @@ impl Model {
         let info = &payload["info"];
         let result = &payload["result"];
         let source_attrs = &result["attributes"];
-        let mode = source_attrs["form_mode_argument"].as_str().and_then(|key| args[key].as_str());
+        let mode = form_mode(source_attrs, info, args);
         let attributes = |raw: &Value| {
             let mut attrs = raw.clone();
             if let Some(overrides) = mode.and_then(|m| raw["form_mode_overrides"][m].as_object())
@@ -295,12 +320,14 @@ impl Model {
         };
         let columns = info["columns"].as_array().ok_or("Missing UserView columns.")?;
         let rows = result["rows"].as_array().ok_or("Missing UserView rows.")?;
+        let column_attrs: Vec<_> = (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect();
         let mut model = Self {
             scope: 0,
             blank: false,
             frame_markup: BTreeMap::new(),
+            form_mode: mode.map(Into::into),
+            user_strings: payload["userStrings"].clone(),
             attrs: attributes(source_attrs),
-            column_attrs: (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect(),
             column_info: columns.clone(),
             row_attrs: rows.iter().map(|row| row["attributes"].clone()).collect(),
             main: info["mainEntity"]["entity"].clone(),
@@ -328,8 +355,9 @@ impl Model {
             columns: columns
                 .iter()
                 .enumerate()
-                .map(|(i, col)| label(&result["columnAttributes"][i]["caption"]).or_else(|| col["name"].as_str()).unwrap_or_default().into())
+                .map(|(i, col)| label(&column_attrs[i]["caption"]).or_else(|| col["name"].as_str()).unwrap_or_default().into())
                 .collect(),
+            column_attrs,
             rows: Vec::with_capacity(rows.len()),
             actions: Vec::new(),
             row_actions: Vec::with_capacity(rows.len()),
@@ -338,6 +366,7 @@ impl Model {
         };
         let attrs = &model.attrs;
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
+        let form = attrs["type"] == "form";
         buttons(panel, None, &mut model.actions);
 
         model.prepare_records(payload);
@@ -357,8 +386,13 @@ impl Model {
                 let attrs = &model.attrs;
                 let value = row["values"].get(i).ok_or("Missing UserView cell.")?;
                 let cell_attrs = &value["attributes"];
-                let disabled = [attrs, row_attrs, attr, cell_attrs].iter().any(|a| a["soft_disabled"] == true);
                 let inherited = |name: &str| [cell_attrs, attr, row_attrs, attrs].into_iter().find_map(|a| a.get(name));
+                // FormField.vue merges attributes. Table.vue::valueIsReadOnly tests every level.
+                let disabled = if form {
+                    inherited("soft_disabled").is_some_and(|v| v == true)
+                } else {
+                    [attrs, row_attrs, attr, cell_attrs].into_iter().any(|a| a["soft_disabled"] == true)
+                };
                 let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
                 let is_buttons = control == "buttons";
                 if !disabled {

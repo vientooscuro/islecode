@@ -264,6 +264,10 @@ fn nested_form_inherits_the_parent_id_and_never_follows_the_preview_recursively(
     let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
     invoke(cx, json!({"session":"form","open":true,"title":"Accounts","schema":"crm"}));
     let mut page = model::records::tests::writable();
+    page["info"]["domains"]["1"]["computed"] = json!({
+        "idColumn":1,"ref":{"entity":{"schema":"crm","name":"deals"},"name":"items"},
+        "field":{"fieldType":{"type":"json"},"access":{"update":false}}
+    });
     page["result"]["attributes"]["type"] = json!("form");
     page["result"]["columnAttributes"][2] = json!({"control":"user_view"});
     page["result"]["rows"] = json!([{"mainId":7,"domainId":1,"entityIds":{"1":{"id":7}},"values":[

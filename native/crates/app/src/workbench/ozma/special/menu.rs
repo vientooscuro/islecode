@@ -155,7 +155,7 @@ impl Workbench {
             editorial: view.design.cards(),
             native: view.design.native(),
             grid: view.design.cards() && view.title.split_whitespace().next() == Some("user.main"),
-            enabled: view.idle(),
+            enabled: view.idle() && view.allows_actions_at(model.scope),
         };
         let centered = model.attrs["menu_centered"] == true && !style.grid;
         let mut serial = 0;

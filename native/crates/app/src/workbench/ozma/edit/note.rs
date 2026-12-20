@@ -11,12 +11,12 @@ mod paint;
 mod source;
 
 use super::super::{pictures, preview::Preview};
-use super::{View, Workbench};
+use super::{Model, View, Workbench};
 use crate::input_box::InputBox;
 use commands::Command;
 use document::{BlockEdit, Kind, Mark};
 use editor::{Editor, Structure};
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Window, div, prelude::*, px};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,8 +82,172 @@ impl Note {
     }
 }
 
+impl Model {
+    // MarkdownEditor.vue::mountEditor gives a full editor at least 205px including its toolbar.
+    pub(in crate::workbench::ozma) fn note_control_height(&self, row: usize, col: usize) -> f32 {
+        let height = self.attr(row, col, "control_height");
+        height.as_f64().or_else(|| height.as_str()?.parse().ok()).filter(|h| h.is_finite()).unwrap_or(205.).clamp(205., 600.) as f32
+    }
+}
+
+fn formatting_commands(in_table: bool) -> [(&'static str, &'static str, Command); 14] {
+    [
+        ("bold", "Bold", Command::Inline(Mark::Bold)),
+        ("italic", "Italic", Command::Inline(Mark::Italic)),
+        ("strikethrough", "Strikethrough", Command::Inline(Mark::Strike)),
+        ("code", "Inline Code", Command::Inline(Mark::Code)),
+        ("link", "Link", Command::Link(false)),
+        ("file-media", "Image", Command::Link(true)),
+        ("quote", "Quote", Command::Block(BlockEdit::Quote)),
+        ("list-unordered", "Bullet List", Command::Block(BlockEdit::Set(Kind::Bullet))),
+        ("list-ordered", "Numbered List", Command::Block(BlockEdit::Set(Kind::Number(1)))),
+        ("tasklist", "Task List", Command::Block(BlockEdit::Set(Kind::Task(false)))),
+        (
+            "table",
+            if in_table { "Edit Table" } else { "Insert Table" },
+            if in_table { Command::Panel(Panel::Table) } else { Command::Table },
+        ),
+        ("horizontal-rule", "Horizontal Rule", Command::Structure(Structure::Rule)),
+        ("file-code", "Code Block", Command::Structure(Structure::CodeBlock)),
+        ("clear-all", "Clear Formatting", Command::Structure(Structure::Clear)),
+    ]
+}
+
 impl Workbench {
-    pub(super) fn ozma_note_editor(&self, view: &View, note: &Note, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    // Inactive fields share the model's bounded preview. Only the focused field needs a document and undo stack.
+    pub(in crate::workbench::ozma) fn ozma_note_preview(&self, model: &Model, row: usize, col: usize, body: Div, enabled: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.ozma_palette();
+        let scope = model.scope;
+        let markdown = model.attr(row, col, "text_type") == "markdown";
+        let id = model.ui_id(format!("ozma-note-{row}-{col}"));
+        let focus = move |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Self>| {
+            if !enabled {
+                return false;
+            }
+            wb.ozma_edit_at(scope, row, col, window, cx);
+            // A validation error can leave the previous field active.
+            wb.ozma.as_ref().is_some_and(|view| view.note_at(scope, row, col).is_some())
+        };
+        let mut tools = div()
+            .id(format!("{id}-tools"))
+            .role(gpui::Role::Toolbar)
+            .aria_label("Text Formatting")
+            .flex()
+            .flex_none()
+            .items_center()
+            .min_w_0()
+            .gap(px(2.))
+            .h(px(36.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(p.border)
+            .bg(p.header)
+            .overflow_x_scroll();
+        if markdown {
+            // Existing Markdown retains its formatted preview and clickable links until editing starts.
+            let previewing = !model.rows[row][col].display.is_empty();
+            for (mode, label, preview) in [("editor", "Editor", false), ("preview", "Preview", true)] {
+                tools = tools.child(
+                    self.ozma_button_control(format!("{id}-{mode}"), label, false, cx, move |wb, w, cx| {
+                        cx.stop_propagation();
+                        if focus(wb, w, cx) && preview {
+                            wb.ozma_toggle_note_preview(w, cx);
+                        }
+                    })
+                    .py(px(3.))
+                    .text_size(px(12.))
+                    .when(preview == previewing, |d| d.bg(p.surface).text_color(p.link)),
+                );
+            }
+        }
+        tools = tools.child(
+            self.ozma_button_control(format!("{id}-headings"), "H", false, cx, move |wb, w, cx| {
+                cx.stop_propagation();
+                if focus(wb, w, cx) {
+                    wb.ozma_format_note(Command::Panel(Panel::Headings), w, cx);
+                }
+            })
+            .child(self.icon("chevron-down", 14., 12., p.muted))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .tooltip(self.title_tooltip("Paragraph Style".to_owned())),
+        );
+        for (icon, label, command) in formatting_commands(false) {
+            if !matches!(command, Command::Inline(_) | Command::Block(_) | Command::Link(false) | Command::Structure(Structure::Rule)) {
+                continue;
+            }
+            if matches!(icon, "bold" | "quote") {
+                tools = tools.child(div().flex_none().mx(px(3.)).h(px(16.)).w(px(1.)).bg(p.border));
+            }
+            tools = tools.child(
+                self.ozma_icon_button(format!("{id}-{icon}"), icon, label, cx, move |wb, w, cx| {
+                    if focus(wb, w, cx) {
+                        wb.ozma_format_note(command, w, cx);
+                    }
+                })
+                .tooltip(self.title_tooltip(command.tooltip(label))),
+            );
+        }
+        let mut modes = div()
+            .id(format!("{id}-modes"))
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .items_center()
+            .gap(px(2.))
+            .px(px(5.))
+            .h(px(34.))
+            .border_t_1()
+            .border_color(p.border)
+            .overflow_x_scroll()
+            .child(div().flex_1());
+        for (mode, label, visual) in [("markdown", "Markdown", false), ("visual", "WYSIWYG", true)] {
+            modes = modes.child(
+                self.ozma_button_control(format!("{id}-{mode}"), label, false, cx, move |wb, w, cx| {
+                    cx.stop_propagation();
+                    if focus(wb, w, cx) {
+                        wb.ozma_note_mode(visual, w, cx);
+                    }
+                })
+                .py(px(3.))
+                .text_size(px(12.))
+                .text_color(if visual != markdown { p.link } else { p.muted })
+                .when(visual != markdown, |d| d.bg(p.selected)),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(tools.when(!enabled, |d| d.opacity(0.55)))
+            .child(
+                div()
+                    .id(format!("{id}-body"))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .when(enabled, |d| d.cursor_text())
+                    .p(px(10.))
+                    .child(body),
+            )
+            .child(modes.when(!enabled, |d| d.opacity(0.55)))
+    }
+
+    fn ozma_toggle_note_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.ozma
+            && let Some(note) = view.text_edit.as_mut().and_then(|e| e.note.as_mut())
+        {
+            note.preview = !note.preview;
+            note.refresh();
+            view.remeasure_note();
+            window.focus(&view.input.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn ozma_note_editor(&self, view: &View, scope: usize, note: &Note, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let visual = note.visual();
         let selection = view.input.input.selected_range();
@@ -116,26 +280,7 @@ impl Workbench {
                     .tooltip(self.title_tooltip("Paragraph Style".to_owned())),
             );
         }
-        for (icon, label, command) in [
-            ("bold", "Bold", Command::Inline(Mark::Bold)),
-            ("italic", "Italic", Command::Inline(Mark::Italic)),
-            ("strikethrough", "Strikethrough", Command::Inline(Mark::Strike)),
-            ("code", "Inline Code", Command::Inline(Mark::Code)),
-            ("link", "Link", Command::Link(false)),
-            ("file-media", "Image", Command::Link(true)),
-            ("quote", "Quote", Command::Block(BlockEdit::Quote)),
-            ("list-unordered", "Bullet List", Command::Block(BlockEdit::Set(Kind::Bullet))),
-            ("list-ordered", "Numbered List", Command::Block(BlockEdit::Set(Kind::Number(1)))),
-            ("tasklist", "Task List", Command::Block(BlockEdit::Set(Kind::Task(false)))),
-            (
-                "table",
-                if in_table { "Edit Table" } else { "Insert Table" },
-                if in_table { Command::Panel(Panel::Table) } else { Command::Table },
-            ),
-            ("horizontal-rule", "Horizontal Rule", Command::Structure(Structure::Rule)),
-            ("file-code", "Code Block", Command::Structure(Structure::CodeBlock)),
-            ("clear-all", "Clear Formatting", Command::Structure(Structure::Clear)),
-        ] {
+        for (icon, label, command) in formatting_commands(in_table) {
             if !visual && matches!(command, Command::Structure(Structure::Clear))
                 || in_table && matches!(command, Command::Block(_) | Command::Structure(Structure::Rule | Structure::CodeBlock))
                 || block.kind == Kind::Code && !matches!(command, Command::Structure(Structure::CodeBlock | Structure::Clear))
@@ -183,23 +328,17 @@ impl Workbench {
         if !visual {
             modes = modes.child(
                 self.ozma_button("ozma-note-preview", if note.preview { "Hide Preview" } else { "Preview" }, false, cx, |wb, w, cx| {
-                    if let Some(view) = &mut wb.ozma
-                        && let Some(note) = view.text_edit.as_mut().and_then(|e| e.note.as_mut())
-                    {
-                        note.preview = !note.preview;
-                        note.refresh();
-                        view.remeasure_note();
-                        w.focus(&view.input.focus, cx);
-                        cx.notify();
-                    }
+                    wb.ozma_toggle_note_preview(w, cx)
                 }),
             );
         }
         let narrow = window.viewport_size().width < px(800.) || view.inline_note();
+        let height = view.form_note_height();
         let bar = div()
             .flex()
             .min_w_0()
             .gap(px(6.))
+            .when(height.is_some(), |d| d.flex_none())
             .when(narrow, |d| d.flex_col())
             .when(!narrow, |d| d.items_center())
             .child(tools.when(narrow, |d| d.flex_none().min_h(px(32.)).w_full()))
@@ -209,7 +348,8 @@ impl Workbench {
             .gap(px(8.))
             .min_w_0()
             .when(narrow, |d| d.flex_col())
-            .child(div().min_w_0().when(!narrow, |d| d.flex_1()).child(self.ozma_input_field(view, window, cx)));
+            .when(height.is_some(), |d| d.flex_1().min_h(px(64.)))
+            .child(div().min_w_0().when(!narrow || height.is_some(), |d| d.flex_1()).child(self.ozma_input_field(view, window, cx)));
         if note.previewing() {
             editor = editor.child(
                 div()
@@ -228,10 +368,10 @@ impl Workbench {
                     .border_1()
                     .border_color(p.border)
                     .overflow_y_scroll()
-                    .child(self.ozma_preview("ozma-note", &note.preview_body, &note.pictures, cx)),
+                    .child(self.ozma_preview("ozma-note", &note.preview_body, &note.pictures, view.allows_actions_at(scope), cx)),
             );
         }
-        let mut field = div().flex().w_full().min_w_0().flex_col().gap(px(6.)).child(bar);
+        let mut field = div().flex().w_full().min_w_0().flex_col().gap(px(6.)).when_some(height, |d, h| d.h(px(h))).child(bar);
         if let Some(panel) = note.panel {
             let mut controls = div()
                 .id("ozma-note-commands")

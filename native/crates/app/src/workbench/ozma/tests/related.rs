@@ -120,9 +120,310 @@ fn cell_links_run_actions_from_editable_rich_previews(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
+fn form_loads_every_visible_panel_once_and_bounds_recursive_queries(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let panels = |id, name| {
+        let mut page = project(id, "Overview", Value::Null);
+        for i in 0..12 {
+            page["info"]["columns"].as_array_mut().unwrap().push(json!({"name":format!("panel_{i}")}));
+            page["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"control":"user_view"}));
+            page["result"]["rows"][0]["values"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"value":{"ref":{"name":name},"args":{"id":i}},"attributes":{"visible":i != 4}}));
+        }
+        page
+    };
+    let mut request = open(&wb, cx, panels(7, "direct"));
+    for index in (0..12).filter(|&i| i != 4) {
+        assert_eq!(sent(&mut request)["target"], json!({"name":"direct","schema":"crm","args":{"id":index}}));
+        let child = if index == 0 { panels(20, "descendant") } else { project(20 + index, "Child", Value::Null) };
+        request = load(&wb, cx, child);
+    }
+    for i in 0..6 {
+        assert_eq!(sent(&mut request)["target"]["name"], "descendant");
+        request = load(&wb, cx, project(40 + i, "Descendant", Value::Null));
+    }
+    assert!(request.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, cx| {
+        wb.ozma_patch(1, vec![(0, 0, json!("Draft"))], cx);
+        let view = wb.ozma.as_mut().unwrap();
+        view.load_visible(0);
+        assert_eq!(view.model_at(1).unwrap().value(0, 0), "Draft");
+        assert_eq!(view.models().count(), 18);
+    });
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn form_list_only_loads_panels_in_visible_expanded_records(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(1, "First", json!({"name":"child"}));
+    page["result"]["attributes"]["sub_block_titles"] = json!({"0":{"0":"Details"}});
+    page["result"]["attributes"]["form_sub_block_collapsible"] = json!({"0":{"0":true}});
+    page["result"]["columnAttributes"][2]["form_sub_block"] = 0.into();
+    let rows: Vec<_> = (0..30)
+        .map(|i| json!({"mainId":i+1,"values":[{"value":"Record"},{"value":"new"},
+            {"value":{"name":"child","args":{"id":i+1}},"attributes":{"visible":i == 1 || i == 29}}
+        ]}))
+        .collect();
+    page["result"]["rows"] = Value::Array(rows);
+    let mut second = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-entry-1").is_some());
+    assert_eq!(sent(&mut second)["target"]["args"], json!({"id":2}));
+    let mut last = load(&wb, cx, project(42, "Second child", Value::Null));
+    assert!(last.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, cx| {
+        let grid = &mut wb.ozma.as_mut().unwrap().grid;
+        grid.collapsed.insert((29, 0, 1));
+        grid.forms.scroll_to_end();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-entry-29").is_some());
+    assert!(last.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        view.grid.collapsed.remove(&(29, 0, 1));
+        view.grid.forms.remeasure_items(29..30);
+        view.load_visible(0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(sent(&mut last)["target"]["args"], json!({"id":30}));
+    let mut next = load(&wb, cx, project(43, "Last child", Value::Null));
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.forms.scroll_to(Default::default());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-entry-1").is_some());
+    assert!(next.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn form_computed_panel_keeps_only_its_own_arguments_when_loaded_and_opened(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"},"args":{"state":"due"}})));
+    let target = json!({"schema":"crm","name":"tasks","args":{"state":"due"}});
+    assert_eq!(sent(&mut request)["target"], target);
+    let mut next = load(&wb, cx, project(19, "Child", Value::Null));
+    click(cx, "ozma-related-0-2-open");
+    assert_eq!(sent(&mut next)["target"], target);
+}
+
+#[gpui::test]
+fn form_selection_views_inherit_the_joined_field_id_unless_explicit(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = reference_draft();
+    page["result"]["attributes"]["type"] = "form".into();
+    page["permissions"]["crm.deals"]["columnFields"]["owner"]["access"]["update"] = true.into();
+    page["info"]["domains"]["1"]["manager"] = json!({
+        "idColumn":2, "ref":{"entity":{"schema":"crm","name":"deals"},"name":"owner"},
+        "field":page["permissions"]["crm.deals"]["columnFields"]["owner"]
+    });
+    page["result"]["rows"] = json!([{"domainId":1,"mainId":7,"entityIds":{"1":{"id":7},"2":{"id":42}},"values":[{"value":"Deal"},{"value":"new"},{}]}]);
+    page["result"]["columnAttributes"][2] = json!({
+        "select_view":{"ref":{"name":"all_people"}},
+        "extra_select_views":[{"name":"Staff","ref":{"name":"staff"},"args":{"active":true}},{"name":"Owner","ref":{"name":"owner"},"args":{"id":81}}]
+    });
+    let mut request = open(&wb, cx, page);
+    click(cx, "ozma-select-0-2");
+    assert_eq!(sent(&mut request)["target"]["args"], json!({"id":42}));
+    let mut staff = load(&wb, cx, reference_draft());
+    click(cx, "ozma-select-tab-1");
+    assert_eq!(sent(&mut staff)["target"]["args"], json!({"id":42,"active":true}));
+    let mut owner = load(&wb, cx, reference_draft());
+    click(cx, "ozma-select-tab-2");
+    assert_eq!(sent(&mut owner)["target"]["args"], json!({"id":81}));
+}
+
+#[gpui::test]
+fn form_panel_prefers_the_field_then_child_title_or_source_even_after_a_load_error(cx: &mut gpui::TestAppContext) {
+    for (caption, child_title, title) in [
+        (json!(false), json!("Task List"), "Task List"),
+        (json!("Due Tasks"), json!("Task List"), "Due Tasks"),
+        (json!(false), Value::Null, "tasks"),
+        (Value::Null, json!("Task List"), "Project Tasks"),
+    ] {
+        let (wb, cx) = fixture(cx);
+        cx.simulate_accessibility_activation();
+        let link = json!({"ref":{"name":"tasks"},"caption":{"schema":"crm","message":"tasks_label"}});
+        let mut page = project(7, "Parent", link.clone());
+        page["userStrings"] = json!({"crm":{"tasks_label":"Linked Tasks"}});
+        page["result"]["rows"][0]["values"][2]["attributes"] = json!({"caption":"Cell Caption"});
+        if caption.is_null() {
+            page["result"]["columnAttributes"][2] = json!({"control":"user_view"});
+            page["result"]["attributes"]["caption"] = "Project Tasks".into();
+        } else {
+            page["result"]["columnAttributes"][2]["caption"] = caption;
+        }
+        let mut request = open(&wb, cx, page);
+        sent(&mut request);
+        if child_title.is_null() {
+            let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+            let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+            assert!(tree.contains("tasks") && !tree.contains("Linked Tasks"));
+            click(cx, "ozma-related-0-2-load");
+            sent(&mut retry);
+        }
+        let mut child = project(11, "Child", Value::Null);
+        child["result"]["attributes"]["title"] = child_title;
+        let _pending = load(&wb, cx, child);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        assert!(tree.contains(title));
+        assert!(!tree.contains("Cell Caption"));
+        assert!(!tree.contains("Linked Tasks"));
+        assert!(!tree.contains("tasks_label"));
+        assert!(cx.debug_bounds("ozma-related-0-2-open").is_some());
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 2), &link));
+    }
+}
+
+#[gpui::test]
+fn form_panel_preview_links_work_for_read_only_but_not_soft_disabled_children(cx: &mut gpui::TestAppContext) {
+    for disabled in [true, false] {
+        let (wb, cx) = fixture(cx);
+        wb.read_with(cx, |wb, _| wb.application_storage.lock().unwrap().set(crate::trusted_domains::STORAGE_KEY, json!(["https://example.com"]).to_string()));
+        let mut page = project(7, "Parent", json!({"name":"tasks"}));
+        page["result"]["columnAttributes"][2] = json!({"control":"user_view","read_only":true,"soft_disabled":disabled});
+        let mut request = open(&wb, cx, page);
+        sent(&mut request);
+        let mut child = project(11, "[Open Tasks](https://example.com/tasks)", Value::Null);
+        child["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+        let _pending = load(&wb, cx, child);
+        assert!(cx.debug_bounds("ozma-child-1-note-0-0-bold").is_none());
+        let bounds = cx.debug_bounds("ozma-child-1-value-0-0").unwrap();
+        cx.simulate_click(gpui::point(bounds.left() + gpui::px(20.), bounds.center().y), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), (!disabled).then_some("https://example.com/tasks"));
+    }
+}
+
+#[gpui::test]
+fn form_panel_with_null_value_names_the_column_and_explains_when_data_loads(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = project(7, "Parent", Value::Null);
+    page["info"]["columns"][2]["name"] = "Related Tasks".into();
+    page["result"]["columnAttributes"][2] = json!({"control":"user_view"});
+    let mut request = open(&wb, cx, page);
+    assert!(request.try_recv().unwrap().is_none());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Related Tasks") && tree.contains("Data will load after save"));
+    assert!(cx.debug_bounds("ozma-related-0-2-open").is_none());
+}
+
+#[gpui::test]
+fn form_panel_soft_disabled_allows_retry_and_viewing_but_no_edits_or_actions(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Parent", json!({"name":"tasks"}));
+    page["result"]["columnAttributes"][2]["soft_disabled"] = true.into();
+    let mut first = open(&wb, cx, page);
+    let target = sent(&mut first)["target"].clone();
+    assert_eq!(target["name"], "tasks");
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut retry)["target"], target);
+    let mut child = project(10, "Task", json!({"name":"notes"}));
+    let buttons = json!([{"action":{"schema":"crm","name":"finish"},"caption":"Finish"}]);
+    child["result"]["attributes"]["buttons"] = buttons.clone();
+    let mut descendant = load(&wb, cx, child);
+    assert_eq!(sent(&mut descendant)["target"]["name"], "notes");
+    let mut table = project(21, "Note", buttons.clone());
+    table["result"]["attributes"]["type"] = "table".into();
+    table["result"]["columnAttributes"][2] = json!({"control":"buttons"});
+    table["result"]["rows"][0]["attributes"] = json!({"buttons":buttons});
+    let mut next = load(&wb, cx, table);
+    assert!(cx.debug_bounds("ozma-child-1-value-0-0").is_some());
+    for selector in [
+        "ozma-related-0-2-open", "ozma-related-0-2-actions-0", "ozma-child-1-new",
+        "ozma-child-1-related-0-2-open", "ozma-child-2-value-0-2-0", "ozma-action-Some(0)-0",
+    ] {
+        assert!(cx.debug_bounds(selector).is_none(), "{selector}");
+    }
+    wb.update_in(cx, |wb, window, cx| {
+        for scope in [1, 2] {
+            assert!(!wb.ozma.as_ref().unwrap().can_edit_at(scope));
+            wb.ozma_patch(scope, vec![(0, 0, json!("Blocked"))], cx);
+            wb.ozma_link_at(scope, json!({"name":"blocked"}), None, window, cx);
+        }
+        assert!(!wb.ozma.as_ref().unwrap().dirty());
+    });
+    assert!(next.try_recv().unwrap().is_none());
+}
+
+#[test]
+fn table_ignores_form_mode_overrides_that_would_enable_updates() {
+    let mut page = project(7, "Parent", Value::Null);
+    page["info"]["arguments"] = json!([{"name":"mode","argType":{"type":"string"},"defaultValue":"review"}]);
+    page["result"]["attributes"] = json!({"type":"table","soft_disabled":true,"form_mode_argument":"mode","form_mode_overrides":{"review":{"soft_disabled":false}}});
+    page["result"]["columnAttributes"][0]["form_mode_overrides"] = json!({"review":{"caption":"Review"}});
+    let mut model = Model::parse(&page).unwrap();
+    assert!(model.edit(0, 0, Some("Blocked")).is_err());
+    assert_ne!(model.columns[0], "Review");
+}
+
+#[test]
+fn table_cell_cannot_override_soft_disabled_on_its_row_or_view() {
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["type"] = "table".into();
+    page["result"]["rows"][0]["values"][0]["attributes"] = json!({"soft_disabled":false});
+    for (view, row) in [(false, true), (true, false)] {
+        page["result"]["attributes"]["soft_disabled"] = view.into();
+        page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":row});
+        let mut model = Model::parse(&page).unwrap();
+        assert!(model.edit(0, 0, Some("Blocked")).is_err());
+        assert!(!model.dirty());
+    }
+}
+
+#[test]
+fn form_cell_can_override_soft_disabled_but_not_permissions_or_read_only() {
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["soft_disabled"] = true.into();
+    page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":true});
+    assert!(Model::parse(&page).unwrap().edit(0, 0, Some("Blocked")).is_err());
+    page["result"]["rows"][0]["values"][0]["attributes"] = json!({"soft_disabled":false});
+    let mut model = Model::parse(&page).unwrap();
+    model.edit(0, 0, Some("Allowed")).unwrap();
+    assert_eq!(model.operations()[0]["fields"], json!({"title":"Allowed"}));
+    assert!(!model.can_insert() && !model.can_delete(0));
+    page["result"]["attributes"]["read_only"] = true.into();
+    assert!(Model::parse(&page).unwrap().edit(0, 0, Some("Blocked")).is_err());
+    page["result"]["attributes"]["read_only"] = false.into();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["update"] = false.into();
+    assert!(Model::parse(&page).unwrap().edit(0, 0, Some("Blocked")).is_err());
+}
+
+#[gpui::test]
+fn form_default_argument_controls_permissions_layout_and_panel_visibility(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
+    page["info"]["arguments"] = json!([{"name":"mode","argType":{"type":"enum","values":["review","edit"]},"defaultValue":"review"}]);
+    page["result"]["attributes"]["form_mode_argument"] = "mode".into();
+    page["result"]["attributes"]["form_mode_overrides"] = json!({"review":{"read_only":true,"block_sizes":[8,4]}});
+    page["result"]["columnAttributes"][0]["form_mode_overrides"] = json!({"review":{"control":"static_text","form_block":1}});
+    page["result"]["columnAttributes"][2]["form_mode_scope"] = "edit".into();
+    let editing = Model::parse_with_args(&page, &json!({"mode":"edit"})).unwrap();
+    assert!(editing.rows[0][0].editable);
+    let mut request = open(&wb, cx, page);
+    assert!(request.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        let model = view.model_at(0).unwrap();
+        assert!(!model.rows[0][0].editable && !model.can_insert() && !model.can_delete(0));
+        assert_eq!(model.control(0, 0), "static_text");
+        let blocks = view.form_layout(model, 0);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].span, 4);
+    });
+}
+
+#[gpui::test]
 fn child_table_edits_share_save_failure_and_discard_with_parent(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
-    let mut request = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"}})));
+    let mut request = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"},"args":{"id":7}})));
     assert_eq!(sent(&mut request)["target"], json!({"schema":"crm","name":"tasks","args":{"id":7}}));
     let mut child = project(11, "Child", Value::Null);
     child["result"]["attributes"]["type"] = "table".into();
@@ -163,7 +464,7 @@ fn child_table_edits_share_save_failure_and_discard_with_parent(cx: &mut gpui::T
 #[gpui::test]
 fn aliases_across_forms_share_a_single_update_and_parent_action(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
-    let mut page = project(7, "Parent", json!({"ref":{"name":"card"}}));
+    let mut page = project(7, "Parent", json!({"ref":{"name":"card"},"args":{"id":7}}));
     page["result"]["attributes"]["buttons"] = json!([{"action":{"schema":"crm","name":"finish"}}]);
     let mut request = open(&wb, cx, page);
     assert_eq!(sent(&mut request)["target"]["args"]["id"], 7);
@@ -294,6 +595,113 @@ fn embedded_values_require_a_writable_binding_and_preserve_named_markup() {
 }
 
 #[gpui::test]
+fn empty_markdown_form_starts_in_source_mode_and_can_show_the_preview_before_typing(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "", Value::Null);
+    page["result"]["rows"][0]["values"][0]["value"] = Value::Null;
+    page["result"]["columnAttributes"][0] = json!({"text_type":"markdown","control_height":250});
+    let _pending = open(&wb, cx, page);
+    assert_eq!(cx.debug_bounds("ozma-value-0-0").unwrap().size.height, gpui::px(250.));
+    assert!(cx.debug_bounds("ozma-note-0-0-bold").is_some());
+    click(cx, "ozma-value-0-0");
+    assert!(cx.debug_bounds("ozma-note-preview").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "ozma-note-0-0-preview");
+    assert!(cx.debug_bounds("ozma-live-preview").is_some());
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-note-preview");
+    cx.simulate_input("**Review**");
+    click(cx, "ozma-note-visual");
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "Review"));
+}
+
+#[gpui::test]
+fn empty_form_text_areas_use_the_declared_or_default_height_and_accept_input(cx: &mut gpui::TestAppContext) {
+    for (kind, height, expected) in [
+        ("multiline", json!(70), 70.),
+        ("multiline", Value::Null, 80.),
+        ("codeeditor", json!(120), 120.),
+        ("codeeditor", Value::Null, 160.),
+    ] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "", Value::Null);
+        page["result"]["rows"][0]["values"][0]["value"] = Value::Null;
+        page["result"]["columnAttributes"][0] = json!({"text_type":kind,"control_height":height});
+        let _pending = open(&wb, cx, page);
+        assert_eq!(cx.debug_bounds("ozma-value-0-0").unwrap().size.height, gpui::px(expected), "{kind}");
+        click(cx, "ozma-value-0-0");
+        cx.simulate_input("Draft");
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "Draft"));
+    }
+}
+
+#[gpui::test]
+fn form_note_keeps_its_height_and_blocks_editing_while_loading_a_related_panel(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "", json!({"name":"tasks"}));
+    page["result"]["rows"][0]["values"][0]["value"] = Value::Null;
+    page["result"]["columnAttributes"][0] = json!({"text_type":"wysiwyg","control_height":250});
+    let mut request = open(&wb, cx, page);
+    assert_eq!(sent(&mut request)["target"]["name"], "tasks");
+    assert_eq!(cx.debug_bounds("ozma-value-0-0").unwrap().size.height, gpui::px(250.));
+    click(cx, "ozma-value-0-0");
+    click(cx, "ozma-note-0-0-bold");
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().text_edit.is_none()));
+    let _pending = load(&wb, cx, project(11, "Task", Value::Null));
+    assert_eq!(cx.debug_bounds("ozma-value-0-0").unwrap().size.height, gpui::px(250.));
+    click(cx, "ozma-note-0-0-bold");
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().inline_note()));
+}
+
+#[gpui::test]
+fn empty_wysiwyg_form_keeps_its_height_and_null_until_the_first_formatted_input(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "", Value::Null);
+    page["result"]["rows"][0]["values"][0]["value"] = Value::Null;
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["isNullable"] = true.into();
+    page["result"]["columnAttributes"][0] = json!({"text_type":"wysiwyg","control_height":250});
+    let mut request = open(&wb, cx, page);
+    assert_eq!(cx.debug_bounds("ozma-value-0-0").unwrap().size.height, gpui::px(250.));
+    assert!(cx.debug_bounds("ozma-note-0-0-bold").is_some());
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().text_edit.is_none()));
+    click(cx, "ozma-value-0-0");
+    assert!(cx.debug_bounds("ozma-format-bold").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(!view.dirty());
+        assert!(view.model_at(0).unwrap().value(0, 0).is_null());
+    });
+    click(cx, "ozma-note-0-0-bold");
+    cx.simulate_input("Islands");
+    cx.run_until_parked();
+    click(cx, "ozma-apply");
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut request)["operations"][0]["fields"]["title"], "**Islands**");
+}
+
+#[gpui::test]
+fn child_wysiwyg_form_shows_the_preview_and_switches_to_source_before_focus(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, project(7, "Parent", json!({"name":"notes"})));
+    sent(&mut request);
+    let mut child = project(11, "**Review**", Value::Null);
+    child["result"]["columnAttributes"][0] = json!({"text_type":"wysiwyg","control_height":250});
+    let _pending = load(&wb, cx, child);
+    assert!(cx.debug_bounds("ozma-child-1-note-0-0-bold").is_some());
+    click(cx, "ozma-child-1-note-0-0-markdown");
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "**Review**"));
+    click(cx, "ozma-note-visual");
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.input.input.value, "Review");
+        assert!(!view.dirty());
+    });
+}
+
+#[gpui::test]
 fn visual_child_note_undo_redo_and_save_all_target_only_the_child(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut related = open(&wb, cx, project(9, "Parent", json!({"name":"child"})));
@@ -380,7 +788,8 @@ fn removing_a_creation_draft_restores_empty_form_with_defaults(cx: &mut gpui::Te
 fn joined_parent_cannot_hide_an_edited_child_by_deleting_an_alias(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut parent = project(7, "First", json!({"name":"child"}));
-    let second = parent["result"]["rows"][0].clone();
+    let mut second = parent["result"]["rows"][0].clone();
+    second["values"][2]["attributes"] = json!({"visible":false});
     parent["result"]["rows"].as_array_mut().unwrap().push(second);
     let mut request = open(&wb, cx, parent);
     sent(&mut request);
@@ -437,6 +846,7 @@ fn editing_the_relation_json_invalidates_only_a_clean_branch(cx: &mut gpui::Test
 #[test]
 fn selected_form_mode_is_resolved_before_mapping_permissions_and_controls() {
     let mut page = project(31, "Read only", Value::Null);
+    page["info"]["arguments"] = json!([{"name":"mode","argType":{"type":"string"},"defaultValue":"edit"}]);
     page["result"]["attributes"]["form_mode_argument"] = "mode".into();
     page["result"]["attributes"]["form_mode_overrides"] = json!({"review":{"read_only":true}});
     page["result"]["columnAttributes"][0]["form_mode_overrides"] = json!({"review":{"control":"static_text"}});

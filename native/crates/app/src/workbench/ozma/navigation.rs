@@ -178,7 +178,7 @@ impl Workbench {
         if !self.workspace_trust.is_trusted() {
             return;
         }
-        let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.allows_actions_at(scope)) else { return };
         if let Some(href) = link["href"].as_str().or_else(|| link.as_str()) {
             if url::Url::parse(href).is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.username().is_empty() && url.password().is_none()) {
                 drop(self.open_link(Target::Text(href.into()), OpenOptions::default(), window, cx));

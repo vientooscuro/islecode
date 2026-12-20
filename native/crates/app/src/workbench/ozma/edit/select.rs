@@ -46,7 +46,7 @@ impl Selection {
         let source = model.picker_source(Some(row), col, view.home_at(scope))?;
         let mut views = vec![];
         let mut add = |link: &Value, name: &str| {
-            if let Some(target) = navigation::target(link, view.home_at(scope), model.main_id(row)) {
+            if let Some(target) = navigation::target(link, view.home_at(scope), cell.origin) {
                 views.push(Choice {
                     caption: name.to_owned(),
                     target,

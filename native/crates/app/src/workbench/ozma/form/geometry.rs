@@ -28,15 +28,23 @@ pub(in crate::workbench::ozma) struct Field {
     pub disabled: bool,
 }
 
+impl Field {
+    // FormControl.vue gives a nested view its own header instead of an input label.
+    pub(super) fn input_label<'a>(&'a self, control: &str, name: &'a str) -> Option<&'a str> {
+        match control {
+            "user_view" => None,
+            "buttons" | "static_text" | "static_image" => self.caption.as_deref(),
+            _ => self.caption.as_deref().or(Some(name)),
+        }
+        .filter(|text| !text.is_empty())
+    }
+}
+
 struct Placement {
     col: usize,
     section: Option<i64>,
     rank: usize,
     order: f64,
-}
-
-fn attribute<'a>(source: &'a Value, mode: Option<&str>, key: &str) -> Option<&'a Value> {
-    mode.and_then(|mode| source["form_mode_overrides"].get(mode)?.get(key)).or_else(|| source.get(key))
 }
 
 fn number(raw: &Value) -> Option<f64> {
@@ -71,15 +79,15 @@ fn keyed(value: &Value, index: i64) -> &Value {
     }
 }
 
-pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], column_info: &[Value], row: &Value, cells: &[&Value], args: &Value, editorial: bool) -> Vec<Block> {
-    let mode = attrs["form_mode_argument"].as_str().and_then(|name| args.get(name)?.as_str());
-    let view = |key: &str| attribute(attrs, mode, key).unwrap_or(&Value::Null);
+// Model::parse_with_args has already applied mode overrides to the view and columns.
+pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], column_info: &[Value], row: &Value, cells: &[&Value], mode: Option<&str>, editorial: bool) -> Vec<Block> {
+    let view = |key: &str| &attrs[key];
     let sizes = block_sizes(view("block_sizes"));
     let field_span = if sizes.is_some() { 12 } else { 6 };
     let spans = sizes.as_deref().unwrap_or(&[12]);
     let mut groups: Vec<Vec<Placement>> = (0..spans.len()).map(|_| Vec::new()).collect();
     for (col, column) in columns.iter().enumerate() {
-        let get = |key: &str| attribute(column, mode, key).unwrap_or_else(|| view(key));
+        let get = |key: &str| column.get(key).unwrap_or_else(|| view(key));
         if !visible(get("visible")) || matches!((mode, get("form_mode_scope").as_str()), (Some(active), Some(scope)) if scope != active) {
             continue;
         }
@@ -120,7 +128,7 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
             let mut fields = Vec::with_capacity(group.len());
             for entry in group {
                 let col = entry.col;
-                let prop = |key: &str| attribute(&columns[col], mode, key);
+                let prop = |key: &str| columns[col].get(key);
                 let effective = |key: &str| {
                     cells
                         .get(col)
@@ -189,10 +197,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn panel_headers_and_static_controls_do_not_repeat_query_names() {
+        let mut field = Field { col: 0, span: 12, caption: None, disabled: false };
+        assert_eq!(field.input_label("", "Contact"), Some("Contact"));
+        for caption in [None, Some("Details")] {
+            field.caption = caption.map(str::to_owned);
+            assert_eq!(field.input_label("user_view", "related"), None);
+            assert_eq!(field.input_label("iframe", "Document"), caption.or(Some("Document")));
+            for control in ["buttons", "static_text", "static_image"] {
+                assert_eq!(field.input_label(control, "computed"), caption);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_block_sizes_use_half_width_fields_and_prune_hidden_cards_per_record() {
         let attrs = json!({"block_sizes":[5,"bad"],"sub_block_titles":{"0":{"0":"Contact","1":"History"}}});
         let columns = [json!({"form_sub_block":0}), json!({"form_sub_block":1}), json!({"form_sub_block":0})];
-        let blocks = layout(&attrs, &columns, &[], &Value::Null, &[&Value::Null, &json!({"visible":false})], &Value::Null, false);
+        let blocks = layout(&attrs, &columns, &[], &Value::Null, &[&Value::Null, &json!({"visible":false})], None, false);
         assert_eq!(blocks[0].span, 12);
         assert_eq!(blocks[0].sections.len(), 2);
         for (section, col) in blocks[0].sections.iter().zip([0, 2]) {
@@ -205,6 +227,7 @@ mod tests {
     #[test]
     fn mode_filters_and_reorders_sections_before_applying_cell_visibility() {
         let attrs = json!({
+            "type":"form",
             "form_mode_argument":"presentation",
             "form_mode_overrides":{"summary":{
                 "block_sizes":[8,4],"form_sub_block_order":{"0":[2,1]},"sub_block_titles":{"0":{"2":"Name","1":"Other"}},
@@ -218,7 +241,12 @@ mod tests {
             json!({"form_block":1,"form_mode_overrides":{"summary":{"form_block":0,"form_sub_block":2,"form_order":1,"caption":"Name","soft_disabled":true}}}),
             json!({"form_block":2,"visible":true}),
         ];
-        let blocks = layout(&attrs, &columns, &[], &json!({"soft_disabled":false}), &[], &json!({"presentation":"summary"}), true);
+        let page = json!({
+            "info":{"columns":[{},{},{},{},{}],"arguments":[{"name":"presentation","argType":{"type":"string"}}]},
+            "result":{"attributes":attrs,"columnAttributes":columns,"rows":[]}
+        });
+        let model = super::super::Model::parse_with_args(&page, &json!({"presentation":"summary"})).unwrap();
+        let blocks = layout(&model.attrs, &model.column_attrs, &[], &json!({"soft_disabled":false}), &[], model.form_mode.as_deref(), true);
         assert_eq!(blocks.iter().map(|block| block.span).collect::<Vec<_>>(), [8, 4]);
         let name = &blocks[0].sections[0];
         assert!(name.collapsible);
@@ -241,7 +269,7 @@ mod tests {
             json!({"form_block":1,"visible":false}),
         ];
         let cells = [&Value::Null, &Value::Null, &json!({"visible":true}), &json!({"visible":true})];
-        let blocks = layout(&json!({"block_sizes":[8,4]}), &columns, &[], &json!({"visible":false}), &cells, &Value::Null, false);
+        let blocks = layout(&json!({"block_sizes":[8,4]}), &columns, &[], &json!({"visible":false}), &cells, None, false);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].span, 4);
         assert_eq!(blocks[0].sections[0].fields.iter().map(|field| field.col).collect::<Vec<_>>(), [1, 2]);
@@ -252,7 +280,7 @@ mod tests {
         let attrs = json!({"block_sizes":[12],"form_sub_block_split_fields":{"0":{"1":["a","c"],"2":["d"]}},"form_sub_block_inset_fields":{"0":{"2":["e"]}}});
         let columns = [1, 1, 1, 2, 2].map(|section| json!({"form_sub_block":section}));
         let info = ["a", "b", "c", "d", "e"].map(|name| json!({"name":name}));
-        let blocks = layout(&attrs, &columns, &info, &Value::Null, &[], &Value::Null, true);
+        let blocks = layout(&attrs, &columns, &info, &Value::Null, &[], None, true);
         let sections = &blocks[0].sections;
         assert_eq!(sections[0].fields.iter().map(|field| field.col).collect::<Vec<_>>(), [0, 2]);
         assert_eq!(sections[0].right[0].col, 1);

@@ -339,6 +339,7 @@ impl Workbench {
         if let Some(r) = row
             && !model.row_actions[r].is_empty()
             && view.idle()
+            && view.allows_actions_at(model.scope)
             && !deleted
         {
             line = line.child(self.ozma_actions(Some(r), &model.row_actions[r], cx));

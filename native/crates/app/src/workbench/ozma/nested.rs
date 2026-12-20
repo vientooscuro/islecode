@@ -5,7 +5,8 @@ use super::{Grid, Layout, Model, Phase, View, navigation};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 
-const AUTO_LOAD: usize = 6;
+// The open form loads all its visible panels. Limit only their recursive fan-out.
+const RECURSIVE_LOADS: usize = 6;
 const MAX_DEPTH: usize = 3;
 const PAGE: usize = 20;
 
@@ -15,7 +16,7 @@ pub(super) struct Nested {
     entries: BTreeMap<usize, Child>,
     queue: VecDeque<usize>,
     serial: usize,
-    automatic: usize,
+    recursive_loads: usize,
 }
 
 struct Child {
@@ -25,6 +26,7 @@ struct Child {
     target: Value,
     defaults: Value,
     read_only: bool,
+    soft_disabled: bool,
     offset: usize,
     requested: usize,
     more: bool,
@@ -41,6 +43,10 @@ impl Child {
 }
 
 impl Nested {
+    fn can_auto_load(&self, parent: usize) -> bool {
+        parent == 0 || self.recursive_loads < RECURSIVE_LOADS
+    }
+
     fn contains(&self, ancestor: usize, mut scope: usize) -> bool {
         while let Some(child) = self.entries.get(&scope) {
             if scope == ancestor {
@@ -226,6 +232,11 @@ impl View {
         true
     }
 
+    // Read-only forms may still navigate. A soft-disabled panel and its descendants only display data.
+    pub(super) fn allows_actions_at(&self, scope: usize) -> bool {
+        scope == 0 || self.nested.entries.get(&scope).is_some_and(|child| !child.soft_disabled)
+    }
+
     pub(super) fn validate_all(&self) -> Result<(), String> {
         for model in self.models().filter(|m| m.dirty()) {
             if let Err(message) = model.validate() {
@@ -333,7 +344,8 @@ impl View {
         if model.is_new(row) && link["new"] != true && link["args"].get("id").is_none() {
             return None;
         }
-        navigation::target(link, self.home_at(model.scope), cell.origin.or_else(|| model.main_id(row)))
+        // FormValueControl.ts passes value.info?.id. A computed cell has no source row.
+        navigation::target(link, self.home_at(model.scope), cell.origin)
     }
 
     fn nested_limit(&self, mut scope: usize, target: &Value) -> Option<&'static str> {
@@ -355,17 +367,19 @@ impl View {
     }
 
     fn enqueue(&mut self, parent: usize, row: usize, col: usize, manual: bool) {
-        if !manual && self.nested.automatic >= AUTO_LOAD {
+        if !manual && !self.nested.can_auto_load(parent) {
             return;
         }
         let Some(model) = self.model_at(parent) else { return };
         let Some(target) = self.nested_target(model, row, col) else { return };
-        if self.nested_limit(parent, &target).is_some() || model.attr(row, col, "visible") == false || model.attr(row, col, "soft_disabled") == true {
+        let disabled = model.attr(row, col, "soft_disabled") == true;
+        if self.nested_limit(parent, &target).is_some() || model.attr(row, col, "visible") == false || (disabled && model.attrs["type"] != "form") {
             return;
         }
         let link = model.value(row, col);
         let defaults = link.get("default_values").unwrap_or(&link["defaultValues"]).clone();
-        let read_only = !self.can_edit_at(parent) || model.attrs["read_only"] == true || model.attr(row, col, "read_only") == true;
+        let soft_disabled = disabled || !self.allows_actions_at(parent);
+        let read_only = soft_disabled || !self.can_edit_at(parent) || model.attrs["read_only"] == true || model.attr(row, col, "read_only") == true;
         let slot = (parent, row, col);
         if let Some(&s) = self.nested.placements.get(&slot) {
             let entry = &self.nested.entries[&s];
@@ -383,8 +397,8 @@ impl View {
             self.frames.remove_scope(s);
         }
         self.nested.serial += 1;
-        if !manual {
-            self.nested.automatic += 1;
+        if !manual && parent != 0 {
+            self.nested.recursive_loads += 1;
         }
         let scope = self.nested.serial;
         self.nested.placements.insert(slot, scope);
@@ -397,6 +411,7 @@ impl View {
                 target,
                 defaults,
                 read_only,
+                soft_disabled,
                 offset: 0,
                 requested: 0,
                 more: false,
@@ -409,11 +424,10 @@ impl View {
         self.nested.queue.push_back(scope);
     }
 
-    fn queue_visible(&mut self, scope: usize) {
-        if self.nested.automatic >= AUTO_LOAD || (self.detail_at(scope).is_none() && self.layout_at(scope) != Layout::Form) {
+    fn queue_visible(&mut self, scope: usize, row: usize) {
+        if !self.nested.can_auto_load(scope) || (self.detail_at(scope).is_none() && self.layout_at(scope) != Layout::Form) {
             return;
         }
-        let row = self.detail_at(scope).unwrap_or(0);
         let Some(model) = self.model_at(scope).filter(|m| row < m.rows.len()) else { return };
         let mut cols = Vec::new();
         for (b, block) in self.form_layout(model, row).iter().enumerate() {
@@ -422,7 +436,7 @@ impl View {
                     continue;
                 }
                 for field in section.fields.iter().chain(&section.right).chain(&section.inset) {
-                    if !field.disabled && model.control(row, field.col) == "user_view" {
+                    if model.control(row, field.col) == "user_view" {
                         cols.push(field.col);
                     }
                 }
@@ -434,8 +448,12 @@ impl View {
     }
 
     pub(super) fn load_visible(&mut self, scope: usize) {
+        self.load_visible_row(scope, self.detail_at(scope).unwrap_or(0));
+    }
+
+    pub(super) fn load_visible_row(&mut self, scope: usize, row: usize) {
         if self.idle() {
-            self.queue_visible(scope);
+            self.queue_visible(scope, row);
             self.next_related();
         }
     }
@@ -485,7 +503,7 @@ impl View {
                 entry.offset = entry.requested;
                 entry.more = more;
                 entry.detail = None;
-                self.queue_visible(scope);
+                self.queue_visible(scope, 0);
             }
         }
         self.revision += 1;
