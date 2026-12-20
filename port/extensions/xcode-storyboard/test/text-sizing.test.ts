@@ -8,7 +8,7 @@ import { openDocument } from '../lib/model.js';
 import { parsePlist } from '../lib/plistread.js';
 import { setField } from '../lib/props.js';
 import { addObject } from '../lib/structure.js';
-import { newXib } from '../lib/templates.js';
+import { newStoryboard, newXib } from '../lib/templates.js';
 import { applyEdits } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
 
@@ -95,6 +95,53 @@ test('marquee is a tvOS setting and a new tvOS label cannot use the obsolete poi
 	expect(value(legacy, 'minimumFontSize')).toBe(10);
 	expect(change(legacy, 'autoshrink', 'minimumScale')).not.toContain('minimumFontSize');
 });
+
+test('tvOS allows repairing editable legacy text views but never enables editing on a read-only view', () => {
+	for (const attr of ['', ' editable="YES"']) {
+		const old = fixture(`<textView id="test"${attr} future="keep"/>`, 'AppleTV');
+		expect(value(old, 'editable')).toBe(true);
+		expect(() => change(old, 'editable', true)).toThrow(/tvOS/);
+		const repaired = change(old, 'editable', false);
+		expect(repaired).toContain('editable="NO"');
+		expect(repaired).toContain('future="keep"');
+		expect(value(repaired, 'editable')).toBeUndefined();
+		expect(fields(repaired).some(field => field.label === 'Editable')).toBe(false);
+		expect(() => change(repaired, 'editable', true)).toThrow();
+	}
+	const ios = fixture('<textView id="test" editable="NO"/>');
+	expect(value(change(ios, 'editable', true), 'editable')).toBe(true);
+});
+
+test.skipIf(!hasIbtool)('ibtool reopens tvOS read-only text views, marquee and sizing rules without warnings', async () => {
+	let text = newStoryboard().replace('com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB', 'com.apple.InterfaceBuilder.AppleTV.Storyboard')
+		.replace('iOS.CocoaTouch', 'AppleTV').replace('identifier="iOS"', 'identifier="tvOS"')
+		.replace(/<device [^>]+\/>/, '').replace('width="393" height="852"', 'width="1920" height="1080"');
+	const root = openDocument(text).initialViewController!;
+	function add(tag: string, edits: Record<string, unknown>) {
+		const next = addObject(openDocument(text), root, tag);
+		text = applyEdits(text, next.edits);
+		for (const [key, value] of Object.entries(edits)) text = change(text, key, value, next.id);
+		return next.id;
+	}
+	const label = add('label', { enablesMarqueeWhenAncestorFocused: true, sizingRule: 'oversize' });
+	const field = add('textField', { sizingRule: 'oversize' });
+	const layouts = ['default', 'textKit1', 'textKit2'];
+	const views = layouts.map(textLayout => add('textView', { textLayout }));
+	const written = join(work.dir, 'Reopened.storyboard');
+	const compiled = join(work.dir, 'TV.storyboardc');
+	const result = await capture('xcrun', ['ibtool', '--errors', '--warnings', '--notices', '--write', written,
+		'--compile', compiled, work.write('TV.storyboard', text)]);
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(readReport(result.stdout).issues).toEqual([]);
+	expect(existsSync(compiled)).toBe(true);
+	const reopened = readFileSync(written, 'utf8');
+	const get = (id: string, key: string) => fields(reopened, id).find(f => f.id === key)?.value;
+	expect(get(label, 'enablesMarqueeWhenAncestorFocused')).toBe(true);
+	expect(get(label, 'sizingRule')).toBe('oversize');
+	expect(get(field, 'sizingRule')).toBe('oversize');
+	expect(views.map(id => get(id, 'textLayout'))).toEqual(layouts);
+	for (const id of views) expect(() => change(reopened, 'editable', true, id)).toThrow();
+}, 30000);
 
 test.skipIf(!hasIbtool)('ibtool compiles and exports label limits, sizing rules and text layout modes after reopening', async () => {
 	let text = newXib();
