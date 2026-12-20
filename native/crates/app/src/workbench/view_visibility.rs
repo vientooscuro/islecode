@@ -105,7 +105,8 @@ impl Workbench {
         let when_context = self.view_when_context();
         for view in self.views_in(container_id) {
             // A view lists while its `when` holds, hidden or not.
-            if self.view_when_holds(&view, &when_context) {
+            // Structure has the Outline in the islands design.
+            if self.view_when_holds(&view, &when_context) && !(view.id == super::view_panes::OUTLINE_VIEW && self.splits_tool_windows()) {
                 // explorerViewlet.ts and search.contribution.ts: Folders and Search set `canToggleVisibility: false`.
                 entries.push(ViewEntry { id: view.id, name: view.name.into(), can_toggle: view.id != FILE_VIEW && view.id != super::view_locations::SEARCH_VIEW });
             }

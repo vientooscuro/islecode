@@ -70,6 +70,7 @@ impl Workbench {
         self.restore_pending_comments();
         self.reset_part_grid();
         self.restore_active_side_bar_container();
+        self.restore_tool_windows();
         let stored = self.workspace_storage.lock().unwrap().get(HISTORY_STORAGE_KEY).map(str::to_owned);
         let excluded = self.history_exclude_matcher();
         self.quick_access.editor_history = EditorHistory::load(stored.as_deref(), |path| !excluded(path, None));

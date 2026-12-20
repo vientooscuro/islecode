@@ -36,6 +36,10 @@ enum GuidesMode {
 }
 
 impl TreeGuides {
+    pub fn with_indent(self, indent: f32) -> Self {
+        TreeGuides { indent, ..self }
+    }
+
     /// The guides of row `index`, an absolute layer for the list row it is put in; `inset` is where the row's
     /// `.monaco-tl-row` starts inside that element.
     pub fn row(&self, index: usize, inset: f32) -> Option<Div> {
@@ -61,14 +65,19 @@ impl TreeGuides {
 }
 
 impl Workbench {
-    /// The height of a row of the list: the Explorer's is higher in the islands design.
-    pub(super) fn tree_row_height(&self, list: ListId) -> f32 {
-        if list == ListId::Explorer && self.islands_design() { super::islands::TREE_ROW_HEIGHT } else { ROW_HEIGHT }
+    /// The Project and Structure trees of the islands design have rows and an indent of their own.
+    fn island_tree(&self, list: ListId) -> bool {
+        matches!(list, ListId::Explorer | ListId::Outline) && self.islands_design()
     }
 
-    /// `workbench.tree.indent`, 19px a level for its default 8 in the Explorer of the islands design.
+    /// The height of a row of the list.
+    pub(super) fn tree_row_height(&self, list: ListId) -> f32 {
+        if self.island_tree(list) { super::islands::TREE_ROW_HEIGHT } else { ROW_HEIGHT }
+    }
+
+    /// `workbench.tree.indent`, 19px a level for its default 8 in the trees of the islands design.
     pub(super) fn list_indent(&self, list: ListId) -> f32 {
-        let wider = if list == ListId::Explorer && self.islands_design() { 11. } else { 0. };
+        let wider = if self.island_tree(list) { 11. } else { 0. };
         self.tree_indent() + wider
     }
 

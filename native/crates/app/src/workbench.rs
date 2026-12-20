@@ -12,6 +12,7 @@ mod activity_bar_menu;
 mod breakpoint_widget;
 mod inline_breakpoints;
 mod islands;
+mod tool_windows;
 mod coverage_decorations;
 mod bulk_text_edits;
 mod configuration;
@@ -421,6 +422,7 @@ pub struct Workbench {
     title_bar_press: title_bar_style::TitleBarPress,
     /// macOS: the traffic lights are where the islands design has them.
     islands_traffic_lights: bool,
+    tool_windows: tool_windows::ToolWindows,
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
@@ -909,6 +911,7 @@ impl Workbench {
             relauncher: Default::default(),
             title_bar_press: Default::default(),
             islands_traffic_lights: false,
+            tool_windows: Default::default(),
             native_title_bar: false,
             window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
@@ -1260,6 +1263,7 @@ impl Workbench {
         workbench.register_view_focus_commands();
         workbench.register_part_navigation_commands();
         workbench.register_islands_commands();
+        workbench.register_tool_window_commands();
         workbench.register_move_view_actions();
         workbench.register_workspace_recommendations_commands();
         workbench.register_localization_commands();
@@ -1911,7 +1915,7 @@ impl Workbench {
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
         let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let title = activity_bar_menu::composite_label(command, title);
-            let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
+            let active = view.is_some_and(|view| self.side_bar_view == view) && self.top_tool_window_shown();
             let drag_icon = self.container_drag_icon(icon);
             let icon = if active { self.active_view_icon(icon, window, cx) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
@@ -2001,7 +2005,7 @@ impl Workbench {
         if !self.testing_container_shown() || self.container_location(view_locations::TESTING_CONTAINER) != layout::Part::SideBar || self.unpinned_containers(layout::Part::SideBar).iter().any(|id| id == "workbench.view.testing") {
             return None;
         }
-        let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
+        let active = self.side_bar_view == SideBarView::Testing && self.top_tool_window_shown();
         let icon = if active { self.active_view_icon("beaker", window, cx) } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, self.testing_view.activity_title, self.container_drag_icon("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover(self.testing_view.activity_title, command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
@@ -2402,7 +2406,10 @@ impl Workbench {
     /// The Explorer's `ViewPaneContainer`: Open Editors while shown, the folder's or the empty window's view, Outline
     /// and Timeline, the ones still in it (`layout_view_panes` leaves out the moved ones).
     fn explorer_view_container(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut panes = vec![self.folder_view_pane(window, cx), self.outline_view_pane(window, cx), self.timeline_pane(window, cx)];
+        let mut panes = vec![self.folder_view_pane(window, cx), self.timeline_pane(window, cx)];
+        if !self.splits_tool_windows() {
+            panes.push(self.outline_view_pane(window, cx));
+        }
         if self.explorer_panes.view.as_ref().is_some_and(|view| view.ids().contains(&view_panes::OPEN_EDITORS_VIEW)) {
             panes.push(self.open_editors_pane(window, cx));
         }
