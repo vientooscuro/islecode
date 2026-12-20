@@ -30,26 +30,28 @@ function resultNumber(text) {
  * resumes what it paused. Resolves { frameId, resume } .
  */
 async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
-	const { threads } = await session.customRequest('threads');
-	// lldb-dap names threads by index: "Thread 1" is the main thread.
-	const main = threads.find(thread => /main|^Thread 1\b/i.test(thread.name)) ?? threads[0];
-	if (!main) {
-		throw new Error('The debugger reports no threads.');
-	}
-	const stackOf = () => session.customRequest('stackTrace', { threadId: main.id, startFrame: 0, levels: 1 }).then(result => result.stackFrames?.[0]);
-	let frame = await stackOf().catch(() => undefined);
+	// lldb-dap answers "notStopped" while the app runs, and an empty stack from a thread that is not stopped.
+	const stopped = async () => {
+		const { threads } = await session.customRequest('threads');
+		// lldb-dap names threads by index: "Thread 1" is the main thread.
+		const main = threads.find(thread => /main|^Thread 1\b/i.test(thread.name)) ?? threads[0];
+		const frame = main ? (await session.customRequest('stackTrace', { threadId: main.id, startFrame: 0, levels: 1 })).stackFrames?.[0] : undefined;
+		return frame ? { main, frame } : undefined;
+	};
+	let found = await stopped().catch(() => undefined);
 	let paused = false;
-	if (!frame) {
-		await session.customRequest('pause', { threadId: main.id });
+	if (!found) {
+		await session.customRequest('pause', { threadId: 1 });
 		paused = true;
-		for (const end = Date.now() + settleMs; !frame && Date.now() < end; ) {
+		for (const end = Date.now() + settleMs; !found && Date.now() < end; ) {
 			await wait(50);
-			frame = await stackOf().catch(() => undefined);
+			found = await stopped().catch(() => undefined);
 		}
 	}
-	if (!frame) {
+	if (!found) {
 		throw new Error('The app did not stop in time.');
 	}
+	const { main, frame } = found;
 	return { frameId: frame.id, paused, resume: paused ? () => session.customRequest('continue', { threadId: main.id }).catch(() => {}) : async () => {} };
 }
 

@@ -47,7 +47,7 @@ function fakeSession(answers: string[], stopped: boolean) {
 		calls,
 		async customRequest(command: string, args: any) {
 			calls.push(command);
-			if (command === 'threads') return { threads: [{ id: 2, name: 'Thread 2' }, { id: 1, name: 'Thread 1' }] };
+			if (command === 'threads') { if (running) throw new Error('notStopped'); return { threads: [{ id: 2, name: 'Thread 2' }, { id: 1, name: 'Thread 1' }] }; }
 			if (command === 'stackTrace') { if (running) throw new Error('running'); return { stackFrames: [{ id: 77 }] }; }
 			if (command === 'pause') { running = false; return {}; }
 			if (command === 'continue') { running = true; return {}; }
