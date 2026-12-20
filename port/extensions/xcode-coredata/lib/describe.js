@@ -27,31 +27,42 @@ function defaultText(type, raw) {
 	return undefined;
 }
 
-function describeEntity(entity) {
+function chainOf(entity, all) {
+	const chain = [entity];
+	for (let parent = all.get(entity.attrs.parentEntity); parent && chain.length < 100; parent = all.get(parent.attrs.parentEntity)) {
+		chain.push(parent);
+	}
+	return chain;
+}
+
+function describeEntity(entity, all, composites) {
 	const attrs = entity.attrs;
 	const lines = [`entity ${entity.name} class=${attrs.representedClassName === undefined ? 'NSManagedObject' : attrs.representedClassName.replace(/^\./, '')} parent=${attrs.parentEntity ?? '-'} abstract=${flag(yes(attrs.isAbstract))}`];
-	for (const group of entity.constraints) {
-		lines.push(`  unique ${[...group].sort().join(',')}`);
-	}
+	const chain = chainOf(entity, all);
+	const unique = new Set(chain.flatMap(item => item.constraints.map(group => `  unique ${[...group].sort().join(',')}`)));
+	lines.push(...[...unique].sort());
 	const props = [];
-	for (const attribute of entity.attributes) {
+	for (const attribute of chain.flatMap(item => item.attributes)) {
 		const a = attribute.attrs;
 		const type = TYPES[a.attributeType] ?? '?';
 		let line = `  attr ${attribute.name} type=${type} optional=${flag(yes(a.optional))} transient=${flag(yes(a.transient))}`;
+		if (type === 'composite') {
+			line += ` elements=${(composites.get(a.composite) ?? []).map(item => `${item.name}:${TYPES[item.attrs.attributeType] ?? '?'}`).join(',')}`;
+		}
 		const value = defaultText(type, a.defaultValueString);
 		if (value !== undefined) {
 			line += ` default=${value}`;
 		}
 		props.push({ name: attribute.name, line });
 	}
-	for (const relationship of entity.relationships) {
+	for (const relationship of chain.flatMap(item => item.relationships)) {
 		const a = relationship.attrs;
 		const toMany = yes(a.toMany);
 		const min = a.minCount ?? '0';
 		const max = a.maxCount ?? (toMany ? '0' : '1');
 		props.push({ name: relationship.name, line: `  rel ${relationship.name} -> ${a.destinationEntity ?? '?'} inverse=${a.inverseName ?? '-'} toMany=${flag(toMany)} min=${min} max=${max} ordered=${flag(yes(a.ordered))} delete=${RULES[a.deletionRule ?? 'Nullify'] ?? '?'} optional=${flag(yes(a.optional))}` });
 	}
-	for (const fetched of entity.fetchedProperties) {
+	for (const fetched of chain.flatMap(item => item.fetchedProperties)) {
 		props.push({ name: fetched.name, line: `  fetched ${fetched.name} entity=${fetched.request.entity ?? '-'}` });
 	}
 	props.sort(byName);
@@ -60,8 +71,10 @@ function describeEntity(entity) {
 
 function describe(model) {
 	const out = [];
+	const composites = new Map(model.composites.map(item => [item.name, item.attributes]));
+	const all = new Map(model.entities.map(entity => [entity.name, entity]));
 	for (const entity of [...model.entities].sort(byName)) {
-		out.push(...describeEntity(entity));
+		out.push(...describeEntity(entity, all, composites));
 	}
 	for (const request of [...model.fetchRequests].sort(byName)) {
 		out.push(`fetchRequest ${request.name} entity=${request.attrs.entity ?? '-'}`);

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25533" systemVersion="25A354" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+    <entity name="Everything" representedClassName="Everything" syncable="YES" codeGenerationType="category" coreSpotlightDisplayNameExpression="title">
+        <attribute name="title" optional="YES" attributeType="String" minValueString="1" maxValueString="40" regularExpressionString="[a-z]+" defaultValueString="x" spotlightIndexingEnabled="YES" syncable="YES" renamingIdentifier="oldTitle"/>
+        <attribute name="small" attributeType="Integer 16" minValueString="0" maxValueString="9" defaultValueString="1" usesScalarValueType="YES"/>
+        <attribute name="medium" optional="YES" attributeType="Integer 32" usesScalarValueType="NO"/>
+        <attribute name="large" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="money" optional="YES" attributeType="Decimal" defaultValueString="0.0"/>
+        <attribute name="ratio" attributeType="Double" defaultValueString="0.5" usesScalarValueType="YES"/>
+        <attribute name="single" attributeType="Float" defaultValueString="0.0" usesScalarValueType="YES"/>
+        <attribute name="flag" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+        <attribute name="when" optional="YES" attributeType="Date" minDateTimeInterval="0" usesScalarValueType="NO"/>
+        <attribute name="blob" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+        <attribute name="uid" optional="YES" attributeType="UUID" usesScalarValueType="NO"/>
+        <attribute name="link" optional="YES" attributeType="URI"/>
+        <attribute name="tags" optional="YES" attributeType="Transformable" valueTransformerName="NSSecureUnarchiveFromDataTransformer" customClassName="[String]"/>
+        <attribute name="secret" optional="YES" attributeType="String" allowsCloudEncryption="YES"/>
+        <attribute name="scratch" optional="YES" attributeType="String" transient="YES"/>
+        <attribute name="kept" optional="YES" attributeType="String" preserveAfterDeletion="YES"/>
+        <attribute name="shout" optional="YES" attributeType="String" derived="YES" derivationExpression="uppercase:(title)"/>
+        <attribute name="home" optional="YES" attributeType="Composite" composite="Address"/>
+        <relationship name="children" optional="YES" toMany="YES" minCount="1" maxCount="5" deletionRule="Cascade" destinationEntity="Leaf" inverseName="parent" inverseEntity="Leaf"/>
+        <relationship name="favorite" optional="YES" maxCount="1" deletionRule="Deny" destinationEntity="Leaf" inverseName="fan" inverseEntity="Leaf"/>
+        <relationship name="queue" optional="YES" toMany="YES" deletionRule="No Action" destinationEntity="Leaf" ordered="YES" inverseName="queued" inverseEntity="Leaf"/>
+        <fetchedProperty name="nearby" optional="YES" syncable="YES">
+            <fetchRequest name="fetchedPropertyFetchRequest" entity="Leaf" predicateString="name == &quot;a&quot;"/>
+        </fetchedProperty>
+        <fetchIndex name="byTitle">
+            <fetchIndexElement property="title" type="Binary" order="ascending"/>
+        </fetchIndex>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="title"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+        <userInfo>
+            <entry key="note" value="a &amp; b"/>
+        </userInfo>
+    </entity>
+    <entity name="Leaf" representedClassName="Leaf" syncable="YES" codeGenerationType="class">
+        <attribute name="name" optional="YES" attributeType="String"/>
+        <relationship name="parent" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Everything" inverseName="children" inverseEntity="Everything"/>
+        <relationship name="fan" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Everything" inverseName="favorite" inverseEntity="Everything"/>
+        <relationship name="queued" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Everything" inverseName="queue" inverseEntity="Everything"/>
+    </entity>
+    <fetchRequest name="LeavesByName" entity="Leaf" predicateString="name BEGINSWITH &quot;a&quot;" fetchLimit="10"/>
+    <configuration name="Local">
+        <memberEntity name="Everything"/>
+        <memberEntity name="Leaf"/>
+    </configuration>
+    <composite name="Address">
+        <attribute name="street" optional="YES" attributeType="String"/>
+        <attribute name="zip" optional="YES" attributeType="Integer 32" usesScalarValueType="NO"/>
+    </composite>
+    <elements>
+        <element name="Everything" positionX="-63" positionY="-18" width="128" height="344"/>
+        <element name="Leaf" positionX="198" positionY="-18" width="128" height="104"/>
+    </elements>
+</model>

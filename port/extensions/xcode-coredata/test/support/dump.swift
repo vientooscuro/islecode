@@ -12,6 +12,13 @@ let types: [NSAttributeType: String] = [
 ]
 let rules: [NSDeleteRule: String] = [.noActionDeleteRule: "noAction", .nullifyDeleteRule: "nullify", .cascadeDeleteRule: "cascade", .denyDeleteRule: "deny"]
 
+func defaultText(_ attribute: NSAttributeDescription) -> String? {
+    guard let value = attribute.defaultValue else { return nil }
+    if let text = value as? String { return text }
+    if let number = value as? NSNumber { return number.stringValue }
+    return nil
+}
+
 guard CommandLine.arguments.count == 2, let model = NSManagedObjectModel(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])) else {
     FileHandle.standardError.write(Data("cannot load the model\n".utf8))
     exit(1)
@@ -19,13 +26,13 @@ guard CommandLine.arguments.count == 2, let model = NSManagedObjectModel(content
 var out: [String] = []
 for entity in model.entities.sorted(by: { $0.name! < $1.name! }) {
     out.append("entity \(entity.name!) class=\(entity.managedObjectClassName ?? "-") parent=\(entity.superentity?.name ?? "-") abstract=\(yn(entity.isAbstract))")
-    for constraint in entity.uniquenessConstraints {
-        out.append("  unique \(constraint.map { "\($0)" }.sorted().joined(separator: ","))")
+    for line in entity.uniquenessConstraints.map({ "  unique \($0.map { "\($0)" }.sorted().joined(separator: ","))" }).sorted() {
+        out.append(line)
     }
     for property in entity.properties.sorted(by: { $0.name < $1.name }) {
         if let attribute = property as? NSAttributeDescription {
             var line = "  attr \(attribute.name) type=\(types[attribute.attributeType] ?? "?") optional=\(yn(attribute.isOptional)) transient=\(yn(attribute.isTransient))"
-            if let value = attribute.defaultValue { line += " default=\(value)" }
+            if let text = defaultText(attribute) { line += " default=\(text)" }
             if let composite = attribute as? NSCompositeAttributeDescription {
                 line += " elements=" + composite.elements.map { "\($0.name):\(types[$0.attributeType] ?? "?")" }.joined(separator: ",")
             }
