@@ -626,6 +626,11 @@ impl Workbench {
                 cx.notify();
             }
             "invalidated" => {
+                if let Some(session) = self.debug.session_mut(session_id)
+                    && body["areas"].as_array().is_none_or(|areas| areas.iter().any(|area| matches!(area.as_str(), Some("all" | "stacks" | "threads" | "variables"))))
+                {
+                    session.repl_references_from = session::next_repl_id();
+                }
                 let focus = &self.debug.focus;
                 if focus.session.as_deref() == Some(session_id)
                     && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))
@@ -850,6 +855,7 @@ impl Workbench {
             let mut variable = Variable::from_dap(body);
             variable.value = body["output"].as_str().unwrap_or_default().trim_end().to_owned();
             self.debug.repl.push(ReplElement::Variable { id: crate::debug::session::next_repl_id(), session_id: session_id.to_owned(), variable, severity });
+            self.index_lldb_tree(self.debug.repl.len() - 1);
             cx.notify();
             return;
         }
@@ -879,6 +885,9 @@ impl Workbench {
 
     /// debugSession.ts `handleStop` and debugService.ts's focus: threads, the top frame, focus, then the rest.
     fn session_stopped(&mut self, session_id: String, body: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(session) = self.debug.session_mut(&session_id) {
+            session.repl_references_from = session::next_repl_id();
+        }
         let symbolic = symbolic::Hit::begin(&mut self.debug, &session_id, &body);
         self.remove_run_to_cursor_breakpoint(cx);
         // Sent at once with `hitBreakpointIds`, as the dependent breakpoints may take a moment to set.
@@ -1508,6 +1517,9 @@ impl Workbench {
             return self.restart_request(&parent);
         }
         let arguments = session.configuration.clone();
+        if let Some(session) = self.debug.session_mut(session_id) {
+            session.repl_references_from = session::next_repl_id();
+        }
         self.dap_request(session_id, "restart", json!({ "arguments": arguments }))
     }
 
@@ -2141,6 +2153,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         workbench.debug.add_session(session);
         if workbench.debug.repl.len() != previous_rows {
             workbench.reset_repl_selection();
+            workbench.prune_lldb_trees();
         }
         // debug.openDebug: the view opens on the first session start, not for Run Without Debugging.
         let open_debug = workbench.setting("debug.openDebug");

@@ -12,7 +12,14 @@ use crate::debug::session::{Session, State, Variable};
 use crate::quick_input::{Entry, Item};
 use syntax::{Kind, Source};
 
+mod inspector;
+mod snapshot;
 mod syntax;
+mod tree;
+mod tree_view;
+
+pub(super) use inspector::Row;
+pub(super) use tree::Trees;
 
 pub(in crate::workbench) const TOOLBAR: &str = "lldb-toolbar";
 const INSERTIONS: &[(&str, &str)] = &[
@@ -98,8 +105,8 @@ pub(super) struct View<'a> {
     editable: bool,
     panel: Palette,
     input: Palette,
-    visible: Range<usize>,
-    tail: usize,
+    pub(super) visible: Range<usize>,
+    pub(super) tail: usize,
     cache: &'a RefCell<Cache>,
 }
 
@@ -305,10 +312,16 @@ impl Workbench {
     }
 
     pub(super) fn lldb_evaluation(&self, view: &View, index: usize, row: usize, input: &str, result: Option<&Variable>, cx: &mut Context<Self>) -> Div {
-        let mut line = |source: Source, text: &str, error: bool| {
+        let line = |source: Source, text: &str, error: bool, cx: &mut Context<Self>| {
             let is_result = source == Source::Result;
-            let (text, ansi) = self.ansi_output(text);
+            let (mut text, ansi) = self.ansi_output(text);
+            let folded = is_result && self.lldb_folded(index);
+            if folded {
+                text.truncate(text.find('\n').unwrap_or(text.len()));
+                text.push_str(" …");
+            }
             let text = SharedString::from(text);
+            let ansi = if folded { Vec::new() } else { ansi };
             let styled = self.lldb_label(view, index, row, source, &text, ansi);
             let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
             let (icon, color) = if error {
@@ -318,17 +331,24 @@ impl Workbench {
             } else {
                 ("chevron-right", view.panel.command)
             };
-            self.repl_menu_row(index, is_result, cx).flex().items_start().min_w_0().min_h(px(19.)).gap(px(5.))
+            let line = self.repl_menu_row(index, is_result, cx).flex().items_start().min_w_0().min_h(px(19.)).gap(px(5.))
                 .when(error, |line| line.text_color(view.panel.error))
                 .child(div().pt(px(1.)).flex_none().child(self.icon(icon, 16., 16., color)))
-                .child(div().relative().flex_1().min_w_0().whitespace_normal().child(selection).child(styled))
+                .child(div().relative().flex_1().min_w_0().whitespace_normal().child(selection).child(styled));
+            if view.visible.contains(&row) || index >= view.tail {
+                self.lldb_row_tools(self.lldb_row(index, is_result), line, cx)
+            } else {
+                line
+            }
         };
-        let mut group = div().flex().flex_col().min_w_0().py(px(3.)).gap(px(1.)).child(line(Source::Input, input, false));
+        let mut group = div().flex().flex_col().min_w_0().py(px(3.)).gap(px(1.)).child(line(Source::Input, input, false, cx));
         if let Some(result) = result {
             // LLDB appends terminal line endings. Keep the untrimmed response for Copy.
             let text = result.value.trim_end_matches(['\r', '\n']);
-            if !text.is_empty() {
-                group = group.child(line(Source::Result, text, result.error));
+            if let Some(object) = self.lldb_object(view, index, cx) {
+                group = group.child(object);
+            } else if !text.is_empty() {
+                group = group.child(line(Source::Result, text, result.error, cx));
             } else if let Some(summary) = empty_result_summary(result) {
                 // Metadata is a visual hint only. Never add a synthetic value to Copy or Find.
                 let (icon, color) = if result.error { ("error", view.panel.error) } else { ("symbol-object", view.panel.comment) };

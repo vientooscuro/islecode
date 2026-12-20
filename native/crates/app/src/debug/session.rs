@@ -254,6 +254,8 @@ pub struct Session {
     /// `_waitToResume`: the dependent breakpoints of the last stop, still being sent.
     pub wait_to_resume: Option<futures::future::Shared<gpui::Task<()>>>,
     pub(crate) symbolic: SymbolicState,
+    /// DAP variable handles may be reused after each resume, even for the same frame id.
+    pub(crate) repl_references_from: u64,
     seq: i64,
     pending: HashMap<i64, Pending>,
 }
@@ -279,6 +281,7 @@ impl Session {
             loaded_sources: Vec::new(),
             wait_to_resume: None,
             symbolic: SymbolicState::default(),
+            repl_references_from: next_repl_id(),
             seq: 1,
             pending: HashMap::new(),
         }
@@ -412,6 +415,7 @@ impl Session {
 
     /// `continued` event or a step: the thread (or all) runs again and forgets its frames.
     pub fn continue_threads(&mut self, thread_id: Option<i64>) {
+        self.repl_references_from = next_repl_id();
         self.symbolic.stop += 1;
         self.symbolic.paused = false;
         for thread in self.threads.iter_mut().filter(|thread| thread_id.is_none_or(|id| id == thread.id)) {

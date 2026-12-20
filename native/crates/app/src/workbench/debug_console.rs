@@ -22,6 +22,8 @@ use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
 mod lldb;
+#[cfg(test)]
+mod lldb_tests;
 pub(super) use lldb::TOOLBAR as LLDB_TOOLBAR;
 mod repl_suggest;
 
@@ -65,6 +67,7 @@ pub struct DebugConsole {
     suggest: Option<repl_suggest::ReplSuggest>,
     suggest_request: Option<Task<()>>,
     lldb: RefCell<lldb::Cache>,
+    trees: lldb::Trees,
 }
 
 impl DebugConsole {
@@ -91,6 +94,7 @@ impl DebugConsole {
             suggest: None,
             suggest_request: None,
             lldb: RefCell::default(),
+            trees: lldb::Trees::default(),
         }
     }
 }
@@ -388,6 +392,7 @@ impl Workbench {
         let repl = std::mem::take(&mut self.debug.repl);
         let kept = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != shown).collect();
         self.debug.repl = kept;
+        self.prune_lldb_trees();
         if self.debug.inactive_sessions.iter().any(|session| session.id == shown) {
             self.debug_console.ignored_sessions.insert(shown);
             self.debug_console.selected_session = None;
@@ -403,6 +408,7 @@ impl Workbench {
         self.debug_console.lldb.take();
         let repl = std::mem::take(&mut self.debug.repl);
         self.debug.repl = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != owner).collect();
+        self.prune_lldb_trees();
     }
 
     /// Inserting, removing or expanding rows invalidates the selectable texts' ordinal positions.
@@ -427,6 +433,7 @@ impl Workbench {
     }
 
     pub(super) fn register_debug_console_commands(&mut self) {
+        self.register_lldb_actions();
         // debugViewlet.ts, in the Run and Debug container's Views submenu.
         self.commands.register("debug.toggleReplIgnoreFocus", |workbench, _, window, cx| {
             match workbench.panel_view_visible(DEBUG_PANEL_ID) {
@@ -463,8 +470,9 @@ impl Workbench {
             window.focus(&workbench.debug_console.input_focus, cx);
             Outcome::done()
         });
-        // repl.ts `debug.collapseRepl`: the port's console rows do not expand, so only `view.focus()` is left.
         self.commands.register("debug.collapseRepl", |workbench, _, window, cx| {
+            workbench.collapse_lldb_trees();
+            cx.notify();
             window.focus(&workbench.debug_console.input_focus, cx);
             Outcome::done()
         });
@@ -552,6 +560,7 @@ impl Workbench {
                 }
                 let Some(ReplElement::Evaluation { result: slot, .. }) = workbench.debug.repl.get_mut(index) else { return };
                 *slot = Some(result);
+                workbench.index_lldb_tree(index);
                 cx.notify();
                 // An intervening invalidated event already refreshed this frame.
                 if revision == workbench.debug_view.variables.revision && workbench.debug.focus.session.as_deref() == Some(&session_id) {
@@ -614,7 +623,11 @@ impl Workbench {
             let code = div().flex_1().min_w_0().min_h_0().flex().flex_col()
                 .font_family(self.global_editor_font(window).family).font_features(self.global_editor_font_features()).text_size(px(font_size)).line_height(px(19.))
                 .child(tree).child(self.lldb_input(lldb, window, cx));
-            console.child(self.lldb_header(lldb, cx)).child(code)
+            console.on_key_down(cx.listener(|wb, event: &gpui::KeyDownEvent, window, cx| {
+                if wb.lldb_tree_key(&event.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
+            })).child(self.lldb_header(lldb, cx)).child(code)
         } else {
             let focused = self.debug_console.input_focus.is_focused(window);
             let input_height = line_height + 8.;
@@ -679,7 +692,12 @@ impl Workbench {
         };
         match element {
             ReplElement::Output { value, severity, source, count, .. } => {
-                let (text, highlights) = self.ansi_output(value.strip_suffix('\n').unwrap_or(value));
+                let (mut text, mut highlights) = self.ansi_output(value.strip_suffix('\n').unwrap_or(value));
+                if lldb.is_some() && self.lldb_folded(index) {
+                    text.truncate(text.find('\n').unwrap_or(text.len()));
+                    text.push_str(" …");
+                    highlights.clear();
+                }
                 let mut row = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(line_height));
                 if *count > 1 {
                     row = row.child(div().flex_none().mr(px(6.)).px(px(4.)).rounded(px(8.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(count.to_string()));
@@ -715,9 +733,24 @@ impl Workbench {
                             })),
                     );
                 }
+                if lldb.is_some_and(|view| view.visible.contains(&position) || index >= view.tail) {
+                    return self.lldb_row_tools(self.lldb_row(index, false), row, cx);
+                }
                 row
             }
             ReplElement::Variable { variable, severity, .. } => {
+                if let Some(view) = lldb {
+                    if let Some(object) = self.lldb_object(view, index, cx) {
+                        return object;
+                    }
+                    let (text, ansi) = self.ansi_output(&variable.value);
+                    let text = SharedString::from(text);
+                    let styled = self.lldb_output_label(view, index, position, &text, ansi);
+                    let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
+                    let line = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(line_height))
+                        .child(div().relative().flex_1().min_w_0().whitespace_normal().text_color(severity_color(*severity)).child(selection).child(styled));
+                    return self.lldb_row_tools(self.lldb_row(index, false), line, cx);
+                }
                 let mut label = self.expression_label_in(variable, &self.repl_find_name_highlights(variable), None, Some(REPL_TEXTS));
                 if variable.name.is_empty() {
                     label = label.text_color(severity_color(*severity));
@@ -758,8 +791,7 @@ impl Workbench {
     fn repl_menu_row(&self, index: usize, result: bool, cx: &mut Context<Self>) -> Div {
         let id = self.debug.repl[index].id();
         div().on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-            let context = workbench.key_context(window);
-            workbench.show_context_menu(crate::menus::MenuId::DebugConsoleContext, &context, Bounds::new(event.position, Default::default()), vec![json!(index), json!(result), json!(id)], window, cx);
+            workbench.repl_row_menu(lldb::Row { index, id, result, node: None }, event, window, cx);
         }))
     }
 
@@ -814,6 +846,9 @@ impl Workbench {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
             return;
         }
+        if self.copy_lldb_child(&args, cx) {
+            return;
+        }
         let Some(index) = index else { return };
         let result = args.get(1).and_then(Value::as_bool).unwrap_or(false);
         let Some((text, expression)) = self.repl_row_text(index, result) else { return };
@@ -821,7 +856,7 @@ impl Workbench {
         let expression = expression.map(str::to_owned);
         let session_id = self.debug.focus.session.clone();
         let supported = self.repl_writable() && self.debug.focused_session().is_some_and(|session| {
-            session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index).is_some_and(|row| repl_element_session(row) == session.id)
+            !lldb_adapter(session) && session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index).is_some_and(|row| repl_element_session(row) == session.id)
         });
         let (Some(expression), Some(session_id), Some(frame), true) = (expression, session_id, self.debug.focus.frame, supported) else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
@@ -1105,7 +1140,7 @@ mod tests {
     }
 
     /// The `$sendDAMessage` requests and `$startDASession` session DTOs sent so far.
-    fn adapter_traffic(receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> (Vec<Value>, Vec<(Value, Value)>) {
+    pub(super) fn adapter_traffic(receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> (Vec<Value>, Vec<(Value, Value)>) {
         let (mut requests, mut starts) = (Vec::new(), Vec::new());
         for message in receiver.try_iter() {
             match message.method {
@@ -1117,7 +1152,7 @@ mod tests {
         (requests, starts)
     }
 
-    fn lldb_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, &mut gpui::VisualTestContext) {
+    pub(super) fn lldb_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, &mut gpui::VisualTestContext) {
         let (workbench, receiver, cx) = workbench_with_host(cx);
         workbench.update_in(cx, |workbench, window, cx| {
             {
