@@ -254,6 +254,7 @@ function createSession(host) {
 
 	// Operations that make an object return { edits, id }; the page then selects it.
 	const made = {
+		changeTableMode: m => structure.changeTableMode(doc, m.id, m.mode),
 		addScene: m => structure.addScene(doc, m.kind),
 		addObject: m => structure.addObject(doc, m.parent, m.kind, { x: m.x, y: m.y }),
 		embedInNavigation: m => structure.embedInNavigation(doc, m.id),

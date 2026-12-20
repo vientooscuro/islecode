@@ -5,7 +5,7 @@ const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf } = require('./props');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
-const { kindsFor, VIEW_KINDS, GESTURE_KINDS } = require('./structure');
+const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
@@ -72,6 +72,7 @@ function inspect(doc, id) {
 		cls: uikitName(entry.tag),
 		title: labelOf(entry.tag),
 		library: libraryFor(doc, entry),
+		table: entry.tag === 'tableView' ? tableModes(doc, id) : undefined,
 		generic: sections.length === 0,
 		identity: identity.map(field => describeField(doc, entry, field)),
 		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),

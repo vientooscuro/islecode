@@ -688,6 +688,17 @@
 			out.push(h('div', { class: 'section' }, h('div', { class: 'field' }, h('span'), h('div', { class: 'value' }, ...actions))));
 			if (data.canHaveRuntime) out.push(...runtimeEditor(data));
 		} else if (state.tab === 'attributes') {
+			if (data.table) {
+				const { current, modes, reason } = data.table;
+				const select = h('select', { id: 'f-dataMode', disabled: modes.length < 2, onchange: () => {
+					const mode = select.value;
+					select.value = current;
+					if (mode !== current) send({ type: 'changeTableMode', id: data.id, mode });
+				} }, ...modes.map(mode => h('option', { value: mode, selected: mode === current, text: mode === 'static' ? 'Static Cells' : 'Dynamic Prototypes' })));
+				out.push(h('div', { class: 'section' }, h('h3', { text: 'Table Content' }),
+					h('div', { class: 'field', 'data-field': 'dataMode' }, h('label', { for: select.id, text: 'Content' }), h('div', { class: 'value' }, select)),
+					h('div', { class: 'hint', text: reason ?? (current === 'static' ? 'Add sections to the table and cells to a section.' : 'Add reusable cells from the Object Library.') })));
+			}
 			if (data.generic) out.push(h('div', { class: 'hint', text: `${data.cls} has no editable attributes here. Edit it in the text editor.` }));
 			for (const section of data.sections) out.push(h('div', { class: 'section' }, h('h3', { text: section.name }), ...section.fields.map(field => fieldRow(field, data.id))));
 		} else if (state.tab === 'traits') {
@@ -710,7 +721,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
 	}
 
 	function applyValues(data) {

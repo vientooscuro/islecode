@@ -216,6 +216,38 @@
 			return { frames: new Map(), issues: [{ reason: 'budget' }] };
 		}
 	}
-	if (typeof module !== 'undefined') module.exports = { layout };
-	else globalThis.StoryboardLayout = { layout };
+	// Section nodes have no saved rectangle. Prototype frames can overlap until Interface Builder
+	// next lays out the table. Project them in document order without changing the XML.
+	function tableRows(table, width, top = 0, saved = false) {
+		const rows = [];
+		const inset = table.draw?.style === 'insetGrouped' ? 18 : 0;
+		const available = Math.max(1, width - inset * 2);
+		let y = top;
+		function cell(node) {
+			if (node.excluded || !node.frame) return;
+			const height = [node.draw?.rowHeight, table.draw?.rowHeight, node.frame[3]].find(n => n > 0) ?? 44;
+			const frame = saved ? node.frame : [inset, y, available, height];
+			rows.push({ ...node, frame, managed: !saved, separator: table.draw?.separator !== 'none' });
+			y += height;
+		}
+		function caption(section, text, footer) {
+			if (!text || saved) return;
+			rows.push({ id: section.id, tag: 'tableCaption', draw: { text, footer }, managed: true, frame: [inset, y, available, 32], children: [] });
+			y += 32;
+		}
+		for (const child of table.children) {
+			if (child.excluded) continue;
+			if (child.tag === 'tableViewSection') {
+				y += 16;
+				caption(child, child.draw?.header, false);
+				for (const row of child.children) if (row.tag === 'tableViewCell') cell(row);
+				caption(child, child.draw?.footer, true);
+			} else if (child.tag === 'tableViewCell') cell(child);
+			else rows.push(child);
+		}
+		return rows;
+	}
+
+	if (typeof module !== 'undefined') module.exports = { layout, tableRows };
+	else globalThis.StoryboardLayout = { layout, tableRows };
 })();

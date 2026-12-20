@@ -90,7 +90,8 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .section { border: 1px solid var(--edge); background: var(--panel); border-radius: var(--radius); padding: 0 9px 8px; margin-top: 6px; }
 .section:not(:has(h3)) { padding-top: 8px; }
 .section h3 { margin: 0; }
-.section .fold { background: transparent; color: var(--ink); width: 100%; text-align: left; font-weight: 600; padding: 9px 0 8px; display: flex; align-items: center; gap: 8px; }
+.section .fold { border: 0; background: transparent; color: var(--ink); width: 100%; text-align: left; font-weight: 600; padding: 9px 0 8px; display: flex; align-items: center; gap: 8px; }
+.section .fold:hover:enabled { background: transparent; color: var(--accent); }
 .fold::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.25px 1.25px 0; transform: translateY(-1px) rotate(45deg); }
 .fold[aria-expanded="false"]::before { transform: rotate(-45deg); }
 #inspector-panel:not(.searching) .folded { padding-bottom: 0; }
@@ -149,7 +150,7 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-bar button.icon { flex: none; }
 .cv-handle { position: absolute; right: 0; bottom: 0; z-index: 1; width: 11px; height: 11px; border-radius: 3px; background: white; border: 2px solid #2785de; cursor: nwse-resize; }
 .cv-v:not([data-root]):hover { outline: 1px solid #3b99fc; cursor: pointer; }
-.cv-v.sel:not([data-root]) { cursor: move; }
+.cv-v.sel:not([data-root], [data-managed]) { cursor: move; }
 .cv-status { color: var(--muted); font-variant-numeric: tabular-nums; }
 .cv-title { cursor: pointer; font-weight: 500; }
 .cv-img { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: auto; }
@@ -214,3 +215,6 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 
 .cv-navbar { position: absolute; inset-inline: 0; display: grid; place-items: center; font: 600 17px -apple-system, system-ui, sans-serif; pointer-events: none; }
 .cv-bar .layout-warning { color: var(--warning); }
+
+.cv-separator { position: absolute; bottom: 0; left: 16px; right: 0; height: 1px; background: #8e8e9355; z-index: 1; pointer-events: none; }
+.cv-accessory { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); font-size: 21px; z-index: 1; pointer-events: none; }

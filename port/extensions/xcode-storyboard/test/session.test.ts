@@ -270,3 +270,24 @@ test('a late simulator answer cannot overwrite newer frames or the active device
 	expect(posted).not.toContain('write');
 	expect(errors).toEqual([]);
 });
+
+test('the inspector changes a table in one edit and offers sections or reusable cells for its current mode', async () => {
+	const { session, posted, errors, text } = setup();
+	const id = 'Tbl-01-jkl';
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id });
+	const current = () => posted.findLast(m => m.type === 'inspect').data;
+	expect(current().table).toEqual({ current: 'prototypes', modes: ['prototypes', 'static'] });
+	await session.onMessage({ type: 'changeTableMode', id, mode: 'static' });
+	expect(text()).toContain('dataMode="static"');
+	expect(current().table.current).toBe('static');
+	expect(current().library.some((item: any) => item.kind === 'tableViewSection')).toBe(true);
+	expect(posted.at(-1)).toEqual({ type: 'focus', id });
+	const saved = text();
+	await session.onMessage({ type: 'changeTableMode', id, mode: 'unknown' });
+	expect(text()).toBe(saved);
+	await session.onMessage({ type: 'changeTableMode', id, mode: 'prototypes' });
+	expect(current().library.some((item: any) => item.kind === 'tableViewCell')).toBe(true);
+	expect(text()).toContain('dataMode="prototypes"');
+	expect(errors).toEqual(['Ignored a message the Storyboard editor does not understand.']);
+});

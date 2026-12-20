@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { layout } from '../webview/layout.js';
+import { layout, tableRows } from '../webview/layout.js';
 import { openDocument } from '../lib/model.js';
 import { sceneOutline } from '../lib/outline.js';
 
@@ -66,4 +66,19 @@ test('reports contradictory required constraints, bounds the solver, and leaves 
 	expect(issues.map((v: any) => v.id).sort()).toEqual(['conflict', 'invalid']);
 	root.children = Array.from({ length: 3000 }, (_, i) => make(String(i), [1, 2, 10, 10]));
 	expect(layout(root, 320, 480).issues[0].reason).toBe('budget');
+});
+
+test('table rows follow section order and the safe area even when the saved cell frames overlap', () => {
+	const cell = (id: string) => ({ ...make(id, [0, 0, 320, 44]), tag: 'tableViewCell' });
+	const first = { tag: 'tableViewSection', id: 's1', draw: { header: 'A' }, children: [cell('a'), cell('b')] };
+	const next = { tag: 'tableViewSection', id: 's2', draw: { footer: 'Notes' }, children: [cell('c')] };
+	const table = { ...make('table', [0, 0, 320, 600], [first, next]), tag: 'tableView', draw: { style: 'insetGrouped' } };
+	const rows = tableRows(table, 390, 103);
+	const cells = rows.filter((row: any) => row.tag === 'tableViewCell');
+	expect(cells.map((row: any) => row.id)).toEqual(['a', 'b', 'c']);
+	expect(cells[0].frame[1]).toBeGreaterThan(103);
+	expect(cells[0].frame[2]).toBeLessThan(390);
+	expect(cells[1].frame[1]).toBe(cells[0].frame[1] + 44);
+	expect(cells[2].frame[1]).toBeGreaterThan(cells[1].frame[1] + 44);
+	expect(first.children[0].frame).toEqual([0, 0, 320, 44]);
 });

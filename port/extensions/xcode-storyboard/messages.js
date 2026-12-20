@@ -69,6 +69,7 @@ const SHAPES = {
 	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
 	removeRuntime: { id: isId, index: isIndex },
 	setInitial: { id: isId },
+	changeTableMode: { id: isId, mode: value => value === 'static' || value === 'prototypes' },
 	addScene: { kind: value => SCENE_KINDS.includes(value) },
 	addObject: { parent: isId, kind: value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value), x: optional(isNumber), y: optional(isNumber) },
 	deleteObject: { id: isId },

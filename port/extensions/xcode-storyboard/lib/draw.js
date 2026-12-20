@@ -141,7 +141,18 @@ function drawOf(entry) {
 			set('distribution', attr(el, 'distribution'));
 			set('alignment', attr(el, 'alignment'));
 			break;
+		case 'tableView':
+			set('style', attr(el, 'style'));
+			set('rowHeight', num(el, 'rowHeight'));
+			set('separator', attr(el, 'separatorStyle'));
+			break;
+		case 'tableViewSection':
+			set('header', attr(el, 'headerTitle'));
+			set('footer', attr(el, 'footerTitle'));
+			break;
 		case 'tableViewCell':
+			set('rowHeight', num(el, 'rowHeight'));
+			set('accessory', attr(el, 'accessoryType'));
 			d.cell = true;
 			break;
 		case 'navigationBar':

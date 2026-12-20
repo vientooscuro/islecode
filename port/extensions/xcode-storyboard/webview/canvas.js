@@ -91,7 +91,8 @@
 				const size = STYLE_SIZES[name] ?? 17;
 				return { size, css: `${name === 'Headline' ? '600 ' : ''}${size}px/1.2` };
 			}
-			const size = font.size ?? fallbackSize;
+			// IB uses a zero point size for a cell's default system font.
+			const size = font.size > 0 ? font.size : fallbackSize;
 			const rank = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black'].indexOf(font.weight);
 			const weight = font.kind === 'boldSystem' ? '700 ' : font.kind === 'italicSystem' ? 'italic ' : rank >= 0 ? `${(rank + 1) * 100} ` : '';
 			return { size, css: `${weight}${size}px/1.2${font.kind === 'custom' ? ` "${String(font.name).replace(/[^\w .-]/g, '')}", ` : ' '}` };
@@ -109,6 +110,7 @@
 			switch (node.tag) {
 				case 'label':
 					set(d.text ?? '', d.font, 17, colorOf(d.color, LABEL()), d.align);
+					if (d.lines === 1 || d.lines === undefined) text.style.lineHeight = `${hgt}px`;
 					if (d.lines !== 0) text.style.whiteSpace = d.lines === 1 || d.lines === undefined ? 'nowrap' : 'pre-wrap';
 					div.append(text);
 					break;
@@ -188,6 +190,18 @@
 					})));
 					break;
 				}
+				case 'tableCaption': {
+					set(d.text, undefined, 13, dark ? '#b9b9c1' : '#636369');
+					Object.assign(text.style, { padding: '0 12px', fontWeight: d.footer ? '400' : '600' });
+					div.append(text);
+					break;
+				}
+				case 'tableViewCell': {
+					if (node.separator) div.append(h('div', { class: 'cv-separator' }));
+					const accessory = { disclosureIndicator: '›', detailDisclosureButton: 'ⓘ  ›', detailButton: 'ⓘ', checkmark: '✓' }[d.accessory];
+					if (typeof accessory === 'string') div.append(h('span', { class: 'cv-accessory', text: accessory, style: { color: accessory === '›' ? '#8e8e93' : TINT() } }));
+					break;
+				}
 				case 'pageControl': {
 					div.style.display = 'flex';
 					div.style.justifyContent = 'center';
@@ -230,7 +244,7 @@
 			return [x, y, w, hh];
 		}
 
-		function buildNode(node, frame, frames, parentOrig, parentSize) {
+		function buildNode(node, frame, frames, parentOrig, parentSize, top = 0) {
 			let [x, y, w, hgt] = frame;
 			const d = node.draw ?? {};
 			if (!frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
@@ -242,8 +256,11 @@
 			if (node.tag === 'tableView') div.style.background ||= dark ? '#000' : '#fff';
 			if (d.cell) div.style.background ||= dark ? '#1c1c1e' : '#fff';
 			paintContent(div, node, d, w, hgt);
-			for (const child of node.children) {
-				if (child.frame && !child.excluded) div.append(buildNode(child, frames?.get(child.id) ?? child.frame, frames, node.frame.slice(2), [w, hgt]));
+			if (node.managed) div.dataset.managed = 'true';
+			const children = node.tag === 'tableView' ? globalThis.StoryboardLayout.tableRows(node, w, top, mode === 'frames') : node.children;
+			for (const child of children) {
+				const rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
+				if (rect && !child.excluded) div.append(buildNode(child, rect, child.managed ? undefined : frames, node.frame.slice(2), [w, hgt]));
 			}
 			return div;
 		}
@@ -313,7 +330,7 @@
 					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
 					if (projection) box.issues.push(...projection.issues);
-					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined);
+					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets.top);
 					div.dataset.root = 'true';
 					screen.append(div);
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);
@@ -405,7 +422,7 @@
 			}
 			if (current && !current.classList.contains('sel')) {
 				current.classList.add('sel');
-				if (!current.dataset.root && mode !== 'rendered') {
+				if (!current.dataset.root && !current.dataset.managed && mode !== 'rendered') {
 					current.append(h('span', { class: 'cv-handle', 'aria-hidden': 'true', title: 'Resize' }));
 				}
 			}
@@ -446,7 +463,7 @@
 			const handle = event.target.classList?.contains('cv-handle');
 			const id = handle ? selected : target?.dataset.id;
 			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
-			const edit = Boolean(id) && id === selected && mode !== 'rendered' && target && !target.dataset.root && event.altKey !== true;
+			const edit = Boolean(id) && id === selected && mode !== 'rendered' && target && !target.dataset.root && !target.dataset.managed && event.altKey !== true;
 			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: target, shift: event.shiftKey };
 			if (drag.edit) {
 				const node = root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
