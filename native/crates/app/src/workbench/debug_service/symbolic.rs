@@ -722,6 +722,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn symbolic_step_uses_the_breakpoint_thread_during_a_pause(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Log, "unexpected")]);
+        adapter.workbench.update(adapter.cx, |wb, _| {
+            wb.debug.focus.session = Some("test".into());
+            wb.debug.focus.thread = Some(1);
+            wb.debug.session_mut("test").unwrap().set_threads(&[json!({ "id": 1 }), json!({ "id": 7 })]);
+        });
+        adapter.send(json!({ "type": "event", "event": "stopped", "body": stopped() }));
+        let threads = adapter.request("threads");
+        adapter.reply(&threads, json!({ "threads": [{ "id": 1 }, { "id": 7 }] }));
+        let stack = adapter.request("stackTrace");
+        assert_eq!(stack["arguments"]["threadId"], 7);
+        adapter.reply(&stack, json!({ "stackFrames": [{ "id": 42, "name": "marker_hit" }] }));
+        adapter.workbench.update_in(adapter.cx, |wb, window, cx| {
+            assert_eq!(wb.context_thread(&[]), Some(("test".into(), 7)));
+            drop(wb.execute_command("workbench.action.debug.stepOver", vec![], window, cx));
+        });
+        adapter.cx.run_until_parked();
+        assert_eq!(adapter.request("next")["arguments"]["threadId"], 7);
+        adapter.cx.executor().advance_clock(Duration::from_secs(61));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().is_empty());
+        assert!(adapter.transcript().is_empty());
+    }
+
+    #[gpui::test]
     fn a_changed_breakpoint_aborts_a_long_pause_before_the_next_action(cx: &mut TestAppContext) {
         let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Evaluate, "n")]);
         adapter.stop_at_function();

@@ -898,14 +898,22 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let threads = answer(threads).await.unwrap_or_default();
             let thread_id = body["threadId"].as_i64();
-            let ids = on_workbench(&this, cx, |workbench, _, _| {
+            let ids = on_workbench(&this, cx, |workbench, window, cx| {
                 let session = workbench.debug.session_mut(&session_id)?;
                 if symbolic.as_ref().is_some_and(|hit| !hit.current(session)) {
                     return None;
                 }
                 session.set_threads(threads["threads"].as_array().map_or(&[], Vec::as_slice));
                 session.stop_threads(&body);
-                Some(session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>())
+                let ids = session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>();
+                // Step commands can arrive during an action, before its frame is ready to reveal.
+                if symbolic.is_some() && workbench.debug.focus.session.as_deref() == Some(&session_id)
+                    && thread_id.is_some_and(|id| ids.contains(&id)) && (workbench.debug.focus.thread != thread_id || workbench.debug.focus.frame.is_some())
+                {
+                    let target = workbench.debug.focus_target(Some(&session_id), thread_id);
+                    workbench.set_debug_focus(target, Reveal::No, window, cx);
+                }
+                Some(ids)
             });
             let Ok(Some(ids)) = ids else { return };
             // The stopped thread first, as handleStop fetches its call stack before the others'.
