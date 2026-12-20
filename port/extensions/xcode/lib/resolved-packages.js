@@ -28,17 +28,19 @@ function resolvedPackages(packages, pins, includeTransitive = true) {
 		const repository = packageName({ repositoryURL: location });
 		const identity = (string(pin?.identity) || repository).toLowerCase();
 		const state = pin?.state;
-		const version = string(state?.version) || string(state?.branch) || string(state?.revision).slice(0, 7);
+		const revision = string(state?.revision);
+		const version = string(state?.version) || string(state?.branch) || revision.slice(0, 7);
 		if (!identity || !version || seen.has(identity)) continue;
 		seen.add(identity);
 
+		const pinInfo = { identity, revision, version };
 		const index = direct.get(identity) ?? direct.get(repository.toLowerCase());
 		const name = string(pin.package) || repository || identity;
 		if (index === undefined) {
 			if (!includeTransitive) continue;
-			result.push({ id: `pin:${identity}`, kind: 'resolved', name, location, version, products: [] });
+			result.push({ id: `pin:${identity}`, kind: 'resolved', name, location, ...pinInfo, products: [] });
 		} else if (packages[index].kind === 'remote') {
-			result[index] = { ...packages[index], name: string(pin.package) || packages[index].name, version };
+			result[index] = { ...packages[index], name: string(pin.package) || packages[index].name, ...pinInfo };
 		}
 	}
 	return result.sort((a, b) => Number(a.kind === 'other') - Number(b.kind === 'other') || a.name.localeCompare(b.name));

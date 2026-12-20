@@ -2,10 +2,12 @@
 const { openArgs } = require('./lib/xcode-version');
 // The Xcode Project view in the Explorer: projects, groups, targets and packages as Xcode shows them.
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const vscode = require('vscode');
 const { createTree } = require('./lib/tree-data');
 const { createCache } = require('./lib/project-cache');
-const { absolutePath } = require('./lib/safe');
+const { absolutePath, projectPath } = require('./lib/safe');
+const { packageRoot } = require('./lib/package-sources');
 const ui = require('./ui');
 
 const STATES = { none: 0, collapsed: 1, expanded: 2 };
@@ -100,12 +102,31 @@ function followEditor(env, view, data) {
 	};
 }
 
+async function readPackage(env, element) {
+	if (!vscode.workspace.isTrusted) return;
+	const { pkg, project, container } = element;
+	let dir = element.path;
+	if (element.type === 'package' && pkg.kind === 'local') {
+		dir = projectPath(pkg.location, project.dir);
+		if (!dir || !(await fs.lstat(path.join(dir, 'Package.swift')).catch(() => undefined))?.isFile()) return;
+	} else if (element.type === 'package') {
+		const configured = ui.derivedDataPath(env);
+		dir = await packageRoot(pkg, container, configured);
+		if (!dir && project && container !== project.path) dir = await packageRoot(pkg, project.path);
+	}
+	if (!dir) return;
+	const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => undefined);
+	return entries?.filter(entry => !entry.name.startsWith('.') && (entry.isDirectory() || entry.isFile()))
+		.map(entry => ({ name: entry.name, dir: entry.isDirectory(), path: path.join(dir, entry.name) }));
+}
+
 function register(env) {
 	const cache = projects(env);
 	const changes = new vscode.EventEmitter();
 	const data = createTree({
 		containers: () => env.containers,
 		loadProject: file => cache.get(file),
+		readPackage: element => readPackage(env, element),
 		readDir: async dir => (await fs.readdir(dir, { withFileTypes: true })).map(entry => ({ name: entry.name, dir: entry.isDirectory() })),
 		readText: file => fs.readFile(file, 'utf8').catch(() => ''),
 	});

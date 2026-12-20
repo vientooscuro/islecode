@@ -16,8 +16,8 @@ test('v3 joins pins across transports, preserves local packages and lists each t
 	] });
 	expect(resolvedPackages([other, remote, local], readPins(text))).toEqual([
 		local,
-		{ ...remote, version: '1.2.0' },
-		{ id: 'pin:widget', kind: 'resolved', name: 'Widget', location: dependency.location, version: 'main', products: [] },
+		{ ...remote, identity: 'kit', revision: 'abcd1234', version: '1.2.0' },
+		{ id: 'pin:widget', identity: 'widget', revision: 'abcdef1234', kind: 'resolved', name: 'Widget', location: dependency.location, version: 'main', products: [] },
 		other,
 	]);
 	expect(remote).not.toHaveProperty('version');
@@ -25,12 +25,12 @@ test('v3 joins pins across transports, preserves local packages and lists each t
 
 test('v1 matches repositoryURL separately from the manifest name', () => {
 	const text = JSON.stringify({ version: 1, object: { pins: [{ package: 'KitSDK', repositoryURL: 'https://example.org/Kit.git/', state: { revision: '1234567890' } }] } });
-	expect(resolvedPackages([remote], readPins(text))).toEqual([{ ...remote, name: 'KitSDK', version: '1234567' }]);
+	expect(resolvedPackages([remote], readPins(text))).toEqual([{ ...remote, identity: 'kit', revision: '1234567890', name: 'KitSDK', version: '1234567' }]);
 });
 
 test('v2 retains registry identities and skips invalid pins', () => {
 	const text = JSON.stringify({ version: 2, pins: [null, {}, { identity: 'missing', state: { version: 42 } }, { identity: 'org.kit', kind: 'registry', location: '', state: { version: '2.0.0' } }] });
-	expect(resolvedPackages([], readPins(text))).toEqual([{ id: 'pin:org.kit', kind: 'resolved', name: 'org.kit', location: '', version: '2.0.0', products: [] }]);
+	expect(resolvedPackages([], readPins(text))).toEqual([{ id: 'pin:org.kit', identity: 'org.kit', revision: '', kind: 'resolved', name: 'org.kit', location: '', version: '2.0.0', products: [] }]);
 });
 
 test('missing or incomplete lockfiles leave project dependencies available', () => {

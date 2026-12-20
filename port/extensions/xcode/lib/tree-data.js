@@ -27,7 +27,7 @@ function pathOf(element) {
 	}
 }
 
-function createTree({ containers, loadProject, readDir, readText = async () => '' }) {
+function createTree({ containers, loadProject, readDir, readPackage, readText = async () => '' }) {
 	async function pinsOf(workspace) {
 		return readPins(await readText(`${workspace}/xcshareddata/swiftpm/Package.resolved`));
 	}
@@ -70,7 +70,7 @@ function createTree({ containers, loadProject, readDir, readText = async () => '
 		// A shared lockfile cannot tell which project pulled in a transitive dependency.
 		const packages = resolvedPackages(project.packages, pins, !workspace?.pins || workspace.projects.length === 1);
 		if (packages.length > 0) {
-			out.push({ type: 'packages', project, packages, owner: project.path });
+			out.push({ type: 'packages', project, packages, container: workspace?.path ?? project.path, owner: project.path });
 		}
 		return out;
 	}
@@ -93,6 +93,24 @@ function createTree({ containers, loadProject, readDir, readText = async () => '
 		return entries
 			.filter(entry => !entry.name.startsWith('.'))
 			.map(entry => syncedChild(project, synced, rel ? `${rel}/${entry.name}` : entry.name, entry.dir));
+	}
+
+	async function packageChildren(element) {
+		const { pkg, project } = element;
+		const products = element.type === 'package' ? pkg.products.map(product => ({ type: 'product', project, pkg, product })) : [];
+		if (!readPackage || pkg.kind === 'other') return products;
+
+		const id = describe(element).id;
+		const entries = await readPackage(element);
+		if (!entries) {
+			const text = element.type === 'packageDir' ? 'Folder Unavailable' : pkg.kind === 'local' ? 'Local Package Not Found' : 'Resolve Packages in Xcode to View Sources';
+			return [{ type: 'message', id: `${id}/unavailable`, text }, ...products];
+		}
+		entries.sort((a, b) => a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1);
+		const sources = entries.map(entry => ({
+			type: entry.dir ? 'packageDir' : 'packageFile', pkg, path: entry.path, id: `${id}/${entry.name}`,
+		}));
+		return [...sources, ...products];
 	}
 
 	// extHostTreeViews.ts resolves a previously unseen element by id through getParent. Use the
@@ -184,9 +202,10 @@ function createTree({ containers, loadProject, readDir, readText = async () => '
 			case 'targets':
 				return element.project.targets.map(target => ({ type: 'target', project: element.project, target }));
 			case 'packages':
-				return element.packages.map(pkg => ({ type: 'package', owner: element.owner, project: element.project, pkg }));
+				return element.packages.map(pkg => ({ type: 'package', container: element.container ?? element.owner, owner: element.owner, project: element.project, pkg }));
 			case 'package':
-				return element.pkg.products.map(product => ({ type: 'product', project: element.project, pkg: element.pkg, product }));
+			case 'packageDir':
+				return packageChildren(element);
 			default:
 				return [];
 		}
@@ -235,10 +254,15 @@ function createTree({ containers, loadProject, readDir, readText = async () => '
 			case 'package': {
 				const { pkg } = element;
 				const fallback = pkg.kind === 'local' ? `Local · ${pkg.location}` : [pkg.requirement, pkg.location].filter(Boolean).join(' · ');
-				return { id: `${element.owner}#package:${roleKey(element)}`, label: pkg.name, description: pkg.version || fallback, icon: 'package', context: pkg.kind === 'other' || pkg.kind === 'resolved' ? 'packageOther' : 'package', collapsible: pkg.products.length > 0 ? 'collapsed' : 'none', tooltip: pkg.version ? fallback : pkg.location, project: element.project?.path };
+				return { id: `${element.owner}#package:${roleKey(element)}`, label: pkg.name, description: pkg.version || fallback, icon: 'package', context: pkg.kind === 'other' || pkg.kind === 'resolved' ? 'packageOther' : 'package', collapsible: 'collapsed', tooltip: pkg.version ? fallback : pkg.location, project: element.project?.path };
+			}
+			case 'packageDir':
+			case 'packageFile': {
+				const folder = element.type === 'packageDir';
+				return { id: element.id, label: POSIX.basename(element.path), path: element.path, folder, openable: !folder, context: element.type, collapsible: folder ? 'collapsed' : 'none', tooltip: element.path };
 			}
 			case 'message':
-				return { id: `message:${element.text}`, label: element.text, icon: 'warning', context: 'message', collapsible: 'none' };
+				return { id: element.id ?? `message:${element.text}`, label: element.text, icon: 'warning', context: 'message', collapsible: 'none' };
 			case 'product':
 				return { id: `${element.project.path}#product:${element.pkg.name}:${element.product.name}`, label: element.product.name, description: element.product.targets.join(', '), icon: 'library', context: 'product', collapsible: 'none' };
 			default:
