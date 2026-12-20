@@ -117,7 +117,7 @@ enum RSInspectorEntry {
         node["tint"] = color(view.tintColor)
         let controller = (view.next as? UIViewController) ?? owner
         if let controller {
-            node["controller"] = "\(String(describing: type(of: controller)).prefix(160)) \(address(controller))"
+            node["controller"] = "\(String(describing: type(of: controller)).prefix(160).prefix(while: { $0 != "<" })) \(address(controller))"
         }
         node["layer"] = layerProperties(view.layer)
         node["properties"] = properties(of: view)

@@ -161,7 +161,7 @@ class PreviewSession extends EventEmitter {
 	// UIKit persists a scene delegate by bundle id. Sharing that id with Run or F5 restores the wrong UI next time.
 	async install(capture) {
 		if (this.mode !== 'host') {
-			const result = await capture(['simctl', 'install', this.udid, this.app.appPath]);
+			const result = await this.api.installSimulatorApp(capture, this.udid, this.app.appPath);
 			if (result.code !== 0) throw new Error(`Could not install the app: ${result.stderr.trim()}`);
 			return this.app.bundleId;
 		}
@@ -184,7 +184,7 @@ class PreviewSession extends EventEmitter {
 			if (!(await fs.promises.lstat(plist)).isFile()) throw new Error('Expected a regular application Info.plist.');
 			const edited = await this.runner.capture('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, plist]);
 			if (edited.code !== 0) throw new Error('Could not set the preview application identifier.');
-			const installed = await capture(['simctl', 'install', this.udid, staged]);
+			const installed = await this.api.installSimulatorApp(capture, this.udid, staged);
 			if (installed.code !== 0) throw new Error(`Could not install the preview: ${installed.stderr.trim()}`);
 			this.previewId = bundleId;
 			return bundleId;

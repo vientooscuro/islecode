@@ -76,7 +76,6 @@ private let categories: [String: UIContentSizeCategory] = [
         if environment["RSPREVIEW_MODE"] == "host" { channel.onClose = { exit(0) } }
         channel.start()
         if environment["RSPREVIEW_MODE"] == "host" {
-            Accessibility.enable()
             capture.send = { [weak channel] data in channel?.send(frame: data) }
             capture.target = { Presenter.stage }
             catalog = loadCatalog()
@@ -145,7 +144,9 @@ private let categories: [String: UIContentSizeCategory] = [
         switch phase {
         case 0:
             let hit = window.hitTest(point, with: nil)
-            press = (point, now, 0, hit.map { String(describing: type(of: $0)).contains("HostingView") } ?? false)
+            let swiftUI = hit.map { String(describing: type(of: $0)).contains("HostingView") } ?? false
+            if swiftUI { Accessibility.enable() }
+            press = (point, now, 0, swiftUI)
         case 1:
             if var current = press {
                 current.travel = max(current.travel, hypot(point.x - current.start.x, point.y - current.start.y))

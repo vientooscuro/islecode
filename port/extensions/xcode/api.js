@@ -23,6 +23,7 @@ exports.create = env => ({
 	},
 	/** { stream, capture, log } as the commands use them; `signal` stops every child. */
 	runner: signal => require('./ui').runner(env, signal),
+	installSimulatorApp: require('./lib/simctl').installApp,
 	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
 	isDebuggingSimulator: udid => [...(env.simulators ?? [])].some(app => app.udid === udid),
 	isSimulatorDebugSession: session => require('./debug-provider').isSimulatorDebugSession(env, session),

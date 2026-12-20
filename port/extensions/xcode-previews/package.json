@@ -4,7 +4,8 @@
 	"description": "SwiftUI and UIKit previews and the view hierarchy debugger for Xcode projects, on a simulator, without the Xcode window.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "MIT",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"
 	},

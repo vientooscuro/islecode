@@ -8,7 +8,7 @@ const { PreviewSession } = require('../lib/session');
 const { InspectSession } = require('../lib/inspect-session');
 const { encode, KIND_JSON } = require('../lib/protocol');
 const { cacheKey } = require('../lib/kit-build');
-const { parseLaunch } = require('../../xcode/lib/simctl');
+const { parseLaunch, installApp } = require('../../xcode/lib/simctl');
 
 const selection = { container: { kind: 'project', path: '/w/A.xcodeproj' }, scheme: 'A', configuration: 'Debug', destination: { id: 'iossimulator-U', type: 'iOSSimulator' } };
 const settings = { PRODUCT_TYPE: 'com.apple.product-type.application', TARGET_BUILD_DIR: '/b', FULL_PRODUCT_NAME: 'A.app', EXECUTABLE_NAME: 'A', PRODUCT_BUNDLE_IDENTIFIER: 'a.b', CONFIGURATION: 'Debug', PLATFORM_NAME: 'iphonesimulator' };
@@ -43,7 +43,7 @@ async function fixture(Session = PreviewSession) {
 			return { code: 0, stdout: '' };
 		},
 	};
-	const api = { selection: async (): Promise<any> => selection, runner: () => runner, isDebuggingSimulator: () => false, parseLaunch };
+	const api = { selection: async (): Promise<any> => selection, runner: () => runner, isDebuggingSimulator: () => false, parseLaunch, installSimulatorApp: installApp };
 	const session = new Session({ api, storageDir, kitDir });
 	const fake = {
 		api, calls, session, product, runner,
