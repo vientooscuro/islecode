@@ -403,7 +403,7 @@ impl Workbench {
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
             for session in self.debug.sessions.iter_mut().filter(|session| session.session_type() == "lldb-dap") {
-                session.symbolic.revision += 1;
+                session.symbolic.invalidate();
             }
             let mut delta = Map::new();
             if !change.added.is_empty() {
@@ -578,7 +578,7 @@ impl Workbench {
         if matches!(event["event"].as_str(), Some("breakpoint" | "invalidated" | "thread" | "module" | "capabilities" | "terminated" | "exited"))
             && let Some(session) = self.debug.session_mut(session_id)
         {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
             // An invalidation without known areas invalidates all objects. Exit may precede termination.
             if matches!(event["event"].as_str(), Some("invalidated" | "terminated" | "exited")) {
                 session.repl_references_from = session::next_repl_id();
@@ -1480,7 +1480,7 @@ impl Workbench {
     /// `restart_data` (a `terminated` event's `restart`) disconnects instead of terminating and runs no tasks.
     pub(super) fn restart_session(&mut self, session_id: String, restart_data: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         if let Some(session) = self.debug.session_mut(&session_id) {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
         }
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {

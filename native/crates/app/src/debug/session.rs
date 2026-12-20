@@ -225,6 +225,16 @@ pub(crate) struct SymbolicState {
     pub functions_bound: u64,
     pub bindings: Option<Vec<FunctionBinding>>,
     pub hits: HashMap<String, u64>,
+    pub pending_action: Option<futures::future::AbortHandle>,
+}
+
+impl SymbolicState {
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+        if let Some(action) = self.pending_action.take() {
+            action.abort();
+        }
+    }
 }
 
 /// debugSession.ts `DebugSession` with its raw session's request state.
@@ -335,10 +345,10 @@ impl Session {
                 // Hit counts belong to this installation, even if a function keeps its adapter id.
                 self.symbolic.hits.clear();
             }
-            // A late modules response must not resume a user pause, a step, or a changed breakpoint.
+            // Pending breakpoint actions must not resume a user pause, step or changed breakpoint.
             if matches!(command, "setFunctionBreakpoints" | "setBreakpoints" | "setExceptionBreakpoints" | "setInstructionBreakpoints" | "setDataBreakpoints"
                 | "continue" | "pause" | "stepIn" | "stepOut" | "next" | "stepBack" | "reverseContinue" | "goto" | "restartFrame" | "restart" | "disconnect" | "terminate") {
-                self.symbolic.revision += 1;
+                self.symbolic.invalidate();
             }
             if command == "restart" {
                 self.symbolic.bindings = None;
@@ -376,6 +386,7 @@ impl Session {
 
     /// The adapter is gone: every request still waiting fails (rawDebugSession.ts `cancelPendingRequests`).
     pub fn cancel_pending(&mut self) {
+        self.symbolic.invalidate();
         for (_, reply) in self.pending.drain() {
             let _ = reply.send(Err(json!({ "message": "Debug adapter process has terminated unexpectedly" })));
         }
@@ -416,6 +427,7 @@ impl Session {
     /// `continued` event or a step: the thread (or all) runs again and forgets its frames.
     pub fn continue_threads(&mut self, thread_id: Option<i64>) {
         self.repl_references_from = next_repl_id();
+        self.symbolic.invalidate();
         self.symbolic.stop += 1;
         self.symbolic.paused = false;
         for thread in self.threads.iter_mut().filter(|thread| thread_id.is_none_or(|id| id == thread.id)) {
