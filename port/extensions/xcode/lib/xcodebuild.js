@@ -134,8 +134,15 @@ function destinationSpecifier(destination) {
 	return `id=${id}`;
 }
 
-function selectionArgs({ container, scheme, configuration, destination }) {
-	return [...containerArgs(container), '-scheme', scheme, '-configuration', configuration, '-destination', destinationSpecifier(destination)];
+function selectionArgs({ container, scheme, configuration, destination }, extra = []) {
+	let specifier = destinationSpecifier(destination);
+	// Xcode lists both native and Rosetta destinations for the same Mac, even with a variant and device ID.
+	if (isMac(destination) && !extra.includes('-arch')) {
+		const configured = extra.findLast(arg => arg.startsWith('ARCHS='))?.slice('ARCHS='.length).trim();
+		const arch = configured ?? (process.arch === 'x64' ? 'x86_64' : process.arch);
+		if (arch === 'arm64' || arch === 'x86_64') specifier += ',arch=' + arch;
+	}
+	return [...containerArgs(container), '-scheme', scheme, '-configuration', configuration, '-destination', specifier];
 }
 
 function buildArgs({ derivedDataPath, ...selection }) {

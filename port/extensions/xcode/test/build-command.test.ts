@@ -149,3 +149,19 @@ test('a direct Catalyst build tells the index bridge which Mac SDK variant was b
 	await commands.build(env);
 	expect(updates).toMatchObject([{ sdk: 'macosx', catalyst: true, shouldClean: false }]);
 });
+
+test('My Mac uses a concrete host architecture without narrowing custom or universal builds', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'macOS', id: 'macOS' };
+	await commands.build(env);
+	const host = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+	expect(calls[0].args[7]).toBe('platform=macOS,arch=' + host);
+	const other = host === 'arm64' ? 'x86_64' : 'arm64';
+	state.config['sweetpad.build.arch'] = other;
+	await commands.clean(env);
+	expect(calls[1].args[7]).toBe('platform=macOS,arch=' + other);
+	expect(calls[1].args).toContain('ARCHS=' + other);
+	state.config['sweetpad.build.args'] = ['ARCHS=arm64 x86_64'];
+	await commands.build(env);
+	expect(calls[2].args[7]).toBe('platform=macOS');
+	expect(calls[2].args).toContain('ARCHS=arm64 x86_64');
+});

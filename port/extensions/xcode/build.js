@@ -61,7 +61,7 @@ async function perform(env, action) {
 		if (signal.aborted || !current()) return;
 		const target = { ...selection, container };
 		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
-		const args = [...selectionArgs(target), ...extra, ...flags, action];
+		const args = [...selectionArgs(target, extra), ...extra, ...flags, action];
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);
 		const result = await ui.waitForBuilds(env, options => current() ? exec.run(ui.tool('xcodebuild'), args, options) : { code: null, aborted: true }, {

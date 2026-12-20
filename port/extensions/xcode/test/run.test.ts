@@ -305,7 +305,7 @@ test('Run on Mac passes arguments directly to the executable, keeps private opti
 	exec.run = async (file: string, args: string[], options: any) => {
 		ran.push(file);
 		if (args.includes('build')) {
-			expect(args).toContain('platform=macOS');
+			expect(args).toContain('platform=macOS,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64'));
 			return capture();
 		}
 		expect(args).toEqual(['--region', 'Private Region']);
@@ -327,7 +327,8 @@ test('a Catalyst build and clean select the variant without handing it to SweetP
 	await commands.build(env);
 	await commands.clean(env);
 	expect(state.messages).toEqual([]);
-	expect(calls.filter(c => c.args.includes('platform=macOS,variant=Mac Catalyst')).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
+	const destination = 'platform=macOS,variant=Mac Catalyst,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64');
+	expect(calls.filter(c => c.args.includes(destination)).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
 	expect(state.executed).toEqual([]);
 });
 
