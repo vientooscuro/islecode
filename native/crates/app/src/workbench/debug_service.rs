@@ -419,8 +419,10 @@ impl Workbench {
         }
         if send_to_sessions && !change.session_only {
             let ids: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
+            // A newly created object can reuse the same id and settings but has no verification data.
+            let added_function = self.debug.model.function_breakpoints.iter().any(|bp| bp.base.enabled && change.added.contains(&bp.base.id));
             for id in ids {
-                self.send_all_breakpoints(&id, &change.removed_uris, cx);
+                self.sync_breakpoints(&id, &change.removed_uris, added_function, cx);
             }
         }
         self.update_breakpoints_hint(cx);
@@ -667,6 +669,10 @@ impl Workbench {
     /// debugService.ts `sendAllBreakpoints` for one session: sources per file, then functions, data and exceptions.
     /// `cleared` files are sent too, with no breakpoints once their last one is gone.
     pub(crate) fn send_all_breakpoints(&mut self, session_id: &str, cleared: &[String], cx: &mut Context<Self>) -> Vec<Reply> {
+        self.sync_breakpoints(session_id, cleared, true, cx)
+    }
+
+    fn sync_breakpoints(&mut self, session_id: &str, cleared: &[String], force_functions: bool, cx: &mut Context<Self>) -> Vec<Reply> {
         let Some(session) = self.debug.session(session_id) else { return Vec::new() };
         if session.no_debug() || !session.initialized {
             return Vec::new();
@@ -685,9 +691,18 @@ impl Workbench {
             replies.push(self.send_breakpoints(session_id, &uri, false, cx));
         }
         if capabilities["supportsFunctionBreakpoints"] == true {
-            let breakpoints: Vec<Value> = self.debug.model.function_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).map(|breakpoint| symbolic::for_adapter(breakpoint, lldb)).collect();
-            let ids: Vec<String> = self.debug.model.function_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).map(|breakpoint| breakpoint.base.id.clone()).collect();
-            replies.push(self.send_breakpoint_request(session_id, "setFunctionBreakpoints", json!({ "breakpoints": breakpoints }), ids, cx));
+            // debugService.ts addBreakpoints/removeBreakpoints update only source breakpoints.
+            // Reinstalling unchanged functions in LLDB would reset both native and local hit counts.
+            let enabled = self.debug.model.function_breakpoints.iter().filter(|bp| activated && bp.base.enabled);
+            let bindings = lldb.then(|| enabled.clone().map(session::FunctionBinding::from).collect::<Vec<_>>());
+            let current = self.debug.session(session_id).and_then(|session| session.symbolic.bindings.as_ref());
+            if !lldb || force_functions || bindings.as_ref() != current {
+                let (breakpoints, ids): (Vec<_>, _) = enabled.map(|bp| (symbolic::for_adapter(bp, lldb), bp.base.id.clone())).unzip();
+                replies.push(self.send_breakpoint_request(session_id, "setFunctionBreakpoints", json!({ "breakpoints": breakpoints }), ids, cx));
+                if let Some(session) = self.debug.session_mut(session_id).filter(|_| lldb) {
+                    session.symbolic.bindings = bindings;
+                }
+            }
         }
         if capabilities["supportsDataBreakpoints"] == true {
             let enabled: Vec<&DataBreakpoint> = self.debug.model.data_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).collect();
@@ -773,9 +788,10 @@ impl Workbench {
         let session_id = session_id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = reply.await.unwrap_or(Err(Value::Null));
-            if let Ok(body) = &result {
-                let complete = body["breakpoints"].as_array().is_some_and(|rows| rows.len() == ids.len());
-                let answered: Vec<(String, Value)> = ids.into_iter().zip(body["breakpoints"].as_array().cloned().unwrap_or_default()).collect();
+            if result.is_ok() || functions.is_some() {
+                let rows = result.as_ref().ok().and_then(|body| body["breakpoints"].as_array());
+                let complete = rows.is_some_and(|rows| rows.len() == ids.len());
+                let answered: Vec<(String, Value)> = ids.into_iter().zip(rows.cloned().unwrap_or_default()).collect();
                 let _ = this.update(cx, |workbench, cx| {
                     let Some(session) = workbench.debug.session_mut(&session_id) else { return };
                     if let Some((handle, sent)) = functions {
@@ -784,6 +800,8 @@ impl Workbench {
                         }
                         if complete {
                             session.symbolic.functions_bound = sent;
+                        } else {
+                            session.symbolic.bindings = None;
                         }
                     }
                     let capabilities = session.capabilities.clone();

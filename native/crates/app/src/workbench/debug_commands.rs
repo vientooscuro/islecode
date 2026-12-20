@@ -180,10 +180,6 @@ impl Workbench {
         self.commands.register("workbench.debug.viewlet.action.toggleBreakpointsActivatedAction", |workbench, _, _, cx| {
             workbench.debug.model.breakpoints_activated = !workbench.debug.model.breakpoints_activated;
             workbench.breakpoints_changed(crate::debug::BreakpointsChange::default(), true, cx);
-            let ids: Vec<String> = workbench.debug.sessions.iter().map(|session| session.id.clone()).collect();
-            for id in ids {
-                workbench.send_all_breakpoints(&id, &[], cx);
-            }
             Outcome::done()
         });
         self.commands.register("workbench.debug.viewlet.action.addFunctionBreakpointAction", |workbench, _, _, cx| {
