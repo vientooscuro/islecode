@@ -49,6 +49,7 @@ class PreviewSession extends EventEmitter {
 		this.lastShow = undefined;
 		this.paused = false;
 		this.busy = Promise.resolve();
+		this.mode = 'host';
 	}
 
 	status(text) {
@@ -129,7 +130,7 @@ class PreviewSession extends EventEmitter {
 		channel.on('disconnected', () => channel === this.channel && this.onDisconnected());
 		this.state = 'launching';
 		this.status('Starting the app...');
-		const env = build.launchEnvironment({ dylib: this.dylib, mode: 'host', socketPath, token, crashPath: this.crashPath });
+		const env = build.launchEnvironment({ dylib: this.dylib, mode: this.mode, socketPath, token, crashPath: this.crashPath });
 		const launch = await capture(build.launchArgs({ udid, bundleId: this.app.bundleId, stderrPath: this.stderrPath }), { env: { ...process.env, ...env } });
 		if (launch.code !== 0) {
 			throw new Error(`Could not launch the app: ${(launch.stderr || launch.stdout).trim().split('\n')[0]}`);
