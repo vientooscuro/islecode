@@ -105,6 +105,7 @@
 			update: () => {
 				const needle = filterText[kind].toLowerCase();
 				shown = items().filter(item => !needle || item.name.toLowerCase().includes(needle));
+				list.element.style.height = `${Math.min(360, shown.length * ROW + 40)}px`;
 				list.setCount(shown.length);
 				list.refresh();
 			},

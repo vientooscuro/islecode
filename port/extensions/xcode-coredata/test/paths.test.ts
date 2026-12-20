@@ -32,3 +32,33 @@ test('names and types from a model file cannot break out of the generated code',
 	expect(text).toContain('var tags: NSObject?');
 	expect(text).not.toContain('evil');
 });
+
+import { checkWritePath } from '../lib/paths.js';
+import { lstatSync, writeFileSync } from 'node:fs';
+
+test('a write target is refused when any component below the workspace is a symlink, a dangling one included', async () => {
+	const dir = realpathSync(mkdtempSync(join(process.env.TMPDIR ?? '/tmp', 'coredata-write-')));
+	try {
+		const work = join(dir, 'work');
+		mkdirSync(join(work, 'real'), { recursive: true });
+		mkdirSync(join(dir, 'outside'));
+		writeFileSync(join(work, 'real/file.swift'), '');
+		symlinkSync(join(dir, 'outside'), join(work, 'dirlink'));
+		symlinkSync(join(dir, 'outside/missing.swift'), join(work, 'real/dangling.swift'));
+		symlinkSync(join(work, 'real/file.swift'), join(work, 'real/inner.swift'));
+		const ok = (file: string) => checkWritePath(file, [work]);
+		await ok(join(work, 'real/new.swift'));
+		await ok(join(work, 'real/file.swift'));
+		await expect(ok(join(work, 'real/dangling.swift'))).rejects.toThrow();
+		await expect(ok(join(work, 'real/inner.swift'))).rejects.toThrow();
+		await expect(ok(join(work, 'dirlink/new.swift'))).rejects.toThrow();
+		await expect(ok(join(work, 'real/../../outside/x'))).rejects.toThrow();
+		await expect(ok(join(dir, 'outside/x'))).rejects.toThrow();
+		await expect(ok('relative')).rejects.toThrow();
+		await expect(ok(join(work, 'real/a\0b'))).rejects.toThrow();
+		await expect(checkWritePath(join(work, 'real/x'), [])).rejects.toThrow();
+		expect(lstatSync(join(work, 'real/dangling.swift')).isSymbolicLink()).toBe(true);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

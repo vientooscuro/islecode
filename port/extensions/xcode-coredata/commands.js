@@ -78,6 +78,17 @@ async function requireInside(uri, what) {
 	}
 }
 
+/** The final paths, checked right before the edit that writes them (after any question to the person). */
+async function checkWrites(uris) {
+	const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
+	for (const uri of uris) {
+		if (uri.scheme !== 'file') {
+			throw new Error('Only files on disk are written.');
+		}
+		await lib('paths').checkWritePath(uri.fsPath, folders);
+	}
+}
+
 function requireTrust(action) {
 	if (!vscode.workspace.isTrusted) {
 		throw new Error(`${action} runs Xcode's tools or writes files, so it needs a trusted workspace.`);
@@ -160,9 +171,9 @@ async function newModel(context, arg) {
 		}
 		const files = newModelFiles(name, { language, ...(await xcodeVersions()) });
 		const change = new vscode.WorkspaceEdit();
-		for (const [relative, text] of Object.entries(files)) {
-			change.createFile(vscode.Uri.joinPath(folder, relative), { contents: encoder.encode(text), ignoreIfExists: true });
-		}
+		const targets = Object.keys(files).map(relative => vscode.Uri.joinPath(folder, relative));
+		await checkWrites(targets);
+		Object.values(files).forEach((text, index) => change.createFile(targets[index], { contents: encoder.encode(text), ignoreIfExists: true }));
 		if (!(await vscode.workspace.applyEdit(change))) {
 			throw new Error('The model could not be created.');
 		}
@@ -212,6 +223,7 @@ async function addVersion(context, arg) {
 		const name = `${typed}.xcdatamodel`;
 		const text = (await vscode.workspace.openTextDocument(uri)).getText();
 		const change = new vscode.WorkspaceEdit();
+		await checkWrites([vscode.Uri.joinPath(models, name, 'contents'), vscode.Uri.joinPath(models, '.xccurrentversion')]);
 		change.createFile(vscode.Uri.joinPath(models, name, 'contents'), { contents: encoder.encode(text), ignoreIfExists: false });
 		if (!(await exists(vscode.Uri.joinPath(models, '.xccurrentversion')))) {
 			change.createFile(vscode.Uri.joinPath(models, '.xccurrentversion'), { contents: encoder.encode(versions.withCurrentVersion('', info.current)), ignoreIfExists: true });
@@ -240,6 +252,7 @@ async function setCurrentVersion(context, arg) {
 		requireTrust('Changing the current version');
 		await requireInside(models, 'The model folder');
 		const file = vscode.Uri.joinPath(models, '.xccurrentversion');
+		await checkWrites([file]);
 		const change = new vscode.WorkspaceEdit();
 		if (await exists(file)) {
 			const document = await vscode.workspace.openTextDocument(file);
@@ -358,6 +371,12 @@ async function generateSubclasses(context, arg) {
 		}
 		const change = new vscode.WorkspaceEdit();
 		const written = [];
+		for (const file of files) {
+			if (!/^[A-Za-z0-9_]+\+CoreData(Class|Properties)\.(swift|h|m)$/.test(file.name)) {
+				throw new Error('A generated file name is not one checked segment.');
+			}
+		}
+		await checkWrites(files.filter(file => !handWritten.includes(file.name)).map(file => vscode.Uri.joinPath(target, file.name)));
 		for (const file of files) {
 			if (handWritten.includes(file.name)) {
 				continue; // a class file may hold the person's code: never replaced
