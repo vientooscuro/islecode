@@ -79,3 +79,25 @@ fn workspace_folders_sent_by_the_workbench_become_the_sessions_search_folders() 
     exthost::main_thread::MainThread::flush(&mut main_thread, &mut session);
     assert_eq!(session.workspace.as_ref().unwrap().file_folders(), [root]);
 }
+
+/// textModelResolverService.ts `doCreateReferencedObject`: a file system provider of the scheme comes before its content
+/// providers, so such a document keeps the provider's writability.
+#[test]
+fn a_file_system_provider_comes_before_a_content_provider_of_its_scheme() {
+    let file = std::env::temp_dir().join(format!("provider-order-{}", std::process::id()));
+    std::fs::write(&file, b"from the file system").unwrap();
+    let (host, peer) = ExtensionHost::silent(Inbox::default());
+    // No host answers: asking the content provider fails at once.
+    drop(peer);
+    let mut session = Session::new(host);
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), std::env::temp_dir().join("User"), None)));
+    session.files = Some(exthost::main_thread_files::MainThreadFiles::new(&Default::default(), &[], settings, Inbox::default().waker(), std::sync::Arc::new(|_| {})));
+    let (sender, messages) = std::sync::mpsc::channel();
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(std::env::temp_dir(), "1.148.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    let mut main_thread = WorkbenchMainThread { requests: futures::channel::mpsc::unbounded().0, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+    main_thread.content_providers.register(json!(1), files::user_data::SCHEME.into());
+    let mut content = crate::host_sync::HostSync::new(sender).call("workbench", "resolveTextContent", vec![crate::editor::uri_value(files::user_data::SCHEME, &file)]);
+    exthost::main_thread::MainThread::flush(&mut main_thread, &mut session);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(content.try_recv().unwrap(), Some(Ok(json!(b"from the file system".to_vec()))));
+}

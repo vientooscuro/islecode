@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::host_requests::uri_parts;
-use crate::editor::on_disk;
+use crate::editor::{OpenError, TextDocument, on_disk};
 use crate::notebook::CELL_SCHEME;
 
 /// Handles and schemes, newest first.
@@ -39,36 +39,110 @@ impl ContentProviders {
 
 impl Workbench {
     /// `createModelReference` of a resource no model holds: its text comes from the content or file system provider the
-    /// extension host has for its scheme. `None` when a model holds it or the workbench reads its scheme itself.
+    /// extension host has for its scheme. `None` when a model holds it or the workbench reads its scheme itself; an error
+    /// placeholder is no model, and takes the text once there is one.
     pub(super) fn resolve_text_model(&mut self, resource: &Value, cx: &mut Context<Self>) -> Option<Task<Result<(), Value>>> {
         let (scheme, path) = uri_parts(resource).ok()?;
-        if on_disk(scheme) || matches!(scheme, "untitled" | "command" | LAYOUT_SETTINGS_SCHEME | CELL_SCHEME) || self.editors.model(scheme, &path).is_some() {
+        if on_disk(scheme) || matches!(scheme, "untitled" | "command" | LAYOUT_SETTINGS_SCHEME | CELL_SCHEME) || self.editors.model(scheme, &path).is_some_and(|model| model.document().open_error.is_none()) {
             return None;
         }
         let content = self.host.call("workbench", "resolveTextContent", vec![resource.clone()]);
         let resource = resource.clone();
         Some(cx.spawn(async move |workbench, cx| {
             let content = content.await.unwrap_or_else(|_| Err(serialized_error("Canceled")))?;
-            workbench.update(cx, |workbench, cx| workbench.try_open_document(&resource, &Value::Null, &content, false, cx)).unwrap_or_else(|_| Err(serialized_error("Canceled"))).map(drop)
+            workbench
+                .update(cx, |workbench, cx| {
+                    workbench.fill_error_placeholder(&resource, &content, cx);
+                    workbench.try_open_document(&resource, &Value::Null, &content, false, cx)
+                })
+                .unwrap_or_else(|_| Err(serialized_error("Canceled")))
+                .map(drop)
         }))
     }
 
-    /// codeEditorService.ts `openCodeEditor`: the resource's model resolved, then shown with `options`; `then` hears
-    /// whether it was, at once when there was nothing to resolve.
+    /// The placeholder `open_error_placeholder` left for `resource` becomes the model of `content`.
+    fn fill_error_placeholder(&mut self, resource: &Value, content: &Value, cx: &mut Context<Self>) {
+        let Ok((scheme, path)) = uri_parts(resource) else { return };
+        if self.editors.model(scheme, &path).is_none_or(|model| model.document().open_error.is_none()) {
+            return;
+        }
+        let document = {
+            let settings = self.settings.lock().unwrap();
+            match content {
+                Value::String(text) => TextDocument::from_text(scheme, &path, text, "utf8".into(), None, &self.languages, &settings),
+                content => TextDocument::from_bytes(scheme, &path, &serde_json::from_value::<Vec<u8>>(content.clone()).unwrap_or_default(), None, &self.languages, &settings),
+            }
+        };
+        let settings = self.settings.clone();
+        let model = self.editors.model_mut(scheme, &path).expect("checked above");
+        model.set_language(&document.language_id, &self.languages, &settings.lock().unwrap());
+        let mut text_model = model.text_model_mut();
+        text_model.content_provided = content.is_string();
+        text_model.document.encoding = document.encoding;
+        text_model.document.open_error = None;
+        drop(text_model);
+        // The host gets the document, which it had not for the placeholder, before its text changes.
+        self.editors_changed(cx);
+        self.update_model(scheme, &path, &document.lines.join(document.eol), true, cx);
+        self.editors.model_mut(scheme, &path).expect("checked above").set_indentation(document.indentation);
+        cx.notify();
+    }
+
+    /// editorPanes.ts `openEditor`: an editor that fails to open is the ErrorPlaceholderEditor, in the place `options`
+    /// asks for. Answers whether it opened.
+    pub(super) fn open_error_placeholder(&mut self, resource: &Value, options: &Value, error: &Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        eprintln!("[editor] {}", error["message"].as_str().unwrap_or_default());
+        let Ok((scheme, path)) = uri_parts(resource) else { return false };
+        // shortcut: a folder opens nothing, upgrade when the placeholder has textFileEditor.ts `fileIsDirectory`'s message
+        // with Open Folder and Reveal Folder.
+        if on_disk(scheme) && path.is_dir() {
+            return false;
+        }
+        if self.editors.model(scheme, &path).is_none() {
+            let document = match on_disk(scheme) {
+                // textFileEditor.ts `handleSetInputError` tells why a file does not open.
+                true => self.read_file_editor_document(scheme, &path, false, false),
+                false => TextDocument { open_error: Some(OpenError::Failed), ..TextDocument::from_text(scheme, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()) },
+            };
+            let index = self.editors.open_model(document);
+            self.editors.models[index].text_model_mut().content_provided = !on_disk(scheme);
+        }
+        let mut options = options.clone();
+        if let Some(options) = options.as_object_mut() {
+            options.remove("selection");
+        }
+        self.try_show_text_document(resource, &options, window, cx).is_ok()
+    }
+
+    /// The placeholder's Try Again: `group.openEditor(input)`.
+    pub(super) fn retry_text_model(&mut self, resource: &Value, cx: &mut Context<Self>) {
+        if let Some(model) = self.resolve_text_model(resource, cx) {
+            model.detach();
+        }
+    }
+
+    /// codeEditorService.ts `openCodeEditor`: the resource's model resolved, then shown with `options`, or the error
+    /// placeholder when that fails; `then` hears whether it was, at once when there was nothing to resolve.
     pub(super) fn open_code_editor(&mut self, resource: &Value, options: Value, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
         let Some(model) = self.resolve_text_model(resource, cx) else {
-            let shown = self.try_show_text_document(resource, &options, window, cx).is_ok();
-            return then(self, shown, window, cx);
+            let shown = self.try_show_text_document(resource, &options, window, cx);
+            if let Err(error) = &shown {
+                self.open_error_placeholder(resource, &options, error, window, cx);
+            }
+            return then(self, shown.is_ok(), window, cx);
         };
         let resource = resource.clone();
         cx.spawn_in(window, async move |workbench, cx| {
             let resolved = model.await;
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                let shown = resolved.and_then(|()| workbench.try_show_text_document(&resource, &options, window, cx));
-                if let Err(error) = &shown {
-                    workbench.notify_error(error["message"].as_str().unwrap_or_default().to_owned());
-                }
-                then(workbench, shown.is_ok(), window, cx);
+                let shown = match resolved {
+                    Ok(()) => workbench.try_show_text_document(&resource, &options, window, cx).is_ok(),
+                    Err(error) => {
+                        workbench.open_error_placeholder(&resource, &options, &error, window, cx);
+                        false
+                    }
+                };
+                then(workbench, shown, window, cx);
             });
         })
         .detach();

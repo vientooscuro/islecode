@@ -139,7 +139,7 @@ impl Workbench {
                 let editor = &self.editors.editors[index];
                 let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
                 context.insert("dirtyEditorFocusedInOpenEditors".into(), json!(self.editor_shows_dirty(editor)));
-                context.insert("readonlyEditorFocusedInOpenEditors".into(), json!(self.readonly(&scheme, &path).is_some()));
+                context.insert("readonlyEditorFocusedInOpenEditors".into(), json!(self.readonly(&scheme, &path).is_some_and(|readonly| readonly != super::readonly::Readonly::Editor)));
                 context.insert("resource".into(), json!(crate::editor::uri_string(&scheme, &path)));
                 context.insert("resourceScheme".into(), json!(scheme));
                 context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));

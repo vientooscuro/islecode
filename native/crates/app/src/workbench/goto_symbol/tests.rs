@@ -313,18 +313,86 @@ fn a_definition_in_a_content_provider_s_document_opens_once_its_text_arrives(cx:
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A provider that fails leaves the editor where it was and says why.
+/// editorPanes.ts `openEditor`: an error opens the ErrorPlaceholderEditor in the place of the editor. Its Try Again, and
+/// going to the definition again, ask the provider once more.
 #[gpui::test]
-fn a_definition_whose_content_provider_fails_shows_the_error(cx: &mut TestAppContext) {
+fn a_definition_whose_content_provider_fails_opens_the_error_placeholder(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "provider-fails", "view\n");
+    let shown = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.notifications.model.items.is_empty());
+            let editor = workbench.editors.active().unwrap();
+            (editor.document().uri_string(), editor.document().open_error.clone(), editor.document().lines.join("\n"), editor.is_dirty())
+        })
+    };
+    let failed = (GENERATED_URI.to_owned(), Some(crate::editor::OpenError::Failed), String::new(), false);
     run(&workbench, cx, "editor.action.revealDefinition");
     answer(&receiver, "$provideDefinition", json!([generated("UIKit", 2)]), cx);
     provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(shown(cx), failed);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 2);
+
+    let retry = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
+        cx.run_until_parked();
+    };
+    retry(cx);
+    provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(shown(cx), failed);
+    retry(cx);
+    provide_text(&receiver, Ok(json!("import Foundation\nopen class View {}\n")), cx);
+    assert_eq!(shown(cx), (GENERATED_URI.to_owned(), None, "import Foundation\nopen class View {}\n".to_owned(), false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The placeholder is no model the next Go to Definition can use.
+#[gpui::test]
+fn going_to_a_definition_again_replaces_its_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-recovers", "view\n");
+    for text in [Err(json!({ "message": "no interface" })), Ok(json!("import Foundation\nopen class View {}\n"))] {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+        run(&workbench, cx, "editor.action.revealDefinition");
+        answer(&receiver, "$provideDefinition", json!([generated("UIKit", 2)]), cx);
+        provide_text(&receiver, text, cx);
+    }
     workbench.read_with(cx, |workbench, _| {
-        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("a.txt"));
-        let messages: Vec<_> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
-        assert_eq!(messages, ["no interface"]);
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!((editor.document().uri_string().as_str(), editor.document().open_error.clone()), (GENERATED_URI, None));
+        assert_eq!(editor.selection().head, Position::new(1, 11));
+        assert_eq!(workbench.editors.editors.len(), 2);
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// extHostApiCommands.ts `vscode.open` reaches the same editor panes, so the command resolves with the placeholder shown.
+#[gpui::test]
+fn vscode_open_of_a_failing_content_provider_opens_the_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-open-fails", "view\n");
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![generated("UIKit", 1)["uri"].clone()], window, cx));
+    let Outcome::Pending(mut opened) = outcome else { panic!("the open waits for the provider") };
+    provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(opened.try_recv().unwrap(), Some(Ok(Value::Null)));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(crate::editor::OpenError::Failed)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same error placeholder for a file that cannot be read, whose reason textFileEditor.ts `handleSetInputError` tells.
+#[gpui::test]
+fn a_definition_in_a_missing_file_opens_the_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "missing-file", "foo\n");
+    let shown = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let document = workbench.editors.active().unwrap().document();
+            (document.name(), document.open_error.clone())
+        })
+    };
+    let target = |name: &str| json!({ "uri": exthost::scan::file_uri(&dir.join(name)), "range": { "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 2 } });
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([target("gone.txt")]), cx);
+    assert_eq!(shown(cx), ("gone.txt".to_owned(), Some(crate::editor::OpenError::NotFound)));
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![target("lost.txt")["uri"].clone()], window, cx));
+    assert!(matches!(outcome, Outcome::Ready(Ok(Value::Null))));
+    assert_eq!(shown(cx), ("lost.txt".to_owned(), Some(crate::editor::OpenError::NotFound)));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

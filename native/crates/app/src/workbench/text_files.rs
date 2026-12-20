@@ -285,6 +285,10 @@ impl Workbench {
             let _ = sender.send(true);
             return receiver;
         }
+        // textResourceEditorInput.ts `save`: without a file system provider only Save As can write it.
+        if model.text_model().content_provided {
+            return self.save_as(scheme, path, options, cx);
+        }
         // textFileEditorModel.ts `doSave`: the edits so far undo as one step back to the saved text.
         model.push_undo_stop();
         if self.readonly(&scheme, &path).is_some() {

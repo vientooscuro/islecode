@@ -159,7 +159,8 @@ impl Workbench {
         let Some(editor) = self.editors.active() else {
             return self.show_no_editor_pick(window, cx);
         };
-        if self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
+        // `activeEditor.isReadonly()` is the input's: a content provider's is not read-only.
+        if !editor.text_model().content_provided && self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
             return self.show_label_pick(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#noWritableCodeEditor"), NOT_WRITABLE), window, cx);
         }
         let mut rows: Vec<(Entry, StatusPick)> = INDENTATION_ACTIONS.iter().map(|(id, label, key)| (Entry::Item(label_item(&crate::nls::localize_key(Some(key), label))), StatusPick::Command(id))).collect();
@@ -199,7 +200,8 @@ impl Workbench {
         let Some(editor) = self.editors.active() else {
             return self.show_no_editor_pick(window, cx);
         };
-        if self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
+        // `activeEditor.isReadonly()` is the input's: a content provider's is not read-only.
+        if !editor.text_model().content_provided && self.readonly(&editor.document().scheme, &editor.document().path).is_some() {
             return self.show_label_pick(&crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorStatus#noWritableCodeEditor"), NOT_WRITABLE), window, cx);
         }
         let selected = if editor.document().eol == "\n" { 0 } else { 1 };
