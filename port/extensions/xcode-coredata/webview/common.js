@@ -33,6 +33,8 @@
 	};
 	CD.send = message => vscode.postMessage(message);
 
+	// The entities of a model arrive in chunks after `init`: nothing draws before all are in.
+	CD.loaded = () => Boolean(CD.state.meta) && CD.state.entities.size === CD.state.order.length;
 	CD.entity = name => CD.state.entities.get(name);
 	CD.classOf = represented => (represented ?? '').slice((represented ?? '').indexOf('.') + 1);
 	CD.moduleOf = represented => {

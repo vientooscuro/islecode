@@ -60,7 +60,7 @@
 
 	function render() {
 		frame = 0;
-		if (!built || !state.meta) return;
+		if (!built || !CD.loaded()) return;
 		els.count.textContent = `${state.order.length} ${state.order.length === 1 ? 'entity' : 'entities'}`;
 		if (state.view === 'table') CD.table.update();
 		else CD.graph.update();
@@ -84,13 +84,13 @@
 		if (!message || typeof message.type !== 'string') return;
 		switch (message.type) {
 			case 'init':
-				if (!built) build();
-				els.error.hidden = true;
 				state.schema = message.schema;
 				state.meta = message.meta;
 				state.order = message.order;
 				state.entities = new Map();
 				state.diagnostics = message.diagnostics ?? [];
+				if (!built) build();
+				els.error.hidden = true;
 				els.main.hidden = false;
 				break;
 			case 'entities':

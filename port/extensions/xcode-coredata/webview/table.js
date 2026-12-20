@@ -423,7 +423,7 @@
 		const item = shown[index];
 		const count = item.type === 'entity' ? CD.issuesOf(item.id).length : 0;
 		const row = h('div', { class: `side-row${isSelected(item) ? ' selected' : ''}${item.type === 'special' ? ' special' : ''}`, role: 'option', 'aria-selected': isSelected(item), tabindex: isSelected(item) ? 0 : -1, 'data-cell': `side:${item.type}:${item.id}` },
-			h('span', { class: 'side-label', text: item.label }), count ? h('span', { class: 'issue error', text: String(count), title: `${count} message${count === 1 ? '' : 's'} from momc` }) : undefined);
+			h('span', { class: 'side-label', text: item.label }), count ? h('span', { class: 'side-count', text: String(count), title: `${count} message${count === 1 ? '' : 's'} from momc` }) : undefined);
 		row.addEventListener('click', () => select(item));
 		row.addEventListener('keydown', event => {
 			if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(item); }
@@ -483,7 +483,7 @@
 			container.append(view.root);
 		},
 		update(options = {}) {
-			if (!view.root) return;
+			if (!view.root || !CD.loaded()) return;
 			shown = items();
 			if (state.selected?.type === 'entity' && !CD.entity(state.selected.id)) state.selected = state.order.length ? { type: 'entity', id: state.order[0] } : { type: 'special', id: 'model' };
 			if (!state.selected) state.selected = state.order.length ? { type: 'entity', id: state.order[0] } : { type: 'special', id: 'model' };

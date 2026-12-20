@@ -93,20 +93,41 @@
 	function drawLines() {
 		view.lines.replaceChildren();
 		const parts = [];
-		for (const line of relationLines()) {
-			const a = view.rects.get(line.from);
-			const b = view.rects.get(line.to);
-			if (line.from === line.to) {
-				const x = a.x + a.w;
-				const y = a.y + a.h / 2;
-				view.lines.append(svg('path', { class: 'rel', d: `M ${x} ${y - 12} h 28 v 24 h -28`, fill: 'none' }), svg('text', { class: 'card', x: x + 4, y: y - 14, text: line.label }), ...(line.backLabel ? [svg('text', { class: 'card', x: x + 4, y: y + 22, text: line.backLabel })] : []));
-				continue;
-			}
-			const p = edgePoint(a, center(b));
-			const q = edgePoint(b, center(a));
-			const node = svg('line', { class: 'rel', x1: p.x, y1: p.y, x2: q.x, y2: q.y });
-			const tip = svg('title', { text: line.title });
-			parts.push(node, tip, label(q, p, line.label), ...(line.backLabel ? [label(p, q, line.backLabel)] : []));
+		const detail = view.scale >= DETAIL_SCALE;
+		const lines = relationLines();
+		// Several relationships between one pair of entities run side by side, not on top of each other.
+		const groups = new Map();
+		for (const line of lines) {
+			const key = [line.from, line.to].sort().join('\u0000');
+			groups.set(key, [...(groups.get(key) ?? []), line]);
+		}
+		for (const group of groups.values()) {
+			group.forEach((line, index) => {
+				const a = view.rects.get(line.from);
+				const b = view.rects.get(line.to);
+				if (line.from === line.to) {
+					const x = a.x + a.w;
+					const y = a.y + a.h / 2 + index * 30;
+					view.lines.append(svg('path', { class: 'rel', d: `M ${x} ${y - 12} h 28 v 24 h -28`, fill: 'none' }, svg('title', { text: line.title })));
+					if (detail) view.lines.append(svg('text', { class: 'card', x: x + 4, y: y - 14, text: line.label }), ...(line.backLabel ? [svg('text', { class: 'card', x: x + 4, y: y + 22, text: line.backLabel })] : []));
+					return;
+				}
+				const shift = (index - (group.length - 1) / 2) * 16;
+				const ca = center(a);
+				const cb = center(b);
+				const length = Math.hypot(cb.x - ca.x, cb.y - ca.y) || 1;
+				const nx = -(cb.y - ca.y) / length;
+				const ny = (cb.x - ca.x) / length;
+				const sa = { x: ca.x + nx * shift, y: ca.y + ny * shift };
+				const sb = { x: cb.x + nx * shift, y: cb.y + ny * shift };
+				const p = edgePoint(a, sb);
+				const q = edgePoint(b, sa);
+				parts.push(svg('line', { class: 'rel', x1: p.x, y1: p.y, x2: q.x, y2: q.y }, svg('title', { text: line.title })));
+				if (detail) {
+					parts.push(label(q, p, line.label), ...(line.backLabel ? [label(p, q, line.backLabel)] : []));
+					if (view.scale >= 0.9) parts.push(svg('text', { class: 'card name', x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 3, 'text-anchor': 'middle', text: line.title.split(' / ')[0].split('.')[1] }));
+				}
+			});
 		}
 		for (const name of state.order) {
 			const parent = CD.entity(name)?.attrs.parentEntity;
@@ -147,7 +168,7 @@
 			const issues = CD.issuesOf(name);
 			const dim = filter && !name.toLowerCase().includes(filter);
 			const node = svg('g', { class: `box${state.selected?.id === name && state.selected.type === 'entity' ? ' selected' : ''}${dim ? ' dim' : ''}${entity.attrs.isAbstract === 'YES' ? ' abstract' : ''}`, transform: `translate(${rect.x} ${rect.y})`, tabindex: view.focus === name || (!view.focus && name === state.order[0]) ? 0 : -1, role: 'button', 'data-entity': name, 'aria-label': `Entity ${name}, ${entity.attributes.length} attributes, ${entity.relationships.length} relationships${entity.attrs.parentEntity ? `, inherits ${entity.attrs.parentEntity}` : ''}. Enter opens it in the table.` });
-			node.append(svg('rect', { class: 'frame', width: rect.w, height: rect.h, rx: 4 }), svg('rect', { class: 'head', width: rect.w, height: HEAD, rx: 4 }), svg('text', { class: 'name', x: rect.w / 2, y: 17, 'text-anchor': 'middle', text: name }));
+			node.append(svg('rect', { class: 'frame', width: rect.w, height: rect.h, rx: 4 }), svg('rect', { class: 'head', width: rect.w, height: HEAD, rx: 4 }), svg('text', { class: 'name', x: rect.w / 2, y: 17, 'text-anchor': 'middle', text: name, ...(view.detail ? {} : { 'font-size': Math.min(10 / view.scale, (rect.w - 8) / (name.length * 0.62)) }) }));
 			if (issues.length) node.append(svg('circle', { class: issues.some(item => item.severity === 'error') ? 'dot error' : 'dot warning', cx: rect.w - 8, cy: 8, r: 4 }));
 			if (view.detail) {
 				const rows = [...entity.attributes.map(item => [item.name, item.attrs.attributeType ?? '', 'attr']), ...entity.relationships.map(item => [item.name, `${item.attrs.destinationEntity ?? '?'}`, 'rel'])];
@@ -173,6 +194,7 @@
 		if (detail !== view.detail) {
 			view.detail = detail;
 			drawBoxes();
+			drawLines();
 		}
 		view.zoomText.textContent = `${Math.round(view.scale * 100)}%`;
 	}
@@ -187,7 +209,7 @@
 		CD.persist?.();
 	}
 
-	function fit() {
+	function fit(options = {}) {
 		if (!view.rects.size) return;
 		const rects = [...view.rects.values()];
 		const minX = Math.min(...rects.map(rect => rect.x));
@@ -197,9 +219,12 @@
 		const bounds = view.svg.getBoundingClientRect();
 		const width = Math.max(bounds.width, 200);
 		const height = Math.max(bounds.height, 200);
-		view.scale = Math.min(1.2, Math.max(0.05, Math.min((width - 60) / (maxX - minX || 1), (height - 60) / (maxY - minY || 1))));
-		view.x = (width - (maxX - minX) * view.scale) / 2 - minX * view.scale;
-		view.y = (height - (maxY - minY) * view.scale) / 2 - minY * view.scale;
+		const fitScale = Math.min(1.2, Math.max(0.05, Math.min((width - 60) / (maxX - minX || 1), (height - 60) / (maxY - minY || 1))));
+		// A big model opens at a size that reads, from its top left corner; the Fit button shows all of it.
+		const first = !options.all && rects.length > 30 && fitScale < DETAIL_SCALE;
+		view.scale = first ? DETAIL_SCALE : fitScale;
+		view.x = first ? 30 - minX * view.scale : (width - (maxX - minX) * view.scale) / 2 - minX * view.scale;
+		view.y = first ? 30 - minY * view.scale : (height - (maxY - minY) * view.scale) / 2 - minY * view.scale;
 		view.detail = view.scale >= DETAIL_SCALE;
 		drawBoxes();
 		apply();
@@ -283,6 +308,17 @@
 		node.focus();
 		const rect = view.rects.get(name);
 		const bounds = view.svg.getBoundingClientRect();
+		if (view.scale < DETAIL_SCALE) {
+			view.scale = 1;
+			view.x = bounds.width / 2 - (rect.x + rect.w / 2);
+			view.y = bounds.height / 2 - (rect.y + rect.h / 2);
+			view.detail = true;
+			drawBoxes();
+			drawLines();
+			apply();
+			view.nodes.get(name)?.focus();
+			return;
+		}
 		const sx = rect.x * view.scale + view.x;
 		const sy = rect.y * view.scale + view.y;
 		if (sx < 20 || sy < 20 || sx + rect.w * view.scale > bounds.width - 20 || sy + rect.h * view.scale > bounds.height - 20) {
@@ -322,7 +358,7 @@
 		const bounds = view.svg.getBoundingClientRect();
 		if (event.key === '+' || event.key === '=') zoomAt(1.2, bounds.width / 2, bounds.height / 2);
 		else if (event.key === '-' || event.key === '_') zoomAt(1 / 1.2, bounds.width / 2, bounds.height / 2);
-		else if (event.key === '0') fit();
+		else if (event.key === '0') fit({ all: true });
 	}
 
 	CD.graph = {
@@ -359,7 +395,7 @@
 				h('button', { class: 'secondary', 'aria-label': 'Zoom Out', title: 'Zoom Out', text: '\u2212', onclick: () => zoomAt(1 / 1.25, bounds().width / 2, bounds().height / 2) }),
 				view.zoomText,
 				h('button', { class: 'secondary', 'aria-label': 'Zoom In', title: 'Zoom In', text: '+', onclick: () => zoomAt(1.25, bounds().width / 2, bounds().height / 2) }),
-				h('button', { class: 'secondary', text: 'Fit', onclick: fit }),
+				h('button', { class: 'secondary', text: 'Fit', title: 'Show the whole model', onclick: () => fit({ all: true }) }),
 				h('button', { class: 'secondary', text: 'Save Layout', title: 'Write the position of every entity that has none yet', onclick: () => {
 					const items = [...view.rects].filter(([, rect]) => !rect.placed).map(([name, rect]) => ({ name, x: rect.x, y: rect.y, width: rect.w, height: rect.h }));
 					if (items.length) send({ type: 'move', items });
@@ -369,7 +405,7 @@
 			new ResizeObserver(() => { if (!view.root.hidden && !view.fitted && view.rects.size) { view.fitted = true; fit(); } }).observe(view.svg);
 		},
 		update() {
-			if (!view.root) return;
+			if (!view.root || !CD.loaded()) return;
 			layout();
 			view.detail = view.scale >= DETAIL_SCALE;
 			drawBoxes();
