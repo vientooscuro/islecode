@@ -1,6 +1,6 @@
 'use strict';
 // Design-time UIKit controls. These are selectable illustrations, not live pickers or search inputs.
-globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark, fontStyle, embeddedView }) {
+globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accent, isDark, fontStyle, embeddedView }) {
 	const systemTitles = {
 		add: '+', edit: 'Edit', done: 'Done', cancel: 'Cancel', save: 'Save', close: '×', play: '▶', pause: 'Ⅱ', stop: '■',
 		refresh: '↻', reply: '↩', undo: '↶', redo: '↷', rewind: '◀◀', fastForward: '▶▶', more: '•••',
@@ -204,6 +204,59 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 		if (text) div.append(h('span', { text }));
 	}
 
+	// A local diagram shows the settings without requesting tiles or a location.
+	function map(div, d, look = false) {
+		const config = d.map ?? {};
+		const imagery = ['hybrid', 'imagery'].includes(config.configuration);
+		const dark = isDark();
+		const muted = config.muted;
+		const water = imagery ? '#12415c' : dark ? '#133956' : '#afdafa';
+		const land = imagery ? '#455f49' : dark ? '#2b3039' : '#f1eee8';
+		const park = imagery ? '#304d3c' : dark ? '#284439' : '#cce6be';
+		const roads = imagery ? '#dfd7c7' : dark ? '#565965' : '#fff';
+		const view = svg('svg', { viewBox: '0 0 360 280', 'aria-hidden': 'true', preserveAspectRatio: 'xMidYMid slice' });
+		const path = (d, fill, stroke = 'none', width = 0) => view.append(svg('path', { d, fill, stroke, 'stroke-width': width, 'stroke-linecap': 'round' }));
+		const layer = h('div', { class: 'cv-map', role: 'img', 'aria-label': look ? 'Look Around Preview' : 'Map Preview' }, view);
+		if (look) {
+			path('M0 0H360V280H0Z', dark ? '#30435c' : '#c1e0ef');
+			path('M0 147L48 95L88 113L142 69L201 124L276 80L360 137V280H0Z', dark ? '#3d505d' : '#86aca1');
+			path('M0 129L56 117L184 139L260 107L360 120V280H0Z', dark ? '#203a33' : '#709471');
+			path('M0 280L174 141H190L360 258V280Z', dark ? '#49494b' : '#878783');
+			path('M175 158L174 167M171 184L167 204M162 233L155 280', 'none', '#f9f1cf', 2);
+			if (d.labels) layer.append(h('span', { class: 'cv-road', text: 'Road' }));
+			if (d.navigation) path('M154 208L180 199L206 208', 'none', '#fff', 4);
+		} else {
+			path('M0 0H360V280H0Z', water);
+			path('M0 0H298Q245 40 266 90L279 117L247 129L234 110L217 127L233 163L264 151L284 179Q322 185 360 178V280H0Z', land);
+			path('M0 0H130L106 46L55 71L0 50ZM0 183L66 156L98 225L0 258ZM213 280L230 221L302 213L360 246V280Z', park);
+			if (config.realistic) path('M-10 36Q47 73 73 34T140 -10M-10 23Q39 60 64 24T121 -10M-10 205Q62 150 65 185T-10 245', 'none', '#6c996f', 2);
+			if (config.configuration !== 'imagery') {
+				path('M-4 92L244 1M0 132L245 42M0 211L211 132M127 280L286 193M37 0L142 280M102 0L200 280M170 0L213 116M0 59L88 280M76 280L256 172M0 167L251 72', 'none', roads, 4);
+				const coast = 'M246 -7Q188 50 205 119C241 238 270 182 367 200M-6 174L205 96';
+				path(coast, 'none', dark ? '#676b70' : '#dad5c9', 10);
+				path(coast, 'none', muted ? roads : dark ? '#989582' : '#fff6cc', 7);
+				if (config.showsTraffic) path('M3 171L75 144M202 99Q204 128 226 161', 'none', '#ff8245', 4);
+			}
+			if (d.location) {
+				view.append(svg('circle', { cx: 158, cy: 125, r: 24, fill: '#007aff26' }));
+				view.append(svg('circle', { cx: 158, cy: 125, r: 7, fill: '#007aff', stroke: 'white', 'stroke-width': 2 }));
+			}
+			if (d.tracking) layer.append(h('b', { text: '➤' }));
+			if (d.pitch) layer.append(h('b', { text: '3D' }));
+		}
+		if (d.points !== false && config.configuration !== 'imagery') {
+			const categories = config.filter === 'inclusion' ? config.categories : ['cafe', 'park', 'marina'].filter(key => !config.categories?.includes(key));
+			const positions = look ? [[31, 42], [68, 40]] : [[37, 27], [18, 70], [63, 60]];
+			categories.slice(0, positions.length).forEach((key, index) => {
+				const [x, y] = positions[index];
+				const title = key.replace(/([A-Z])/g, ' $1').replace(/^./, c => c.toUpperCase());
+				layer.append(h('span', { class: 'cv-poi', text: title, style: { left: x + '%', top: y + '%', opacity: muted ? '.68' : '1' } }));
+			});
+		}
+		layer.append(h('small', { text: look ? 'Look Around Preview' : 'Map Preview' }));
+		div.append(layer);
+	}
+
 	function paint(div, node, d) {
 		const tint = colorOf(d.tint, accent());
 		div.style.color = label();
@@ -267,9 +320,12 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				if (d.clear) div.style.backgroundColor = colorOf(d.clear);
 				div.append(h('span', { text: d.scene || node.cls }));
 				break;
+			case 'mapView':
+				if (d.map) map(div, d);
+				else div.append(h('span', { text: node.cls }));
+				break;
 			case 'wkWebView':
 			case 'webView':
-			case 'mapView':
 			case 'roomCaptureView':
 			case 'arView':
 			case 'arscnView':
@@ -279,5 +335,5 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				break;
 		}
 	}
-	return { paint, navigation, bar, listContent, keyboard };
+	return { paint, navigation, bar, listContent, keyboard, map };
 };

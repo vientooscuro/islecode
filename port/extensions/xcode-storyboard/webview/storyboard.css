@@ -264,6 +264,15 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-check span:first-child { display: grid; place-items: center; border: 1px solid #8e8e9388; color: white; width: 21px; height: 21px; border-radius: 5px; }
 .cv-bar .layout-warning { color: var(--warning); }
 
+.cv-map { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; font: 600 11px/1.15 -apple-system,system-ui,sans-serif; }
+.cv-map svg { position: absolute; width: 100%; height: 100%; }
+.cv-map > span, .cv-map > small, .cv-map > b { background: #ffffffe6; color: #353d49; box-shadow: 0 1px 3px #0a193326; border-radius: 5px; }
+.cv-screen.dark .cv-map > :is(span,small,b) { background: #1e242de6; color: #f7f7fa; }
+.cv-map > small { position: absolute; bottom: 7px; left: 8px; padding: 3px 5px; font-size: 10px; }
+.cv-map > b { position: relative; top: 8px; margin: 0 8px 5px auto; display: grid; place-items: center; width: 26px; height: 26px; }
+.cv-map > span { position: absolute; padding: 3px 6px; transform: translate(-50%, -50%); white-space: nowrap; }
+.cv-poi::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 4px; background: #4284d7; }
+.cv-road { left: 50%; top: 62%; }
 .cv-list-content { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; overflow: hidden; pointer-events: none; line-height: 1.2; }
 .cv-list-image { display: flex; align-items: center; justify-content: center; flex: 0 0 28px; height: 90%; }
 .cv-list-image > .cv-art { max-width: 100%; max-height: 100%; }

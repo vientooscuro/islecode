@@ -154,7 +154,7 @@
 			}
 		}
 
-		const controls = globalThis.StoryboardControls({ h, asset, colorOf, fontStyle, embeddedView, accent: TINT, label: LABEL, isDark: () => dark });
+		const controls = globalThis.StoryboardControls({ h, svg, asset, colorOf, fontStyle, embeddedView, accent: TINT, label: LABEL, isDark: () => dark });
 
 		function paintContent(div, node, d, w, hgt, safe) {
 			const text = h('div', { class: 'cv-t' });
@@ -510,6 +510,11 @@
 					div.dataset.root = 'true';
 					screen.append(div);
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);
+				}
+				if (body?.tag === 'lookAroundViewController') {
+					const surface = h('div', { class: 'cv-v', 'data-managed': 'true', 'data-id': body.id, style: rect(0, 0, w, hgt) });
+					controls.map(surface, body.draw, true);
+					screen.append(surface);
 				}
 				if (mode === 'approx') drawBars(screen, body, insets);
 				const nav = scene.objects.find(o => o.kind === 'controller' && /navigationController|tabBarController|splitViewController/.test(o.tag));

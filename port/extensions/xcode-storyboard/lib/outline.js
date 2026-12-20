@@ -141,7 +141,7 @@ function sceneOutline(doc, scene, traits) {
 				hideBottom: attr(entry.el, 'hidesBottomBarWhenPushed') === 'YES',
 			} : undefined,
 			frame: frame && [frame.x, frame.y, frame.width, frame.height],
-			draw: frame || ['navigationBar', 'tabBar', 'toolbar', 'tableViewSection', 'barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag) ? drawOf(entry) : undefined,
+			draw: frame || ['lookAroundViewController', 'navigationBar', 'tabBar', 'toolbar', 'tableViewSection', 'barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag) ? drawOf(entry) : undefined,
 			constraints: entry.constraints.map(original => {
 				const c = effectiveConstraint(original, traits);
 				return {

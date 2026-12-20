@@ -2,6 +2,7 @@
 // What the canvas needs to draw a view as Interface Builder would show it: the text, font, colors, images and the few
 // attributes that change the picture. Small plain objects; the page turns them into HTML (webview/canvas.js).
 const xml = require('./xml');
+const { mapSettings } = require('./mapkit');
 const { listContentOf } = require('./cell-fields');
 const { autoshrinkMode } = require('./text-sizing');
 const { symbolStyle } = require('./preferred-symbol');
@@ -230,6 +231,19 @@ function drawOf(entry) {
 			set('accessory', attr(el, 'accessoryType'));
 			set('content', listContentOf(el, entry.source));
 			d.cell = true;
+			break;
+		case 'mapView':
+		case 'lookAroundViewController':
+			set('map', mapSettings(el, entry.source));
+			if (entry.tag === 'lookAroundViewController') {
+				d.navigation = yes(el, 'navigationEnabled', false);
+				d.labels = yes(el, 'showsRoadLabels', false);
+			} else {
+				d.location = yes(el, 'showsUserLocation', false);
+				d.points = yes(el, 'showsPointsOfInterest', true);
+				d.tracking = yes(el, 'showsUserTrackingButton', false);
+				d.pitch = attr(el, 'pitchButtonVisibility') === 'visible';
+			}
 			break;
 		case 'colorWell':
 			set('color', keep(color(el, 'selectedColor')));
