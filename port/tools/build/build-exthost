@@ -71,3 +71,5 @@ const result = await Bun.build({
 if (!result.success) {
 	throw new AggregateError(result.logs, 'bun build out-exthost failed');
 }
+// extHostExtensionService.ts gives it to extensions that load <appRoot>/node_modules/node-pty in a checkout.
+fs.cpSync('port/node-pty', 'out-exthost/node-pty', { recursive: true, filter: source => !source.endsWith('.test.ts') });
