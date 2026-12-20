@@ -165,7 +165,7 @@ function Page() {
             own extension host on Bun.
           </p>
           <p>
-            In the classic layout, 416 of 442 covered parts match VS Code 1:1. The port leaves out
+            In the classic layout, 417 of 442 covered parts match VS Code 1:1. The port leaves out
             AI features, Microsoft services, telemetry and remote connections.
           </p>
           <p>
@@ -178,6 +178,17 @@ function Page() {
               IsleCode
             </a>
             .
+          </p>
+          <p>
+            With Xcode installed, the macOS fork supports{" "}
+            <a
+              href="https://github.com/vientooscuro/rscode#swift-and-objective-c-on-macos"
+              className="underline underline-offset-3"
+            >
+              Swift and Objective-C development
+            </a>
+            . Browse Xcode projects, edit storyboards and asset catalogs, preview SwiftUI and debug
+            apps on an iOS simulator.
           </p>
         </section>
       </main>

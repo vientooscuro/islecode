@@ -37,6 +37,17 @@ Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) 
 - **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Cmd+Shift+K) opens a preview. Source Control remains available from the Command Palette.
 - In Islands, Cmd+K outside the terminal opens Commit even with the VS Code keymap. Use the Command Palette for commands that share this chord prefix, or bind them in `keybindings.json`. With the IDEA keymap, Escape in the Source Control message box returns to the editor and keeps the draft.
 
+### Swift and Objective-C on macOS
+
+Install Xcode and an iOS Simulator runtime. The macOS bundle includes the Swift, clangd, lldb-dap and SweetPad extensions and the SweetPad CLI. Open a Swift package or the folder containing an Xcode project or workspace.
+
+- In Islands, open **Project** and choose **Xcode Project** to browse groups, targets and packages. The selector remembers your choice for that workspace. Open **Target Settings...** to edit build settings, Info.plist, signing, capabilities and package dependencies.
+- Choose a scheme and destination, then use Run or F5. On a simulator, inspect the call stack, filter variables, evaluate expressions in the LLDB console and follow the app's CPU, memory and I/O. Use **Show Preview** for SwiftUI or UIKit and **Debug View Hierarchy** to inspect a running or paused debug build.
+- Open a string catalog, asset catalog or Core Data model to edit it visually. In Storyboard and XIB files, use **Add Object**, select a component, then edit its attributes, size, traits and connections. Control-drag between views to set up a constraint or a connection. Undo works on the source document.
+- **Design** estimates UIKit layout. **Frames** shows stored rectangles. **Render** uses a simulator with standard UIKit classes. **Update Frames** writes the measured rectangles to the document. Use **Identity** > **Show in Text** to jump to the selected object's XML or **Open as Text** for the entire file.
+
+The [integration report](port/plans/swift-objc-support.md#integration-evidence) covers the tested workflows, simulator limits and checks requiring an Apple account or a physical device.
+
 ### Settings
 
 Run **Preferences: Select Keymap** to switch shortcuts. Your own `keybindings.json` takes precedence. Layout, themes, keys and variable colors have separate settings.
@@ -62,11 +73,11 @@ To restore a VS Code appearance as well, choose a color theme and a file icon th
 ## Coverage
 
 <!-- coverage:start -->
-![652 of 678 items done. 416 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![653 of 678 items done. 417 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
 The [ledger](port/ledger.md) tracks 442 parts and 236 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
-<details><summary>26 parts with open gaps · Area and milestone details</summary>
+<details><summary>25 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
@@ -74,7 +85,6 @@ Each part counts once, even when several issues describe its gaps.
 - `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
 - `platform/globalKeybindings` · 2 gaps
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
-- `workbench/contrib/files` · 2 gaps
 - `workbench/contrib/scm` · 2 gaps
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601), [#341](https://github.com/rokartur/rscode/issues/341)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
@@ -100,7 +110,7 @@ Each part counts once, even when several issues describe its gaps.
 **Parts by area**
 
 - Built-in extensions: languages, themes, Git, Markdown, npm · 89 verified, 1 with gaps, 6 left out
-- Workbench features: debug, Git, terminal, search, settings, extensions view · 67 verified, 6 with gaps, 34 left out
+- Workbench features: debug, Git, terminal, search, settings, extensions view · 68 verified, 5 with gaps, 34 left out
 - Platform services: files, configuration, keybindings, windows, updates · 62 verified, 7 with gaps, 43 left out
 - Workbench services: editors, views, layout, themes, storage · 62 verified, 5 with gaps, 30 left out
 - Extension API: the calls extensions make into the editor · 57 verified, 2 with gaps, 31 left out

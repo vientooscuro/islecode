@@ -1,6 +1,6 @@
 # Swift and Objective-C: language support and debugging
 
-Status: paused 2026-12-20, see [swift-objc-handoff.md](swift-objc-handoff.md) for the state and the next steps. Accepted by the owner, 2026-12-20, on `main` at `2756d3302f6`. Nothing in this plan is measured yet: every "check" below is the check to run, not a result.
+Accepted on 2026-12-20 at `2756d3302f6`. The tables record the original failure conditions and acceptance criteria. [Integration evidence](#integration-evidence) records what was exercised on macOS and which checks remain open. The [handoff](swift-objc-handoff.md) lists work requiring the owner.
 
 ## Goal
 
@@ -15,20 +15,20 @@ A Swift or Objective-C developer opens a project in RSCode and gets what VS Code
 
 ## Approach
 
-Support comes from the extensions VS Code users install, run unmodified in the extension host, from Open VSX. The port adds no LSP client, no DAP client and no Swift code of its own.
+The macOS package runs the extensions pinned in `port/product.json` in the upstream extension host. `port/tools/build/fetch-builtin-extensions` applies compatibility and privacy patches. The extensions own their language clients and adapters. IsleCode adds project commands, editors and local simulator helpers.
 
-| Need | Extension (Open VSX id, version seen) | What it brings |
+| Need | Extension (extension id, bundled version) | What it brings |
 |---|---|---|
-| Swift | `swiftlang.swift-vscode` 2.19.x, depends on lldb-dap | sourcekit-lsp, SwiftPM tasks, Test Explorer, `swift` debug type, toolchain picker, DocC preview |
-| Debugger | `llvm-vs-code-extensions.lldb-dap` 0.7.x | `lldb-dap` debug type for Swift, C, C++, Objective-C, Objective-C++ |
+| Swift | `swiftlang.swift-vscode` 2.18.1, depends on lldb-dap | sourcekit-lsp, SwiftPM tasks, Test Explorer, `swift` debug type, toolchain picker, DocC preview |
+| Debugger | `llvm-vs-code-extensions.lldb-dap` 0.7.20261219 | `lldb-dap` debug type for Swift, C, C++, Objective-C, Objective-C++ |
 | Objective-C | `llvm-vs-code-extensions.vscode-clangd` 0.6.0 | clangd for `objective-c` and `objective-cpp` |
-| Xcode projects (G7) | `sweetpad.sweetpad` 0.2.x | xcodebuild build and run, simulators and devices, build server for sourcekit-lsp |
-| Second debugger (regression only) | `vadimcn.vscode-lldb` 1.12.x | `lldb` debug type, reported broken in rscode#1280 |
+| Xcode projects (G7) | `sweetpad.sweetpad` 0.2.21 | xcodebuild build and run, simulators and devices, build server for sourcekit-lsp |
+| Second debugger (regression only) | `vadimcn.vscode-lldb` 1.12.x (external) | `lldb` debug type, reported broken in rscode#1280 |
 
 Why this and not a native client: upstream ships only the two grammars for these languages (`extension/swift` and `extension/objective-c`, both `verified` in `port/ledger/units/extensions.md`), and everything else is an extension there too. `docs/debug.md` ("Who owns the adapter") already fixes that the extension host owns every debug adapter. A native sourcekit-lsp or lldb client would be a difference from upstream that the port has to keep in step with two fast-moving projects by hand. Rejected: Microsoft C/C++ (`ms-vscode.cpptools`), which is not on Open VSX and whose license limits it to Microsoft's editors.
 
 
-## What is known today
+## Initial findings at the start of the plan
 
 - The ledger shows no gap in the areas these extensions use: `MainThreadLanguageFeatures`, `MainThreadDebugService`, `MainThreadTask`, `MainThreadTesting`, `MainThreadTerminalService`, `MainThreadDocumentContentProviders`, `workbench/contrib/debug` and `workbench/contrib/tasks` are `verified`. So the remaining defects are not listed anywhere; they show only when the real extensions run. The plan is therefore a compatibility program: build a harness, run the journey, turn each failure into a gap entry and a fix.
 - The Swift extension does not activate in the packaged app: it loads `node-pty` from `vscode.env.appRoot`, and `hostPackages` in `port/tools/package/app-files.ts` does not ship it (rscode#1256, open PR rscode#1315 by another contributor).
@@ -118,7 +118,7 @@ Depends on A3, A6 and G3. The check for each row is a paired run against the ref
 | X5 | Launch in the integrated terminal (`runInTerminal`); attach by process pick and by name with wait; a child session from the adapter's `startDebugging` |
 | X6 | Both adapter modes: one process per session, and the shared server the extension can start |
 | X7 | The Modules view the extension adds to Run and Debug; Read Memory; adapter progress events |
-| X8 | The extension's `onUri` start link works under the product's `rscode` URL protocol |
+| X8, closed by decision | `port/tools/build/fetch-builtin-extensions` removes the lldb-dap URI handler. Opening a link must never launch an arbitrary debugger command. |
 | X9 | Debug a single test from the gutter and from Test Explorer (with T2) |
 | X10 | macOS: the first attach asks for Developer Tools access once and then works from the signed app |
 | X11 | CodeLLDB (`lldb` type) starts a session, as the regression case of rscode#1280 |
@@ -140,7 +140,7 @@ SweetPad covers schemes, destinations, build, run, stop and clean. Its debugger 
 
 | Id | Size | Failing condition | Depends on | Check |
 |---|---|---|---|---|
-| W1, merged | M | Without the `sweetpad` CLI on the machine, SweetPad's code intelligence and debugging fail in an Xcode project | none: the owner approved bundling it on 2026-12-20; a package and a run in the app are still to check | A package test for the binary, its hash and signature; the iOS fixture without Homebrew on PATH |
+| W1, merged | M | Without the `sweetpad` CLI on the machine, SweetPad's code intelligence and debugging fail in an Xcode project | approved on 2026-12-20, bundled with CLI 0.1.36 and dependency notices | A package test for the binary, its hash and signature; the iOS fixture without Homebrew on PATH |
 | W2, merged | M | Opening an Xcode project shows no Run or Stop, and F5 without launch.json does not debug on a simulator | E1 | `bun test port/extensions`; the iOS suite of the journey |
 | W3, merged | L | Tests in unopened files are missing, failures carry no xcresult message, no coverage | W2 | Parser tests on recorded tool output; the iOS suite |
 | W4, merged | M | A new file in a classic group is not compiled: no target membership | W1, W2 | Add, rename and remove in a fixture, then compare the membership |
@@ -159,10 +159,10 @@ The previews and the view hierarchy share one piece: a small library of the port
 
 | Id | Size | Failing condition | Depends on | Check |
 |---|---|---|---|---|
-| V1 | L | A file with `#Preview` or `PreviewProvider` shows nothing without Xcode | W2 | The fixture's previews render in an editor beside the code, follow an edit, and take a tap |
-| V2 | L | A wrong layout can only be inspected in Xcode | V1's library | The hierarchy of the running fixture with frames, properties and an exploded view, from a running and from a paused app |
-| V3 | M | A test, widget, framework or extension target needs Xcode | W4 | Each template is added to a fixture, builds, and its tests run; a project not made by XcodeGen too |
-| V4 | M | A capability is written to the project, and the next device build fails for its profile | W7, V3 | The state of each profile against the entitlements is shown; creating one is an explicit action through xcodebuild; recorded arguments, and a run by the owner with a real account |
+| V1, merged | L | A file with `#Preview` or `PreviewProvider` shows nothing without Xcode | W2 | The fixture's previews render in an editor beside the code, follow an edit, and take a tap |
+| V2, merged | L | A wrong layout can only be inspected in Xcode | V1's library | The hierarchy of the running fixture with frames, properties and an exploded view, from a running and from a paused app |
+| V3, merged | M | A test, widget, framework or extension target needs Xcode | W4 | Each template is added to a fixture, builds, and its tests run; a project not made by XcodeGen too |
+| V4, implemented, account checks open | M | A capability is written to the project, and the next device build fails for its profile | W7, V3 | The state of each profile against the entitlements is shown; creating one is an explicit action through xcodebuild; recorded arguments, and a run by the owner with a real account |
 | V5, merged | L | `.xcdatamodeld` opens as a folder of raw XML | W9 | A round trip keeps untouched content; an edited model compiles with `momc` and loads in Core Data |
 | V6, merged | XL | `.storyboard` and `.xib` open as raw XML | W9, V1's library | Outline, canvas and inspector; an edited file compiles with `ibtool`, opens unchanged in meaning, and renders as the simulator does |
 
@@ -178,16 +178,16 @@ The previews and the view hierarchy share one piece: a small library of the port
 
 | Id | Failing condition | Owner | Check |
 |---|---|---|---|
-| P1 | No number for the cost of these extensions on a hot path: scrolling a large Swift file with semantic tokens and inlay hints, stepping with a large Variables view | developer | The gates of `docs/performance.md` before and after, starting with `port/tools/checks/cargo-test -p app scroll_frame_time` |
-| P2 | Linux and Windows not exercised | QA | The journey on `port/tools/build/linux-build` and `port/tools/build/windows-build` with the Swift toolchains for those systems |
-| P3 | A user opening a `.swift` file gets no pointer to the extension | owner decides, then developer | If accepted: a recommendation entry in `port/product.json`, covered by the tests of `workbench/services/extensionRecommendations` |
-| P4 | Ledger and documents do not say what was verified | director | A row or evidence cell per fixed gap, `bun port/tools/ledger/ledger-check.ts`, `bun port/tools/ci/docs-check.ts`; README and `site/` updated together if the README gains a line |
+| P1, measured | No number for the cost of these extensions on a hot path: scrolling a large Swift file with semantic tokens and inlay hints, stepping with a large Variables view | developer | The gates of `docs/performance.md` before and after, starting with `port/tools/checks/cargo-test -p app scroll_frame_time` |
+| P2, out of scope | Linux and Windows not exercised | QA | The journey on `port/tools/build/linux-build` and `port/tools/build/windows-build` with the Swift toolchains for those systems |
+| P3, superseded by G9 | A user opening a `.swift` file gets no pointer to the extension | owner decides, then developer | If accepted: a recommendation entry in `port/product.json`, covered by the tests of `workbench/services/extensionRecommendations` |
+| P4, documented | Ledger and documents do not say what was verified | director | A row or evidence cell per fixed gap, `bun port/tools/ledger/ledger-check.ts`, `bun port/tools/ci/docs-check.ts`; README and `site/` updated together if the README gains a line |
 
 ## Acceptance journey
 
 The one path H3 writes down and every group is judged against, on a clean profile:
 
-1. Install Swift from the Extensions view; lldb-dap installs as its dependency.
+1. Use a packaged macOS build with the pinned Swift and lldb-dap extensions and an empty user extension directory.
 2. Open the H1 package; the extension activates, the package resolves, indexing finishes.
 3. Complete a member, jump to a definition in another file and to one in the SDK, rename a symbol.
 4. Run Build All; introduce an error and see it in Problems; fix it.
@@ -196,7 +196,7 @@ The one path H3 writes down and every group is judged against, on a clean profil
 7. Open the Objective-C CLI folder with clangd installed; navigate, then debug it with `lldb-dap`.
 8. Restart Extensions and repeat step 6.
 
-## Order
+## Original implementation order
 
 1. D1, then H1, H3 and H4 in parallel. H2 after H1.
 2. G1 in parallel with G0: A3, A5 and A6 are free to start now; A1, A2 and A4 are other contributors' open PRs to review or wait for.
@@ -211,6 +211,33 @@ The one path H3 writes down and every group is judged against, on a clean profil
 - The reference for every comparison is VS Code 1.151.0 with the same extension versions, pinned in the results file.
 - Linux and Windows through the build tools named in P2.
 
-## First unblocked action
+## Integration evidence
 
-A3: clear the debug providers when the extension host stops, with the restart test. It is small, has no dependency and no open PR, and it removes a failure on the debugging path whichever answers the questions get. In parallel, H1: the fixture package.
+The implementation is for macOS. Checks below used Apple silicon, Xcode 27.3 and an iOS 27.3 simulator. Each line states the scope of the evidence. A probe outside that scope remains a candidate for a future check.
+
+| Rows | Exercised behavior | Evidence and limits |
+|---|---|---|
+| H1, H3, E1, E3, W1–W3 | The macOS bundle loads Swift, lldb-dap, clangd, SweetPad and the CLI from the app with isolated user data. | `port/tools/extensions/swift-journey`, `port/fixtures/extensions/swift-journey-tests/tests/suites`. The three suites exercise a subset of G2–G7. |
+| L, O, X | A symbol command can load a closed file and retain it through concurrent replies. Directory errors offer opening or revealing the folder. Explorer auto-reveal respects the URI scheme. | `app/src/workbench/goto_symbol/tests.rs::execute_reference_provider_resolves_a_closed_file_until_the_last_reply` and `explorer_actions/tests.rs::auto_reveal_checks_the_scheme_of_the_row_and_the_custom_editor_resource`. Upstream file gaps are tracked in `workbench/contrib/files`. |
+| W4, W5, W7 | Project switcher, active file, groups, target membership, package references, Info.plist dictionaries and arrays, per-target settings. | `port/extensions/xcode/test/file-plans.test.ts`, `settings-session.test.ts` and `tree-data.test.ts`. Checked the bundled editor with a copy of `port/fixtures/swift/ios-groups` in both appearances. Moves across synchronized boundaries are refused. |
+| W2, W3, W8, X1–X4, X9 | Simulator Run with diagnostic flags and launch arguments. F5, restart into a new process, line stop, variables, `po self`, continue and stop. | Real LLDB and simulator sessions. Test debugging also stopped in hosted XCTest, hostless XCTest, hostless Swift Testing and UI tests using Xcode test products, LLDB and a mock editor API. The signed-device route remains open. |
+| W9, V5 | The navigator opens the asset catalog and the current version of a model. String catalogs, colors and Core Data models use the editor theme. | Opened the fixture editors in light and dark. Asset creation, filtering, permission checks and version routing have focused tests in `port/extensions/xcode-catalogs/test` and `port/extensions/xcode-coredata/test`. |
+| V1 | Eleven previews including SwiftUI, UIKit, a provider and a linked package, a deliberate crash mapped to source, interaction and an edit. A standalone Swift package also produced a preview with a generated simulator host. | `port/extensions/xcode-previews/lib/session.js::PreviewSession`, `port/extensions/xcode/lib/preview-host.js`. One first render took 27.116 s, the edit 5.144 s and the standalone package 19.282 s. The kit ran on arm64 and cross-compiled for x86_64. |
+| V2 | Captured a running simulator and a process at a user breakpoint. Repeated inspection while the process was starting, preserved the breakpoint, inspected view ownership and constraints, and checked the exploded view. | `port/extensions/xcode-previews/lib/debugger-eval.js::dumpThroughDebugger` and `kit/Inspector.swift::inspectorDump`. SwiftUI hosting views mark the boundary of the UIKit tree. A local `.memgraph` opens as an allocation reference tree. |
+| V3, V4 | Created 15 templates across five fixture projects. Checked builds, target embedding, model resources, schemes, test results, project edits and Undo. | `port/extensions/xcode/test/targets-proof.test.ts` with `RSCODE_XCODE_BUILD=1` passed 10 cases and 111 assertions. Profile checks used local fixtures and recorded arguments. No account changes, device registration or distribution upload. |
+| V6 | The library supports 11 storyboard scene types on iOS and 10 on tvOS. Inspector edits include text, images, states, size classes, gestures, relationships and constraints. Drag, resize, keyboard edits and Undo update the source. | `port/extensions/xcode-storyboard/test/canvas-page.test.ts` exercises the real page and its message protocol. Focused `ibtool` checks compile and reopen edits. `test/proof-sim.test.ts` confirmed freeform bounds, edited text, device size, a standalone nib and three independent roots of another nib. See [implementation limits](../notes.md#apple-development-in-islecode). |
+| P1, P4 | Release frame timings for Swift and Variables. Results distinguish predecoded model replacement from end-to-end debugger latency. | [Measurements and implementation notes](../notes.md#apple-development-in-islecode), [ledger](../ledger.md#work) and the macOS fork section of [README](../../README.md#swift-and-objective-c-on-macos). |
+
+The local `port/tools/extensions/swift-journey` runs used the packaged app, separate user data, an empty user extensions directory and no CLI override. Each iOS run created a fresh simulator. All five runs exited successfully with no skipped checks.
+
+| Suite | Packaged revision | Checks passed | What ran |
+|---|---|---|---|
+| Swift package | `63a5d16914c` | 23/23 | SourceKit, SwiftPM build, rename, semantic tokens and LLDB |
+| Objective-C | `63a5d16914c` | 13/13 | clangd, line breakpoint, variables, expression and stepping |
+| iOS | `63a5d16914c`, then `855e854a419` twice | 38/38 on each of three consecutive runs | Project navigator, target settings, signing panel, six resource editors, SweetPad build, Objective-C before and after BSP setup, three debugger entry points, SwiftUI preview and Xcode Tests |
+
+The second package adds the last three Interface Builder changes. In the running app, adding a prototype and undoing it restored the saved state. A navigation item with a center group, two buttons and a collapsed title reopened with those edits intact. Editing an external XIB object and the window's visibility, undoing and saving restored the original bytes. Both edited files compiled with `ibtool`.
+
+The macOS bundle includes the selected light and dark app icon, the process sampler, the SF Symbols helper and the notice files for the SweetPad CLI. Local packaging used an ad hoc identity. `codesign --verify --deep --strict` passed and Gatekeeper returned status 3. This build has no Developer ID signature or notarization.
+
+The owner checks in [swift-objc-handoff.md](swift-objc-handoff.md#for-the-owner) remain separate. The probe list also includes extension walkthroughs, alternate toolchains, other adapter modes and an external CodeLLDB installation. No full coverage claim is made for these cases.

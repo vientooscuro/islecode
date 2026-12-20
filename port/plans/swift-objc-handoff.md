@@ -1,12 +1,31 @@
 # Handoff: Swift, Objective-C and Xcode projects
 
-Written 2026-12-20, when the owner paused the work. Nothing runs in the background. This file says where the work stands and what to do next; the goals, rows and owner decisions are in [swift-objc-support.md](swift-objc-support.md), the findings in the 2026-12-20 entries of `port/notes.md`. Where the two plans differ, this one is newer.
+Updated 2026-12-20. The implementation and [integration evidence](swift-objc-support.md#integration-evidence) supersede the initial pause record. The [owner checks](#for-the-owner) still apply.
 
 ## The goal
 
 RSCode replaces Xcode for iOS development on macOS. Nothing a developer does daily may need the Xcode window. Xcode's command line tools stay installed and are used. macOS only. Everything ships inside the product. The owner asked for every item below, so none of them is optional.
 
-## State
+## Integration status
+
+1. Integrated new targets and provisioning first, followed by previews and hierarchy inspection. The local branches remain available. The integration uses the reviewed target changes without importing machine-specific material from the original branch.
+2. Checked the project selector, file reveal, title bar, target settings, signing, catalogs, Core Data, Storyboard, XIB, previews and view hierarchy in the running app with isolated user data and light and dark themes. Checked the simulator debugger with a real line stop, restart, variables, console, process charts and symbolic breakpoint editor.
+3. Added settings, signing, navigator activation, six resource editors and a source preview to `port/fixtures/extensions/swift-journey-tests/tests/suites/ios.js`. The journey observes editor tabs and command results. The separate window checks cover appearance and input.
+4. [Packaged runs](swift-objc-support.md#integration-evidence) passed 23/23 Swift package checks, 13/13 Objective-C checks and 38/38 iOS checks on each of three consecutive runs.
+5. Added the Storyboard inspector, canvas layout, size classes, image resolution, launch restrictions, simulator Run diagnostics, debugging for hostless and UI tests, group moves, structured Info.plist editing, index updates and cleanup, a transient model for provider commands, and CLI dependency notices. The two files gaps are closed in [the ledger](../ledger/units/workbench-contrib.md). [Frame measurements](../notes.md#swift-and-variables-frame-timings) cover Swift and Variables.
+6. Updated the support plan, implementation notes, coverage, README and site. The URI start handler remains disabled by decision.
+
+## Remaining boundaries
+
+- Apple silicon was used for the simulator checks. The Intel simulator kit was cross-compiled. Device pairing and account flows require the owner.
+- Storyboard Design estimates supported UIKit layouts. Render compiles a scratch copy on a simulator and substitutes UIKit classes for application classes. Some custom or legacy encodings are preserved for editing as text. A custom Preview trigger that failed the Xcode compiler is excluded. Cross-scene data sources, full UIKit solver equivalence and native AppKit editing are outside this evidence.
+- The hierarchy shows SwiftUI hosting views and UIKit ownership. It can identify direct conflicts. The memory graph viewer presents references from an existing local graph. It does not attach a memory debugger to arbitrary processes.
+- The preview kit uses simulator-only SPI and needs another compatibility check with each Xcode upgrade. Idle frame transmission stopped in the measurement, but the higher retained memory after scrolling remains a follow-up.
+
+<details>
+<summary>Historical snapshot before integration, 2026-12-20</summary>
+
+### State at the pause
 
 `main` of the fork holds everything in this table. The two branches after it are local, not pushed.
 
@@ -23,7 +42,7 @@ RSCode replaces Xcode for iOS development on macOS. Nothing a developer does dai
 
 The last full Rust run was 4706 tests of `app` and 158 of `exthost`, with clippy clean. `native` has not changed since, so only extensions, tools and documents need checks until it does.
 
-## Unfinished branches
+### Branches at the pause
 
 Both have a clean tree. On each, `bun test port/extensions` and the docs check passed when the work was paused.
 
@@ -46,7 +65,7 @@ It conflicts with `main` in `port/notes.md` only: keep both sides. 405 tests pas
 4. Review the socket, the private selectors (simulator only, never in an archive) and everything read from the running app as untrusted data.
 5. Left open by the worker: previews in a plain Swift package, the memory graph, view controller ownership, constraint conflicts, Intel simulators. SwiftUI's own views appear only as hosting views and accessibility elements.
 
-## Next steps, in order
+### Original implementation order
 
 1. Finish, review and merge `swift-targets`, then `swift-preview`.
 2. Look at every new screen in the running app. No one has done this, and it is the largest risk: the project view, target settings, signing, the four editors, previews, the hierarchy, the title bar buttons, in a dark and a light theme. Open a copy of `port/fixtures/swift/ios-groups` with separate user data. Screen access needs the owner's consent.
@@ -55,7 +74,7 @@ It conflicts with `main` in `port/notes.md` only: keep both sides. 405 tests pas
 5. Close the gaps below, most visible first.
 6. Update rows and evidence in [swift-objc-support.md](swift-objc-support.md) and the ledger, then `README.md` together with `site/`.
 
-## Known gaps
+### Gaps at the pause
 
 | Gap | Where |
 |---|---|
@@ -73,13 +92,15 @@ It conflicts with `main` in `port/notes.md` only: keep both sides. 405 tests pas
 
 Row X8, the start link of lldb-dap, is closed on purpose: a web link could run any command, so `fetch-builtin-extensions` removes the handler.
 
+</details>
+
 ## For the owner
 
 Only the owner can do these, and no agent may do them instead.
 
 1. A device on iOS 17 or later: Choose Destination, Pair Device if needed, F5 to a breakpoint.
 2. A signed scheme: Archive, Validate, Export. Upload only when a real upload is wanted: it cannot be undone.
-3. Signing on `swift-targets`: Read Profiles, add a capability, then Create or Update Provisioning Profile, once without and once with device registration.
+3. In Signing and Provisioning, Read Profiles, add a capability, then Create or Update Provisioning Profile, once without and once with device registration.
 4. Remove a user-installed `llvm-vs-code-extensions.lldb-dap`: it replaces the built-in one and still has the link handler.
 5. A Developer ID signature and notarization, when the app goes to anyone else.
 
@@ -87,7 +108,7 @@ Only the owner can do these, and no agent may do them instead.
 
 - Setup: Rust 1.100.0, Bun 1.4.5 and Zig 0.17.1 on `PATH`, `upstream` linked to the VS Code checkout, one worktree per task. Run `port/tools/build/fetch-builtin-extensions` only with a folder of its own: without one it writes into `upstream`.
 - Journeys: `port/tools/extensions/swift-journey package|objc|ios`. `APP` may name the binary inside a packaged app. `JOURNEY_ONLY`, `JOURNEY_SETTINGS`, `JOURNEY_LOGS` and `JOURNEY_TIMEOUT_SCALE` help to investigate. They open windows.
-- Packaging: after a release build and `port/tools/build/build-exthost`, run `port/tools/macos/package-app`. `REF` needs an `Info.plist` of the reference build for the document types; that of an installed RSCode works. Exit code 3 with a good signature is expected for an ad-hoc one.
+- Packaging: after a release build and `port/tools/build/build-exthost`, run `port/tools/macos/package-app`. The packager reads the document types from the reference build when available and falls back to the upstream source. An ad hoc build can pass `codesign --verify --deep --strict` and still return status 3 from Gatekeeper.
 - Load: builds and tests of Rust, `xcodebuild` and package builds go through `port/tools/infra/build-slot`. One booted simulator at a time. With three of them and other sessions the machine reached a load of 839, and timeouts looked like defects.
 - A timeout is not a verdict, and a green run is not proof of a race that did not happen. Read the log before you blame the app or the test.
 - Put Xcode fixtures in a real path: under `/tmp` breakpoints miss without the source map.
