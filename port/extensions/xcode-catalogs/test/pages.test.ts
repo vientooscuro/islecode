@@ -12,7 +12,7 @@ function run(name: string, script: string) {
 	try {
 		const url = (file: string) => pathToFileURL(join(import.meta.dir, '../webview', file)).href;
 		const html = join(folder, 'index.html');
-		writeFileSync(html, `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file:; script-src file: 'nonce-page'">
+		writeFileSync(html, `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src file:; script-src file: 'nonce-page'">
 <link rel="stylesheet" href="${url(name + '.css')}"><body>
 <script nonce="page">
 const sent = [];

@@ -10,7 +10,7 @@
 		node.append(...children);
 		return node;
 	};
-	const ROW = 20;
+	const ROW = 24;
 
 	const search = $('input', { type: 'search', placeholder: 'Filter by class, id or text', ariaLabel: 'Filter views' });
 	const hiddenBox = $('input', { type: 'checkbox' });
@@ -20,7 +20,7 @@
 	const left = $('section', {}, heading, $('div', { className: 'bar' }, search), tree);
 
 	const spacing = $('input', { type: 'range', min: 0, max: 120, value: 24, ariaLabel: 'Layer spacing' });
-	const rotateReset = $('button', { textContent: 'Reset View' });
+	const rotateReset = $('button', { className: 'secondary', textContent: 'Reset View' });
 	const flat = $('button', { textContent: '2D' });
 	const world = $('div', { id: 'world' });
 	const view = $('div', { id: 'view', tabIndex: 0, ariaLabel: 'Exploded view. Drag to rotate, scroll to zoom.' }, world);
@@ -68,7 +68,9 @@
 			if (query ? kids.some(kid => visible.has(kid)) : expanded.has(id)) kids.forEach(walk);
 		};
 		model.roots.forEach(walk);
-		tree.replaceChildren($('div', { className: 'spacer', style: `height:${rows.length * ROW}px` }));
+		const spacer = $('div', { className: 'spacer' });
+		spacer.style.height = `${rows.length * ROW}px`;
+		tree.replaceChildren(spacer);
 		drawRows();
 	}
 
@@ -151,7 +153,9 @@
 			if (!showClipped && node.parent >= 0 && outside(node)) continue;
 			const layer = $('div', { className: `layer${node.hidden ? ' hiddenview' : ''}${node.id === selected ? ' selected' : ''}` });
 			layer.dataset.id = node.id;
-			layer.style.cssText = `left:${x - origin[0]}px;top:${y - origin[1]}px;width:${w}px;height:${h}px;transform:translateZ(${node.depth * gap}px)`;
+			Object.assign(layer.style, {
+				left: `${x - origin[0]}px`, top: `${y - origin[1]}px`, width: `${w}px`, height: `${h}px`, transform: `translateZ(${node.depth * gap}px)`,
+			});
 			if (node.image) layer.append($('img', { src: `${imageBase}/${node.image}`, alt: '' }));
 			layer.title = label(node);
 			layers.push(layer);

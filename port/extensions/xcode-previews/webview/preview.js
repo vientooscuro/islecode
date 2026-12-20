@@ -19,7 +19,7 @@
 	const scheme = $('select', { ariaLabel: 'Appearance' }, ...options(SCHEMES, 'system'));
 	const orientation = $('select', { ariaLabel: 'Orientation' }, ...options(ORIENTATIONS, 'auto'));
 	const category = $('select', { ariaLabel: 'Dynamic Type' }, ...options(CATEGORIES, 'default'));
-	const refresh = $('button', { textContent: 'Refresh', title: 'Rebuild and reload the preview' });
+	const refresh = $('button', { className: 'secondary', textContent: 'Refresh', title: 'Rebuild and reload the preview' });
 	const status = $('span', { id: 'status', role: 'status', ariaLive: 'polite' });
 	const bar = $('div', { id: 'bar' }, select, scheme, orientation, category, refresh, status);
 	const errorText = $('span');
@@ -27,7 +27,7 @@
 	const error = $('div', { id: 'error', role: 'alert', hidden: true }, errorText, document.createTextNode(' '), errorLink);
 	const frame = $('img', { id: 'frame', alt: 'Preview', draggable: false });
 	const stage = $('div', { id: 'stage', hidden: true, tabIndex: 0 }, frame);
-	const empty = $('div', { className: 'empty', textContent: 'Open a Swift file with a preview.' });
+	const empty = $('div', { className: 'empty', textContent: 'Preparing Preview…' });
 	const scroller = $('div', { id: 'scroller' }, stage, empty);
 	app.append(bar, error, scroller);
 
@@ -90,12 +90,16 @@
 	window.addEventListener('message', ({ data }) => {
 		if (data.type === 'state') {
 			previews = data.previews;
-			select.replaceChildren(...(previews.length ? previews.map(item => $('option', { value: item.id, textContent: item.name, selected: item.id === data.selected })) : [$('option', { textContent: 'No previews in this file', value: '' })]));
+			select.replaceChildren(...(previews.length ? previews.map(item => $('option', { value: item.id, textContent: item.name, selected: item.id === data.selected })) : [$('option', { textContent: data.status || data.error ? 'Preview' : 'No Previews', value: '' })]));
 			select.disabled = previews.length === 0;
 			scheme.value = data.scheme;
 			orientation.value = data.orientation;
 			category.value = data.category;
-			status.textContent = data.status ?? '';
+			status.textContent = stage.hidden ? '' : data.status ?? '';
+			if (stage.hidden) {
+				empty.hidden = Boolean(data.error);
+				empty.textContent = data.status || 'Preparing Preview…';
+			}
 			frame.classList.toggle('stale', Boolean(data.stale));
 			error.hidden = !data.error;
 			if (data.error) {
@@ -104,15 +108,18 @@
 				errorLink.textContent = data.error.location ?? '';
 			}
 		} else if (data.type === 'frame') {
-			size = { width: data.width, height: data.height };
+			if (size.width !== data.width || size.height !== data.height) {
+				size = { width: data.width, height: data.height };
+				stage.style.setProperty('--width', `${size.width}px`);
+				stage.style.setProperty('--ratio', String(size.width / size.height));
+			}
 			frame.src = `data:image/${data.format};base64,${data.data}`;
-			frame.style.aspectRatio = `${data.width} / ${data.height}`;
-			frame.style.width = `${data.width}px`;
 			stage.hidden = false;
 			empty.hidden = true;
 			error.hidden = true;
 		} else if (data.type === 'clear') {
 			stage.hidden = true;
+			status.textContent = '';
 			empty.hidden = false;
 			empty.textContent = data.text;
 		}
