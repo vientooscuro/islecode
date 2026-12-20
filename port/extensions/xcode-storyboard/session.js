@@ -55,7 +55,7 @@ function createSession(host) {
 	let version = -1;
 	let error;
 	let selected;
-	let selectedConnection, selectedConstraint;
+	let selectedConnection, selectedConstraint, selectedBar = {};
 	let traits;
 	let started = false;
 	// The outline of each scene as last sent (its JSON), to find the scenes an edit or another writer changed.
@@ -81,7 +81,7 @@ function createSession(host) {
 	const classes = new Map();
 	let loading;
 	function sendInspect() {
-		const data = selected && doc ? inspect(doc, selected, selectedConnection, selectedConstraint) ?? null : null;
+		const data = selected && doc ? inspect(doc, selected, selectedConnection, selectedConstraint, selectedBar) ?? null : null;
 		const name = data?.canHaveRuntime && !doc.launchScreen && attr(doc.objects.get(selected).el, 'customClass');
 		if (data) data.revision = version;
 		if (loading && loading.name !== name) {
@@ -371,6 +371,7 @@ function createSession(host) {
 				throw new Error('The attributes have changed. Review the current values and try again.');
 			}
 			if (message.type === 'select') {
+				selectedBar = message.bar ?? (selected === message.id ? selectedBar : {});
 				selected = message.id;
 				selectedConnection = message.connection;
 				selectedConstraint = message.constraint;

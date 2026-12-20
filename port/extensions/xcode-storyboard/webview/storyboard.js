@@ -707,6 +707,20 @@
 		return out;
 	}
 
+	function appearancePicker(data) {
+		const { bar } = data;
+		const selects = {};
+		function select(key, label, options) {
+			const input = selects[key] = h('select', { id: `appearance-${key}`, onchange: () => {
+				const { mode, part, state } = selects;
+				send({ type: 'select', id: data.id, bar: { mode: mode.value, part: part.value, state: state.value } });
+			} }, ...options.map(value => h('option', { value, text: value, selected: bar[key] === value })));
+			return h('label', {}, h('span', { text: label }), input);
+		}
+		return h('div', { class: 'appearance-picker', role: 'group', 'aria-label': 'Bar Appearance' },
+			select('mode', 'Appearance', bar.modes), select('part', data.tag === 'tabBar' ? 'Layout' : 'Item', bar.parts), select('state', 'State', bar.states));
+	}
+
 	function renderTab(data) {
 		const out = [];
 		if (state.tab === 'identity') {
@@ -735,7 +749,14 @@
 					h('div', { class: 'hint', text: reason ?? (current === 'static' ? 'Add sections to the table and cells to a section.' : 'Add reusable cells from the Object Library.') })));
 			}
 			if (data.generic && !data.inspectables?.length) out.push(h('div', { class: 'hint', text: `${data.cls} has no editable attributes here. Edit it in the text editor.` }));
-			for (const section of data.sections) out.push(h('div', { class: 'section' }, h('h3', { text: section.name }), ...section.fields.map(field => fieldRow(field, data.id))));
+			let picker;
+			for (const section of data.sections) {
+				if (!picker && data.bar && section.bar) {
+					picker = appearancePicker(data);
+					out.push(picker);
+				}
+				out.push(h('div', { class: 'section' }, h('h3', { text: section.name }), ...section.fields.map(field => fieldRow(field, data.id))));
+			}
 		} else if (state.tab === 'traits') {
 			out.push(...traitSections(data));
 		} else if (state.tab === 'size') {
@@ -754,7 +775,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 

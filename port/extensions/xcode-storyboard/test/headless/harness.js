@@ -21,7 +21,7 @@ function build(documentPath, outDir, theme = 'dark', options = {}) {
 		const links = {};
 		if (doc) {
 			for (const id of doc.objects.keys()) {
-				inspectors[id] = inspect(doc, id);
+				inspectors[id] = inspect(doc, id, undefined, undefined, options.bar ?? {});
 				if (options.link || options.constraint) links[id] = inspect(doc, id, options.link, options.constraint);
 			}
 		}

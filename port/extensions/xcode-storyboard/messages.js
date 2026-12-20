@@ -10,6 +10,11 @@ const MAX_TEXT = 100000;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isId = value => typeof value === 'string' && ID.test(value);
 const isIndex = value => Number.isInteger(value) && value >= 0 && value < 100000;
+function isBarSelection(value, clean) {
+	if (!isObject(value) || !['mode', 'part', 'state'].every(k => typeof value[k] === 'string' && /^[A-Z][A-Za-z ]{0,30}$/.test(value[k]))) return false;
+	clean.bar = { mode: value.mode, part: value.part, state: value.state };
+	return true;
+}
 const isRevision = value => Number.isSafeInteger(value) && value >= 0;
 const isNumber = value => typeof value === 'number' && Number.isFinite(value);
 const optional = check => value => value === undefined || check(value);
@@ -56,7 +61,7 @@ const rendering = { dark: optional(value => typeof value === 'boolean'), device:
 const SHAPES = {
 	ready: {},
 	openText: {},
-	select: { id: optional(isId), connection: optional(isId), constraint: optional(isId) },
+	select: { id: optional(isId), bar: (value, clean) => value === undefined || isBarSelection(value, clean), connection: optional(isId), constraint: optional(isId) },
 	reveal: { id: isId },
 	setField: { id: isId, revision: optional(isRevision), field: isField, value: isValue },
 	traits: { widthClass: isSize, heightClass: isSize },

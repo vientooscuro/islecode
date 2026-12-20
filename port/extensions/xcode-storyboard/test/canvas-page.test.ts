@@ -643,3 +643,28 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('bar controls switch the active appearance without editing another button state', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-bar-'));
+	try {
+		const bar = { mode: 'Compact Scroll Edge', part: 'Back', state: 'Highlighted' };
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light', { pick: 'Navigation Bar', tab: 'attributes', bar });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const picker = document.querySelector('.appearance-picker');
+	const state = document.getElementById('appearance-state');
+	const pane = document.getElementById('inspector-panel');
+	const matches = [...picker.querySelectorAll('select')].map(input => input.value);
+	state.value = 'Focused';
+	state.dispatchEvent(new Event('change'));
+	document.title = JSON.stringify([matches, pane.scrollWidth <= pane.clientWidth, window.__sent.at(-1),
+		!!document.getElementById('f-compactScrollEdgeAppearanceBackHighlightedTitleColor'), !!document.getElementById('f-standardAppearanceBlurStyle')]);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1030,821', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([Object.values(bar), true,
+			{ type: 'select', id: 'Nbr-01-xyz', bar: { ...bar, state: 'Focused' } }, true, false]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

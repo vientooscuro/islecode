@@ -440,3 +440,23 @@ test('fresh constraints reveal their equation without moving the selection or re
 	expect(errors[0]).toMatch(/changed/);
 	expect(text()).toBe(current);
 });
+
+test('the bar inspector loads one state, keeps it over edits and leaves it on selection change', async () => {
+	const { session, posted, text, errors } = setup();
+	const id = 'Nbr-01-xyz';
+	const select = { type: 'select', id };
+	const bar = { mode: 'Compact Scroll Edge', part: 'Back', state: 'Highlighted' };
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage(select);
+	expect(posted.at(-1).data.bar.mode).toBe('Standard');
+	await session.onMessage({ ...select, bar });
+	const field = 'compactScrollEdgeAppearanceBackHighlightedTitleOffsetY';
+	expect(posted.at(-1).data.sections.filter(s => s.bar).map(s => s.bar)).toEqual([{ mode: bar.mode }, bar]);
+	await session.onMessage({ type: 'setField', id, field, value: -2 });
+	expect(errors).toEqual([]);
+	expect(text()).toContain('compactScrollEdgeAppearance');
+	expect(posted.at(-1).data.bar).toMatchObject(bar);
+	await session.onMessage({ type: 'select', id: 'Hom-e1-vc1' });
+	await session.onMessage(select);
+	expect(posted.at(-1).data.bar).toMatchObject({ mode: 'Standard', part: 'Button', state: 'Normal' });
+});

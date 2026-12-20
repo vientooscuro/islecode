@@ -103,6 +103,12 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #inspector :is(input[type="number"], input[type="text"], select) { padding: 2px 6px; min-height: 25px; }
 #inspector :is([type="number"], .frame) { font-variant-numeric: tabular-nums; }
 #inspector input[type="number"]::-webkit-inner-spin-button { margin-left: 0; }
+.appearance-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 8px; margin-top: 12px;
+	padding: 10px; background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; }
+.appearance-picker label { display: grid; min-width: 0; gap: 4px; }
+.appearance-picker label:first-child { grid-column: 1 / -1; }
+.appearance-picker label span { color: var(--muted); font-size: var(--small); }
+.appearance-picker select { width: 100%; min-width: 0; }
 .field.text, .field.insets { grid-template-columns: minmax(0, 1fr); padding: 5px 0; }
 .field.insets select { grid-column: 1 / -1; }
 .field.insets .value label { display: grid; gap: 3px; min-width: 0; font-size: var(--small); color: var(--muted); }

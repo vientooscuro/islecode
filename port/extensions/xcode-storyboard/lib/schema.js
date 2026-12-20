@@ -248,7 +248,7 @@ const appearances = tag => {
 		const key = MODE_KEYS[mode];
 		const path = [[tag + 'Appearance', key]];
 		return { section: mode + ' Appearance', bar: { mode }, fields: [
-			customAppearance(key, 'Custom ' + mode + ' Appearance', path),
+			customAppearance(key, 'Custom Appearance', path),
 			choice(key + 'BlurStyle', 'Blur Style', BLUR_STYLES, { path, attr: 'backgroundEffect' }),
 			color(key + 'BackgroundColor', 'Background Color', 'backgroundColor', { path }),
 			str(key + 'BackgroundImage', 'Background Image', { path, attr: 'backgroundImage' }),
