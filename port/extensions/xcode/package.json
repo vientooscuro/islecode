@@ -97,6 +97,22 @@
 				"title": "Profile with Instruments",
 				"category": "Xcode",
 				"icon": "$(graph-line)"
+			},
+			{
+				"command": "rscode.xcode.refreshProjectTree",
+				"title": "Refresh",
+				"category": "Xcode Project",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.xcode.revealInFinder",
+				"title": "Reveal in Finder",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.openFileInXcode",
+				"title": "Open in Xcode",
+				"category": "Xcode Project"
 			}
 		],
 		"submenus": [
@@ -215,6 +231,37 @@
 				{
 					"command": "rscode.xcode.profileInstruments",
 					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.refreshProjectTree",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.revealInFinder",
+					"when": "rscode.xcode.active && false"
+				},
+				{
+					"command": "rscode.xcode.openFileInXcode",
+					"when": "rscode.xcode.active && false"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.xcode.refreshProjectTree",
+					"group": "navigation",
+					"when": "view == rscode.xcode.project"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.xcode.revealInFinder",
+					"group": "2_open@1",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace|file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.openFileInXcode",
+					"group": "2_open@2",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace|file|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
 				}
 			]
 		},
@@ -301,6 +348,15 @@
 					"description": "Test plan for Xcode Tests. Empty uses the scheme's default plan, or asks once when the scheme has several."
 				}
 			}
+		},
+		"views": {
+			"explorer": [
+				{
+					"id": "rscode.xcode.project",
+					"name": "Xcode Project",
+					"when": "rscode.xcode.active"
+				}
+			]
 		}
 	}
 }

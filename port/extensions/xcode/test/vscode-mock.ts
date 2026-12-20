@@ -11,6 +11,9 @@ export const state = {
 	sweetpad: undefined as any,
 	found: [] as { fsPath: string }[],
 	files: new Map<string, string>(),
+	watchers: [] as string[],
+	treeViews: new Map<string, any>(),
+	fileEvents: { create: [] as any[], delete: [] as any[], rename: [] as any[] },
 };
 
 export function reset() {
@@ -25,6 +28,9 @@ export function reset() {
 	state.sweetpad = undefined;
 	state.found = [];
 	state.files.clear();
+	state.watchers.length = 0;
+	state.treeViews.clear();
+	state.fileEvents.create.length = state.fileEvents.delete.length = state.fileEvents.rename.length = 0;
 }
 
 class Items {
@@ -101,3 +107,5 @@ export const vscode = {
 	TestCoverageCount: class { constructor(readonly covered: number, readonly total: number) {} },
 	StatementCoverage: class { constructor(readonly executed: number, readonly location: any) {} },
 };
+
+require('./files-mock').extend(vscode, state);
