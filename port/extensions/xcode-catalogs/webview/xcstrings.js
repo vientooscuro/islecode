@@ -145,7 +145,7 @@
 
 	function makeRow(row, index) {
 		const state = rowState(row, view.languages, view.source);
-		const el = h('div', { class: `row${view.selected === row.k ? ' selected' : ''}`, role: 'row', 'aria-rowindex': index + 2, 'aria-selected': String(view.selected === row.k), tabindex: -1, 'data-key': row.k, onclick: event => { if (!event.target.closest('textarea')) { select(row.k); el.focus({ preventScroll: true }); } } });
+		const el = h('div', { class: `row${view.selected === row.k ? ' selected' : ''}`, role: 'row', 'aria-rowindex': index + 2, 'aria-selected': String(view.selected === row.k), tabindex: -1, 'data-key': row.k, onclick: event => { if (!event.target.closest('textarea')) { select(index); el.focus({ preventScroll: true }); } } });
 		el.style.transform = `translateY(${index * ROW}px)`;
 		el.append(h('div', { class: 'cell key', role: 'gridcell', title: row.k, text: row.k }), h('div', { class: 'cell dim', role: 'gridcell', title: row.c ?? '', text: row.c ?? '' }), h('div', { class: `cell st ${state}`, role: 'gridcell' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { text: STATE_LABEL[state] })));
 		for (const lang of shownLanguages()) {
@@ -197,7 +197,9 @@
 		input.focus();
 	}
 
-	function select(key) {
+	function select(index) {
+		const key = view.shown[index].k;
+		if (view.selected !== key) els.detail.scrollTop = 0;
 		view.selected = key;
 		for (const el of pool.values()) {
 			const on = el.dataset.key === key;
@@ -206,6 +208,11 @@
 			el.tabIndex = -1;
 		}
 		renderDetail();
+		// Opening the inspector shrinks the grid. Keep the row below the sticky header.
+		const top = index * ROW;
+		const scroller = els.scroller;
+		if (top < scroller.scrollTop) scroller.scrollTop = top;
+		else if (top + 2 * ROW > scroller.scrollTop + scroller.clientHeight) scroller.scrollTop = top + 2 * ROW - scroller.clientHeight;
 	}
 
 	function gridKey(event) {
@@ -216,10 +223,7 @@
 			event.preventDefault();
 			const next = Math.min(view.shown.length - 1, Math.max(0, index < 0 && Math.abs(move) === 1 ? 0 : Math.max(index, 0) + move));
 			if (view.shown[next]) {
-				select(view.shown[next].k);
-				const top = next * ROW;
-				if (top < els.scroller.scrollTop) els.scroller.scrollTop = top;
-				else if (top + 2 * ROW > els.scroller.scrollTop + els.scroller.clientHeight) els.scroller.scrollTop = top + 2 * ROW - els.scroller.clientHeight;
+				select(next);
 				paint();
 				pool.get(next)?.focus();
 			}

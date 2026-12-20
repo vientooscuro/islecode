@@ -34,6 +34,7 @@ test.skipIf(!existsSync(chrome))('a wide catalog keeps the sticky language colum
 post({type:'init',source:'en',languages:['en','fr','ja','de','it']});
 post({type:'rows',rows:[{k:'Save',l:{fr:{u:[{p:[],s:'new',v:'Éditer'}]}}}]});
 const grid = document.querySelector('[role="grid"]');
+grid.style.maxWidth = '667px';
 grid.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown'}));
 grid.scrollLeft = 220;
 const cells = el => [...document.querySelectorAll(el)].map(item => item.getBoundingClientRect().left);
@@ -42,6 +43,27 @@ input.value = 'Enregistrer';
 input.dispatchEvent(new Event('change'));
 document.body.textContent = JSON.stringify([grid.scrollLeft, cells('.head .cell').length, cells('.head .cell').every((x,i) => x === cells('.selected .cell')[i]), sent.at(-1)]);
 `)).toEqual([220, 8, true, { type: 'setValue', key: 'Save', lang: 'fr', path: [], value: 'Enregistrer' }]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('a long catalog keeps the clicked row and translation controls visible when the inspector opens', () => {
+	expect(run('xcstrings', `
+const paints = [];
+window.requestAnimationFrame = callback => paints.push(callback);
+post({type:'init',source:'en',languages:['en','fr']});
+post({type:'rows',rows:Array.from({length:1000}, (_, i) => ({k:'Key'+i,l:{en:{u:[{p:[],s:'translated',v:'Hello'}]}}}))});
+for (const callback of paints) callback();
+const grid = document.querySelector('[role="grid"]');
+const inspector = document.querySelector('.detail');
+const edge = element => element.getBoundingClientRect().bottom;
+const row = [...grid.querySelectorAll('[data-key]')].filter(el => edge(el) <= edge(grid)).at(-1);
+row.click();
+const visible = el => el.getBoundingClientRect().top >= edge(grid.querySelector('.head')) && edge(el) <= edge(grid);
+const editor = inspector.querySelector('[aria-label="en Value"]');
+const clicked = visible(row) && row.getAttribute('aria-selected') === 'true' && edge(editor) <= edge(inspector);
+grid.dispatchEvent(new KeyboardEvent('keydown', {key:'End'}));
+const last = grid.querySelector('.selected');
+document.body.textContent = JSON.stringify([clicked, last.dataset.key, visible(last)]);
+`)).toEqual([true, 'Key999', true]);
 }, 25000);
 
 test.skipIf(!existsSync(chrome))('a color edit stays on the dark variant when the document refreshes', () => {
