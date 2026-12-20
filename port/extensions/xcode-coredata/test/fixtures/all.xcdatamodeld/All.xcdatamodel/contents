@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25533" systemVersion="25A354" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
     <entity name="Everything" representedClassName="Everything" syncable="YES" codeGenerationType="category" coreSpotlightDisplayNameExpression="title">
-        <attribute name="title" optional="YES" attributeType="String" minValueString="1" maxValueString="40" regularExpressionString="[a-z]+" defaultValueString="x" spotlightIndexingEnabled="YES" syncable="YES" renamingIdentifier="oldTitle"/>
+        <attribute name="title" optional="YES" attributeType="String" minValueString="1" maxValueString="40" regularExpressionString="[a-z]+" defaultValueString="x" spotlightIndexingEnabled="YES" syncable="YES" elementID="oldTitle"/>
         <attribute name="small" attributeType="Integer 16" minValueString="0" maxValueString="9" defaultValueString="1" usesScalarValueType="YES"/>
         <attribute name="medium" optional="YES" attributeType="Integer 32" usesScalarValueType="NO"/>
         <attribute name="large" attributeType="Integer 64" defaultValueString="0" usesScalarValueType="YES"/>

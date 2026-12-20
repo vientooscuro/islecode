@@ -277,8 +277,8 @@ class Changes {
 			const attrRank = order.indexOf(attr.name);
 			if (rank !== -1 && attrRank !== -1 && attrRank < rank) {
 				after = attr;
-			} else if (rank === -1 || attrRank === -1) {
-				after = attr; // an attribute of a kind we do not know stays before ours
+			} else if (rank === -1 && attrRank === -1) {
+				after = attr; // two names the order does not know: ours goes last
 			}
 		}
 		// A new attribute goes after the last attribute that precedes it in the writer's order.

@@ -29,8 +29,8 @@ function renameEntity(parsed, { name, to, renamingId }) {
 	if (represented !== undefined && classOf(represented) === name) {
 		edit.setAttr(node, 'representedClassName', join(moduleOf(represented), to));
 	}
-	if (renamingId && attrOf(node, 'renamingIdentifier') === undefined) {
-		edit.setAttr(node, 'renamingIdentifier', name);
+	if (renamingId && attrOf(node, 'elementID') === undefined) {
+		edit.setAttr(node, 'elementID', name);
 	}
 	for (const other of parsed.entities.values()) {
 		if (attrOf(other, 'parentEntity') === name) {
@@ -94,8 +94,8 @@ function renameProperty(parsed, { kind, entity, name, to, renamingId }) {
 	}
 	const edit = changes(parsed);
 	edit.setAttr(node, 'name', to);
-	if (renamingId && attrOf(node, 'renamingIdentifier') === undefined) {
-		edit.setAttr(node, 'renamingIdentifier', name);
+	if (renamingId && attrOf(node, 'elementID') === undefined) {
+		edit.setAttr(node, 'elementID', name);
 	}
 	if (kind === 'relationship') {
 		const destination = parsed.entities.get(attrOf(node, 'inverseEntity') ?? attrOf(node, 'destinationEntity'));

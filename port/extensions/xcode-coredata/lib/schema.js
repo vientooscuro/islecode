@@ -33,11 +33,11 @@ const ATTRIBUTE_FIELDS = [
 	{ key: 'customClassName', label: 'Custom Class', type: 'text', applies: a => a.attributeType === 'Transformable' || a.attributeType === 'Composite' },
 	{ key: 'composite', label: 'Composite', type: 'text', applies: a => a.attributeType === 'Composite' },
 	{ key: 'allowsCloudEncryption', label: 'Allows Encryption', type: 'bool' },
-	{ key: 'renamingIdentifier', label: 'Renaming ID', type: 'text' },
+	{ key: 'elementID', label: 'Renaming ID', type: 'text' },
 	{ key: 'versionHashModifier', label: 'Hash Modifier', type: 'text' },
 ];
 
-const ATTRIBUTE_ORDER = ['name', 'optional', 'transient', 'derived', 'derivationExpression', 'attributeType', 'valueTransformerName', 'customClassName', 'composite', 'minValueString', 'maxValueString', 'minDateTimeInterval', 'maxDateTimeInterval', 'regularExpressionString', 'defaultValueString', 'defaultDateTimeInterval', 'usesScalarValueType', 'allowsExternalBinaryDataStorage', 'allowsCloudEncryption', 'preserveAfterDeletion', 'indexed', 'spotlightIndexingEnabled', 'storedInTruthFile', 'syncable', 'elementID', 'renamingIdentifier', 'versionHashModifier'];
+const ATTRIBUTE_ORDER = ['name', 'optional', 'transient', 'derived', 'derivationExpression', 'attributeType', 'valueTransformerName', 'customClassName', 'composite', 'minValueString', 'maxValueString', 'minDateTimeInterval', 'maxDateTimeInterval', 'regularExpressionString', 'defaultValueString', 'defaultDateTimeInterval', 'usesScalarValueType', 'allowsExternalBinaryDataStorage', 'allowsCloudEncryption', 'preserveAfterDeletion', 'indexed', 'spotlightIndexingEnabled', 'storedInTruthFile', 'syncable', 'elementID', 'versionHashModifier'];
 
 // A date's range and default live under other keys.
 const DATE_KEYS = { defaultValueString: 'defaultDateTimeInterval', minValueString: 'minDateTimeInterval', maxValueString: 'maxDateTimeInterval' };
@@ -53,11 +53,11 @@ const RELATIONSHIP_FIELDS = [
 	{ key: 'ordered', label: 'Ordered', type: 'bool', applies: a => yes(a.toMany) },
 	{ key: 'deletionRule', label: 'Delete Rule', type: 'enum', values: DELETE_RULES, def: 'Nullify', explicit: true },
 	{ key: 'transient', label: 'Transient', type: 'bool' },
-	{ key: 'renamingIdentifier', label: 'Renaming ID', type: 'text' },
+	{ key: 'elementID', label: 'Renaming ID', type: 'text' },
 	{ key: 'versionHashModifier', label: 'Hash Modifier', type: 'text' },
 ];
 
-const RELATIONSHIP_ORDER = ['name', 'optional', 'transient', 'toMany', 'minCount', 'maxCount', 'deletionRule', 'destinationEntity', 'inverseName', 'inverseEntity', 'ordered', 'spotlightIndexingEnabled', 'syncable', 'elementID', 'renamingIdentifier', 'versionHashModifier'];
+const RELATIONSHIP_ORDER = ['name', 'optional', 'transient', 'toMany', 'minCount', 'maxCount', 'deletionRule', 'destinationEntity', 'inverseName', 'inverseEntity', 'ordered', 'spotlightIndexingEnabled', 'syncable', 'elementID', 'versionHashModifier'];
 
 const ENTITY_FIELDS = [
 	{ key: 'name', label: 'Name', type: 'name' },
@@ -66,12 +66,12 @@ const ENTITY_FIELDS = [
 	{ key: 'codeGenerationType', label: 'Codegen', type: 'enum', values: CODEGEN.map(([value]) => value), labels: Object.fromEntries(CODEGEN), def: 'none' },
 	{ key: 'isAbstract', label: 'Abstract', type: 'bool' },
 	{ key: 'parentEntity', label: 'Parent Entity', type: 'entity' },
-	{ key: 'renamingIdentifier', label: 'Renaming ID', type: 'text' },
+	{ key: 'elementID', label: 'Renaming ID', type: 'text' },
 	{ key: 'versionHashModifier', label: 'Hash Modifier', type: 'text' },
 	{ key: 'coreSpotlightDisplayNameExpression', label: 'Spotlight Display Name', type: 'text' },
 ];
 
-const ENTITY_ORDER = ['name', 'representedClassName', 'parentEntity', 'syncable', 'codeGenerationType', 'isAbstract', 'coreSpotlightDisplayNameExpression', 'elementID', 'renamingIdentifier', 'versionHashModifier'];
+const ENTITY_ORDER = ['name', 'representedClassName', 'parentEntity', 'syncable', 'codeGenerationType', 'isAbstract', 'coreSpotlightDisplayNameExpression', 'elementID', 'versionHashModifier'];
 
 const FETCHED_FIELDS = [
 	{ key: 'name', label: 'Name', type: 'name' },
@@ -79,7 +79,7 @@ const FETCHED_FIELDS = [
 	{ key: 'predicateString', label: 'Predicate', type: 'text' },
 	{ key: 'optional', label: 'Optional', type: 'bool' },
 ];
-const FETCHED_ORDER = ['name', 'optional', 'syncable', 'elementID', 'renamingIdentifier', 'versionHashModifier'];
+const FETCHED_ORDER = ['name', 'optional', 'syncable', 'elementID', 'versionHashModifier'];
 
 const REQUEST_FIELDS = [
 	{ key: 'name', label: 'Name', type: 'name' },

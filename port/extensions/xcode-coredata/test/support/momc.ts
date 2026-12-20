@@ -59,3 +59,26 @@ export function momcGenerate(modelPath: string): Record<string, string> {
 		rmSync(out, { recursive: true, force: true });
 	}
 }
+
+const checkBinary = join(root, 'coredata-migrate-check');
+
+/** Ask Core Data itself whether the lightweight migration from one compiled model to another works. */
+export function migrationCheck(from: string, to: string): { result: string; data: string; message: string } {
+	if (!existsSync(checkBinary)) {
+		mkdirSync(root, { recursive: true });
+		const built = spawnSync('xcrun', ['swiftc', '-O', join(import.meta.dir, '../../lib/migrate-check.swift'), '-o', checkBinary], { encoding: 'utf8' });
+		if (built.status !== 0) throw new Error(`swiftc failed: ${built.stderr}`);
+	}
+	const run = spawnSync(checkBinary, [from, to], { encoding: 'utf8' });
+	const fields = Object.fromEntries(run.stdout.split('\n').filter(Boolean).map(line => [line.slice(0, line.indexOf(':')), line.slice(line.indexOf(':') + 2)]));
+	return { result: fields.result ?? 'error', data: fields.data ?? '', message: fields.message ?? '' };
+}
+
+/** Compile one `contents` text to a .mom path (in a scratch folder the caller removes). */
+export function compileContents(dir: string, name: string, text: string): string {
+	const folder = writeModel(dir, name, { [`${name}.xcdatamodel/contents`]: text });
+	const out = join(dir, `${name}.momd`);
+	const result = spawnSync('xcrun', ['momc', folder, out], { encoding: 'utf8' });
+	if (result.status !== 0) throw new Error(`momc failed: ${result.stdout}${result.stderr}`);
+	return join(out, `${name}.mom`);
+}

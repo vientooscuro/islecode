@@ -38,7 +38,7 @@ test('every attribute field goes out and back to the same text', () => {
 	const parsed = open(everything);
 	const attribute = plain(parsed).entities[0].attributes.find((item: any) => item.name === 'title');
 	expect(attribute).toBeTruthy();
-	const cases: [string, any][] = [['optional', false], ['transient', true], ['defaultValueString', 'y'], ['minValueString', '2'], ['maxValueString', '50'], ['regularExpressionString', '[a-z0-9]+'], ['spotlightIndexingEnabled', false], ['preserveAfterDeletion', true], ['allowsCloudEncryption', true], ['renamingIdentifier', 'zzz'], ['versionHashModifier', 'v2']];
+	const cases: [string, any][] = [['optional', false], ['transient', true], ['defaultValueString', 'y'], ['minValueString', '2'], ['maxValueString', '50'], ['regularExpressionString', '[a-z0-9]+'], ['spotlightIndexingEnabled', false], ['preserveAfterDeletion', true], ['allowsCloudEncryption', true], ['elementID', 'zzz'], ['versionHashModifier', 'v2']];
 	for (const [key, value] of cases) {
 		const original = attribute.attrs[key];
 		const changed = set(everything, { kind: 'attribute', entity: 'Everything', name: 'title', key, value });
@@ -175,7 +175,7 @@ test('moving an entity writes only its element', () => {
 
 test('renaming an entity updates every reference and offers the renaming identifier', () => {
 	const renamed = run(simple, parsed => renameEntity(parsed, { name: 'Author', to: 'Writer', renamingId: true }));
-	expect(renamed).toContain('<entity name="Writer" representedClassName="Writer" syncable="YES" codeGenerationType="class" renamingIdentifier="Author">');
+	expect(renamed).toContain('<entity name="Writer" representedClassName="Writer" syncable="YES" codeGenerationType="class" elementID="Author">');
 	expect(renamed).toContain('destinationEntity="Writer" inverseName="books" inverseEntity="Writer"');
 	expect(renamed).toContain('<element name="Writer"');
 	expect(renamed).not.toContain('Entity="Author"');
@@ -187,7 +187,7 @@ test('renaming an entity updates every reference and offers the renaming identif
 
 test('renaming a property updates inverses, constraints, indexes and expressions', () => {
 	const renamed = run(simple, parsed => renameProperty(parsed, { kind: 'relationship', entity: 'Author', name: 'books', to: 'titles', renamingId: true }));
-	expect(renamed).toContain('<relationship name="titles" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Book" inverseName="author" inverseEntity="Book" renamingIdentifier="books"/>');
+	expect(renamed).toContain('<relationship name="titles" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Book" inverseName="author" inverseEntity="Book" elementID="books"/>');
 	expect(renamed).toContain('inverseName="titles" inverseEntity="Author"');
 	const attribute = run(everything, parsed => renameProperty(parsed, { kind: 'attribute', entity: 'Everything', name: 'title', to: 'heading', renamingId: false }));
 	expect(attribute).toContain('<constraint value="heading"/>');

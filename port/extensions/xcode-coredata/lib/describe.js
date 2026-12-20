@@ -37,7 +37,7 @@ function chainOf(entity, all) {
 
 function describeEntity(entity, all, composites) {
 	const attrs = entity.attrs;
-	const lines = [`entity ${entity.name} class=${attrs.representedClassName === undefined ? 'NSManagedObject' : attrs.representedClassName} parent=${attrs.parentEntity ?? '-'} abstract=${flag(yes(attrs.isAbstract))}`];
+	const lines = [`entity ${entity.name} class=${attrs.representedClassName === undefined ? 'NSManagedObject' : attrs.representedClassName} parent=${attrs.parentEntity ?? '-'} abstract=${flag(yes(attrs.isAbstract))} rid=${attrs.elementID ?? entity.name}`];
 	const chain = chainOf(entity, all);
 	const unique = new Set(chain.flatMap(item => item.constraints.map(group => `  unique ${[...group].sort().join(',')}`)));
 	lines.push(...[...unique].sort());
@@ -45,7 +45,7 @@ function describeEntity(entity, all, composites) {
 	for (const attribute of chain.flatMap(item => item.attributes)) {
 		const a = attribute.attrs;
 		const type = TYPES[a.attributeType] ?? '?';
-		let line = `  attr ${attribute.name} type=${type} optional=${flag(yes(a.optional))} transient=${flag(yes(a.transient))}`;
+		let line = `  attr ${attribute.name} type=${type} optional=${flag(yes(a.optional))} transient=${flag(yes(a.transient))} rid=${a.elementID ?? attribute.name}`;
 		if (type === 'composite') {
 			line += ` elements=${(composites.get(a.composite) ?? []).map(item => `${item.name}:${TYPES[item.attrs.attributeType] ?? '?'}`).join(',')}`;
 		}
@@ -60,7 +60,7 @@ function describeEntity(entity, all, composites) {
 		const toMany = yes(a.toMany);
 		const min = a.minCount ?? '0';
 		const max = a.maxCount ?? (toMany ? '0' : '1');
-		props.push({ name: relationship.name, line: `  rel ${relationship.name} -> ${a.destinationEntity ?? '?'} inverse=${a.inverseName ?? '-'} toMany=${flag(toMany)} min=${min} max=${max} ordered=${flag(yes(a.ordered))} delete=${RULES[a.deletionRule ?? 'Nullify'] ?? '?'} optional=${flag(yes(a.optional))}` });
+		props.push({ name: relationship.name, line: `  rel ${relationship.name} -> ${a.destinationEntity ?? '?'} inverse=${a.inverseName ?? '-'} toMany=${flag(toMany)} min=${min} max=${max} ordered=${flag(yes(a.ordered))} delete=${RULES[a.deletionRule ?? 'Nullify'] ?? '?'} optional=${flag(yes(a.optional))} rid=${a.elementID ?? relationship.name}` });
 	}
 	for (const fetched of chain.flatMap(item => item.fetchedProperties)) {
 		props.push({ name: fetched.name, line: `  fetched ${fetched.name} entity=${fetched.request.entity ?? '-'}` });
