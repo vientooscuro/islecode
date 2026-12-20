@@ -548,7 +548,9 @@ function editsFor(doc, entry, field, coerced) {
 	}
 	const holder = holderOf(el, field);
 	if (field.webMask) return editWebMask(doc, el, holder, field, coerced, { addChild, pathParent });
-	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, { addChild, addHolder, editString, propertyElement, setKeyed });
+	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, {
+		addChild, addHolder, editString, propertyElement, setKeyed, readFont, fontSpec, unchanged,
+	});
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
 	if (field.simulatedMode || field.under === 'freeformSize') return editSimulatedSize(doc, entry, field, coerced);
