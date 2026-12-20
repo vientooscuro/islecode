@@ -43,61 +43,119 @@ function issueKey({ severity, message, source, project, target }, byTarget = fal
 }
 
 const STEPS = new Map(Object.entries({
-	ComputeTargetDependencyGraph: 'Compute Target Dependency Graph',
-	ComputePackagePrebuildTargetDependencyGraph: 'Compute Package Dependencies',
-	CreateBuildDescription: 'Create Build Description', CreateBuildDirectory: 'Create Build Directory',
-	CreateBuildRequest: 'Create Build Request', SendProjectDescription: 'Send Project Description',
-	CreateBuildOperation: 'Create Build Operation', GatherProvisioningInputs: 'Gather Provisioning Inputs',
-	ClangStatCache: 'Prepare Clang Cache', ProcessProductPackaging: 'Process Product Packaging',
-	WriteAuxiliaryFile: 'Write Auxiliary File', SwiftDriver: 'Plan Swift Compilation',
-	SwiftEmitModule: 'Emit Swift Module', SwiftDriverJobDiscovery: 'Discover Swift Jobs',
-	SwiftCompile: 'Compile Swift', CompileSwift: 'Compile Swift', CompileSwiftSources: 'Compile Swift Sources',
-	CompileC: 'Compile', PrecompileModule: 'Precompile Module', CompileAssetCatalog: 'Compile Asset Catalog',
-	CompileAssetCatalogVariant: 'Compile Asset Catalog', LinkAssetCatalog: 'Link Asset Catalog',
-	CompileStoryboard: 'Compile Storyboard', CompileXIB: 'Compile XIB',
-	CompileXCStrings: 'Compile String Catalog', CompileDataModel: 'Compile Data Model',
-	ProcessInfoPlistFile: 'Process Info.plist', GenerateAssetSymbols: 'Generate Asset Symbols',
-	ExtractAppIntentsMetadata: 'Extract App Intents Metadata', GenerateDSYMFile: 'Generate Debug Symbols',
-	CopySwiftLibs: 'Copy Swift Libraries', Copy: 'Copy', CpResource: 'Copy Resource',
-	Ld: 'Link', Libtool: 'Create Library', CodeSign: 'Sign', Validate: 'Validate',
-	PhaseScriptExecution: 'Run Build Script', Touch: 'Touch', RegisterWithLaunchServices: 'Register App',
-	RmDir: 'Remove Directory', Clean: 'Clean', MkDir: 'Create Directory',
+	ComputeTargetDependencyGraph: ['Compute Target Dependency Graph', 'plan'],
+	ComputePackagePrebuildTargetDependencyGraph: ['Compute Package Dependencies', 'package'],
+	CreateBuildDescription: ['Create Build Description', 'plan'], CreateBuildDirectory: ['Create Build Directory', 'folder'],
+	CreateBuildRequest: ['Create Build Request', 'plan'], SendProjectDescription: ['Send Project Description', 'plan'],
+	CreateBuildOperation: ['Create Build Operation', 'plan'], GatherProvisioningInputs: ['Gather Provisioning Inputs', 'sign'],
+	ClangStatCache: ['Prepare Clang Cache', 'module'], ProcessProductPackaging: ['Process Product Packaging', 'package'],
+	WriteAuxiliaryFile: ['Write Auxiliary File', 'file'], SwiftDriver: ['Plan Swift Compilation', 'module'],
+	SwiftDriverCompilation: ['Compile Swift Module', 'module'], SwiftDriverRequirements: ['Prepare Swift Module', 'module'],
+	SwiftEmitModule: ['Emit Swift Module', 'module'], SwiftDriverJobDiscovery: ['Discover Swift Jobs', 'module'],
+	SwiftCompile: ['Compile Swift', 'compile'], CompileSwift: ['Compile Swift', 'compile'], CompileSwiftSources: ['Compile Swift Sources', 'compile'],
+	CompileC: ['Compile', 'compile'], PrecompileModule: ['Precompile Module', 'module'],
+	CompileAssetCatalog: ['Compile Asset Catalog', 'assets'], CompileAssetCatalogVariant: ['Compile Asset Catalog', 'assets'],
+	LinkAssetCatalog: ['Link Asset Catalog', 'assets'], CompileStoryboard: ['Compile Storyboard', 'assets'],
+	CompileXIB: ['Compile XIB', 'assets'], CompileXCStrings: ['Compile String Catalog', 'assets'],
+	CompileDataModel: ['Compile Data Model', 'assets'], ProcessInfoPlistFile: ['Process Info.plist', 'file'],
+	GenerateAssetSymbols: ['Generate Asset Symbols', 'assets'], ExtractAppIntentsMetadata: ['Extract App Intents Metadata', 'file'],
+	GenerateDSYMFile: ['Generate Debug Symbols', 'file'], CopySwiftLibs: ['Copy Swift Libraries', 'copy'],
+	Copy: ['Copy', 'copy'], CpResource: ['Copy Resource', 'copy'], Ld: ['Link', 'link'], Libtool: ['Create Library', 'link'],
+	CodeSign: ['Sign', 'sign'], Validate: ['Validate', 'sign'], PhaseScriptExecution: ['Run Build Script', 'script'],
+	Touch: ['Touch', 'file'], RegisterWithLaunchServices: ['Register App', 'package'],
+	RmDir: ['Remove Directory', 'folder'], Clean: ['Clean', 'folder'], MkDir: ['Create Directory', 'folder'],
 }));
 const PHASES = new Map([
-	['Resolve Package Graph', 'Resolve Package Graph'], ['Prepare packages', 'Prepare Packages'],
-	['Resolved source packages:', 'Resolved Source Packages'], ['Testing started', 'Testing Started'],
-	['note: Building targets in dependency order', 'Build Targets in Dependency Order'],
+	['Resolve Package Graph', ['Resolve Package Graph', 'package']], ['Prepare packages', ['Prepare Packages', 'package']],
+	['Resolved source packages:', ['Resolved Source Packages', 'package']], ['Testing started', ['Testing Started', 'test']],
+	['note: Building targets in dependency order', ['Build Targets in Dependency Order', 'plan']],
 ]);
+const PRETTY = new Map(Object.entries({
+	Compiling: 'compile', Linking: 'link', Signing: 'sign', Copying: 'copy', Processing: 'file',
+	'Emitting module': 'module', 'Running script': 'script', Generating: 'file',
+}));
+
+function safeName(raw) {
+	if (!raw || /^\/(?:Users|home|Volumes)\/[^/]+\/?$/.test(raw)) return;
+	const name = path.basename(raw);
+	if (!/^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_+. -]{0,95}$/u.test(name)) return;
+	if (/secret|token|private|authkey|keychain|provision|^id_|[a-f\d]{16}|\.(?:p8|p12|pem|key|cer|env)$/i.test(name)) return;
+	// Long generated names such as *-all-non-framework-target-headers.hmap
+	// have short components. Check device IDs before splitting on hyphens.
+	const stem = name.replace(/(?:_const_extract_protocols\.json|\.DependencyStaticMetadataFileList)$/i, '');
+	if (name.replace(DEVICE, '') !== name || PRIVATE.test(stem.replaceAll('-', ' '))) return;
+	return name;
+}
+
+// Use only the positional fields of known step headings. Never scan through
+// command options looking for a plausible filename.
+function detail(command, kind, args) {
+	if (!args || kind === 'script' || kind === 'plan') return;
+	const fields = [];
+	for (const [raw] of args.matchAll(/"[^"]+"|(?:\\ |[^\s])+/g)) {
+		const field = raw.replace(/^"(.+)"$/, '$1').replaceAll('\\ ', ' ');
+		if (fields.length === 8 || /^[-@]|=|:\/\//.test(field)) break;
+		fields.push(field);
+	}
+	const first = fields[0];
+	if (!first) return;
+	if (command.startsWith('SwiftDriver') && command !== 'SwiftDriverJobDiscovery') {
+		return fields[1] === 'normal' && !first.includes('/') ? safeName(first) : undefined;
+	}
+	if (command === 'SwiftEmitModule' || command === 'SwiftDriverJobDiscovery') {
+		const module = /\bEmitting module(?: for)? ([\p{L}\d_]+)$/u.exec(fields.join(' '));
+		if (module) return safeName(module[1]);
+	}
+	if (kind === 'compile' || kind === 'assets' || command === 'SwiftDriverJobDiscovery') {
+		const files = new Set();
+		for (const field of fields) {
+			for (const candidate of field.replace(/^Compiling /, '').split(/,\s*/)) {
+				if (!/\.(?:swift|m|mm|c|cc|cpp|storyboard|xib|xcstrings|xcassets|xcdatamodeld?)$/i.test(candidate)) continue;
+				const name = safeName(candidate);
+				if (name) files.add(name);
+				if (files.size >= 3) return [...files].join(', ');
+			}
+		}
+		return [...files].join(', ');
+	}
+	if (!first.startsWith('/')) return;
+	if (command === 'WriteAuxiliaryFile' && !/\.(?:hmap|json|(?:swift|swiftconstvalues|link|xc|dependency(?:static)?metadata)?filelist|resp|modulemap|yaml|plist|txt|dat|sh|c|h)$/i.test(first)) return;
+	if (kind === 'folder' || kind === 'copy' || kind === 'link' || kind === 'sign'
+		|| ['WriteAuxiliaryFile', 'GenerateDSYMFile', 'Touch', 'RegisterWithLaunchServices'].includes(command)) return safeName(first);
+}
+
+function operation(label, kind, name) {
+	return name ? { text: `${label} ${name}`, kind, detailAt: label.length + 1 } : { text: label, kind };
+}
 
 function step(line) {
-	if (PHASES.has(line)) return { text: PHASES.get(line) };
+	const phase = PHASES.get(line);
+	if (phase) return operation(...phase);
 	const test = /^Test [Cc]ase '([^']+)' (passed|failed|skipped)(?: on '[^']*')? \((\d{1,8}(?:\.\d+)?) seconds?\)/.exec(line);
 	if (test) {
 		const name = test[1].replace(/\(.*\)/, '()');
 		return { text: `Test ${text(name, 128)}`, status: test[2], seconds: Number(test[3]) };
 	}
 	const timing = /^(\w+) \((\d+) tasks?\) \|\s+(\d{1,8}(?:\.\d+)?) seconds?/.exec(line);
-	if (timing && STEPS.has(timing[1])) return { text: `${STEPS.get(timing[1])} (${timing[2]} tasks)`, seconds: Number(timing[3]) };
+	if (timing && STEPS.has(timing[1])) {
+		const [label] = STEPS.get(timing[1]);
+		return { text: `${label} (${timing[2]} ${timing[2] === '1' ? 'task' : 'tasks'})`, kind: 'timer', seconds: Number(timing[3]) };
+	}
 	// SweetPad may pipe xcodebuild through xcbeautify before dispatching a line.
 	const pretty = /^(Compiling|Linking|Signing|Copying|Processing|Emitting module|Running script|Generating) (.+)/.exec(line);
 	if (pretty) {
 		const name = /^([\p{L}\d_.+-]+\.(?:swift|m|mm|c|cpp|plist|app|framework|xib|storyboard))\b/u.exec(pretty[2]);
-		return { text: name ? `${pretty[1]} ${text(name[1], 100)}` : pretty[1] };
+		return operation(pretty[1], PRETTY.get(pretty[1]), safeName(name?.[1]));
+	}
+	if (line.startsWith('SwiftDriver\\ ')) {
+		line = line.replace(/^SwiftDriver\\ Compilation\\ Requirements /, 'SwiftDriverRequirements ')
+			.replace(/^SwiftDriver\\ Compilation /, 'SwiftDriverCompilation ');
 	}
 	const command = line.split(' ', 1)[0];
-	const label = STEPS.get(command);
-	if (!label) return;
-	let detail;
-	if (/^(SwiftCompile|CompileSwift|CompileC|CompileStoryboard|CompileXIB|CompileXCStrings)$/.test(command)) {
-		const file = /(?:^|[\s/])((?:[\p{L}\d_.+-]|\\ )+\.(?:swift|m|mm|c|cc|cpp|storyboard|xib|xcstrings))(?=$|[\s,])/u.exec(line);
-		detail = file?.[1].replaceAll('\\ ', ' ');
-	} else if (/^(Ld|CodeSign|Validate|Touch|Copy|CpResource|Libtool|GenerateDSYMFile)$/.test(command)) {
-		const file = /^\w+ (\/(?:\\ |[^\s])+)/.exec(line);
-		if (file) detail = path.basename(file[1].replaceAll('\\ ', ' '));
-	} else if (command === 'SwiftEmitModule') {
-		detail = /\bEmitting\\? module ([\p{L}\d_]+)/u.exec(line)?.[1];
-	}
-	return { text: detail ? `${label} ${text(detail, 100)}` : label };
+	const heading = STEPS.get(command);
+	if (!heading) return;
+	const [label, kind] = heading;
+	return operation(label, kind, detail(command, kind, line.slice(command.length + 1)));
 }
 
 function diagnostic(line, cwd) {
@@ -158,7 +216,7 @@ function createLog({ roots, cwd, project }) {
 		const suffix = TARGET.exec(line);
 		const target = heading ?? suffix;
 		if (target) current = { target: text(target[1], 96), project: text(target[2], 96) };
-		if (heading) return add({ text: 'Build Target' });
+		if (heading) return add({ text: 'Build Target', kind: 'module' });
 		if (!target && /^(?:---\s+)?xcodebuild:/i.test(line)) current = undefined;
 		const body = suffix ? line.slice(0, suffix.index) : line;
 		const issue = diagnostic(body, cwd);
@@ -186,7 +244,7 @@ function createLog({ roots, cwd, project }) {
 		issues.clear();
 		current = undefined;
 		attempts++;
-		add({ text: 'Retry After Build Database Lock' });
+		add({ text: 'Retry After Build Database Lock', kind: 'timer' });
 	}
 	return log;
 }
