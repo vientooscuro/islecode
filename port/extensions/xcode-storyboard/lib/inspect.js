@@ -6,13 +6,14 @@ const { readField, fieldsOf, readColor } = require('./props');
 const { actionEvents, connectionFields, popoverAnchor, relationships } = require('./connection-fields');
 const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
 const { editableReference, frameOf, userDefinedAttributes, variationsOf } = require('./model');
+const { layoutFields, pinGuides } = require('./layout-guides');
 const { variationFields, variationKeys } = require('./variations');
 const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
 	const out = { id: field.id, label: field.label, type: field.type };
-	for (const key of ['values', 'min', 'max', 'step', 'optionalEmpty', 'labels']) {
+	for (const key of ['values', 'min', 'max', 'step', 'optionalEmpty', 'labels', 'disabled', 'reason']) {
 		if (field[key] !== undefined) {
 			out[key] = field[key];
 		}
@@ -108,6 +109,7 @@ function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 		out.size = {
 			parent: parent?.id,
 			safeArea: parent?.children.some(kid => kid.kind === 'guide' && attr(kid.el, 'key') === 'safeArea'),
+			guides: pinGuides(doc, parent),
 			frame: frame && { x: frame.x, y: frame.y, width: frame.width, height: frame.height },
 			fixedFrame: attr(el, 'fixedFrame') === 'YES',
 			autoresizing: autoresizing(entry),
@@ -115,6 +117,7 @@ function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 			constraints: entry.constraints.map(c => describeConstraint(doc, c, selectedConstraint)),
 			referencing: referencingConstraints(doc, entry, selectedConstraint),
 		};
+		for (const field of layoutFields(doc, entry, out.size.referencing)) out.size.fields.push(describeField(doc, entry, field));
 	}
 	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
 	const events = actionEvents(entry);
