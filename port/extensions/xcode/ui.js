@@ -70,13 +70,70 @@ async function listContainer(env, signal) {
 	return xcodebuild.parseList(result.stdout);
 }
 
-async function pickDestination(signal) {
+async function compatibleMacs(env, scheme, signal) {
+	if (!scheme || !env.container) return [];
+	const args = [...xcodebuild.containerArgs(env.container), '-scheme', scheme, '-showdestinations'];
+	const result = await exec.capture(tool('xcodebuild'), args, { cwd: env.root, signal });
+	signal?.throwIfAborted();
+	return result.code === 0 ? xcodebuild.macDestinations(result.stdout) : [];
+}
+
+function macItems(destinations) {
+	return destinations.map(destination => ({ label: `$(device-desktop) ${destination.name}`, description: 'macOS', destination }));
+}
+
+async function pickDestination(signal, env, scheme) {
+	const macs = await compatibleMacs(env, scheme, signal);
 	const result = await exec.capture(tool('xcrun'), simctl.listArgs(), { signal });
-	const devices = simctl.parseDevices(result.stdout).sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
+	const devices = result.code ? [] : simctl.parseDevices(result.stdout).sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
 	const items = devices.map(device => ({ label: device.name, description: `${device.runtime}${device.state === 'Booted' ? ' (Booted)' : ''}`, destination: simctl.toDestination(device) }));
 	const physical = await require('./device-commands').destinationItems({ capture: (file, args, options) => exec.capture(tool(file), args, options) }, signal);
-	const all = physical.length > 0 ? [{ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items, { label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical] : items;
-	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: 'Simulator or device to run on' }))?.destination;
+	const all = macItems(macs);
+	if (items.length) all.push({ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items);
+	if (physical.length) all.push({ label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical);
+	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: 'Mac, simulator or device to run on' }))?.destination;
+}
+
+// SweetPad cannot represent the Catalyst variant. An explicit choice applies to this scheme
+// only, until the user selects another destination in SweetPad or supplies a launch override.
+function selectedMac(env, scheme) {
+	const settings = settingsSelection();
+	const state = env.context.workspaceState;
+	const name = scheme ?? settings.scheme ?? state?.get(KEY('scheme'));
+	const stored = state?.get(KEY('macDestination'));
+	if (stored && stored.scheme === name && stored.previous === settings.destination?.id && stored.previousType === settings.destination?.type) {
+		return stored.destination;
+	}
+	const value = selection.normalizeDestination(settings.destination);
+	if (selection.isMac(value)) return value;
+}
+
+async function rememberMac(env, scheme, destination) {
+	const state = env.context.workspaceState;
+	const { destination: previous } = settingsSelection();
+	await state.update(KEY('macDestination'), destination && { scheme, destination, previous: previous?.id, previousType: previous?.type });
+}
+
+async function selectDestination(env, delegate) {
+	const info = await listContainer(env);
+	const state = env.context.workspaceState;
+	const known = settingsSelection().scheme ?? state.get(KEY('scheme'));
+	const scheme = info.schemes.includes(known) ? known : info.schemes.length === 1 ? info.schemes[0]
+		: await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme' });
+	if (!scheme) return;
+	const macs = await compatibleMacs(env, scheme);
+	if (macs.length) {
+		const items = [...macItems(macs), { label: '$(device-mobile) Simulators and Devices…' }];
+		const selected = await vscode.window.showQuickPick(items, { title: 'Choose Destination', placeHolder: scheme });
+		if (!selected) return;
+		if (selected.destination) {
+			await state.update(KEY('scheme'), scheme);
+			await rememberMac(env, scheme, selected.destination);
+			return;
+		}
+	}
+	await rememberMac(env, scheme, undefined);
+	return delegate();
 }
 
 /**
@@ -87,7 +144,14 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 	const state = env.context.workspaceState;
 	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
 	const info = await listContainer(env, signal);
-	let chosen = selection.pick({ settings: settingsSelection(overrides), remembered, container: info });
+	const choose = () => {
+		const settings = settingsSelection(overrides);
+		const values = { ...remembered, scheme: state.get(KEY('scheme')), destination: state.get(KEY('destination')) };
+		const first = selection.pick({ settings, remembered: values, container: info });
+		if (!overrides?.destination) settings.destination = selectedMac(env, first.scheme) ?? settings.destination;
+		return selection.pick({ settings, remembered: values, container: info });
+	};
+	let chosen = choose();
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
 	}
@@ -97,17 +161,21 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 			return undefined;
 		}
 		await state.update(KEY('scheme'), scheme);
+		chosen = choose();
 	}
 	if (!chosen.destination) {
-		const destination = await chooseDestination(signal);
+		const destination = await chooseDestination(signal, env, chosen.scheme);
 		if (!destination) {
 			return undefined;
 		}
-		await state.update(KEY('destination'), destination);
+		if (selection.isMac(destination)) {
+			await state.update(KEY('scheme'), chosen.scheme);
+			await rememberMac(env, chosen.scheme, destination);
+		} else {
+			await state.update(KEY('destination'), destination);
+		}
 	}
-	const refreshed = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
-	chosen = selection.pick({ settings: settingsSelection(overrides), remembered: refreshed, container: info });
-	return chosen;
+	return choose();
 }
 
 function derivedDataPath(env) {
@@ -115,4 +183,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, resolveSelection, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, resolveSelection, selectedMac, selectDestination, derivedDataPath, tool };

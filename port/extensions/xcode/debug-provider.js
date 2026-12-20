@@ -1,5 +1,6 @@
 'use strict';
 const vscode = require('vscode');
+const processSessions = require('./lib/metric-sessions');
 const { chooseDebugRoute, prepareSimulatorSession, deviceSessionConfig, sweetpadBuildArgs } = require('./lib/debug');
 const { aliasSourceMap } = require('./lib/paths');
 const devices = require('./lib/devices');
@@ -58,8 +59,7 @@ function simulatorSessions(env) {
 					clearTimeout(app.timeout);
 					app.sessionId = session.id;
 					if (app.inspectable && vscode.window.registerWebviewViewProvider) {
-						env.metrics ??= require('./lib/metrics-controller').register(env);
-						env.metrics.started(session);
+						processSessions.controller(env).started(session);
 					}
 				}
 			}),
@@ -74,7 +74,6 @@ function simulatorSessions(env) {
 				}
 			}),
 			{ dispose: () => {
-				env.metrics?.dispose();
 				for (const app of sessions) {
 					release(sessions, app);
 				}
@@ -161,13 +160,17 @@ async function resolveDevice(env, folder, chosen, signal) {
 		buildArgs: sweetpadBuildArgs({ args: settings.get('args'), derivedDataPath: ui.derivedDataPath(env), allowProvisioningUpdates: settings.get('allowProvisioningUpdates') }),
 	});
 	await extension.activate();
+	signal.throwIfAborted();
+	if (chosen.destination.type === 'iOSDevice' && device?.udid && device.platform === 'iOS') {
+		processSessions.trackLaunch(env, config, 'iPhone', device.udid);
+	}
 	// The session is a different debug type: it is started on its own and this configuration is dropped.
 	setImmediate(() => vscode.debug.startDebugging(folder, config));
 	return undefined;
 }
 
 // Builds and launches on the chosen simulator, then answers an lldb-dap attach configuration for the paused process;
-// on a device it hands over to SweetPad.
+// Mac products launch through lldb-dap, and devices hand over to SweetPad.
 async function resolve(env, folder, config, token) {
 	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
@@ -195,10 +198,19 @@ async function resolve(env, folder, config, token) {
 					attached = Boolean(result);
 					return result;
 				}
+				case 'lldb-dap-mac': {
+					if (vscode.env?.remoteName || (folder && folder.uri?.scheme !== 'file')) throw new Error('Mac debugging needs a local workspace.');
+					if (!vscode.extensions.getExtension(LLDB_DAP)) throw new Error('Enable LLDB DAP to debug on this Mac.');
+					const cwd = folder?.uri.fsPath ?? env.root;
+					const launch = await require('./mac').prepare(env, chosen, cwd, signal, { sourceMap: aliasSourceMap({ roots: sourceRoots(env) }) });
+					signal.throwIfAborted();
+					processSessions.trackLaunch(env, launch, chosen.destination.type);
+					return launch;
+				}
 				case 'sweetpad-lldb-device':
 					return resolveDevice(env, folder, chosen, signal);
 				default:
-					throw new Error(`Debugging on ${chosen.destination.type} is not supported yet. Choose an iOS simulator or a device.`);
+					throw new Error(`Debugging on ${chosen.destination.type} is not supported yet. Choose a Mac, an iOS simulator or a device.`);
 			}
 		});
 	} catch (error) {

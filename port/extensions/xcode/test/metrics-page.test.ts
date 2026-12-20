@@ -12,7 +12,7 @@ function check(scenario: string, summary = false) {
 	const root = mkdtempSync(join(tmpdir(), 'xcode-metrics-'));
 	try {
 		const file = join(root, 'index.html');
-		writeFileSync(file, metricsFixture({ dark: !summary, view: summary ? 'summary' : 'detail', scenario: `
+		writeFileSync(file, metricsFixture({ dark: true, view: summary ? 'summary' : 'detail', scenario: `
 			const app = document.querySelector('#app');
 			const text = q => app.querySelector(q)?.textContent;
 			const results = {};
@@ -222,12 +222,12 @@ test.skipIf(!existsSync(chrome))('iPhone report uses device counters and shows u
 	expect(data.reading).toContain('Unavailable');
 	expect(data.live).toMatch(/Unavailable.*12%/);
 	expect(data.history).toContain('12%');
-	expect(data.info).toMatch(/App Nap.*Unavailable.*Idle Prevention.*Unavailable/);
+	expect(data.info).toMatch(/Interrupt Wakeups.*Unavailable.*Idle Wakeups.*Unavailable/);
 	expect(data.fit).toBe(true);
 	expect(data.power).toContain('123 mW');
 	expect(data.score).toContain('Device Power Score7.5');
 	expect(data.score).not.toContain('mW');
-	expect(data.scoreMeter).toContain('Unavailable');
+	expect(data.scoreMeter).toContain('Device Power Score7.5');
 	expect(data.scoreData).toMatch(/133 mW.*Power Score7.5/);
 	expect(data.noEstimate).toBe(true);
 	expect(data.idle).toMatch(/Zero.*0 pts/);

@@ -7,13 +7,14 @@ const { mergeSourceMap } = require('./paths');
 const DEBUG_TYPE = 'rscode-xcode';
 
 function dynamicConfigurations() {
-	return [{ type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run on Simulator and Debug' }];
+	return [{ type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug' }];
 }
 
 // The one place that decides how a destination is debugged; nothing else knows the routes. A simulator is built,
 // installed and launched paused here, then lldb-dap attaches to the pid. A device is SweetPad's: its `sweetpad-lldb`
 // configuration drives the bundled `sweetpad` CLI, which starts Xcode's lldb-dap for the device (CoreDevice, iOS 17+).
 function chooseDebugRoute({ destination }) {
+	if (require('./selection').isMac(destination)) return 'lldb-dap-mac';
 	const type = destination?.type ?? '';
 	if (type === 'iOSSimulator') {
 		return 'lldb-dap-simulator';
@@ -64,8 +65,7 @@ function aborted() {
 	return new Error('Cancelled');
 }
 
-// Both Run and Debug build and install the selected app. Only Debug launches it paused.
-async function prepareSimulatorApp({ runner, container, selection, cwd, derivedDataPath, signal, log, lastError, onBuildSettings, diagnostics = diagnosticsLib.fromSettings(() => undefined), installDelayMs }) {
+async function buildApplication({ runner, container, selection, cwd, derivedDataPath, signal, log, lastError, diagnostics }) {
 	const { scheme, configuration, destination } = selection;
 	const invalid = diagnosticsLib.validate(diagnostics);
 	if (invalid) {
@@ -89,8 +89,30 @@ async function prepareSimulatorApp({ runner, container, selection, cwd, derivedD
 	if (settings.code !== 0) {
 		throw new Error('Could not read the build settings.');
 	}
-	const app = xcodebuild.parseAppSettings(settings.stdout);
-	onBuildSettings?.(settings.stdout);
+	return settings.stdout;
+}
+
+async function prepareMacSession({ selection, adapterPath, cwd, sourceMap = [], diagnostics = diagnosticsLib.fromSettings(() => undefined), ...options }) {
+	const text = await buildApplication({ ...options, selection, diagnostics, cwd });
+	const { program, developerDir } = xcodebuild.macProduct(text, selection);
+	if (diagnostics.mainThreadChecker && !developerDir?.startsWith('/')) throw new Error('Xcode did not report its Developer directory.');
+	return {
+		type: 'lldb-dap', request: 'launch', program, cwd,
+		name: `Xcode: ${selection.scheme} on ${selection.destination.name ?? selection.destination.type}`,
+		args: diagnosticsLib.launchArguments(diagnostics),
+		env: diagnosticsLib.launchEnvironment(diagnostics, developerDir),
+		...(adapterPath ? { debugAdapterExecutable: adapterPath } : {}),
+		...(sourceMap.length ? { sourceMap: mergeSourceMap({}, sourceMap) } : {}),
+	};
+}
+
+// Both Run and Debug install the selected simulator app. Only Debug launches it paused.
+async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, ...input }) {
+	const { runner, selection: { destination }, cwd, signal } = input;
+	const text = await buildApplication({ ...input, diagnostics });
+	const app = xcodebuild.parseAppSettings(text);
+	onBuildSettings?.(text);
+	const options = { cwd, signal };
 	const udid = destination.id;
 	// 149: already booted.
 	const boot = await runner.capture('xcrun', simctl.bootArgs(udid), options);
@@ -133,4 +155,4 @@ async function prepareSimulatorSession(options) {
 	};
 }
 
-module.exports = { DEBUG_TYPE, dynamicConfigurations, chooseDebugRoute, deviceSessionConfig, sweetpadBuildArgs, prepareSimulatorApp, prepareSimulatorSession };
+module.exports = { DEBUG_TYPE, dynamicConfigurations, chooseDebugRoute, deviceSessionConfig, sweetpadBuildArgs, prepareMacSession, prepareSimulatorApp, prepareSimulatorSession };

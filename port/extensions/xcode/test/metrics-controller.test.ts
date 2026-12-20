@@ -106,14 +106,14 @@ function attach() {
 
 test('only our confirmed simulator attach opens metrics; the view receives no configuration or arbitrary fields', async () => {
 	const manifest = require('../package.json').contributes.views.debug;
-	expect(manifest.find((row: any) => row.id === 'rscode.xcode.process')).toMatchObject({ type: 'webview', when: expect.stringContaining('rscode.xcode.simulatorDebug') });
+	expect(manifest.find((row: any) => row.id === 'rscode.xcode.process')).toMatchObject({ type: 'webview', when: expect.stringContaining('rscode.xcode.processDebug') });
 	const config = await configuration();
 	for (const changes of [{ pid: 100 }, { program: '/wrong/Example' }, { request: 'launch' }]) {
 		start.emit({ id: 'other', type: 'lldb-dap', configuration: { ...config, ...changes } });
 	}
-	expect(state.contextKeys.get('rscode.xcode.simulatorDebug')).not.toBe(true);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).not.toBe(true);
 	start.emit({ id: 'ours', type: 'lldb-dap', configuration: { ...config, env: { HIDDEN: 'private-value' } } });
-	expect(state.contextKeys.get('rscode.xcode.simulatorDebug')).toBe(true);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).toBe(true);
 	expect(monitors).toHaveLength(0);
 	const pane = attach();
 	expect(monitors.map(m => m.pid)).toEqual([41]);
@@ -126,7 +126,7 @@ test('only our confirmed simulator attach opens metrics; the view receives no co
 	expect(pane.posted.at(-1)).toMatchObject({ type: 'sample', value: { cpuPercent: 0, diskWriteBps: null, networkOutBps: null } });
 	expect(JSON.stringify(pane.posted)).not.toMatch(/private|HIDDEN|ours|configuration/);
 	end.emit({ id: 'ours' });
-	expect(state.contextKeys.get('rscode.xcode.simulatorDebug')).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).toBe(false);
 	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
 });
 
@@ -186,7 +186,7 @@ test('bounded history, safe Instruments launch, no user PID and no retry of a de
 	pane.show(false);
 	pane.show(true);
 	expect(monitors).toHaveLength(1);
-	expect(state.contextKeys.get('rscode.xcode.simulatorDebug')).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).toBe(false);
 });
 
 test('sampler failures are visible without leaking stderr or retrying on redraw', async () => {
@@ -196,7 +196,12 @@ test('sampler failures are visible without leaking stderr or retrying on redraw'
 	expect(pane.posted.at(-1).status).toBe('unavailable');
 	expect(JSON.stringify(pane.posted)).not.toContain('private path');
 	pane.send({ type: 'ready' });
+	const id = pane.posted.at(-1).selected;
+	pane.send({ type: 'retry', id, pid: 123 });
 	expect(monitors).toHaveLength(1);
+	pane.send({ type: 'retry', id });
+	expect(monitors).toHaveLength(2);
+	expect(monitors[1].pid).toBe(monitors[0].pid);
 });
 
 test('the last timestamp survives stale detection and the next sample starts a new line', async () => {
@@ -229,7 +234,7 @@ test('remote and untrusted attaches stay out of the process list, revoked trust 
 	const third = await configuration();
 	state.trusted = false;
 	start.emit({ id: 'untrusted', type: 'lldb-dap', configuration: third });
-	expect(state.contextKeys.get('rscode.xcode.simulatorDebug')).not.toBe(true);
+	expect(state.contextKeys.get('rscode.xcode.processDebug')).not.toBe(true);
 	expect(monitors).toHaveLength(0);
 	state.trusted = true;
 	await launch('trusted');
@@ -255,4 +260,134 @@ test('a second simulator keeps reporting the focused process until debug focus c
 	expect(monitors.at(-1).pid).toBe(42);
 	end.emit(next);
 	expect(monitors.at(-1).pid).toBe(41);
+});
+
+function trackers() {
+	const factories = new Map<string, any>();
+	replace(vscode.debug, 'registerDebugAdapterTrackerFactory', (type: string, factory: any) => {
+		factories.set(type, factory);
+		return { dispose() { factories.delete(type); } };
+	});
+	return (configuration: any, id = 'launch') => factories.get(configuration.type)?.createDebugAdapterTracker({ id, type: configuration.type, configuration });
+}
+
+function processEvent(systemProcessId: number, isLocalProcess = true) {
+	return { type: 'event', event: 'process', body: { systemProcessId, isLocalProcess } };
+}
+
+const sessionMetrics = require('../lib/metric-sessions');
+const iphone = require('../lib/iphone-metrics');
+const device = '00000000-0000000000000000';
+
+test('a prepared Mac launch consumes only its own local DAP process event and handles a restart', () => {
+	const tracker = trackers();
+	const launch = { type: 'lldb-dap', request: 'launch', program: '/build/Trip.app/Contents/MacOS/Trip' };
+	sessionMetrics.trackLaunch(env, launch, 'macCatalyst');
+	expect(tracker({ ...launch, program: '/wrong.app/Contents/MacOS/Wrong' })).toBeUndefined();
+	expect(tracker({ ...launch, request: 'attach' })).toBeUndefined();
+	expect(tracker({ ...launch, gdbRemoteHostname: 'remote' })).toBeUndefined();
+	const ours = tracker(launch);
+	expect(tracker(launch, 'second')).toBeUndefined();
+	ours.onDidSendMessage(processEvent(900, false));
+	ours.onDidSendMessage(processEvent(0));
+	expect(view).toBeUndefined();
+	ours.onDidSendMessage(processEvent(900));
+	const pane = attach();
+	expect(pane.posted.at(-1).sessions).toEqual([{ id: 1, name: 'Trip', platform: 'macCatalyst', pid: 900 }]);
+	ours.onDidSendMessage(processEvent(900));
+	expect(monitors.length).toBe(1);
+	ours.onDidSendMessage({ type: 'event', event: 'exited' });
+	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
+	ours.onDidSendMessage(processEvent(902));
+	expect(monitors.at(-1).pid).toBe(902);
+	end.emit({ id: 'launch' });
+	expect(monitors[1].dispose).toHaveBeenCalledTimes(1);
+	ours.onDidSendMessage(processEvent(903));
+	expect(monitors.length).toBe(2);
+});
+
+const iosApps = JSON.stringify({ result: { runningProcesses: [
+	{ processIdentifier: 41, executable: 'file:///private/var/containers/Bundle/Application/TEST/Trip%20Map.app/Trip%20Map' },
+	{ processIdentifier: 43, executable: 'file:///System/Library/Example.app/Example' },
+	{ processIdentifier: 45, executable: 'not a file' },
+] } });
+
+test('a device PID is looked up on its paired iPhone only and stays distinct from a Mac PID', async () => {
+	const tracker = trackers();
+	const config = { type: 'sweetpad-lldb', request: 'launch', destination: device, scheme: 'Trip' };
+	const capture = mock(async () => ({ code: 0, stdout: iosApps }));
+	replace(ui, 'runner', () => ({ capture }));
+	const phone = mock((_o: any) => ({ dispose: mock(() => {}) }));
+	replace(iphone, 'startMetrics', phone);
+	sessionMetrics.trackLaunch(env, config, 'iPhone', device);
+	expect(tracker({ ...config, destination: 'another' })).toBeUndefined();
+	const hook = tracker(config);
+	hook.onDidSendMessage(processEvent(41, false));
+	await Bun.sleep(0);
+	const pane = attach();
+	expect(capture).toHaveBeenCalledWith('xcrun', expect.arrayContaining(['--device', device, '--filter', 'processIdentifier == 41']));
+	expect(pane.posted.at(-1).sessions).toEqual([{ id: 1, name: 'Trip Map', platform: 'iPhone', pid: 41 }]);
+	expect(phone.mock.calls[0][0].target.device).toBe(device);
+	expect(monitors.length).toBe(0);
+	phone.mock.calls[0][0].onSample({ time: 110, powerScore: 28, cpuPercent: 16, started: 'private clock', device });
+	expect(pane.posted.at(-1).value).toMatchObject({ powerScore: 28, cpuPercent: 16, powerMilliwatts: null });
+	expect(JSON.stringify(pane.posted)).not.toContain(device);
+	expect(JSON.stringify(pane.posted)).not.toContain('private');
+	hook.onExit();
+	expect(phone.mock.results[0].value.dispose).toHaveBeenCalledTimes(1);
+});
+
+test('a delayed iPhone process lookup cannot create a monitor after teardown or fall back to a local process', async () => {
+	const tracker = trackers();
+	const config = { type: 'sweetpad-lldb', request: 'launch', destination: device, scheme: 'Trip' };
+	let finish: any;
+	replace(ui, 'runner', () => ({ capture: () => new Promise(resolve => { finish = resolve; }) }));
+	sessionMetrics.trackLaunch(env, config, 'iPhone', device);
+	const hook = tracker(config);
+	hook.onDidSendMessage(processEvent(41, false));
+	hook.onWillStopSession();
+	finish({ code: 0, stdout: iosApps });
+	await Bun.sleep(0);
+	expect(view).toBeUndefined();
+	expect(monitors).toHaveLength(0);
+	expect(sessionMetrics.iphoneApplications(iosApps).map((a: any) => a.pid)).toEqual([41]);
+});
+
+test('a manually selected local app can be removed without ending the active debugger', async () => {
+	const session = await launch();
+	const pane = attach();
+	const [target] = sessionMetrics.macApplications('  777  /Apps/Trip Map.app/Contents/MacOS/Trip Map\n  91 /usr/bin/other\n  1 /App.app/Contents/MacOS/App');
+	expect(target?.program).toBe('/Apps/Trip Map.app/Contents/MacOS/Trip Map');
+	env.metrics.monitor(target);
+	expect(pane.posted.at(-1).sessions).toHaveLength(2);
+	expect(monitors.at(-1).pid).toBe(777);
+	env.metrics.stopMonitoring();
+	expect(monitors.at(-1).pid).toBe(41);
+	expect(pane.posted.at(-1).sessions).toHaveLength(1);
+	expect(state.contextKeys.get('rscode.xcode.monitoringApp')).toBe(false);
+	end.emit(session);
+});
+
+test('energy search accepts only the visible selected report and uses fixed search patterns', async () => {
+	await launch();
+	const pane = attach();
+	const id = pane.posted.at(-1).selected;
+	const searches: any[] = [];
+	replace(vscode.commands, 'executeCommand', async (name: string, args: any) => {
+		if (name === 'workbench.action.findInFiles') searches.push(args);
+	});
+	pane.send({ type: 'metric', metric: 'cpu', id });
+	panel.send({ type: 'ready' });
+	panel.send({ type: 'findTimers', id });
+	panel.send({ type: 'metric', metric: 'energy', id });
+	pane.send({ type: 'findTimers', id });
+	panel.send({ type: 'findTimers', id, query: 'wrong' });
+	panel.send({ type: 'findTimers', id: id + 1 });
+	panel.show(false);
+	panel.send({ type: 'findPolling', id });
+	expect(searches).toEqual([]);
+	panel.show(true);
+	panel.send({ type: 'findTimers', id });
+	panel.send({ type: 'findPolling', id });
+	expect(searches).toEqual([metrics.energySearch('findTimers'), metrics.energySearch('findPolling')]);
 });

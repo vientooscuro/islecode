@@ -50,7 +50,11 @@ exports.activate = async context => {
 	if (process.platform !== 'darwin') {
 		return api;
 	}
-	// The only command outside the gate: the first project of a folder is made before any project exists.
+	// A running process or a new project can be selected before an Xcode project exists.
+	context.subscriptions.push(
+		vscode.commands.registerCommand('rscode.xcode.monitorApp', () => require('./lib/metric-sessions').monitor(env)),
+		vscode.commands.registerCommand('rscode.xcode.stopMonitoring', () => env.metrics?.stopMonitoring()),
+	);
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.newProject', () => require('./targets').createProject(env)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));

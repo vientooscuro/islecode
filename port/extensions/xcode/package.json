@@ -1,7 +1,7 @@
 {
 	"name": "xcode",
 	"displayName": "Xcode",
-	"description": "Run bar, simulator debugging and Instruments for Xcode projects. Builds and runs through SweetPad.",
+	"description": "Build, run, debug and monitor apps on Mac, Mac Catalyst, iOS simulators and paired devices.",
 	"version": "1.0.0",
 	"publisher": "rscode",
 	"license": "LicenseRef-IsleCode-1.0",
@@ -17,7 +17,8 @@
 		"workspaceContains:**/project.pbxproj",
 		"workspaceContains:**/contents.xcworkspacedata",
 		"onCustomEditor:rscode.crashReport",
-		"onCommand:rscode.xcode.newProject"
+		"onCommand:rscode.xcode.newProject",
+		"onCommand:rscode.xcode.monitorApp"
 	],
 	"enabledApiProposals": [
 		"contribTitleBar"
@@ -29,6 +30,18 @@
 	},
 	"contributes": {
 		"commands": [
+			{
+				"command": "rscode.xcode.monitorApp",
+				"title": "Monitor Running App…",
+				"category": "Xcode",
+				"icon": "$(pulse)"
+			},
+			{
+				"command": "rscode.xcode.stopMonitoring",
+				"title": "Stop Monitoring Running Apps",
+				"category": "Xcode",
+				"icon": "$(debug-stop)"
+			},
 			{
 				"command": "rscode.xcode.run",
 				"title": "Run",
@@ -297,6 +310,15 @@
 			],
 			"rscode.xcode.product": [
 				{
+					"command": "rscode.xcode.monitorApp",
+					"group": "3_tools@5"
+				},
+				{
+					"command": "rscode.xcode.stopMonitoring",
+					"when": "rscode.xcode.monitoringApp",
+					"group": "3_tools@6"
+				},
+				{
 					"command": "rscode.xcode.build",
 					"group": "1_build@1"
 				},
@@ -358,6 +380,14 @@
 				}
 			],
 			"commandPalette": [
+				{
+					"command": "rscode.xcode.monitorApp",
+					"when": "isMac && isWorkspaceTrusted"
+				},
+				{
+					"command": "rscode.xcode.stopMonitoring",
+					"when": "rscode.xcode.monitoringApp"
+				},
 				{
 					"command": "rscode.xcode.run",
 					"when": "rscode.xcode.active"
@@ -727,7 +757,7 @@
 							},
 							"destination": {
 								"type": "object",
-								"description": "Simulator or device to run on. Defaults to sweetpad.build.destination, else asked once. A device is debugged through SweetPad."
+								"description": "Choose macOS, macCatalyst, a simulator or a paired device. Defaults to the selected destination. Devices use SweetPad."
 							}
 						}
 					}
@@ -879,7 +909,7 @@
 					"id": "rscode.xcode.process",
 					"name": "Process",
 					"type": "webview",
-					"when": "rscode.xcode.active && rscode.xcode.simulatorDebug"
+					"when": "rscode.xcode.processDebug"
 				}
 			],
 			"explorer": [

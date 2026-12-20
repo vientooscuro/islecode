@@ -25,14 +25,13 @@ test('inert off macOS: key false, nothing registered, no search', async () => {
 	expect(debugProviders.length).toBe(0);
 });
 
-test('inert without an Xcode project', async () => {
+test('project commands stay inactive while app monitoring is available without a project', async () => {
 	setPlatform('darwin');
 	state.found = [{ fsPath: '/w/Pods/Pods.xcodeproj/project.pbxproj' }];
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
-	// Exactly one command works without a project: the one that makes the first.
-	expect([...registered.keys()]).toEqual(['rscode.xcode.newProject']);
+	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.stopMonitoring']);
 });
 
 test('active with a project: key true, commands and a dynamic debug provider', async () => {
@@ -84,13 +83,21 @@ test('SweetPad enabled: Run delegates', async () => {
 	expect(executed).toContain('sweetpad.build.launch');
 });
 
-test('every contribution is gated on the active key', () => {
+test('only new projects and process monitoring are available before activating a project', () => {
 	const manifest = require('../package.json');
 	const gate = /rscode\.xcode\.active/;
 	const c = manifest.contributes;
 	for (const item of c.menus.titleBar) expect(item.when).toMatch(gate);
-	for (const item of c.menus.commandPalette) expect(item.when).toMatch(item.command === 'rscode.xcode.newProject' ? /^isMac$/ : gate);
-	expect(c.menus.commandPalette.filter((item: any) => !gate.test(item.when)).map((item: any) => item.command)).toEqual(['rscode.xcode.newProject']);
+	const early = new Map([
+		['rscode.xcode.newProject', 'isMac'],
+		['rscode.xcode.monitorApp', 'isMac && isWorkspaceTrusted'],
+		['rscode.xcode.stopMonitoring', 'rscode.xcode.monitoringApp'],
+	]);
+	for (const item of c.menus.commandPalette) {
+		if (early.has(item.command)) expect(item.when).toBe(early.get(item.command));
+		else expect(item.when).toMatch(gate);
+	}
+	expect(c.menus.commandPalette.filter((item: any) => !gate.test(item.when)).map((item: any) => item.command).sort()).toEqual([...early.keys()].sort());
 	expect(c.viewsWelcome.every((item: any) => item.contents.includes('rscode.xcode.newProject') && item.when.includes('isMac'))).toBe(true);
 	for (const item of c.keybindings) expect(item.when).toMatch(gate);
 	expect(c.menus.titleBar.every((item: any) => item.when.includes('config.rscode.xcode.titleBar'))).toBe(true);

@@ -1,7 +1,12 @@
 'use strict';
 
+const isMac = destination => destination?.type === 'macOS' || destination?.type === 'macCatalyst';
+const mac = type => ({ type, id: type, name: type === 'macCatalyst' ? 'Mac Catalyst' : 'My Mac' });
+
 // sweetpad.build.destination is { id, type }; the picker of SweetPad writes ids as "iossimulator-<udid>".
 function normalizeDestination(value) {
+	if (value?.type === 'macCatalyst' || (value?.type === 'macOS' && value.variant === 'Mac Catalyst')) return mac('macCatalyst');
+	if (value?.type === 'macOS' && !value.id) return mac('macOS');
 	if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id || typeof value.type !== 'string') {
 		return undefined;
 	}
@@ -21,4 +26,4 @@ function pick({ settings, remembered, container }) {
 	return { scheme, configuration, destination, missing };
 }
 
-module.exports = { pick, normalizeDestination };
+module.exports = { pick, normalizeDestination, mac, isMac };

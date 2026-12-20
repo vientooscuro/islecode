@@ -1,6 +1,6 @@
 'use strict';
-// One active sampler shared by the Debug sidebar and its editor. Only debug-provider
-// can add a session. The webviews select a known entry, never a PID or an executable.
+// Share one active sampler between the Debug sidebar and editor. Only a confirmed
+// debug launch or the native process picker can supply a PID and its device.
 const path = require('node:path');
 const vscode = require('vscode');
 const { page, makeNonce } = require('./webview-page');
@@ -8,11 +8,13 @@ const { isSimulatorDebugSession } = require('../debug-provider');
 const counters = require('./process-metrics');
 
 const VIEW = 'rscode.xcode.process';
-const CONTEXT = 'rscode.xcode.simulatorDebug';
+const CONTEXT = 'rscode.xcode.processDebug';
+const MANUAL = 'rscode.xcode.monitoringApp';
 const TITLES = new Map([['cpu', 'CPU'], ['memory', 'Memory'], ['energy', 'Energy'], ['disk', 'Disk'], ['network', 'Network']]);
 const FIELDS = [
 	'footprintBytes', 'totalMemoryBytes', 'freeMemoryBytes', 'otherMemoryBytes', 'logicalCores',
-	'cpuPercent', 'systemCpuPercent', 'powerMilliwatts', 'wakeupsPerSec',
+	'cpuPercent', 'systemCpuPercent', 'powerMilliwatts', 'wakeupsPerSec', 'idleWakeupsPerSec',
+	'appNap', 'idlePrevention', 'relativeImpact', 'powerScore',
 	'diskReadBps', 'diskWriteBps', 'networkInBps', 'networkOutBps',
 ];
 const local = () => vscode.workspace.isTrusted && !vscode.env?.remoteName;
@@ -28,6 +30,7 @@ function register(env) {
 	let sampler;
 	let disposed = false;
 	let opening = false;
+	const valid = entry => sessions.get(entry.id) === entry && (!entry.simulator || isSimulatorDebugSession(env, entry.session));
 
 	function send(screen, message) {
 		if (screen?.ready && screen.owner.visible) {
@@ -68,11 +71,13 @@ function register(env) {
 			token.timer.unref?.();
 		};
 		watch();
-		token.monitor = counters.startMetrics({
-			pid: entry.info.pid,
+		const phone = entry.target.platform === 'iPhone';
+		const source = phone ? require('./iphone-metrics') : counters;
+		token.monitor = source.startMetrics({
+			target: entry.target, pid: entry.info.pid,
 			onSample(sample) {
 				if (!current()) return;
-				if (!local() || !isSimulatorDebugSession(env, entry.session)) return ended(entry.session.id);
+				if (!local() || !valid(entry)) return ended(entry.id);
 				if (!Number.isSafeInteger(sample.time) || sample.time < 0 || sample.time > 8.64e15) return;
 				const value = { time: sample.time };
 				for (const key of FIELDS) {
@@ -96,14 +101,14 @@ function register(env) {
 				update();
 			},
 			onExit() {
-				if (current()) ended(entry.session.id);
+				if (current()) ended(entry.id);
 			},
 		});
 	}
 
 	function sync() {
 		const visible = [...screens.values()].some(screen => screen.owner.visible && screen.ready);
-		const entry = visible && selected && selected.status !== 'unavailable' && local() && isSimulatorDebugSession(env, selected.session) ? selected : undefined;
+		const entry = visible && selected && selected.status !== 'unavailable' && local() && valid(selected) ? selected : undefined;
 		if (sampler?.entry !== entry) {
 			stop();
 			if (entry) start(entry);
@@ -123,19 +128,50 @@ function register(env) {
 		const { pid, program } = config;
 		if ((session.workspaceFolder && session.workspaceFolder.uri?.scheme !== 'file') || config.gdbRemotePort || config.gdbRemoteHostname || config.attachCommands) return;
 		if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || typeof program !== 'string' || !path.isAbsolute(program)) return;
+		add(session.id, { pid, program, platform: 'simulator' }, session);
+	}
+
+	function launched(session, target) {
+		if (!session?.id || !['macOS', 'macCatalyst', 'iPhone'].includes(target?.platform)) return;
+		add(session.id, target, session);
+	}
+
+	function monitor(target) {
+		const same = [...sessions.values()].find(row => row.target.device === target.device && row.target.pid === target.pid && row.target.program === target.program);
+		if (same) {
+			select(same);
+			if (same.status === 'unavailable') retry(same);
+			return;
+		}
+		add(Symbol('app'), target);
+	}
+
+	function add(id, target, session) {
+		if (disposed || !local() || sessions.has(id)) return;
+		const { pid, program, platform } = target;
+		if (!Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || typeof program !== 'string' || !path.isAbsolute(program)) return;
+		if ((platform === 'iPhone') !== Boolean(target.device)) return;
 		const name = path.basename(program).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 128);
-		const entry = { session, info: { id: ++nextId, pid, name }, samples: [], status: 'waiting' };
-		sessions.set(session.id, entry);
+		const entry = { id, target, session, simulator: platform === 'simulator', info: { id: ++nextId, pid, name, platform }, samples: [], status: 'waiting' };
+		sessions.set(id, entry);
+		if (!session) void vscode.commands.executeCommand('setContext', MANUAL, true);
 		if (sessions.size === 1) void vscode.commands.executeCommand('setContext', CONTEXT, true);
 		// A second attach can start while the first session is still focused on a breakpoint.
 		const focused = sessions.get(vscode.debug.activeDebugSession?.id);
-		if (focused && focused !== entry && selected) update();
+		if (session && focused && focused !== entry && selected) update();
 		else select(entry);
 	}
 
+	function retry(entry) {
+		entry.status = 'waiting';
+		sync();
+	}
+
 	function ended(sessionId) {
+		const entry = sessions.get(sessionId);
 		if (!sessions.delete(sessionId)) return;
-		if (selected.session.id === sessionId) {
+		if (!entry.session && ![...sessions.values()].some(row => !row.session)) void vscode.commands.executeCommand('setContext', MANUAL, false);
+		if (selected.id === sessionId) {
 			selected = sessions.get(vscode.debug.activeDebugSession?.id) ?? sessions.values().next().value;
 		}
 		if (!sessions.size) {
@@ -166,14 +202,19 @@ function register(env) {
 			sync();
 			return;
 		}
-		if (!screen.ready || !screen.owner.visible || !local() || !selected || !isSimulatorDebugSession(env, selected.session)) return;
+		if (!screen.ready || !screen.owner.visible || !local() || !selected || !valid(selected)) return;
 		if (message.type === 'session' && count === 2) {
 			select([...sessions.values()].find(entry => entry.info.id === message.id));
 			return;
 		}
 		if (message.id !== selected.info.id) return;
+		if (count === 2 && message.type === 'retry' && selected.status === 'unavailable') return retry(selected);
 		if (message.type === 'instruments' && count === 2 && view === 'detail') {
 			return openInstruments();
+		}
+		if (count === 2 && view === 'detail' && metric === 'energy' && (message.type === 'findTimers' || message.type === 'findPolling')) {
+			return Promise.resolve(vscode.commands.executeCommand('workbench.action.findInFiles', counters.energySearch(message.type)))
+				.catch(() => vscode.window.showErrorMessage('Could not open Find in Files.'));
 		}
 		if (message.type !== 'metric' || count !== 3 || !TITLES.has(message.metric)) return;
 		metric = message.metric;
@@ -211,7 +252,9 @@ function register(env) {
 
 	const provider = vscode.window.registerWebviewViewProvider(VIEW, { resolveWebviewView: owner => connect('summary', owner) });
 	const focus = vscode.debug.onDidChangeActiveDebugSession(session => select(sessions.get(session?.id)));
-	return { started, ended, dispose() {
+	return { started, launched, monitor, ended, stopMonitoring() {
+		for (const entry of [...sessions.values()]) if (!entry.session) ended(entry.id);
+	}, dispose() {
 		disposed = true;
 		stop();
 		focus.dispose();
@@ -220,6 +263,7 @@ function register(env) {
 		for (const screen of screens.values()) screen.detach();
 		detail?.dispose();
 		if (sessions.size) void vscode.commands.executeCommand('setContext', CONTEXT, false);
+		if ([...sessions.values()].some(row => !row.session)) void vscode.commands.executeCommand('setContext', MANUAL, false);
 		sessions.clear();
 		selected = undefined;
 	} };

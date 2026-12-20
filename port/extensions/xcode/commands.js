@@ -30,8 +30,18 @@ async function run(env) {
 	}
 }
 
-const build = () => delegate('build');
-const clean = () => delegate('clean');
+async function buildAction(env, action) {
+	if (!env || !ui.selectedMac(env)) return delegate(action);
+	if (!(await ui.requireTrust())) return;
+	try {
+		return await require('./mac').build(env, action);
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	}
+}
+
+const build = env => buildAction(env, 'build');
+const clean = env => buildAction(env, 'clean');
 // When the console owns Run, leave unrelated builds, debug preparations and SweetPad sessions alone.
 const stop = env => {
 	const runs = env.runSignals;
@@ -45,7 +55,14 @@ const stop = env => {
 	}
 };
 const chooseScheme = () => delegate('chooseScheme');
-const chooseDestination = () => delegate('chooseDestination');
+async function chooseDestination(env) {
+	if (!(await ui.requireTrust())) return;
+	try {
+		return await ui.selectDestination(env, () => delegate('chooseDestination', { trusted: false }));
+	} catch (error) {
+		vscode.window.showErrorMessage('Xcode: ' + error.message);
+	}
+}
 
 // Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {
@@ -59,7 +76,7 @@ async function debug(env) {
 	if (!(await ui.requireTrust())) {
 		return;
 	}
-	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run on Simulator and Debug' });
+	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug' });
 }
 
 async function open(env, file, args) {

@@ -131,7 +131,9 @@
 		ui.badge = icon(mac);
 		ui.platform = span('platform', '');
 		const process = node('div', 'process', ui.badge, ui.name, ui.pid, ui.platform, ui.select);
-		const live = node('div', 'live', ui.status, ui.time);
+		ui.retry = node('button', 'secondary retry', 'Retry');
+		ui.retry.onclick = () => message('retry');
+		const live = node('div', 'live', ui.status, ui.time, ui.retry);
 		const header = node('header', '', process, live);
 		app.replaceChildren(header);
 		if (summary) {
@@ -204,6 +206,8 @@
 		const status = { waiting: 'Connecting', live: 'Live', stale: 'No recent samples', unavailable: 'Counters unavailable' }[state.status] ?? 'Waiting';
 		const time = last ? clock.format(last.time) : '';
 		app.dataset.status = state.status;
+		ui.retry.hidden = state.status !== 'unavailable';
+		ui.retry.title = device() ? 'Connect the paired iPhone and check Developer Mode in Xcode, then retry.' : 'Reconnect to this process.';
 		ui.status.title = time ? `${status} · Last sample at ${time}` : status;
 		if (ui.status.textContent !== status) ui.status.textContent = status;
 		ui.time.textContent = time;
@@ -269,7 +273,9 @@
 		ui.nap = node('strong');
 		ui.idle = node('strong');
 		ui.napText = node('p', 'hint');
-		const line = (title, state, note) => node('div', 'diagnosis', node('h3', '', title), state, note);
+		ui.activityTitle = node('h3');
+		ui.idleTitle = node('h3');
+		const line = (title, state, note) => node('div', 'diagnosis', title, state, note);
 		const timers = node('button', 'secondary', 'Find Timers');
 		const polling = node('button', 'secondary', 'Find Polling');
 		timers.dataset.search = 'findTimers';
@@ -277,21 +283,32 @@
 		timers.onclick = () => message('findTimers');
 		polling.onclick = () => message('findPolling');
 		const note = node('p', 'hint', 'Search workspace sources for timer and polling calls that may keep the CPU awake.');
-		const idle = line('Idle Prevention', ui.idle, note);
+		const idle = line(ui.idleTitle, ui.idle, note);
 		idle.append(node('div', 'searches', timers, polling));
-		return node('section', 'diagnostics', line('App Nap', ui.nap, ui.napText), idle);
+		return node('section', 'diagnostics', line(ui.activityTitle, ui.nap, ui.napText), idle);
 	}
 
 	function showDiagnostics(sample) {
+		if (device()) {
+			ui.activityTitle.textContent = 'Interrupt Wakeups';
+			ui.nap.textContent = format(sample?.wakeupsPerSec, '/s');
+			ui.napText.textContent = 'Interrupts that woke a thread in this app. Compare changes during activity and at rest.';
+			ui.idleTitle.textContent = 'Idle Wakeups';
+			ui.idle.textContent = format(sample?.idleWakeupsPerSec, '/s');
+			ui.idle.title = 'Wakeups that interrupted processor idle time';
+			return;
+		}
+		ui.activityTitle.textContent = 'App Nap';
+		ui.idleTitle.textContent = 'Idle Prevention';
 		const napping = sample?.appNap;
 		const assertion = sample?.idlePrevention;
 		ui.nap.textContent = ['Not Napping', 'Napping'][napping] ?? 'Unavailable';
-		ui.napText.textContent = device() ? 'App Nap is a macOS policy.' : 'macOS can reduce CPU priority and limit timers while a process naps.';
+		ui.napText.textContent = 'macOS can reduce CPU priority and limit timers while a process naps.';
 		ui.idle.textContent = ['No Sleep Assertion', 'Sleep Assertion Active'][assertion] ?? 'Unavailable';
 		ui.idle.title = 'System or display sleep assertions held by this process';
 	}
 
-	function energyUsage(last, samples) {
+	function impactGauge(last) {
 		const impact = last?.relativeImpact;
 		const available = number(impact);
 		const arc = { d: 'M18 108 A92 92 0 0 1 202 108', pathLength: 100 };
@@ -311,13 +328,29 @@
 		const formula = node('div', 'hint estimate', source);
 		formula.title = 'CPU % plus 0.05 points per idle wakeup per second. Xcode uses its own Energy Impact scale.';
 		ui.meter.replaceChildren(node('h2', '', 'Energy Impact'), indicator, formula);
+	}
 
+	function energyUsage(last, samples) {
+		if (device() && number(last?.powerScore) && !number(last?.relativeImpact)) {
+			const high = Math.max(...samples.map(s => s.powerScore).filter(number), last.powerScore);
+			const dial = svg('svg', { viewBox: '0 0 220 118', class: 'impact-dial', 'aria-hidden': true });
+			const arc = { d: 'M18 108 A92 92 0 0 1 202 108', pathLength: 100 };
+			const percent = high ? 100 * last.powerScore / high : 0;
+			dial.append(svg('path', arc), svg('path', { ...arc, class: 'moderate', 'stroke-dasharray': percent + ' 100' }));
+			const level = span('level', format(last.powerScore, ''));
+			const reading = node('div', 'rating', level, span('hint', 'Peak ' + format(high, '')));
+			const indicator = node('div', 'indicator', dial, reading);
+			ui.meter.replaceChildren(node('h2', '', 'Device Power Score'), indicator, node('div', 'hint estimate', 'Compared with the peak in this interval'));
+		} else {
+			impactGauge(last);
+		}
 		const rates = samples.map(s => s.wakeupsPerSec).filter(number);
 		const average = rates.length ? 'Average ' + format(mean(rates), '/s') : '';
 		const rate = node('div', 'wake-rate', span('hint', 'Wakeups'), span(number(last?.wakeupsPerSec) ? 'amount' : 'amount missing', format(last?.wakeupsPerSec, '/s')), span('hint', average));
 		rate.title = 'Interrupt wakeups per second · Average over the selected interval';
-		const rows = node('div', 'list activity', row('CPU', format(last?.cpuPercent, '%'), 'utilization'),
-			row('Power', format(last?.powerMilliwatts, 'mW'), 'primary'), row('Idle Wakeups', format(last?.idleWakeupsPerSec, '/s'), 'overhead'));
+		const rows = node('div', 'list activity', row('CPU', format(last?.cpuPercent, '%'), 'utilization'));
+		if (!device() || number(last?.powerMilliwatts)) rows.append(row('Power', format(last?.powerMilliwatts, 'mW'), 'primary'));
+		rows.append(row('Idle Wakeups', format(last?.idleWakeupsPerSec, '/s'), 'overhead'));
 		if (samples.some(s => number(s.powerScore))) rows.append(row('Power Score', format(last?.powerScore, ''), 'secondary'));
 		ui.comparison.replaceChildren(node('h2', '', 'Wakes and CPU'), node('div', 'energy-activity', rate, rows));
 	}
@@ -495,7 +528,8 @@
 		const description = [...ui.legend.children].map(row => [...row.childNodes].map(n => n.textContent).join(' '));
 		if (state.metric === 'energy') {
 			showDiagnostics(sample);
-			description.push('App Nap ' + ui.nap.textContent, 'Idle Prevention ' + ui.idle.textContent, 'Idle Wakeups ' + format(sample?.idleWakeupsPerSec, '/s'));
+			description.push(ui.activityTitle.textContent + ' ' + ui.nap.textContent, ui.idleTitle.textContent + ' ' + ui.idle.textContent);
+			if (!device()) description.push('Idle Wakeups ' + format(sample?.idleWakeupsPerSec, '/s'));
 		}
 		ui.plot.setAttribute('aria-valuetext', description.join(', '));
 	}

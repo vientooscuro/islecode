@@ -224,3 +224,59 @@ test('a failed console reports an error and leaves no reservation or SweetPad fa
 	expect(env.runSimulators.size).toBe(0);
 	expect(env.running.size).toBe(0);
 });
+
+test('Choose Destination remembers Catalyst for one scheme and allows explicit simulator overrides', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture('Destinations compatible with the "Probe" scheme:\n { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		: previous(file, args, options);
+	await commands.chooseDestination(env);
+	const ui = require('../ui');
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	expect((await ui.resolveSelection(env, { ask: false })).destination.type).toBe('macCatalyst');
+	const destination = { id: 'override', type: 'iOSSimulator' };
+	expect((await ui.resolveSelection(env, { ask: false, overrides: { destination } })).destination).toEqual(destination);
+	state.config['sweetpad.build.scheme'] = 'Other';
+	expect(ui.selectedMac(env)).toBeUndefined();
+	state.config['sweetpad.build.scheme'] = 'Probe';
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'phone' };
+	expect(ui.selectedMac(env)).toBeUndefined();
+});
+
+test('Run on Mac passes arguments directly to the executable, keeps private options out of logs and owns Stop', async () => {
+	state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
+	diagnose({ launchArguments: ['--region', 'Private Region'], environment: { REGION: 'Private Region' } });
+	product = JSON.stringify([{ buildSettings: {
+		PRODUCT_TYPE: 'com.apple.product-type.application', PLATFORM_NAME: 'macosx', CONFIGURATION: 'Debug',
+		EXECUTABLE_PATH: 'Trip Probe.app/Contents/MacOS/Trip Probe', FULL_PRODUCT_NAME: 'Trip Probe.app',
+		EXECUTABLE_NAME: 'Trip Probe', TARGET_BUILD_DIR: '/tmp/Build Products',
+	} }]);
+	const ran: string[] = [];
+	exec.run = async (file: string, args: string[], options: any) => {
+		ran.push(file);
+		if (args.includes('build')) {
+			expect(args).toContain('platform=macOS');
+			return capture();
+		}
+		expect(args).toEqual(['--region', 'Private Region']);
+		expect(options.env.REGION).toBe('Private Region');
+		await commands.stop(env);
+		expect(options.signal.aborted).toBeTrue();
+		return { code: null, aborted: true };
+	};
+	await commands.run(env);
+	expect(state.messages).toEqual([]);
+	expect(ran).toEqual(['/usr/bin/xcodebuild', '/tmp/Build Products/Trip Probe.app/Contents/MacOS/Trip Probe']);
+	expect(state.executed).toEqual([]);
+	expect(env.running.size).toBe(0);
+	expect(log.join(' ')).not.toContain('Private Region');
+});
+
+test('a Catalyst build and clean select the variant without handing it to SweetPad', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'macCatalyst' };
+	await commands.build(env);
+	await commands.clean(env);
+	expect(state.messages).toEqual([]);
+	expect(calls.filter(c => c.args.includes('platform=macOS,variant=Mac Catalyst')).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
+	expect(state.executed).toEqual([]);
+});
