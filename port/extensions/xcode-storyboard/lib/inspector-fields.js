@@ -18,6 +18,7 @@ const { layoutSections } = require('./collection-layout');
 const { cellSizeFields } = require('./collection-cell');
 const { mapSections, MAP_KEYS } = require('./mapkit');
 const { buttonCounts } = require('./button-groups');
+const { refreshState } = require('./table');
 const { itemGroup } = require('./item-counts');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
@@ -331,6 +332,16 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	if (tag === 'pasteControl') {
 		const target = require('./connection-fields').pasteTargetField(doc, entry);
 		if (target) sections[0] = { ...sections[0], fields: [target, ...sections[0].fields] };
+	}
+	if (tag === 'tableViewController') {
+		const refresh = refreshState(doc, entry);
+		if (refresh) {
+			const { control } = refresh;
+			const fields = [{ id: 'refreshing', label: 'Refreshing', type: 'bool', def: Boolean(control), refresh,
+				reason: control ? 'Turning this off removes the control and its connections.' : undefined }];
+			if (control) fields.push({ id: 'refreshTitle', label: 'Title', type: 'string', attr: 'title', source: control.el });
+			sections.splice(1, 0, { section: 'Refresh Control', fields });
+		}
 	}
 	if (tag === 'splitViewController') sections[0] = { ...sections[0], fields: [...splitFields(doc, entry), ...sections[0].fields] };
 	const metricsOwner = doc.supported && (doc.kind === 'xib' ? !entry.parent && doc.topLevel.includes(entry) : entry.scene?.controller === entry);

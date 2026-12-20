@@ -125,6 +125,9 @@ test.skipIf(!hasIbtool)('ibtool preserves inspector counts, identities and reuse
 	const grid = list('collectionView');
 	set(table, 'prototypeCount', 3);
 	set(grid, 'prototypeCount', 4);
+	const tableOwner = doc.objects.get(table).parent.id;
+	update(setField(doc, doc.objects.get(tableOwner), 'refreshing', true));
+	update(setField(doc, doc.objects.get(tableOwner), 'refreshTitle', 'Pull to Refresh'));
 	const fixed = list('tableView');
 	update(changeTableMode(doc, fixed, 'static').edits);
 	set(fixed, 'sectionCount', 3);
@@ -132,6 +135,9 @@ test.skipIf(!hasIbtool)('ibtool preserves inspector counts, identities and reuse
 	set(sections[1].id, 'rowCount', 3);
 	counts.push([sections[2].id, 'rowCount', 0]);
 	const saved = await roundTrip('storyboard', doc.text);
+	const refresh = inspect(saved, tableOwner)!.sections.flatMap(section => section.fields);
+	expect(refresh.find(field => field.id === 'refreshing')?.value).toBe(true);
+	expect(refresh.find(field => field.id === 'refreshTitle')?.value).toBe('Pull to Refresh');
 	for (const [id, field, value] of counts) {
 		const fields = inspect(saved, id)!.sections.flatMap(section => section.fields);
 		expect(fields.find(item => item.id === field)).toMatchObject({ value, min: value });

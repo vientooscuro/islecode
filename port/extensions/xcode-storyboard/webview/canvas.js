@@ -173,6 +173,14 @@
 				}
 			}
 			switch (node.tag) {
+				case 'refreshControl':
+					controls.paint(div, { tag: 'activityIndicatorView' }, { color: d.tint });
+					div.classList.add('cv-refresh');
+					if (d.text) {
+						set(d.text, d.font, 13, dark ? '#aeaeb2' : '#68686d', 'center');
+						div.append(text);
+					}
+					break;
 				case 'label':
 					set(d.text ?? '', d.font, 17, colorOf(d.color, LABEL()), d.align);
 					if (d.lines === 1 || d.lines === undefined) {
@@ -359,7 +367,7 @@
 			return view;
 		}
 
-		function buildNode(node, frame, frames, parentOrig, parentSize, safe = {}) {
+		function buildNode(node, frame, frames, parentOrig, parentSize, safe = {}, refresh) {
 			let [x, y, w, hgt] = frame;
 			const d = node.draw ?? {};
 			if (!node.managed && !frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
@@ -373,7 +381,16 @@
 			paintContent(div, node, d, w, hgt, safe);
 			if (node.managed) div.dataset.managed = 'true';
 			let children = node.children;
-			if (node.tag === 'tableView') children = globalThis.StoryboardLayout.tableRows(node, w, safe.top, mode === 'frames');
+			if (node.tag === 'tableView') {
+				let top = safe.top ?? 0;
+				if (refresh) {
+					const height = refresh.frame?.[3] > 0 ? refresh.frame[3] : 60;
+					const band = mode === 'approx' ? [0, top, w, height] : refresh.frame;
+					if (band) div.append(buildNode({ ...refresh, managed: true }, band));
+					if (mode === 'approx') top += height;
+				}
+				children = globalThis.StoryboardLayout.tableRows(node, w, top, mode === 'frames');
+			}
 			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, safe.top, safe);
 			for (let child of children) {
 				let rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
@@ -538,7 +555,11 @@
 			} else {
 				const roots = scene.xib && body?.kind === 'view' ? [body] : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
 				const guides = body?.children.filter(c => c.kind === 'guide') ?? [];
+				// The controller archives this as a sibling, but UIKit places it inside the table.
+				const tableController = body?.tag === 'tableViewController';
+				const refresh = tableController && body.children.find(c => c.tag === 'refreshControl' && !c.excluded && !c.draw?.hidden);
 				for (const top of roots) {
+					if (tableController && top.tag === 'refreshControl') continue;
 					if (!top.frame || top.excluded || (top.draw?.bar && body.kind === 'controller')) continue;
 					const frame = [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
@@ -546,7 +567,7 @@
 						box.issues.push(...projection.issues);
 						for (const [id, size] of projection.guideSizes ?? []) box.guideSizes.set(id, size);
 					}
-					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets);
+					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets, refresh);
 					div.dataset.root = 'true';
 					screen.append(div);
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);

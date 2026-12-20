@@ -155,7 +155,11 @@ window.addEventListener('load', () => setTimeout(() => {
 test.skipIf(!existsSync(chrome))('table mode changes use the host and zero-point system labels remain visible', async () => {
 	const folder = mkdtempSync(join(tmpdir(), 'storyboard-table-'));
 	try {
-		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light');
+		const source = join(folder, 'Refresh.storyboard');
+		const refresh = '<refreshControl key="refreshControl" id="Ref-01-abc"><rect key="frame" width="393" height="60" x="0" y="-60"/>' +
+			'<attributedString key="attributedTitle"><fragment content="Pull to Refresh"/></attributedString></refreshControl>';
+		writeFileSync(source, readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8').replace('</tableViewController>', refresh + '</tableViewController>'));
+		const file = await build(source, folder, 'light');
 		appendFileSync(join(folder, 'stub.js'), `
 window.__SB.inspectors['Tbl-01-jkl'].revision = 3;
 window.addEventListener('load', () => {
@@ -164,6 +168,11 @@ window.addEventListener('load', () => {
 		const label = document.querySelector('.cv-v[data-id="Cl1-01-mno"] .cv-t');
 		const mode = document.getElementById('f-dataMode');
 		if (!label || !mode) { document.title = 'Missing: ' + [!label, !mode, window.__sent.at(-1)?.id]; return; }
+		const refresh = document.querySelector('.cv-v[data-id="Ref-01-abc"]');
+		if (refresh?.textContent !== 'Pull to Refresh' || !refresh.querySelector('.cv-spinner') ||
+			refresh.offsetHeight !== 60 || !refresh.dataset.managed || refresh.getBoundingClientRect().bottom > label.getBoundingClientRect().top + 1) {
+			document.title = 'Refresh overlaps rows or lacks a title'; return;
+		}
 		const count = document.getElementById('f-prototypeCount');
 		document.querySelector('[aria-label="Add to Prototypes"]')?.click();
 		const append = window.__sent.at(-1);

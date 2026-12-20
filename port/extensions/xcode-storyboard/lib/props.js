@@ -245,7 +245,7 @@ function readField(doc, entry, field) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return field.layoutMode;
 	if (field.repair) return 'keep';
-	if (field.pasteTarget || field.menu) return field.def;
+	if (field.pasteTarget || field.menu || field.refresh) return field.def;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
 	if (field.newSlot || field.newKeyedButton) return;
@@ -634,6 +634,10 @@ function editControlString(doc, holder, field, value) {
 function editsFor(doc, entry, field, coerced) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return editLayout(doc, entry, coerced);
+	if (field.refresh) {
+		const { addObject, deleteObject } = require('./structure');
+		return coerced === 'YES' ? addObject(doc, entry.id, 'refreshControl').edits : deleteObject(doc, field.refresh.control.id);
+	}
 	if (field.repair) return repairCommand(doc, entry, field, coerced);
 	if (field.menu) return editMenu(doc, entry, field, coerced === 'YES');
 	if (field.pasteTarget) return require('./connection-fields').editPasteTarget(doc, entry, field, coerced);

@@ -63,6 +63,40 @@ test('prototype batches skip reuse identifiers stored as attributes and keyed st
 	}
 });
 
+test('Refreshing shares the controller title and attributed runs with the actual control and removes its links', () => {
+	const ed = editor();
+	const table = ed.scene('tableViewController');
+	const owner = ed.entry(table).parent.id;
+	expect(ed.field(owner, 'refreshing')).toMatchObject({ value: false });
+	expect(ed.field(table, 'refreshing')).toBeUndefined();
+	expect(ed.field(owner, 'refreshTitle')).toBeUndefined();
+	ed.set(owner, 'refreshing', true);
+	const control = ed.entry(owner).children.find(item => item.tag === 'refreshControl').id;
+	expect(kindsFor(ed.doc, table)).not.toContain('refreshControl');
+	expect(ed.field(owner, 'refreshing')?.value).toBe(true);
+	ed.set(owner, 'refreshTitle', 'Pull to load');
+	expect(ed.field(control, 'title')?.value).toBe('Pull to load');
+	ed.set(owner, 'refreshTitleRun0FontSize', 13);
+	expect(ed.field(control, 'titleRun0FontSize')?.value).toBe(13);
+	ed.set(control, 'title', 'Reload');
+	expect(ed.field(owner, 'refreshTitle')?.value).toBe('Reload');
+	const linked = editor(ed.doc.text.replace('</tableViewController>',
+		'<connections><outlet property="refresh" destination="' + control + '" id="Lnk-xy-001"/></connections></tableViewController>'));
+	linked.set(owner, 'refreshing', false);
+	expect(linked.entry(control)).toBeUndefined();
+	expect(linked.doc.text).not.toContain('Lnk-xy-001');
+	expect(linked.field(owner, 'refreshing')?.value).toBe(false);
+	expect(kindsFor(linked.doc, table)).toContain('refreshControl');
+	for (const xml of [ed.doc.text.replace('key="refreshControl"', 'key="unknown"'),
+		ed.doc.text.replace('<refreshControl ', '<reference ref="a" key="refreshControl"/><refreshControl '),
+		ed.doc.text.replace('key="refreshControl"', 'key="refreshControl" ref="a"'),
+		ed.doc.text.replace('iOS.CocoaTouch', 'AppleTV')]) {
+		const protectedTable = editor(xml);
+		expect(protectedTable.field(owner, 'refreshing')).toBeUndefined();
+		expect(kindsFor(protectedTable.doc, table)).not.toContain('refreshControl');
+	}
+});
+
 test('a static table owns its sections and each section owns its rows', () => {
 	const ed = editor();
 	const table = ed.scene('tableViewController');

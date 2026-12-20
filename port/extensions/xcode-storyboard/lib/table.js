@@ -13,6 +13,24 @@ function tableRoot(doc, table) {
 		table.el.parent === owner.el && !doc.duplicates?.includes(table.id) && !doc.duplicates?.includes(owner.id);
 }
 
+// UIKit owns the refresh control on the table view controller, outside the table's rows.
+function refreshState(doc, controller) {
+	if (!doc.supported || doc.platform !== 'ios' || doc.launchScreen || controller?.tag !== 'tableViewController') return;
+	if (doc.kind === 'storyboard' ? controller.scene?.controller !== controller : controller.el.parent.name !== 'objects') return;
+	const unique = item => item?.id && doc.objects.get(item.id) === item && !doc.duplicates?.includes(item.id) &&
+		!doc.constraints.has(item.id) && !doc.connections.has(item.id) && !item.el.attrs.some(a => ['ref', 'reference', 'source', 'destination', 'target'].includes(a.n));
+	if (!unique(controller) || attr(controller.el, 'refreshControl') !== undefined) return;
+	const kids = elements(controller.el);
+	const tables = kids.filter(el => attr(el, 'key') === 'view');
+	const table = controller.children.find(item => item.el === tables[0]);
+	if (tables.length !== 1 || table?.tag !== 'tableView' || !unique(table)) return;
+	const items = kids.filter(el => el.name === 'refreshControl' || attr(el, 'key') === 'refreshControl');
+	if (!items.length) return { table };
+	const control = controller.children.find(item => item.el === items[0]);
+	if (items.length !== 1 || control?.tag !== 'refreshControl' || !unique(control) || attr(control.el, 'key') !== 'refreshControl') return;
+	return { table, control };
+}
+
 function validList(el, name, item) {
 	const lists = childrenNamed(el, name);
 	return !lists.length || (lists.length === 1 && elements(lists[0]).every(kid => kid.name === item));
@@ -193,4 +211,4 @@ function changeTableMode(doc, id, mode) {
 	return { edits, id };
 }
 
-module.exports = { prototypeType, tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem };
+module.exports = { refreshState, prototypeType, tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem };

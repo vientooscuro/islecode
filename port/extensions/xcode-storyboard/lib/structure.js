@@ -10,7 +10,7 @@ const { gestureKinds } = require('./gestures');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem } = require('./library');
 const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
 const { editableXib, rootSpec, externalObject, checkRootDeletion } = require('./xib');
-const { tableModes, changeTableMode, staticHost, canReorderTableItem } = require('./table');
+const { refreshState, tableModes, changeTableMode, staticHost, canReorderTableItem } = require('./table');
 const { itemGroup, appendItems } = require('./item-counts');
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { collectionCell, collectionContent, isCollectionContent } = require('./collection-cell');
@@ -89,7 +89,6 @@ function availableBarSlot(entry) {
 	return ['rightBarButtonItem', 'leftBarButtonItem'].find(key => !named(entry.el, key) && !named(entry.el, key + 's') && !child(entry.el, key + 's'));
 }
 
-const tableController = entry => entry.tag === 'tableViewController' ? entry : entry.parent?.tag === 'tableViewController' ? entry.parent : undefined;
 const objectList = (doc, entry) => doc.kind === 'xib' ? child(doc.root, 'objects') : entry.scene && child(entry.scene.el, 'objects');
 
 function repeated(entry) {
@@ -143,9 +142,9 @@ function kindsFor(doc, id) {
 	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...gestureKinds(doc));
 	const group = itemGroup(doc, entry);
 	if (group) result.push(group.kind);
-	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
-		const controller = tableController(entry);
-		if (controller && doc.platform !== 'tvos' && !child(controller.el, 'refreshControl')) result.push('refreshControl');
+	if (entry.tag === 'tableView') {
+		const refresh = refreshState(doc, entry.parent);
+		if (refresh?.table === entry && !refresh.control) result.push('refreshControl');
 	}
 	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');
 	if (entry.tag === 'menu' && (!entry.scene?.menu || editableMenu(doc, entry.scene.menu)) &&
@@ -213,7 +212,7 @@ function addObject(doc, parentId, kind, at = {}) {
 		const spec = { name: kind, attrs: [['key', kind], ['contentMode', 'scaleToFill'], ['id', id]], kids: [
 			{ name: 'rect', attrs: [['key', 'frame'], ...rectAttrs(frame)] }, { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] },
 		] };
-		return { edits: before(doc, tableController(entry).el, spec), id };
+		return { edits: before(doc, entry.parent.el, spec), id };
 	}
 	const parent = containerOf(doc, parentId);
 	const position = { x: finite(at.x ?? 20, 'X'), y: finite(at.y ?? 20, 'Y') };

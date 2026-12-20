@@ -332,6 +332,9 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-calendar > span { text-align: center; line-height: 30px; width: 30px; border-radius: 50%; }
 .cv-weekday { font-size: 12px; font-weight: 500; color: #8e8e93; }
 .cv-spinner { position: absolute; margin: auto; inset: 0; }
+.cv-refresh { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 5px; overflow: hidden; }
+.cv-refresh .cv-spinner { position: relative; flex: none; margin: 0; }
+.cv-refresh .cv-t { height: auto; white-space: nowrap; padding: 0 10px; }
 .cv-spinner > span { position: absolute; left: 44%; width: 12%; top: 0; height: 30%; border-radius: 20px; transform-origin: 50% 166.667%; }
 @media (prefers-reduced-motion: no-preference) {
 	.cv-spinner.moving { animation: cv-pulse .8s steps(8) infinite; }

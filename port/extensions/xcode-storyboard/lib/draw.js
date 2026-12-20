@@ -234,6 +234,10 @@ function drawOf(entry) {
 			};
 			break;
 		}
+		case 'refreshControl':
+			set('text', textValue(el, entry.source, 'title'));
+			set('runs', textRuns(el, entry.source, 'title'));
+			break;
 		case 'tableView':
 			set('style', attr(el, 'style'));
 			set('rowHeight', num(el, 'rowHeight'));
