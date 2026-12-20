@@ -6,6 +6,7 @@ use config::workspace::Workspace;
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
+use super::super::list_scroll::ListId;
 use super::super::layout::{ISLANDS_GAP, ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part};
 use super::super::output_view::OUTPUT_VIEW_ID;
 use super::super::part_grid::tests::{open, stores};
@@ -314,5 +315,69 @@ fn light_and_high_contrast_themes_draw_the_design(cx: &mut TestAppContext) {
             distance(border, shell) > 0.01
         });
         assert!(seen, "{id}: the cards stand out from the shell");
+    }
+}
+
+#[gpui::test]
+fn the_explorer_is_the_project_with_its_path_and_24px_rows(cx: &mut TestAppContext) {
+    let folder = Folder::new("project");
+    std::fs::create_dir_all(folder.0.join("OzmaBot/api/v1/.cache")).unwrap();
+    std::fs::write(folder.0.join("OzmaBot/api/v1/users.py"), "").unwrap();
+    std::fs::write(folder.0.join("OzmaBot/api/v1/.cache/x"), "").unwrap();
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let rows = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().into_iter().map(|row| row.name).collect::<Vec<_>>());
+    assert_eq!(rows(cx), ["api"]);
+    for button in ["workbench.files.action.createFileFromExplorer", "workbench.files.action.showActiveFileInExplorer", super::EXPAND_ALL_COMMAND, "workbench.files.action.collapseExplorerFolders", "explorer-more", "workbench.action.closeSidebar"] {
+        assert!(shown(cx, button).is_some(), "{button} is in the title");
+    }
+    assert!(shown(cx, "pane-header-workbench.explorer.fileView").is_some(), "the root row");
+    let path = workbench.update_in(cx, |workbench, window, cx| workbench.folder_view_pane(window, cx).description);
+    assert!(path.is_some_and(|path| path.ends_with("OzmaBot")));
+
+    click(super::EXPAND_ALL_COMMAND, cx);
+    let expanded = rows(cx);
+    assert!(expanded.iter().any(|name| name == "auth.py") && expanded.iter().any(|name| name == "users.py"), "{expanded:?}");
+    assert!(!expanded.iter().any(|name| name == "x"), "hidden folders stay closed");
+    let height = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.tree_row_height(ListId::Explorer), workbench.tree_row_height(ListId::Outline), workbench.list_indent(ListId::Explorer)));
+    assert_eq!(height(cx), (24., 22., 19.));
+    click("workbench.files.action.collapseExplorerFolders", cx);
+    assert_eq!(rows(cx), ["api"]);
+    click("workbench.action.closeSidebar", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::SideBar)));
+
+    run(&workbench, "workbench.view.explorer", cx);
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!((height(cx), shown(cx, "islands-project-menu")), ((22., 22., 8.), None));
+}
+
+#[test]
+fn expand_all_reads_a_bounded_number_of_folders() {
+    let folder = Folder::new("bounded");
+    let root = folder.0.join("OzmaBot");
+    for index in 0..20 {
+        std::fs::create_dir_all(root.join(format!("many/{index:02}/deep"))).unwrap();
+    }
+    std::fs::create_dir_all(root.join("node_modules/a")).unwrap();
+    let folders = super::folders_under(vec![root.clone()], 10);
+    assert_eq!(folders.len(), 10);
+    assert!(!super::folders_under(vec![root], 1000).iter().any(|folder| folder.to_string_lossy().contains("node_modules")));
+}
+
+/// The extension's own icons: its default theme, with an icon file for every type it names and a page for the rest.
+#[test]
+fn the_icon_theme_names_files_that_exist() {
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    assert_eq!(extension.description["contributes"]["configurationDefaults"]["workbench.iconTheme"], "islands-icons");
+    let icons = crate::file_icons::FileIconTheme::load(std::slice::from_ref(&extension), "islands-icons").unwrap();
+    assert!(icons.has_folder_icons());
+    let theme: Value = serde_json::from_str(&std::fs::read_to_string(extension.location.join("icons/islands-icon-theme.json")).unwrap()).unwrap();
+    let definitions = theme["iconDefinitions"].as_object().unwrap();
+    for definition in definitions.values() {
+        assert!(extension.location.join("icons").join(definition["iconPath"].as_str().unwrap()).is_file(), "{definition}");
+    }
+    for section in ["fileExtensions", "fileNames", "languageIds"] {
+        for (key, icon) in theme[section].as_object().unwrap() {
+            assert!(definitions.contains_key(icon.as_str().unwrap()), "{section} {key}");
+        }
     }
 }

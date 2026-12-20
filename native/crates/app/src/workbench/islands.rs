@@ -3,6 +3,7 @@
 
 use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 use super::activity::BadgeContent;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
@@ -21,6 +22,15 @@ pub(super) const TAB_STRIP_HEIGHT: f32 = 40.;
 pub(super) const TAB_HEIGHT: f32 = 28.;
 /// A tool window's header: the side bar's and the panel's title.
 pub(super) const HEADER_HEIGHT: f32 = 40.;
+/// The Explorer's rows, the selection's distance from the card and the first twistie's from the selection.
+pub(super) const TREE_ROW_HEIGHT: f32 = 24.;
+pub(super) const TREE_ROW_INSET: f32 = 12.;
+pub(super) const TREE_TWISTIE_LEFT: f32 = 18.;
+/// Expand All reads no more folders than this: a tree longer than that is no help.
+const EXPAND_ALL_FOLDERS: usize = 1000;
+const EXPAND_ALL_COMMAND: &str = "rscode.explorer.expandAll";
+/// The action bar of the Project title.
+const PROJECT_TITLE: &str = "islands-project-title";
 const CELL_SIZE: f32 = 30.;
 const CELL_RADIUS: f32 = 6.;
 const CELL_GAP: f32 = 10.;
@@ -97,6 +107,27 @@ fn branch_name(title: &str) -> &str {
     name.trim().trim_end_matches(['*', '+', '!'])
 }
 
+/// The folders under `roots` breadth first, at most `limit`. Hidden folders, `node_modules` and links stay closed.
+fn folders_under(roots: Vec<PathBuf>, limit: usize) -> Vec<PathBuf> {
+    let mut folders = roots;
+    let mut next = 0;
+    while next < folders.len() && folders.len() < limit {
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&folders[next])
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.file_name() != "node_modules")
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        children.truncate(limit - folders.len());
+        folders.extend(children);
+        next += 1;
+    }
+    folders
+}
+
 impl Workbench {
     /// `rscode.design` is `islands`. The setting comes from a built-in extension: without it the look is upstream's.
     /// The only reader of the setting. One lookup in the merged settings, never stale, so nothing caches it.
@@ -120,6 +151,22 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register(EXPAND_ALL_COMMAND, |workbench, _, _, cx| {
+            let Some(tree) = &workbench.folder else { return Outcome::done() };
+            let roots: Vec<PathBuf> = tree.workspace.folders.iter().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).collect();
+            let read = cx.background_executor().spawn(async move { folders_under(roots, EXPAND_ALL_FOLDERS) });
+            cx.spawn(async move |workbench, cx| {
+                let folders = read.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if let Some(tree) = &mut workbench.folder {
+                        tree.expand_all(folders);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            Outcome::done()
+        });
         self.commands.register(GIT_COMMAND, |workbench, _, window, cx| {
             let Some(view) = workbench.movable_view(SCM_HISTORY_VIEW) else { return Outcome::done() };
             let part = workbench.container_location(workbench.view_container(&view));
@@ -311,6 +358,52 @@ impl Workbench {
         self.with_bar_end_drop("activity", stripe, Part::SideBar, cx)
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx))
+    }
+
+    /// The Explorer's title: the Project with its views' menu, then the tree's actions.
+    pub(super) fn islands_project_title(&self, cx: &mut Context<Self>) -> Div {
+        let foreground = self.foreground_or("icon.foreground");
+        let hover = self.color("toolbar.hoverBackground");
+        let actions = [
+            ("add", "New File...", "workbench.files.action.createFileFromExplorer"),
+            ("target", "Select Opened File", "workbench.files.action.showActiveFileInExplorer"),
+            ("unfold", "Expand All", EXPAND_ALL_COMMAND),
+            ("fold", "Collapse All", "workbench.files.action.collapseExplorerFolders"),
+        ];
+        let button = |icon: &str, title: &'static str, command: &'static str, cx: &mut Context<Self>| {
+            let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).role(gpui::Role::Button).aria_label(title).rounded(px(4.)).cursor_pointer().hover(move |action| action.bg(hover));
+            let action = action.child(self.action_hover(title, command, HoverOptions::instant())).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
+            self.action_bar_item(PROJECT_TITLE, command, action, cx)
+        };
+        let shown: Vec<_> = actions.into_iter().map(|(icon, title, command)| button(icon, title, command, cx)).collect();
+        let hide = button("chrome-minimize", "Hide", "workbench.action.closeSidebar", cx);
+        let more = self.view_container_more_actions("explorer", cx);
+        let more = self.action_bar_item(PROJECT_TITLE, "more", more, cx);
+        let bar = div().ml_auto().mr(px(4.)).flex_none().flex().items_center().gap(px(4.)).children(shown).child(more).child(hide);
+        let bar = self.action_bar(PROJECT_TITLE, false, bar, cx);
+        let menu = div()
+            .id("islands-project-menu")
+            .debug_selector(|| "islands-project-menu".into())
+            .role(gpui::Role::Button)
+            .aria_label("Project Views")
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(move |menu| menu.bg(hover))
+            .child(self.icon("chevron-down", 16., 14., foreground))
+            .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
+                let actions = workbench.views_submenu("explorer");
+                let context = workbench.view_container_context("explorer", window);
+                let anchor = gpui::Bounds::new(event.position(), Default::default());
+                workbench.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+            }));
+        self.side_bar_title_shared("Project".into(), false).child(menu).child(bar)
+    }
+
+    /// The folder icon of the tree's root, in the folder pane's header.
+    pub(super) fn islands_root_icon(&self, expanded: bool, foreground: Rgba) -> Option<Div> {
+        let folder = self.workspace()?.folders.first().filter(|_| self.islands_design())?;
+        let icon = crate::file_icons::FolderIcon { path: folder.fs_path(), is_root: true, expanded };
+        Some(self.file_icons.as_ref()?.folder_icon(icon, self.theme.kind, 13., 22., foreground)?.ml(px(2.)).mr(px(4.)))
     }
 
     /// The run widget's place in the title bar, before the search icon.

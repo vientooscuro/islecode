@@ -61,6 +61,17 @@ impl TreeGuides {
 }
 
 impl Workbench {
+    /// The height of a row of the list: the Explorer's is higher in the islands design.
+    pub(super) fn tree_row_height(&self, list: ListId) -> f32 {
+        if list == ListId::Explorer && self.islands_design() { super::islands::TREE_ROW_HEIGHT } else { ROW_HEIGHT }
+    }
+
+    /// `workbench.tree.indent`, 19px a level for its default 8 in the Explorer of the islands design.
+    pub(super) fn list_indent(&self, list: ListId) -> f32 {
+        let wider = if list == ListId::Explorer && self.islands_design() { 11. } else { 0. };
+        self.tree_indent() + wider
+    }
+
     /// abstractTree.ts `style`: inactive guides show while the pointer is over the list (or always), active ones
     /// always, in `tree.inactiveIndentGuidesStroke` and `tree.indentGuidesStroke`.
     pub(super) fn tree_guides(&self, list: ListId, depths: Vec<usize>, active: &[usize], window: &Window) -> TreeGuides {
@@ -74,7 +85,7 @@ impl Workbench {
             active_parents: active_guide_parents(&depths, active),
             depths,
             mode,
-            indent: self.tree_indent(),
+            indent: self.list_indent(list),
             inactive: Rgba { a: inactive.a * opacity, ..inactive },
             active: self.color("tree.indentGuidesStroke"),
             hover_group: None,
@@ -110,7 +121,7 @@ impl Workbench {
         }
         let scroller = self.list_scroller(list);
         let height = f32::from(scroller.bounds().size.height);
-        sticky_rows(depths, ROW_HEIGHT, scroller.position().y, height, self.sticky_scroll_max_items())
+        sticky_rows(depths, self.tree_row_height(list), scroller.position().y, height, self.sticky_scroll_max_items())
     }
 
     /// abstractTree.ts: the top of the view the sticky rows cover for `getRelativeTop` (the row's own sticky position,
@@ -121,9 +132,10 @@ impl Workbench {
             return (0., 0.);
         }
         let depths = self.tree_depths(list);
+        let row_height = self.tree_row_height(list);
         let sticky = self.tree_sticky_rows(list, &depths);
-        let covered = sticky.iter().find(|row| row.index == index).map(|row| row.position).or_else(|| sticky.last().map(|row| row.position + ROW_HEIGHT)).unwrap_or(0.);
-        (covered, position_below_widget(&depths, index, ROW_HEIGHT, self.sticky_scroll_max_items()))
+        let covered = sticky.iter().find(|row| row.index == index).map(|row| row.position).or_else(|| sticky.last().map(|row| row.position + row_height)).unwrap_or(0.);
+        (covered, position_below_widget(&depths, index, row_height, self.sticky_scroll_max_items()))
     }
 
     fn sticky_scroll_max_items(&self) -> usize {
@@ -135,9 +147,10 @@ impl Workbench {
     /// widget and focuses and selects it (`handleStickyScrollMouseEvent`); other buttons reach the row.
     pub(super) fn tree_sticky_container(&self, list: ListId, sticky: &[StickyRow], rows: Vec<AnyElement>, cx: &mut Context<Self>) -> Option<Div> {
         let last = sticky.last()?;
+        let row_height = self.tree_row_height(list);
         let background = self.color("sideBar.background");
         let hover = self.color("list.hoverBackground");
-        let mut container = div().absolute().top_0().left_0().right_0().h(px(last.position + ROW_HEIGHT)).bg(background);
+        let mut container = div().absolute().top_0().left_0().right_0().h(px(last.position + row_height)).bg(background);
         for (sticky_row, row) in sticky.iter().zip(rows) {
             let index = sticky_row.index;
             container = container.child(
@@ -147,7 +160,7 @@ impl Workbench {
                     .left_0()
                     .right_0()
                     .top(px(sticky_row.position))
-                    .h(px(ROW_HEIGHT))
+                    .h(px(row_height))
                     .overflow_hidden()
                     .bg(background)
                     .hover(move |row| row.bg(hover))
@@ -181,7 +194,8 @@ impl Workbench {
 
     fn sticky_row_pressed(&mut self, list: ListId, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let depths = self.tree_depths(list);
-        let top = index as f32 * ROW_HEIGHT - position_below_widget(&depths, index, ROW_HEIGHT, self.sticky_scroll_max_items());
+        let row_height = self.tree_row_height(list);
+        let top = index as f32 * row_height - position_below_widget(&depths, index, row_height, self.sticky_scroll_max_items());
         let left = self.list_scroller(list).position().x;
         self.set_list_scroll(list, point(left, top), cx);
         match list {

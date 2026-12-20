@@ -600,7 +600,11 @@ impl Workbench {
         let ids = self.panes(container).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
         let mut ordered = self.ordered_panes(&ids, panes, window, cx);
         let frame = self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground"));
-        if let [id] = ids[..] {
+        // The islands design keeps the header of a lone folder: it is the tree's root.
+        let project = container == PaneContainer::Explorer && self.islands_design();
+        if let [id] = ids[..]
+            && !project
+        {
             let pane = ordered.remove(0);
             let container_title = crate::nls::localize_in(container.container_id(), title);
             let title = match crate::nls::localize_in(id, &pane.title) {
@@ -620,13 +624,16 @@ impl Workbench {
             let body = div().id(id).relative().flex_1().min_h_0().flex().flex_col().child(pane.body);
             return frame.child(title).child(self.with_pane_drop(body, container, id, false, cx));
         }
+        if project {
+            return frame.child(self.islands_project_title(cx)).child(self.pane_view_element(container, ordered, window, cx));
+        }
         let bar = container.key();
         let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx));
         frame.child(title).child(self.pane_view_element(container, ordered, window, cx))
     }
 
     /// The container title's "..." as the one item of the title's action bar `bar`.
-    fn container_title_more(&self, container: PaneContainer, bar: &'static str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn container_title_more(&self, container: PaneContainer, bar: &'static str, cx: &mut Context<Self>) -> Div {
         let more = self.view_container_more_actions(container.key(), cx);
         self.action_bar(bar, false, div().flex().flex_none().child(self.action_bar_item(bar, "more", more, cx)), cx)
     }
@@ -867,6 +874,7 @@ impl Workbench {
                 .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)).when(column, |chevron| chevron.flex_none().mb(px(2.))))
                 // paneviewlet.css `.pane.horizontal:not(.expanded)`: the view's `containerIcon` under the chevron, no title.
                 .when(column, |header| header.child(self.icon(self.view_container_icon(id), 16., 16., foreground).flex_none().mt(px(4.)).debug_selector(move || format!("pane-icon-{id}"))))
+                .when(id == FILE_VIEW && !column, |header| header.children(self.islands_root_icon(expanded, foreground)))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
                 .when(!column, |header| header.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
@@ -882,7 +890,7 @@ impl Workbench {
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
-                .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
+                .when(id == FILE_VIEW && !self.islands_design(), |header| header.child(self.explorer_title_actions(window, cx)))
                 .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);
