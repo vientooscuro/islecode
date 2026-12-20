@@ -375,8 +375,8 @@ const CLASSES = {
 	] },
 	pageControl: { label: 'Page Control', uikit: 'UIPageControl', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Page Control', fields: [
-			int('numberOfPages', 'Pages', { min: 0 }),
-			int('currentPage', 'Current Page', { min: 0 }),
+			int('numberOfPages', 'Pages', { min: 0, def: 0 }),
+			int('currentPage', 'Current Page', { min: 0, def: 0 }),
 			bool('hidesForSinglePage', 'Hides for Single Page'),
 			bool('defersCurrentPageDisplay', 'Defers Display'),
 			color('pageIndicatorTintColor', 'Tint'),

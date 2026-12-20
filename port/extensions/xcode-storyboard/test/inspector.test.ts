@@ -145,3 +145,56 @@ test('date pickers reject illegal dates, intervals and inverted bounds', () => {
 	expect(value(edit(text, 'date', '2028-12-31'), 'date')).toBe('2028-12-31T00:00:00Z');
 	expect(value(edit(text, 'minimumDate', ''), 'minimumDate')).toBeUndefined();
 });
+
+test('custom scalar properties on nested IB values stay with their own holder', () => {
+	const text = fixture('<button id="test"><state key="normal" title="Normal" tracking="0.5"/><state key="disabled" tracking="1.5"><string key="tooltip">Disabled</string></state><buttonConfiguration key="configuration" style="tinted" supportsBadges="YES"><imageReference key="image" catalog="system" image="pencil" symbolScale="large"/></buttonConfiguration><variation key="heightClass=compact" future="text"/><connections><outlet id="one" property="name" destination="gone" future="secret"/></connections></button>');
+	const extras = inspect(openDocument(text), 'test')!.sections.find(section => section.name === 'Additional Properties')!.fields;
+	expect(extras.map(item => item.value)).toEqual([0.5, 1.5, 'Disabled', true, 'large']);
+	const after = edit(edit(text, extras[1].id, 2), extras[2].id, 'Not & Now');
+	expect(after).toBe(text.replace('1.5', '2').replace('>Disabled<', '>Not &amp; Now<'));
+	expect(() => edit(after, extras[2].id, 'abc-de-fgh')).toThrow();
+	expect(() => edit(after.replace('key="disabled"', 'key="highlighted"'), extras[1].id, 3)).toThrow();
+});
+
+test('scalar values cannot modify references, XML metadata or unrecognized object graphs', () => {
+	const text = fixture('<customWidget id="test" sourceID="unknown" destinationId="missing" delegate="absent" reference="missing" owner="gone" ref="missing" xmlVersion="1" futureText="A"><string key="unknown">Known</string><opaque key="retained" id="others" value="gone"/><color key="tint" systemColor="systemRedColor" id="bad"/><string key="collision">First</string><string key="collision">Second</string></customWidget>');
+	const extras = inspect(openDocument(text), 'test')!.sections.flatMap(section => section.fields);
+	expect(extras.map(item => item.value)).toEqual(['A', 'Known']);
+	for (const reference of ['others', 'test', 'aaa-bb-ccc']) expect(() => edit(text, extras[0].id, reference)).toThrow();
+	const invalid = fixture('<segmentedControl id="test"><segments><segment title="A"/><segment title="B"><mask><subtree id="hidden"/></mask></segment></segments></segmentedControl>');
+	expect(() => edit(invalid, 'segmentCount', 1)).toThrow();
+});
+
+test('a label or button title may be stored in a keyed string instead of an attribute', () => {
+	const label = fixture('<label id="test"><string key="text" future="A">First\nLine</string></label>');
+	expect(value(label, 'text')).toBe('First\nLine');
+	expect(edit(label, 'text', 'Second\nLine & More')).toBe(label.replace('First\nLine', 'Second\nLine &amp; More'));
+	const button = fixture('<button id="test"><state key="selected"><string key="title" marker="1"/></state></button>');
+	expect(edit(button, 'selectedTitle', 'Ready')).toBe(button.replace('marker="1"/>', 'marker="1">Ready</string>'));
+});
+
+test('editing one aspect of a font or color keeps its other attributes and unrecognized metadata', () => {
+	const text = fixture('<label id="test"><fontDescription key="fontDescription" type="system" pointSize="14.0" weight="semibold" extension="A"/><color key="textColor" red="0.300" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="displayP3" marker="x"/></label>');
+	const font = edit(text, 'font', { kind: 'system', size: 18 });
+	expect(font).toBe(text.replace('14.0', '18'));
+	const color = edit(text, 'textColor', { kind: 'rgb', r: 0.3, g: 0.1, b: 0, a: 1 });
+	expect(color).toBe(text.replace('green="0.0"', 'green="0.1"'));
+	const search = fixture('<searchBar id="test"><scopeButtonTitles marker="A"><string>One</string><!-- keep --><string>Two</string></scopeButtonTitles></searchBar>');
+	expect(edit(search, 'scopeButtonTitles', 'One\nChanges')).toBe(search.replace('>Two<', '>Changes<'));
+});
+
+test('range, zoom and page changes never persist an out-of-bounds selection', () => {
+	const stepper = fixture('<stepper id="test" value="12" minimumValue="10" maximumValue="20"/>');
+	expect(() => edit(stepper, 'value', 25)).toThrow();
+	expect(() => edit(stepper, 'stepValue', 0)).toThrow();
+	expect(() => edit(stepper, 'minimumValue', 30)).toThrow();
+	expect(value(edit(stepper, 'maximumValue', 11), 'value')).toBe(11);
+	const slider = fixture('<slider id="test"/>');
+	expect(() => edit(slider, 'value', 2)).toThrow();
+	expect(value(edit(slider, 'minValue', 0.5), 'value')).toBe(0.5);
+	const scroll = fixture('<scrollView id="test" minimumZoomScale="1.5"/>');
+	expect(() => edit(scroll, 'maximumZoomScale', 1.1)).toThrow();
+	const page = fixture('<pageControl id="test" numberOfPages="3" currentPage="2"/>');
+	expect(() => edit(page, 'currentPage', 3)).toThrow();
+	expect(value(edit(page, 'numberOfPages', 2), 'currentPage')).toBe(1);
+});
