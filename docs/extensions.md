@@ -144,7 +144,7 @@ An entry names `name`, `version` and `sha256`, the VSIX's hash: one string, or a
 - `activationEvents`: replaces the manifest's. The events of commands, views and task types come from `contributes` and stay. A `workspaceContains` glob matches files, never a folder, and searches the whole workspace folder; a plain name costs a stat.
 - `configurationDefaults`: added to the manifest's `contributes.configurationDefaults`.
 
-Two patches of the fetch change what a stock extension does, and each refuses a version whose text it does not find:
+Four patches of the fetch change what a stock extension does, and each refuses a version whose text it does not find. SweetPad's CLI lookup, below, is a fifth:
 
 - `remove_uri_handler`: lldb-dap registers no URI handler. A `/start` link could name the debug adapter to run, so a web page could run a command.
 - `own_c_family`: swift-vscode and vscode-clangd take their `vscode` from `port/tools/build/c-family-owner.js`, copied next to each bundle, so each C-family file has one language server. The nearest marker up to the workspace folder decides:
@@ -158,6 +158,14 @@ Two patches of the fetch change what a stock extension does, and each refuses a 
 | `.clangd` beside a project's marker | sourcekit-lsp, which reads it too |
 
 A server the user disabled leaves its files to the other one. The check: `bun test port/tools/build`.
+
+- `port/tools/build/swift-restart.js`, which the same `vscode` brings along: `swift.restartLSPServer` runs one restart at a time. SweetPad calls it after a build and again when it has written `buildServer.json`. Calls during a restart share one more after it. When the old server does not stop in time, the restart is done once more after that process is gone, because swift-vscode's client takes the late exit of the old server for the new one's and then starts none. A second failure reaches the caller.
+- `own_index_folder`: SweetPad's build server prepares targets in `<derived data>/Index.noindex/SweetPad`, not in the folder Run, Debug and Test build in. Two builds cannot share a folder, the second one ends with `database is locked`. `port/tools/build/sweetpad-index.js` starts from the folder SweetPad's settings name, else from the one xcodebuild picks: the project's own setting, then Xcode's, then `~/Library/Developer/Xcode/DerivedData/<name>-<hash>`.
+- `share_tests`: SweetPad's test controller exists only while `rscode.xcode` shows no tests (`port/tools/build/sweetpad-tests.js`): `rscode.xcode.tests` is false, the extension is disabled, or the window has no Xcode project. A change of the setting applies at once. Its buttons in `testing/item/context` are limited to its own tests.
+
+**Trap:** SweetPad's restart after a build is needed. Its build server does not prepare a target again when only a dependency changed, so a new symbol of the app reaches its test target with the next server.
+
+Deleting the project's derived data deletes the index folder, and so does deleting `Index.noindex`. SweetPad's Clean and Reset SweetPad Cache do not: Clean is `xcodebuild clean` of the scheme in the other folder, and the cache is SweetPad's workspace state.
 
 SweetPad's `download` is the `sweetpad` CLI, in `cli/`: its build server (`sweetpad bsp serve`, started by sourcekit-lsp from `buildServer.json`) and its debugger (`sweetpad dap`, in front of Xcode's `lldb-dap`) run through it. `port/tools/build/fetch-builtin-extensions::patch_cli_lookup` changes the one function of SweetPad's bundle both paths share, and fails when a new version no longer matches. The order is the setting `sweetpad.debugger.cliPath`, then the bundled CLI, then `sweetpad` on `PATH`. The setting counts for the build server too.
 

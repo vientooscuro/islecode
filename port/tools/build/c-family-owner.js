@@ -5,6 +5,7 @@
 
 const fs = require('node:fs');
 const { dirname, join } = require('node:path');
+const { withOneRestart } = require('./swift-restart.js');
 
 const CLANGD = 'llvm-vs-code-extensions.vscode-clangd';
 const SWIFT = 'swiftlang.swift-vscode';
@@ -268,8 +269,9 @@ function attach(vscode, side, scope = globalThis, files = disk) {
 		onDidCloseTextDocument: { value: shared(vscode.workspace.onDidCloseTextDocument, closed) },
 	});
 	const window = Object.create(vscode.window, { onDidChangeActiveTextEditor: { value: shared(vscode.window.onDidChangeActiveTextEditor, focused) } });
+	const commands = side === 'sourcekit' ? withOneRestart(vscode.commands) : vscode.commands;
 	// Own, enumerable properties: the bundles copy the module with `Object.getOwnPropertyNames`.
-	return { ...vscode, languages, workspace, window };
+	return { ...vscode, commands, languages, workspace, window };
 }
 
 /** vscode-clangd's `activate` calls this instead of starting its server. */

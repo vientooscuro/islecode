@@ -3,7 +3,7 @@ const path = require('node:path');
 
 // Files, because *.xcodeproj and *.xcworkspace are folders and a glob naming them may match nothing.
 const ACTIVATION_GLOBS = ['**/project.pbxproj', '**/contents.xcworkspacedata'];
-const SKIPPED = /(^|\/)(Pods|\.build|Carthage|DerivedData|SourcePackages|node_modules)\//;
+const SKIPPED = /(^|\/)(Pods|\.build|\.swiftpm|Carthage|DerivedData|SourcePackages|node_modules)\//;
 
 function containersFrom(markers) {
 	const found = new Map();

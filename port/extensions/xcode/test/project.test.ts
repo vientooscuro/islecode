@@ -28,3 +28,7 @@ test('configured path wins, relative to the folder', () => {
 	expect(p.preferred(list, 'missing.xcodeproj', '/w').name).toBe('A');
 	expect(p.preferred([], undefined, '/w')).toBeUndefined();
 });
+
+test('the workspace Xcode keeps inside a Swift package is no Xcode project', () => {
+	expect(require('../lib/project').containersFrom(['/w/Package/.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata'])).toEqual([]);
+});
