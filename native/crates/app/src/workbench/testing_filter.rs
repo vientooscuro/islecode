@@ -247,7 +247,7 @@ impl Workbench {
     pub(super) fn testing_top_level(&self) -> Vec<String> {
         let collection = &self.testing.collection;
         match collection.roots.as_slice() {
-            [only] => collection.children_of(only).to_vec(),
+            [only] if !self.xcode_test_navigator() => collection.children_of(only).to_vec(),
             roots => roots.to_vec(),
         }
     }
@@ -344,7 +344,7 @@ impl Workbench {
     }
 
     /// The `file` paths `filterToDocumentUri` gets: every open editor's for `@openedFiles`, else the active one's.
-    fn testing_filter_documents(&self) -> Vec<String> {
+    pub(super) fn testing_filter_documents(&self) -> Vec<String> {
         let file_path = |editor: &crate::editor::OpenEditor| (editor.document().scheme == "file").then(|| editor.document().path.to_string_lossy().into_owned());
         if !self.testing_view.filter.state.is_filtering_for(OPENED_FILES) {
             return self.editors.active().and_then(file_path).into_iter().collect();
@@ -422,6 +422,10 @@ impl Workbench {
 
     /// testingExplorerView.ts on a filter change: with text, the tree expands to each test the filter includes.
     fn testing_filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.testing_view.invalidate_test_navigator();
+        if self.xcode_test_navigator() {
+            self.testing_view.scroll.set_offset(Default::default());
+        }
         cx.notify();
         if self.testing_view.filter.state.text.is_empty() {
             return;
@@ -446,6 +450,7 @@ impl Workbench {
 
     /// The history input's keys while the filter box has the focus.
     pub(super) fn testing_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
+        self.xcode_test_list_context(window, context);
         if !self.testing_view.filter.focus.is_focused(window) {
             return;
         }
