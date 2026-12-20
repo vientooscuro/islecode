@@ -11,14 +11,14 @@
 	function h(tag, attributes, ...children) {
 		const element = document.createElement(tag);
 		for (const [name, value] of Object.entries(attributes ?? {})) {
-			if (value === undefined || value === false) {
+			if (value === undefined) {
 				continue;
 			}
 			if (name === 'class') {
 				element.className = value;
 			} else if (name.startsWith('on')) {
 				element.addEventListener(name.slice(2), value);
-			} else if (name in element && typeof value !== 'string') {
+			} else if (name in element && (name === 'value' || typeof value !== 'string')) {
 				element[name] = value;
 			} else {
 				element.setAttribute(name, value === true ? '' : value);
@@ -41,7 +41,7 @@
 	};
 
 	function general(state) {
-		const rows = state.fields.map(field => {
+		const rows = state.fields.flatMap(field => {
 			const hint = field.mixed ? `Differs per configuration: ${Object.entries(field.perConfiguration).map(([name, value]) => `${name} ${value || '(none)'}`).join(', ')}` : field.sources[state.configurations[0]] ? `Set in ${field.sources[state.configurations[0]]}` : 'Not set';
 			let control;
 			const commit = value => send({ type: 'setField', id: field.id, value });
@@ -62,7 +62,7 @@
 		const identities = h('div', null,
 			h('button', { class: 'secondary', onclick: () => send({ type: 'listIdentities' }) }, 'Show Signing Identities'),
 			ui.identities ? h('pre', { 'aria-label': 'Signing identities' }, ui.identities.length > 0 ? ui.identities.join('\n') : 'No code signing identities found.') : undefined);
-		return [h('p', { class: 'hint' }, 'Changes are written to every configuration of this target. Source Control shows the change to project.pbxproj.'), rows, identities];
+		return [h('p', { class: 'hint' }, 'Changes are written to every configuration of this target. Source Control shows the change to project.pbxproj.'), ...rows, identities];
 	}
 
 	function capabilities(state) {
@@ -70,7 +70,7 @@
 		return [
 			h('p', { class: 'hint' }, `Entitlements: ${place.entitlements ?? 'a new file is created when you turn on a capability'}. Info.plist: ${place.info ?? 'none, its keys are build settings'}.`),
 			place.error ? h('p', { class: 'hint', role: 'alert' }, place.error) : undefined,
-			state.capabilities.map(cap => {
+			...state.capabilities.map(cap => {
 				const apply = (enabled, values) => send({ type: 'setCapability', id: cap.id, enabled, values });
 				const box = h('input', { type: 'checkbox', checked: cap.enabled, id: `cap-${cap.id}`, onchange: event => apply(event.target.checked, cap.options ? [] : cap.values) });
 				const values = cap.flag || !cap.enabled ? undefined : cap.options
@@ -170,7 +170,7 @@
 		}
 		const active = document.activeElement;
 		const focused = keepFocus && active?.getAttribute?.('aria-label') ? active.getAttribute('aria-label') : undefined;
-		panel.replaceChildren(...[BODY[ui.tab](ui.state)].flat().filter(Boolean));
+		panel.replaceChildren(...BODY[ui.tab](ui.state).filter(Boolean));
 		if (focused) {
 			const next = [...panel.querySelectorAll('[aria-label]')].find(element => element.getAttribute('aria-label') === focused);
 			next?.focus();
