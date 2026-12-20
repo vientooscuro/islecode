@@ -53,8 +53,9 @@ final class Server {
     let store = Store()
     /// Opening, previews, regions, probes and frames: what the viewer waits for.
     private let interactive = DispatchQueue(label: "render-compare.interactive", qos: .userInitiated)
-    /// Metrics of a pair, a folder's pairs and a video: long work behind the viewer's.
-    private let batch = DispatchQueue(label: "render-compare.batch", qos: .utility)
+    /// Metrics of a pair, a folder's pairs and a video: long work beside the viewer's. Not .utility: its
+    /// concurrentPerform would run on the efficiency cores, 3 to 4 times slower, while the user waits for the numbers.
+    private let batch = DispatchQueue(label: "render-compare.batch", qos: .userInitiated)
     private let lock = NSLock()
     private var jobs: [Int: Job] = [:]
 

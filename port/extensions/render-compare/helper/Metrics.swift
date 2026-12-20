@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 // All values are in 8-bit levels (0...255), whatever the depth of the source, so that every metric reads the same for
@@ -41,50 +42,48 @@ func meanSSIM(width: Int, height: Int, job: Job, fill: (Int, UnsafeMutablePointe
             }
             let o0 = band * bandRows, o1 = min(o0 + bandRows, outHeight)
             let rows = o1 - o0 + 2 * ssimRadius
-            let la = UnsafeMutablePointer<Float>.allocate(capacity: width), lb = UnsafeMutablePointer<Float>.allocate(capacity: width)
-            // Horizontal pass: x, y, x², y², xy filtered along each input row of the band.
+            // Per worker: the band's rows of x, y, x², y² and xy filtered along the row (h), then down the columns
+            // for one output row (v); vDSP does each tap as one multiply-add over the row.
             let plane = rows * outWidth
+            let rowBuffers = UnsafeMutablePointer<Float>.allocate(capacity: width * 5)
             let h = UnsafeMutablePointer<Float>.allocate(capacity: plane * 5)
-            defer { la.deallocate(); lb.deallocate(); h.deallocate() }
-            let hx = h, hy = h + plane, hxx = h + 2 * plane, hyy = h + 3 * plane, hxy = h + 4 * plane
-            weights.withUnsafeBufferPointer { w in
-                let w = w.baseAddress!
-                for r in 0..<rows {
-                    fill(o0 + r, la, lb)
-                    let base = r * outWidth
-                    for x in 0..<outWidth {
-                        var sx: Float = 0, sy: Float = 0, sxx: Float = 0, syy: Float = 0, sxy: Float = 0
-                        for k in 0..<taps {
-                            let a = la[x + k], b = lb[x + k], weight = w[k]
-                            sx += weight * a
-                            sy += weight * b
-                            sxx += weight * a * a
-                            syy += weight * b * b
-                            sxy += weight * a * b
-                        }
-                        hx[base + x] = sx; hy[base + x] = sy; hxx[base + x] = sxx; hyy[base + x] = syy; hxy[base + x] = sxy
-                    }
+            let v = UnsafeMutablePointer<Float>.allocate(capacity: outWidth * 6)
+            defer { rowBuffers.deallocate(); h.deallocate(); v.deallocate() }
+            let la = rowBuffers, lb = rowBuffers + width, aa = rowBuffers + 2 * width, bb = rowBuffers + 3 * width, ab = rowBuffers + 4 * width
+            let n = vDSP_Length(outWidth), full = vDSP_Length(width)
+            func filter(_ source: (Int) -> UnsafePointer<Float>, into target: UnsafeMutablePointer<Float>) {
+                var weight = weights[0]
+                vDSP_vsmul(source(0), 1, &weight, target, 1, n)
+                for k in 1..<taps {
+                    weight = weights[k]
+                    vDSP_vsma(source(k), 1, &weight, target, 1, target, 1, n)
                 }
-                var total: Double = 0
-                for o in 0..<(o1 - o0) {
-                    var rowSum: Float = 0
-                    for x in 0..<outWidth {
-                        var mx: Float = 0, my: Float = 0, exx: Float = 0, eyy: Float = 0, exy: Float = 0
-                        for k in 0..<taps {
-                            let index = (o + k) * outWidth + x, weight = w[k]
-                            mx += weight * hx[index]
-                            my += weight * hy[index]
-                            exx += weight * hxx[index]
-                            eyy += weight * hyy[index]
-                            exy += weight * hxy[index]
-                        }
-                        let vx = exx - mx * mx, vy = eyy - my * my, cov = exy - mx * my
-                        rowSum += ((2 * mx * my + c1) * (2 * cov + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
-                    }
-                    total += Double(rowSum)
-                }
-                sums[band] = total
             }
+            for r in 0..<rows {
+                fill(o0 + r, la, lb)
+                vDSP_vsq(la, 1, aa, 1, full)
+                vDSP_vsq(lb, 1, bb, 1, full)
+                vDSP_vmul(la, 1, lb, 1, ab, 1, full)
+                for (i, line) in [la, lb, aa, bb, ab].enumerated() {
+                    filter({ UnsafePointer(line + $0) }, into: h + i * plane + r * outWidth)
+                }
+            }
+            let mx = v, my = v + outWidth, exx = v + 2 * outWidth, eyy = v + 3 * outWidth, exy = v + 4 * outWidth, map = v + 5 * outWidth
+            var total: Double = 0
+            for o in 0..<(o1 - o0) {
+                for i in 0..<5 {
+                    let column = h + i * plane
+                    filter({ UnsafePointer(column + (o + $0) * outWidth) }, into: v + i * outWidth)
+                }
+                for x in 0..<outWidth {
+                    let vx = exx[x] - mx[x] * mx[x], vy = eyy[x] - my[x] * my[x], cov = exy[x] - mx[x] * my[x]
+                    map[x] = ((2 * mx[x] * my[x] + c1) * (2 * cov + c2)) / ((mx[x] * mx[x] + my[x] * my[x] + c1) * (vx + vy + c2))
+                }
+                var rowSum: Float = 0
+                vDSP_sve(map, 1, &rowSum, n)
+                total += Double(rowSum)
+            }
+            sums[band] = total
         }
     }
     if stopped { throw Cancelled() }
