@@ -161,3 +161,26 @@ test('the editor resolves only source IDs in the current report and exports sani
 	expect(text).not.toContain(root);
 	expect(text).not.toContain('hidden');
 });
+
+test('search survives a hidden panel in memory only and never crosses workspace roots', async () => {
+	await env.reports.start({ action: 'build' }).finish({ code: 0 });
+	const panel = open();
+	const id = panel.posted.at(-1).report.id;
+	await panel.receive({ type: 'filter', id, value: 'old search' });
+	await panel.receive({ type: 'filter', id, value: 'x'.repeat(121) });
+	await panel.receive({ type: 'filter', id, value: 'ignored', extra: true });
+	panel.visible = false;
+	panel.change();
+	panel.visible = true;
+	panel.change();
+	await panel.receive({ type: 'ready' });
+	expect(panel.posted.at(-1).filter).toBe('old search');
+	expect(JSON.stringify(panel.posted.at(-1).report)).not.toContain('old search');
+	state.folders = [{ uri: vscode.Uri.file(join(dir, 'Other')) }];
+	env.refreshReports();
+	env.reports.start({ action: 'build' }).finish({ code: 0 });
+	await command('openLatestReport');
+	const second = state.panels[1];
+	await second.receive({ type: 'ready' });
+	expect(JSON.stringify(second.posted)).not.toContain('old search');
+});

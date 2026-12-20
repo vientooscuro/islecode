@@ -96,7 +96,10 @@
 	input.placeholder = 'Filter';
 	input.maxLength = 120;
 	input.setAttribute('aria-label', 'Filter Build Report');
-	input.oninput = () => refresh();
+	input.oninput = () => {
+		post('filter', { value: input.value });
+		refresh();
+	};
 	search.append(icon('search'), input);
 	const fold = button('collapse', 'Collapse All Targets', () => {
 		const close = groups.some(g => g.header && !g.body.hidden);
@@ -197,7 +200,7 @@
 		} else if (event.key === 'Escape' && event.target === input) {
 			event.preventDefault();
 			input.value = '';
-			refresh();
+			input.oninput();
 			tree.focus();
 		}
 	});
@@ -313,6 +316,7 @@
 		const tail = same && report.status === 'running' && viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 4;
 		const top = same ? viewport.scrollTop : restore ? saved.top : 0;
 		if (data.offset && (!same || data.offset !== rows.length)) return host.postMessage({ type: 'ready' });
+		if (!report && typeof data.filter === 'string') input.value = data.filter;
 		report = data.report;
 		older.disabled = !data.older;
 		newer.disabled = !data.newer;
@@ -332,6 +336,7 @@
 			}
 		}
 		if (!data.offset) {
+			if (same && rows.length && rows[0].id !== data.rows[0]?.id) collapsed.clear();
 			rows = [];
 			groups = [];
 			errors = warnings = 0;
@@ -347,7 +352,7 @@
 			scope.select(0);
 			severity.select(0);
 			input.value = '';
-			collapsed.delete(rows[data.reveal - 1]?.group);
+			collapsed.delete(rows.find(row => row.id === data.reveal)?.group);
 		}
 		if (!data.offset || data.rows.length || data.reveal) render(data.offset, target, top);
 		summary();

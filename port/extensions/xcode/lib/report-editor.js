@@ -58,9 +58,9 @@ async function save(entry, root, valid) {
 
 function createEditor(env, entries, workspace, openSource) {
 	let panel, selected, ready, reveal, exporting;
-	let offset = 0, groupOffset = 0;
+	let offset = 0, groupOffset = 0, filter = '';
 
-	function update(reset = false) {
+	function update(reset = false, restore = false) {
 		if (!panel || !selected) return;
 		if (!entries.includes(selected)) return close();
 		if (!ready || !panel.visible || !workspace()) return;
@@ -72,6 +72,7 @@ function createEditor(env, entries, workspace, openSource) {
 			older: entries[index + 1]?.info.id, newer: entries[index - 1]?.info.id, reveal,
 			offset, rows: log.rows.slice(offset), groups: log.groups.slice(groupOffset),
 		};
+		if (restore) message.filter = filter;
 		offset = log.rows.length;
 		groupOffset = log.groups.length;
 		reveal = undefined;
@@ -83,10 +84,17 @@ function createEditor(env, entries, workspace, openSource) {
 		const count = Object.keys(message).length;
 		if (message.type === 'ready' && count === 1) {
 			ready = true;
-			return update(true);
+			return update(true, true);
 		}
 		const entry = selected;
 		if (!ready || !entry || message.id !== entry.info.id || !entries.includes(entry)) return;
+		// A typed search may be private. Keep it only for the lifetime of this
+		// panel, outside report history, exports and serialized webview state.
+		if (count === 3 && message.type === 'filter' && typeof message.value === 'string'
+			&& message.value.length <= 120 && !/[\x00-\x1f\x7f]/.test(message.value)) {
+			filter = message.value;
+			return;
+		}
 		if (count === 2 && (message.type === 'older' || message.type === 'newer')) {
 			return open(entries[entries.indexOf(entry) + (message.type === 'older' ? 1 : -1)]);
 		}
@@ -126,6 +134,7 @@ function createEditor(env, entries, workspace, openSource) {
 		const title = `${entry.info.action} · ${entry.info.scheme || entry.info.project}`;
 		selected = entry;
 		reveal = row;
+		if (row) filter = '';
 		if (panel) {
 			panel.title = title;
 			panel.reveal();
@@ -146,6 +155,7 @@ function createEditor(env, entries, workspace, openSource) {
 			state.dispose();
 			if (owner === panel) {
 				panel = selected = undefined;
+				filter = '';
 				ready = false;
 			}
 		});
@@ -153,6 +163,7 @@ function createEditor(env, entries, workspace, openSource) {
 	}
 
 	function close() {
+		filter = '';
 		panel?.dispose();
 	}
 
