@@ -301,9 +301,31 @@ impl Line {
     fn source_columns(&self, width: usize) -> Vec<Range<usize>> {
         let mut map = Vec::with_capacity(self.len);
         let (mut byte, mut column) = (0, 0);
-        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-        for (event, mut span) in Parser::new_ext(&self.markdown, options).into_offset_iter() {
+        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+        // Parse either kind of table row as a one-row table. Without the separator
+        // pulldown-cmark sees the pipes as text and includes them in the source map.
+        let table = matches!(self.block.kind, Kind::Table { .. }).then(|| {
+            let cells = 1 + self.runs.iter().map(|run| run.text.matches('\t').count()).sum::<usize>();
+            format!("{}\n{}|", self.markdown, "| --- ".repeat(cells))
+        });
+        let mut first_cell = true;
+        for (event, mut span) in Parser::new_ext(table.as_deref().unwrap_or(&self.markdown), options).into_offset_iter() {
+            if span.start > self.markdown.len() {
+                break;
+            }
             let text = match event {
+                Event::Start(Tag::TableCell) => {
+                    if first_cell {
+                        first_cell = false;
+                    } else if let Some(separator) = self.markdown.get(byte..span.start).and_then(|s| s.rfind('|')) {
+                        let pipe = byte + separator;
+                        column += self.markdown[byte..pipe].chars().count();
+                        map.push(column..column + 1);
+                        column += 1;
+                        byte = pipe + 1;
+                    }
+                    continue;
+                }
                 Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => text,
                 Event::Code(text) => {
                     let raw = &self.markdown[span.clone()];
@@ -334,7 +356,7 @@ impl Line {
             return map;
         }
 
-        // Table rows and continued spans need surrounding lines to parse in isolation.
+        // Continued spans can require surrounding lines to parse in isolation.
         let mut original = self.markdown.chars().enumerate();
         self.runs
             .iter()
@@ -462,7 +484,11 @@ fn write_runs(output: &mut String, runs: &[Run], table: bool) {
             open.push(wrapper);
         }
         if marks.code {
-            code(output, body);
+            if table && body.contains('|') {
+                code(output, &body.replace('|', "\\|"));
+            } else {
+                code(output, body);
+            }
         } else {
             // A delimiter beside punctuation (including an emoji) cannot open/close
             // emphasis against a word. A Markdown character reference on the plain
@@ -491,6 +517,13 @@ fn preserve(runs: &[Run], start: usize) -> Option<(Range<usize>, &str)> {
     let count = runs[start..].iter().take_while(related).count();
     let end = start + count;
     if runs[start..end].iter().map(|r| r.text.len()).sum::<usize>() != original.len {
+        return None;
+    }
+    // Removing a space can turn an underscore delimiter into a literal word
+    // character. Re-encode just that fragment with intraword-safe asterisks.
+    if original.markdown.starts_with('_')
+        && ((start > 0 && runs[start - 1].text.ends_with(char::is_alphanumeric)) || runs.get(end).is_some_and(|next| next.text.starts_with(char::is_alphanumeric)))
+    {
         return None;
     }
     let overlaps = |a: &Marks, b: &Marks| (a.bold && b.bold) || (a.italic && b.italic) || (a.strike && b.strike) || (a.code && b.code) || (a.link.is_some() && a.link == b.link);
@@ -533,7 +566,9 @@ impl Line {
         let mut cursor = 0;
         let mut start = 0;
         while cursor < self.runs.len() {
-            if let Some((range, raw)) = preserve(&self.runs, cursor) {
+            if let Some((range, raw)) = preserve(&self.runs, cursor)
+                && !(table && raw.contains('|'))
+            {
                 write_runs(&mut output, &self.runs[start..cursor], table);
                 output.push_str(raw);
                 cursor = range.end;

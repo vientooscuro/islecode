@@ -135,9 +135,23 @@ impl Line {
         if run.text.is_empty() {
             return;
         }
+        // Tabs in a table are structural boundaries. A mark must never span two cells.
+        let table = matches!(self.block.kind, Kind::Table { .. });
+        if table && run.text.contains('\t') {
+            for (index, cell) in run.text.split('\t').enumerate() {
+                if index > 0 {
+                    self.runs.push(Run::new("\t".into(), Marks::default()));
+                    self.len += 1;
+                }
+                if !cell.is_empty() {
+                    self.push(Run::new(cell.to_owned(), run.marks.clone()));
+                }
+            }
+            return;
+        }
         self.len += run.text.chars().count();
         if run.original.is_none()
-            && let Some(last) = self.runs.last_mut().filter(|r| r.original.is_none() && r.marks == run.marks)
+            && let Some(last) = self.runs.last_mut().filter(|r| r.original.is_none() && r.marks == run.marks && !(table && r.text == "\t"))
         {
             last.text.push_str(&run.text);
         } else {
@@ -448,19 +462,53 @@ impl Document {
         self.rebuild();
     }
 
-    /// Replace a visual selection, keeping the first and last line's untouched runs.
-    /// Plain typing inherits the caret marks. Rich clipboard data supplies its own runs.
-    pub fn replace(&mut self, range: Range<usize>, text: &str, marks: Marks, paste: Option<&Document>) {
+    fn continues_container(&self, row: usize) -> bool {
+        if row == 0 || row == self.lines.len() {
+            return false;
+        }
+        let (left, right) = (&self.lines[row - 1], &self.lines[row]);
+        match (left.block.kind, right.block.kind) {
+            (Kind::Code, Kind::Code) => left.after.is_empty() && right.before.is_empty(),
+            (Kind::Table { .. }, Kind::Table { header: false }) => true,
+            _ => false,
+        }
+    }
+
+    /// Only ordinary paragraphs and lines of a single code block can be joined.
+    /// Deleting the blank paragraph next to a fence removes that paragraph intact.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, marks: Marks, paste: Option<&Document>) -> bool {
         let (first, from) = self.position(range.start);
         let (last, to) = self.position(range.end);
+        let crosses = (first + 1..=last).any(|row| {
+            let (left, right) = (self.lines[row - 1].block.kind, self.lines[row].block.kind);
+            match (left, right) {
+                (Kind::Code, Kind::Code) => !self.continues_container(row),
+                (Kind::Code | Kind::Table { .. }, _) | (_, Kind::Code | Kind::Table { .. }) => true,
+                _ => false,
+            }
+        });
+        let replace_whole = crosses && range.len() > 1 && from == 0 && to == self.lines[last].len && !self.continues_container(first) && !self.continues_container(last + 1);
+        if crosses && !replace_whole {
+            if text.is_empty() && range.len() == 1 {
+                let blank = |line: &Line| line.block == Block::default() && line.len == 0 && line.markdown.is_empty();
+                if blank(&self.lines[first]) {
+                    self.lines.remove(first);
+                } else if blank(&self.lines[last]) {
+                    let removed = self.lines.remove(last);
+                    Rc::make_mut(&mut self.lines[first]).eol = removed.eol;
+                } else {
+                    return false;
+                }
+                self.rebuild();
+                return true;
+            }
+            return false;
+        }
         self.detach(first..last + 1);
         let left = &self.lines[first];
         let right = &self.lines[last];
-        let mut block = left.block;
-        let replace_table = first != last && from == 0 && to == right.len && matches!(block.kind, Kind::Table { header: true });
-        if replace_table {
-            block = Block::default();
-        }
+        let mut block = if replace_whole { Block::default() } else { left.block };
+        let protected = matches!(block.kind, Kind::Code | Kind::Table { .. });
         let mut inserted = Vec::new();
         let eol = if left.eol.is_empty() {
             self.lines.first().map(|l| l.eol).filter(|e| !e.is_empty()).unwrap_or("\n")
@@ -477,20 +525,34 @@ impl Document {
                 ..Line::default()
             };
             if i == 0 {
-                line.before.clone_from(&left.before);
+                if !replace_whole {
+                    line.before.clone_from(&left.before);
+                }
                 for run in left.slice(0..from) {
                     line.push(run);
                 }
             }
-            if let Some(rich) = paste.and_then(|doc| doc.lines.get(i)) {
-                if i > 0 || (from == 0 && (rich.block != Block::default() || left.len == 0)) {
-                    line.block = rich.block;
-                    line.before.clone_from(&rich.before);
+            if let Some(rich) = paste.and_then(|doc| doc.lines.get(i))
+                && !(protected && block.kind == Kind::Code)
+            {
+                if !protected {
+                    if i > 0 || (from == 0 && (rich.block != Block::default() || left.len == 0 || replace_whole)) {
+                        line.block = rich.block;
+                        line.before.clone_from(&rich.before);
+                    }
+                    line.after.clone_from(&rich.after);
                 }
-                for run in rich.runs.iter().cloned() {
-                    line.push(run);
+                // A multiline paste into a cell can add empty columns on either side.
+                let value = rich.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+                if let Some(start) = part.find(&value) {
+                    line.push(Run::new(part[..start].to_owned(), Marks::default()));
+                    for run in rich.runs.iter().cloned() {
+                        line.push(run);
+                    }
+                    line.push(Run::new(part[start + value.len()..].to_owned(), Marks::default()));
+                } else {
+                    line.push(Run::new(part.to_owned(), Marks::default()));
                 }
-                line.after.clone_from(&rich.after);
             } else {
                 line.push(Run::new(part.to_owned(), if line.block.kind == Kind::Code { Marks::default() } else { marks.clone() }));
             }
@@ -499,7 +561,7 @@ impl Document {
                     line.push(run);
                 }
                 let split_table_header = i > 0 && matches!(right.block.kind, Kind::Table { header: true });
-                if !split_table_header && !right.after.is_empty() && (paste.is_none() || line.after.is_empty()) {
+                if !replace_whole && !split_table_header && !right.after.is_empty() && (paste.is_none() || line.after.is_empty()) {
                     line.after.clone_from(&right.after);
                 }
                 line.eol = right.eol;
@@ -516,6 +578,7 @@ impl Document {
         }
         self.lines.splice(first..=last, inserted);
         self.rebuild();
+        true
     }
 
     pub fn clipboard(&self, range: Range<usize>) -> String {
