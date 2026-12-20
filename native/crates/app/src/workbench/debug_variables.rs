@@ -4,16 +4,17 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, div, prelude::*, px, relative};
-use super::debug_view::{Editing, EXPRESSION_FONT, EXPRESSION_FONT_SIZE, WATCH_VIEW};
-use super::input_box_view::{InputId, InputLook};
+use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Role, SharedString, Window, div, prelude::*, px, relative};
 use serde_json::Value;
 
 use super::Workbench;
-use super::debug_view::{DebugTreeRow, ROW_HEIGHT, VARIABLES_VIEW};
-use super::input_box_view::InputView;
+use super::debug_view::{DebugTreeRow, Editing, ROW_HEIGHT, VARIABLES_VIEW, WATCH_VIEW};
+use super::hover::{HoverContent, HoverOptions};
+use super::input_box_view::{InputId, InputLook, InputView};
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
+
+pub(super) const VARIABLE_TOOLS: &str = "isle-variable-tools";
 
 pub(super) struct Variables {
     pub filter: InputBox,
@@ -152,6 +153,41 @@ impl Workbench {
             });
             variables.orders.insert(*reference, Order { branches: branches(None), split });
         }
+        if !query.is_empty() && self.xcode_split() {
+            // Enter uses the list focus, Copy Value the selection. They can differ after a right click.
+            let hidden = |key: &str| key.strip_prefix("scope/").is_some_and(|path| !self.projected_path_visible(session, key, path, None));
+            let focus_hidden = self.debug_view.focused_row.as_deref().is_some_and(hidden);
+            let selection_hidden = if self.debug_view.selected == self.debug_view.focused_row {
+                focus_hidden
+            } else {
+                self.debug_view.selected.as_deref().is_some_and(hidden)
+            };
+            if focus_hidden {
+                self.debug_view.focused_row = None;
+            }
+            if selection_hidden {
+                self.debug_view.selected = None;
+            }
+        }
+    }
+
+    /// A projected row can be offscreen. Check its path through the loaded, expanded parents only.
+    /// Adapter names may contain '/', so consume each name before the next path separator.
+    fn projected_path_visible(&self, session: &str, key: &str, path: &str, parent: Option<i64>) -> bool {
+        let visible = |row: &Variable, default: bool| {
+            let Some(suffix) = path.strip_prefix(row.name.as_str()) else { return false };
+            suffix.is_empty() || suffix.strip_prefix('/').is_some_and(|tail| {
+                row.has_children() && self.row_expanded(&key[..key.len() - suffix.len()], default)
+                    && self.projected_path_visible(session, key, tail, Some(row.variables_reference))
+            })
+        };
+        let Some(reference) = parent else {
+            let first = self.debug.scopes.iter().position(|scope| !scope.expensive);
+            return self.debug.scopes.iter().enumerate().any(|(i, scope)| visible(scope, self.debug_view.expand_first_scope && first == Some(i)));
+        };
+        let Some(rows) = self.debug.children.get(&(session.to_owned(), reference)) else { return false };
+        let Some(projection) = self.debug_view.variables.orders.get(&reference).and_then(|order| order.split.as_ref()) else { return false };
+        projection.indices.iter().any(|&index| rows.get(index).is_some_and(|row| visible(row, false)))
     }
 
     /// Restore the expanded paths from variablesView.ts and watchExpressionsView.ts. References
@@ -204,20 +240,26 @@ pub(super) struct Viewport {
     visible: Range<usize>,
     position: usize,
     split: bool,
+    pub style: Option<VariableStyle>,
 }
 
 impl Viewport {
-    pub(super) fn new(workbench: &Workbench, window: &Window) -> Viewport {
-        let range = workbench.list_view_range(VARIABLES_VIEW, window);
+    pub(super) fn new(workbench: &Workbench, view: &'static str, focused: bool, window: &Window) -> Viewport {
+        let style = workbench.variable_style(window, focused);
+        if view == WATCH_VIEW && style.is_none() {
+            return Self::unbounded();
+        }
+        let range = workbench.list_view_range(view, window);
         Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
-            split: workbench.xcode_split(),
+            split: view == VARIABLES_VIEW && workbench.xcode_split(),
+            style,
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0, split: false }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
@@ -267,25 +309,186 @@ impl Viewport {
     }
 }
 
+pub(super) struct VariableStyle {
+    pub family: &'static str,
+    selection: Option<Rgba>,
+    foreground: Rgba,
+    muted: Rgba,
+    type_color: Rgba,
+    show_types: bool,
+}
+
+// LLDB's Swift and Objective-C formatters often render the same type with and without its
+// module, or return an untyped expression. Never try to parse an entire large string as a number.
+fn variable_symbol(variable: &Variable) -> &'static str {
+    let value = variable.value.as_str();
+    if variable.error {
+        return "error";
+    }
+    if matches!(value, "nil" | "null" | "nullptr" | "NULL" | "(null)") {
+        return "circle-slash";
+    }
+    if matches!(variable.name.as_str(), "self" | "this") {
+        return "symbol-class";
+    }
+    let ty = variable.type_name.as_deref().unwrap_or("");
+    let ty = ty.strip_prefix("Swift.").unwrap_or(ty);
+    let ty = ty.strip_prefix("Optional<").and_then(|s| s.strip_suffix('>')).or_else(|| ty.strip_suffix('?')).unwrap_or(ty);
+    let ty = ty.strip_prefix("Swift.").unwrap_or(ty);
+    let base = ty.split(['<', ' ', '*']).next().unwrap_or("");
+    match base {
+        "Bool" | "BOOL" | "bool" => return "symbol-boolean",
+        "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
+        "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
+        "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
+        _ => {}
+    }
+    if let Some(element) = ty.strip_prefix('[') {
+        let mut depth = 0;
+        for (index, byte) in element.bytes().enumerate() {
+            match byte {
+                b'[' | b'(' | b'<' => depth += 1,
+                b']' if depth == 0 => break,
+                b'>' if index > 0 && element.as_bytes()[index - 1] == b'-' => {}
+                b']' | b')' | b'>' if depth > 0 => depth -= 1,
+                b':' if depth == 0 => return "symbol-object",
+                _ => {}
+            }
+        }
+        return "symbol-array";
+    }
+    if matches!(value, "true" | "false" | "YES" | "NO") {
+        return "symbol-boolean";
+    }
+    if value.starts_with(['"', '\'', '`']) || value.starts_with("@\"") {
+        return "symbol-string";
+    }
+    if variable.indexed_variables.is_some_and(|n| n > 0) {
+        return "symbol-array";
+    }
+    if matches!(variable.presentation_hint["kind"].as_str(), Some("method" | "function")) || ty.contains(" -> ") {
+        return "symbol-function";
+    }
+    if ty.ends_with('*') || ty.starts_with("Unsafe") {
+        return "link";
+    }
+    if matches!(base, "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "Float" | "Double" | "CGFloat" | "NSNumber" | "NSInteger" | "NSUInteger" | "int" | "double" | "float")
+        || (value.len() <= 96 && value.parse::<f64>().is_ok()) {
+        return "symbol-number";
+    }
+    if value.starts_with("0x") {
+        return "link";
+    }
+    if variable.has_children() { "symbol-struct" } else { "symbol-variable" }
+}
+
+fn variable_summary(variable: &Variable) -> String {
+    let mut text = variable.name.clone();
+    if let Some(ty) = variable.type_name.as_deref().filter(|ty| !ty.is_empty()) {
+        text.push_str(": ");
+        text.push_str(ty);
+    }
+    if !variable.value.is_empty() && variable.type_name.as_deref() != Some(&variable.value) {
+        text.push_str(" = ");
+        let end = variable.value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
+        text.push_str(&variable.value[..end]);
+        if end < variable.value.len() {
+            text.push('…');
+        }
+    }
+    text
+}
 
 impl Workbench {
-    /// Keep the DAP value (and Copy Value) verbatim. The type badge is presentation only.
-    pub(super) fn xcode_variable_label(&self, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
-        let name = self.color("debugTokenExpression.name");
-        let muted = self.foreground_or("descriptionForeground");
-        let value = crate::debug::ansi::truncate_long_lines(&variable.value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned();
-        let kind = variable.type_name.as_deref().filter(|kind| self.debug_view.variables.types && !kind.is_empty());
-        div().flex().items_center().min_w_0().gap(px(5.)).overflow_hidden().whitespace_nowrap()
-            .font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
-            .child(div().flex_none().text_color(name).child(variable.name.clone()))
-            .when_some(kind, |row, kind| row.child(
-                div().rounded(px(4.)).px(px(4.)).h(px(16.)).line_height(px(16.)).text_size(px(10.))
-                    .max_w(px(180.)).overflow_hidden().text_ellipsis()
-                    .bg(self.color("textCodeBlock.background")).text_color(muted).child(kind.to_owned())
-            ))
-            .children(lazy_button)
-            .child(div().text_color(muted).child("="))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(self.value_color(variable)).child(value))
+    pub(super) fn variable_style(&self, window: &Window, focused: bool) -> Option<VariableStyle> {
+        self.xcode_session().then(|| VariableStyle {
+            family: self.global_editor_font(window).family,
+            selection: self.theme.color(if focused { "list.activeSelectionForeground" } else { "list.inactiveSelectionForeground" }),
+            foreground: self.foreground_or("foreground"),
+            muted: self.foreground_or("descriptionForeground"),
+            type_color: self.color("debugTokenExpression.name"),
+            show_types: self.debug_view.variables.types || !self.xcode_split(),
+        })
+    }
+
+    pub(super) fn variable_scope_label(&self, viewport: &Viewport, session: &str, scope: &Variable, key: &str) -> Div {
+        let label = div().debug_selector(|| format!("{key}/label"));
+        let Some(style) = &viewport.style else {
+            return label.font_weight(FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone());
+        };
+        let icon = match scope.name.as_str() {
+            "Globals" | "Global" => "globe",
+            "Registers" => "circuit-board",
+            "Arguments" => "symbol-parameter",
+            _ => "layers",
+        };
+        let reference = scope.variables_reference;
+        let count = self.debug.children.get(&(session.to_owned(), reference)).map(|rows| {
+            let total = rows.len();
+            let shown = viewport.split.then(|| self.debug_view.variables.orders.get(&reference)).flatten()
+                .and_then(|order| order.split.as_ref()).map_or(total, |projection| projection.indices.len());
+            if shown == total { total.to_string() } else { format!("{shown} / {total}") }
+        });
+        let selected = style.selection.filter(|_| self.row_selected(key));
+        let muted = selected.unwrap_or(style.muted);
+        label.flex_1().min_w_0().flex().items_center().gap(px(5.)).pr(px(8.)).text_size(px(12.))
+            .child(self.icon(icon, 15., 14., muted))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(scope.name.clone()))
+            .child(div().flex_1().h(px(1.)).mx(px(3.)).bg(self.color("editorWidget.border")))
+            .when_some(count, |label, count| label.child(div().flex_none().text_size(px(11.)).text_color(muted).child(count)))
+    }
+
+    /// Keep the DAP text intact for Copy Value, the tooltip and accessibility. Reserve space for
+    /// the result even when a generic Swift type or the watched expression fills the pane.
+    pub(super) fn xcode_variable_label(&self, style: &VariableStyle, key: &str, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
+        let selected = style.selection.filter(|_| self.row_selected(key));
+        let muted = selected.unwrap_or(style.muted);
+        let symbol = variable_symbol(variable);
+        let token = match symbol {
+            "error" => Some("debugTokenExpression.error"),
+            "symbol-string" => Some("debugTokenExpression.string"),
+            "symbol-number" => Some("debugTokenExpression.number"),
+            "symbol-boolean" | "link" => Some("debugTokenExpression.boolean"),
+            "circle-slash" => Some("debugTokenExpression.name"),
+            _ => None,
+        };
+        let ink = selected.or_else(|| token.map(|key| self.color(key)));
+        let icon = ink.unwrap_or_else(|| self.foreground_or(match symbol {
+            "symbol-class" | "symbol-struct" => "symbolIcon.classForeground",
+            "symbol-object" | "symbol-array" | "symbol-function" => "symbolIcon.functionForeground",
+            _ => "symbolIcon.variableForeground",
+        }));
+        let ty = variable.type_name.as_deref().filter(|ty| style.show_types && !ty.is_empty());
+        let show_result = !variable.value.is_empty() && ty != Some(variable.value.as_str());
+        let name = div().flex().min_w_0()
+            .when(show_result, |name| name.flex_none().max_w(relative(0.62)))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(variable.name.clone()))
+            .when_some(ty, |name, ty| name.child(
+                div().min_w_0().truncate().text_color(selected.unwrap_or(style.type_color))
+                    .debug_selector(|| format!("{key}/type")).child(format!(": {ty}"))
+            ));
+        let result = div().relative().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(5.)).whitespace_nowrap()
+            .child(name)
+            .when(show_result, |label| {
+                let value = &variable.value;
+                let first = value[..value.floor_char_boundary(2048)].split(['\r', '\n']).next().unwrap_or("");
+                let shown = if first.len() == value.len() { first.to_owned() } else { format!("{first}…") };
+                label.child(div().flex_none().text_color(muted).child("="))
+                    .child(div().min_w_0().truncate().debug_selector(|| format!("{key}/value"))
+                        .text_color(ink.unwrap_or(style.foreground)).child(shown))
+            })
+            .when(self.debug_view.hovered_row.as_deref() == Some(key), |label| {
+                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable)), HoverOptions::mouse()))
+            });
+        div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).text_size(px(12.))
+            .child(self.icon(symbol, 15., 14., icon)).child(result).children(lazy_button)
+    }
+
+    pub(super) fn variable_tree_item(&self, row: gpui::Stateful<Div>, key: &str, variable: &Variable, depth: usize, expanded: Option<bool>) -> gpui::Stateful<Div> {
+        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable))
+            .when(self.debug_view.focused_row.as_deref() == Some(key), |row| row.aria_active_descendant())
+            .when_some(expanded, |row, expanded| row.aria_expanded(expanded))
     }
 
     pub(super) fn debug_chip(&self, key: &'static str, text: &'static str, selected: bool, cx: &mut Context<Self>,
@@ -302,38 +505,105 @@ impl Workbench {
             })).child(text)
     }
 
-    fn locals_header(&self, cx: &mut Context<Self>) -> Div {
-        let expressions = self.debug_view.variables.expressions;
-        let mut header = div().h(px(30.)).flex_none().flex().items_center().gap(px(2.)).px(px(6.))
-            .border_b_1().border_color(self.color("panel.border"))
-            .child(self.debug_chip("isle-locals", "Variables", !expressions, cx, |wb, _, _| wb.debug_view.variables.expressions = false))
-            .child(self.debug_chip("isle-watches", "Watch", expressions, cx, |wb, _, _| wb.debug_view.variables.expressions = true))
-            .child(div().flex_1());
-        if !expressions {
-            header = header.child(self.debug_chip("isle-var-types", "Types", self.debug_view.variables.types, cx, |wb, _, _| {
-                wb.debug_view.variables.types ^= true;
-            })).child(self.debug_chip("isle-var-sort", "A–Z", self.debug_view.variables.sorted, cx, |wb, _, _| {
-                wb.debug_view.variables.sorted ^= true;
-                wb.index_variables();
-                wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
-            }));
+    fn locals_header(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        let state = &self.debug_view.variables;
+        let muted = self.foreground_or("descriptionForeground");
+        let active = self.foreground_or("textLink.foreground");
+        let hover = self.color("toolbar.hoverBackground");
+        let mut header = self.action_bar(VARIABLE_TOOLS, false, div(), cx).h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(8.))
+            .border_b_1().border_color(self.color("editorWidget.border"));
+        let mut tabs = div().id("isle-variable-tabs").role(Role::TabList).aria_label("Debug Variables")
+            .flex().flex_none().items_center().rounded(px(7.)).bg(hover).p(px(2.));
+        for (key, label, symbol, expressions) in [("isle-locals", "Variables", "symbol-variable", false), ("isle-watches", "Watch", "eye", true)] {
+            let selected = expressions == state.expressions;
+            let color = if selected { self.foreground_or("foreground") } else { muted };
+            let tab = div().id(key).debug_selector(move || key.into()).role(Role::Tab).aria_label(label).aria_selected(selected)
+                .flex().items_center().justify_center().px(px(8.)).h(px(21.)).rounded(px(5.)).cursor_pointer()
+                .whitespace_nowrap().text_size(px(12.)).line_height(px(18.)).text_color(color)
+                .when(selected, |tab| tab.bg(self.color("editor.background")).font_weight(FontWeight::SEMIBOLD)
+                    .when_some(self.theme.color("contrastActiveBorder"), |tab, color| tab.border_1().border_color(color)))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                .map(|tab| if compact {
+                    tab.child(self.icon(symbol, 16., 15., color)).child(self.hover_target(key, HoverContent::Text(label.into()), HoverOptions::action_item()))
+                } else {
+                    tab.child(label)
+                })
+                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                    if wb.debug_view.variables.expressions != expressions {
+                        wb.debug_view.variables.expressions = expressions;
+                        let view = if expressions { WATCH_VIEW } else { VARIABLES_VIEW };
+                        if let Some(focus) = wb.debug_view.list_focus.get(view) {
+                            window.focus(focus, cx);
+                        }
+                        cx.notify();
+                    }
+                }));
+            tabs = tabs.child(self.action_bar_item(VARIABLE_TOOLS, key, tab, cx));
         }
-        let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx);
-        header.child(self.action_bar_item("isle-add-watch", "add", add, cx))
+        header = header.child(tabs).child(div().flex_1());
+        for (key, title, symbol, selected) in [
+            ("isle-var-types", "Show Types", "symbol-type-parameter", state.types),
+            ("isle-var-sort", "Sort by Name", "list-ordered", state.sorted),
+        ] {
+            if state.expressions && key == "isle-var-sort" {
+                continue;
+            }
+            let toggle = self.icon(symbol, 22., 15., if selected { active } else { muted }).id(key).debug_selector(move || key.into())
+                .role(Role::Button).aria_label(title).aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                .rounded(px(6.)).cursor_pointer().when(selected, |toggle| {
+                    toggle.bg(crate::theme::color_mix(active, 0.12, gpui::transparent_black().into()))
+                        .when_some(self.theme.color("contrastActiveBorder"), |toggle, color| toggle.border_1().border_color(color))
+                })
+                .hover(move |toggle| toggle.bg(hover))
+                .child(self.hover_target(key, HoverContent::Text(title.into()), HoverOptions::action_item()))
+                .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                    if key == "isle-var-types" {
+                        wb.debug_view.variables.types ^= true;
+                    } else {
+                        wb.debug_view.variables.sorted ^= true;
+                        wb.index_variables();
+                        wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
+                    }
+                    cx.notify();
+                }));
+            header = header.child(self.action_bar_item(VARIABLE_TOOLS, key, toggle, cx));
+        }
+        let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx)
+            .debug_selector(|| "isle-add-watch".into()).role(Role::Button).aria_label("Add Watch Expression").rounded(px(6.))
+            .child(self.hover_target("isle-add-watch", HoverContent::Text("Add Watch Expression".into()), HoverOptions::action_item()));
+        header.child(self.action_bar_item(VARIABLE_TOOLS, "add", add, cx))
     }
 
     fn variable_filter(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.debug_view.variables.filter_focus.is_focused(window);
         let input = self.input_text(InputId::VariableFilter, InputLook { password: false, placeholder: Some("Filter Variables".to_owned()), focused }, cx);
-        let border = self.color(if focused { "focusBorder" } else { "panel.border" });
+        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")) };
         let muted = self.foreground_or("descriptionForeground");
-        let field = div().flex_1().min_w_0().h(px(23.)).rounded(px(6.)).border_1().border_color(border).bg(self.color("input.background"))
-            .flex().items_center().gap(px(4.)).px(px(6.)).child(self.icon("filter", 13., 13., muted))
+        let filtered = !self.debug_view.variables.filter.value.is_empty();
+        let icon = if filtered { self.foreground_or("textLink.foreground") } else { muted };
+        let field = div().id("isle-variable-filter").debug_selector(|| "isle-variable-filter".into()).flex_1().min_w_0().h(px(26.)).rounded(px(7.))
+            .border_1().border_color(border).bg(self.color("input.background")).cursor_text().flex().items_center().gap(px(5.)).px(px(6.))
+            .child(self.icon("list-filter", 15., 14., icon))
             .child(div().flex_1().min_w_0().flex().h(px(18.)).text_size(px(12.)).child(input))
-            .when(!self.debug_view.variables.filter.value.is_empty(), |field| {
-                field.child(self.debug_chip("isle-var-clear", "×", false, cx, |wb, _, cx| wb.edit_variable_filter(|input| input.set_value(String::new()), cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _: &MouseDownEvent, window, cx| window.focus(&wb.debug_view.variables.filter_focus, cx)))
+            .on_key_down(cx.listener(|wb, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if !wb.debug_view.variables.filter.value.is_empty() {
+                        wb.edit_variable_filter(|input| input.set_value(String::new()), cx);
+                    } else if let Some(focus) = wb.debug_view.list_focus.get(VARIABLES_VIEW) {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .when(filtered, |field| {
+                field.child(self.icon("close", 17., 13., muted).id("isle-var-clear").debug_selector(|| "isle-var-clear".into())
+                    .role(Role::Button).aria_label("Clear Filter").rounded(px(5.)).cursor_pointer()
+                    .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+                    .child(self.hover_target("isle-var-clear", HoverContent::Text("Clear Filter (Esc)".into()), HoverOptions::action_item()))
+                    .on_click(cx.listener(|wb, _: &ClickEvent, _, cx| wb.edit_variable_filter(|input| input.set_value(String::new()), cx))))
             });
-        div().flex().items_center().flex_none().h(px(31.)).px(px(6.)).border_t_1().border_color(self.color("panel.border")).child(field)
+        div().flex().items_center().flex_none().h(px(36.)).px(px(8.)).child(field)
     }
 
     fn variable_sash(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -350,7 +620,7 @@ impl Workbench {
                 }
                 cx.notify();
             }));
-        let mut sash = div().relative().flex_none().w(px(1.)).h_full().bg(self.color("panel.border")).child(gpui::deferred(handle));
+        let mut sash = div().relative().flex_none().w(px(1.)).h_full().bg(self.color("editorWidget.border")).child(gpui::deferred(handle));
         if self.debug_view.variables.drag.is_some() {
             let workbench = cx.entity();
             sash = sash.child(gpui::canvas(|_, _, _| (), move |_, _, window, _| {
@@ -386,24 +656,65 @@ impl Workbench {
             let view = if expressions { WATCH_VIEW } else { VARIABLES_VIEW };
             let tree = self.debug_view_pane(view, window, cx).body;
             let empty = if expressions {
-                (self.debug.model.watch_expressions.is_empty() && self.debug_view.editing != Some(Editing::NewWatch)).then_some("Add an expression to watch.")
+                (self.debug.model.watch_expressions.is_empty() && self.debug_view.editing != Some(Editing::NewWatch)).then_some(("add", "Add Watch Expression"))
             } else if self.debug.focus.frame.is_none() {
-                Some("Pause to inspect variables.")
+                Some(("debug-pause", "Pause to inspect variables."))
             } else {
-                self.debug.scopes.is_empty().then_some("No variables in this frame.")
+                self.debug.scopes.is_empty().then_some(("layers", "No variables in this frame."))
             };
-            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree)
-                .when_some(empty, |items, label| items.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(self.foreground_or("descriptionForeground")).text_size(px(12.)).child(label)));
+            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree).when_some(empty, |items, (icon, label)| {
+                let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
+                let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
+                    .rounded(px(6.)).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
+                    .when(expressions, |hint| hint.role(Role::Button).aria_label(label).cursor_pointer()
+                        .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
+                        .on_click(cx.listener(|wb, _: &ClickEvent, window, cx| wb.start_debug_view_edit(Editing::NewWatch, window, cx))))
+                    .child(self.icon(icon, 16., 15., color)).child(label);
+                items.child(div().absolute().inset_0().flex().items_center().justify_center().overflow_hidden().child(hint))
+            });
             let width = f32::from(state.split_bounds.get().size.width);
             let share = if width > 0. {
                 let min = (260. / width).min(0.52);
                 state.width.clamp(min, (1. - 240. / width).max(min))
             } else { state.width };
             let variables = div().debug_selector(|| "isle-debug-locals".into()).min_w_0().w(relative(share)).h_full().overflow_hidden().flex_none().flex().flex_col()
-                .child(self.locals_header(cx)).child(items)
+                .child(self.locals_header(width > 0. && width * share < 225., cx)).child(items)
                 .when(!expressions, |pane| pane.child(self.variable_filter(window, cx)));
             layout = layout.child(variables).child(self.variable_sash(cx));
         }
         layout.child(div().debug_selector(|| "isle-debug-lldb".into()).flex_1().min_w_0().h_full().flex().flex_col().child(console))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xcode_variables_distinguish_typed_values_and_untyped_lldb_summaries() {
+        for (ty, value, expected) in [
+            ("Swift.Optional<Swift.Int>", "nil", "circle-slash"),
+            ("Swift.Optional<Swift.Bool>", "1", "symbol-boolean"),
+            ("Swift.Int?", "0xff", "symbol-number"),
+            ("NSString *", "0x1", "symbol-string"),
+            ("[Int]", "3 values", "symbol-array"),
+            ("[[String: Int]]", "2 values", "symbol-array"),
+            ("[(id: Int, count: Int)]", "2 values", "symbol-array"),
+            ("[(handler: () -> Int, count: Int)]", "2 values", "symbol-array"),
+            ("[String: [Int: Int]]", "2 key/value pairs", "symbol-object"),
+            ("[String: Item]", "2 key/value pairs", "symbol-object"),
+            ("Swift.UnsafePointer<Swift.Int>", "0x12345678", "link"),
+            ("", "YES", "symbol-boolean"),
+            ("", "@\"title\"", "symbol-string"),
+            ("", "-5.1e-12", "symbol-number"),
+        ] {
+            let variable = Variable { type_name: Some(ty.into()), value: value.into(), ..Variable::default() };
+            assert_eq!(variable_symbol(&variable), expected, "{ty} = {value}");
+        }
+        let mut receiver = Variable { name: "self".into(), type_name: Some("App.View".into()), value: "App.View".into(), ..Variable::default() };
+        assert_eq!(variable_symbol(&receiver), "symbol-class");
+        assert_eq!(variable_summary(&receiver), "self: App.View");
+        receiver.error = true;
+        assert_eq!(variable_symbol(&receiver), "error");
     }
 }

@@ -86,6 +86,9 @@ impl Workbench {
     /// `getCurrentlyFocusedPart`: the part holding the focus, none when it is nowhere in the workbench.
     pub(super) fn focused_part(&self, window: &Window, cx: &App) -> Option<FocusPart> {
         let bar = self.focused_action_bar(window);
+        if self.debug.focus.session.is_some() && self.split_variables_focused(bar, window) {
+            return Some(FocusPart::Panel);
+        }
         match bar {
             Some("activity" | "global-activity") => return Some(FocusPart::ActivityBar),
             Some(super::side_bar::COMPACT_ACTIVITY_BAR) => return Some(FocusPart::SideBar),
@@ -117,6 +120,18 @@ impl Workbench {
         window.focused(cx).map(|_| FocusPart::Editor)
     }
 
+    // The split borrows both sidebar trees without relocating their registered views.
+    fn split_variables_focused(&self, bar: Option<&str>, window: &Window) -> bool {
+        use super::debug_view::{Editing, VARIABLES_VIEW, WATCH_VIEW};
+        let view = &self.debug_view;
+        (bar == Some(super::debug_variables::VARIABLE_TOOLS)
+            || view.variables.filter_focus.is_focused(window)
+            || view.list_focus[VARIABLES_VIEW].is_focused(window)
+            || view.list_focus[WATCH_VIEW].is_focused(window)
+            || (view.input_focus.is_focused(window) && !matches!(view.editing, None | Some(Editing::NewFunctionBreakpoint))))
+            && self.xcode_split()
+    }
+
     /// The panel's container beside the active one in its bar, round the ends, with the focus.
     fn switch_panel_view(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_part_visible(Part::Panel) {
@@ -137,6 +152,10 @@ impl Workbench {
     pub(super) fn part_focus_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         if context.get("inputFocus") == Some(&serde_json::json!(true)) && self.focused_input(window).and_then(|id| self.input_box(id)).is_some_and(|input| !input.value.is_empty()) {
             context.insert("rscode.inputHasText".into(), serde_json::json!(true));
+        }
+        if self.debug.focus.session.is_some() && !self.editor_focus.is_focused(window) && self.split_variables_focused(self.focused_action_bar(window), window) {
+            context.insert("panelFocus".into(), serde_json::json!(true));
+            return;
         }
         let view = context.get("focusedView").and_then(|view| view.as_str()).filter(|view| !view.is_empty()).and_then(|view| self.movable_view(view));
         let key = match view.map(|view| self.container_location(self.view_container(&view))) {

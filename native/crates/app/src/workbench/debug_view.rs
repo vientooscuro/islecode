@@ -418,7 +418,9 @@ impl Workbench {
             bar.into_any_element()
         });
         // The tree takes the focus in the capture phase, before a row's menu records it as the focus to return to.
-        let body = div().id(id).when_some(list_focus.cloned(), |body, focus| {
+        let body = div().id(id).when(window.is_a11y_active() && matches!(id, VARIABLES_VIEW | WATCH_VIEW), |body| {
+            body.role(gpui::Role::Tree).aria_label(title)
+        }).when_some(list_focus.cloned(), |body, focus| {
             body.track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
         });
         let depths = rows.iter().map(|(_, depth, _)| *depth).collect();
@@ -596,7 +598,7 @@ impl Workbench {
     fn variables_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let Some(session) = self.debug.focus.session.clone() else { return Vec::new() };
         let mut rows = Vec::new();
-        let mut viewport = super::debug_variables::Viewport::new(self, window);
+        let mut viewport = super::debug_variables::Viewport::new(self, VARIABLES_VIEW, list_focused, window);
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
         for (index, scope) in self.debug.scopes.iter().enumerate() {
             viewport.advance(1);
@@ -607,7 +609,8 @@ impl Workbench {
             let session_id = session.clone();
             let row = self
                 .debug_row(key.clone(), 0, Some(expanded), self.row_selected(&key), list_focused, cx)
-                .child(div().debug_selector(|| format!("{key}/label")).font_weight(gpui::FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone()))
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, scope, 0, Some(expanded)))
+                .child(self.variable_scope_label(&viewport, &session, scope, &key))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx)));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
@@ -619,7 +622,6 @@ impl Workbench {
 
     fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<DebugTreeRow>, viewport: &mut super::debug_variables::Viewport, window: &Window, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
-        let xcode = self.xcode_session();
         viewport.visit(self, children, reference, depth, rows, |viewport, variable, rows| {
             let key = format!("{parent}/{}", variable.name);
             let visualizer_row = (session.to_owned(), reference, variable.name.clone());
@@ -646,12 +648,14 @@ impl Workbench {
             let actions = self.row_shows_actions(&key).then(|| {
                 self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)).children(self.visualizer_actions(&visualizer_row, cx))
             });
-            let label = if xcode {
-                self.xcode_variable_label(variable, lazy_button)
+            let label = if let Some(style) = &viewport.style {
+                self.xcode_variable_label(style, &key, variable, lazy_button)
             } else {
                 self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
             };
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).group(group).child(label).children(actions);
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx)
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, variable, depth, expandable.then_some(expanded)))
+                .group(group).child(label).children(actions);
             // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
             let editable = !in_watch && self.can_set_variable_value(variable);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -709,19 +713,38 @@ impl Workbench {
     fn watch_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let mut rows = Vec::new();
         let session = self.debug.focus.session.clone().unwrap_or_default();
+        let mut viewport = super::debug_variables::Viewport::new(self, WATCH_VIEW, list_focused, window);
         for expression in &self.debug.model.watch_expressions {
+            viewport.advance(1);
             let key = format!("watch/{}", expression.id);
             if [Some(Editing::Watch(expression.id.clone())), Some(Editing::WatchValue(expression.id.clone()))].contains(&self.debug_view.editing) {
                 rows.push((self.debug_input_row(key, 0, list_focused, window, cx), 0, false));
                 continue;
             }
-            let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#notAvailable"), "not available").into_owned(), ..Variable::default() });
+            let unavailable;
+            let value = if let Some(value) = self.debug.watch_values.get(&expression.id).filter(|value| value.name == expression.name) {
+                value
+            } else {
+                unavailable = Variable {
+                    name: expression.name.clone(),
+                    value: crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#notAvailable"), "not available").into_owned(),
+                    ..Variable::default()
+                };
+                &unavailable
+            };
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
             let menu_row = VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() };
-            let actions = self.row_action_bar(self.row_shows_actions(&key)).child(self.variable_inline_actions(&menu_row, window, cx));
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).child(actions);
+            let actions = self.row_shows_actions(&key).then(|| self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)));
+            let label = if let Some(style) = &viewport.style {
+                self.xcode_variable_label(style, &key, value, None)
+            } else {
+                self.expression_label(value, &[], None).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
+            };
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx)
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, value, 0, expandable.then_some(expanded)))
+                .child(label.debug_selector(|| format!("{key}/label"))).children(actions);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);
@@ -736,7 +759,7 @@ impl Workbench {
             }));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
-                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, &mut super::debug_variables::Viewport::unbounded(), window, cx);
+                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, &mut viewport, window, cx);
             }
         }
         if self.debug_view.editing == Some(Editing::NewWatch) {
@@ -1078,7 +1101,14 @@ impl Workbench {
         }
         if self.xcode_split() {
             match &editing {
-                Editing::NewWatch | Editing::Watch(_) | Editing::WatchValue(_) => self.debug_view.variables.expressions = true,
+                Editing::NewWatch => {
+                    self.debug_view.variables.expressions = true;
+                    // Materialize the rows at the end now. The handle includes the appended input at layout.
+                    let handle = self.scrollable_handle(WATCH_VIEW);
+                    handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+                    handle.scroll_to_bottom();
+                }
+                Editing::Watch(_) | Editing::WatchValue(_) => self.debug_view.variables.expressions = true,
                 Editing::Variable { watch, .. } => self.debug_view.variables.expressions = *watch,
                 _ => {}
             }
@@ -1093,6 +1123,8 @@ impl Workbench {
     /// `renderInputBox` does; a failed setVariable's message shows under it (inputBox.css `.monaco-inputbox-message`).
     pub(super) fn debug_input_row(&self, key: String, depth: usize, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focused = self.debug_view.input_focus.is_focused(window);
+        let style = (key.starts_with("watch/") || key.starts_with("scope/")).then(|| self.variable_style(window, list_focused)).flatten();
+        let placeholder = (style.is_some() && self.debug_view.editing == Some(Editing::NewWatch)).then(|| "Enter Expression".to_owned());
         let error = self.debug_view.edit_error.as_ref().filter(|_| matches!(self.debug_view.editing, Some(Editing::Variable { .. })));
         let border = self.color(if error.is_some() { "inputValidation.errorBorder" } else { "focusBorder" });
         let message = error.map(|message| {
@@ -1122,6 +1154,7 @@ impl Workbench {
                     .mr(px(4.))
                     .px(px(4.))
                     .flex()
+                    .when_some(style, |field, style| field.rounded(px(6.)).px(px(6.)).font_family(style.family).text_size(px(12.)))
                     .bg(self.color("input.background"))
                     .border_1()
                     .border_color(border)
@@ -1134,7 +1167,7 @@ impl Workbench {
                         }
                         _ => {}
                     }))
-                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder: None, focused }, cx))
+                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder, focused }, cx))
                     .children(message),
             )
             .into_any_element()
@@ -1420,11 +1453,7 @@ mod tests {
         assert!(cx.debug_bounds("frame/s/9").is_some());
     }
 
-    #[gpui::test]
-    fn xcode_paused_console_pairs_locals_with_lldb_and_restores_the_sidebar_on_close(cx: &mut TestAppContext) {
-        use super::super::islands::tests::{Folder, click, window};
-        let folder = Folder::new("lldb-locals");
-        let (workbench, cx) = window(&folder, "islands", cx);
+    fn open_xcode_locals(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
         workbench.update_in(cx, |workbench, window, cx| {
             let mut session = Session::new("s".into(), 1, json!({"name": "App", "request": "attach", "type": "lldb-dap"}), json!({"type": "rscode-xcode"}), None, json!({}));
             session.initialized = true;
@@ -1442,6 +1471,78 @@ mod tests {
             cx.notify();
         });
         cx.update(|window, cx| drop(window.draw(cx)));
+    }
+
+    #[gpui::test]
+    fn xcode_variables_filter_discards_hidden_keyboard_targets_only(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, run, window};
+        let folder = Folder::new("lldb-filter-focus");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
+        click("scope/Locals/counter", cx);
+        workbench.update(cx, |wb, cx| wb.edit_variable_filter(|input| input.set_value("hello".into()), cx));
+        cx.run_until_parked();
+        click("isle-watches", cx);
+        click("isle-locals", cx);
+        run(&workbench, "debug.setVariable", cx);
+        workbench.read_with(cx, |wb, _| {
+            assert!(wb.debug_view.editing.is_none(), "Enter must not edit the filtered-out counter");
+            assert!(wb.debug_view.selected.is_none(), "Copy Value must not target the filtered-out counter");
+            assert!(wb.debug_view.focused_row.is_none());
+        });
+        click("scope/Locals/app/message", cx);
+        workbench.update(cx, |wb, cx| {
+            let key = "scope/Locals/app/message";
+            wb.edit_variable_filter(|input| input.set_value("message".into()), cx);
+            assert_eq!(wb.debug_view.selected.as_deref(), Some(key));
+            assert_eq!(wb.debug_view.focused_row.as_deref(), Some(key));
+            wb.debug_view.expanded.remove("scope/Locals/app");
+            wb.debug_view.focused_row = Some("watch/w".into());
+            wb.index_variables();
+            assert!(wb.debug_view.selected.is_none(), "the matching child is inside a collapsed parent");
+            assert_eq!(wb.debug_view.focused_row.as_deref(), Some("watch/w"));
+        });
+    }
+
+    #[gpui::test]
+    fn xcode_variables_f6_and_context_follow_the_split_panel(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, run, window};
+        use super::super::part_navigation::FocusPart;
+        let folder = Folder::new("lldb-split-focus");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        cx.simulate_accessibility_activation();
+        open_xcode_locals(&workbench, cx);
+        let in_panel = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |wb, window, cx| {
+            assert_eq!(wb.focused_part(window, cx), Some(FocusPart::Panel));
+            let context = wb.key_context(window);
+            assert_eq!(context.get("panelFocus"), Some(&json!(true)));
+            assert_ne!(context.get("sideBarFocus"), Some(&json!(true)));
+        });
+        click("scope/Locals/counter", cx);
+        in_panel(cx);
+        click("isle-variable-filter", cx);
+        in_panel(cx);
+        click("isle-watches", cx);
+        in_panel(cx);
+        click("isle-add-watch", cx);
+        in_panel(cx);
+        cx.simulate_keystrokes("escape");
+        workbench.update_in(cx, |wb, window, cx| assert!(wb.focus_action_bar("isle-variable-tools", window, cx)));
+        in_panel(cx);
+        run(&workbench, "workbench.action.focusNextPart", cx);
+        workbench.update_in(cx, |wb, window, cx| assert_eq!(wb.focused_part(window, cx), Some(FocusPart::StatusBar)));
+        workbench.update(cx, |wb, cx| wb.close_debug_console(cx));
+        cx.run_until_parked();
+        click("scope/Locals/counter", cx);
+        workbench.update_in(cx, |wb, window, cx| assert_eq!(wb.focused_part(window, cx), Some(FocusPart::SideBar)));
+    }
+
+    #[gpui::test]
+    fn xcode_paused_console_pairs_locals_with_lldb_and_restores_the_sidebar_on_close(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, window};
+        let folder = Folder::new("lldb-locals");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
         let variables = cx.debug_bounds("isle-debug-locals").expect("the split variables pane");
         let console = cx.debug_bounds("isle-debug-lldb").expect("the LLDB console");
         assert!(variables.right() <= console.left());
@@ -1486,6 +1587,77 @@ mod tests {
         });
         cx.update(|window, cx| drop(window.draw(cx)));
         assert!(cx.debug_bounds("scope/Locals/counter").is_some());
+    }
+
+    #[gpui::test]
+    fn xcode_variables_reserve_value_space_and_watch_uses_the_same_tree(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, shown, window};
+        let folder = Folder::new("lldb-typed-variables");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        let name = "selectedAccountWithAVeryLongDisplayNameAndNestedGenericParameters";
+        let key = format!("scope/Locals/{name}");
+        workbench.update_in(cx, |wb, window, cx| {
+            let mut session = Session::new("s".into(), 1, json!({"name": "App", "request": "attach", "type": "lldb-dap"}), json!({"type": "rscode-xcode"}), None, json!({}));
+            session.initialized = true;
+            wb.debug.sessions.push(session);
+            wb.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+            wb.debug.scopes = vec![Variable { name: "Locals".into(), variables_reference: 4, ..Variable::default() }];
+            wb.debug.children.insert(("s".into(), 4), vec![Variable {
+                name: name.into(), value: "4 key/value pairs".into(), type_name: Some("Swift.Dictionary<Swift.String, Swift.Array<Accounts.Summary>>".into()),
+                variables_reference: 7, ..Variable::default()
+            }]);
+            wb.debug_view.expanded.insert("scope/Locals".into());
+            wb.debug_view.variables.width = 0.2;
+            wb.show_debug_view(cx);
+            wb.open_debug_console(false, window, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let pane = cx.debug_bounds("isle-debug-locals").unwrap();
+        let plus = cx.debug_bounds("isle-add-watch").unwrap();
+        assert!(plus.right() <= pane.right());
+        assert!(cx.debug_bounds("isle-watches").unwrap().right() <= cx.debug_bounds("isle-var-types").unwrap().left());
+        let ty = shown(cx, &format!("{key}/type")).unwrap();
+        let result = shown(cx, &format!("{key}/value")).unwrap();
+        assert!(ty.right() < result.left() && result.right() <= pane.right() && result.size.width >= px(35.), "{ty:?}, {result:?}, {pane:?}");
+        assert!(cx.debug_bounds("codicon-symbol-object").is_some());
+        click("isle-var-types", cx);
+        assert!(shown(cx, &format!("{key}/type")).is_none());
+        click("isle-variable-filter", cx);
+        cx.simulate_keystrokes("z z z");
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(shown(cx, &key).is_none());
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(shown(cx, &key).is_some());
+        click("isle-watches", cx);
+        click("isle-debug-empty", cx);
+        assert!(cx.debug_bounds("watch/new").is_some());
+        cx.simulate_keystrokes("escape");
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.debug.model.watch_expressions.push(crate::debug::WatchExpression { id: "rows".into(), name: name.into() });
+            wb.debug.watch_values.insert("rows".into(), Variable {
+                name: name.into(), value: "2,000 values".into(), type_name: Some("Swift.Array<Swift.Int>".into()), variables_reference: 8, ..Variable::default()
+            });
+            wb.debug.children.insert(("s".into(), 8), (0..2000).map(|i| Variable { name: format!("[{i}]"), value: i.to_string(), ..Variable::default() }).collect());
+            wb.debug_view.expanded.insert("watch/rows".into());
+            wb.index_variables();
+            assert!(wb.watch_rows(false, window, cx).len() < 100);
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("codicon-symbol-array").is_some());
+        assert!(cx.debug_bounds("watch/rows/type").is_none());
+        click("isle-var-types", cx);
+        assert!(cx.debug_bounds("watch/rows/type").is_some());
+        assert!(cx.debug_bounds("watch/rows/[0]/value").is_some());
+        assert!(cx.debug_bounds("watch/rows/[1999]").is_none());
+        assert!(cx.debug_bounds("isle-debug-empty").is_none());
+        click("isle-add-watch", cx);
+        let input = cx.debug_bounds("watch/new").expect("the new expression input");
+        let tree = workbench.read_with(cx, |wb, _| wb.scrollable_handle(WATCH_VIEW).bounds());
+        assert!(tree.top() <= input.top() && input.bottom() <= tree.bottom(), "{input:?} outside {tree:?}");
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
