@@ -194,6 +194,9 @@ use workbench::Workbench;
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "--verify-git-commit-selection") {
+        return git_commit::check_hook();
+    }
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.

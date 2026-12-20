@@ -72,7 +72,13 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 
 **Invariant:** a commit never goes through the real index. `app/src/git_commit.rs::commit` fills a second index from HEAD and the checked files, runs `git commit` on it, and then moves only the committed paths of the real index, whose lock it holds meanwhile. Use `update-index -z --stdin`, not `git add`: a pathspec also takes a folder's files.
 
-**Invariant:** the repository says whether a commit or a push happened, not git's exit: a hook's background program can hold its output open.
+The Commit window pins the root, branch, operation, HEAD and staging entries. It checks the size, modification time and, on Unix, identity and change time of each working file again before writing. An amend stays attached to the chosen repository and commit. Refreshing the base clears partial checks, and a retry keeps excluded hunks out. A separate staged version requires confirmation before committing a whole file from disk. A partial selection cannot replace a unique staged version.
+
+`app/src/git_commit/selection.rs::guard_selection` checks the tree of an alternate index. The temporary `reference-transaction` hook in `app/src/git_commit/check-commit.sh` checks the final tree in the prepared phase while Git still holds the branch lock. A formatter may rewrite a whole checked file or add a new generated file. It cannot add a pre-existing change, drop a checked path or replace a partial selection. Configured hooks run alongside the check. On older Git the temporary hooks directory forwards calls to the existing hooks. The helper reads the two raw diffs and selection on stdin before startup, without opening a window or loading a profile.
+
+The branch must match the transaction Git reports as committed. A background process started by a hook can keep the output pipe open after Git has finished. Push in both windows uses `app/src/git_log/actions.rs::send_push`, which sends the object ID from the preview, rechecks the remote destination and the lease, and requests an atomic update when including tags.
+
+Rollback checks for paths occupied by untracked or ignored files and for versions found only in the index. Save or revert unsaved edits first. Stash operates on whole files and refuses a selection when Git would also capture unrelated staged content. Use `git stash pop --index` to restore staging.
 
 **Trap:** `git checkout HEAD -- path` replaces whatever is at the path, ignored files and folders too. Call `app/src/git_commit.rs::check_restorable` first.
 

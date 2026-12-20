@@ -145,13 +145,35 @@ pub(super) fn add_palette_items(menu: &mut Vec<crate::command_palette::MenuItem>
     }));
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AmendTarget {
+    root: Arc<Path>,
+    head: String,
+    branch: Option<String>,
+}
+
+impl AmendTarget {
+    fn of(repository: &RepositoryState) -> Option<Self> {
+        Some(Self { root: repository.root.clone(), head: repository.status.head.clone()?, branch: repository.status.branch.clone() })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Amend {
     #[default]
     Off,
     /// The last commit; `before` is the message to put back when it goes off.
-    Last { before: String },
-    Fixup(CommitSummary),
+    Last { target: AmendTarget, before: String },
+    Fixup(CommitSummary, AmendTarget),
+}
+
+impl Amend {
+    fn target(&self) -> Option<&AmendTarget> {
+        match self {
+            Self::Off => None,
+            Self::Last { target, .. } | Self::Fixup(_, target) => Some(target),
+        }
+    }
 }
 
 /// How the window shows things, kept in the profile.
@@ -520,6 +542,14 @@ impl Workbench {
         }
     }
 
+    pub(super) fn revoke_commit_trust(&mut self, cx: &mut Context<Self>) {
+        self.commit.generation += 1;
+        self.commit.refresh = None;
+        self.commit.push.reset();
+        self.close_commit_diff(cx);
+        self.apply_commit_status(Vec::new(), cx);
+    }
+
     pub(super) fn commit_window(&self) -> Option<AnyWindowHandle> {
         self.commit.window.map(AnyWindowHandle::from)
     }
@@ -629,7 +659,7 @@ impl Workbench {
             view.stored_lists.insert(repository.root.to_string_lossy().into_owned(), repository.lists.to_value());
         }
         let draft = match &view.amend {
-            Amend::Last { before } => before,
+            Amend::Last { before, .. } => before,
             _ => &view.message.value,
         };
         let workspace = json!({ "changelists": view.stored_lists, "messages": view.messages, "draft": draft });
@@ -713,7 +743,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let answers = status.await;
             let _ = workbench.update(cx, |workbench, cx| {
-                if workbench.commit.generation == generation {
+                if workbench.commit.generation == generation && workbench.workspace_trust.is_trusted() {
                     workbench.apply_commit_status(answers, cx);
                 }
             });
@@ -723,6 +753,8 @@ impl Workbench {
 
     fn apply_commit_status(&mut self, answers: Vec<(Repository, Result<Status, crate::git_command::GitError>, Option<String>)>, cx: &mut Context<Self>) {
         let view = &mut self.commit;
+        // A refresh can start before a confirmation is shown and finish while it is open.
+        view.generation += 1;
         view.answered = true;
         let mut before: HashMap<Arc<Path>, RepositoryState> = std::mem::take(&mut view.repositories).into_iter().map(|repository| (repository.root.clone(), repository)).collect();
         for (repository, status, message) in answers {
@@ -735,9 +767,12 @@ impl Workbench {
                     old.as_ref().map(|old| old.status.clone()).unwrap_or_default()
                 }
             };
-            if old.as_ref().is_some_and(|old| old.status.head != status.head) {
-                // The parts were chosen against another HEAD.
-                view.checks.parts.retain(|key, _| key.root != root);
+            if old.as_ref().is_some_and(|old| old.status.head != status.head || old.status.branch != status.branch) {
+                // Forgetting a partial selection must never turn it into a whole-file selection.
+                let partial: Vec<_> = view.checks.parts.keys().filter(|key| key.root == root).cloned().collect();
+                for key in partial {
+                    view.checks.set(key, false);
+                }
             }
             let mut lists = old.map_or_else(|| view.stored_lists.get(root.to_string_lossy().as_ref()).map(Changelists::from_value).unwrap_or_default(), |old| old.lists);
             lists.follow(&status.changes);
@@ -783,8 +818,10 @@ impl Workbench {
         let answer = cx.background_executor().spawn(async move { work() });
         self.await_in_window(answer, window, cx, move |workbench, answer, window, cx| {
             workbench.commit.busy = None;
-            done(workbench, answer, window, cx);
-            workbench.refresh_commit(cx);
+            if workbench.workspace_trust.is_trusted() {
+                done(workbench, answer, window, cx);
+                workbench.refresh_commit(cx);
+            }
             cx.notify();
         });
         cx.notify();
@@ -1090,23 +1127,55 @@ impl Workbench {
 
     /// Saves the open dirty models of `files`, then runs `then`; says so and stops when one cannot be saved.
     fn save_commit_files(&mut self, files: &[FileKey], window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
+        if !self.workspace_trust.is_trusted() || self.commit.busy.is_some() {
+            return;
+        }
         let dirty: Vec<PathBuf> = files.iter().map(|key| key.path.on_disk(&key.root)).filter(|path| self.editors.model("file", path).is_some_and(|model| model.is_dirty())).collect();
-        let saves: Vec<_> = dirty.into_iter().map(|path| (path.clone(), self.save_model("file".into(), path, SaveReason::Explicit, cx))).collect();
-        if saves.is_empty() {
+        if dirty.is_empty() {
             return then(self, window, cx);
         }
+        self.commit.generation += 1;
+        self.commit.busy = Some("Saving Files...");
+        let generation = self.commit.generation;
+        let saves: Vec<_> = dirty.into_iter().map(|path| (path.clone(), self.save_model("file".into(), path, SaveReason::Explicit, cx))).collect();
+        let executor = cx.background_executor().clone();
         let saved = async move {
+            let mut written = Vec::new();
             for (path, saved) in saves {
                 if !saved.await.unwrap_or(false) {
                     return Err(path);
                 }
+                written.push(path);
             }
-            Ok(())
+            executor.spawn(async move {
+                written.into_iter().map(|path| match crate::git_commit::DiskVersion::read(&path) {
+                    Some(version) => Ok((path, version)),
+                    None => Err(path),
+                }).collect::<Result<HashMap<_, _>, _>>()
+            }).await
         };
-        self.await_in_window(saved, window, cx, move |workbench, saved, window, cx| match saved {
-            Ok(()) => then(workbench, window, cx),
-            Err(path) => workbench.commit_error(format!("{} could not be saved.", path.display()), cx),
+        self.await_in_window(saved, window, cx, move |workbench, saved, window, cx| {
+            workbench.commit.busy = None;
+            if !workbench.workspace_trust.is_trusted() || workbench.commit.generation != generation {
+                return;
+            }
+            let versions = match saved {
+                Ok(versions) => versions,
+                Err(path) => return workbench.commit_error(format!("{} could not be saved.", path.display()), cx),
+            };
+            if versions.keys().any(|path| workbench.editors.model("file", path).is_some_and(|model| model.is_dirty())) {
+                return workbench.commit_error("A file changed while it was being saved. Review the changes and try again.", cx);
+            }
+            for repository in &mut workbench.commit.repositories {
+                for change in &mut repository.status.changes {
+                    if let Some(version) = versions.get(&change.path.on_disk(&repository.root)) {
+                        change.disk = Some(version.clone());
+                    }
+                }
+            }
+            then(workbench, window, cx);
         });
+        cx.notify();
     }
 
     fn roll_back_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1118,14 +1187,27 @@ impl Workbench {
             [file] => format!("the changes of {}", one_line(&file.path.name())),
             files => format!("the changes of {} files", files.len()),
         };
+        if files.iter().any(|key| self.editors.model("file", &key.path.on_disk(&key.root)).is_some_and(|model| model.is_dirty())) {
+            return self.commit_error("Save or revert your unsaved edits before rolling back the file on disk.", cx);
+        }
         let unkept = files.iter().filter(|key| self.commit.change(key).is_some_and(|change| !change.submodule && matches!(change.kind, Kind::Modified | Kind::Renamed | Kind::Conflict)) && self.rollback_limits(&key.path.on_disk(&key.root)).is_none()).count();
         let detail = match unkept {
             0 => "The discarded content stays in Local History.".to_owned(),
             count => format!("Local History does not keep {count} of them: their changes will be lost."),
         };
+        let generation = self.commit.generation;
         self.confirm_commit_action(format!("Roll back {what}?"), detail, "Roll Back", window, cx, move |workbench, window, cx| {
-            let all = files.clone();
-            workbench.save_commit_files(&all, window, cx, move |workbench, window, cx| workbench.roll_back(files, window, cx));
+            if generation != workbench.commit.generation || !workbench.workspace_trust.is_trusted() {
+                return workbench.commit_error("The file list changed. Review the changes before rolling back.", cx);
+            }
+            if files.iter().any(|key| workbench.editors.model("file", &key.path.on_disk(&key.root)).is_some_and(|model| model.is_dirty())) {
+                return workbench.commit_error("A file has unsaved edits. Review them before rolling back.", cx);
+            }
+            let unavailable = files.iter().filter(|key| workbench.commit.change(key).is_some_and(|change| !change.submodule && matches!(change.kind, Kind::Modified | Kind::Renamed | Kind::Conflict)) && workbench.rollback_limits(&key.path.on_disk(&key.root)).is_none()).count();
+            if unavailable > unkept {
+                return workbench.commit_error("Local History can no longer keep these files. Review the changes and try again.", cx);
+            }
+            workbench.roll_back(files, window, cx);
         });
     }
 
@@ -1133,7 +1215,7 @@ impl Workbench {
     fn rollback_limits(&self, file: &Path) -> Option<crate::local_history::Limits> {
         let size = std::fs::symlink_metadata(file).ok().filter(|metadata| metadata.is_file())?.len();
         // Never merged with the last entry: that could be another rollback's only copy.
-        crate::local_history::tracked(&self.settings.lock().unwrap(), file, size).map(|limits| crate::local_history::Limits { merge_window: -1., ..limits })
+        crate::local_history::tracked(&self.settings.lock().unwrap(), file, size).filter(|limits| limits.max_entries > 0).map(|limits| crate::local_history::Limits { merge_window: -1., ..limits })
     }
 
     fn roll_back(&mut self, files: Vec<FileKey>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1174,19 +1256,36 @@ impl Workbench {
     }
 
     fn delete_selected_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = self.commit.selected_files().into_iter().filter(|key| self.commit.change(key).is_some_and(|change| !change.submodule && change.kind != Kind::Deleted)).map(|key| key.path.on_disk(&key.root)).collect();
+        if !self.workspace_trust.is_trusted() || self.commit.busy.is_some() {
+            return;
+        }
+        let keys = self.commit.selected_files();
+        let work = self.changes_by_repository(&keys, |change| !change.submodule && change.kind != Kind::Deleted);
+        let files: Vec<_> = work.iter().flat_map(|(repository, changes)| changes.iter().map(|change| change.path.on_disk(&repository.git.root))).collect();
         let message = match &files[..] {
             [] => return,
             [file] => format!("Delete {}?", one_line(&file.file_name().unwrap_or_default().to_string_lossy())),
             files => format!("Delete {} files?", files.len()),
         };
         let use_trash = self.commit.use_trash;
-        self.confirm_commit_action(message, "You can restore them from the Trash.".to_owned(), "Move to Trash", window, cx, move |workbench, window, cx| {
+        let (detail, button) = if use_trash { ("You can restore them from the Trash.", "Move to Trash") } else { ("This permanently deletes the files.", "Delete") };
+        self.confirm_commit_action(message, detail.to_owned(), button, window, cx, move |workbench, window, cx| {
+            if files.iter().any(|file| workbench.editors.model("file", file).is_some_and(|model| model.is_dirty())) {
+                return workbench.commit_error("Review unsaved edits before deleting these files.", cx);
+            }
             workbench.run_commit_work(
                 "Deleting...",
                 window,
                 cx,
-                move || files.iter().try_for_each(|file| files::delete(&mut files::disk::Disk, &files::Resource::file(file.to_string_lossy()), true, use_trash).map_err(|error| error.message)),
+                move || {
+                    for (repository, changes) in &work {
+                        repository.check_deletion(changes).map_err(|error| error.message)?;
+                    }
+                    files.iter().try_for_each(|file| {
+                        let path = file.to_str().ok_or("Cannot delete a file with an invalid UTF-8 name.")?;
+                        files::delete(&mut files::disk::Disk, &files::Resource::file(path), false, use_trash).map_err(|error| error.message)
+                    })
+                },
                 |workbench, result, _, cx| {
                     if let Err(message) = result {
                         workbench.commit_error(message, cx);
@@ -1210,15 +1309,9 @@ impl Workbench {
                 cx,
                 move || {
                     for (repository, changes) in &work {
-                        for change in changes {
-                            let marked = std::fs::read(change.path.on_disk(&repository.git.root)).is_ok_and(|content| content.split(|byte| *byte == b'\n').any(|line| line.starts_with(b"<<<<<<< ")));
-                            if marked {
-                                return Err(format!("{} still has conflict markers.", change.path.label()));
-                            }
-                        }
                         repository.mark_resolved(&changes.iter().map(|change| change.path.clone()).collect::<Vec<_>>()).map_err(|error| error.message)?;
                     }
-                    Ok(())
+                    Ok::<(), String>(())
                 },
                 |workbench, result, _, cx| {
                     if let Err(message) = result {
@@ -1234,6 +1327,9 @@ impl Workbench {
         let files = self.commit.checked_files();
         if files.is_empty() {
             return self.commit_error("Check the files to stash.", cx);
+        }
+        if files.iter().any(|key| self.commit.checks.parts.contains_key(key)) {
+            return self.commit_error("Stash takes whole files. Check or uncheck each partial file first.", cx);
         }
         let name = match self.commit.message.value.trim().lines().next() {
             Some(subject) => subject.to_owned(),
@@ -1251,7 +1347,7 @@ impl Workbench {
                 move |workbench, result, _, cx| match result {
                     Ok(()) => {
                         let files = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-                        workbench.notify(Notification::new(Severity::Info, format!("Stashed {files}. Git: Pop Stash brings them back.")));
+                        workbench.notify(Notification::new(Severity::Info, format!("Stashed {files}. Run git stash pop --index to restore the staging selection.")));
                     }
                     Err(error) => workbench.commit_error(error.message, cx),
                 },
@@ -1356,10 +1452,13 @@ impl Workbench {
 
     /// The checkbox before Amend: on, the message is the last commit's.
     fn toggle_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.commit.busy.is_some() {
+            return;
+        }
         match std::mem::take(&mut self.commit.amend) {
             Amend::Off => self.amend_last_commit(window, cx),
-            Amend::Last { before } => self.set_commit_message(before),
-            Amend::Fixup(_) => {}
+            Amend::Last { before, .. } => self.set_commit_message(before),
+            Amend::Fixup(..) => {}
         }
         cx.notify();
     }
@@ -1370,17 +1469,22 @@ impl Workbench {
     }
 
     fn amend_last_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.amended_repository().filter(|repository| repository.status.head.is_some()) else { return self.commit_error("There is no commit to amend.", cx) };
-        let repository = repository.repository.clone();
+        let Some((repository, target)) = self.amended_repository().and_then(|repository| Some((repository.repository.clone(), AmendTarget::of(repository)?))) else {
+            return self.commit_error("There is no commit to amend.", cx);
+        };
+        let head = target.head.clone();
+        let before = self.commit.message.value.clone();
         self.run_commit_work(
             "Reading the Last Commit...",
             window,
             cx,
-            move || repository.message_of("HEAD"),
-            |workbench, message, _, cx| match message {
+            move || repository.message_of(&head),
+            move |workbench, message, _, cx| match message {
                 Ok(message) => {
-                    let before = std::mem::take(&mut workbench.commit.message.value);
-                    workbench.commit.amend = Amend::Last { before };
+                    if workbench.commit.message.value != before || workbench.amended_repository().and_then(AmendTarget::of).as_ref() != Some(&target) {
+                        return workbench.commit_error("The selection or message changed. Choose Amend again.", cx);
+                    }
+                    workbench.commit.amend = Amend::Last { before, target };
                     workbench.set_commit_message(message);
                 }
                 Err(error) => workbench.commit_error(error.message, cx),
@@ -1390,15 +1494,16 @@ impl Workbench {
 
     /// The chevron after "last commit": a commit not pushed yet to make a fixup of.
     fn pick_amended_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.amended_repository().map(|repository| repository.repository.clone()) else { return };
+        let Some((repository, target)) = self.amended_repository().and_then(|repository| Some((repository.repository.clone(), AmendTarget::of(repository)?))) else { return };
         self.run_commit_work(
             "Reading Commits...",
             window,
             cx,
             move || repository.outgoing(None),
-            |workbench, outgoing, window, cx| {
+            move |workbench, outgoing, window, cx| {
                 let commits: Vec<CommitSummary> = match outgoing {
-                    Ok(outgoing) => outgoing.commits.into_iter().map(|commit| commit.summary).collect(),
+                    Ok(outgoing) if outgoing.head == target.head => outgoing.commits.into_iter().map(|commit| commit.summary).collect(),
+                    Ok(_) => return workbench.commit_error("HEAD changed. Choose Amend again.", cx),
                     Err(error) => return workbench.commit_error(error.message, cx),
                 };
                 if commits.is_empty() {
@@ -1407,12 +1512,15 @@ impl Workbench {
                 let picked = workbench.choose_commit(&commits, "Select the Commit to Amend: the Last One, or a Fixup of Another".to_owned(), window, cx);
                 workbench.await_in_window(picked, window, cx, move |workbench, picked, window, cx| {
                     let Some(index) = picked.ok().and_then(Result::ok).and_then(|handle| handle.as_u64()) else { return };
-                    if let Amend::Last { before } = std::mem::take(&mut workbench.commit.amend) {
+                    if workbench.amended_repository().and_then(AmendTarget::of).as_ref() != Some(&target) || workbench.commit.busy.is_some() || !workbench.workspace_trust.is_trusted() {
+                        return workbench.commit_error("The repository changed. Choose Amend again.", cx);
+                    }
+                    if let Amend::Last { before, .. } = std::mem::take(&mut workbench.commit.amend) {
                         workbench.set_commit_message(before);
                     }
                     match index {
                         0 => workbench.amend_last_commit(window, cx),
-                        index => workbench.commit.amend = commits.into_iter().nth(index as usize).map_or(Amend::Off, Amend::Fixup),
+                        index => workbench.commit.amend = commits.into_iter().nth(index as usize).map_or(Amend::Off, |commit| Amend::Fixup(commit, target)),
                     }
                     cx.notify();
                 });
@@ -1471,16 +1579,40 @@ impl Workbench {
         if files.is_empty() && !matches!(self.commit.amend, Amend::Last { .. }) {
             return self.commit_error("Check the files to commit.", cx);
         }
-        if self.commit.message.value.trim().is_empty() && !matches!(self.commit.amend, Amend::Fixup(_)) {
+        if self.commit.message.value.trim().is_empty() && !matches!(self.commit.amend, Amend::Fixup(..)) {
             window.focus(&self.commit.message_focus, cx);
             return self.commit_error("Enter a commit message.", cx);
         }
-        let all = files.clone();
-        self.save_commit_files(&all, window, cx, move |workbench, window, cx| {
-            // A save can format the file: the parts follow its text of now.
-            workbench.sync_commit_parts();
-            workbench.commit_files(files, push, window, cx);
-        });
+        self.sync_commit_parts();
+        let view = &self.commit;
+        let generation = view.generation;
+        let parts = view.checks.parts.clone();
+        let message = view.message.value.clone();
+        let amend = view.amend.clone();
+        let author = view.author.clone();
+        let options = (view.sign_off, view.skip_hooks);
+        let separate: Vec<_> = files.iter().filter(|key| !parts.contains_key(*key) && view.change(key).is_some_and(Change::separate_index)).map(|key| one_line(&key.path.label()).into_owned()).collect();
+        let submit = move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+            if generation != workbench.commit.generation || !workbench.workspace_trust.is_trusted() {
+                return workbench.commit_error("Changes were refreshed. Review the selection and retry.", cx);
+            }
+            let all = files.clone();
+            workbench.save_commit_files(&all, window, cx, move |workbench, window, cx| {
+                workbench.sync_commit_parts();
+                let current = &workbench.commit;
+                if current.checked_files() != files || current.checks.parts != parts || current.amend != amend || current.message.value != message
+                    || current.author != author || (current.sign_off, current.skip_hooks) != options
+                {
+                    return workbench.commit_error("The selection or message changed. Review them before committing.", cx);
+                }
+                workbench.commit_files(files, push, window, cx);
+            });
+        };
+        if separate.is_empty() {
+            return submit(self, window, cx);
+        }
+        let detail = format!("The following files have separate staged changes. Committing the working files replaces their staged versions.\n\n{}", separate.join("\n"));
+        self.confirm_commit_action("Replace staged changes?".to_owned(), detail, "Commit Working Files", window, cx, submit);
     }
 
     fn commit_files(&mut self, files: Vec<FileKey>, push: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1490,7 +1622,15 @@ impl Workbench {
             return self.commit_error(format!("{name} has no changes now. Check the files and commit again."), cx);
         }
         let view = &self.commit;
-        let amended = self.amended_repository().map(|repository| repository.root.clone());
+        let amended = view.amend.target().map(|target| target.root.clone());
+        if let Some(target) = view.amend.target() {
+            if self.amended_repository().and_then(AmendTarget::of).as_ref() != Some(target) || files.iter().any(|key| key.root != target.root) {
+                return self.commit_error("The repository, branch or last commit changed. Review the changes and choose Amend again.", cx);
+            }
+            if target.branch.as_deref().is_some_and(|branch| self.git_branch_protected(&target.root, branch)) {
+                return self.commit_error("Amend is disabled for this protected branch.", cx);
+            }
+        }
         let amends = matches!(view.amend, Amend::Last { .. });
         let mut requests = Vec::new();
         for repository in &view.repositories {
@@ -1501,11 +1641,13 @@ impl Workbench {
             }
             let request = CommitRequest {
                 head: repository.status.head.clone(),
+                branch: repository.status.branch.clone(),
+                operation: repository.status.operation,
                 files: checked,
                 message: view.message.value.clone(),
                 amend: amends && is_amended,
                 fixup: match &view.amend {
-                    Amend::Fixup(commit) if is_amended => Some(commit.hash.clone()),
+                    Amend::Fixup(commit, _) if is_amended => Some(commit.hash.clone()),
                     _ => None,
                 },
                 sign_off: view.sign_off,
@@ -1515,6 +1657,9 @@ impl Workbench {
             requests.push((repository.repository.clone(), request));
         }
         let count = files.len();
+        let submitted = view.message.value.clone();
+        let amend = view.amend.clone();
+        let author = view.author.clone();
         self.run_commit_work(
             "Committing...",
             window,
@@ -1534,17 +1679,30 @@ impl Workbench {
                 for warning in warnings {
                     workbench.notify_warning(warning);
                 }
-                // The parts of a file are of the HEAD before.
-                for (root, _) in &committed {
-                    workbench.commit.checks.retain(|key| *key.root != **root);
+                // A second commit (including a retry in another repository) must not pick up the leftover hunks.
+                for key in files.iter().filter(|key| committed.iter().any(|(root, _)| **root == *key.root)) {
+                    workbench.commit.checks.set(key.clone(), false);
                 }
                 if let Some((root, message)) = failed {
+                    if amended.is_some_and(|amended| committed.iter().any(|(root, _)| **root == *amended)) {
+                        workbench.commit.amend = Amend::Off;
+                    }
                     let name = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let message = if committed.is_empty() { message } else { format!("{name} was not committed: {message}") };
                     return workbench.commit_error(message, cx);
                 }
-                let message = std::mem::take(&mut workbench.commit.message.value);
-                workbench.commit.message.set_value(String::new());
+                let unchanged = workbench.commit.message.value == submitted && workbench.commit.amend == amend;
+                let message = match &amend {
+                    Amend::Fixup(commit, _) => format!("fixup! {}", commit.subject),
+                    _ => submitted,
+                };
+                if unchanged {
+                    match &amend {
+                        Amend::Off => workbench.commit.message.set_value(String::new()),
+                        Amend::Last { before, .. } => workbench.commit.message.set_value(before.clone()),
+                        Amend::Fixup(..) => {}
+                    }
+                }
                 let subject = message.trim().lines().next().unwrap_or_default().to_owned();
                 if !message.trim().is_empty() {
                     let messages = &mut workbench.commit.messages;
@@ -1552,8 +1710,12 @@ impl Workbench {
                     messages.insert(0, message);
                     messages.truncate(MESSAGES_KEPT);
                 }
-                workbench.commit.amend = Amend::Off;
-                workbench.commit.author = None;
+                if workbench.commit.amend == amend {
+                    workbench.commit.amend = Amend::Off;
+                }
+                if workbench.commit.author == author {
+                    workbench.commit.author = None;
+                }
                 workbench.commit.answered = false;
                 let what = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
                 workbench.notify(Notification::new(Severity::Info, format!("Committed {what}: {subject}")));
@@ -1561,7 +1723,7 @@ impl Workbench {
                 if push {
                     workbench.open_push(cx);
                 }
-                if workbench.commit.window.is_some() {
+                if unchanged && workbench.commit.window.is_some() {
                     workbench.close_commit_window(window, cx);
                 }
             },

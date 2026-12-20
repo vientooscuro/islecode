@@ -61,7 +61,9 @@ fn fixture<'a>(files: &[(&str, Option<&str>, Option<&str>)], cx: &'a mut TestApp
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let islands = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/islands"), true).unwrap();
     let workspace = config::workspace::Workspace::folder(root.clone());
-    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[("rscode.islands", &*islands.description)]), folder.join("user"), Some(workspace.clone()))));
+    let git_extension = exthost::scan::scan_extension(&app_root.join("extensions/git"), true).unwrap();
+    let registry = config::registry::Registry::with_extensions(&[("rscode.islands", &*islands.description), ("vscode.git", &*git_extension.description)]);
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(registry, folder.join("user"), Some(workspace.clone()))));
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(workspace), crate::languages::Languages::new(&[]), settings, HostSync::new(sender), cx));
     workbench.update(cx, |workbench, _| {
@@ -170,6 +172,205 @@ impl Fixture<'_> {
 }
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+#[gpui::test]
+fn a_partial_selection_does_not_expand_when_the_base_changes(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some("one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n"))], cx);
+    fixture.run(OPEN);
+    fixture.click("commit-change-1");
+    assert_eq!(fixture.rows(), ["~ Changes", "  ~ a.txt"]);
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "external"]);
+    fixture.run(REFRESH);
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.checked_files().is_empty()));
+    fixture.message("part");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), "external");
+}
+
+#[gpui::test]
+fn stash_respects_a_partial_selection(cx: &mut TestAppContext) {
+    let modified = "one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n";
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some(modified))], cx);
+    fixture.run(OPEN);
+    fixture.click("commit-change-1");
+    fixture.run(STASH);
+    assert_eq!(fixture.git(&["stash", "list"]), "");
+    assert_eq!(std::fs::read_to_string(fixture.root().join("a.txt")).unwrap(), modified);
+    assert!(fixture.error().is_some());
+}
+
+#[gpui::test]
+fn amend_never_moves_to_a_different_commit_or_branch(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("original\n"), Some("working\n"))], cx);
+    fixture.run(OPEN);
+    fixture.click(AMEND);
+    fixture.message("edit first");
+    fixture.git(&["switch", "-q", "-c", "other"]);
+    fixture.run(REFRESH);
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "first");
+    fixture.git(&["switch", "-q", "main"]);
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "external"]);
+    fixture.run(REFRESH);
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "external\nfirst");
+    assert!(fixture.is_open());
+    assert!(fixture.error().is_some());
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.value.clone()), "edit first");
+}
+
+#[gpui::test]
+fn a_new_draft_survives_a_commit_in_flight(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("original\n"), Some("working\n"))], cx);
+    fixture.run(OPEN);
+    fixture.message("submitted");
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| {
+        workbench.commit_checked(false, window, cx);
+        workbench.set_commit_message("next draft".into());
+    });
+    fixture.settle();
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), "submitted");
+    fixture.workbench.read_with(fixture.cx, |workbench, _| {
+        assert_eq!(workbench.commit.message.value, "next draft");
+        assert_eq!(workbench.commit.messages, ["submitted"]);
+    });
+    assert!(fixture.is_open());
+}
+
+#[gpui::test]
+fn deleting_a_file_never_deletes_the_folder_that_replaced_it(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("junk", None, Some("scratch"))], cx);
+    fixture.run(OPEN);
+    fixture.select("junk");
+    fixture.run(DELETE);
+    let file = fixture.root().join("junk");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("mine"), "keep").unwrap();
+    fixture.confirm();
+    assert_eq!(std::fs::read_to_string(file.join("mine")).unwrap(), "keep");
+    assert!(fixture.error().is_some());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn deleting_a_file_cannot_follow_a_new_directory_link(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("out/junk", None, Some("scratch"))], cx);
+    fixture.run(OPEN);
+    fixture.select("junk");
+    fixture.run(DELETE);
+    let folder = fixture.root().join("out");
+    let outside = fixture.folder.join("outside");
+    std::fs::rename(&folder, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    fixture.confirm();
+    assert_eq!(std::fs::read_to_string(outside.join("junk")).unwrap(), "scratch");
+    assert!(fixture.error().is_some());
+}
+
+#[gpui::test]
+fn rollback_does_not_promise_a_backup_with_zero_entries(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("original\n"), Some("working\n"))], cx);
+    fixture.run(OPEN);
+    let path = fixture.root().join("a.txt");
+    fixture.workbench.update(fixture.cx, |workbench, _| {
+        assert!(workbench.rollback_limits(&path).is_some());
+        workbench.update_setting("workbench.localHistory.maxFileEntries", json!(0));
+        assert!(workbench.rollback_limits(&path).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_whole_file_with_separate_staged_content_needs_confirmation(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("base"), Some("staged"))], cx);
+    fixture.git(&["add", "a.txt"]);
+    std::fs::write(fixture.root().join("a.txt"), "disk").unwrap();
+    fixture.run(OPEN);
+    fixture.message("worktree");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["show", ":a.txt"]), "staged");
+    assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "base");
+    fixture.confirm();
+    assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "disk");
+}
+
+#[gpui::test]
+fn rollback_confirmation_is_for_the_change_that_was_shown(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("base"), Some("shown"))], cx);
+    fixture.run(OPEN);
+    fixture.select("a.txt");
+    fixture.run(ROLLBACK);
+    let file = fixture.root().join("a.txt");
+    std::fs::write(&file, "edited elsewhere").unwrap();
+    fixture.run(REFRESH);
+    fixture.confirm();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited elsewhere");
+    assert!(fixture.error().is_some());
+}
+
+#[gpui::test]
+fn rollback_does_not_save_over_the_disk_version(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("base"), Some("disk"))], cx);
+    fixture.run(OPEN);
+    fixture.select("a.txt");
+    let file = fixture.root().join("a.txt");
+    fixture.workbench.update(fixture.cx, |workbench, cx| {
+        let model = workbench.editors.model_mut("file", &file).unwrap();
+        let start = crate::editor::Position::new(0, 0);
+        let change = model.execute_edits(vec![(start, start, "draft".into(), false)], None, crate::editor::EditReason::Unknown("test"));
+        workbench.model_content_changed(change, crate::workbench::model_events::Cursor::model_change(), cx);
+        cx.notify();
+    });
+    fixture.run(ROLLBACK);
+    assert!(fixture.error().is_some());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "disk");
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.editors.model("file", &file).unwrap().is_dirty()));
+}
+
+#[gpui::test]
+fn amend_respects_the_repository_protection_patterns(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("base"), Some("edit"))], cx);
+    fixture.run(OPEN);
+    fixture.workbench.update(fixture.cx, |workbench, _| workbench.update_setting("git.branchProtection", json!(["ma*"])));
+    fixture.click(AMEND);
+    fixture.message("replace");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "first");
+    assert!(fixture.error().unwrap().contains("protected"));
+}
+
+#[gpui::test]
+fn reopening_commit_keeps_excluded_hunks_and_files_out(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some("one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n")), ("b.txt", Some("base"), Some("later"))], cx);
+    fixture.run(OPEN);
+    fixture.click("commit-change-1");
+    fixture.click("commit-check-2");
+    fixture.message("part");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), "part");
+    fixture.run(OPEN);
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.checked_files().is_empty()));
+}
+
+#[gpui::test]
+fn confirmation_does_not_cover_staged_changes_received_later(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a", Some("base"), Some("staged")), ("b", Some("base"), Some("working"))], cx);
+    fixture.git(&["add", "a"]);
+    std::fs::write(fixture.root().join("a"), "disk").unwrap();
+    fixture.run(OPEN);
+    fixture.message("both");
+    fixture.git(&["add", "b"]);
+    std::fs::write(fixture.root().join("b"), "other").unwrap();
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| {
+        workbench.refresh_commit(cx);
+        workbench.commit_checked(false, window, cx);
+    });
+    fixture.settle();
+    fixture.confirm();
+    assert_eq!(fixture.git(&["show", ":b"]), "working");
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "first");
+    assert!(fixture.error().is_some());
+}
 
 #[gpui::test]
 fn the_window_shows_the_changes_and_commits_the_checked_ones(cx: &mut TestAppContext) {

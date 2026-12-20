@@ -538,7 +538,7 @@ impl Workbench {
             .child("Amend")
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.toggle_amend(window, cx)));
         let commit = match &view.amend {
-            Amend::Fixup(commit) => commit.subject.clone(),
+            Amend::Fixup(commit, _) => commit.subject.clone(),
             _ => "last commit".to_owned(),
         };
         let pick = div()
@@ -582,7 +582,7 @@ impl Workbench {
         let focused = self.commit.message_focus.is_focused(window);
         let border = if focused { self.color("focusBorder") } else { self.color("input.border") };
         let font = self.setting("editor.fontFamily").as_str().and_then(|family| family.split(',').next().map(|family| family.trim().trim_matches(['"', '\'']).to_owned())).filter(|family| !family.is_empty()).unwrap_or_else(|| "Menlo".to_owned());
-        let placeholder = if matches!(self.commit.amend, Amend::Fixup(_)) { "Git writes the message of a fixup" } else { "Commit Message" };
+        let placeholder = if matches!(self.commit.amend, Amend::Fixup(..)) { "Git writes the message of a fixup" } else { "Commit Message" };
         let input = div()
             .id("commit-message")
             .debug_selector(|| "commit-message".into())

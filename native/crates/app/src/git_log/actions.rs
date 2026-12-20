@@ -395,7 +395,7 @@ impl Repository {
         Ok(containing.into_iter().filter(|name| refs.protected.contains(name)).collect())
     }
 
-    fn require_unprotected(&self, id: Oid) -> Result<(), GitError> {
+    pub(crate) fn require_unprotected(&self, id: Oid) -> Result<(), GitError> {
         let branches = self.protected_with(id)?;
         let Some(branch) = branches.first() else { return Ok(()) };
         Err(failed(format!("Commit {} is in the protected branch {}, so it cannot be rewritten.", id.short(), short_name(branch))))

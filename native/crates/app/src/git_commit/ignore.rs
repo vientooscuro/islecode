@@ -54,8 +54,14 @@ impl Repository {
             _ => b"\n",
         };
         let before = text.len();
-        for line in lines {
-            if text.split(|byte| *byte == b'\n').any(|known| known.strip_suffix(b"\r").unwrap_or(known) == line) {
+        let ignored = match self.run(&super::GitCommand::query(["check-ignore", "--no-index", "-z", "--stdin"]).input(super::nul_separated(paths.iter().map(|(path, _)| path)))) {
+            Ok(paths) => paths,
+            Err(error) if error.code == Some(1) => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let ignored: std::collections::HashSet<_> = ignored.split(|byte| *byte == 0).collect();
+        for (line, (path, _)) in lines.into_iter().zip(paths) {
+            if ignored.contains(path.0.as_slice()) && text.split(|byte| *byte == b'\n').any(|known| known.strip_suffix(b"\r").unwrap_or(known) == line) {
                 continue;
             }
             if !text.is_empty() && !text.ends_with(b"\n") {
@@ -69,14 +75,17 @@ impl Repository {
         }
         // Beside the old one, then in its place: never half written, and a link put there meanwhile is replaced, not
         // followed.
-        let next = Temporary::in_folder(self.root());
-        let write = || -> std::io::Result<()> {
-            let mut new = File::create_new(&next.0)?;
+        let nonce = getrandom::u64().map_err(|error| refused(error.to_string()))?;
+        let path = self.root().join(format!(".gitignore-{nonce:016x}"));
+        let mut new = File::create_new(&path).map_err(io_error(".gitignore cannot be written"))?;
+        let next = Temporary(path);
+        let write = move || -> std::io::Result<()> {
             new.write_all(&text)?;
             if let Some(metadata) = metadata {
                 new.set_permissions(metadata.permissions())?;
             }
             new.sync_all()?;
+            drop(new);
             std::fs::rename(&next.0, &file)
         };
         write().map_err(io_error(".gitignore cannot be written"))
