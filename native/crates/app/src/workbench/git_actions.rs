@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::context_menu::ItemRun;
+use super::dialog_view::{CustomDialog, DialogButton, DialogInput, DialogResult};
 use super::git_log_view::{FORM_BAR, GitField, Reload, TREE_ROW};
 use super::input_box_view::{InputId, InputLook};
 use crate::commands::Outcome as CommandOutcome;
@@ -520,15 +521,57 @@ impl Workbench {
         .detach();
     }
 
-    fn reset_git_branch_as(&mut self, id: Oid, mode: ResetMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reset_git_branch_as(&mut self, id: Oid, mode: ResetMode, window: &mut Window, cx: &mut Context<Self>) {
         let branch = self.git.refs.branch.as_deref().map(short_name).unwrap_or("HEAD").to_owned();
-        self.run_git(window, cx, "Reset", move |repository| repository.commits_between(id, repository.head()?), move |workbench, leaving, window, cx| {
+        let read = move |repository: &Repository| Ok((repository.commits_between(id, repository.head()?)?, if mode == ResetMode::Hard { repository.uncommitted()? } else { Vec::new() }));
+        self.run_git(window, cx, "Reset", read, move |workbench, (leaving, changed), window, cx| {
+            if !changed.is_empty() {
+                return workbench.ask_to_discard(id, &branch, &leaving, changed, window, cx);
+            }
             let detail = match leaving.is_empty() {
                 true => format!("The branch moves to {}. {}.", id.short(), mode.description()),
                 false => format!("{} leave the branch:\n{}\n\n{}.", counted(leaving.len()), named(&leaving), mode.description()),
             };
             workbench.confirm_git(&format!("Reset {branch} to {} ({})?", id.short(), mode.label()), &detail, &["Reset"], window, cx, move |workbench, _, window, cx| workbench.change_git("Reset", window, cx, move |repository| repository.reset(id, mode)));
         });
+    }
+
+    /// A hard reset over uncommitted changes names the files that lose them. Return and Escape cancel.
+    fn ask_to_discard(&mut self, id: Oid, branch: &str, leaving: &[Commit], files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let count = if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) };
+        let mut detail = format!("The uncommitted changes of {count} will be lost:\n{}", files.iter().take(COMMITS_NAMED).map(String::as_str).collect::<Vec<_>>().join("\n"));
+        if files.len() > COMMITS_NAMED {
+            detail.push_str(&format!("\nand {} more", files.len() - COMMITS_NAMED));
+        }
+        if !leaving.is_empty() {
+            detail.push_str(&format!("\n\n{} leave the branch:\n{}", counted(leaving.len()), named(leaving)));
+        }
+        let button = |label: &str| DialogButton { label: label.to_owned(), detail: None };
+        // The first button has the focus, the cancel one Escape: here they are the same.
+        let dialog = CustomDialog {
+            icon: "warning",
+            message: format!("Reset {branch} to {} and discard your changes?", id.short()),
+            detail: Some(detail),
+            details: Vec::new(),
+            inputs: Vec::new(),
+            checkbox: None,
+            checkbox_checked: false,
+            buttons: vec![button("Cancel"), button("Stash and Reset"), button("Discard and Reset")],
+            cancel: Some(0),
+        };
+        self.ask_git_dialog(dialog, window, cx, move |workbench, answer, window, cx| workbench.change_git("Reset", window, cx, move |repository| repository.reset_discarding(id, &files, answer.button == 1)));
+    }
+
+    /// Runs `run` with the answer of one of the workbench's own dialogs, unless it was cancelled.
+    fn ask_git_dialog(&mut self, dialog: CustomDialog, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, DialogResult, &mut Window, &mut Context<Workbench>) + 'static) {
+        let cancel = dialog.cancel;
+        let answer = if dialog.inputs.is_empty() { self.show_custom_dialog(dialog, cx) } else { self.show_input_dialog(dialog, window, cx) };
+        let asked = self.git.place();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let Some(answer) = answer.await.ok().filter(|answer| Some(answer.button) != cancel) else { return };
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.answer_git(asked, window, cx, |workbench, window, cx| run(workbench, answer, window, cx)));
+        })
+        .detach();
     }
 
     fn undo_git_commit(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
@@ -566,8 +609,22 @@ impl Workbench {
     }
 
     fn new_git_tag(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_git(&format!("Name of the new tag on {}", id.short()), "", window, cx, move |workbench, name, window, cx| {
-            workbench.run_git(window, cx, "New Tag", move |repository| repository.create_tag(&name, id, ""), |_, (), _, _| {});
+        let input = |placeholder: &str| DialogInput { placeholder: placeholder.to_owned(), password: false, value: String::new() };
+        let button = |label: &str| DialogButton { label: label.to_owned(), detail: None };
+        let dialog = CustomDialog {
+            icon: "info",
+            message: format!("New Tag on {}", id.short()),
+            detail: Some("With a message the tag is annotated: it keeps who made it and when. Without one it is only a name.".to_owned()),
+            details: Vec::new(),
+            inputs: vec![input("Tag name"), input("Message (optional)")],
+            checkbox: None,
+            checkbox_checked: false,
+            buttons: vec![button("Create Tag"), button("Cancel")],
+            cancel: Some(1),
+        };
+        self.ask_git_dialog(dialog, window, cx, move |workbench, answer, window, cx| {
+            let [name, message] = [0, 1].map(|index| answer.values.get(index).cloned().unwrap_or_default());
+            workbench.run_git(window, cx, "New Tag", move |repository| repository.create_tag(&name, id, &message), |_, (), _, _| {});
         });
     }
 
