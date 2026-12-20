@@ -13,6 +13,7 @@ const { inputFields } = require('./text-input');
 const { cellSections } = require('./cell-fields');
 const { listInspector } = require('./list-content');
 const { layoutSections } = require('./collection-layout');
+const { cellSizeFields } = require('./collection-cell');
 const { mapSections, MAP_KEYS } = require('./mapkit');
 const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
@@ -186,6 +187,7 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	const known = new Map();
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
 	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout']));
+	if (entry.tag === 'collectionViewCell') known.set(entry.el, new Set(['contentView', 'customSize', 'usesContentView']));
 	if (entry.tag === 'mapView' || entry.tag === 'lookAroundViewController') known.set(entry.el, new Set(MAP_KEYS));
 	// Localize owns both flags. ibtool can reopen a menu command with an input or an image but fails to compile it.
 	if (entry.tag === 'command') known.set(entry.el, new Set(['mirroring', 'input', 'image', 'modifierFlags', 'actionName', 'alternates']));
@@ -323,6 +325,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
 	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
+	if (tag === 'collectionViewCell') cellSizeFields(doc, entry, sections);
 	if (tag === 'mapView' || tag === 'lookAroundViewController') mapSections(doc, entry, sections);
 	if (tag === 'imageView' || tag === 'button') sections.splice(1, 0, ...symbolSections(entry));
 	if (entry.tag === 'tableViewCell') {
