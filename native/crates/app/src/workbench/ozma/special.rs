@@ -6,7 +6,7 @@ use super::{View, Workbench, model::Model, variant};
 use gpui::{AnyElement, ClickEvent, Context, Role, div, prelude::*, px};
 use serde_json::{Value, json};
 
-pub(super) use timeline::{Timeline, timeline_defaults};
+pub(super) use timeline::{Timeline, needs_author, timeline_defaults};
 
 fn reference_column(model: &Model) -> Option<usize> {
     let col = model.column_attrs.iter().position(|attrs| attrs["select"] == true).unwrap_or(0);
@@ -37,8 +37,9 @@ impl Workbench {
         let Some(col) = reference_column(model) else {
             return div().p(px(12.)).child("Mark a reference column with select = true.").into_any_element();
         };
-        let muted = self.color("descriptionForeground");
-        let border = self.color("panel.border");
+        let p = self.ozma_palette();
+        let muted = p.muted;
+        let border = p.border;
         let mut selected = div()
             .id("ozma-multiselect")
             .role(Role::List)
@@ -47,11 +48,11 @@ impl Workbench {
             .flex_wrap()
             .items_center()
             .w_full()
-            .p(px(5.))
+            .p(px(9.))
             .gap(px(4.))
-            .bg(self.color("input.background"))
+            .bg(crate::theme::color_mix(p.control, 0.16, p.page))
             .border_1()
-            .border_color(self.theme.color("input.border").unwrap_or(border))
+            .border_color(p.control)
             .rounded(px(6.));
         for (row, cells) in model.rows.iter().enumerate() {
             if model.deleted(row) {
@@ -69,7 +70,7 @@ impl Workbench {
                 .h(px(27.))
                 .px(px(8.))
                 .rounded(px(8.))
-                .bg(background.unwrap_or_else(|| self.color("list.inactiveSelectionBackground")))
+                .bg(background.unwrap_or(p.surface))
                 .border_1()
                 .border_color(if cells[col].dirty || model.is_new(row) { self.color("focusBorder") } else { border })
                 .when_some(foreground, |el, color| el.text_color(color))
@@ -102,7 +103,29 @@ impl Workbench {
             }
             selected = selected.child(chip);
         }
-        if view.idle() && model.can_insert() {
+        let rows = (0..model.rows.len()).filter(|&r| !model.deleted(r)).collect::<Vec<_>>();
+        let empty = rows.is_empty();
+        let add = view.idle() && model.can_insert();
+        if add && !empty {
+            selected = selected.child(
+                div()
+                    .id("ozma-reference-space")
+                    .h(px(27.))
+                    .flex_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
+            );
+        }
+        if view.idle() && !empty && rows.iter().all(|&r| model.can_delete(r)) {
+            selected = selected.child(
+                div()
+                    .ml_auto()
+                    .child(self.ozma_icon_button("ozma-clear-references", "close", "Remove All on Page", cx, move |wb, w, cx| {
+                        wb.ozma_delete_rows(rows.clone(), w, cx)
+                    })),
+            );
+        }
+        if add {
             selected = selected.child(
                 div()
                     .id("ozma-add-reference")
@@ -112,13 +135,13 @@ impl Workbench {
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .flex_grow(1.)
-                    .justify_between()
+                    .when(empty, |d| d.flex_grow(1.).justify_between())
+                    .when(!empty, |d| d.flex_none().border_l_1().border_color(p.control))
                     .gap(px(8.))
                     .h(px(27.))
                     .px(px(6.))
                     .text_color(muted)
-                    .child("Select…")
+                    .when(empty, |d| d.child("Select…"))
                     .child(self.icon("chevron-down", 16., 14., muted))
                     .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
             );

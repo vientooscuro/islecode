@@ -315,6 +315,11 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if self.ozma.is_some() && self.ozma_input_key(keystroke, window, cx) {
+            self.cancel_keybinding_repeat();
+            cx.stop_propagation();
+            return;
+        }
         self.find_input_key_down(keystroke, window, cx);
         if self.find_input_keeps_arrow(keystroke, window) {
             self.cancel_keybinding_repeat();

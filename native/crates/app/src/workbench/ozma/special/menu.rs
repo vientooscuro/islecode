@@ -137,6 +137,7 @@ fn menu_icon(icon: Option<&str>, editorial: bool) -> &str {
 
 struct MenuStyle {
     editorial: bool,
+    native: bool,
     grid: bool,
     enabled: bool,
 }
@@ -149,8 +150,9 @@ impl Workbench {
             Err(message) => return div().p(px(12.)).child(message).into_any_element(),
         };
         let style = MenuStyle {
-            editorial: view.editorial,
-            grid: view.editorial && view.title.split_whitespace().next() == Some("user.main"),
+            editorial: view.design.cards(),
+            native: view.design.native(),
+            grid: view.design.cards() && view.title.split_whitespace().next() == Some("user.main"),
             enabled: view.idle(),
         };
         let centered = model.attrs["menu_centered"] == true && !style.grid;
@@ -167,7 +169,7 @@ impl Workbench {
             .min_h_0()
             .overflow_y_scroll()
             .when(centered, |el| el.items_center().justify_center())
-            .when(style.editorial, |el| el.pt(px(8.)).px(px(24.)).pb(px(24.)))
+            .when(style.editorial, |el| el.pt(px(8.)).px(px(if style.native { 0. } else { 24. })).pb(px(24.)))
             .when(!style.editorial, |el| el.pt(px(48.)).px(px(64.)).pb(px(39.)))
             .child(body)
             .into_any_element()
@@ -175,6 +177,7 @@ impl Workbench {
 
     fn ozma_menu_group(&self, entries: &[Entry<'_>], depth: usize, style: &MenuStyle, serial: &mut usize, cx: &mut Context<Self>) -> Div {
         let grid = style.grid && depth == 0;
+        let p = self.ozma_palette();
         let mut group = div()
             .flex()
             .flex_wrap()
@@ -197,7 +200,11 @@ impl Workbench {
                     }
                     let named = !entry.name.is_empty();
                     let card = depth > 0 || items.iter().all(|child| matches!(child.item, Item::Link { .. }));
-                    let accent = rgb([0x4b58c7, 0x00847f, 0xd58e1e, 0x9251c4][index % 4]);
+                    let accent = if style.native {
+                        p.link
+                    } else {
+                        rgb([0x4b58c7, 0x00847f, 0xd58e1e, 0x9251c4][index % 4])
+                    };
                     let mut section = div()
                         .w_full()
                         .min_w_0()
@@ -206,9 +213,15 @@ impl Workbench {
                         .overflow_hidden()
                         .when(if style.editorial { named } else { card }, |el| {
                             el.border_1()
-                                .border_color(self.color("panel.border"))
-                                .rounded(px(if style.editorial { 14. } else { 8. }))
-                                .bg(self.color("editor.background"))
+                                .border_color(p.border)
+                                .rounded(px(if style.native {
+                                    crate::workbench::islands::CARD_RADIUS
+                                } else if style.editorial {
+                                    14.
+                                } else {
+                                    8.
+                                }))
+                                .bg(p.surface)
                         })
                         .when(!style.editorial && card, |el| el.p(px(30.)));
                     if named {
@@ -227,8 +240,8 @@ impl Workbench {
                                     .py(px(8.))
                                     .text_size(px(13.))
                                     .border_b_1()
-                                    .border_color(self.color("panel.border"))
-                                    .bg(color_mix(accent, 0.10, self.color("editor.background")))
+                                    .border_color(p.border)
+                                    .bg(if style.native { p.header } else { color_mix(accent, 0.10, p.surface) })
                                     .child(div().size(px(6.)).flex_none().rounded(px(2.)).bg(accent))
                             })
                             .when(!style.editorial, |el| el.text_size(px((26.0 - depth as f32 * 3.).max(16.))).mb(px(20.)))

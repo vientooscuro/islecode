@@ -25,6 +25,8 @@ test('only the originating UserView can continue a worker request, and disposal 
 	const actions = [{ schema: 'crm', name: 'submit' }];
 	const view = await open({ vscode, worker, item, args: '{"id":5}', actions, connection: 'Test' });
 	assert.deepEqual(calls[0].actions, actions);
+	assert.equal(calls[0].schema, item.schema);
+	assert.deepEqual(calls[0].args, { id: 5 });
 	assert.deepEqual(messages[0].args, { id: 5 });
 	assert.equal(messages[0].operation.type, 'load');
 	worker.emit('message', { session: 'other', saved: true });

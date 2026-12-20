@@ -1,6 +1,25 @@
 //! A native UserView editor. One outstanding command reply belongs to the connection that opened
 //! the view. Returning a request on that reply avoids exposing a globally callable write command.
+mod board;
+mod edit;
+mod form;
+mod loading;
+mod markup;
+mod media;
 mod model;
+mod navigation;
+mod nested;
+mod palette;
+mod special;
+mod table;
+mod transaction;
+mod widgets;
+use edit::Calendar;
+use navigation::Route;
+use palette::{Design, variant};
+use table::Grid;
+use transaction::Confirmation;
+
 mod view;
 
 use super::Workbench;
@@ -20,13 +39,71 @@ type Reply = oneshot::Sender<Result<Value, Value>>;
 
 enum Phase {
     Loading(usize),
+    Selecting,
+    Resolve(i64),
+    Related(Value),
+    Labels(Box<loading::Labels>),
+    Preparing,
     Idle,
+    Confirming,
     Saving(Option<Action>),
+    Options,
     Running,
     Closed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Layout {
+    #[default]
+    Table,
+    Form,
+    Board,
+    Menu,
+    Timeline,
+    MultiSelect,
+}
+
+impl Layout {
+    fn from_attrs(attrs: &Value) -> Self {
+        match attrs["type"].as_str() {
+            Some("form") => Self::Form,
+            Some("board") => Self::Board,
+            Some("menu") => Self::Menu,
+            Some("timeline") => Self::Timeline,
+            Some("multi_select") => Self::MultiSelect,
+            _ => Self::Table,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Ticket {
+    session: String,
+    revision: u64,
+}
+
 pub(super) struct View {
+    // A linked creation form borrows the session, never the parent's pending transaction.
+    parent: Option<Box<View>>,
+    focus: gpui::FocusHandle,
+    layout: Layout,
+    route: Route,
+    history: Vec<navigation::Location>,
+    return_to: Option<(Layout, Option<i64>)>,
+    nested: nested::Nested,
+    grid: Grid,
+    pub(super) input: super::dialog_view::ShownInput,
+    text_edit: Option<edit::input::TextEdit>,
+    design: Design,
+    compact: bool,
+    calendar: Option<Calendar>,
+    picker: Option<edit::Picker>,
+    anchor: gpui::Point<gpui::Pixels>,
+    selection: Option<edit::Selection>,
+    timeline: special::Timeline,
+    uncertain: bool,
+    detail: Option<usize>,
+    schema: String,
     session: String,
     pub(super) title: String,
     catalog: Vec<(String, String)>,
@@ -49,17 +126,81 @@ impl Drop for View {
 }
 
 impl View {
+    fn new(session: String, title: String, schema: String, route: Route, cx: &mut Context<Workbench>) -> Self {
+        Self {
+            parent: None,
+            focus: cx.focus_handle(),
+            layout: Layout::Table,
+            route,
+            history: Vec::new(),
+            return_to: None,
+            nested: Default::default(),
+            schema,
+            grid: Grid::default(),
+            input: edit::input::new_input(cx),
+            text_edit: None,
+            design: Design::default(),
+            compact: false,
+            calendar: None,
+            picker: None,
+            anchor: Default::default(),
+            selection: None,
+            timeline: Default::default(),
+            uncertain: false,
+            detail: None,
+            session,
+            title,
+            catalog: Vec::new(),
+            model: None,
+            phase: Phase::Idle,
+            reply: None,
+            save_result: None,
+            offset: 0,
+            more: false,
+            status: String::new(),
+            revision: 0,
+        }
+    }
+
     pub(super) fn dirty(&self) -> bool {
-        self.model.as_ref().is_some_and(Model::dirty)
+        self.parent.is_some() || self.text_dirty() || self.model.as_ref().is_some_and(Model::dirty)
+    }
+
+    fn can_reconcile(&self) -> bool {
+        self.uncertain && matches!(self.phase, Phase::Idle) && self.reply.is_some()
     }
 
     fn idle(&self) -> bool {
-        matches!(self.phase, Phase::Idle)
+        matches!(self.phase, Phase::Idle) && !self.uncertain && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none()
+    }
+
+    fn ticket(&self) -> Ticket {
+        Ticket {
+            session: self.session.clone(),
+            revision: self.revision,
+        }
+    }
+
+    fn matches(&self, ticket: &Ticket) -> bool {
+        self.idle() && self.revision == ticket.revision && self.session == ticket.session
+    }
+
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.calendar = None;
+        self.status.clear();
+        if let Some(model) = &self.model {
+            self.grid.refresh(model);
+        }
     }
 
     fn load(&mut self, offset: usize) -> Value {
         self.phase = Phase::Loading(offset);
-        json!({"type":"load","offset":offset,"limit":PAGE})
+        let mut operation = json!({"type":"load","offset":offset,"limit":self.page_size()});
+        if let Some(target) = &self.route.target {
+            operation["target"] = target.clone();
+        }
+        operation
     }
 
     fn run(&mut self, action: Action) -> Value {
@@ -73,9 +214,25 @@ impl View {
         }
     }
 
+    fn resolving_creation(&self) -> Option<i64> {
+        match self.phase {
+            Phase::Resolve(id) if self.selection.as_ref().is_some_and(|s| s.creating()) => Some(id),
+            _ => None,
+        }
+    }
+
     pub(super) fn disconnect(&mut self) {
+        let created = self.resolving_creation();
         self.phase = Phase::Closed;
-        self.status = "Disconnected. Reopen this UserView from Databases.".into();
+        if self.selection.take().is_some() {
+            self.reset_input();
+        }
+        self.calendar = None;
+        self.picker = None;
+        self.status = match created {
+            Some(id) => format!("Record #{id} was created but could not be linked. Reopen this UserView and check the field options."),
+            None => "Disconnected. Reopen this UserView from Databases.".into(),
+        };
         self.save_result.take();
         if let Some(reply) = self.reply.take() {
             let _ = reply.send(Ok(Value::Null));
@@ -90,6 +247,13 @@ impl View {
         if let Some(model) = &self.model
             && model.dirty()
         {
+            if let Err(message) = model.validate() {
+                if let Some(result) = self.save_result.take() {
+                    let _ = result.send(false);
+                }
+                self.status = message;
+                return;
+            }
             self.phase = Phase::Saving(action);
             self.send(json!({"type":"save","operations":model.operations()}));
         } else if let Some(action) = action {
@@ -102,44 +266,67 @@ impl View {
     // transaction retains the draft. Once committed, never replay it if the action or reload fails.
     fn accept(&mut self, data: &Value) -> Outcome {
         let error = data["error"].as_str();
+        if matches!(self.phase, Phase::Confirming) {
+            return Outcome::done();
+        }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
-            Phase::Loading(offset) => {
-                self.revision += 1;
-                match error.map_or_else(|| Model::parse(&data["view"]), |e| Err(e.to_owned())) {
-                    Ok(model) => {
-                        self.model = Some(model);
-                        self.offset = offset;
-                        self.more = data["more"] == true;
-                        if data["restricted"] == true {
-                            self.status.push_str(" Some fields are read-only because permissions could not be loaded.");
-                        }
-                    }
-                    Err(message) => {
-                        self.status.push_str(&format!(" Load failed: {message}"));
-                    }
-                }
-            }
+            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) | Phase::Preparing => unreachable!("handled in prepare"),
             Phase::Saving(action) => {
-                let saved = error.is_none() && data["saved"] == true;
+                let confirmation = match (&self.model, error) {
+                    (Some(model), None) => Some(transaction::confirm(&model.operations(), data)),
+                    _ => None,
+                };
                 if let Some(result) = self.save_result.take() {
-                    let _ = result.send(saved);
+                    let _ = result.send(confirmation == Some(Confirmation::Committed));
                 }
-                if saved {
-                    self.model = None;
-                    self.status = "Changes saved.".into();
-                    let request = match action {
-                        Some(action) => self.run(action),
-                        None => self.load(self.offset),
-                    };
-                    return Outcome::Ready(Ok(request));
+                match confirmation {
+                    None => self.status = error.unwrap_or("Save failed.").into(),
+                    Some(Confirmation::Unknown) => {
+                        self.uncertain = true;
+                        self.status = "The server did not confirm this transaction. Review the draft before reloading. It will not be sent again.".into();
+                    }
+                    Some(state) if self.parent.is_some() => {
+                        if state == Confirmation::Committed
+                            && let Some(id) = data["results"][0]["id"].as_i64()
+                        {
+                            return self.resolve_created(id);
+                        }
+                        self.status = "A trigger cancelled creation. Check the fields or cancel.".into();
+                    }
+                    Some(state) => {
+                        if self.route.create {
+                            if state == Confirmation::Committed {
+                                self.after_create(data);
+                            } else {
+                                self.restore_location();
+                            }
+                        }
+                        self.model = None;
+                        self.detail = None;
+                        let request = if state == Confirmation::Committed {
+                            self.status = "Transaction committed.".into();
+                            if let Some(action) = action { self.run(action) } else { self.load(self.offset) }
+                        } else {
+                            self.status = "A trigger cancelled an insert. Other changes may have been committed. Reloaded without running the action.".into();
+                            self.load(self.offset)
+                        };
+                        return Outcome::Ready(Ok(request));
+                    }
                 }
-                self.status = error.unwrap_or("Save was not confirmed. Check the server before retrying.").into();
             }
+            Phase::Options => unreachable!("option responses are routed to the native picker"),
             Phase::Running => {
                 let result = &data["action"];
                 let message = if let Some(error) = error {
                     format!("Action failed: {error}")
+                } else if let Some(status) = result["finishInfo"]["status"].as_str() {
+                    let prefix = match status {
+                        "warning" => "Action warning",
+                        "error" => "Action failed",
+                        _ => "Action completed",
+                    };
+                    result["finishInfo"]["message"].as_str().map_or_else(|| prefix.to_owned(), |msg| format!("{prefix}: {msg}"))
                 } else if let Some(msg) = result["finishInfo"]["message"].as_str() {
                     msg.to_owned()
                 } else if !result["result"].is_null() {
@@ -154,8 +341,12 @@ impl View {
                 self.model = None;
                 return Outcome::Ready(Ok(self.load(self.offset)));
             }
-            Phase::Idle | Phase::Closed => return Outcome::done(),
+            Phase::Idle | Phase::Closed | Phase::Confirming => return Outcome::done(),
         }
+        self.wait_for_request()
+    }
+
+    fn wait_for_request(&mut self) -> Outcome {
         let (sender, receiver) = oneshot::channel();
         self.reply = Some(sender);
         Outcome::Pending(receiver)
@@ -176,24 +367,23 @@ impl Workbench {
                 if wb.ozma.as_ref().is_some_and(|view| view.dirty() || !(view.idle() || matches!(view.phase, Phase::Closed))) {
                     return Outcome::error("Finish the current UserView request or save or discard its changes first.");
                 }
-                let mut view = View {
-                    session: session.into(),
-                    title: data["title"].as_str().unwrap_or(PATH).to_owned(),
-                    catalog: data["actions"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|a| Some((a["schema"].as_str()?.to_owned(), a["name"].as_str()?.to_owned())))
-                        .collect(),
-                    model: None,
-                    phase: Phase::Idle,
-                    reply: None,
-                    save_result: None,
-                    offset: 0,
-                    more: false,
-                    status: String::new(),
-                    revision: 0,
-                };
+                let mut view = View::new(
+                    session.into(),
+                    data["title"].as_str().unwrap_or(PATH).to_owned(),
+                    data["schema"].as_str().unwrap_or_default().to_owned(),
+                    Route {
+                        args: data["args"].clone(),
+                        ..Route::default()
+                    },
+                    cx,
+                );
+                view.design = wb.ozma_design();
+                view.catalog = data["actions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| Some((a["schema"].as_str()?.to_owned(), a["name"].as_str()?.to_owned())))
+                    .collect();
                 let request = view.load(0);
                 wb.ozma = Some(view);
                 let path = Path::new(PATH);
@@ -224,19 +414,39 @@ impl Workbench {
                 view.disconnect();
                 return Outcome::done();
             }
-            view.accept(&data)
+            if matches!(view.phase, Phase::Options) {
+                return wb.ozma_options_received(&data, window, cx);
+            }
+            match view.phase {
+                Phase::Selecting | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) => view.prepare(data, cx),
+                Phase::Resolve(id) => {
+                    let result = view.resolve_selection(id, &data);
+                    if view.selection.is_none() && (view.focus.contains_focused(window, cx) || view.input.focus.is_focused(window)) {
+                        window.focus(&wb.editor_focus, cx);
+                    }
+                    result
+                }
+                Phase::Preparing => Outcome::done(),
+                _ => view.accept(&data),
+            }
         });
     }
 
     pub(super) fn save_ozma(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
         let (tx, rx) = oneshot::channel();
         if let Some(view) = &mut self.ozma
-            && view.idle()
             && self.workspace_trust.is_trusted()
+            && matches!(view.phase, Phase::Idle)
+            && !view.uncertain
+            && view.parent.is_none()
+            && view.selection.is_none()
+            && view.picker.is_none()
+            && view.calendar.is_none()
+            && view.apply_input(false)
         {
             if view.dirty() {
                 view.save_result = Some(tx);
-                view.submit(None);
+                self.ozma_submit(None, cx);
                 cx.notify();
             } else {
                 let _ = tx.send(true);
@@ -248,87 +458,37 @@ impl Workbench {
     }
 
     pub(super) fn discard_ozma(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.ozma.as_mut().filter(|v| v.parent.is_some()) {
+            if matches!(view.phase, Phase::Closed) || (matches!(view.phase, Phase::Idle) && !view.uncertain) {
+                view.cancel_creation();
+                cx.notify();
+            }
+            return;
+        }
         if let Some(view) = &mut self.ozma
             && matches!(view.phase, Phase::Idle | Phase::Closed)
             && let Some(model) = &mut view.model
         {
+            if view.uncertain && !matches!(view.phase, Phase::Closed) {
+                return;
+            }
+            view.uncertain = false;
             model.discard();
-            view.revision += 1;
+            view.selection = None;
+            view.picker = None;
+            view.reset_input();
+            view.detail = None;
+            if view.route.create && view.idle() && view.restore_location() {
+                view.model = None;
+                let request = view.load(view.offset);
+                view.send(request);
+            }
+            view.grid.selected.clear();
+            view.changed();
             cx.notify();
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn native_view_saves_before_actions_and_keeps_rejected_edits(cx: &mut gpui::TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let (sender, _messages) = std::sync::mpsc::channel();
-        let (wb, cx) = cx.add_window_view(|_, cx| {
-            Workbench::new(
-                theme,
-                app_root.clone(),
-                None,
-                crate::languages::Languages::new(&[]),
-                crate::default_settings(),
-                crate::host_sync::HostSync::new(sender),
-                cx,
-            )
-        });
-        let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
-        let Outcome::Ready(Ok(load)) = invoke(cx, json!({"session":"one","open":true})) else {
-            panic!("expected load")
-        };
-        assert_eq!(load["type"], "load");
-        let mut response = model::tests::response();
-        response["result"]["attributes"]["buttons"] = json!([{"action":{"schema":"crm","name":"submit"}}]);
-        let Outcome::Pending(mut request) = invoke(cx, json!({"session":"one","view":response})) else {
-            panic!("expected editor")
-        };
-        cx.run_until_parked();
-        let submit = |wb: &mut Workbench, _: &mut Context<Workbench>| {
-            let view = wb.ozma.as_mut().unwrap();
-            let model = view.model.as_mut().unwrap();
-            model.edit(0, 0, Some("12")).unwrap();
-            let action = model.actions[0].clone();
-            view.submit(Some(action));
-        };
-        wb.update(cx, submit);
-        assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["operations"][0]["fields"], json!({"score":12}));
-        invoke(cx, json!({"session":"stale","saved":true}));
-        let Outcome::Pending(mut retry) = invoke(cx, json!({"session":"one","error":"denied"})) else {
-            panic!("ran action after error")
-        };
-        assert!(retry.try_recv().unwrap().is_none());
-        assert!(matches!(invoke(cx, json!({"session":"one","disconnect":true})), Outcome::Ready(Ok(Value::Bool(false)))));
-        wb.update(cx, |wb, cx| {
-            assert!(wb.ozma.as_ref().unwrap().dirty());
-            submit(wb, cx);
-        });
-        assert_eq!(retry.try_recv().unwrap().unwrap().unwrap()["type"], "save");
-        let Outcome::Ready(Ok(action)) = invoke(cx, json!({"session":"one","saved":true})) else {
-            panic!("expected action")
-        };
-        assert_eq!(action["name"], "submit");
-        let Outcome::Ready(Ok(reload)) = invoke(cx, json!({"session":"one","error":"action failed"})) else {
-            panic!("expected reload")
-        };
-        assert_eq!(reload["type"], "load");
-        wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
-        let Outcome::Pending(mut next) = invoke(cx, json!({"session":"one","view":response})) else {
-            panic!("expected reload response")
-        };
-        let mut saves = wb.update(cx, |wb, cx| {
-            wb.ozma.as_mut().unwrap().model.as_mut().unwrap().edit(0, 0, Some("7")).unwrap();
-            assert_eq!(wb.dirty_working_copy_count(), 1);
-            wb.save_all_editors(true, cx)
-        });
-        assert_eq!(next.try_recv().unwrap().unwrap().unwrap()["type"], "save");
-        invoke(cx, json!({"session":"one","saved":true}));
-        assert_eq!(saves[0].try_recv(), Ok(Some(true)));
-    }
-}
+mod tests;

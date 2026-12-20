@@ -1,0 +1,248 @@
+//! Format on load and edit, never from the row paint path. Keep raw values for transactions.
+use super::*;
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+
+pub fn mapping<'a>(info: &'a Value, name: &str, raw: &Value) -> Option<&'a Value> {
+    let map = info["cellAttributeTypes"][name].get("mapping").unwrap_or(&info["attributeTypes"][name]["mapping"]);
+    map["entries"]
+        .as_array()
+        .and_then(|entries| entries.iter().find(|item| item["when"] == *raw))
+        .map(|item| &item["value"])
+        .or_else(|| map.get("default"))
+}
+
+fn number(value: f64, ru: bool, precision: Option<u64>, signed: bool) -> String {
+    let digits = precision.unwrap_or(3).min(20) as usize;
+    let absolute = format!("{:.*}", digits, value.abs());
+    let (int, frac) = absolute.split_once('.').unwrap_or((&absolute, ""));
+    let mut text = String::new();
+    if value < 0. {
+        text.push(if signed { '−' } else { '-' });
+    } else if signed && value != 0. {
+        text.push('+');
+    }
+    for (i, digit) in int.char_indices() {
+        if i > 0 && (int.len() - i).is_multiple_of(3) {
+            text.push(if ru { '\u{a0}' } else { ',' });
+        }
+        text.push(digit);
+    }
+    let frac = if precision.is_none() { frac.trim_end_matches('0') } else { frac };
+    if !frac.is_empty() {
+        text.push(if ru { ',' } else { '.' });
+        text.push_str(frac);
+    }
+    text
+}
+
+// Markdown is laid out as GPUI elements. Bound the inline preview even for
+// generated content, while the editor and the transaction retain the entire value.
+pub(in crate::workbench::ozma) fn preview(text: &str) -> std::borrow::Cow<'_, str> {
+    let end = text.floor_char_boundary(text.len().min(16384));
+    let index = text[..end].match_indices('\n').nth(127).map_or(end, |(i, _)| i);
+    if index == text.len() {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(format!("{}\n…", &text[..index]))
+    }
+}
+
+pub(in crate::workbench::ozma) fn markdown(preview: &str) -> Vec<crate::markdown::Block> {
+    crate::markdown::parse(&crate::markdown::MarkdownString {
+        value: preview,
+        is_trusted: &Value::Bool(false),
+        support_html: false,
+        support_theme_icons: false,
+    })
+}
+
+impl Model {
+    pub fn control(&self, row: usize, col: usize) -> &str {
+        self.attr(row, col, "control")
+            .as_str()
+            .or_else(|| self.attr(row, col, "column_type").as_str())
+            .unwrap_or("")
+    }
+
+    pub fn mapped<'a>(&'a self, col: usize, key: &str, raw: &Value) -> Option<&'a Value> {
+        mapping(&self.column_info[col], key, raw)
+    }
+
+    pub fn enum_label(&self, col: usize, value: &Value) -> String {
+        self.mapped(col, "text", value)
+            .and_then(label)
+            .or_else(|| value.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| display(value))
+    }
+
+    fn formatted(&self, row: usize, col: usize, layout: Option<&str>) -> String {
+        let cell = &self.rows[row][col];
+        let value = self.value(row, col);
+        if value.is_null() {
+            return String::new();
+        }
+        // Board.vue passes column mappings only. Timeline.vue reads the punned text directly.
+        let use_format = !matches!(layout, Some("board" | "timeline"));
+        if layout != Some("timeline")
+            && let Some(mapped) = self.mapped(col, "text", value).and_then(label)
+        {
+            return mapped.into();
+        }
+        let signed = self.attr(row, col, "number_sign") == "except_zero";
+        let format = self.attr(row, col, "number_format").as_str();
+        if use_format
+            && let Some(amount) = value.as_f64()
+            && (signed || format.is_some())
+        {
+            let style = format.unwrap_or("auto").to_ascii_lowercase();
+            if matches!(style.as_str(), "auto" | "ru" | "en") {
+                return number(amount, style == "ru", self.attr(row, col, "fraction_digits").as_u64(), signed);
+            }
+        }
+        if let Some(text) = cell.field.as_ref().and_then(|f| self.labels.get(f)) {
+            return text.clone();
+        }
+        if !cell.dirty
+            && let Some(text) = &cell.pun
+        {
+            return text.clone();
+        }
+        let date_format = match exthost::language_packs::nls().language.split('-').next().unwrap_or("en") {
+            "en" => "%-m/%-d/%Y",
+            "es" | "fr" | "pt" => "%d/%m/%Y",
+            "zh" | "ja" => "%Y/%m/%d",
+            _ => "%d.%m.%Y",
+        };
+        let time = if use_format && self.attr(row, col, "show_seconds") == true {
+            "%H:%M:%S"
+        } else {
+            "%H:%M"
+        };
+        match cell.kind["type"].as_str() {
+            Some("date") => {
+                if let Some(date) = value.as_str().and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()) {
+                    return date.format(date_format).to_string();
+                }
+            }
+            Some("datetime") => {
+                if let Some(date) = value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
+                    let date = date.with_timezone(&Local);
+                    return format!("{} {}", date.format(date_format), date.format(time));
+                }
+            }
+            Some("localdatetime") => {
+                if let Some(date) = value.as_str().and_then(|s| s.parse::<NaiveDateTime>().ok()) {
+                    return format!("{} {}", date.format(date_format), date.format(time));
+                }
+            }
+            Some("array") => {
+                if let Some(values) = value.as_array() {
+                    return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(", ");
+                }
+            }
+            Some("json") => return value.to_string(),
+            _ => {}
+        }
+        display(value)
+    }
+
+    pub(super) fn format_cell(&mut self, row: usize, col: usize) {
+        let display = self.formatted(row, col, None);
+        // Switching to a table or opening a card as a form always uses the normal display text.
+        let layout = self.attrs["type"].as_str();
+        let card_text = if matches!(layout, Some("board" | "timeline"))
+            && (self.value(row, col).is_number()
+                || self.attr(row, col, "show_seconds") == true
+                || (layout == Some("timeline") && self.mapped(col, "text", self.value(row, col)).is_some()))
+        {
+            let card = self.formatted(row, col, layout);
+            (card != display).then(|| card.into_boxed_str())
+        } else {
+            None
+        };
+        let kind = &self.rows[row][col].kind;
+        let media = super::super::media::prepare(
+            self.control(row, col),
+            self.value(row, col),
+            kind.get("entity").unwrap_or(&self.main),
+            self.attr(row, col, "format").as_str(),
+        );
+        let text_type = self.attr(row, col, "text_type").as_str();
+        let rich = match text_type {
+            _ if self.control(row, col) == "iframe" => super::super::markup::inline(self, row, col),
+            Some("markdown" | "wysiwyg") => Some(markdown(&preview(&display))),
+            Some("codeeditor") => Some(vec![crate::markdown::Block::Code {
+                language: self.attr(row, col, "language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql").to_owned(),
+                text: preview(&display).into_owned(),
+            }]),
+            _ if kind["type"] == "json" && self.control(row, col).is_empty() => Some(vec![crate::markdown::Block::Code {
+                language: "json".into(),
+                text: preview(&serde_json::to_string_pretty(self.value(row, col)).unwrap_or_default()).into_owned(),
+            }]),
+            _ => None,
+        };
+        let amount = match self.attr(row, col, "editorial_amount_sign").as_str() {
+            Some(sign @ ("positive" | "negative")) if self.attr(row, col, "number_sign") != "except_zero" && matches!(kind["type"].as_str(), Some("int" | "decimal")) => {
+                self.value(row, col).as_f64().map(|raw| {
+                    let value = if raw > 0. && sign == "negative" { -raw } else { raw };
+                    if value == 0. {
+                        "0".to_string()
+                    } else {
+                        number(value, true, self.attr(row, col, "fraction_digits").as_u64(), true)
+                    }
+                })
+            }
+            _ => None,
+        };
+        let cell = &mut self.rows[row][col];
+        cell.amount = amount;
+        cell.card_text = card_text;
+        cell.rich = rich.map(std::sync::Arc::new);
+        cell.display = display;
+        cell.media = media;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mapped_labels_and_numbers_never_replace_raw_values() {
+        let mut data = super::super::tests::response();
+        data["info"]["columns"][0]["cellAttributeTypes"] = json!({"text":{"mapping":{"entries":[{"when":9,"value":"Nine mapped"}]}}});
+        data["result"]["columnAttributes"] = json!([{},{"number_format":"ru","fraction_digits":2,"number_sign":"except_zero"}]);
+        let mut model = Model::parse(&data).unwrap();
+        assert_eq!(model.rows[0][0].display, "Nine mapped");
+        model.edit(0, 1, Some("1520")).unwrap();
+        assert_eq!(model.rows[0][1].display, "+1\u{a0}520,00");
+        assert_eq!(model.operations()[0]["fields"]["weight"], 1520);
+    }
+
+    #[test]
+    fn cards_use_mappings_and_events_use_puns_without_table_number_format() {
+        let mut data = super::super::tests::response();
+        data["info"]["columns"][0]["cellAttributeTypes"] = json!({"text":{"mapping":{"entries":[{"when":9,"value":"Mapped"}]}}});
+        data["result"]["columnAttributes"] = json!([{},{"number_format":"ru","fraction_digits":2}]);
+        data["result"]["rows"][0]["values"][1]["value"] = json!(12500.5);
+        for (layout, label) in [("board", "Mapped"), ("timeline", "Nine")] {
+            data["result"]["attributes"]["type"] = layout.into();
+            let model = Model::parse(&data).unwrap();
+            assert_eq!(model.rows[0][0].card_text(), label);
+            assert_eq!(model.rows[0][1].card_text(), "12500.5");
+            assert_eq!(model.rows[0][0].display, "Mapped");
+            assert_eq!(model.rows[0][1].display, "12\u{a0}500,50");
+        }
+    }
+
+    #[test]
+    fn editorial_amount_direction_does_not_mutate_values_or_double_signs() {
+        let mut data = super::super::tests::response();
+        data["result"]["columnAttributes"] = json!([{"editorial_amount_sign":"negative"},{"editorial_amount_sign":"negative","number_sign":"except_zero"}]);
+        let mut model = Model::parse(&data).unwrap();
+        model.edit(0, 0, Some("7500")).unwrap();
+        assert_eq!(model.rows[0][0].amount.as_deref(), Some("−7\u{a0}500"));
+        assert!(model.rows[0][1].amount.is_none());
+        assert_eq!(model.value(0, 0), 7500);
+    }
+}

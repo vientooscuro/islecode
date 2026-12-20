@@ -1,0 +1,219 @@
+//! Table.vue's column chooser and resize handles. Keep local overrides across page changes
+//! only while the same query and projection are active. Never reveal a metadata-hidden field.
+use super::super::Ticket;
+use super::{Grid, Model, View, Workbench};
+use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub(in crate::workbench::ozma) struct Columns {
+    pub open: bool,
+    pub layouts: bool,
+    names: Vec<String>,
+    hidden: BTreeSet<usize>,
+    widths: BTreeMap<usize, f32>,
+}
+
+impl Columns {
+    pub(super) fn width(&self, col: usize) -> Option<f32> {
+        self.widths.get(&col).copied()
+    }
+
+    pub(super) fn reconcile(&mut self, model: &Model) {
+        self.open = false;
+        if self.names != model.columns {
+            self.names = model.columns.clone();
+            self.hidden.clear();
+            self.widths.clear();
+        }
+    }
+}
+
+fn required(model: &Model, col: usize) -> bool {
+    let name = &model.column_info[col]["name"];
+    model.attrs["editorial_required_columns"].as_array().is_some_and(|cols| cols.contains(name))
+}
+
+impl Grid {
+    pub(super) fn project(&mut self, model: &Model) {
+        self.cols = (0..model.columns.len())
+            .filter(|&c| model.column_attrs[c]["visible"] != false && (!self.columns.hidden.contains(&c) || required(model, c)))
+            .collect();
+        self.cols.sort_by_key(|&col| model.column_attrs[col]["fixed"] != true);
+        if self.order.is_some_and(|(col, _)| !self.cols.contains(&col)) {
+            self.order = None
+        }
+        self.refresh(model);
+    }
+
+    fn toggle(&mut self, model: &Model, col: usize) {
+        if required(model, col) || model.column_attrs[col]["visible"] == false {
+            return;
+        }
+        if !self.columns.hidden.remove(&col) {
+            if self.cols.len() <= 1 {
+                return;
+            }
+            self.columns.hidden.insert(col);
+        }
+        self.project(model)
+    }
+}
+
+#[derive(Clone)]
+struct Resize {
+    ticket: Ticket,
+    col: usize,
+}
+
+impl Render for Resize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Workbench {
+    pub(super) fn ozma_resize_column(&self, view: &View, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        div()
+            .id(("ozma-resize", col))
+            .debug_selector(move || format!("ozma-resize-{col}"))
+            .absolute()
+            .right_0()
+            .top_0()
+            .h_full()
+            .w(px(6.))
+            .cursor_col_resize()
+            .hover(|d| d.bg(p.selected).border_r_2().border_color(p.accent))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |wb, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2
+                        && let Some(view) = wb.ozma.as_mut()
+                    {
+                        view.grid.columns.widths.remove(&col);
+                        view.grid.list.remeasure();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_drag(Resize { ticket: view.ticket(), col }, |r, _, _, cx| cx.new(|_| r.clone()))
+            .on_drag_move::<Resize>(cx.listener(move |wb, event: &DragMoveEvent<Resize>, _, cx| {
+                let drag = event.drag(cx);
+                if drag.col != col {
+                    return;
+                }
+                let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&drag.ticket)) else { return };
+                let width = (w + f32::from(event.event.position.x - event.bounds.center().x)).clamp(56., 4096.);
+                if (width - w).abs() > 0.5 {
+                    view.grid.columns.widths.insert(col, width);
+                    view.grid.list.remeasure();
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_columns(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        let mut panel = div()
+            .id("ozma-column-picker")
+            .role(Role::Group)
+            .aria_label("Visible Columns")
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(5.))
+            .bg(p.surface)
+            .p(px(9.))
+            .border_1()
+            .border_color(p.border)
+            .rounded(px(9.));
+        for (col, name) in model.columns.iter().enumerate() {
+            if model.column_attrs[col]["visible"] == false {
+                continue;
+            }
+            let on = !view.grid.columns.hidden.contains(&col);
+            let locked = required(model, col) || (on && view.grid.cols.len() == 1);
+            let mut option = div()
+                .id(("ozma-visible", col))
+                .debug_selector(move || format!("ozma-visible-{col}"))
+                .role(Role::CheckBox)
+                .aria_label(name.clone())
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .rounded(px(6.))
+                .px(px(8.))
+                .py(px(5.))
+                .when(on, |d| d.bg(p.selected).text_color(p.accent))
+                .child(self.icon(
+                    if locked {
+                        "lock"
+                    } else if on {
+                        "check"
+                    } else {
+                        "circle-outline"
+                    },
+                    14.,
+                    13.,
+                    if on { p.accent } else { p.muted },
+                ))
+                .child(div().truncate().max_w(px(196.)).child(name.clone()));
+            if !locked {
+                option = option
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.hover))
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                        if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle())
+                            && let Some(m) = &v.model
+                        {
+                            v.grid.toggle(m, col);
+                            cx.notify();
+                        }
+                    }));
+            }
+            panel = panel.child(option);
+        }
+        panel
+            .child(self.ozma_button("ozma-columns-reset", "Reset Columns", false, cx, |wb, _, cx| {
+                if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle())
+                    && let Some(m) = &v.model
+                {
+                    v.grid.columns.widths.clear();
+                    v.grid.columns.hidden.clear();
+                    v.grid.project(m);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn column_overrides_cannot_reveal_hidden_data_or_change_field_indices() {
+        let mut page = super::super::super::model::records::tests::writable();
+        page["result"]["attributes"]["editorial_required_columns"] = json!(["caption"]);
+        let model = Model::parse(&page).unwrap();
+        let mut grid = Grid::default();
+        grid.reset(&model);
+        grid.toggle(&model, 0);
+        grid.toggle(&model, 1);
+        assert_eq!(grid.cols, [0, 2]);
+        grid.toggle(&model, 2);
+        grid.columns.widths.insert(0, 180.);
+        grid.reset(&model);
+        assert_eq!(grid.cols, [0]);
+        assert_eq!(grid.columns.width(0), Some(180.));
+    }
+}

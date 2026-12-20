@@ -29,6 +29,21 @@ function segment(name) {
 	return encodeURIComponent(name);
 }
 
+// Shared with ozma/model.rs::permission_key. A dot in either component must
+// never transfer another entity's permission metadata to this binding.
+function permissionKey({ schema, name }) {
+	const part = value => value.replaceAll('%', '%25').replaceAll('.', '%2E');
+	return part(schema) + '.' + part(name);
+}
+
+function optionColumns(columns) {
+	const names = columns.map(c => c.name);
+	const value = names.includes('value') ? 'value' : 'id';
+	const pun = names.includes('pun') ? 'pun' : 'name';
+	if (!names.includes(value) || !names.includes(pun)) throw Error('Expected value and pun columns in the options view.');
+	return { value, pun };
+}
+
 function refPath(ref) {
 	return segment(ref?.schema) + '/' + segment(ref?.name);
 }
@@ -226,23 +241,38 @@ async function connect({ host, user, database }, password = '') {
 
 	// OzmaCRM state/entries.ts scopes a reference to an options view or the referring row's
 	// domain. Only array references without a field use the referenced entity directly.
+	const optionsMetadata = new Map();
 	async function referenceOptions(operation) {
-		const { source, search = '', limit } = operation;
+		const { source, search = '', limit, ids } = operation;
 		const { entity, field, rowId, view } = source;
 		const chunk = chunkFor(operation);
 		if (typeof search !== 'string' || !validName(entity?.schema) || !validName(entity?.name)) throw Error('Invalid reference source.');
-		if (search && (view != null || field != null)) {
-			chunk.where = {
-				expression: '(pun :: string) ilike $search',
-				arguments: { search: { type: 'string', value: '%' + search.replaceAll(/[\\%_]/g, '\\$&') + '%' } },
-			};
+		if (ids != null && (!Array.isArray(ids) || !ids.length || ids.length > limit || !ids.every(Number.isSafeInteger) || search || chunk.offset)) {
+			throw Error('Invalid reference IDs.');
+		}
+		const path = view != null ? '/views/by_name/' + refPath(view) : null;
+		if (path && (ids || search) && !optionsMetadata.has(path)) {
+			const meta = await request(path + '/info', undefined, 'GET');
+			optionsMetadata.set(path, optionColumns(meta.info.columns));
+		}
+		if (path || field != null) {
+			const { value, pun } = optionsMetadata.get(path) ?? { value: 'value', pun: 'pun' };
+			if (ids != null) {
+				chunk.where = { expression: value + ' = any ($ids)', arguments: { ids: { type: 'array(int)', value: ids } } };
+			} else if (search) {
+				chunk.where = {
+					expression: '(' + pun + ' :: string) ilike $search',
+					arguments: { search: { type: 'string', value: '%' + search.replaceAll(/[\\%_]/g, '\\$&') + '%' } },
+				};
+			}
 		}
 		let rows;
-		if (view != null) {
-			const result = await request('/views/by_name/' + refPath(view) + '/entries', { args: view.args ?? {}, chunk });
-			const id = result.info.columns.findIndex(col => col.name === 'value' || col.name === 'id');
-			const pun = result.info.columns.findIndex(col => col.name === 'pun' || col.name === 'name');
-			if (id < 0 || pun < 0) throw Error('Expected value and pun columns in the options view.');
+		if (path) {
+			const result = await request(path + '/entries', { args: view.args ?? {}, chunk });
+			const names = optionColumns(result.info.columns);
+			optionsMetadata.set(path, names);
+			const id = result.info.columns.findIndex(col => col.name === names.value);
+			const pun = result.info.columns.findIndex(col => col.name === names.pun);
 			rows = result.result.rows.map(row => [row.values[id].value, row.values[pun].value]);
 		} else if (field != null) {
 			if (rowId != null && !Number.isSafeInteger(rowId)) throw Error('Invalid reference row.');
@@ -252,8 +282,9 @@ async function connect({ host, user, database }, password = '') {
 		} else {
 			if (search) chunk.search = search;
 			const quote = name => '"' + name.replaceAll('"', '""') + '"';
-			const query = 'select id, __main :: string as main from ' + quote(entity.schema) + '.' + quote(entity.name);
-			const result = await request('/views/anonymous/entries', { query, args: {}, chunk });
+			const select = 'select id, __main :: string as main from ' + quote(entity.schema) + '.' + quote(entity.name);
+			const query = ids ? '{ $ids array(int) }: ' + select + ' where id = any ($ids)' : select;
+			const result = await request('/views/anonymous/entries', { query, args: ids ? { ids } : {}, chunk });
 			rows = result.result.rows.map(row => [row.values[0].value, row.values[1].value]);
 		}
 		const options = rows.slice(0, limit).map(([id, label]) => {
@@ -270,21 +301,39 @@ async function connect({ host, user, database }, password = '') {
 				const { target, limit } = operation;
 				const draft = target == null && text;
 				const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
-				const view = await request('/views/' + path + '/entries', {
-					...(draft ? { query: text } : {}), args: target == null ? args : target.args ?? {}, chunk: chunkFor(operation)
-				});
+				let view;
+				if (target?.new === true) {
+					// Creation forms use constant metadata, even if the entries query needs an id.
+					const meta = await request('/views/' + path + '/info', undefined, 'GET');
+					view = { info: meta.info, result: {
+						attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: []
+					} };
+				} else {
+					view = await request('/views/' + path + '/entries', {
+						...(draft ? { query: text } : {}), args: target == null ? args : target.args ?? {}, chunk: chunkFor(operation)
+					});
+				}
 				const more = view.result.rows.length > limit;
 				if (more) view.result.rows.length = limit;
 				const entities = new Map();
 				const main = view.info.mainEntity?.entity;
-				if (main) entities.set(main.schema + '.' + main.name, main);
+				if (main) entities.set(permissionKey(main), main);
+				const columnIndices = new Map((view.info.columns ?? []).map((column, index) => [column.name, index]));
 				for (const row of view.result.rows) {
 					if (row.domainId == null) continue;
-					for (const binding of Object.values(view.info.domains?.[row.domainId] || {})) {
+					for (const [name, binding] of Object.entries(view.info.domains?.[row.domainId] || {})) {
 						const target = row.entityIds?.[binding.idColumn];
-						if (!target || !binding.field) continue;
-						const entity = target.subEntity || binding.ref.entity;
-						entities.set(entity.schema + '.' + entity.name, entity);
+						if (!target) continue;
+						const entity = target.subEntity || binding.ref?.entity;
+						if (!entity) continue;
+						// Selectable joined IDs have no writable field, but need the actual entity's ancestors.
+						if (!binding.field) {
+							const col = columnIndices.get(name);
+							const selectable = row.values?.[col]?.attributes?.selectable ?? view.result.columnAttributes?.[col]?.selectable
+								?? row.attributes?.selectable ?? view.result.attributes?.selectable;
+							if (selectable !== true) continue;
+						}
+						entities.set(permissionKey(entity), entity);
 					}
 				}
 				// Domain metadata alone can advertise full access even for a restricted role.
@@ -295,17 +344,22 @@ async function connect({ host, user, database }, password = '') {
 					while (queue.length) {
 						const [key, entity] = queue.pop();
 						try {
-							const { access, isFrozen, isAbstract, columnFields } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
+							const { access, isFrozen, isAbstract, columnFields, parents } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
 							if (!object(access) || !object(columnFields) || typeof isFrozen !== 'boolean' || typeof isAbstract !== 'boolean') {
 								restricted = true;
 								continue;
 							}
 							view.permissions[key] = { access, isFrozen, isAbstract, columnFields };
+							if (Array.isArray(parents) && parents.length) view.permissions[key].parents = parents;
 						} catch { restricted = true; }
 					}
 				}
 				await Promise.all(Array.from({ length: Math.min(4, queue.length) }, loadPermissions));
 				return { view, more, restricted };
+			}
+			case 'author': {
+				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });
+				return { username: typeof rows[0]?.[0] === 'string' ? rows[0][0] : null };
 			}
 			case 'options': return referenceOptions(operation);
 			case 'save': {

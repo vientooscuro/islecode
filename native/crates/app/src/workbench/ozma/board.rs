@@ -120,6 +120,7 @@ impl Board {
             let title = caption(&raw["name"])
                 .map(str::to_owned)
                 .or_else(|| mapped_title(column, &value))
+                .or_else(|| model.board_labels.get(&value.as_i64()?).cloned())
                 .or_else(|| value.as_str().map(str::to_owned))
                 .unwrap_or_else(|| value.to_string());
             groups.insert(value.clone(), lanes.len());
@@ -243,10 +244,10 @@ impl Board {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn data() -> Value {
+    pub(in crate::workbench::ozma) fn data() -> Value {
         let entity = json!({"schema":"crm","name":"deal"});
         let stage = json!({"fieldType":{"type":"enum","values":["new","doing","done"]},"access":{"update":true}});
         let rank = json!({"fieldType":{"type":"decimal"},"access":{"update":true}});
@@ -260,7 +261,7 @@ mod tests {
             })
             .collect();
         json!({
-            "permissions":{"crm.deal":{"columnFields":{"stage":stage,"rank":rank}}},
+            "permissions":{"crm.deal":{"isFrozen":false,"columnFields":{"stage":stage,"rank":rank}}},
             "info":{"mainEntity":{"entity":entity,"forInsert":false},
                 "columns":[
                     {"name":"stage","valueType":{"type":"string"},"mainField":{"name":"stage","field":stage},

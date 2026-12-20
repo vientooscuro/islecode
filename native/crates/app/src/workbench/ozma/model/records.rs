@@ -1,0 +1,469 @@
+//! OzmaCRM combined.ts creates rows from mainField, independently of the domains of loaded rows.
+//! staging_changes.ts coalesces joined rows into one operation for each affected record.
+use super::*;
+
+impl Record {
+    pub(super) fn new(entity: &Value, id: Key) -> Option<Self> {
+        Some(Self {
+            schema: entity["schema"].as_str()?.into(),
+            entity: entity["name"].as_str()?.into(),
+            id,
+        })
+    }
+
+    fn entity(&self) -> Value {
+        json!({"schema":self.schema,"name":self.entity})
+    }
+}
+
+impl Model {
+    pub(super) fn record_for(&self, row: &Value) -> Option<Record> {
+        if !row["mainSubEntity"].is_null() && row["mainSubEntity"] != self.main {
+            return None;
+        }
+        Record::new(&self.main, Key::Existing(row["mainId"].as_i64()?))
+    }
+
+    pub(super) fn prepare_records(&mut self, payload: &Value) {
+        let Some(record) = Record::new(&self.main, Key::Draft(0)) else { return };
+        let permission = &payload["permissions"][permission_key(&record.schema, &record.entity)];
+        if permission["isFrozen"] != false || self.attrs["soft_disabled"] == true || self.attrs["read_only"] == true {
+            return;
+        }
+        self.delete_allowed = permission["access"]["delete"] == true && self.attrs["disable_delete"] != true && self.attrs["business_mode_disable_delete"] != true;
+        if payload["info"]["mainEntity"]["forInsert"] != true || permission["access"]["insert"] != true || permission["isAbstract"] != false || self.attrs["disable_insert"] == true
+        {
+            return;
+        }
+        let mut cells = Vec::with_capacity(self.columns.len());
+        for (col, info) in self.column_info.iter().enumerate() {
+            let attrs = &self.column_attrs[col];
+            let main = &info["mainField"];
+            let name = main["name"].as_str().unwrap_or("");
+            let column = &permission["columnFields"][name];
+            let writable = !name.is_empty()
+                && main["field"].is_object()
+                && column["fieldType"]["type"].is_string()
+                && column["access"]["insert"] == true
+                && main["field"]["access"]["insert"] != false;
+            let kind = column.get("fieldType").unwrap_or(&info["valueType"]);
+            let server_default = column.get("defaultValue").or_else(|| main["field"].get("defaultValue"));
+            let nullable = column["isNullable"] == true;
+            if writable
+                && let Some(raw) = attrs.get("default_value").or_else(|| self.attrs.get("default_value"))
+                && let Some(value) = default_value(kind, raw, nullable)
+            {
+                self.defaults.insert(name.to_owned(), value);
+            }
+            cells.push(Cell {
+                attrs: Value::Null,
+                origin: None,
+                required: writable && !nullable && server_default.is_none(),
+                media: None,
+                rich: None,
+                amount: None,
+                card_text: None,
+                display: String::new(),
+                editable: writable
+                    && attrs["soft_disabled"] != true
+                    && !matches!(
+                        attrs["control"].as_str(),
+                        Some("buttons" | "static_image" | "static_text" | "iframe" | "user_view" | "barcode" | "qrcode")
+                    ),
+                nullable,
+                dirty: false,
+                field: writable.then(|| Field(record.clone(), name.into())),
+                kind: kind.clone(),
+                initial: server_default.cloned().unwrap_or(Value::Null),
+                pun: None,
+            });
+        }
+        if cells.iter().any(|c| c.field.is_some()) {
+            self.template = Some(cells);
+        }
+    }
+
+    pub fn has_default(&self, col: usize) -> bool {
+        self.field_cell(None, col)
+            .is_some_and(|cell| !cell.initial.is_null() || cell.field.as_ref().is_some_and(|field| self.defaults.contains_key(&field.1)))
+    }
+
+    pub fn incomplete(&self, row: usize) -> bool {
+        self.rows[row].iter().enumerate().any(|(col, cell)| cell.required && self.value(row, col).is_null())
+    }
+
+    pub fn can_insert(&self) -> bool {
+        self.template.is_some()
+    }
+
+    pub fn can_delete(&self, row: usize) -> bool {
+        self.records.get(row).is_some_and(|record| {
+            record.is_some() && (self.is_new(row) || (self.delete_allowed && self.row_attrs[row]["soft_disabled"] != true && self.row_attrs[row]["disable_delete"] != true))
+        })
+    }
+
+    pub fn main_id(&self, row: usize) -> Option<i64> {
+        self.main_ids.get(row).copied().flatten()
+    }
+
+    // Layout/Info.fs supplies the inheritance chain of the chosen row. This is the inverse of
+    // OzmaCRM values.ts::inheritedFromEntity, without a second request for the reference type.
+    pub fn accepts_entity(&self, actual: &Value, expected: &Value) -> bool {
+        let (Some(schema), Some(name)) = (actual["schema"].as_str(), actual["name"].as_str()) else {
+            return false;
+        };
+        if !expected["schema"].is_string() || !expected["name"].is_string() {
+            return false;
+        }
+        (expected["schema"] == schema && expected["name"] == name)
+            || self
+                .parents
+                .get(&permission_key(schema, name))
+                .is_some_and(|parents| parents.iter().any(|p| p["name"] == expected["name"] && p["schema"] == expected["schema"]))
+    }
+
+    pub fn selection_id(&self, row: usize, entity: &Value) -> Option<i64> {
+        let record = self.selections.get(row)?.as_ref()?;
+        match record.id {
+            Key::Existing(id) if self.accepts_entity(&record.entity(), entity) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub fn is_new(&self, row: usize) -> bool {
+        row >= self.original_rows && row < self.rows.len()
+    }
+
+    pub fn deleted(&self, row: usize) -> bool {
+        self.records.get(row).and_then(Option::as_ref).is_some_and(|record| self.removed.contains(record))
+    }
+
+    pub fn selection(&self, rows: &[usize]) -> Vec<Action> {
+        let entry_id = self.column_attrs.iter().position(|a| a["entry_id"] == true);
+        let ids = rows
+            .iter()
+            .copied()
+            .filter(|&row| row < self.rows.len() && !self.deleted(row))
+            .filter_map(|row| match entry_id {
+                Some(col) => Some(self.value(row, col).clone()),
+                None if self.main.is_object() => self.main_id(row).map(Value::from),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let mut actions = Vec::new();
+        if !ids.is_empty() {
+            buttons(self.attrs.get("buttons").unwrap_or(&self.attrs["panel_buttons"]), Some(&ids), &mut actions);
+        }
+        actions
+    }
+
+    pub fn insert(&mut self, preselect: &Value, values: Vec<(usize, Value)>) -> Result<usize, String> {
+        let mut cells = self.template.clone().ok_or("This view does not allow inserts.")?;
+        let record = Record::new(&self.main, Key::Draft(self.next_key)).ok_or("Missing main entity.")?;
+        let row = self.rows.len();
+        for (col, cell) in cells.iter_mut().enumerate() {
+            if let Some(field) = cell.field.as_mut() {
+                field.0 = record.clone();
+                self.aliases.entry(field.clone()).or_default().push((row, col));
+                if let Some(value) = preselect
+                    .get(&field.1)
+                    .and_then(|raw| default_value(&cell.kind, raw, cell.nullable))
+                    .or_else(|| self.defaults.get(&field.1).cloned())
+                {
+                    self.changes.insert(field.clone(), value);
+                    cell.dirty = true;
+                }
+            }
+        }
+        self.next_key += 1;
+        self.rows.push(cells);
+        self.row_attrs.push(Value::Null);
+        self.row_actions.push(Vec::new());
+        self.records.push(Some(record));
+        for col in 0..self.columns.len() {
+            self.format_cell(row, col);
+        }
+        if let Err(error) = self.patch(values.into_iter().map(|(col, v)| (row, col, v)).collect()) {
+            self.remove_draft(row);
+            return Err(error);
+        }
+        self.board.take();
+        Ok(row)
+    }
+
+    // Removing a draft never creates a delete operation or changes another draft's identity.
+    fn remove_draft(&mut self, row: usize) {
+        for cell in self.rows.remove(row) {
+            if let Some(field) = cell.field {
+                self.aliases.remove(&field);
+                self.changes.remove(&field);
+                self.labels.remove(&field);
+            }
+        }
+        for locations in self.aliases.values_mut() {
+            for (index, _) in locations {
+                if *index > row {
+                    *index -= 1;
+                }
+            }
+        }
+        if !self.names.is_empty() {
+            self.names = std::mem::take(&mut self.names)
+                .into_iter()
+                .filter(|((r, _), _)| *r != row)
+                .map(|((r, c), labels)| ((if r > row { r - 1 } else { r }, c), labels))
+                .collect();
+        }
+        self.row_attrs.remove(row);
+        self.row_actions.remove(row);
+        self.records.remove(row);
+        self.board.take();
+    }
+
+    pub fn delete(&mut self, row: usize) -> Result<(), String> {
+        if !self.can_delete(row) {
+            return Err("This record cannot be deleted.".into());
+        }
+        if self.is_new(row) {
+            self.remove_draft(row);
+        } else if let Some(record) = &self.records[row] {
+            self.removed.insert(record.clone());
+            self.board.take();
+        }
+        Ok(())
+    }
+
+    pub fn restore(&mut self, row: usize) {
+        if let Some(Some(record)) = self.records.get(row) {
+            self.removed.remove(record);
+            self.board.take();
+        }
+    }
+
+    // App.vue collects the pending fields into one confirmation just before submission.
+    pub fn save_confirms(&self) -> Vec<&Value> {
+        let mut confirms = Vec::new();
+        for field in self.changes.keys().filter(|f| !self.removed.contains(&f.0)) {
+            for &(row, col) in &self.aliases[field] {
+                let attr = self.attr(row, col, "save_confirm");
+                if (attr == true || attr.is_object()) && !confirms.contains(&attr) {
+                    confirms.push(attr);
+                }
+            }
+        }
+        confirms
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for row in self.original_rows..self.rows.len() {
+            for (col, cell) in self.rows[row].iter().enumerate() {
+                if cell.required && self.value(row, col).is_null() {
+                    return Err(format!("Row {}: {} is required.", row + 1, self.columns[col]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn operations(&self) -> Vec<Value> {
+        let mut mutations = BTreeMap::<&Record, Value>::new();
+        for record in self.records[self.original_rows..].iter().flatten() {
+            mutations.insert(record, json!({}));
+        }
+        for (Field(record, name), value) in &self.changes {
+            if !self.removed.contains(record) {
+                mutations.entry(record).or_insert_with(|| json!({}))[name] = value.clone();
+            }
+        }
+        let mut ops = Vec::with_capacity(mutations.len() + self.removed.len());
+        for (record, fields) in mutations {
+            let entity = record.entity();
+            ops.push(match record.id {
+                Key::Existing(id) => json!({"type":"update","entity":entity,"id":id,"fields":fields}),
+                Key::Draft(_) => json!({"type":"insert","entity":entity,"fields":fields}),
+            });
+        }
+        for record in &self.removed {
+            if let Key::Existing(id) = record.id {
+                ops.push(json!({"type":"delete","entity":record.entity(),"id":id}));
+            }
+        }
+        ops
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.rows.len() > self.original_rows || !self.changes.is_empty() || !self.removed.is_empty()
+    }
+
+    pub fn discard(&mut self) {
+        self.removed.clear();
+        self.labels.clear();
+        while self.rows.len() > self.original_rows {
+            self.remove_draft(self.rows.len() - 1);
+        }
+        for field in std::mem::take(&mut self.changes).into_keys() {
+            self.refresh(&field);
+        }
+        self.board.take();
+    }
+
+    pub fn field_cell(&self, row: Option<usize>, col: usize) -> Option<&Cell> {
+        match row {
+            Some(row) => self.rows.get(row)?.get(col),
+            None => self.template.as_ref()?.get(col),
+        }
+    }
+
+    pub fn reference_source(&self, row: Option<usize>, col: usize) -> Option<Value> {
+        let cell = self.field_cell(row, col)?;
+        let Field(record, name) = cell.field.as_ref()?;
+        if cell.kind["type"] == "array" {
+            return Some(json!({"entity":cell.kind["subtype"]["entity"]}));
+        }
+        let mut source = json!({"entity":record.entity(),"field":name});
+        if let Key::Existing(id) = record.id {
+            source["rowId"] = id.into();
+        }
+        Some(source)
+    }
+}
+
+fn default_value(kind: &Value, raw: &Value, nullable: bool) -> Option<Value> {
+    if raw.is_null() {
+        nullable.then_some(Value::Null)
+    } else if kind["type"] == "json" {
+        Some(raw.clone())
+    } else {
+        parse_value(kind, &display(raw)).ok()
+    }
+}
+
+#[cfg(test)]
+pub(in crate::workbench::ozma) mod tests {
+    use super::*;
+    pub(in crate::workbench::ozma) fn writable() -> Value {
+        let title = json!({"fieldType":{"type":"string"},"access":{"insert":true,"update":true},"isNullable":false});
+        let stage = json!({"fieldType":{"type":"enum","values":["new","done"]},"access":{"insert":true},"isImmutable":true,"isNullable":false});
+        let entity = json!({"schema":"crm","name":"deals"});
+        json!({
+            "info":{"mainEntity":{"entity":entity,"forInsert":true},
+                "columns":[{"name":"caption","mainField":{"name":"title","field":title}},
+                    {"name":"stage","mainField":{"name":"stage","field":stage}},{"name":"computed"}],
+                "domains":{"1":{"caption":{"ref":{"entity":entity,"name":"title"},"field":title,"idColumn":1}}}
+            },
+            "permissions":{"crm.deals":{"access":{"insert":true,"delete":true},"isFrozen":false,"isAbstract":false,"columnFields":{"title":title,"stage":stage}}},
+            "result":{"attributes":{"type":"table"},"columnAttributes":[{},{"visible":false,"default_value":"new"},{}],"rows":[]}
+        })
+    }
+
+    #[test]
+    fn empty_view_inserts_by_field_name_with_hidden_defaults_and_no_local_id() {
+        let mut model = Model::parse(&writable()).unwrap();
+        let row = model.insert(&Value::Null, vec![]).unwrap();
+        assert!(model.validate().is_err());
+        assert!(model.edit(row, 2, Some("not allowed")).is_err());
+        model.edit(row, 0, Some("Ada")).unwrap();
+        let next = model.insert(&json!({"stage":"done"}), vec![(0, json!("Grace"))]).unwrap();
+        model.validate().unwrap();
+        assert_eq!(
+            model.operations(),
+            vec![
+                json!({"type":"insert","entity":{"schema":"crm","name":"deals"},"fields":{"title":"Ada","stage":"new"}}),
+                json!({"type":"insert","entity":{"schema":"crm","name":"deals"},"fields":{"title":"Grace","stage":"done"}})
+            ]
+        );
+        model.delete(row).unwrap();
+        model.edit(next - 1, 0, Some("G")).unwrap();
+        assert_eq!(model.operations()[0]["fields"]["title"], "G");
+        model.delete(0).unwrap();
+        assert!(!model.dirty());
+        assert!(model.operations().is_empty());
+    }
+
+    #[test]
+    fn disabled_controls_retain_authorized_defaults_without_becoming_editable() {
+        let mut data = writable();
+        data["result"]["columnAttributes"][1]["soft_disabled"] = true.into();
+        let mut model = Model::parse(&data).unwrap();
+        let row = model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
+        assert!(model.edit(row, 1, Some("new")).is_err());
+        assert_eq!(model.operations()[0]["fields"]["stage"], "done");
+        data["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["insert"] = false.into();
+        let mut model = Model::parse(&data).unwrap();
+        model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
+        assert_eq!(model.operations()[0]["fields"], json!({"title":"A"}));
+    }
+
+    #[test]
+    fn selecting_a_subtype_requires_the_expected_ancestor() {
+        let mut data = writable();
+        data["result"]["rows"] = json!([{"mainId":7,"values":[{},{},{}]}]);
+        let party = json!({"schema":"crm","name":"party"});
+        data["permissions"]["crm.deals"]["parents"] = json!([party]);
+        let model = Model::parse(&data).unwrap();
+        assert_eq!(model.selection_id(0, &party), Some(7));
+        assert_eq!(model.selection_id(0, &json!({"schema":"other","name":"party"})), None);
+
+        data["info"]["domains"]["1"]["computed"] = json!({"ref":{"entity":party,"name":"id"},"idColumn":2});
+        data["result"]["columnAttributes"][2]["selectable"] = true.into();
+        data["result"]["rows"] = json!([{"mainId":7,"domainId":1,"entityIds":{"2":{"id":19,"subEntity":{"schema":"crm","name":"employee"}}},"values":[{},{},{"value":19}]}]);
+        data["permissions"]["crm.employee"] = json!({"parents":[party],"isFrozen":false,"columnFields":{}});
+        let model = Model::parse(&data).unwrap();
+        assert_eq!(model.selection_id(0, &party), Some(19));
+        assert!(!model.rows[0][2].editable);
+    }
+
+    #[test]
+    fn distinct_dotted_entities_never_share_insert_update_or_delete_rights() {
+        let mut data = writable();
+        let entity = json!({"schema":"crm.eu","name":"deals"});
+        data["info"]["mainEntity"]["entity"] = entity.clone();
+        data["info"]["domains"]["1"]["caption"]["ref"]["entity"] = entity;
+        data["result"]["rows"] = json!([{"mainId":7,"domainId":1,"entityIds":{"1":{"id":7}},"values":[{"value":"A"},{},{}]}]);
+        data["permissions"]["crm.eu%2Edeals"] = data["permissions"]["crm.deals"].clone();
+        data["permissions"]["crm.eu.deals"] = data["permissions"]["crm.deals"].clone();
+        let denied = Model::parse(&data).unwrap();
+        assert!(!denied.can_insert() && !denied.can_delete(0) && !denied.rows[0][0].editable);
+        data["permissions"]["crm%2Eeu.deals"] = data["permissions"]["crm.deals"].clone();
+        let allowed = Model::parse(&data).unwrap();
+        assert!(allowed.can_insert() && allowed.can_delete(0) && allowed.rows[0][0].editable);
+    }
+
+    #[test]
+    fn joined_rows_share_one_pending_delete_and_undo_restores_edits() {
+        let mut data = writable();
+        let row = json!({"mainId":7,"domainId":1,"entityIds":{"1":{"id":7}},"values":[{"value":"old"},{"value":"new"},{"value":999}]});
+        data["result"]["rows"] = json!([row, row, row]);
+        data["result"]["rows"][2]["mainSubEntity"] = json!({"schema":"crm","name":"retail"});
+        let mut model = Model::parse(&data).unwrap();
+        assert!(model.delete(2).is_err());
+        model.edit(0, 0, Some("edited")).unwrap();
+        model.delete(1).unwrap();
+        assert!(model.deleted(0));
+        assert_eq!(model.operations(), vec![json!({"type":"delete","entity":{"schema":"crm","name":"deals"},"id":7})]);
+        model.restore(0);
+        assert!(!model.deleted(1));
+        assert_eq!(model.operations()[0]["fields"]["title"], "edited");
+        model.discard();
+        assert_eq!(model.rows[0][0].display, "old");
+        assert!(!model.dirty());
+    }
+
+    #[test]
+    fn missing_rights_or_disabled_views_do_not_allow_mutations() {
+        for (path, v) in [
+            ("/permissions", json!({})),
+            ("/permissions/crm.deals/isFrozen", json!(true)),
+            ("/result/attributes", json!({"soft_disabled":true})),
+            ("/permissions/crm.deals/access", json!({"insert":false,"delete":false})),
+        ] {
+            let mut data = writable();
+            data["result"]["rows"] = json!([{"mainId":5,"values":[{}, {}, {}]}]);
+            *data.pointer_mut(path).unwrap() = v;
+            let mut model = Model::parse(&data).unwrap();
+            assert!(model.insert(&Value::Null, vec![]).is_err());
+            assert!(model.delete(0).is_err());
+            assert!(!model.dirty());
+        }
+    }
+}

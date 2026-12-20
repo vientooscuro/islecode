@@ -1,0 +1,376 @@
+//! The search box and active field share the workbench IME, clipboard, selection and undo stack.
+//! An uncommitted editor remains a working copy, including when the field fails validation.
+use super::{FieldEdit, Layout, View, Workbench};
+use crate::{
+    input_box::InputBox,
+    workbench::{
+        dialog_view::ShownInput,
+        input_box_view::{InputId, InputLook, InputView},
+        ozma::model,
+    },
+};
+use gpui::{AnyElement, Context, Keystroke, Role, Window, div, prelude::*, px};
+
+pub(in crate::workbench::ozma) struct TextEdit {
+    target: FieldEdit,
+    original: String,
+    multiline: bool,
+    nullable: bool,
+    inline: bool,
+    source: Option<super::source::Source>,
+    pub(super) note: Option<super::note::Note>,
+}
+
+impl View {
+    pub(in crate::workbench::ozma) fn composing_comment(&self) -> bool {
+        self.layout == Layout::Timeline && self.detail.is_none() && self.text_edit.as_ref().is_some_and(|edit| edit.target.row.is_none())
+    }
+
+    pub(in crate::workbench::ozma) fn editing(&self, row: usize, col: usize) -> bool {
+        self.text_edit
+            .as_ref()
+            .is_some_and(|edit| edit.inline && edit.target.row == Some(row) && edit.target.col == col)
+    }
+
+    pub(in crate::workbench) fn input_id(&self) -> InputId {
+        InputId::Ozma(self.text_edit.as_ref().is_some_and(|e| e.multiline))
+    }
+
+    pub(in crate::workbench::ozma) fn text_dirty(&self) -> bool {
+        self.text_edit.as_ref().is_some_and(|e| e.original != self.input.input.value)
+    }
+
+    pub(in crate::workbench::ozma) fn reset_input(&mut self) {
+        self.text_edit = None;
+        self.input.view = InputView::default();
+        self.input.input = InputBox::new(self.grid.filter.clone());
+    }
+
+    pub(super) fn begin_input(
+        &mut self,
+        target: FieldEdit,
+        languages: &crate::languages::Languages,
+        theme: &crate::theme::Theme,
+        window: &mut Window,
+        cx: &mut Context<Workbench>,
+    ) {
+        let Some(model) = &self.model else { return };
+        let FieldEdit { row, col, .. } = target;
+        let Some(cell) = model.field_cell(row, col) else { return };
+        let original = row.map(|r| model.input(r, col)).unwrap_or_default();
+        let attr = row.map(|r| model.attr(r, col, "text_type")).unwrap_or(&model.column_attrs[col]["text_type"]);
+        let multiline =
+            matches!(attr.as_str(), Some("markdown" | "multiline" | "wysiwyg" | "codeeditor")) || cell.kind["type"] == "json" || original.contains('\n') || row.is_none();
+        self.input.view = InputView::default();
+        self.input.input = InputBox::new(original.clone());
+        let language = match attr.as_str() {
+            Some("codeeditor") => Some(
+                row.map(|r| model.attr(r, col, "language"))
+                    .unwrap_or(&model.column_attrs[col]["language"])
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("sql"),
+            ),
+            Some("markdown" | "wysiwyg") => Some("markdown"),
+            _ if cell.kind["type"] == "json" => Some("json"),
+            _ => None,
+        };
+        let mut source = language.and_then(|lang| super::source::Source::new(languages, lang));
+        if let Some(code) = &mut source {
+            code.update(&original, theme);
+        }
+        if !multiline {
+            self.input.input.select_all();
+        }
+        let note = matches!(attr.as_str(), Some("markdown" | "wysiwyg")).then(|| super::note::Note::new(&original, attr == "wysiwyg"));
+        self.text_edit = Some(TextEdit {
+            source,
+            note,
+            target,
+            original,
+            multiline,
+            nullable: cell.nullable && row.is_some(),
+            inline: row.is_some() && !multiline && (self.detail.is_some() || matches!(self.layout, Layout::Table | Layout::Form)),
+        });
+        self.status.clear();
+        window.focus(&self.input.focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workbench::ozma) fn apply_input(&mut self, null: bool) -> bool {
+        let Some(edit) = self.text_edit.take() else { return true };
+        let target = &edit.target;
+        let Some(cell) = self.model.as_ref().and_then(|m| m.field_cell(target.row, target.col)) else {
+            self.text_edit = Some(edit);
+            return false;
+        };
+        let text = &self.input.input.value;
+        if self.layout == Layout::Timeline && target.row.is_none() && text.trim().is_empty() {
+            self.text_edit = Some(edit);
+            self.status = "Write a comment before sending.".into();
+            return false;
+        }
+        if !null && edit.original == *text && target.row.is_some() {
+            self.reset_input();
+            self.status.clear();
+            return true;
+        }
+        let result = if !self.matches(&target.ticket) {
+            Err("The view has changed. Reopen this field.".to_owned())
+        } else if let Some(row) = target.row {
+            self.model
+                .as_mut()
+                .unwrap()
+                .edit(row, target.col, (!null).then_some(text.as_str()))
+                .map(|()| self.changed())
+        } else {
+            model::parse_value(&cell.kind, text).and_then(|v| self.commit_field(target, v, None))
+        };
+        match result {
+            Ok(()) => {
+                self.reset_input();
+                true
+            }
+            Err(message) => {
+                self.status = message;
+                self.text_edit = Some(edit);
+                false
+            }
+        }
+    }
+}
+
+impl Workbench {
+    pub(in crate::workbench) fn edit_ozma_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        if let Some(view) = &mut self.ozma {
+            let failed_query = view.picker.as_ref().filter(|p| p.error.is_some()).map(|_| view.input.input.value.clone());
+            edit(&mut view.input.input);
+            if let Some(code) = view.text_edit.as_mut().and_then(|e| e.source.as_mut()) {
+                code.update(&view.input.input.value, &self.theme);
+            }
+            if let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()) {
+                note.refresh(&view.input.input.value);
+            }
+            if let Some(picker) = &mut view.picker {
+                if failed_query.as_ref() != Some(&view.input.input.value) {
+                    picker.input_changed(&view.input.input.value);
+                }
+            } else if let Some(selection) = &mut view.selection {
+                selection.filter(&view.input.input.value);
+            } else if view.text_edit.is_none()
+                && view.grid.filter != view.input.input.value
+                && let Some(model) = &view.model
+            {
+                view.grid.filter.clone_from(&view.input.input.value);
+                view.grid.refresh(model);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_ref().filter(|v| v.composing_comment()) else { return };
+        let send = view.model.as_ref().is_some_and(|m| !m.dirty());
+        self.ozma_finish_input(Some(false), window, cx);
+        if send && self.ozma.as_ref().is_some_and(|v| v.idle() && v.detail.is_none() && v.dirty()) {
+            self.ozma_submit(None, cx);
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_finish_input(&mut self, apply: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let trusted = self.workspace_trust.is_trusted();
+        let Some(view) = &mut self.ozma else { return };
+        if let Some(set_null) = apply {
+            if !trusted || !view.apply_input(set_null) {
+                window.focus(&view.input.focus, cx);
+                cx.notify();
+                return;
+            }
+        } else {
+            view.status.clear();
+            view.reset_input();
+        }
+        window.focus(&self.editor_focus, cx);
+        cx.notify();
+    }
+
+    pub(in crate::workbench) fn ozma_input_key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quick_inputs.current().is_some() || !self.editors.active().is_some_and(|editor| editor.document().scheme == super::super::SCHEME) {
+            return false;
+        }
+        if !self.editor_focus.is_focused(window) && !self.ozma.as_ref().is_some_and(|v| v.input.focus.is_focused(window) || v.focus.contains_focused(window, cx)) {
+            return false;
+        }
+        if self.ozma_note_shortcut(key, window, cx) {
+            return true;
+        }
+        if self.ozma.as_ref().is_some_and(|v| v.picker.is_some()) {
+            return self.ozma_option_key(key, window, cx);
+        }
+        if self.ozma.as_ref().is_some_and(|v| v.selection.is_some()) {
+            return self.ozma_selection_key(&key.key, window, cx);
+        }
+        if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
+            return self.ozma_calendar_key(&key.key, cx);
+        }
+        if self.ozma.as_ref().is_some_and(|v| v.parent.is_some())
+            && key.key == "s"
+            && (if cfg!(target_os = "macos") {
+                key.modifiers.platform && !key.modifiers.control
+            } else {
+                key.modifiers.control && !key.modifiers.platform
+            })
+            && !key.modifiers.alt
+            && !key.modifiers.shift
+        {
+            self.ozma_save_creation(cx);
+            return true;
+        }
+        if key.key == "/"
+            && !key.modifiers.control
+            && !key.modifiers.platform
+            && !key.modifiers.alt
+            && self.editor_focus.is_focused(window)
+            && let Some(view) = self
+                .ozma
+                .as_ref()
+                .filter(|v| v.idle() && v.detail.is_none() && v.layout == Layout::Table && v.model.is_some())
+        {
+            window.focus(&view.input.focus, cx);
+            cx.notify();
+            return true;
+        }
+        let Some(view) = self.ozma.as_ref().filter(|v| v.input.focus.is_focused(window) && v.input.view.marked.is_none()) else {
+            return false;
+        };
+        match key.key.as_str() {
+            "escape" if view.text_edit.is_some() => self.ozma_finish_input(None, window, cx),
+            "escape" if !view.grid.filter.is_empty() => self.edit_ozma_input(|input| input.set_value(String::new()), cx),
+            "enter" if view.text_edit.as_ref().is_some_and(|e| e.multiline) && !(key.modifiers.platform || key.modifiers.control) => return false,
+            "enter" if view.composing_comment() => self.ozma_send_comment(window, cx),
+            "enter" if view.text_edit.is_some() => self.ozma_finish_input(Some(false), window, cx),
+            "escape" | "enter" => window.focus(&self.editor_focus, cx),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_input_field(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let edit = view.text_edit.as_ref();
+        let p = self.ozma_palette();
+        let focused = view.input.focus.is_focused(window);
+        let look = InputLook {
+            password: false,
+            placeholder: edit.is_none().then(|| {
+                if view.picker.as_ref().is_some_and(|p| p.is_reference()) {
+                    "Search, Paste an ID or QR Code".into()
+                } else if view.picker.is_some() {
+                    "Search Options".into()
+                } else {
+                    "Search This Page".into()
+                }
+            }),
+            focused,
+        };
+        let multiline = edit.is_some_and(|e| e.multiline);
+        let colors = edit.and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
+        div()
+            .id("ozma-input")
+            .debug_selector(|| "ozma-input".into())
+            .flex()
+            .items_center()
+            .min_w_0()
+            .when(edit.is_none(), |d| d.flex_1().max_w(px(475.)).child(self.icon("search", 16., 14., p.muted)))
+            .when(edit.is_some(), |d| d.w_full())
+            .h(px(if view.composing_comment() {
+                82.
+            } else if multiline {
+                142.
+            } else {
+                32.
+            }))
+            .gap(px(7.))
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(if focused { p.accent } else { p.control })
+            .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
+            .child(self.colored_input_text(view.input_id(), look, colors, cx))
+            .when(edit.is_none() && !focused && view.grid.filter.is_empty(), |d| {
+                d.child(div().rounded(px(4.)).px(px(6.)).text_color(p.muted).bg(p.header).child("/"))
+            })
+            .into_any_element()
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let edit = view.text_edit.as_ref();
+        let label = edit
+            .and_then(|e| {
+                let m = view.model.as_ref()?;
+                m.columns
+                    .get(e.target.col)
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| m.column_info[e.target.col]["name"].as_str())
+            })
+            .unwrap_or("Field");
+        let Some(edit) = edit else { return self.ozma_input_field(view, window, cx) };
+        let hint = if edit.multiline {
+            if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl+Enter" }
+        } else {
+            "↵"
+        };
+        let kind = view
+            .model
+            .as_ref()
+            .and_then(|m| {
+                let col = edit.target.col;
+                let cell = m.field_cell(edit.target.row, col)?;
+                let attr = |key: &str| edit.target.row.map(|row| m.attr(row, col, key)).unwrap_or(&m.column_attrs[col][key]);
+                Some(match attr("text_type").as_str() {
+                    Some("codeeditor") => {
+                        let lang = attr("language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql");
+                        self.languages.language_name(&lang.to_ascii_lowercase()).unwrap_or(lang).to_owned()
+                    }
+                    Some("markdown" | "wysiwyg") => "Markdown".into(),
+                    _ => cell.hint(),
+                })
+            })
+            .unwrap_or_default();
+        let mut bar = div().flex().items_center().gap(px(6.)).child(div().flex_1().truncate().child(format!("{label} · {kind}")));
+        if edit.nullable {
+            bar = bar.child(self.ozma_button("ozma-null", "Set to NULL", false, cx, |wb, w, cx| wb.ozma_finish_input(Some(true), w, cx)));
+        }
+        bar = bar
+            .child(self.ozma_button("ozma-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
+            .child(self.ozma_button("ozma-apply", format!("Apply  {hint}"), true, cx, |wb, w, cx| wb.ozma_finish_input(Some(false), w, cx)));
+        div()
+            .id("ozma-editor")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .role(Role::Group)
+            .gap(px(6.))
+            .pb(px(6.))
+            .child(bar)
+            .when(!edit.inline, |d| {
+                if let Some(note) = &edit.note {
+                    d.child(self.ozma_note_editor(view, note, window, cx))
+                } else {
+                    d.child(self.ozma_input_field(view, window, cx))
+                }
+            })
+            .into_any_element()
+    }
+}
+
+pub(in crate::workbench::ozma) fn new_input(cx: &Context<Workbench>) -> ShownInput {
+    ShownInput {
+        input: InputBox::default(),
+        view: InputView::default(),
+        focus: cx.focus_handle().tab_stop(true),
+    }
+}

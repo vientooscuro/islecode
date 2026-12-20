@@ -34,7 +34,7 @@ async function open({ vscode, worker, actions, item, text, args, connection }) {
 			void vscode.window.showErrorMessage(error.message);
 		}
 	}
-	const initial = await invoke({ open: true, title, actions });
+	const initial = await invoke({ open: true, title, actions, schema: item.schema, args: parameters });
 	worker.on('message', receive);
 	dispatch(initial);
 	return { dispose, closed, disconnect: () => invoke({ disconnect: true }) };

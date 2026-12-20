@@ -165,6 +165,7 @@ test('native draft loads a bounded page and fails closed on missing permissions'
 test('native linked view overrides its parent draft and loads insert/delete permissions on an empty page', async () => {
 	const mainEntity = { entity: { schema: 'crm', name: 'accounts' }, forInsert: true };
 	const permission = { access: { select: true, insert: true, delete: false }, isFrozen: false, isAbstract: false,
+		parents: [{ schema: 'crm', name: 'contacts' }],
 		columnFields: { name: { access: { insert: true } } } };
 	const calls = [];
 	let partial = false;
@@ -282,5 +283,134 @@ test('native reference search never replaces a denied domain with a wider source
 		await assert.rejects(db.userView({ operation: { ...operation, limit: 5000 } }), /Invalid/);
 		await assert.rejects(db.userView({ operation: { ...operation, source: { ...source, field: '' } } }), /Invalid/);
 		assert.deepEqual(calls, ['/domains/crm/deals/team/entries']);
+	});
+});
+
+test('native creation reads constant view metadata without requiring an existing record id', async () => {
+	const mainEntity = { entity: { schema: 'crm', name: 'accounts' }, forInsert: true };
+	const info = { mainEntity, columns: [{ name: 'title' }] };
+	const permission = { access: { insert: true }, isFrozen: false, isAbstract: false,
+		columnFields: { title: { access: { insert: true } } } };
+	const calls = [];
+	await fixture(async (url, options) => {
+		const path = new URL(url).pathname;
+		calls.push([path, options.method, options.body]);
+		return Response.json(path.startsWith('/entities/') ? permission : {
+			info, constAttributes: { type: 'form' }, constColumnAttributes: [{ caption: 'Title' }]
+		});
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const target = { schema: 'crm', name: 'account_form', new: true };
+		const result = await db.userView({ text: 'select 1', args: { id: 4 }, operation: { type: 'load', target, offset: 0, limit: 20 } });
+		assert.deepEqual(calls, [
+			['/views/by_name/crm/account_form/info', 'GET', undefined],
+			['/entities/crm/accounts/info', 'GET', undefined],
+		]);
+		assert.deepEqual(result.view.result, { attributes: { type: 'form' }, columnAttributes: [{ caption: 'Title' }], rows: [] });
+		assert.deepEqual(result.view.permissions['crm.accounts'], permission);
+		assert.equal(result.more, false);
+	});
+});
+
+test('native reference labels use typed IDs in the original options scope', async () => {
+	const entity = { schema: 'crm', name: 'people' };
+	const calls = [];
+	await fixture(async (url, options) => {
+		if (options.method === 'GET') {
+			assert.equal(new URL(url).pathname, '/views/by_name/crm/contacts/info');
+			return Response.json({ info: { columns: [{ name: 'value' }, { name: 'pun' }] } });
+		}
+		calls.push([new URL(url).pathname, JSON.parse(options.body)]);
+		if (url.includes('/by_name/')) return entries(['value', 'pun'], [[22, 'Buyer']]);
+		return entries(['id', 'main'], [[22, 'Buyer']]);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const options = (source, ids) => db.userView({ operation: { type: 'options', source, ids, offset: 0, limit: 2 } });
+		const ids = [22, 42];
+		const view = { schema: 'crm', name: 'contacts', args: { active: true } };
+		const expected = { options: [{ id: 22, label: 'Buyer' }], more: false };
+		assert.deepEqual(await options({ entity, view }, ids), expected);
+		assert.deepEqual(calls[0], ['/views/by_name/crm/contacts/entries', {
+			args: view.args, chunk: { offset: 0, limit: 3, where: { expression: 'value = any ($ids)', arguments: { ids: { type: 'array(int)', value: ids } } } },
+		}]);
+		assert.deepEqual(await options({ entity }, ids), expected);
+		assert.deepEqual(calls[1], ['/views/anonymous/entries', {
+			query: '{ $ids array(int) }: select id, __main :: string as main from "crm"."people" where id = any ($ids)',
+			args: { ids }, chunk: { offset: 0, limit: 3 },
+		}]);
+		for (const bad of [[], [false], [1, 2, 3], ['22']]) await assert.rejects(options({ entity }, bad), /Invalid/);
+		assert.equal(calls.length, 2);
+	});
+});
+
+test('native timeline resolves the effective Ozma user through the active connection', async () => {
+	await fixture(async (url, options) => {
+		assert.equal(new URL(url).pathname, '/views/anonymous/entries');
+		assert.deepEqual(JSON.parse(options.body), { args: {}, query: 'select $$user as username', chunk: { limit: 1 } });
+		return entries(['username'], [['Operator']]);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const result = await db.userView({ operation: { type: 'author' } });
+		assert.deepEqual(result, { username: 'Operator' });
+	});
+});
+
+test('legacy options views filter and check IDs with their actual column names', async () => {
+	const filters = [];
+	await fixture(async (url, options) => {
+		assert.equal(new URL(url).pathname, '/views/by_name/crm/staff/entries');
+		filters.push(JSON.parse(options.body).chunk.where?.expression);
+		return entries(['name', 'id'], [['Buyer', 4]]);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const source = { entity: { schema: 'crm', name: 'people' }, view: { schema: 'crm', name: 'staff' } };
+		for (const params of [{}, { search: 'Buy' }, { ids: [4] }]) {
+			const result = await db.userView({ operation: { type: 'options', source, offset: 0, limit: 4, ...params } });
+			assert.deepEqual(result.options, [{ id: 4, label: 'Buyer' }]);
+		}
+		assert.deepEqual(filters, [undefined, '(name :: string) ilike $search', 'id = any ($ids)']);
+	});
+});
+
+test('native selectable joined ids resolve ancestors without a field binding', async () => {
+	const entity = { schema: 'crm', name: 'person' };
+	const employee = { schema: 'crm', name: 'employee' };
+	const reads = [];
+	await fixture(async (url, options) => {
+		if (options.method === 'GET') {
+			reads.push(new URL(url).pathname);
+			return Response.json({ access: { select: true }, columnFields: {}, isFrozen: false, isAbstract: false, parents: [entity] });
+		}
+		const id = { ref: { entity, name: 'id' }, idColumn: 2 };
+		const row = { domainId: 0, entityIds: { 2: { id: 9, subEntity: employee }, 3: { id: 5 } }, values: [{ value: 9 }, { value: 5 }] };
+		return Response.json({
+			info: { columns: [{ name: 'owner' }, { name: 'other' }], domains: { 0: { owner: id, other: { ...id, idColumn: 3 } } } },
+			result: { columnAttributes: [{ selectable: true }, {}], rows: [row, row] },
+		});
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item: { schema: 'crm', name: 'orders' }, operation: { type: 'load', offset: 0, limit: 10 } });
+		assert.deepEqual(reads, ['/entities/crm/employee/info']);
+		assert.deepEqual(view.permissions['crm.employee'].parents, [entity]);
+	});
+});
+
+test('native entity permissions keep dotted schema and entity names distinct', async () => {
+	const main = { schema: 'crm', name: 'sales.leads' };
+	const joined = { schema: 'crm.sales', name: 'leads' };
+	await fixture(async (url, options) => {
+		if (options.method === 'GET') {
+			const allowed = new URL(url).pathname === '/entities/crm.sales/leads/info';
+			return Response.json({ access: { delete: allowed }, columnFields: {}, isAbstract: false, isFrozen: false });
+		}
+		return Response.json({
+			info: { mainEntity: { entity: main }, domains: { 0: { other: { field: {}, idColumn: 2, ref: { entity: joined } } } } },
+			result: { rows: [{ domainId: 0, entityIds: { 2: { id: 9 } } }] },
+		});
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item: main, operation: { type: 'load', offset: 0, limit: 10 } });
+		assert.equal(view.permissions['crm.sales%2Eleads'].access.delete, false);
+		assert.equal(view.permissions['crm%2Esales.leads'].access.delete, true);
 	});
 });

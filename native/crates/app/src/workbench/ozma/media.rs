@@ -75,10 +75,18 @@ fn image_data(src: &str) -> Option<Image> {
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(32 * 1024 * 1024);
-    reader.limits(limits);
+    reader.limits(limits.clone());
     let (w, h) = reader.into_dimensions().ok()?;
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4 * 1024 * 1024 {
         return None;
+    }
+    // A static_image never needs animation. Limit decoding to one frame before handing it to GPUI.
+    if matches!(native, ImageFormat::Gif | ImageFormat::Webp) {
+        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+        reader.limits(limits);
+        let mut png = Cursor::new(Vec::new());
+        reader.decode().ok()?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        return Some(Image::from_bytes(ImageFormat::Png, png.into_inner()));
     }
     Some(Image::from_bytes(native, bytes))
 }
@@ -454,6 +462,19 @@ mod tests {
     }
 
     #[test]
+    fn qr_on_a_joined_id_targets_the_actual_subentity() {
+        let mut page = super::super::model::records::tests::writable();
+        let employee = json!({"schema":"crm","name":"employee"});
+        page["info"]["domains"]["2"]["computed"] = json!({"ref":{"entity":{"schema":"crm","name":"person"},"name":"id"},"idColumn":4});
+        page["info"]["columns"][2]["valueType"] = json!({"type":"int"});
+        page["result"]["rows"] = json!([{"domainId":2,"mainId":9,"entityIds":{"4":{"id":17,"subEntity":employee}},"values":[{},{},{"value":17}]}]);
+        page["result"]["rows"][0]["attributes"]["control"] = "qrcode".into();
+        let model = super::super::model::Model::parse(&page).unwrap();
+        let Some(Media(Content::Code(code))) = &model.rows[0][2].media else { panic!() };
+        assert_eq!(code.runs, qr(&json!(17), &employee).unwrap().runs);
+    }
+
+    #[test]
     fn numeric_barcodes_preserve_leading_zeros_and_validate_check_digits() {
         let upc = barcode("03600029145".into(), "UPC").unwrap();
         assert_eq!(upc.caption.as_deref(), Some("036000291452"));
@@ -476,6 +497,23 @@ mod tests {
         assert!(code93("a", false).is_none());
         assert_eq!(pharmacode("5"), Some(vec![1, 1, 1, 0, 0, 1]));
         assert_eq!(barcode("123456".into(), "MSI10").unwrap().caption.as_deref(), Some("1234566"));
+    }
+
+    #[test]
+    fn animated_input_is_reduced_to_a_single_static_frame() {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for red in [255, 0] {
+                encoder
+                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(1, 1, image::Rgba([red, 0, 0, 255]))))
+                    .unwrap();
+            }
+        }
+        let src = format!("data:image/gif;base64,{}", STANDARD.encode(bytes));
+        let image = image_data(&src).unwrap();
+        assert_eq!(image.format(), ImageFormat::Png);
+        assert_eq!(image::load_from_memory(image.bytes()).unwrap().to_rgba8()[(0, 0)][0], 255);
     }
 
     #[test]

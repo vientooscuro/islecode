@@ -2,7 +2,7 @@
 use super::{Model, View, Workbench};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, div, hsla, list, prelude::*, px, white};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, Window, div, hsla, list, prelude::*, px, white};
 use serde_json::Value;
 use std::cell::RefCell;
 
@@ -37,12 +37,21 @@ impl Columns {
     }
 }
 
+pub(in crate::workbench::ozma) fn needs_author(model: &Model) -> bool {
+    model.attrs["type"] == "timeline"
+        && Columns::find(model).is_ok_and(|cols| {
+            cols.message.is_some_and(|col| model.field_cell(None, col).is_some_and(|cell| cell.editable))
+                && cols
+                    .username
+                    .is_some_and(|col| !model.has_default(col) && model.field_cell(None, col).is_some_and(|cell| cell.editable && cell.kind["type"] == "string"))
+        })
+}
+
 pub(in crate::workbench::ozma) fn timeline_defaults(model: &Model, username: Option<&str>) -> Vec<(usize, Value)> {
     let Ok(cols) = Columns::find(model) else { return Vec::new() };
     let mut fields = Vec::new();
     let mut set = |col: usize, value: String| {
-        let column = &model.column_info[col];
-        if column["mainField"].is_object() && column["mainField"]["field"]["access"]["insert"] != false {
+        if !model.has_default(col) && model.field_cell(None, col).is_some_and(|cell| cell.editable) {
             fields.push((col, Value::String(value)));
         }
     };
@@ -59,9 +68,9 @@ pub(in crate::workbench::ozma) fn timeline_defaults(model: &Model, username: Opt
         set(col, "message".into());
     }
     if let Some(col) = cols.username
-        && (username.is_some() || model.column_info[col]["mainField"]["field"].get("defaultValue").is_none())
+        && let Some(username) = username
     {
-        set(col, username.unwrap_or("<noname>").into());
+        set(col, username.into());
     }
     fields
 }
@@ -140,20 +149,52 @@ fn avatar(name: &str) -> Div {
 }
 
 impl Workbench {
-    pub(in crate::workbench::ozma) fn ozma_timeline(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
-        let mut body = div().flex().flex_col().min_w_0().min_h_0().flex_1().p(px(16.));
+    pub(in crate::workbench::ozma) fn ozma_timeline(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        let mut body = div()
+            .bg(p.surface)
+            .text_size(px(16.))
+            .line_height(px(24.))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .p(px(16.));
         let cols = match view.timeline.prepare(model, view.revision) {
             Ok(cols) => cols,
             Err(message) => return body.child(message).into_any_element(),
         };
-        if let Some(col) = cols.message
+        if view.composing_comment() {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .mb(px(16.))
+                    .gap(px(6.))
+                    .child(self.ozma_input_field(view, window, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(self.ozma_button("ozma-comment-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
+                            .child(self.ozma_button("ozma-send", if model.dirty() { "Add to Changes" } else { "Send" }, true, cx, |wb, w, cx| {
+                                wb.ozma_send_comment(w, cx)
+                            })),
+                    ),
+            );
+        } else if let Some(col) = cols.message
             && view.idle()
             && model.can_insert()
-            && model.column_info[col]["mainField"].is_object()
+            && model.field_cell(None, col).is_some_and(|cell| cell.editable)
         {
             body = body.child(
                 div()
                     .id("ozma-compose")
+                    .debug_selector(|| "ozma-compose".into())
                     .role(Role::Button)
                     .aria_label("Write a Comment")
                     .tab_index(0)
@@ -167,11 +208,11 @@ impl Workbench {
                     .px(px(12.))
                     .rounded(px(8.))
                     .border_1()
-                    .bg(self.color("input.background"))
-                    .border_color(self.color("panel.border"))
+                    .bg(crate::theme::color_mix(p.control, 0.16, p.page))
+                    .border_color(p.border)
                     .hover(|el| el.border_color(self.color("focusBorder")))
                     .child(div().text_color(self.color("descriptionForeground")).child("Write a Comment…"))
-                    .child(self.icon("comment-add", 20., 16., self.color("textLink.foreground")))
+                    .child(div().font_weight(FontWeight::BOLD).text_color(p.muted).child("Send"))
                     .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
             );
         }
@@ -196,6 +237,7 @@ impl Workbench {
     fn ozma_event(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.ozma else { return div().into_any_element() };
         let Some(model) = &view.model else { return div().into_any_element() };
+        let p = self.ozma_palette();
         let cache = view.timeline.events.borrow();
         let Some(events) = cache.as_ref().filter(|events| events.revision == view.revision) else {
             return div().into_any_element();
@@ -206,7 +248,7 @@ impl Workbench {
         let username = cols
             .username
             .filter(|&col| !model.value(row, col).is_null())
-            .map(|col| model.rows[row][col].display.as_str())
+            .map(|col| model.rows[row][col].card_text())
             .filter(|s| !s.is_empty());
         let now = Local::now();
         let label = if date.date_naive() == now.date_naive() {
@@ -247,15 +289,15 @@ impl Workbench {
                 .p(px(4.))
                 .px(px(8.))
                 .border_1()
-                .border_color(self.color("panel.border"))
+                .border_color(p.border)
                 .rounded(px(4.))
-                .bg(self.color("editor.background"))
+                .bg(p.surface)
         });
         for (col, cell) in model.rows[row].iter().enumerate() {
             if !cols.visible(model, row, col) {
                 continue;
             }
-            let text = div().min_w_0().child(cell.display.clone());
+            let text = div().min_w_0().child(cell.card_text().to_owned());
             content = if cell.editable && view.idle() {
                 content.child(
                     text.id(("ozma-event-cell", row * model.columns.len() + col))
@@ -299,19 +341,14 @@ mod tests {
 
     #[test]
     fn comment_prefills_skip_computed_and_noninsertable_metadata() {
-        let model = Model::parse(&json!({
-            "info":{"columns":[
-                {"name":"body","mainField":{"name":"body"}},
-                {"name":"created","valueType":{"type":"localdatetime"},"mainField":{"name":"created"}},
-                {"name":"author"},
-                {"name":"kind","mainField":{"name":"kind","field":{"access":{"insert":false}}}}
-            ]},
-            "result":{"columnAttributes":[{"timeline_message":true},{"timeline_datetime":true},{"timeline_username":true},{"timeline_type":true}],"rows":[]}
-        }))
-        .unwrap();
+        let mut page = crate::workbench::ozma::model::records::tests::writable();
+        page["info"]["columns"][0]["valueType"] = json!({"type":"localdatetime"});
+        page["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["insert"] = false.into();
+        page["result"]["columnAttributes"] = json!([{"timeline_datetime":true},{"timeline_type":true},{"timeline_username":true}]);
+        let model = Model::parse(&page).unwrap();
         let defaults = timeline_defaults(&model, Some("Operator"));
         assert_eq!(defaults.len(), 1);
-        assert_eq!(defaults[0].0, 1);
+        assert_eq!(defaults[0].0, 0);
         assert!(datetime(defaults[0].1.as_str().unwrap()).is_some());
     }
 

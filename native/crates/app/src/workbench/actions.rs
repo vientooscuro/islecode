@@ -174,6 +174,9 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$save`: the editors of `uri` saved even when clean (`force`); the URI once saved.
     pub(crate) fn save_resource(&mut self, uri: &Value, cx: &mut Context<Self>) -> Outcome {
         let Ok((scheme, path)) = uri_parts(uri) else { return Outcome::done() };
+        if scheme == super::ozma::SCHEME {
+            return Outcome::done();
+        }
         let indexes: Vec<usize> = (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].document().is(scheme, &path)).collect();
         let saves: Vec<_> = indexes.into_iter().map(|index| self.save_editor(index, cx)).collect();
         let uri = uri.clone();
@@ -184,17 +187,26 @@ impl Workbench {
     /// mainThreadWorkspace.ts `$saveAll`: the dirty editors, untitled ones only with `include_untitled`; true once
     /// every one is saved.
     pub(crate) fn save_all(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Outcome {
-        let saves = self.save_all_editors(include_untitled, cx);
+        let saves = self.save_file_editors(include_untitled, cx);
         when_saved(saves, Value::Bool, cx)
     }
 
     /// editorService.ts `saveAll`: the dirty editors of every group, untitled ones only with `include_untitled`.
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
-        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
-        let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
+        let mut saves = self.save_file_editors(include_untitled, cx);
         if self.ozma.as_ref().is_some_and(super::ozma::View::dirty) {
             saves.push(self.save_ozma(cx));
         }
+        saves
+    }
+
+    // Debug startup and workspace.saveAll must never submit pending CRM transactions.
+    pub(super) fn save_file_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
+        let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| {
+            let document = self.group_editors(group)[index].document();
+            document.scheme != super::ozma::SCHEME && (include_untitled || document.scheme != "untitled")
+        }).collect();
+        let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
         saves.extend(self.save_dirty_notebooks(cx));
         saves
     }

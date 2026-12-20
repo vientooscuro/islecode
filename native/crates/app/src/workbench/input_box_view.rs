@@ -67,12 +67,14 @@ pub enum InputId {
     TrustedPath,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
+    /// UserView search or value editor. The flag selects multiline layout.
+    Ozma(bool),
 }
 
 impl InputId {
     /// A commit message: a box of several lines that starts at its top.
     fn is_message(self) -> bool {
-        matches!(self, InputId::ScmInput | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
+        matches!(self, InputId::ScmInput | InputId::Ozma(true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
     }
 }
 
@@ -415,6 +417,7 @@ impl Workbench {
             InputId::TrustedPath => &self.trust_editor.path_view,
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.view,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.view, |field| &field.view),
+            InputId::Ozma(_) => self.ozma.as_ref().map_or(&self.rename.view, |v| &v.input.view),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.view, |input| &input.view),
         }
     }
@@ -467,6 +470,10 @@ impl Workbench {
                 Some(field) => &mut field.view,
                 None => &mut self.rename.view,
             },
+            InputId::Ozma(_) => match &mut self.ozma {
+                Some(view) => &mut view.input.view,
+                None => &mut self.rename.view,
+            },
             InputId::Dialog(index) => match self.dialogs.first_mut().and_then(|shown| shown.inputs.get_mut(index)) {
                 Some(input) => &mut input.view,
                 None => &mut self.rename.view,
@@ -516,6 +523,7 @@ impl Workbench {
             InputId::TrustedPath => self.trust_editor.path_focus.as_ref().unwrap_or(&self.rename.focus),
             InputId::BreakpointFilter => &self.debug_view.navigator.filter.focus,
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map_or(&self.rename.focus, |field| &field.focus),
+            InputId::Ozma(_) => self.ozma.as_ref().map_or(&self.rename.focus, |v| &v.input.focus),
             InputId::Dialog(index) => self.dialog_input(index).map_or(&self.rename.focus, |input| &input.focus),
         }
     }
@@ -562,6 +570,7 @@ impl Workbench {
             InputId::TrustedPath => self.trust_editor.edit.as_ref().map(|(_, input)| input),
             InputId::BreakpointFilter => Some(&self.debug_view.navigator.filter.input),
             InputId::Symbolic(index) => self.debug_view.navigator.form.as_ref().and_then(|f| f.fields.get(index)).map(|field| &field.input),
+            InputId::Ozma(_) => self.ozma.as_ref().map(|v| &v.input.input),
             InputId::Dialog(index) => self.dialog_input(index).map(|input| &input.input),
         }
     }
@@ -579,7 +588,13 @@ impl Workbench {
     fn input_ids(&self) -> impl Iterator<Item = InputId> + use<> {
         let dialog_inputs = self.dialogs.first().map_or(0, |shown| shown.inputs.len());
         let symbols = self.debug_view.navigator.form.as_ref().map_or(0, |form| form.fields.len());
-        INPUTS.into_iter().chain(SEARCH_FIELDS.map(InputId::Search)).chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor)).chain((0..dialog_inputs).map(InputId::Dialog)).chain((0..symbols).map(InputId::Symbolic))
+        INPUTS
+            .into_iter()
+            .chain(SEARCH_FIELDS.map(InputId::Search))
+            .chain(SEARCH_EDITOR_FIELDS.map(InputId::SearchEditor))
+            .chain((0..dialog_inputs).map(InputId::Dialog))
+            .chain((0..symbols).map(InputId::Symbolic))
+            .chain(self.ozma.as_ref().map(|v| v.input_id()))
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
@@ -745,6 +760,10 @@ impl Workbench {
                     form.error = None;
                     cx.notify();
                 }
+                Outcome::done()
+            }
+            InputId::Ozma(_) => {
+                self.edit_ozma_input(edit, cx);
                 Outcome::done()
             }
             InputId::Dialog(index) => {
@@ -997,7 +1016,7 @@ impl Workbench {
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
     /// override sets it, else `on`. No other input wraps.
     pub(super) fn input_word_wrap(&self, id: InputId) -> WordWrap {
-        if matches!(id, InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
+        if matches!(id, InputId::Ozma(true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
             return WordWrap::On;
         }
         if id != InputId::ScmInput {
@@ -1174,6 +1193,7 @@ impl Workbench {
                 InputId::TrustedPath => "trusted-path-input-text".into(),
                 InputId::BreakpointFilter => "isle-breakpoint-filter".into(),
                 InputId::Symbolic(index) => ("isle-symbol-text", index).into(),
+                InputId::Ozma(_) => "ozma-input-text".into(),
                 InputId::Dialog(index) => ("dialog-input-text", index).into(),
             })
             .flex_1()

@@ -1,29 +1,53 @@
 //! OzmaCRM's user_views/combined.ts binds updates to domain fields, not displayed column names.
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+mod format;
+pub(super) use format::{markdown, preview};
+pub(super) mod records;
+pub(super) mod references;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Existing(i64),
+    Draft(usize),
+}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Record {
     schema: String,
     entity: String,
-    id: i64,
+    id: Key,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Field(Record, String);
 
+#[derive(Clone)]
 pub struct Cell {
+    pub attrs: Value,
+    pub origin: Option<i64>,
+    pub required: bool,
+    pub media: Option<super::media::Media>,
+    pub rich: Option<std::sync::Arc<Vec<crate::markdown::Block>>>,
     pub display: String,
+    pub amount: Option<String>,
+    card_text: Option<Box<str>>,
     pub editable: bool,
     pub nullable: bool,
     pub dirty: bool,
     field: Option<Field>,
-    kind: Value,
+    pub kind: Value,
     initial: Value,
     pun: Option<String>,
 }
 
 impl Cell {
+    pub fn card_text(&self) -> &str {
+        self.card_text.as_deref().unwrap_or(&self.display)
+    }
+
     pub fn hint(&self) -> String {
         match self.kind["type"].as_str() {
             Some("reference") => "Record ID".to_owned(),
@@ -44,7 +68,28 @@ pub struct Action {
 }
 
 pub struct Model {
-    pub form: bool,
+    pub attrs: Value,
+    pub column_attrs: Vec<Value>,
+    pub column_info: Vec<Value>,
+    pub row_attrs: Vec<Value>,
+    pub board: OnceLock<Result<super::board::Board, &'static str>>,
+
+    // The main entity owns inserts/deletes. Individual update bindings may belong to joins.
+    pub(super) main: Value,
+    pub(super) username: Option<String>,
+    pub(super) board_labels: BTreeMap<i64, String>,
+    names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
+    template: Option<Vec<Cell>>,
+    records: Vec<Option<Record>>,
+    main_ids: Vec<Option<i64>>,
+    selections: Vec<Option<Record>>,
+    parents: BTreeMap<String, Vec<Value>>,
+    delete_allowed: bool,
+    removed: BTreeSet<Record>,
+    original_rows: usize,
+    next_key: usize,
+    defaults: BTreeMap<String, Value>,
+    labels: BTreeMap<Field, String>,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
     pub actions: Vec<Action>,
@@ -53,14 +98,15 @@ pub struct Model {
     changes: BTreeMap<Field, Value>,
 }
 
-fn label(value: &Value) -> Option<&str> {
+pub(super) fn label(value: &Value) -> Option<&str> {
     value
         .as_str()
+        .or_else(|| value[exthost::language_packs::nls().language.as_str()].as_str())
         .or_else(|| value["en"].as_str())
         .or_else(|| value.as_object()?.values().find_map(Value::as_str))
 }
 
-fn display(value: &Value) -> String {
+pub(super) fn display(value: &Value) -> String {
     match value {
         Value::Null => "NULL".into(),
         Value::String(s) => s.clone(),
@@ -69,7 +115,7 @@ fn display(value: &Value) -> String {
 }
 
 // Match links.ts attrToActionLink. Only selection buttons implicitly receive row IDs.
-fn buttons(value: &Value, selection: Option<i64>, actions: &mut Vec<Action>) {
+pub(super) fn buttons(value: &Value, selection: Option<&[Value]>, actions: &mut Vec<Action>) {
     if let Some(buttons_list) = value.as_array() {
         for button in buttons_list {
             buttons(button, selection, actions);
@@ -97,10 +143,10 @@ fn buttons(value: &Value, selection: Option<i64>, actions: &mut Vec<Action>) {
         Some(args) if args.is_object() => args.clone(),
         _ => return,
     };
-    if let Some(id) = selection
+    if let Some(ids) = selection
         && args.get("ids").is_none()
     {
-        args["ids"] = json!([id]);
+        args["ids"] = json!(ids);
     }
     let confirm = &value["confirm"];
     actions.push(Action {
@@ -116,41 +162,77 @@ fn buttons(value: &Value, selection: Option<i64>, actions: &mut Vec<Action>) {
     });
 }
 
-fn binding<'a>(domain: &Value, ids: &Value, permissions: &'a Value) -> Option<(Field, &'a Value)> {
-    if !domain["field"].is_object() || domain["field"]["isImmutable"] == true || domain["field"]["access"]["update"] == false {
-        return None;
-    }
+// Keep the two name components distinct, including identifiers containing dots or percent signs.
+fn permission_key(schema: &str, name: &str) -> String {
+    let escape = |part: &str| part.replace('%', "%25").replace('.', "%2E");
+    format!("{}.{}", escape(schema), escape(name))
+}
+
+fn origin<'a>(domain: &'a Value, ids: &'a Value) -> Option<(&'a Value, i64)> {
     let target = match &domain["idColumn"] {
         Value::Number(n) => ids.get(n.to_string())?,
         Value::String(key) => ids.get(key)?,
         _ => return None,
     };
+    let entity = target.get("subEntity").filter(|v| !v.is_null()).unwrap_or(&domain["ref"]["entity"]);
+    Some((entity, target["id"].as_i64()?))
+}
+
+fn binding<'a>(domain: &Value, origin: Option<(&Value, i64)>, permissions: &'a Value) -> Option<(Field, &'a Value)> {
+    if !domain["field"].is_object() || domain["field"]["isImmutable"] == true || domain["field"]["access"]["update"] == false {
+        return None;
+    }
+    let (entity, id) = origin?;
     let reference = &domain["ref"];
-    let entity = target.get("subEntity").filter(|v| !v.is_null()).unwrap_or(&reference["entity"]);
     let schema = entity["schema"].as_str()?;
     let name = entity["name"].as_str()?;
     let field = reference["name"].as_str()?;
-    let permission = &permissions[format!("{schema}.{name}")];
+    let permission = &permissions[permission_key(schema, name)];
     let column = &permission["columnFields"][field];
-    if permission["isFrozen"] == true || column["access"]["update"] != true || column["isImmutable"] == true || !column["fieldType"]["type"].is_string() {
+    if permission["isFrozen"] != false || column["access"]["update"] != true || column["isImmutable"] == true || !column["fieldType"]["type"].is_string() {
         return None;
     }
     let record = Record {
         schema: schema.into(),
         entity: name.into(),
-        id: target["id"].as_i64()?,
+        id: Key::Existing(id),
     };
     Some((Field(record, field.into()), column))
 }
 
-fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
+// values.ts::valueFromRaw only accepts grouping when the view opted in and every group is valid.
+fn ungroup(input: &str) -> Option<String> {
+    let raw = input.trim();
+    let unsigned = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let spaces = [' ', '\u{00a0}', '\u{2009}', '\u{202f}'];
+    let mut parts = whole.split(spaces);
+    let first = parts.next()?;
+    if !(1..=3).contains(&first.len()) || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !whole.contains(spaces) || !parts.all(|part| part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(raw.trim_end_matches('.').replace(spaces, ""))
+}
+
+pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
     let value = input.trim();
     match kind["type"].as_str() {
         Some("string") => Ok(input.into()),
         Some("enum") if kind["values"].as_array().is_some_and(|a| a.iter().any(|v| v == input)) => Ok(input.into()),
         Some("enum") => Err(format!("Expected one of {}", kind["values"])),
         Some("int" | "reference") => value.parse::<i32>().map(Value::from).map_err(|_| "Expected an integer or record ID.".into()),
-        Some("decimal") => value.parse::<serde_json::Number>().map(Value::Number).map_err(|_| "Expected a decimal number.".into()),
+        Some("decimal") => value
+            .strip_prefix('+')
+            .unwrap_or(value)
+            .parse::<serde_json::Number>()
+            .map(Value::Number)
+            .map_err(|_| "Expected a decimal number.".into()),
         Some("bool") => value.to_ascii_lowercase().parse::<bool>().map(Value::from).map_err(|_| "Expected true or false.".into()),
         Some("json") => serde_json::from_str(input).map_err(|e| e.to_string()),
         Some("array") => {
@@ -167,7 +249,10 @@ fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
         Some("datetime") => chrono::DateTime::parse_from_rfc3339(value)
             .map(|_| Value::from(value))
             .map_err(|_| "Expected an ISO date and time with a time zone.".into()),
-        Some("uuid" | "interval" | "localdatetime") => Ok(value.into()),
+        Some("localdatetime") => chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+            .map(|_| Value::from(value))
+            .map_err(|_| "Expected a local date and time without a UTC offset.".into()),
+        Some("uuid" | "interval") => Ok(value.into()),
         _ => Err("Unsupported field type.".into()),
     }
 }
@@ -179,17 +264,37 @@ impl Model {
         let attrs = &result["attributes"];
         let columns = info["columns"].as_array().ok_or("Missing UserView columns.")?;
         let rows = result["rows"].as_array().ok_or("Missing UserView rows.")?;
-        let visible: Vec<_> = columns.iter().enumerate().filter(|(i, _)| result["columnAttributes"][*i]["visible"] != false).collect();
         let mut model = Self {
-            form: attrs["type"] == "form",
-            columns: visible
+            attrs: attrs.clone(),
+            column_attrs: (0..columns.len()).map(|i| result["columnAttributes"][i].clone()).collect(),
+            column_info: columns.clone(),
+            row_attrs: rows.iter().map(|row| row["attributes"].clone()).collect(),
+            main: info["mainEntity"]["entity"].clone(),
+            original_rows: rows.len(),
+            names: BTreeMap::new(),
+            username: None,
+            board_labels: BTreeMap::new(),
+            next_key: 0,
+            records: Vec::with_capacity(rows.len()),
+            main_ids: Vec::with_capacity(rows.len()),
+            selections: Vec::with_capacity(rows.len()),
+            parents: payload["permissions"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(key, info)| Some((key.clone(), info["parents"].as_array()?.clone())))
+                .collect(),
+            delete_allowed: false,
+            template: None,
+            removed: BTreeSet::new(),
+            defaults: BTreeMap::new(),
+            board: OnceLock::new(),
+
+            labels: BTreeMap::new(),
+            columns: columns
                 .iter()
-                .map(|(i, col)| {
-                    label(&result["columnAttributes"][*i]["caption"])
-                        .or_else(|| col["name"].as_str())
-                        .unwrap_or_default()
-                        .into()
-                })
+                .enumerate()
+                .map(|(i, col)| label(&result["columnAttributes"][i]["caption"]).or_else(|| col["name"].as_str()).unwrap_or_default().into())
                 .collect(),
             rows: Vec::with_capacity(rows.len()),
             actions: Vec::new(),
@@ -199,68 +304,116 @@ impl Model {
         };
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         buttons(panel, None, &mut model.actions);
+
+        model.prepare_records(payload);
         for (row_index, row) in rows.iter().enumerate() {
+            model.records.push(model.record_for(row));
+            let main_id = row["mainId"].as_i64();
+            model.main_ids.push(main_id);
+            let mut selection = main_id.and_then(|id| Record::new(&model.main, Key::Existing(id)));
             let mut actions = Vec::new();
-            if let Some(id) = row["mainId"].as_i64() {
-                buttons(panel, Some(id), &mut actions);
-            }
+
             let row_attrs = &row["attributes"];
             buttons(&row_attrs["buttons"], None, &mut actions);
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));
-            let mut cells = Vec::with_capacity(visible.len());
-            for &(i, col) in &visible {
+            let mut cells = Vec::with_capacity(columns.len());
+            for (i, col) in columns.iter().enumerate() {
                 let attr = &result["columnAttributes"][i];
                 let value = row["values"].get(i).ok_or("Missing UserView cell.")?;
                 let cell_attrs = &value["attributes"];
                 let disabled = [attrs, row_attrs, attr, cell_attrs].iter().any(|a| a["soft_disabled"] == true);
-                let is_buttons = attr["control"] == "buttons" || attr["column_type"] == "buttons";
+                let inherited = |name: &str| [cell_attrs, attr, row_attrs, attrs].into_iter().find_map(|a| a.get(name));
+                let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
+                let is_buttons = control == "buttons";
                 if !disabled {
                     buttons(&cell_attrs["buttons"], None, &mut actions);
-                    buttons(&cell_attrs["link"], None, &mut actions);
-                    buttons(&attr["link"], None, &mut actions);
-                    if is_buttons {
-                        buttons(&value["value"], None, &mut actions);
-                    }
                 }
-                let bound = domain
-                    .and_then(|d| d.get(col["name"].as_str()?))
-                    .and_then(|d| binding(d, &row["entityIds"], &payload["permissions"]));
+                let source = domain.and_then(|d| d.get(col["name"].as_str()?)).unwrap_or(&Value::Null);
+                let origin = origin(source, &row["entityIds"]);
+                if let Some((entity, id)) = origin
+                    && inherited("selectable").is_some_and(|v| v == true)
+                {
+                    selection = Record::new(entity, Key::Existing(id));
+                }
+                let bound = binding(source, origin, &payload["permissions"]);
                 let (field, column) = match bound {
                     Some((field, column)) => {
                         model.aliases.entry(field.clone()).or_default().push((row_index, cells.len()));
                         (Some(field), column)
                     }
-                    None => (None, &Value::Null),
+                    None => (None, source.get("field").unwrap_or(&col["mainField"]["field"])),
                 };
+                let kind = column.get("fieldType").unwrap_or(&col["valueType"]);
+                // Reference actions depend on the current value, which can change before saving.
+                if !disabled && !is_buttons && kind["type"] != "reference" && kind["subtype"]["type"] != "reference" {
+                    buttons(cell_attrs.get("link").unwrap_or(&attr["link"]), None, &mut actions);
+                }
                 let initial = value["value"].clone();
                 let pun = if is_buttons {
                     Some(String::new())
                 } else {
                     value.get("pun").filter(|v| !v.is_null()).map(display)
                 };
+                let mut kind = kind.clone();
+                // A joined ID can point to a different entity (or subtype) than the view's main row.
+                if control == "qrcode"
+                    && source["ref"]["name"] == "id"
+                    && let Some((entity, _)) = origin
+                    && (kind.is_object() || kind.is_null())
+                {
+                    kind["entity"] = entity.clone();
+                }
                 cells.push(Cell {
-                    display: pun.clone().unwrap_or_else(|| display(&initial)),
-                    editable: field.is_some() && !disabled && !is_buttons,
+                    attrs: cell_attrs.clone(),
+                    origin: origin.map(|(_, id)| id),
+                    display: String::new(),
+                    required: false,
+                    media: None,
+                    rich: None,
+                    amount: None,
+                    card_text: None,
+                    editable: field.is_some()
+                        && !disabled
+                        && !matches!(
+                            control.as_str(),
+                            Some("buttons" | "static_image" | "static_text" | "iframe" | "user_view" | "barcode" | "qrcode")
+                        )
+                        && !model.attrs["read_only"].as_bool().unwrap_or(false),
                     nullable: column["isNullable"] == true,
                     dirty: false,
                     field,
-                    kind: column["fieldType"].clone(),
+                    kind,
                     initial,
                     pun,
                 });
             }
+            model.selections.push(selection);
             model.rows.push(cells);
+            for col in 0..model.columns.len() {
+                model.format_cell(row_index, col);
+            }
             model.row_actions.push(actions);
         }
         Ok(model)
     }
 
-    pub fn input(&self, row: usize, col: usize) -> String {
+    pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {
+        [&self.rows[row][col].attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs]
+            .into_iter()
+            .find_map(|a| a.get(key))
+            .unwrap_or(&Value::Null)
+    }
+
+    pub fn value(&self, row: usize, col: usize) -> &Value {
         let cell = &self.rows[row][col];
-        let value = cell.field.as_ref().and_then(|field| self.changes.get(field)).unwrap_or(&cell.initial);
+        cell.field.as_ref().and_then(|field| self.changes.get(field)).unwrap_or(&cell.initial)
+    }
+
+    pub fn input(&self, row: usize, col: usize) -> String {
+        let value = self.value(row, col);
         if value.is_null() {
             String::new()
-        } else if cell.kind["type"] == "json" {
+        } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
         } else {
             display(value)
@@ -268,68 +421,87 @@ impl Model {
     }
 
     pub fn edit(&mut self, row: usize, col: usize, input: Option<&str>) -> Result<(), String> {
-        let cell = self.rows.get(row).and_then(|r| r.get(col)).filter(|c| c.editable).ok_or("This cell is read-only.")?;
-        let field = cell.field.clone().ok_or("Missing field binding.")?;
+        let cell = self.editable(row, col)?;
         let value = match input {
-            Some(input) => parse_value(&cell.kind, input)?,
-            None => Value::Null,
+            Some(input) if !input.trim().is_empty() => {
+                if self.attr(row, col, "allow_signed_grouped_number") == true
+                    && matches!(cell.kind["type"].as_str(), Some("int" | "decimal"))
+                    && let Some(number) = ungroup(input)
+                {
+                    parse_value(&cell.kind, &number)?
+                } else {
+                    parse_value(&cell.kind, input)?
+                }
+            }
+            _ => Value::Null,
         };
-        if value.is_null() && !cell.nullable {
-            return Err("This field is required.".into());
+        self.patch(vec![(row, col, value)])
+    }
+
+    fn editable(&self, row: usize, col: usize) -> Result<&Cell, String> {
+        self.rows
+            .get(row)
+            .and_then(|r| r.get(col))
+            .filter(|c| c.editable && !self.deleted(row))
+            .ok_or_else(|| "This cell is read-only.".to_owned())
+    }
+
+    pub fn patch(&mut self, values: Vec<(usize, usize, Value)>) -> Result<(), String> {
+        // Validate a drag or multi-field edit in full before touching a draft.
+        let mut edits = Vec::with_capacity(values.len());
+        for (row, col, value) in values {
+            let cell = self.editable(row, col)?;
+            let field = cell.field.clone().ok_or("Missing field binding.")?;
+            let value = if value.is_null() {
+                if !cell.nullable {
+                    return Err(format!("{} is required.", self.columns[col]));
+                }
+                Value::Null
+            } else if cell.kind["type"] == "json" {
+                value
+            } else {
+                parse_value(&cell.kind, &display(&value))?
+            };
+            let reset = value == cell.initial && !self.is_new(row);
+            edits.push((field, (!reset).then_some(value)));
         }
-        if value == cell.initial {
-            self.changes.remove(&field);
-        } else {
-            self.changes.insert(field.clone(), value);
+        for (field, value) in edits {
+            self.labels.remove(&field);
+            if let Some(value) = value {
+                self.changes.insert(field.clone(), value);
+            } else {
+                self.changes.remove(&field);
+            }
+            self.refresh(&field);
         }
-        self.refresh(&field);
         Ok(())
     }
 
-    fn refresh(&mut self, field: &Field) {
-        let value = self.changes.get(field);
-        for &(row, col) in &self.aliases[field] {
-            let cell = &mut self.rows[row][col];
-            cell.dirty = value.is_some();
-            cell.display = value.map(display).or_else(|| cell.pun.clone()).unwrap_or_else(|| display(&cell.initial));
-        }
-    }
-
-    pub fn operations(&self) -> Vec<Value> {
-        let mut updates = BTreeMap::<&Record, Value>::new();
-        for (Field(record, name), value) in &self.changes {
-            updates.entry(record).or_insert_with(|| json!({}))[name] = value.clone();
-        }
-        updates
-            .into_iter()
-            .map(|(record, fields)| {
-                json!({
-                    "type":"update", "entity":{"schema":record.schema,"name":record.entity}, "id":record.id, "fields":fields
-                })
-            })
-            .collect()
-    }
-
-    pub fn dirty(&self) -> bool {
-        !self.changes.is_empty()
-    }
-
-    pub fn discard(&mut self) {
-        for field in std::mem::take(&mut self.changes).into_keys() {
+    pub fn set_label(&mut self, row: usize, col: usize, text: String) {
+        if let Some(field) = self.rows[row][col].field.clone() {
+            self.labels.insert(field.clone(), text);
             self.refresh(&field);
+        }
+    }
+
+    fn refresh(&mut self, field: &Field) {
+        self.board.take();
+        for (row, col) in self.aliases[field].clone() {
+            self.rows[row][col].dirty = self.changes.contains_key(field);
+            self.format_cell(row, col);
         }
     }
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::workbench::ozma) mod tests {
     use super::*;
 
     pub(in crate::workbench::ozma) fn response() -> Value {
         let column = json!({"access":{"update":true},"isNullable":true,"fieldType":{"type":"int"}});
         let field = json!({"ref":{"entity":{"schema":"crm","name":"base"},"name":"score"},"idColumn":1,"field":column});
         json!({
-            "permissions":{"crm.deals":{"columnFields":{"score":column,"weight":column}},"crm.base":{"columnFields":{"score":column}}},
+            "permissions":{"crm.deals":{"isFrozen":false,"columnFields":{"score":column,"weight":column}},"crm.base":{"isFrozen":false,"columnFields":{"score":column}}},
             "info":{
                 "columns":[{"name":"rating"},{"name":"amount"},{"name":"other"},{"name":"computed"}],
                 "domains":{"0":{"rating":field, "amount":{"ref":{"entity":{"schema":"crm","name":"base"},"name":"weight"},"idColumn":1,"field":column},
@@ -368,6 +540,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn grouped_number_entry_requires_the_attribute_and_valid_group_sizes() {
+        let mut data = response();
+        data["permissions"]["crm.deals"]["columnFields"]["weight"]["fieldType"] = json!({"type":"decimal"});
+        data["result"]["columnAttributes"] = json!([{},{"allow_signed_grouped_number":true}]);
+        let mut model = Model::parse(&data).unwrap();
+        assert!(model.edit(0, 0, Some("-1 234")).is_err());
+        assert!(model.edit(0, 1, Some("12 34")).is_err());
+        model.edit(0, 1, Some("+1\u{202f}234\u{00a0}567.25")).unwrap();
+        assert_eq!(model.value(0, 1), &json!(1234567.25));
+        model.edit(0, 1, Some("  ")).unwrap();
+        assert!(model.value(0, 1).is_null());
+    }
+
+    #[test]
     fn permissions_disabled_immutable_and_computed_cells_are_read_only() {
         let mut data = response();
         data["permissions"]["crm.deals"]["columnFields"]["score"]["access"]["update"] = json!(false);
@@ -390,10 +576,16 @@ pub(super) mod tests {
             {"action":action,"display":"selection_panel"}
         ]);
         data["result"]["rows"][0]["mainId"] = json!(42);
+        data["info"]["mainEntity"] = json!({"entity":{"schema":"crm","name":"deals"}});
         let model = Model::parse(&data).unwrap();
         assert_eq!(model.actions.len(), 1);
         assert_eq!(model.actions[0].confirm.as_deref(), Some("Proceed?"));
         assert_eq!(model.actions[0].args, json!({"mode":"all"}));
-        assert_eq!(model.row_actions[0][0].args, json!({"ids":[42]}));
+        assert_eq!(model.selection(&[0])[0].args, json!({"ids":[42]}));
+        data["result"]["columnAttributes"] = json!([{"entry_id":true}]);
+        data["info"]["mainEntity"] = Value::Null;
+        let mut model = Model::parse(&data).unwrap();
+        model.edit(0, 0, Some("71")).unwrap();
+        assert_eq!(model.selection(&[0])[0].args, json!({"ids":[71]}));
     }
 }
