@@ -1,0 +1,336 @@
+//! OzmaCRM components/views/Board.vue. A drop changes only the dragged record. In particular,
+//! mounting a board must not write random ranks to records with missing or duplicate orders.
+mod render;
+
+use super::model::Model;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub(super) struct Board {
+    group: usize,
+    order: Option<usize>,
+    width: f32,
+    lanes: Vec<Lane>,
+    // A drag from a previous page, a reordered draft, or a different workbench must never
+    // resolve its row number against the new projection.
+    generation: Arc<()>,
+}
+
+#[derive(Clone, Debug)]
+struct Lane {
+    value: Value,
+    title: String,
+    cards: Vec<Card>,
+    height: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Card {
+    row: usize,
+    rank: Option<f64>,
+    lines: Vec<usize>,
+    link: Option<usize>,
+    tools: bool,
+}
+
+type Patch = Vec<(usize, usize, Value)>;
+
+const INVALID_RANK: &str = "These cards have missing or overlapping positions. Set distinct values in the board order field before reordering.";
+
+fn caption(label: &Value) -> Option<&str> {
+    label
+        .as_str()
+        .or_else(|| label["en"].as_str())
+        .or_else(|| label.as_object()?.values().find_map(Value::as_str))
+        .filter(|s| !s.is_empty())
+}
+
+fn mapped_title(column: &Value, id: &Value) -> Option<String> {
+    let mapping = ["cellAttributeTypes", "attributeTypes"]
+        .into_iter()
+        .map(|key| &column[key]["text"]["mapping"])
+        .find(|m| m.is_object())?;
+    let value = mapping["entries"].as_array()?.iter().find(|entry| entry["when"] == *id);
+    value.and_then(|entry| caption(&entry["value"])).or_else(|| caption(&mapping["default"])).map(str::to_owned)
+}
+
+fn column_value(raw: &Value, kind: &Value) -> Option<Value> {
+    let id = raw.get("id").unwrap_or(raw);
+    if id.is_null() || id.is_object() || id.is_array() {
+        return None;
+    }
+    match kind["type"].as_str() {
+        Some("enum") if !kind["values"].as_array()?.contains(id) => None,
+        Some("reference") => id.as_i64().map(Value::from),
+        Some("int") => id.as_i64().or_else(|| id.as_str()?.parse().ok()).map(Value::from),
+        Some("decimal") => id.as_f64().or_else(|| id.as_str()?.parse().ok()).filter(|v| v.is_finite()).map(Value::from),
+        Some("bool") => id.as_bool().or_else(|| id.as_str()?.parse().ok()).map(Value::from),
+        Some("array") => None,
+        _ => Some(id.clone()),
+    }
+}
+
+fn next_rank(before: Option<f64>, after: Option<f64>) -> Result<f64, &'static str> {
+    let rank = match (before, after) {
+        (None, None) => 0.,
+        (Some(n), None) => n + 1.,
+        (None, Some(n)) => n - 1.,
+        (Some(a), Some(b)) => a.midpoint(b),
+    };
+    if !rank.is_finite() || before.is_some_and(|n| n >= rank) || after.is_some_and(|n| n <= rank) {
+        return Err(INVALID_RANK);
+    }
+    Ok(rank)
+}
+
+impl Board {
+    fn get(model: &Model) -> Result<&Self, &'static str> {
+        model.board.get_or_init(|| Self::project(model)).as_ref().map_err(|e| *e)
+    }
+
+    fn project(model: &Model) -> Result<Self, &'static str> {
+        let group = model
+            .column_attrs
+            .iter()
+            .position(|attrs| attrs["board_group"] == true)
+            .ok_or("Choose a grouping field with the board_group attribute.")?;
+        let column = &model.column_info[group];
+        let kind = column["mainField"]["field"]
+            .get("fieldType")
+            .or_else(|| model.rows.first().map(|r| &r[group].kind).filter(|k| k.is_object()))
+            .unwrap_or(&column["valueType"]);
+        let order = model
+            .column_attrs
+            .iter()
+            .position(|attrs| attrs["board_order"] == true)
+            .filter(|&col| model.column_info[col]["valueType"]["type"] == "decimal");
+        let choices = model.attrs["board_columns"]
+            .as_array()
+            .or_else(|| (kind["type"] == "enum").then(|| kind["values"].as_array()).flatten())
+            .ok_or("Set board_columns to the list of values to display.")?;
+        let mut lanes = Vec::with_capacity(choices.len());
+        let mut groups = HashMap::with_capacity(choices.len());
+        for raw in choices {
+            let Some(value) = column_value(raw, kind) else { continue };
+            if groups.contains_key(&value) {
+                continue;
+            }
+            let title = caption(&raw["name"])
+                .map(str::to_owned)
+                .or_else(|| mapped_title(column, &value))
+                .or_else(|| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| value.to_string());
+            groups.insert(value.clone(), lanes.len());
+            lanes.push(Lane {
+                value,
+                title,
+                cards: Vec::new(),
+                height: 0.,
+            });
+        }
+        if lanes.is_empty() {
+            return Err("No board_columns match the grouping field.");
+        }
+        for (row, cells) in model.rows.iter().enumerate() {
+            if model.deleted(row) {
+                continue;
+            }
+            let raw = model.value(row, group);
+            let decimal = (kind["type"] == "decimal").then(|| raw.as_f64().map(Value::from)).flatten();
+            let Some(&index) = groups.get(decimal.as_ref().unwrap_or(raw)) else { continue };
+            let lane = &mut lanes[index];
+            if kind["type"] == "reference" && !cells[group].dirty && !cells[group].display.is_empty() && lane.title == raw.to_string() {
+                lane.title = cells[group].display.clone();
+            }
+            let mut link = None;
+            let mut lines = Vec::new();
+            for col in 0..cells.len() {
+                if !model.attr(row, col, "row_link").is_null() {
+                    link = Some(col);
+                }
+                let visible = model.attr(row, col, "visible").as_bool().unwrap_or(col != group && Some(col) != order);
+                if visible && model.attr(row, col, "control") != "buttons" {
+                    lines.push(col);
+                }
+            }
+            let rank = order.and_then(|col| model.value(row, col).as_f64());
+            let tools = model.can_delete(row) || model.is_new(row) || !model.row_actions[row].is_empty();
+            lane.height += (16. + 32. * lines.len() as f32 + if tools { 40. } else { 0. }).max(58.) + 8.;
+            lane.cards.push(Card { row, rank, lines, link, tools });
+        }
+        if order.is_some() {
+            for lane in &mut lanes {
+                lane.cards.sort_by(|a, b| a.rank.unwrap_or(0.).total_cmp(&b.rank.unwrap_or(0.)));
+            }
+        }
+        let width = &model.attrs["board_column_width"];
+        let width = width
+            .as_f64()
+            .or_else(|| width.as_str()?.parse().ok())
+            .filter(|v| (40. ..=32768.).contains(v))
+            .unwrap_or(300.) as f32;
+        Ok(Self {
+            group,
+            order,
+            lanes,
+            width,
+            generation: Arc::new(()),
+        })
+    }
+
+    fn create_defaults(&self, lane: &Lane) -> Result<Vec<(usize, Value)>, &'static str> {
+        let mut values = vec![(self.group, lane.value.clone())];
+        if let Some(order) = self.order {
+            let last = lane.cards.last().map(|c| c.rank.ok_or(INVALID_RANK)).transpose()?;
+            values.push((order, Value::from(next_rank(last, None)?)));
+        }
+        Ok(values)
+    }
+
+    fn create_link(&self, model: &Model, defaults: &[(usize, Value)]) -> Option<Value> {
+        let mut link = model.attrs["card_create_view"].clone();
+        let target = link.get("ref").unwrap_or(&link);
+        target["name"].as_str()?;
+        let mut values = link
+            .get("default_values")
+            .or_else(|| link.get("defaultValues"))
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        for (col, value) in defaults {
+            values[model.column_info[*col]["name"].as_str()?] = value.clone();
+        }
+        link["default_values"] = values;
+        if link.get("new").is_none() {
+            link["new"] = Value::Bool(true);
+        }
+        Some(link)
+    }
+
+    // The target index is a gap in the original lane. Exclude the source card when locating
+    // the neighbouring ranks; dropping immediately to either side of itself is a no-op.
+    fn move_card(&self, model: &Model, row: usize, lane: &Lane, gap: usize) -> Result<Patch, &'static str> {
+        let Some(cells) = model.rows.get(row).filter(|_| !model.deleted(row)) else {
+            return Ok(vec![]);
+        };
+        if model.attrs["soft_disabled"] == true || gap > lane.cards.len() {
+            return Ok(vec![]);
+        }
+        let mut patch = Vec::new();
+        let original = model.value(row, self.group);
+        if original != &lane.value && !(original.is_number() && original.as_f64() == lane.value.as_f64()) {
+            if !cells[self.group].editable {
+                return Err("The grouping field is read-only.");
+            }
+            patch.push((row, self.group, lane.value.clone()));
+        } else if lane.cards.get(gap).is_some_and(|c| c.row == row) || gap.checked_sub(1).is_some_and(|prev| lane.cards[prev].row == row) {
+            return Ok(vec![]);
+        }
+        if let Some(order) = self.order.filter(|&c| cells[c].editable) {
+            let (before, after) = lane.cards.split_at(gap);
+            let rank = |card: &Card| card.rank.ok_or(INVALID_RANK);
+            let prev = before.iter().rev().find(|c| c.row != row).map(rank).transpose()?;
+            let next = after.iter().find(|c| c.row != row).map(rank).transpose()?;
+            let position = next_rank(prev, next)?;
+            if model.value(row, order).as_f64() != Some(position) {
+                patch.push((row, order, Value::from(position)));
+            }
+        }
+        Ok(patch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data() -> Value {
+        let entity = json!({"schema":"crm","name":"deal"});
+        let stage = json!({"fieldType":{"type":"enum","values":["new","doing","done"]},"access":{"update":true}});
+        let rank = json!({"fieldType":{"type":"decimal"},"access":{"update":true}});
+        let rows: Vec<_> = [(1, "new", 4), (2, "doing", 1), (3, "new", 2)]
+            .into_iter()
+            .map(|(id, group, order)| {
+                json!({
+                    "domainId":0,"entityIds":{"0":{"id":id}},"mainId":id,
+                    "values":[{"value":group},{"value":order},{"value":format!("Deal {id}")}]
+                })
+            })
+            .collect();
+        json!({
+            "permissions":{"crm.deal":{"columnFields":{"stage":stage,"rank":rank}}},
+            "info":{"mainEntity":{"entity":entity,"forInsert":false},
+                "columns":[
+                    {"name":"stage","valueType":{"type":"string"},"mainField":{"name":"stage","field":stage},
+                        "cellAttributeTypes":{"text":{"mapping":{"entries":[{"when":"new","value":"New Leads"}]}}}},
+                    {"name":"rank","valueType":{"type":"decimal"},"mainField":{"name":"rank","field":rank}},
+                    {"name":"title","valueType":{"type":"string"}}
+                ],
+                "domains":{"0":{"stage":{"ref":{"entity":entity,"name":"stage"},"field":stage,"idColumn":0},
+                    "rank":{"ref":{"entity":entity,"name":"rank"},"field":rank,"idColumn":0}}}
+            },
+            "result":{"rows":rows,"attributes":{"type":"board","board_column_width":260,
+                "card_create_view":{"ref":{"schema":"crm","name":"deal_form"},"default_values":{"priority":"urgent"}}},
+                "columnAttributes":[{"board_group":true,"visible":false},{"board_order":true},{"row_link":{"ref":{"schema":"crm","name":"deal_form"}}}]
+            }
+        })
+    }
+
+    #[test]
+    fn declared_lanes_include_empty_groups_and_keep_hidden_keys_out_of_cards() {
+        let model = Model::parse(&data()).unwrap();
+        let board = Board::get(&model).unwrap();
+        assert_eq!(board.width, 260.);
+        assert_eq!(board.lanes[0].title, "New Leads");
+        let cards = &board.lanes[0].cards;
+        assert_eq!(cards.iter().map(|c| c.row).collect::<Vec<_>>(), [2, 0]);
+        assert_eq!(cards[0].lines, [2]);
+        assert_eq!(cards[0].link, Some(2));
+        assert!(board.lanes[2].cards.is_empty());
+        let defaults = board.create_defaults(&board.lanes[0]).unwrap();
+        let link = board.create_link(&model, &defaults).unwrap();
+        assert_eq!(link["default_values"], json!({"stage":"new","rank":5.0,"priority":"urgent"}));
+        assert_eq!(link["new"], true);
+    }
+
+    #[test]
+    fn drops_use_adjacent_ranks_and_never_patch_other_records() {
+        let model = Model::parse(&data()).unwrap();
+        let board = Board::get(&model).unwrap();
+        let lane = &board.lanes[0];
+        assert_eq!(board.move_card(&model, 1, lane, 1).unwrap(), [(1, 0, json!("new")), (1, 1, json!(3.0))]);
+        assert!(board.move_card(&model, 2, lane, 1).unwrap().is_empty());
+        assert_eq!(board.move_card(&model, 2, lane, 2).unwrap(), [(2, 1, json!(5.0))]);
+        assert_eq!(board.move_card(&model, 0, &board.lanes[2], 0).unwrap(), [(0, 0, json!("done")), (0, 1, json!(0.0))]);
+        assert!(!model.dirty());
+    }
+
+    #[test]
+    fn conflicting_orders_and_read_only_groups_are_not_implicitly_rewritten() {
+        let mut payload = data();
+        payload["result"]["rows"][0]["values"][1]["value"] = json!(2);
+        let model = Model::parse(&payload).unwrap();
+        let board = Board::get(&model).unwrap();
+        assert_eq!(board.move_card(&model, 1, &board.lanes[0], 1), Err(INVALID_RANK));
+        assert!(!model.dirty());
+        payload["permissions"]["crm.deal"]["columnFields"]["stage"]["access"]["update"] = json!(false);
+        let model = Model::parse(&payload).unwrap();
+        let board = Board::get(&model).unwrap();
+        assert!(board.move_card(&model, 1, &board.lanes[2], 0).is_err());
+    }
+
+    #[test]
+    fn reference_titles_use_declared_names_or_the_referenced_value() {
+        let mut payload = data();
+        payload["info"]["columns"][0]["mainField"]["field"]["fieldType"] = json!({"type":"reference","entity":{"schema":"crm","name":"stage"}});
+        payload["result"]["attributes"]["board_columns"] = json!([7,{"id":8,"name":"Approved"}]);
+        payload["result"]["rows"][0]["values"][0] = json!({"value":7,"pun":"Review"});
+        let model = Model::parse(&payload).unwrap();
+        let board = Board::get(&model).unwrap();
+        assert_eq!(board.lanes[0].title, "Review");
+        assert_eq!(board.lanes[1].title, "Approved");
+        assert_eq!(board.lanes[0].cards[0].row, 0);
+    }
+}
