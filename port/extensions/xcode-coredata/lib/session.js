@@ -1,7 +1,7 @@
 'use strict';
 // The editor of one `contents` file, without the vscode API: it reads the text, turns the page's messages into text edits and
 // sends the page only what changed (test/session.test.ts). `host` is { getText, getVersion, post, applyEdits, showError, openText,
-// ask, showUsages, run, info }.
+// ask, showUsages, run }.
 
 const { open, plain } = require('./model');
 const ops = require('./ops');
@@ -57,7 +57,7 @@ function createSession(host) {
 		}
 		sent = texts();
 		order = model.entities.map(entity => entity.name);
-		host.post({ type: 'init', schema: schema.publicSchema(), meta: meta(), order, versions: host.info?.(), diagnostics });
+		host.post({ type: 'init', schema: schema.publicSchema(), meta: meta(), order, diagnostics });
 		for (let i = 0; i < model.entities.length; i += CHUNK) {
 			host.post({ type: 'entities', entities: model.entities.slice(i, i + CHUNK) });
 		}

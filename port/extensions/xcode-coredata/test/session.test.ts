@@ -29,7 +29,6 @@ function setup(initial = simple, answer: string | null = 'Set Renaming ID') {
 		},
 		showUsages: async (usage: any) => void state.usages.push(usage),
 		run: async (command: string, version?: string) => void state.commands.push([command, version]),
-		info: () => ({ names: ['Simple.xcdatamodel'], current: 'Simple.xcdatamodel', active: 'Simple.xcdatamodel' }),
 	};
 	const session = createSession(host);
 	return { state, session };
