@@ -48,6 +48,27 @@ fn settled(outcome: Outcome) -> Result<Value, Value> {
     }
 }
 
+#[gpui::test]
+fn view_memory_forwards_the_focused_lldb_reference_only_while_stopped(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = stopped_session(cx, json!({ "supportsReadMemoryRequest": true }));
+    crate::workbench::islands::tests::set(&workbench, "rscode.design", json!("islands"), cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.commands.register("rscode.xcode.inspectMemory", |_, args, _, _| Outcome::Ready(Ok(Value::Array(args))));
+        let session = &mut wb.debug.sessions[0];
+        session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+        session.stop_threads(&json!({ "threadId": 1, "reason": "breakpoint" }));
+        assert!(!wb.can_inspect_lldb_memory("s"));
+        wb.debug.sessions[0].configuration["type"] = json!("lldb-dap");
+        assert!(!wb.can_inspect_lldb_memory("other"));
+        let variable = json!({ "sessionId": "s", "variable": { "name": "path", "memoryReference": "opaque:a/b c" } });
+        let response = wb.execute_command(VIEW_MEMORY_ID, vec![variable], window, cx);
+        assert_eq!(settled(response), Ok(json!([{ "sessionId": "s", "name": "path", "memoryReference": "opaque:a/b c" }])));
+        assert!(wb.debug.memory_resources.is_empty());
+        wb.debug.sessions[0].continue_threads(None);
+        assert!(!wb.can_inspect_lldb_memory("s"));
+    });
+}
+
 /// debugMemory.ts `stat`, `readFile` and `writeFile` over the adapter's `readMemory` and `writeMemory`.
 #[gpui::test]
 fn the_memory_provider_reads_and_writes_through_the_adapter(cx: &mut TestAppContext) {

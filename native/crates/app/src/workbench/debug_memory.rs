@@ -18,6 +18,7 @@ use crate::debug::session::State;
 
 pub(super) const VIEW_MEMORY_ID: &str = "workbench.debug.viewlet.action.viewMemory";
 const HEX_EDITOR_EXTENSION_ID: &str = "ms-vscode.hexeditor";
+const INSPECT_MEMORY_ID: &str = "rscode.xcode.inspectMemory";
 const HEX_EDITOR_EDITOR_ID: &str = "hexEditor.hexedit";
 
 /// The most bytes one read or write moves: the hex editor asks for 4 KB pages, a larger range comes from no adapter.
@@ -88,8 +89,18 @@ impl Workbench {
         self.commands.register(VIEW_MEMORY_ID, |workbench, args, window, cx| workbench.view_memory(args.first().unwrap_or(&Value::Null), window, cx));
     }
 
-    /// VIEW_MEMORY_ID on a Variables or hover row's `IVariablesContext`, or a Watch row's expression: the memory in the
-    /// hex editor beside the active group, once the extension is installed.
+    fn can_inspect_lldb_memory(&self, id: &str) -> bool {
+        self.islands_design() && self.workspace_trust.is_trusted()
+            && self.debug.focused_session().is_some_and(|session| {
+                session.id == id && !session.terminated && !session.no_debug()
+                    && matches!(session.session_type(), "lldb-dap" | "sweetpad-lldb")
+                    && session.capabilities["supportsReadMemoryRequest"] == true
+                    && session.state(self.debug.focus.thread) == State::Stopped
+            })
+            && self.commands.get(INSPECT_MEMORY_ID).is_some()
+    }
+
+    /// VIEW_MEMORY_ID accepts Variables, hover and Watch contexts. An installed Hex Editor always takes priority.
     fn view_memory(&mut self, arg: &Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let target = match arg["sessionId"].as_str() {
             Some(session_id) => arg["variable"]["memoryReference"].as_str().map(|reference| (session_id.to_owned(), reference.to_owned())),
@@ -102,8 +113,14 @@ impl Workbench {
             }
         };
         let Some((session_id, memory_reference)) = target.filter(|(session_id, reference)| !session_id.is_empty() && !reference.is_empty()) else { return Outcome::done() };
+        let installed = self.extensions.iter().any(|extension| extension.id.eq_ignore_ascii_case(HEX_EDITOR_EXTENSION_ID));
+        if !installed && self.can_inspect_lldb_memory(&session_id) {
+            let name = arg["variable"]["name"].as_str().or_else(|| arg["name"].as_str()).unwrap_or("Memory");
+            let target = json!({ "sessionId": session_id, "memoryReference": memory_reference, "name": name });
+            return self.execute_command(INSPECT_MEMORY_ID, vec![target], window, cx);
+        }
         let resource = memory_uri(&session_id, &memory_reference);
-        if self.extensions.iter().any(|extension| extension.id.eq_ignore_ascii_case(HEX_EDITOR_EXTENSION_ID)) {
+        if installed {
             return self.open_memory(resource, window, cx);
         }
         // `tryInstallHexEditor`: the install shows its own errors, a refused prompt opens nothing.
