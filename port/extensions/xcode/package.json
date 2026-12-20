@@ -19,7 +19,8 @@
 		"onCustomEditor:rscode.crashReport",
 		"onCommand:rscode.xcode.newProject",
 		"onCommand:rscode.xcode.monitorApp",
-		"onCommand:rscode.xcode.inspectMemory",
+		"onDebugResolve:lldb-dap",
+		"onDebugResolve:sweetpad-lldb",
 		"onCommand:rscode.xcode.selectVersion"
 	],
 	"enabledApiProposals": [
