@@ -147,3 +147,25 @@ test('the test navigator surfaces a failed parameter’s source in the test and 
 	expect(result.messages).toEqual([failure]);
 	expect(result.arguments[0].messages).toEqual([failure]);
 });
+
+test('the test navigator opens a repeated test name in the correct suite or Swift extension', () => {
+	const text = [
+		'import Testing',
+		'// @Test func check() {}',
+		'@Suite struct Left {',
+		'  @Suite struct Nested {',
+		'    @Test func check() {}',
+		'  }',
+		'}',
+		'@Suite struct Right {',
+		'  @Suite struct Nested { let title = "}" }',
+		'}',
+		'extension Right.Nested {',
+		'  @Test func check() {}',
+		'}',
+		'@Test func check() {}',
+	].join('\n');
+	const ids = ['Tests/Left/Nested/check()', 'Tests/Right/Nested', 'Tests/Right/Nested/check()', 'Tests/check()'];
+	const locations = t.locate([{ path: '/p/Tests.swift', text }], ids);
+	expect(ids.map(id => locations[id]?.line)).toEqual([5, 9, 12, 14]);
+});

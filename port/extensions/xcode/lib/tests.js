@@ -175,26 +175,45 @@ function splitEqualFailure(text) {
 	return { actual: unquote(match[1]), expected: unquote(match[2]) };
 }
 
-// Where each id is declared, by a text search: the enumeration carries no locations. `sources` are { path, text }.
+// The enumeration carries no locations. Index Swift declarations once per file, using the
+// enclosing type names to distinguish identical function names in nested suites.
 function locate(sources, ids) {
-	const found = {};
-	const lineOf = (text, index) => text.slice(0, index).split('\n').length;
-	const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const wanted = new Map();
 	for (const id of ids) {
-		const path = id.split('/').slice(1);
-		if (!path.length) continue;
-		const test = path.at(-1).includes('(') ? path.pop() : undefined;
-		const group = path.at(-1)?.split('.').at(-1);
-		const pattern = test ? new RegExp(`\\bfunc\\s+${escape(test.replace(/\(.*$/, ''))}\\s*[(<]`) : new RegExp(`\\b(?:class|struct|actor|enum|extension)\\s+${escape(group)}\\b`);
-		for (const source of sources) {
-			const match = pattern.exec(source.text);
-			if (match && (!test || !group || source.text.includes(group))) {
-				found[id] = { path: source.path, line: lineOf(source.text, match.index) };
-				break;
+		const slash = id.indexOf('/');
+		if (slash < 0) continue;
+		const key = id.slice(slash + 1).replace(/\(.*$/, '()').replaceAll('.', '/');
+		if (!wanted.has(key)) wanted.set(key, []);
+		wanted.get(key).push(id);
+	}
+
+	const found = {};
+	const extensions = {};
+	// Skip comments and strings before counting braces. An unnamed scope is a function or closure.
+	const tokens = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|[{}\n]|\b(class(?!\s+func\b)|struct|actor|enum|extension|func)\s+([^\s(:<>,{};]+)/gu;
+	for (const { path, text } of sources) {
+		const scopes = [''];
+		let line = 1, pending;
+		for (const [token, kind, name] of text.matchAll(tokens)) {
+			if (token === '{') {
+				scopes.push(pending);
+				pending = undefined;
+			} else if (token === '}') {
+				if (scopes.length > 1) scopes.pop();
+				pending = undefined;
+			} else if (kind && scopes.at(-1) !== undefined) {
+				const key = scopes.at(-1) + name.replaceAll('\x60', '').replaceAll('.', '/') + (kind === 'func' ? '()' : '');
+				pending = kind === 'func' ? undefined : key + '/';
+				const declarations = kind === 'extension' ? extensions : found;
+				for (const id of wanted.get(key) ?? []) {
+					if (!declarations[id] || path.includes('/' + id.split('/')[0] + '/')) declarations[id] = { path, line };
+				}
 			}
+			if (token === '\n') line++;
+			else if (token.includes('\n')) line += token.split('\n').length - 1;
 		}
 	}
-	return found;
+	return { ...extensions, ...found };
 }
 
 module.exports = { showTestPlansArgs, parseTestPlans, enumerateArgs, buildForTestingArgs, parseEnumeration, flatten, itemsFromResults, onlyTestingArgs, testArgs, resultArgs, normalizeResult, parseResults, splitEqualFailure, locate };
