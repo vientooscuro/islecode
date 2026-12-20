@@ -26,28 +26,38 @@ async function reopen(ext: 'storyboard' | 'xib', text: string, ids: string[]) {
 	const result = await capture('xcrun', ['ibtool', '--errors', '--warnings', '--notices', '--write', output, '--compile', compiled, file]);
 	expect(result.code, result.stdout + result.stderr).toBe(0);
 	expect(existsSync(compiled)).toBeTrue();
-	expect(readReport(result.stdout)).toEqual({ issues: [] });
+	const report = readReport(result.stdout);
 	const doc = openDocument(readFileSync(output, 'utf8'));
 	for (const id of ids) {
 		const view = doc.objects.get(id);
 		expect(effectiveEntry(view, {}).installed).toBeFalse();
 		expect(effectiveEntry(view, { widthClass: 'regular' }).installed).toBeTrue();
 	}
-	return doc;
+	return { doc, report };
 }
 
-test.skipIf(!hasIbtool)('ibtool keeps both masks after duplicating and embedding Storyboard subviews', async () => {
-	let text = fixture('Main.storyboard');
-	const { id, edits } = addObject(openDocument(text), 'Hvw-01-abc', 'label', { x: 34, y: 323 });
-	text = mask(applyEdits(text, edits), id);
-	const original = openDocument(text);
-	text = applyEdits(text, duplicate(original, id));
-	const next = openDocument(text);
-	const copy = [...next.objects.keys()].find(key => !original.objects.has(key))!;
-	text = applyEdits(text, embed(next, [id, copy], 'stackView'));
-	const saved = await reopen('storyboard', text, [id, copy]);
-	expect(saved.objects.get(id)?.parent?.tag).toBe('stackView');
-}, 30000);
+for (const kind of ['view', 'stackView']) {
+	test.skipIf(!hasIbtool)(`ibtool keeps both masks after duplicating and embedding Storyboard subviews in a ${kind}`, async () => {
+		let text = fixture('Main.storyboard');
+		const { id, edits } = addObject(openDocument(text), 'Hvw-01-abc', 'label', { x: 34, y: 323 });
+		text = mask(applyEdits(text, edits), id);
+		const original = openDocument(text);
+		text = applyEdits(text, duplicate(original, id));
+		const next = openDocument(text);
+		const copy = [...next.objects.keys()].find(key => !original.objects.has(key))!;
+		text = applyEdits(text, embed(next, [id, copy], kind));
+		const { doc, report } = await reopen('storyboard', text, [id, copy]);
+		const parent = doc.objects.get(id)?.parent;
+		expect(parent?.tag).toBe(kind);
+		// IB recommends Hidden for arranged subviews, but retains the user's Installed settings.
+		if (kind === 'stackView' && report.issues.length) {
+			expect(report.issues).toHaveLength(1);
+			expect(report.issues[0]).toMatchObject({
+				severity: 'notice', type: 'IBIssueTypeDiscouragedConfiguration', objects: [parent?.id],
+			});
+		} else expect(report).toEqual({ issues: [] });
+	}, 30000);
+}
 
 test.skipIf(!hasIbtool)('ibtool reopens a moved XIB subview after deleting a masked constraint', async () => {
 	let text = fixture('Cell.xib').replace('<constraints>', '<constraints><constraint firstItem="Xlb-01-def" firstAttribute="width" constant="288" id="Old-aa-001"/>');
@@ -58,7 +68,8 @@ test.skipIf(!hasIbtool)('ibtool reopens a moved XIB subview after deleting a mas
 	const item = addObject(openDocument(text), 'Xvw-01-abc', 'label');
 	text = mask(applyEdits(text, item.edits), item.id);
 	text = applyEdits(text, moveTo(openDocument(text), item.id, parent.id));
-	const saved = await reopen('xib', text, [item.id]);
+	const { doc: saved, report } = await reopen('xib', text, [item.id]);
+	expect(report).toEqual({ issues: [] });
 	expect(saved.objects.get(item.id)?.parent?.id).toBe(parent.id);
 	expect(saved.text).not.toContain('Old-aa-001');
 }, 30000);
