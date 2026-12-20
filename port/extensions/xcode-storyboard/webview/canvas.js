@@ -136,7 +136,7 @@
 			}
 		}
 
-		const controls = globalThis.StoryboardControls({ h, asset, colorOf, fontStyle, accent: TINT, label: LABEL, isDark: () => dark });
+		const controls = globalThis.StoryboardControls({ h, asset, colorOf, fontStyle, embeddedView, accent: TINT, label: LABEL, isDark: () => dark });
 
 		function paintContent(div, node, d, w, hgt) {
 			const text = h('div', { class: 'cv-t' });
@@ -320,11 +320,20 @@
 			return [x, y, w, hh];
 		}
 
+		function embeddedView(parent, slot) {
+			const child = parent.children?.find(v => v.slot === slot && v.frame && !v.excluded);
+			if (!child) return;
+			const [, , width, height] = child.frame;
+			const view = buildNode({ ...child, managed: true }, [0, 0, width, height]);
+			view.classList.add('cv-embedded');
+			return view;
+		}
+
 		function buildNode(node, frame, frames, parentOrig, parentSize, top = 0) {
 			let [x, y, w, hgt] = frame;
 			const d = node.draw ?? {};
-			if (!frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
-			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
+			if (!node.managed && !frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
+			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' || node.tag === 'collectionView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
 			if (d.hidden || node.excluded) div.style.display = 'none';
 			if (d.disabled || d.alpha !== undefined) div.style.opacity = String((d.alpha ?? 1) * (d.disabled ? 0.45 : 1));
 			if (d.bg) div.style.background = colorOf(d.bg);
@@ -333,7 +342,9 @@
 			if (d.cell) div.style.background ||= dark ? '#1c1c1e' : '#fff';
 			paintContent(div, node, d, w, hgt);
 			if (node.managed) div.dataset.managed = 'true';
-			const children = node.tag === 'tableView' ? globalThis.StoryboardLayout.tableRows(node, w, top, mode === 'frames') : node.children;
+			let children = node.children;
+			if (node.tag === 'tableView') children = globalThis.StoryboardLayout.tableRows(node, w, top, mode === 'frames');
+			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, top);
 			for (const child of children) {
 				const rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
 				if (rect && !child.excluded) div.append(buildNode(child, rect, child.managed ? undefined : frames, node.frame.slice(2), [w, hgt]));

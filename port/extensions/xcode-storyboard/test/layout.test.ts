@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { layout, tableRows } from '../webview/layout.js';
+import { layout, tableRows, collectionRows } from '../webview/layout.js';
 import { openDocument } from '../lib/model.js';
 import { sceneOutline } from '../lib/outline.js';
 
@@ -81,4 +81,39 @@ test('table rows follow section order and the safe area even when the saved cell
 	expect(cells[1].frame[1]).toBe(cells[0].frame[1] + 44);
 	expect(cells[2].frame[1]).toBeGreaterThan(cells[1].frame[1] + 44);
 	expect(first.children[0].frame).toEqual([0, 0, 320, 44]);
+});
+
+test('custom table views bound the rows regardless of XML insertion order', () => {
+	const header = { ...make('h', [0, 0, 320, 30]), slot: 'tableHeaderView' };
+	const footer = { ...make('f', [0, 0, 320, 20]), slot: 'tableFooterView' };
+	const cell = { ...make('c', [0, 0, 320, 44]), tag: 'tableViewCell' };
+	const table = make('table', [0, 0, 320, 600], [cell, footer, header]);
+	const rows = tableRows(table, 340, 60);
+	expect(rows.map((r: any) => [r.id, r.frame])).toEqual([['h', [0,60,340,30]], ['c', [0,90,340,44]], ['f', [0,134,340,20]]]);
+	expect(tableRows(table, 340, 60, true).map((r: any) => r.frame)).toEqual([cell.frame, footer.frame, header.frame]);
+});
+
+test('collection flow projects both axes, background, supplementary views and insets from the document', () => {
+	const frame = '<rect key="frame" x="0" y="0" width="50" height="45"/>';
+	const xml = `<document targetRuntime="iOS.CocoaTouch"><objects><collectionView id="collection">${frame}
+		<view key="backgroundView" id="bg">${frame}</view>
+		<collectionViewFlowLayout key="collectionViewLayout" minimumLineSpacing="12" minimumInteritemSpacing="5" id="flow">
+			<size key="itemSize" width="85" height="44"/>
+			<inset key="sectionInset" minX="8" maxX="10" minY="4" maxY="6"/>
+			<size key="headerReferenceSize" width="24" height="30"/>
+			<size key="footerReferenceSize" width="16" height="22"/>
+		</collectionViewFlowLayout>
+		<cells>${['a','b','c'].map(id => `<collectionViewCell id="${id}">${frame}</collectionViewCell>`).join('')}</cells>
+		<collectionReusableView key="sectionHeaderView" id="header">${frame}</collectionReusableView>
+		<collectionReusableView key="sectionFooterView" id="footer">${frame}</collectionReusableView>
+		</collectionView></objects></document>`;
+	const frames = (input: string) => {
+		const doc = openDocument(input);
+		const node = sceneOutline(doc, { id: 'scene', objects: doc.topLevel, xib: true }).objects[0];
+		return Object.fromEntries(collectionRows(node, 200, 120, 6).map((r: any) => [r.id, r.frame]));
+	};
+	expect(frames(xml)).toMatchObject({ bg: [0,0,200,120], header: [0,6,200,30], a: [8,40,85,44], b: [105,40,85,44], c: [8,96,85,44], footer: [0,146,200,22] });
+	expect(frames(xml.replace('id="flow"', 'id="flow" scrollDirection="horizontal"'))).toMatchObject({
+		header: [0,6,24,114], a: [32,10,85,44], b: [32,70,85,44], c: [129,10,85,44], footer: [224,6,16,114],
+	});
 });

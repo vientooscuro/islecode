@@ -179,6 +179,22 @@ function drawOf(entry) {
 			set('distribution', attr(el, 'distribution'));
 			set('alignment', attr(el, 'alignment'));
 			break;
+		case 'collectionView': {
+			const flow = keyed(el, 'collectionViewLayout');
+			if (flow?.name !== 'collectionViewFlowLayout') break;
+			const size = key => {
+				const value = keyed(flow, key);
+				return value && [num(value, 'width'), num(value, 'height')];
+			};
+			const inset = keyed(flow, 'sectionInset');
+			d.flow = {
+				horizontal: attr(flow, 'scrollDirection') === 'horizontal',
+				spacing: num(flow, 'minimumInteritemSpacing'), line: num(flow, 'minimumLineSpacing'),
+				item: size('itemSize'), header: size('headerReferenceSize'), footer: size('footerReferenceSize'),
+				inset: inset && ['minX', 'minY', 'maxX', 'maxY'].map(axis => num(inset, axis) ?? 0),
+			};
+			break;
+		}
 		case 'tableView':
 			set('style', attr(el, 'style'));
 			set('rowHeight', num(el, 'rowHeight'));

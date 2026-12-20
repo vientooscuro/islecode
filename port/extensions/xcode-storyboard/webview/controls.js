@@ -1,6 +1,6 @@
 'use strict';
 // Design-time UIKit controls. These are selectable illustrations, not live pickers or search inputs.
-globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark, fontStyle }) {
+globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark, fontStyle, embeddedView }) {
 	const systemTitles = {
 		add: '+', edit: 'Edit', done: 'Done', cancel: 'Cancel', save: 'Save', close: '×', play: '▶', pause: 'Ⅱ', stop: '■',
 		refresh: '↻', reply: '↩', undo: '↶', redo: '↷', rewind: '◀◀', fastForward: '▶▶', more: '•••',
@@ -17,6 +17,8 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 		if (d.disabled) style.opacity = '0.45';
 		if (d.hidden) style.display = 'none';
 		if (d.style === 'done') style.fontWeight = '600';
+		const custom = !tab && embeddedView(item, 'customView');
+		if (custom) return h('span', { class: 'cv-v cv-item', style, 'data-managed': 'true', 'data-id': item.id }, custom);
 		const image = asset(selected && d.selectedImage ? d.selectedImage : d, true);
 		const title = space ? '' : itemTitle(d);
 		const badge = d.badge && h('span', { class: 'cv-badge', text: d.badge, style: { backgroundColor: colorOf(d.badgeColor, '#ff3b30') } });
@@ -40,7 +42,8 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				textShadow: style?.shadow ? `${style.x ?? 0}px ${style.y ?? 0}px ${colorOf(style.shadow)}` : '',
 			} });
 		if (d.prompted) div.append(h('span', { class: 'cv-nav-prompt', text: item.draw?.prompt ?? '' }));
-		div.append(side(left), d.showLarge ? h('span', {}) : title(d.titleStyle, false), side(right));
+		const center = embeddedView(item, 'titleView') ?? (d.showLarge ? h('span', {}) : title(d.titleStyle, false));
+		div.append(side(left), center, side(right));
 		if (d.showLarge) div.append(title(d.largeStyle, true));
 	}
 

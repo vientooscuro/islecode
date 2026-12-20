@@ -235,8 +235,15 @@
 			rows.push({ id: section.id, tag: 'tableCaption', draw: { text, footer }, managed: true, frame: [inset, y, available, 32], children: [] });
 			y += 32;
 		}
+		function supplement(slot) {
+			const view = table.children.find(v => v.slot === slot && v.frame && !v.excluded);
+			if (!view || saved) return;
+			rows.push({ ...view, managed: true, frame: [0, y, width, view.frame[3]] });
+			y += view.frame[3];
+		}
+		supplement('tableHeaderView');
 		for (const child of table.children) {
-			if (child.excluded) continue;
+			if (child.excluded || (!saved && ['tableHeaderView', 'tableFooterView'].includes(child.slot))) continue;
 			if (child.tag === 'tableViewSection') {
 				y += 16;
 				caption(child, child.draw?.header, false);
@@ -245,9 +252,61 @@
 			} else if (child.tag === 'tableViewCell') cell(child);
 			else rows.push(child);
 		}
+		supplement('tableFooterView');
 		return rows;
 	}
 
-	if (typeof module !== 'undefined') module.exports = { layout, tableRows };
-	else globalThis.StoryboardLayout = { layout, tableRows };
+	// Show one instance of each prototype. A real data source can supply different cells and sections.
+	function collectionRows(collection, width, height, top = 0) {
+		const flow = collection.draw?.flow;
+		if (!flow) return collection.children;
+		const rows = [];
+		const visible = collection.children.filter(child => child.frame && !child.excluded);
+		const slot = key => visible.find(child => child.slot === key);
+		const background = slot('backgroundView');
+		if (background) rows.push({ ...background, managed: true, frame: [0, 0, width, height] });
+		const across = flow.horizontal ? 1 : 0, along = 1 - across;
+		const span = flow.horizontal ? height - top : width;
+		const inset = flow.inset ?? [0, 0, 0, 0];
+		const available = span - inset[across] - inset[across + 2];
+		let offset = 0;
+		const add = (node, start, length, depth) => {
+			const frame = flow.horizontal ? [offset, top + start, depth, length] : [start, top + offset, length, depth];
+			rows.push({ ...node, managed: true, frame });
+		};
+		function boundary(node, size) {
+			if (!node) return;
+			const depth = size?.[along] ?? node.frame[along + 2];
+			if (!(depth > 0)) return;
+			add(node, 0, span, depth);
+			offset += depth;
+		}
+		boundary(slot('sectionHeaderView'), flow.header);
+		offset += inset[along];
+		const cells = visible.filter(child => child.tag === 'collectionViewCell');
+		if (cells.length) {
+			const dimension = axis => {
+				const length = flow.item?.[axis];
+				return Number.isFinite(length) && length > 0 ? length : Math.max(1, cells[0].frame[axis + 2]);
+			};
+			const length = dimension(across), depth = dimension(along);
+			const gap = Math.max(0, flow.spacing ?? 10);
+			const count = Math.max(1, Math.floor((available + gap) / (length + gap)));
+			const step = count > 1 ? (available - length) / (count - 1) : length;
+			for (const [index, cell] of cells.entries()) {
+				if (index && index % count === 0) offset += depth + (flow.line ?? 10);
+				add(cell, inset[across] + step * (index % count), length, depth);
+			}
+			offset += depth;
+		}
+		offset += inset[along + 2];
+		boundary(slot('sectionFooterView'), flow.footer);
+		for (const child of visible) {
+			if (!['backgroundView', 'sectionHeaderView', 'sectionFooterView'].includes(child.slot) && child.tag !== 'collectionViewCell') rows.push(child);
+		}
+		return rows;
+	}
+
+	if (typeof module !== 'undefined') module.exports = { layout, tableRows, collectionRows };
+	else globalThis.StoryboardLayout = { layout, tableRows, collectionRows };
 })();

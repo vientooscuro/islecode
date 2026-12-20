@@ -111,6 +111,7 @@ function sceneOutline(doc, scene, traits) {
 		return {
 			id: entry.id,
 			tag: entry.tag,
+			slot: entry.kind === 'view' ? attr(entry.el, 'key') : undefined,
 			parent: entry.parent?.id,
 			excluded: !entry.installed || undefined,
 			guide: entry.kind === 'guide' ? attr(entry.el, 'key') : undefined,

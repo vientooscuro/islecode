@@ -385,3 +385,32 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('custom navigation titles and bar button contents are selectable on the simulated bar', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-bar-views-'));
+	try {
+		const fixture = join(folder, 'Title.storyboard');
+		const text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8').replace('title="Home" id="Nvi-01-wxy"/>', `title="Home" id="Nvi-01-wxy">
+			<label key="titleView" text="Featured" id="Lbl-01-ttl"><rect key="frame" x="0" y="0" width="112" height="24"/></label>
+			<barButtonItem key="rightBarButtonItem" title="Done" id="Rgt-01-btn">
+				<label key="customView" text="Finish" id="Lbl-02-cst"><rect key="frame" x="0" y="0" width="60" height="24"/></label>
+			</barButtonItem>
+		</navigationItem><simulatedNavigationBarMetrics key="simulatedTopBarMetrics"/>`);
+		writeFileSync(fixture, text);
+		const file = await build(fixture, folder, 'light', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const bar = document.querySelector('[data-scene="Hsc-02-def"] .cv-nav');
+	const result = ['Lbl-01-ttl','Lbl-02-cst'].map(id => {
+		const label = bar?.querySelector('[data-id="' + id + '"]');
+		return [label?.textContent, label?.getBoundingClientRect().width > 0, label?.dataset.managed];
+	});
+	document.title = JSON.stringify(result);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1280,820', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([['Featured', true, 'true'], ['Finish', true, 'true']]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
