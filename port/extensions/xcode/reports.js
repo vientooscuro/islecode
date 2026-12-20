@@ -44,21 +44,30 @@ const command = (id, title, ...args) => ({ command: 'rscode.xcode.' + id, title,
 const build = () => node('build', 'Build', 'Compile the Active Scheme', 'tools', undefined, command('build', 'Build'));
 const filterButton = label => node('filter', label, 'Change Filter', 'filter', undefined, command('filterIssues', 'Filter Issues'));
 
+function shortTime(date, today) {
+	const day = date.toDateString() === today ? 'Today' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+	const pad = number => String(number).padStart(2, '0');
+	return `${day}, ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function reportNodes(entries) {
 	if (!entries.length) return [
 		node('empty', 'No Local Reports Yet', '', 'history'), build(),
 		node('test', 'Run Tests', 'Build and Test the Active Scheme', 'beaker', undefined, command('test', 'Run Tests')),
 	];
 	const groups = new Map();
+	const today = new Date().toDateString();
 	for (const { info } of entries) {
 		const key = JSON.stringify([info.project, info.scheme]);
-		if (!groups.has(key)) groups.set(key, node('group-' + key, info.project, info.scheme, 'project', 'xcodeReportGroup', undefined, []));
+		const scheme = info.project === info.scheme ? '' : info.scheme;
+		if (!groups.has(key)) groups.set(key, node('group-' + key, info.project, scheme, 'project', 'xcodeReportGroup', undefined, []));
 		const status = info.status[0].toUpperCase() + info.status.slice(1);
-		const time = new Date(info.started).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
-		const duration = info.finished ? ` · ${((info.finished - info.started) / 1000).toFixed(1)} s` : '';
-		const report = node(`report-${info.id}`, info.action, `${status} · ${time}${duration}`, ICONS[info.status],
+		const date = new Date(info.started);
+		const duration = info.finished ? ` · ${((info.finished - info.started) / 1000).toFixed(1)}s` : '';
+		const report = node(`report-${info.id}`, info.action, `${status} · ${shortTime(date, today)}${duration}`, ICONS[info.status],
 			'xcodeReport.' + info.status, command('openReport', 'Open Build Report', info.id));
-		report.item.tooltip = [report.item.tooltip, info.configuration, info.destination].filter(Boolean).join(' · ');
+		const timestamp = date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+		report.item.tooltip = [info.action, status, timestamp + duration, info.configuration, info.destination].filter(Boolean).join(' · ');
 		groups.get(key).children.push(report);
 	}
 	return [...groups.values()];
@@ -70,7 +79,7 @@ function issueNodes(issues, filter, running) {
 	const groups = new Map();
 	for (const [id, issue] of issues) {
 		if (filter.severity && issue.severity !== filter.severity || filter.owner && !issue[filter.owner]) continue;
-		const key = JSON.stringify([issue.project, issue.target]);
+		const key = JSON.stringify([issue.project, issue.target === issue.project ? undefined : issue.target]);
 		if (!groups.has(key)) groups.set(key, { issue, errors: 0, warnings: 0, children: [] });
 		const group = groups.get(key);
 		if (issue.severity === 'error') group.errors++;
@@ -79,7 +88,7 @@ function issueNodes(issues, filter, running) {
 			command('openIssue', issue.source ? 'Go to Source' : 'Show in Build Report', id)));
 	}
 	for (const [key, { issue, errors, warnings, children }] of groups) {
-		const label = [issue.project, issue.target].filter(Boolean).join(' › ');
+		const label = issue.project === issue.target ? issue.project : [issue.project, issue.target].filter(Boolean).join(' › ');
 		const counts = [errors ? `${errors} Error${errors === 1 ? '' : 's'}` : '', warnings ? `${warnings} Warning${warnings === 1 ? '' : 's'}` : ''].filter(Boolean);
 		nodes.push(node('target-' + key, label, counts.join(', '), 'project', 'xcodeIssueGroup.' + (errors ? 'error' : 'warning'), undefined, children));
 	}

@@ -15,6 +15,21 @@
 		local: 'M2 3h12v8H2zM8 11v2m-3 1h6', cancel: 'M4 4h8v8H4z',
 		source: 'M4 12 12 4M5 4h7v7', collapse: 'M3 2h9v10H3zM6 14h8V5M5 7h5',
 		expand: 'M3 2h9v10H3zM6 14h8V5M5 7h5m-2.5-2.5v5',
+		plan: 'M6 1.5h4v4H6zM8 5.5V8M4 10v-2h8v2M2 10h4v4H2zM10 10h4v4h-4z',
+		folder: 'M1.5 3.5h5l1.5 2h6.5v7h-13zM1.5 7h13',
+		file: 'M3 1.5h6l4 4v9H3zM9 1.5v4h4M5.5 8.5h5m-5 3h3',
+		compile: 'M5 4.5 1.5 8 5 11.5M11 4.5 14.5 8 11 11.5M9.5 2.5l-3 11',
+		module: 'M2 2h5v5H2zM10 2h4v5h-4zM2 10h5v4H2zM10 10h4v4h-4z',
+		package: 'M1.5 3h13v3h-13zM3 6v7.5h10V6M6.5 9h3',
+		link: 'm6 10 4-4M4 7 2.5 8.5a3.5 3.5 0 0 0 5 5L9 12M7 4l1.5-1.5a3.5 3.5 0 1 1 5 5L12 9',
+		sign: 'M3 7h10v7H3zM5 7V5a3 3 0 0 1 6 0v2M8 10v1.5',
+		assets: 'M1.5 2.5h13v11h-13zM2 12l4-4 2.5 2.5 2.5-3 3 3.5M5 5.5h.5',
+		script: 'M1.5 2.5h13v11h-13zM4 5.5 6.5 8 4 10.5M8.5 10.5H12',
+		copy: 'M6 6h8v8H6zM3.5 10H2V2h8v1.5',
+		test: 'M5.5 2h5M7 2v5l-4 6.5h10L9 7V2M5 10h6',
+		timer: 'M14 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0ZM8 4.5V8l2.5 1.5',
+		error: 'M15.25 8a7.25 7.25 0 1 1-14.5 0 7.25 7.25 0 0 1 14.5 0Z',
+		warning: 'M6.9 2.2a1.25 1.25 0 0 1 2.2 0l6 10.4a1.2 1.2 0 0 1-1.1 1.8H2a1.2 1.2 0 0 1-1.1-1.8Z',
 	};
 	function node(tag, className, value = '', role) {
 		const el = document.createElement(tag);
@@ -34,11 +49,22 @@
 		svg.append(path);
 		return svg;
 	}
-	function symbol(status) {
-		const mark = node('span', 'symbol ' + (status ?? 'step'),
-			({ succeeded: '✓', passed: '✓', error: '×', failed: '×', warning: '!', cancelled: '–', skipped: '–', delegated: '↗' })[status]);
-		if (status) mark.setAttribute('aria-label', labels[status]);
-		else mark.setAttribute('aria-hidden', 'true');
+	function symbol(status, kind) {
+		if (!status) return icon(kind ?? 'plan');
+		if (status === 'error' || status === 'failed' || status === 'warning') {
+			const warning = status === 'warning';
+			const mark = icon(warning ? 'warning' : 'error');
+			const center = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+			center.setAttribute('d', warning ? 'M8 6v3.2M8 11.6v.15' : 'M5.6 5.6l4.8 4.8m0-4.8-4.8 4.8');
+			mark.append(center);
+			mark.removeAttribute('aria-hidden');
+			mark.setAttribute('role', 'img');
+			mark.setAttribute('aria-label', labels[status]);
+			return mark;
+		}
+		const mark = node('span', 'symbol ' + status,
+			({ succeeded: '✓', passed: '✓', cancelled: '–', skipped: '–', delegated: '↗' })[status]);
+		mark.setAttribute('aria-label', labels[status]);
 		return mark;
 	}
 	function button(name, hint, click, title = '') {
@@ -213,7 +239,8 @@
 		header.setAttribute('aria-level', '1');
 		body.setAttribute('aria-labelledby', header.id);
 		const name = group.target ? `Build Target ${group.target}` : report.action;
-		const context = [group.project, group.attempt > 1 ? `Attempt ${group.attempt}` : ''].filter(Boolean).join(' · ');
+		const project = group.project === group.target ? '' : group.project;
+		const context = [project, group.attempt > 1 ? `Attempt ${group.attempt}` : ''].filter(Boolean).join(' · ');
 		group.summary = node('span', 'summary');
 		header.append(icon('toggle'), icon('target'), node('strong', 'name', name), node('span', 'context', context), group.summary);
 		collapse(group, collapsed.has(group.index));
@@ -232,7 +259,8 @@
 		const label = node('span', 'message', row.text);
 		const at = query ? row.text.toLowerCase().indexOf(query) : -1;
 		if (at !== -1) label.replaceChildren(row.text.slice(0, at), node('mark', '', row.text.slice(at, at + query.length)), row.text.slice(at + query.length));
-		item.append(symbol(row.severity ?? row.status), label);
+		else if (row.detailAt) label.replaceChildren(row.text.slice(0, row.detailAt), node('strong', 'detail', row.text.slice(row.detailAt)));
+		item.append(symbol(row.severity ?? row.status, row.kind), label);
 		if (row.location) {
 			item.dataset.source = row.id;
 			item.title = 'Go to ' + row.location;
@@ -323,7 +351,8 @@
 		if (!same) {
 			collapsed = new Set(restore ? saved.collapsed : []);
 			const time = new Date(report.started).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
-			const trail = { local: 'Local', project: report.project, scheme: report.scheme, action: report.action,
+			const scheme = report.scheme === report.project ? '' : report.scheme;
+			const trail = { local: 'Local', project: report.project, scheme, action: report.action,
 				configuration: report.configuration, destination: report.destination, time };
 			crumbs.replaceChildren(icon('local'));
 			crumbs.title = Object.values(trail).filter(Boolean).join(' › ');
