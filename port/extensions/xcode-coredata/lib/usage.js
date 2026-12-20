@@ -20,7 +20,7 @@ function findUsages(files, target) {
 	const propertyPatterns = property === undefined ? [] : [new RegExp(`(?<![A-Za-z0-9_])${property.replace(/[^\w]/g, '')}(?![A-Za-z0-9_])`)];
 	for (const file of files) {
 		// A property name alone is common: it counts in a file that also mentions the entity or its class.
-		if (property !== undefined && !wordPattern(target.entity).test(file.text) && !wordPattern(className).test(file.text) && !new RegExp(`["'#.]${property.replace(/[^\w]/g, '')}\\b`).test(file.text)) {
+		if (property !== undefined && !wordPattern(target.entity).test(file.text) && !wordPattern(className).test(file.text) && !new RegExp(`["']${property.replace(/[^\w]/g, '')}["']|#keyPath\\([^)]*\\b${property.replace(/[^\w]/g, '')}\\b`).test(file.text)) {
 			continue;
 		}
 		const lines = file.text.split('\n');
