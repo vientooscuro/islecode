@@ -11,7 +11,11 @@ impl TerminalInstance {
     pub fn serialize_html(&self, start: (i64, usize), end: (i64, usize), palette: &[Rgba; 256], font_family: &str, font_size: f32) -> String {
         let history = self.term.history_size() as i64;
         let columns = self.term.columns();
-        let mut html = format!("<html><body><!--StartFragment--><pre><div style='color: #000000; background-color: #ffffff; font-family: {font_family}; font-size: {font_size}px;'>");
+        let mut html = String::from("<html><body><!--StartFragment--><pre><div style='color: #000000; background-color: #ffffff; font-family: ");
+        for ch in font_family.chars() {
+            escape(ch, &mut html);
+        }
+        html.push_str(&format!("; font-size: {font_size}px;'>"));
         let mut old = Cell::default();
         for line in start.0..=end.0 {
             let screen_line = line - history;
@@ -142,6 +146,10 @@ mod tests {
         let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
         let (mut instance, _) = TerminalInstance::new(1, launch, 8, 4, Config { scrolling_history: 100, ..Config::default() });
         instance.process(b"a<\x1b[1;38;2;255;0;0mb\x1b[0m\r\nok", &colors);
+        let defaults = instance.serialize_html((0, 0), (0, 1), &colors.palette, config::registry::DEFAULT_EDITOR_FONT_FAMILY, 12.);
+        let style = defaults.split_once("style='").unwrap().1.split_once('\'').unwrap().0;
+        assert!(style.contains("font-family: &#39;JetBrains Mono&#39;, "));
+        assert!(style.ends_with("font-size: 12px;"));
         let html = instance.serialize_html((0, 0), (1, 2), &colors.palette, "Menlo", 12.);
         assert_eq!(
             html,

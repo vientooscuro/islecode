@@ -1371,10 +1371,14 @@ impl Workbench {
                     }
                 }
                 gutters.extend(self.multi_diff_gutter(index, file, &file_rows, side_by_side, cursor, top - scroll_top, height, cx));
+                let deleted_features = if side_by_side { None } else { file.editor(ZoneSide::Original).map(|model| self.editor_font_features(model)) };
                 for row in file_rows {
                     let row_height = row.height(line_height, variant.placeholder_height);
                     if visible(top, top + row_height) {
-                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(row_height));
+                        let mut element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(row_height));
+                        if let Row::Line { modified: None, .. } = row && let Some(features) = &deleted_features {
+                            element = element.font_features(features.clone());
+                        }
                         if matches!(row, Row::Hidden { .. }) { placeholders.push(element) } else { rows.push(element) }
                     }
                     top += row_height;
