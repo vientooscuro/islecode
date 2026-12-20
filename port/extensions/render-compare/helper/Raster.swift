@@ -93,7 +93,7 @@ final class Raster {
 /// What a file says about its picture, before decoding.
 struct ImageSource {
     let image: CGImage
-    let info: [String: Any]
+    var info: [String: Any]
 
     init(path: String) throws {
         let url = URL(fileURLWithPath: path)
@@ -122,9 +122,9 @@ struct ImageSource {
 
 /// The two pictures of a pair decoded into one color space and depth, so that equal values mean equal pixels:
 /// A's own RGB space (sRGB for a gray or CMYK picture), 16 bits when either side has more than 8.
-func decodePair(a: String, b: String) throws -> (Raster, Raster, [String: Any], [String: Any], [String]) {
-    let sourceA = try ImageSource(path: a)
-    let sourceB = try ImageSource(path: b)
+func decodePair(a: String, b: String, imageIOOnly: Bool = false, job: Job? = nil) throws -> (Raster, Raster, [String: Any], [String: Any], [String]) {
+    var sourceA = try ImageSource(path: a)
+    var sourceB = try ImageSource(path: b)
     let space = sourceA.image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
     let depth = max(sourceA.image.bitsPerComponent, sourceB.image.bitsPerComponent) > 8 ? 16 : 8
     var notes: [String] = []
@@ -133,7 +133,38 @@ func decodePair(a: String, b: String) throws -> (Raster, Raster, [String: Any], 
     if sourceA.info["format"] as? String != sourceB.info["format"] as? String { notes.append("Formats differ (\(sourceA.info["format"] ?? "?") and \(sourceB.info["format"] ?? "?")).") }
     if sourceA.info["orientation"] as? Int != sourceB.info["orientation"] as? Int { notes.append("EXIF orientations differ; pixels are compared as stored.") }
     if sourceA.image.bitsPerComponent != sourceB.image.bitsPerComponent { notes.append("Bit depths differ (\(sourceA.image.bitsPerComponent) and \(sourceB.image.bitsPerComponent)).") }
-    return (try draw(sourceA.image, depth: depth, space: space), try draw(sourceB.image, depth: depth, space: space), sourceA.info, sourceB.info, notes)
+    // The two sides decode at once: a PNG stream is one thread's work.
+    var results: [Result<Raster, Error>?] = [nil, nil]
+    var sources = [sourceA, sourceB]
+    let paths = [a, b]
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: 2) { side in
+        var source = sources[side]
+        let result = Result { try decode(path: paths[side], source: &source, depth: depth, space: space, imageIOOnly: imageIOOnly, job: job) }
+        lock.lock()
+        results[side] = result
+        sources[side] = source
+        lock.unlock()
+    }
+    sourceA = sources[0]
+    sourceB = sources[1]
+    return (try results[0]!.get(), try results[1]!.get(), sourceA.info, sourceB.info, notes)
+}
+
+/// A non-interlaced PNG already in the pair's color space streams into the raster (PNGStream); anything else is drawn
+/// by ImageIO and Core Graphics, converted into the pair's space.
+private func decode(path: String, source: inout ImageSource, depth: Int, space: CGColorSpace, imageIOOnly: Bool, job: Job?) throws -> Raster {
+    if !imageIOOnly, let png = PNGStream(path: path) {
+        defer { png.release() }
+        if !png.interlaced, png.width == source.image.width, png.height == source.image.height, let own = source.image.colorSpace, own == space || (own.name != nil && own.name == space.name) {
+            let raster = try Raster(width: png.width, height: png.height, bitsPerComponent: depth, space: space)
+            try png.decode(into: raster, job: job)
+            source.info["decoder"] = "PNG stream"
+            return raster
+        }
+    }
+    source.info["decoder"] = "ImageIO"
+    return try draw(source.image, depth: depth, space: space)
 }
 
 func draw(_ image: CGImage, depth: Int, space: CGColorSpace) throws -> Raster {

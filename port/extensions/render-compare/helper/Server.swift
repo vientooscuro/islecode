@@ -106,7 +106,7 @@ final class Server {
         let progress: ([String: Any]) -> Void = { [output] value in output.send(["id": job.id, "progress": value]) }
         switch op {
         case "openPair":
-            return try store.openPair(a: string(request, "a"), b: string(request, "b"))
+            return try store.openPair(a: string(request, "a"), b: string(request, "b"), imageIOOnly: request["decoder"] as? String == "imageio", job: job)
         case "metrics":
             let (a, b) = try (store.raster(int(request, "a")), store.raster(int(request, "b")))
             return try imageMetrics(a, b, threshold: float(request, "threshold"), job: job)

@@ -102,7 +102,8 @@ struct Differences {
     var squaredValues: Int = 0
 
     mutating func merge(_ other: Differences) {
-        if other.maxAbs > maxAbs { maxAbs = other.maxAbs; maxAt = other.maxAt }
+        // The first pixel in reading order wins a tie, whatever band finished first.
+        if other.maxAbs > maxAbs || (other.maxAbs == maxAbs && (other.maxAt.1, other.maxAt.0) < (maxAt.1, maxAt.0)) { maxAbs = other.maxAbs; maxAt = other.maxAt }
         sumAbs += other.sumAbs
         sumSquares += other.sumSquares
         over += other.over

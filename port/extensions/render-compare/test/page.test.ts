@@ -31,7 +31,11 @@ function check(scenario: string) {
 			const message = data => window.dispatchEvent(new MessageEvent('message', { data }));
 			const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 			const settle = () => wait(200);
-			const until = async (check, limit = 5000) => { for (let t = 0; t < limit && !check(); t += 20) await wait(20); };
+			// Decoding a picture takes real time, which virtual time skips over when the page waits on a timer: wait by
+			// yielding through a message channel instead, which keeps virtual time still while the decoder works.
+			const channel = new MessageChannel();
+			const yieldTask = () => new Promise(resolve => { channel.port1.onmessage = resolve; channel.port2.postMessage(0); });
+			const until = async (check, limit = 2000000) => { for (let i = 0; i < limit && !check(); i++) await yieldTask(); };
 			const decoded = async count => { await until(() => Number(app.dataset.decoded ?? 0) >= count); await settle(); };
 			const app = document.querySelector('#app');
 			const click = selector => app.querySelector(selector).click();

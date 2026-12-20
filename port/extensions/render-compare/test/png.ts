@@ -47,6 +47,52 @@ export function encodePng(width: number, height: number, pixels: Uint8Array, cha
 	return out;
 }
 
+/**
+ * PNG bytes of packed rows (`bitDepth` bits per sample, rows without a filter byte) of any color type, each row
+ * filtered with filter `row % 5`, so that a decoder meets None, Sub, Up, Average and Paeth.
+ */
+export function encodePngRows(width: number, height: number, colorType: number, bitDepth: number, packed: Uint8Array, { palette, trns }: { palette?: Uint8Array; trns?: Uint8Array } = {}) {
+	const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+	const stride = Math.ceil((width * channels * bitDepth) / 8);
+	const unit = Math.max(1, (channels * bitDepth) / 8);
+	const raw = new Uint8Array(height * (stride + 1));
+	for (let y = 0; y < height; y++) {
+		const filter = y % 5;
+		raw[y * (stride + 1)] = filter;
+		for (let i = 0; i < stride; i++) {
+			const value = packed[y * stride + i];
+			const left = i >= unit ? packed[y * stride + i - unit] : 0;
+			const up = y > 0 ? packed[(y - 1) * stride + i] : 0;
+			const upLeft = y > 0 && i >= unit ? packed[(y - 1) * stride + i - unit] : 0;
+			const estimate = left + up - upLeft;
+			const pa = Math.abs(estimate - left), pb = Math.abs(estimate - up), pc = Math.abs(estimate - upLeft);
+			const paeth = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+			const predictor = [0, left, up, (left + up) >> 1, paeth][filter];
+			raw[y * (stride + 1) + 1 + i] = (value - predictor) & 255;
+		}
+	}
+	const header = new Uint8Array(13);
+	const view = new DataView(header.buffer);
+	view.setUint32(0, width);
+	view.setUint32(4, height);
+	header[8] = bitDepth;
+	header[9] = colorType;
+	const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header)];
+	if (palette) parts.push(chunk('PLTE', palette));
+	if (trns) parts.push(chunk('tRNS', trns));
+	// The image data in two IDAT chunks, so that a decoder joins them.
+	const data = deflateSync(raw);
+	const half = data.length >> 1;
+	parts.push(chunk('IDAT', data.subarray(0, half)), chunk('IDAT', data.subarray(half)), chunk('IEND', new Uint8Array()));
+	const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+	let offset = 0;
+	for (const part of parts) {
+		out.set(part, offset);
+		offset += part.length;
+	}
+	return out;
+}
+
 /** A solid RGBA picture. */
 export function solid(width: number, height: number, [r, g, b, a = 255]: number[]) {
 	const pixels = new Uint8Array(width * height * 4);

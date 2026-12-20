@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { encodePng } from './png';
+import { encodePng, encodePngRows } from './png';
 import { luma, psnr, ssim, texture } from './reference';
 
 const { HelperClient, CancelledError } = require('../lib/helper');
@@ -107,6 +107,45 @@ test.skipIf(!xcode || !ffmpeg)('PSNR matches ffmpeg\'s psnr filter on the same f
 	const average = Number(/average:([\d.]+)/.exec(result.stderr)?.[1]);
 	expect(average).toBeCloseTo(psnr(a, b), 2);
 });
+
+test.skipIf(!xcode)('the streaming PNG decoder gives ImageIO\'s pixels for every color type, depth and filter', async () => {
+	const w = 37, h = 23;
+	let seed = 11;
+	const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24);
+	const bytes = (count: number) => Uint8Array.from({ length: count }, random);
+	const packed = (channels: number, depth: number) => bytes(Math.ceil((w * channels * depth) / 8) * h);
+	const palette = bytes(16 * 3);
+	const cases: [string, number, number, Uint8Array, { palette?: Uint8Array; trns?: Uint8Array }?][] = [
+		['rgb8', 2, 8, packed(3, 8)],
+		['rgba8', 6, 8, packed(4, 8)],
+		['gray8', 0, 8, packed(1, 8)],
+		['gray-alpha8', 4, 8, packed(2, 8)],
+		['gray1', 0, 1, packed(1, 1)],
+		['gray2', 0, 2, packed(1, 2)],
+		['gray4', 0, 4, packed(1, 4)],
+		['palette4', 3, 4, packed(1, 4), { palette, trns: Uint8Array.from([0, 128, 255, 7]) }],
+		['palette8', 3, 8, Uint8Array.from(packed(1, 8), value => value % 16), { palette }],
+		['rgb16', 2, 16, packed(3, 16)],
+		['rgba16', 6, 16, packed(4, 16)],
+		['gray-alpha16', 4, 16, packed(2, 16)],
+		['rgb8-key', 2, 8, packed(3, 8).fill(9, 0, 30), { trns: Uint8Array.from([0, 9, 0, 9, 0, 9]) }],
+	];
+	const decoders: string[] = [];
+	for (const [name, colorType, depth, data, extra] of cases) {
+		const file = join(scratch, `${name}.png`);
+		writeFileSync(file, encodePngRows(w, h, colorType, depth, data, extra));
+		const stream = await client.request('openPair', { a: file, b: file });
+		const imageio = await client.request('openPair', { a: file, b: file, decoder: 'imageio' });
+		decoders.push(`${name}: ${stream.a.decoder} / ${imageio.a.decoder}`);
+		const metrics = await client.request('metrics', { a: stream.a.doc, b: imageio.a.doc, threshold: 0 });
+		expect({ name, maxAbs: metrics.maxAbs, at: metrics.maxAt }).toEqual({ name, maxAbs: 0, at: [0, 0] });
+		await client.request('close', { docs: [stream.a.doc, stream.b.doc, imageio.a.doc, imageio.b.doc] });
+	}
+	// ImageIO gives a gray or plain indexed PNG a gray or indexed color space, which Core Graphics converts to the
+	// pair's RGB one: those keep the ImageIO path, so that both sides convert alike.
+	const imageIOOnly = new Set(['gray8', 'gray-alpha8', 'gray1', 'gray2', 'gray4', 'palette8', 'gray-alpha16']);
+	expect(decoders).toEqual(cases.map(([name]) => `${name}: ${imageIOOnly.has(name) ? 'ImageIO' : 'PNG stream'} / ImageIO`));
+}, 60000);
 
 test.skipIf(!xcode)('a size difference is reported, an unreadable file is an error, and a cancelled request stops', async () => {
 	expect(await client.request('compareFiles', { a: join(scratch, 'a.png'), b: join(scratch, 'small.png'), threshold: 2 })).toMatchObject({ sizeMismatch: true, a: [W, H], b: [W - 4, H] });

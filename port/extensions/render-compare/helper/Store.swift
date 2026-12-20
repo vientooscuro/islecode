@@ -31,8 +31,8 @@ final class Store {
         lock.unlock()
     }
 
-    func openPair(a: String, b: String) throws -> [String: Any] {
-        let (rasterA, rasterB, infoA, infoB, notes) = try decodePair(a: a, b: b)
+    func openPair(a: String, b: String, imageIOOnly: Bool, job: Job) throws -> [String: Any] {
+        let (rasterA, rasterB, infoA, infoB, notes) = try decodePair(a: a, b: b, imageIOOnly: imageIOOnly, job: job)
         var sideA = infoA, sideB = infoB
         sideA["doc"] = add(rasterA)
         sideB["doc"] = add(rasterB)
@@ -41,7 +41,7 @@ final class Store {
 
     /// A folder's pair: decoded, measured and released in one request.
     func compareFiles(a: String, b: String, threshold: Float, job: Job) throws -> [String: Any] {
-        let (rasterA, rasterB, infoA, infoB, notes) = try decodePair(a: a, b: b)
+        let (rasterA, rasterB, infoA, infoB, notes) = try decodePair(a: a, b: b, job: job)
         try job.check()
         var result = try imageMetrics(rasterA, rasterB, threshold: threshold, job: job)
         result["infoA"] = infoA
