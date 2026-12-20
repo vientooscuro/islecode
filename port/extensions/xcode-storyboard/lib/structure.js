@@ -1,0 +1,448 @@
+'use strict';
+// Edits that change the shape of the document: adding, deleting, duplicating, reordering, embedding and moving views, and
+// adding constraints. Each returns text edits for the opened document and throws a message the user can read.
+const xml = require('./xml');
+const { newId, ibNumber, rectAttrs } = require('./format');
+const { frameOf, openDocument } = require('./model');
+const { make, KINDS } = require('./library');
+const { need, finite } = require('./edit');
+
+const { attr, child } = xml;
+const EDGES = ['top', 'bottom', 'leading', 'trailing', 'left', 'right'];
+const SIZE_ATTRS = ['width', 'height'];
+const ALIGN_ATTRS = ['top', 'bottom', 'leading', 'trailing', 'left', 'right', 'centerX', 'centerY', 'firstBaseline', 'baseline'];
+
+const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView', 'navigationBar', 'tabBar', 'toolbar', 'searchBar']);
+
+const viewEntry = (doc, id) => {
+	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (entry.kind !== 'view' || !frameOf(entry.el)) {
+		throw new Error('This is not a view.');
+	}
+	return entry;
+};
+
+/** The element that holds subviews for a view or a controller (its root view). */
+function containerOf(doc, id) {
+	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (entry.kind === 'controller') {
+		const root = entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view');
+		return need(root, 'The controller has no view.');
+	}
+	if (entry.kind !== 'view' || LEAVES.has(entry.tag)) {
+		throw new Error('This object cannot contain views.');
+	}
+	return entry;
+}
+
+const BEFORE_SUBVIEWS = ['viewLayoutGuide', 'color', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'connections', 'fontDescription'];
+
+/** Inserts a spec into the parent's `<subviews>`, creating it after the frame and mask when missing. */
+function insertSubview(doc, parent, spec, at) {
+	const holder = child(parent.el, 'subviews');
+	if (holder) {
+		return xml.insertChild(doc.xml, holder, spec, at);
+	}
+	const kids = xml.elements(parent.el);
+	const index = kids.findIndex(kid => BEFORE_SUBVIEWS.includes(kid.name));
+	return xml.insertChild(doc.xml, parent.el, { name: 'subviews', kids: [spec] }, index === -1 ? undefined : index);
+}
+
+function addObject(doc, parentId, kind, at = {}) {
+	if (!KINDS.includes(kind)) {
+		throw new Error('Unknown object.');
+	}
+	const parent = containerOf(doc, parentId);
+	const used = new Set(doc.ids);
+	const x = Number.isFinite(at.x) ? at.x : 20;
+	const y = Number.isFinite(at.y) ? at.y : 20;
+	const id = newId(used);
+	return { edits: insertSubview(doc, parent, make(kind, id, { x, y })), id };
+}
+
+/** Elements under `el` (inclusive) that carry ids, for deletion bookkeeping. */
+function idsUnder(el) {
+	const out = new Set();
+	const stack = [el];
+	while (stack.length) {
+		const current = stack.pop();
+		const id = attr(current, 'id');
+		if (id !== undefined) {
+			out.add(id);
+		}
+		for (const kid of xml.elements(current)) {
+			stack.push(kid);
+		}
+	}
+	return out;
+}
+
+const isInside = (el, ancestor) => {
+	for (let current = el; current; current = current.parent) {
+		if (current === ancestor) {
+			return true;
+		}
+	}
+	return false;
+};
+
+/** Removes elements, collapsing a container whose every element goes (so the result has no empty <constraints/>). */
+function removeMany(doc, elements) {
+	const byContainer = new Map();
+	for (const el of elements) {
+		(byContainer.get(el.parent) ?? byContainer.set(el.parent, []).get(el.parent)).push(el);
+	}
+	const edits = [];
+	for (const [container, items] of byContainer) {
+		const all = xml.elements(container);
+		if (all.length === items.length && ['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes'].includes(container.name)) {
+			edits.push(...xml.removeElement(doc.xml, container));
+		} else {
+			for (const item of items) {
+				edits.push(...xml.removeElement(doc.xml, item));
+			}
+		}
+	}
+	return edits;
+}
+
+/** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
+function deleteObject(doc, id) {
+	const entry = need(doc.objects.get(id), 'The object is gone.');
+	const target = entry.kind === 'controller' ? entry.scene.el : entry.el;
+	if (entry.kind !== 'controller' && entry.kind !== 'view') {
+		throw new Error('This object cannot be deleted here.');
+	}
+	const gone = idsUnder(target);
+	const doomed = [target];
+	for (const constraint of doc.constraints.values()) {
+		if (isInside(constraint.el, target)) {
+			continue;
+		}
+		if (gone.has(constraint.first) || gone.has(constraint.second)) {
+			doomed.push(constraint.el);
+		}
+	}
+	for (const connection of doc.connections.values()) {
+		if (!isInside(connection.el, target) && gone.has(connection.destination)) {
+			doomed.push(connection.el);
+		}
+	}
+	const edits = removeMany(doc, doomed.filter(el => el !== target));
+	edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
+	if (entry.kind === 'controller' && doc.initialViewController === id) {
+		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
+	}
+	return edits;
+}
+
+/** The source text of `el` with fresh ids, internal references remapped and its connections dropped. */
+function cloneText(doc, el, offset) {
+	const slice = doc.text.slice(el.s, el.e);
+	const sub = openDocumentLike(slice);
+	const used = new Set(doc.ids);
+	const map = new Map();
+	const walk = [sub.root];
+	while (walk.length) {
+		const current = walk.pop();
+		const id = attr(current, 'id');
+		if (id !== undefined) {
+			map.set(id, newId(used));
+		}
+		walk.push(...xml.elements(current));
+	}
+	const edits = [];
+	const all = [sub.root];
+	while (all.length) {
+		const current = all.pop();
+		if (current.name === 'connections') {
+			edits.push(...xml.removeElement(sub, current));
+			continue;
+		}
+		for (const a of current.attrs) {
+			if (['id', 'firstItem', 'secondItem', 'tableViewCell', 'textLabel', 'detailTextLabel'].includes(a.n) && map.has(a.v)) {
+				edits.push({ start: a.vs, end: a.ve, text: map.get(a.v) });
+			}
+		}
+		all.push(...xml.elements(current));
+	}
+	const frame = frameOf(sub.root);
+	if (frame && offset) {
+		edits.push({ start: frame.el.attrs.find(a => a.n === 'x').vs, end: frame.el.attrs.find(a => a.n === 'x').ve, text: ibNumber(frame.x + offset) });
+		edits.push({ start: frame.el.attrs.find(a => a.n === 'y').vs, end: frame.el.attrs.find(a => a.n === 'y').ve, text: ibNumber(frame.y + offset) });
+	}
+	return xml.applyEdits(slice, edits.filter((edit, index, list) => list.findIndex(other => other.start === edit.start && other.end === edit.end) === index));
+}
+
+function openDocumentLike(slice) {
+	const parsed = xml.parse(slice);
+	return { text: slice, root: parsed.root, xml: parsed };
+}
+
+function duplicate(doc, id) {
+	const entry = viewEntry(doc, id);
+	const siblings = xml.elements(entry.el.parent);
+	const index = siblings.indexOf(entry.el);
+	const indent = xml.indentOf(doc.text, entry.el) ?? '';
+	const text = indent + cloneText(doc, entry.el, 10);
+	return xml.insertChild(doc.xml, entry.el.parent, text, index + 1);
+}
+
+/** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
+function reorder(doc, id, direction) {
+	const entry = viewEntry(doc, id);
+	const holder = entry.el.parent;
+	if (holder.name !== 'subviews') {
+		throw new Error('Only a subview can change its order.');
+	}
+	const siblings = xml.elements(holder);
+	const index = siblings.indexOf(entry.el);
+	const target = { forward: index + 1, backward: index - 1, front: siblings.length - 1, back: 0 }[direction];
+	if (target === undefined) {
+		throw new Error('Unknown order.');
+	}
+	if (target < 0 || target >= siblings.length || target === index) {
+		return [];
+	}
+	const other = siblings[target];
+	if (Math.abs(target - index) === 1) {
+		const [a, b] = index < target ? [entry.el, other] : [other, entry.el];
+		return [{ start: a.s, end: a.e, text: doc.text.slice(b.s, b.e) }, { start: b.s, end: b.e, text: doc.text.slice(a.s, a.e) }];
+	}
+	const indent = xml.indentOf(doc.text, entry.el) ?? '';
+	const text = indent + doc.text.slice(entry.el.s, entry.el.e);
+	const remove = xml.removeElement(doc.xml, entry.el);
+	const at = target > index ? siblings.length : 0;
+	return [...remove, ...xml.insertChild(doc.xml, holder, text, at === siblings.length ? undefined : 0)];
+}
+
+function boundsOf(doc, entries) {
+	const frames = entries.map(entry => frameOf(entry.el));
+	const x = Math.min(...frames.map(f => f.x));
+	const y = Math.min(...frames.map(f => f.y));
+	return { x, y, width: Math.max(...frames.map(f => f.x + f.width)) - x, height: Math.max(...frames.map(f => f.y + f.height)) - y };
+}
+
+/** Wraps sibling views in a new stack view or plain view at the first one's place; their frames become relative to it. */
+function embed(doc, ids, kind) {
+	if (!Array.isArray(ids) || ids.length === 0 || ids.length > 200) {
+		throw new Error('Select the views to embed.');
+	}
+	if (!['stackView', 'view'].includes(kind)) {
+		throw new Error('Unknown container.');
+	}
+	const entries = ids.map(id => viewEntry(doc, id));
+	const holder = entries[0].el.parent;
+	if (holder.name !== 'subviews' || entries.some(entry => entry.el.parent !== holder)) {
+		throw new Error('The views must share one parent.');
+	}
+	const siblings = xml.elements(holder);
+	entries.sort((a, b) => siblings.indexOf(a.el) - siblings.indexOf(b.el));
+	const box = boundsOf(doc, entries);
+	const used = new Set(doc.ids);
+	const spec = make(kind, newId(used), { x: box.x, y: box.y });
+	spec.kids.find(kid => kid.name === 'rect').attrs = [['key', 'frame'], ...rectAttrs(box)];
+	const indent = xml.indentOf(doc.text, entries[0].el) ?? '';
+	const inner = entries.map(entry => {
+		const f = frameOf(entry.el);
+		const text = doc.text.slice(entry.el.s, entry.el.e);
+		const sub = xml.parse(text);
+		const edits = [];
+		const frameEl = frameOf(sub.root);
+		for (const [name, value] of [['x', f.x - box.x], ['y', f.y - box.y]]) {
+			const a = frameEl.el.attrs.find(item => item.n === name);
+			edits.push({ start: a.vs, end: a.ve, text: ibNumber(value) });
+		}
+		if (kind === 'stackView') {
+			edits.push(...xml.removeAttr(sub, sub.root, 'fixedFrame'));
+		}
+		return xml.applyEdits(text, edits);
+	});
+	const dedent = text => text.split('\n').map((line, index) => (index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line)).join('\n');
+	const stack = xml.render({ name: spec.name, attrs: spec.attrs, kids: [...spec.kids, { name: 'subviews', kids: inner.map(dedent) }] }, indent, xml.eolOf(doc.text));
+	const edits = [{ start: entries[0].el.s - indent.length, end: entries[0].el.e, text: stack }];
+	for (const entry of entries.slice(1)) {
+		edits.push(...xml.removeElement(doc.xml, entry.el));
+	}
+	return edits;
+}
+
+/** Moves a view into another view's subviews (at the end), dropping the constraints that tied it to its old place. */
+function moveTo(doc, id, parentId, index) {
+	const entry = viewEntry(doc, id);
+	const parent = containerOf(doc, parentId);
+	if (isInside(parent.el, entry.el)) {
+		throw new Error('A view cannot go inside itself.');
+	}
+	const gone = idsUnder(entry.el);
+	const doomed = [];
+	for (const constraint of doc.constraints.values()) {
+		if (!isInside(constraint.el, entry.el) && (gone.has(constraint.first) || gone.has(constraint.second))) {
+			doomed.push(constraint.el);
+		}
+	}
+	const indent = '';
+	const text = doc.text.slice(entry.el.s, entry.el.e);
+	return [...removeMany(doc, doomed), ...xml.removeElement(doc.xml, entry.el), ...insertSubview(doc, parent, text.replace(/^/, indent), index)];
+}
+
+/** Wraps a scene's controller in a navigation controller: a new scene to its left with a root view controller segue. */
+function embedInNavigation(doc, controllerId) {
+	const entry = need(doc.objects.get(controllerId), 'The object is gone.');
+	if (entry.kind !== 'controller' || entry.tag === 'navigationController') {
+		throw new Error('Select a view controller.');
+	}
+	const used = new Set(doc.ids);
+	const id = () => newId(used);
+	const navId = id();
+	const scenesEl = child(doc.root, 'scenes');
+	const canvas = entry.scene.canvas;
+	const scene = {
+		name: 'scene',
+		attrs: [['sceneID', id()]],
+		kids: [{ name: 'objects', kids: [
+			{ name: 'navigationController', attrs: [['id', navId], ['sceneMemberID', 'viewController']], kids: [
+				{ name: 'navigationBar', attrs: [['key', 'navigationBar'], ['contentMode', 'scaleToFill'], ['id', id()]], kids: [{ name: 'rect', attrs: [['key', 'frame'], ['x', '0.0'], ['y', '59'], ['width', '393'], ['height', '50']] }, { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] }] },
+				{ name: 'connections', kids: [{ name: 'segue', attrs: [['destination', controllerId], ['kind', 'relationship'], ['relationship', 'rootViewController'], ['id', id()]] }] },
+			] },
+			{ name: 'placeholder', attrs: [['placeholderIdentifier', 'IBFirstResponder'], ['id', id()], ['userLabel', 'First Responder'], ['sceneMemberID', 'firstResponder']] },
+		] }, { name: 'point', attrs: [['key', 'canvasLocation'], ['x', ibNumber((canvas?.x ?? 0) - 840)], ['y', ibNumber(canvas?.y ?? 0)]] }],
+	};
+	const indent = xml.indentOf(doc.text, entry.scene.el) ?? '        ';
+	const at = xml.elements(scenesEl).indexOf(entry.scene.el);
+	const comment = `${indent}<!--Navigation Controller-->\n`;
+	const rendered = comment + xml.render(scene, indent, xml.eolOf(doc.text));
+	const edits = xml.insertChild(doc.xml, scenesEl, rendered, at);
+	// A scene's comment sits between scenes, so the element before the comment is the insertion point of insertChild.
+	if (doc.initialViewController === controllerId) {
+		edits.push(...xml.setAttr(doc.xml, doc.root, 'initialViewController', navId));
+	}
+	// What led to the controller now leads to the navigation controller that holds it.
+	for (const connection of doc.connections.values()) {
+		if (connection.el.name === 'segue' && connection.destination === controllerId && connection.kind !== 'relationship') {
+			edits.push(...xml.setAttr(doc.xml, connection.el, 'destination', navId));
+		}
+	}
+	if (!child(entry.el, 'navigationItem')) {
+		edits.push(...xml.insertChild(doc.xml, entry.el, { name: 'navigationItem', attrs: [['key', 'navigationItem'], ['id', id()]] }, xml.elements(entry.el).findIndex(kid => kid.name === 'connections') === -1 ? undefined : xml.elements(entry.el).findIndex(kid => kid.name === 'connections')));
+	}
+	return { edits, id: navId };
+}
+
+// Constraints
+
+function owningHolder(doc, entries) {
+	const chain = entry => {
+		const out = [];
+		for (let current = entry.parent; current; current = current.parent) {
+			out.push(current);
+		}
+		return out;
+	};
+	const [first, ...rest] = entries.map(chain);
+	const owner = first.find(candidate => candidate.kind === 'view' && rest.every(list => list.includes(candidate)));
+	return need(owner, 'The views have no common parent.');
+}
+
+function addConstraintsTo(doc, owner, specs) {
+	const holder = child(owner.el, 'constraints');
+	if (holder) {
+		return specs.flatMap(spec => xml.insertChild(doc.xml, holder, spec));
+	}
+	const kids = xml.elements(owner.el);
+	const index = kids.findIndex(kid => ['variation', 'userDefinedRuntimeAttributes', 'connections'].includes(kid.name));
+	return xml.insertChild(doc.xml, owner.el, { name: 'constraints', kids: specs }, index === -1 ? undefined : index);
+}
+
+const superviewOf = view => need(view.parent && view.parent.kind === 'view' ? view.parent : undefined, 'This view has no superview.');
+
+/**
+ * Adds constraints. `spec.kind`: pin (view, edge, to: 'superview' | 'safeArea' | id, constant, margin), size (view,
+ * attribute, constant), equal (views, attribute), align (views, attribute, constant), center (view, axis), ratio (view,
+ * ratio). Returns { edits }; the fixed frames of the views involved are dropped, as Interface Builder does.
+ */
+function addConstraint(doc, spec) {
+	const used = new Set(doc.ids);
+	const build = item => ({ name: 'constraint', attrs: [['firstItem', item.first], ['firstAttribute', item.firstAttribute], ...(item.second ? [['secondItem', item.second], ['secondAttribute', item.secondAttribute]] : []), ...(item.constant ? [['constant', ibNumber(item.constant)]] : []), ...(item.multiplier ? [['multiplier', item.multiplier]] : []), ['id', newId(used)]] });
+	const constant = spec.constant === undefined ? 0 : finite(spec.constant, 'The constant');
+	const involved = [];
+	let owner;
+	const items = [];
+	switch (spec.kind) {
+		case 'pin': {
+			const view = viewEntry(doc, spec.view);
+			if (!EDGES.includes(spec.edge)) {
+				throw new Error('Unknown edge.');
+			}
+			involved.push(view);
+			const name = spec.margin ? `${spec.edge}Margin` : spec.edge;
+			if (spec.to === 'superview' || spec.to === 'safeArea' || spec.to === undefined) {
+				owner = superviewOf(view);
+				let second = owner.id;
+				if (spec.to === 'safeArea') {
+					second = need(owner.children.find(kid => kid.kind === 'guide' && attr(kid.el, 'key') === 'safeArea'), 'This view has no safe area.').id;
+				}
+				// Interface Builder lists the container first for a trailing or bottom pin.
+				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: second, firstAttribute: name, second: view.id, secondAttribute: name, constant } : { first: view.id, firstAttribute: name, second, secondAttribute: name, constant });
+			} else {
+				const other = viewEntry(doc, spec.to);
+				involved.push(other);
+				owner = owningHolder(doc, [view, other]);
+				const opposite = { top: 'bottom', bottom: 'top', leading: 'trailing', trailing: 'leading', left: 'right', right: 'left' }[spec.edge];
+				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: other.id, firstAttribute: opposite, second: view.id, secondAttribute: name, constant } : { first: view.id, firstAttribute: name, second: other.id, secondAttribute: opposite, constant });
+			}
+			break;
+		}
+		case 'size': {
+			const view = viewEntry(doc, spec.view);
+			if (!SIZE_ATTRS.includes(spec.attribute)) {
+				throw new Error('Unknown size attribute.');
+			}
+			involved.push(view);
+			owner = view;
+			items.push({ first: view.id, firstAttribute: spec.attribute, constant });
+			break;
+		}
+		case 'equal':
+		case 'align': {
+			const names = spec.kind === 'equal' ? SIZE_ATTRS : ALIGN_ATTRS;
+			if (!names.includes(spec.attribute) || !Array.isArray(spec.views) || spec.views.length !== 2) {
+				throw new Error('Select two views and an attribute.');
+			}
+			const [a, b] = spec.views.map(id => viewEntry(doc, id));
+			involved.push(a, b);
+			owner = owningHolder(doc, [a, b]);
+			items.push({ first: a.id, firstAttribute: spec.attribute, second: b.id, secondAttribute: spec.attribute, constant });
+			break;
+		}
+		case 'center': {
+			const view = viewEntry(doc, spec.view);
+			involved.push(view);
+			owner = superviewOf(view);
+			const axes = spec.axis === 'both' ? ['centerX', 'centerY'] : spec.axis === 'y' ? ['centerY'] : ['centerX'];
+			for (const axis of axes) {
+				items.push({ first: view.id, firstAttribute: axis, second: owner.id, secondAttribute: axis, constant: axes.length === 1 ? constant : 0 });
+			}
+			break;
+		}
+		case 'ratio': {
+			const view = viewEntry(doc, spec.view);
+			if (typeof spec.ratio !== 'string' || !/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(spec.ratio)) {
+				throw new Error('The ratio is written like 16:9.');
+			}
+			involved.push(view);
+			owner = view;
+			items.push({ first: view.id, firstAttribute: 'width', second: view.id, secondAttribute: 'height', multiplier: spec.ratio });
+			break;
+		}
+		default:
+			throw new Error('Unknown constraint.');
+	}
+	const edits = addConstraintsTo(doc, owner, items.map(build));
+	for (const view of new Set(involved)) {
+		edits.push(...xml.removeAttr(doc.xml, view.el, 'fixedFrame'));
+	}
+	return { edits };
+}
+
+module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, KINDS };

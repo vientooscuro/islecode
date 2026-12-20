@@ -61,6 +61,14 @@ const SHAPES = {
 	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
 	removeRuntime: { id: isId, index: isIndex },
 	setInitial: { id: isId },
+	addObject: { parent: isId, kind: value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value), x: optional(isNumber), y: optional(isNumber) },
+	deleteObject: { id: isId },
+	duplicate: { id: isId },
+	reorder: { id: isId, direction: value => ['forward', 'backward', 'front', 'back'].includes(value) },
+	embed: { ids: value => Array.isArray(value) && value.length >= 1 && value.length <= 200 && value.every(isId), kind: value => value === 'stackView' || value === 'view' },
+	embedInNavigation: { id: isId },
+	moveTo: { id: isId, parent: isId, index: optional(isIndex) },
+	addConstraint: { spec: value => isObject(value) },
 	render: { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value)), landscape: optional(value => typeof value === 'boolean') },
 	updateFrames: {},
 };
@@ -73,6 +81,22 @@ function runtimeSpec(spec) {
 		return undefined;
 	}
 	return { type: spec.type, keyPath: spec.keyPath, value: checked.value };
+}
+
+/** A constraint request rebuilt from its known fields: ids, names and numbers only. */
+function constraintSpec(spec) {
+	const word = value => value === undefined || (typeof value === 'string' && /^[A-Za-z]{1,24}$/.test(value));
+	const ok = word(spec.kind) && spec.kind !== undefined && word(spec.edge) && word(spec.attribute) && word(spec.axis) && (spec.to === undefined || spec.to === 'superview' || spec.to === 'safeArea' || isId(spec.to)) && (spec.view === undefined || isId(spec.view)) && (spec.views === undefined || (Array.isArray(spec.views) && spec.views.length === 2 && spec.views.every(isId))) && (spec.constant === undefined || isNumber(spec.constant)) && (spec.margin === undefined || typeof spec.margin === 'boolean') && (spec.ratio === undefined || (typeof spec.ratio === 'string' && spec.ratio.length <= 24));
+	if (!ok) {
+		return undefined;
+	}
+	const out = {};
+	for (const key of ['kind', 'edge', 'attribute', 'axis', 'to', 'view', 'views', 'constant', 'margin', 'ratio']) {
+		if (spec[key] !== undefined) {
+			out[key] = spec[key];
+		}
+	}
+	return out;
 }
 
 function validate(message) {
@@ -88,6 +112,10 @@ function validate(message) {
 		if (value !== undefined && !Object.hasOwn(clean, field)) {
 			clean[field] = value;
 		}
+	}
+	if (clean.type === 'addConstraint') {
+		clean.spec = constraintSpec(clean.spec);
+		return clean.spec ? clean : undefined;
 	}
 	if (clean.spec !== undefined) {
 		clean.spec = runtimeSpec(clean.spec);

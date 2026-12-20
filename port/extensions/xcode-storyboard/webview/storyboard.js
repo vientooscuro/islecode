@@ -568,6 +568,9 @@
 					renderInspector();
 				}
 				break;
+			case 'focus':
+				requestAnimationFrame(() => choose(message.id));
+				break;
 			case 'rendering':
 				canvas?.rendering?.(message);
 				break;

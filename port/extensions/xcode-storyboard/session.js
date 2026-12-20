@@ -7,6 +7,7 @@ const { documentScenes, sceneOutline, segueArrows } = require('./lib/outline');
 const { inspect } = require('./lib/inspect');
 const { setField } = require('./lib/props');
 const edit = require('./lib/edit');
+const structure = require('./lib/structure');
 const { validate } = require('./messages');
 const { SYSTEM_COLORS } = require('./lib/colors');
 
@@ -147,7 +148,19 @@ function createSession(host) {
 		}
 	}
 
+	// Operations that make an object return { edits, id }; the page then selects it.
+	const made = {
+		addObject: m => structure.addObject(doc, m.parent, m.kind, { x: m.x, y: m.y }),
+		embedInNavigation: m => structure.embedInNavigation(doc, m.id),
+	};
+
 	const operations = {
+		deleteObject: m => structure.deleteObject(doc, m.id),
+		duplicate: m => structure.duplicate(doc, m.id),
+		reorder: m => structure.reorder(doc, m.id, m.direction),
+		embed: m => structure.embed(doc, m.ids, m.kind),
+		moveTo: m => structure.moveTo(doc, m.id, m.parent, m.index),
+		addConstraint: m => structure.addConstraint(doc, m.spec).edits,
 		setField: m => setField(doc, entryOf(m.id), m.field, m.value),
 		setFrame: m => edit.setFrame(doc, m.id, m),
 		setConstraint: m => edit.setConstraint(doc, m.id, m.field, m.value),
@@ -201,6 +214,10 @@ function createSession(host) {
 					host.showInfo?.('The frames already match the simulator.');
 				}
 				await apply(edits);
+			} else if (Object.hasOwn(made, message.type)) {
+				const { edits, id } = made[message.type](message);
+				await apply(edits);
+				host.post({ type: 'focus', id });
 			} else {
 				await apply(operations[message.type](message));
 			}

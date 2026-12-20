@@ -26,3 +26,16 @@ test('an object value has at most eight scalar fields', () => {
 	expect(validate({ type: 'setField', id: 'a-b-c', field: 'f', value: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, 1])) })).toBeUndefined();
 	expect(validate({ type: 'setField', id: 'a-b-c', field: 'f', value: { 'bad key': 1 } })).toBeUndefined();
 });
+
+test('structure messages are rebuilt, a constraint spec is flat and named', () => {
+	expect(validate({ type: 'addObject', parent: 'a-b-c', kind: 'label', x: 1, y: 2, junk: 1 })).toEqual({ type: 'addObject', parent: 'a-b-c', kind: 'label', x: 1, y: 2 });
+	expect(validate({ type: 'embed', ids: ['a-b-c'], kind: 'stackView' })).toBeTruthy();
+	expect(validate({ type: 'embed', ids: [], kind: 'stackView' })).toBeUndefined();
+	expect(validate({ type: 'embed', ids: ['a-b-c'], kind: 'html' })).toBeUndefined();
+	expect(validate({ type: 'addConstraint', spec: { kind: 'pin', view: 'a-b-c', edge: 'top', to: 'safeArea', constant: 8, evil: { x: 1 } } })).toEqual({ type: 'addConstraint', spec: { kind: 'pin', view: 'a-b-c', edge: 'top', to: 'safeArea', constant: 8 } });
+	expect(validate({ type: 'addConstraint', spec: { kind: 'pin', view: '../x' } })).toBeUndefined();
+	expect(validate({ type: 'addConstraint', spec: { edge: 'top' } })).toBeUndefined();
+	expect(validate({ type: 'reorder', id: 'a-b-c', direction: 'sideways' })).toBeUndefined();
+	expect(validate({ type: 'render', dark: true, device: 'retina6_12' })).toEqual({ type: 'render', dark: true, device: 'retina6_12' });
+	expect(validate({ type: 'render', device: '../../x' })).toBeUndefined();
+});
