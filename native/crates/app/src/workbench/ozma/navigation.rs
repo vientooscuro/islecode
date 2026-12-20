@@ -1,5 +1,6 @@
 //! Only named UserViews and explicit HTTP(S) navigation. A CRM value cannot run an editor command.
 use super::{Layout, View, Workbench, model};
+use crate::settings_editor::validation::js_string_to_number;
 use crate::workbench::opener::{OpenOptions, Target};
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ pub(super) struct Location {
     record: Option<i64>,
 }
 
-pub(super) fn with_id(link: &Value, id: Option<i64>) -> Value {
+pub(super) fn with_id(link: &Value, id: Option<impl Into<Value>>) -> Value {
     let mut link = link.clone();
     if let Some(id) = id
         && link.is_object()
@@ -141,6 +142,32 @@ impl Workbench {
             view.navigate();
             cx.notify();
         }
+    }
+
+    // TableCell.vue resolves attrToLinkRef against currentValue, including pending edits.
+    pub(super) fn ozma_cell_link(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(model) = self
+            .ozma
+            .as_ref()
+            .and_then(|view| view.model_at(scope))
+            .filter(|model| row < model.rows.len() && col < model.columns.len())
+        else {
+            return;
+        };
+        let id = match model.value(row, col) {
+            Value::Number(n) => Some(Value::Number(n.clone())),
+            Value::Bool(b) => Some(Value::from(i64::from(*b))),
+            Value::String(text) => js_string_to_number(text).filter(|n| n.is_finite()).map(|n| {
+                if n.fract() == 0. && n.abs() < i64::MAX as f64 {
+                    Value::from(n as i64)
+                } else {
+                    Value::from(n)
+                }
+            }),
+            _ => None,
+        };
+        let link = with_id(model.attr(row, col, "link"), id);
+        self.ozma_link_at(scope, link, None, window, cx);
     }
 
     pub(super) fn ozma_link(&mut self, link: Value, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {

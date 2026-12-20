@@ -45,6 +45,81 @@ fn type_in(cx: &mut VisualTestContext, selector: &'static str, value: &str) {
 }
 
 #[gpui::test]
+fn cell_links_use_the_value_and_preserve_explicit_query_arguments(cx: &mut gpui::TestAppContext) {
+    for (layout, value, link, args) in [
+        ("table", json!(42), json!({"ref":{"name":"card"},"args":{"tab":"notes"}}), json!({"id":42,"tab":"notes"})),
+        ("form", json!("Open"), json!({"ref":{"name":"card"}}), json!({})),
+        ("table", json!("   "), json!({"ref":{"name":"card"}}), json!({"id":0})),
+        ("table", json!(" 0x2a "), json!({"ref":{"name":"card"}}), json!({"id":42})),
+        ("table", json!(42), json!({"ref":{"name":"card"},"args":{"id":81}}), json!({"id":81})),
+        ("form", json!(42), json!({"ref":{"name":"card"},"new":true}), json!({})),
+    ] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Parent", Value::Null);
+        page["result"]["attributes"]["type"] = layout.into();
+        page["info"]["columns"][0] = json!({"name":"target","valueType":{"type":if value.is_number() { "int" } else { "string" }}});
+        page["result"]["rows"][0]["values"][0] = json!({"value":value,"attributes":{"link":link}});
+        let mut request = open(&wb, cx, page);
+        click(cx, "ozma-value-0-0");
+        let target = &sent(&mut request)["target"];
+        assert_eq!(target["name"], "card");
+        assert_eq!(target["args"], args);
+        assert_eq!(target["new"], link["new"]);
+    }
+}
+
+#[gpui::test]
+fn cell_links_run_actions_with_the_current_value_after_saving(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "42", Value::Null);
+    page["result"]["columnAttributes"][0]["link"] = json!({"action":{"schema":"crm","name":"review"},"args":{"mode":"preview"}});
+    page["result"]["rows"][0]["attributes"] = json!({"buttons":[{"action":{"schema":"crm","name":"archive"}}]});
+    let mut request = open(&wb, cx, page);
+    wb.update(cx, |wb, _| {
+        let row_actions = &wb.ozma.as_ref().unwrap().model_at(0).unwrap().row_actions[0];
+        assert_eq!(row_actions.len(), 1);
+        assert_eq!(row_actions[0].name, "archive");
+    });
+    type_in(cx, "ozma-value-0-0", " 53 ");
+    click(cx, "ozma-link-0-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut request)["operations"][0]["id"], 7);
+    let Outcome::Ready(Ok(action)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":7}]})) else {
+        panic!("missing action after save")
+    };
+    assert_eq!(action["name"], "review");
+    assert_eq!(action["args"], json!({"id":53,"mode":"preview"}));
+}
+
+#[gpui::test]
+fn cell_links_hide_the_open_button_for_empty_table_text(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "", Value::Null);
+    page["result"]["attributes"]["type"] = "table".into();
+    page["result"]["columnAttributes"][0]["link"] = json!({"ref":{"name":"card"}});
+    let _pending = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-value-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-link-0-0").is_none());
+}
+
+#[gpui::test]
+fn cell_links_run_actions_from_editable_rich_previews(cx: &mut gpui::TestAppContext) {
+    for (kind, value) in [("markdown", "42"), ("codeeditor", "0o52"), ("wysiwyg", "0B101010")] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, value, Value::Null);
+        page["result"]["columnAttributes"][0] = json!({"text_type":kind,"link":{"action":{"schema":"crm","name":"review"}}});
+        let mut request = open(&wb, cx, page);
+        click(cx, "ozma-link-0-0");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let action = sent(&mut request);
+        assert_eq!(action["name"], "review");
+        assert_eq!(action["args"], json!({"id":42}));
+    }
+}
+
+#[gpui::test]
 fn child_table_edits_share_save_failure_and_discard_with_parent(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut request = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"}})));

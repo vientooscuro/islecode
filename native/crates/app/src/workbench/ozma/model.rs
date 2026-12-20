@@ -369,10 +369,6 @@ impl Model {
                     None => (None, source.get("field").unwrap_or(&col["mainField"]["field"])),
                 };
                 let kind = column.get("fieldType").unwrap_or(&col["valueType"]);
-                // Reference actions depend on the current value, which can change before saving.
-                if !disabled && !is_buttons && kind["type"] != "reference" && kind["subtype"]["type"] != "reference" {
-                    buttons(cell_attrs.get("link").unwrap_or(&attr["link"]), None, &mut actions);
-                }
                 let initial = value["value"].clone();
                 let pun = if is_buttons {
                     Some(String::new())

@@ -136,13 +136,17 @@ impl Workbench {
             }
             return content.overflow_hidden().child(media.render(h)).into_any_element();
         }
-        let link = if kind == "reference" {
-            value.as_i64().map(|id| super::navigation::with_id(attr("link"), Some(id))).unwrap_or_default()
-        } else {
-            attr("link").clone()
-        };
+        let link = attr("link");
         let array_link = kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
-        let linked = !array_link && enabled && !link.is_null() && (kind == "reference" || link["action"].is_null());
+        let linked = enabled
+            && !array_link
+            && !value.is_null()
+            && (form || !cell.display.is_empty())
+            && (link.is_object() || link.is_string())
+            && link["visible"] != false
+            && link["disabled"] != true
+            && link["soft_disabled"] != true
+            && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"));
         let text_type = attr("text_type").as_str().unwrap_or("");
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
@@ -181,13 +185,13 @@ impl Workbench {
                 .hover(|el| el.bg(p.hover).border_color(p.accent))
                 .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
         } else if linked {
-            let to = link.clone();
             content = content
+                .role(if link["action"].is_object() { Role::Button } else { Role::Link })
                 .tab_index(0)
                 .cursor_pointer()
                 .text_color(p.link)
                 .hover(|el| el.underline())
-                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_link_at(scope, to.clone(), Some(row), w, cx)));
+                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_cell_link(scope, row, col, w, cx)));
         }
         let (bg, fg) = variant(attr("cell_variant"));
         if form {
@@ -198,11 +202,22 @@ impl Workbench {
         if let Some(icon) = attr("icon").as_str().filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
             content = content.child(self.icon(icon, 16., 14., p.muted));
         }
+        let link_button = (linked && editable).then(|| {
+            self.ozma_icon_button(
+                model.ui_id(format!("ozma-link-{row}-{col}")),
+                "arrow-up-right",
+                if link["action"].is_object() { "Run Action" } else { "Open Link" },
+                cx,
+                move |wb, w, cx| wb.ozma_cell_link(scope, row, col, w, cx),
+            )
+            .size(px(18.))
+        });
         if rich && let Some(preview) = &cell.rich {
             return content
                 .max_h(px(height.unwrap_or(220.)))
                 .overflow_y_scroll()
                 .child(self.ozma_preview(&id, preview, &view.pictures, cx).flex_1().min_w_0())
+                .children(link_button)
                 .into_any_element();
         }
         let numeric = matches!(kind, "int" | "decimal") && attr("text_align").as_str().is_none_or(|s| s == "right");
@@ -434,20 +449,6 @@ impl Workbench {
                 move |wb, w, cx| wb.ozma_select_view(scope, row, col, w, cx),
             ));
         }
-        if linked && editable {
-            content = content.child(
-                div()
-                    .id(("ozma-ref", row * model.columns.len() + col))
-                    .role(Role::Button)
-                    .aria_label("Open Link")
-                    .cursor_pointer()
-                    .child(self.icon("arrow-up-right", 18., 14., p.link))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| {
-                        cx.stop_propagation();
-                        wb.ozma_link_at(scope, link.clone(), Some(row), w, cx);
-                    })),
-            );
-        }
-        content.into_any_element()
+        content.children(link_button).into_any_element()
     }
 }
