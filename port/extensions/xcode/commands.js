@@ -66,24 +66,32 @@ const stop = env => {
 		return delegate('stop', { trusted: false });
 	}
 };
-async function chooseScheme(env) {
-	if (!(await ui.requireTrust())) return;
+
+async function pickCommand(env, task) {
+	if (!await ui.requireTrust() || !env.container) return;
+	env.activePicker?.abort();
+	const controller = env.activePicker = new AbortController();
+	const current = require('./lib/picker').stillCurrent(env, controller.signal);
+	env.running.add(controller);
 	try {
-		return await ui.selectScheme(env, (scheme, current) => delegate('chooseScheme', { trusted: false, scheme, current }));
+		return await task(controller.signal);
 	} catch (error) {
-		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+		if (current() && error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	} finally {
+		env.running.delete(controller);
+		if (env.activePicker === controller) env.activePicker = undefined;
 	}
 }
-async function chooseDestination(env) {
-	if (!(await ui.requireTrust())) return;
-	try {
-		return await ui.selectDestination(env,
-			(destination, current) => delegate('chooseDestination', { trusted: false, destination, current }),
-			(scheme, current) => delegate('chooseScheme', { trusted: false, scheme, current }));
-	} catch (error) {
-		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
-	}
+
+function applyScheme(scheme, current) {
+	const pinned = vscode.workspace.getConfiguration('sweetpad.build').get('scheme');
+	if (pinned === scheme || (!pinned && !vscode.extensions.getExtension(sweetpad.EXTENSION_ID))) return current();
+	return delegate('chooseScheme', { trusted: false, scheme, current });
 }
+
+const chooseScheme = env => pickCommand(env, signal => ui.selectScheme(env, applyScheme, signal));
+const chooseDestination = env => pickCommand(env, signal => ui.selectDestination(env,
+	(destination, current) => delegate('chooseDestination', { trusted: false, destination, current }), applyScheme, signal));
 
 // Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {

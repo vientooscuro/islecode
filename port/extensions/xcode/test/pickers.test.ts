@@ -320,3 +320,47 @@ test('application pickers expose only validated PNG keys and reject links and mi
 	await command.chooseScheme(env);
 	expect(picks.at(-1).items[0].appIcon).toBeUndefined();
 });
+
+test('a newer picker supersedes pending discovery and stops the old process', async () => {
+	sweetpad();
+	const pending = Promise.withResolvers<any>();
+	const started = Promise.withResolvers<void>();
+	let signal: AbortSignal | undefined;
+	exec.capture = async (_: string, args: string[], options: any) => {
+		if (signal) return list('GroupsApp', 'GroupsKit');
+		signal = options.signal;
+		started.resolve();
+		return pending.promise;
+	};
+	const old = command.chooseScheme(env);
+	await started.promise;
+	const aborted = signal;
+	if (signal) await command.chooseScheme(env);
+	pending.resolve(list('GroupsApp'));
+	await old;
+	expect(aborted?.aborted).toBe(true);
+	expect(picks).toHaveLength(1);
+	expect(picks[0].items[1].label).toBe('GroupsKit');
+	expect(env.running.size).toBe(0);
+	expect(state.messages).toEqual([]);
+});
+
+test('a restored SweetPad choice leaves Catalyst in effect until another destination is selected', async () => {
+	state.config['sweetpad.build.scheme'] = 'GroupsApp';
+	const previous = { type: 'iOSSimulator', id: 'iossimulator-A' };
+	state.config['sweetpad.build.destination'] = previous;
+	saved.set('rscode.xcode.macDestination', {
+		scheme: 'GroupsApp', previous: previous.id, previousType: previous.type,
+		destination: { type: 'macCatalyst', id: 'macCatalyst', name: 'Mac Catalyst' },
+	});
+	await ui.syncBuildSelection(env, { destination: { ...previous, name: 'Phone A' } });
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	expect((toolbar() as any).destination).toBe('Mac Catalyst');
+	delete state.config['sweetpad.build.destination'];
+	await ui.syncBuildSelection(env, { destination: { type: 'iOSDevice', id: 'iosdevice-A', name: 'Phone B' } });
+	expect(ui.selectedMac(env)).toBeUndefined();
+	expect((toolbar() as any).destination).toBe('Phone B');
+	await ui.syncBuildSelection(env, { destination: { type: 'macOS', id: 'macos-test', name: 'Local Test' } });
+	expect(ui.selectedMac(env)?.type).toBe('macOS');
+	expect((toolbar() as any).destination).toBe('My Mac');
+});
