@@ -60,6 +60,9 @@ impl Workbench {
         if self.status_bar_focus.is_focused(window) {
             return Some(FocusPart::StatusBar);
         }
+        if self.pull_requests_focused(bar, window) {
+            return Some(FocusPart::SideBar);
+        }
         // The other bars are views' title actions, named by their view.
         if let Some(view) = bar.or_else(|| self.focused_movable_view(window)) {
             return Some(match self.container_location(self.view_container(&self.movable_view(view)?)) {
@@ -127,6 +130,9 @@ impl Workbench {
         let Some(container) = container else { return drop(self.execute_command("workbench.view.extensions", Vec::new(), window, cx)) };
         if container == super::extensions_view::VIEWLET_ID {
             return self.open_extensions_viewlet(window, cx);
+        }
+        if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
+            return self.open_pull_requests(window, cx);
         }
         let views = self.views_in(container);
         if let Some(view) = views.iter().find(|view| self.is_view_visible(view.id)).or(views.first()) {

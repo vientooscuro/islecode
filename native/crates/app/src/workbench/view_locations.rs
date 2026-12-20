@@ -286,6 +286,9 @@ impl Workbench {
 
     /// `hideIfEmpty`: the Explorer, Search and Source Control leave the activity bar while none of their views shows.
     pub(super) fn container_hidden_if_empty(&self, container: &str) -> bool {
+        if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
+            return !self.pull_requests_shown();
+        }
         let when_context = self.view_when_context();
         [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER].contains(&container) && !self.views_in(container).iter().any(|view| self.movable_view_shown(view, &when_context))
     }
@@ -372,6 +375,7 @@ impl Workbench {
             SideBarView::Scm => Some(SCM_CONTAINER),
             SideBarView::Debug => Some(DEBUG_CONTAINER),
             SideBarView::Testing => Some(TESTING_CONTAINER),
+            SideBarView::PullRequests => Some(super::pull_requests_view::PULL_REQUESTS_CONTAINER),
             SideBarView::Contributed(id) | SideBarView::Generated(id) => Some(id),
             SideBarView::Extensions => None,
         }
@@ -403,6 +407,7 @@ impl Workbench {
         let stored = self.workspace_storage.lock().unwrap().get(ACTIVE_VIEWLET_KEY).map(str::to_owned);
         let mut containers = self.containers_in(Part::SideBar);
         containers.push(super::extensions_view::VIEWLET_ID);
+        containers.extend(self.pull_requests_shown().then_some(super::pull_requests_view::PULL_REQUESTS_CONTAINER));
         if let Some(restored) = containers.into_iter().find(|id| Some(*id) == stored.as_deref() && self.container_location(id) == Part::SideBar) {
             self.side_bar_view = side_bar_view_of(restored);
         }
@@ -615,6 +620,7 @@ impl Workbench {
             SCM_CONTAINER => crate::nls::localize_in(id, "Source Control").into_owned(),
             DEBUG_CONTAINER => crate::nls::localize_in(id, "Run and Debug").into_owned(),
             TESTING_CONTAINER => crate::nls::localize_in(id, "Testing").into_owned(),
+            super::pull_requests_view::PULL_REQUESTS_CONTAINER => "Pull Requests".to_owned(),
             _ if is_generated_container(id) => self.generated_container_view(id).map_or_else(String::new, |view| view.name.into()),
             _ => self.panel.views.iter().find(|view| view.id == id).map_or_else(String::new, |view| crate::nls::localize_in(id, view.title).into_owned()),
         }
@@ -788,6 +794,7 @@ pub(super) fn side_bar_view_of(container: &'static str) -> SideBarView {
         SCM_CONTAINER => SideBarView::Scm,
         DEBUG_CONTAINER => SideBarView::Debug,
         TESTING_CONTAINER => SideBarView::Testing,
+        super::pull_requests_view::PULL_REQUESTS_CONTAINER => SideBarView::PullRequests,
         super::extensions_view::VIEWLET_ID => SideBarView::Extensions,
         other => match pane_container(other) {
             PaneContainer::Contributed(id) => SideBarView::Contributed(id),

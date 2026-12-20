@@ -847,6 +847,7 @@ impl Workbench {
             SideBarView::Search => self.search_context(window, &mut context),
             SideBarView::Scm => {}
             SideBarView::Extensions => self.extensions_context(true, window, &mut context),
+            SideBarView::PullRequests => self.pull_requests_context(window, &mut context),
             SideBarView::Debug | SideBarView::Testing | SideBarView::Contributed(_) | SideBarView::Generated(_) => {}
         }
         if self.container_location(super::extensions_view::VIEWLET_ID) != super::layout::Part::SideBar {
