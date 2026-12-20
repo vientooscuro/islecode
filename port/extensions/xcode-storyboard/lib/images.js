@@ -7,7 +7,8 @@ const IMAGE_KEYS = new Map([
 	['imageView', ['image', 'highlightedImage']], ['state', ['image', 'backgroundImage']],
 	['buttonConfiguration', ['image']], ['backgroundConfiguration', ['image']], ['segment', ['image']],
 	['listContentConfiguration', ['image']],
-	['barButtonItem', ['image']], ['tabBarItem', ['image', 'selectedImage']],
+	['barButtonItem', ['image', 'landscapeImage', 'largeContentSizeImage']],
+	['tabBarItem', ['image', 'landscapeImage', 'largeContentSizeImage', 'selectedImage']],
 	['navigationBar', ['shadowImage', 'backIndicatorImage', 'backIndicatorTransitionMaskImage']],
 	['tabBar', ['backgroundImage', 'selectionIndicatorImage', 'shadowImage']],
 	['navigationBarAppearance', ['backgroundImage', 'shadowImage']], ['toolbarAppearance', ['backgroundImage', 'shadowImage']],
@@ -55,7 +56,7 @@ function imageFields(holder, field) {
 	}];
 	if (current.symbol) result.push({
 		id: field.id + 'SymbolScale', type: 'enum', label: field.label + ' Symbol Scale', values: SCALES,
-		attr: 'symbolScale', source, def: 'default', imageEdit: source ? undefined : 'directScale',
+		attr: 'symbolScale', source, def: 'default', imageEdit: source ? undefined : 'directScale', iosOnly: field.iosOnly,
 	});
 	return result;
 }

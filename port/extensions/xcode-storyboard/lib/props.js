@@ -728,6 +728,22 @@ function checkRelated(doc, entry, field, value, coerced) {
 		throw new Error('Another scene already uses that Storyboard ID.');
 	}
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
+	if (field.id === 'customizationIdentifier' && entry.tag === 'navigationItem') {
+		const values = xml.elements(entry.el).filter(node => attr(node, 'key') === field.attr);
+		if (values.length && (values.length !== 1 || values[0] !== actualString(entry.el, field) || values[0].attrs.length !== 1)) {
+			throw new Error('The customization identifier contains other objects or additional metadata.');
+		}
+		if (coerced) {
+			for (const item of doc.objects.values()) {
+				if (item !== entry && item.tag === 'navigationItem' && stringProperty(item, field.attr) === coerced) {
+					throw new Error('Another navigation item already uses that customization identifier.');
+				}
+			}
+		}
+	}
+	if (field.type === 'insets' && (entry.tag === 'barButtonItem' || entry.tag === 'tabBarItem') && attr(entry.el, field.key) !== undefined) {
+		throw new Error('These bar item insets have an ambiguous representation.');
+	}
 	if (entry.tag === 'button' && field.id.startsWith('configuration')) {
 		if (doc.duplicates?.includes(entry.id)) throw new Error('The button identifier is ambiguous.');
 		if (!field.configurationMode) {

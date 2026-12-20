@@ -311,7 +311,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		const bars = simulatedBarSection(entry);
 		if (bars) sections.push(bars);
 	}
-	if (entry.tag === 'navigationItem') {
+	if (entry.tag === 'navigationItem' && doc.platform !== 'tvos') {
 		const title = backButtonTitle(doc, entry);
 		if (title) sections[0] = { ...sections[0], fields: [...sections[0].fields, title] };
 	}
