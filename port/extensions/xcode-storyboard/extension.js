@@ -28,8 +28,12 @@ function resolve(context, document, panel) {
 		root: vscode.workspace.getWorkspaceFolder?.(document.uri)?.uri, document: document.uri,
 		isTrusted: () => vscode.workspace.isTrusted,
 	});
+	const symbols = require('./lib/symbols').createSymbolLoader(() => vscode.workspace.isTrusted);
 	const session = createSession({
-		loadAssets: request => assets.load(request),
+		loadAssets: async request => {
+			const [catalog, masks] = await Promise.all([assets.load(request), symbols.load(request.symbols)]);
+			return { ...catalog, symbols: masks };
+		},
 		getText: () => document.getText(),
 		getVersion: () => document.version,
 		post: message => void webview.postMessage(message),
@@ -77,6 +81,7 @@ function resolve(context, document, panel) {
 		saved?.dispose();
 		session.dispose();
 		assets.dispose();
+		symbols.dispose();
 		changes.dispose();
 		messages.dispose();
 	});

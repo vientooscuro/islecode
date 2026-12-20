@@ -201,7 +201,7 @@ test('resolves only document asset names, rejects stale replies and reuses uncha
 		loadAssets: (names: any) => { requests.push(names); return new Promise(done => responses.push(done)); },
 	});
 	await session.onMessage({ type: 'ready' });
-	expect(requests).toEqual([{ images: ['Harbor'], colors: ['Foam'], scale: 2 }]);
+	expect(requests).toEqual([{ images: ['Harbor'], colors: ['Foam'], symbols: ['star'], scale: 2 }]);
 	text = text.replace('Harbor', 'Cliff');
 	version++;
 	session.documentChanged();

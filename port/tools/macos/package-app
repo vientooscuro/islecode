@@ -69,6 +69,9 @@ async function prepare() {
 	const metrics = join(app, 'extensions/xcode/metrics/process-metrics');
 	await Bun.$`xcrun --sdk macosx clang -std=c11 -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${metrics + '.c'} -o ${metrics}`;
 	rmSync(metrics + '.c');
+	const symbols = join(app, 'extensions/xcode-storyboard/host/symbols');
+	await Bun.$`xcrun --sdk macosx clang -fobjc-arc -framework AppKit -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${symbols + '.m'} -o ${symbols}`;
+	rmSync(symbols + '.m');
 
 	const machO = await machOFiles(contents);
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.

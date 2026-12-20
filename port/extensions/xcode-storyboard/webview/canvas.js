@@ -44,10 +44,23 @@
 		let mode = 'approx';
 		const rendered = new Map();
 		let stale = false;
-		const images = new Map(), colors = new Map();
+		const images = new Map(), colors = new Map(), symbols = new Map();
 		const variant = item => dark && item?.dark ? item.dark : item?.light;
 		function asset(d, button) {
-			const image = !d.symbol && images.get(d.image);
+			if (d.symbol) {
+				const mask = symbols.get(d.image);
+				if (!mask) return;
+				const factor = d.symbolScale === 'large' ? 1.25 : d.symbolScale === 'small' ? 0.8 : 1;
+				const width = `${mask.width * factor}px`, height = `${mask.height * factor}px`;
+				const size = d.mode === 'scaleAspectFill' ? 'cover' : d.mode === 'scaleAspectFit' ? 'contain' : `${width} ${height}`;
+				const style = {
+					width: button ? width : '100%', height: button ? height : '100%',
+					backgroundColor: button ? 'currentColor' : colorOf(d.tint, TINT()),
+					mask: `url("data:image/png;base64,${mask.png}") center / ${size} no-repeat`,
+				};
+				return h('span', { class: 'cv-art cv-symbol', role: 'img', 'aria-label': d.image, style });
+			}
+			const image = images.get(d.image);
 			const src = variant(image);
 			if (!src) return;
 			const scale = dark && image.dark ? image.darkScale ?? image.scale : image.scale;
@@ -670,13 +683,16 @@
 			setAssets(message) {
 				images.clear();
 				colors.clear();
+				symbols.clear();
 				for (const image of message.images) images.set(image.name, image);
 				for (const color of message.colors) colors.set(color.name, color);
+				for (const symbol of message.symbols ?? []) symbols.set(symbol.name, symbol);
 				if (mode !== 'rendered') relayout();
 			},
 			init() {
 				images.clear();
 				colors.clear();
+				symbols.clear();
 				for (const box of boxes.values()) box.node.remove();
 				boxes.clear();
 				rendered.clear();

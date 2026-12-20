@@ -18,16 +18,23 @@ const { labelOf, uikitName } = require('./lib/schema');
 const CHUNK = 8;
 
 function requestedAssets(doc) {
-	const images = new Set(), colors = new Set();
+	const images = new Set(), colors = new Set(), symbols = new Set();
 	const visit = node => {
 		if (node.name === 'resources') return;
-		const image = attr(node, 'image');
-		if (image && attr(node, 'catalog') !== 'system' && images.size < 48) images.add(image);
+		const target = attr(node, 'catalog') === 'system' ? symbols : images;
+		for (const field of node.attrs) {
+			if (target.size >= 48) break;
+			if (/^(?:image|(?:highlighted|selected|background|minimumValue|maximumValue|progress|track)Image)$/.test(field.n) ||
+				(node.name === 'textField' && (field.n === 'background' || field.n === 'disabledBackground'))) {
+				const name = attr(node, field.n);
+				if (name) target.add(name);
+			}
+		}
 		if (node.name === 'color' && attr(node, 'name') && colors.size < 128) colors.add(attr(node, 'name'));
 		for (const child of elements(node)) visit(child);
 	};
 	visit(doc.root);
-	return { images: [...images], colors: [...colors], scale: 2 };
+	return { images: [...images], colors: [...colors], ...(symbols.size ? { symbols: [...symbols] } : {}), scale: 2 };
 }
 
 function createSession(host) {
