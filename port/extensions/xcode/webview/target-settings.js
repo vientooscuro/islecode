@@ -173,7 +173,8 @@
 		const os = field.id === 'deployment' && platform[field.key?.split('_')[0]];
 		const key = field.sourceKey ?? field.key;
 		const title = mixed ? 'View per-configuration values' : `Open ${key} in Build Settings`;
-		const details = mixed ? state.configurations.map(name => `${name}  ${labelFor(field.perConfiguration[name]) || '(none)'}`).join('   ·   ') : undefined;
+		const missing = field.readOnly ? 'Unavailable' : '(none)';
+		const details = mixed ? state.configurations.map(name => `${name}  ${labelFor(field.perConfiguration[name]) || missing}`).join('   ·   ') : undefined;
 		const origin = source && key ? h('button', { class: 'quiet origin', title, 'aria-label': title,
 			onclick: () => jump({ tab: 'settings', key, config }) }, mixed ? 'Mixed' : settingLabel(source), icon('arrow')) : undefined;
 		return h('div', { class: 'field', ...marker('general', field.id) },

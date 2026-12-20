@@ -9,6 +9,7 @@ const CATALYST = 'SUPPORTS_MACCATALYST';
 const FAMILY = 'TARGETED_DEVICE_FAMILY';
 const MAC_FAMILY = 'TARGETED_DEVICE_FAMILY[sdk=macosx*]';
 const FAMILY_LIST = /^\d+(?:\s*,\s*\d+)*$/;
+const IOS_SDK = /^iphone(os|simulator)[\d.]*$/;
 const CATALYST_OPTIONS = [{ value: 'YES', label: 'On' }, { value: 'NO', label: 'Off' }];
 const INTERFACES = [{ value: '2', label: 'Scale to Match iPad' }, { value: '6', label: 'Optimize for Mac' }];
 
@@ -54,21 +55,41 @@ function setting(stack, ...keys) {
 	return { value: '' };
 }
 
-function isIOS({ stack, values }) {
+// A literal configuration selector can rule out an assignment. Patterns may still match.
+function mayApply(key, name) {
+	const config = key.match(/\[config=([A-Za-z0-9_. -]+)\]/)?.[1];
+	return !config || config === name;
+}
+
+function isIOS({ name, stack, values }) {
+	// General writes all configurations. A conditional SDK can make a seemingly iOS target a different platform.
+	for (const [key, { value }] of values) {
+		if (!/^(SDKROOT|SUPPORTED_PLATFORMS)\[/.test(key) || !mayApply(key, name)) continue;
+		const platforms = key.startsWith('SDKROOT[') ? [value] : value.trim().split(/\s+/);
+		if (!platforms.every(platform => IOS_SDK.test(platform))) return false;
+	}
 	const sdk = setting(stack, 'SDKROOT').value;
 	const platforms = setting(stack, 'SUPPORTED_PLATFORMS').value;
 	if (platforms && !/\biphone(os|simulator)\b/.test(platforms)) return false;
-	if (sdk && sdk !== 'auto') return /^iphone(os|simulator)[\d.]*$/.test(sdk);
+	if (sdk && sdk !== 'auto') return IOS_SDK.test(sdk);
 	if (platforms) return !/\bmacosx\b/.test(platforms);
 	return values.has('IPHONEOS_DEPLOYMENT_TARGET') && !Object.values(DEPLOYMENT).some(os => os !== 'IPHONEOS' && values.has(os + '_DEPLOYMENT_TARGET'));
 }
 
 function catalystField(configs, id, label, key, options) {
-	const prefix = (key === CATALYST ? CATALYST : FAMILY) + '[';
+	const base = key === CATALYST ? CATALYST : FAMILY;
 	const entries = configs.map(({ name, stack, values }) => {
-		const conditional = [...values.keys()].find(k => k.startsWith(prefix) && k !== key &&
-			!(key === MAC_FAMILY && k.startsWith(FAMILY + '[sdk=iphone')));
-		if (conditional) return { name, key: conditional, ...values.get(conditional), conditional: true };
+		const candidates = [...values.keys()].filter(k => k.startsWith(base + '[') && k !== key &&
+			mayApply(k, name) && !(key === MAC_FAMILY && k.includes('[sdk=iphone')));
+		if (candidates.length) {
+			const [candidate] = candidates;
+			const { value, source } = values.get(candidate);
+			const config = '[config=' + name + ']';
+			const exact = candidate === base + config || (key === MAC_FAMILY &&
+				(candidate === MAC_FAMILY + config || candidate === FAMILY + config + '[sdk=macosx*]'));
+			// Leave ambiguous, architecture-specific or wildcard values unresolved until Xcode evaluates them.
+			return { name, key: candidate, source, value: candidates.length === 1 && exact ? value : '', conditional: true };
+		}
 		const entry = key === CATALYST ? setting(stack, CATALYST) : setting(stack, MAC_FAMILY, FAMILY);
 		// Xcode filters device families per platform. A universal list containing 6 requests the Mac idiom.
 		if (key === MAC_FAMILY && FAMILY_LIST.test(entry.value)) {

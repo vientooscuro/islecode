@@ -86,6 +86,29 @@ test('Mac Catalyst respects xcconfig values and reports unsupported variants', (
 	expect(read().macCatalystInterface).toBeUndefined();
 });
 
+test('conditional Catalyst values follow the configuration in a shared xcconfig', () => {
+	const model = load(text, '/w/GroupsApp.xcodeproj');
+	const configurations = model.configurations.bind(model);
+	model.configurations = (id: string) => configurations(id).map((c: any) => id === app.id ? { ...c, xcconfig: 'Base.xcconfig' } : c);
+	const settings = new Map([
+		['SUPPORTS_MACCATALYST[config=Debug]', 'YES'],
+		['SUPPORTS_MACCATALYST[config=Release]', 'NO'],
+	]);
+	const read = () => Object.fromEntries(fields.readFields(model, app, { 'Base.xcconfig': settings }).map((f: any) => [f.id, f]));
+	expect(read().macCatalyst).toMatchObject({ mixed: true, perConfiguration: { Debug: 'YES', Release: 'NO' } });
+	expect(read().macCatalyst.readOnly).toMatch(/Build Settings/);
+	expect(read().macCatalystInterface).toBeUndefined();
+	settings.clear();
+	settings.set('SUPPORTS_MACCATALYST', 'YES');
+	settings.set('TARGETED_DEVICE_FAMILY[config=Release][sdk=macosx*]', '6');
+	settings.set('TARGETED_DEVICE_FAMILY[config=Debug][sdk=macosx*]', '2');
+	expect(read().macCatalystInterface).toMatchObject({ mixed: true, perConfiguration: { Debug: '2', Release: '6' } });
+	expect(read().macCatalystInterface.readOnly).toMatch(/Build Settings/);
+	settings.set('TARGETED_DEVICE_FAMILY[arch=arm64]', '6');
+	expect(read().macCatalystInterface).toMatchObject({ value: '', perConfiguration: { Debug: '', Release: '' } });
+	expect(read().macCatalystInterface.readOnly).toMatch(/Build Settings/);
+});
+
 test('validation: what each field accepts', () => {
 	expect(fields.validateField('bundleId', 'dev.rscode.app-1')).toBeUndefined();
 	expect(fields.validateField('bundleId', 'bad id')).toMatch(/letters/);

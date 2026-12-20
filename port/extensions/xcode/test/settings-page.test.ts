@@ -44,6 +44,8 @@ test.skipIf(!existsSync(chrome))('Mac Catalyst renders inherited and mixed value
 	configs[0].settings['TARGETED_DEVICE_FAMILY[sdk=macosx*]'] = '6';
 	const mixed = fields();
 	configs[1].settings['TARGETED_DEVICE_FAMILY[sdk=macosx*]'] = '$(UNKNOWN)';
+	const unresolved = fields();
+	configs[1].settings['TARGETED_DEVICE_FAMILY[arch=arm64]'] = '2';
 	expect(runPage(`
 const render = fields => window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: {
 	target: { name: 'GroupsApp', productType: 'Application' }, configurations: ['Debug', 'Release'], teams: [], fields, resolvedLoaded: [],
@@ -71,9 +73,12 @@ choose('macCatalystInterface', '6');
 render(${JSON.stringify(mixed)});
 const mixed = control('macCatalystInterface').selectedOptions[0].textContent;
 choose('macCatalystInterface', '');
+render(${JSON.stringify(unresolved)});
+const disabled = control('macCatalystInterface').disabled;
 render(${JSON.stringify(fields())});
-document.body.textContent = JSON.stringify([hidden, label, mode, origin, phone, enabled, mixed, control('macCatalystInterface').disabled, sent.slice(1)]);
-`)).toEqual([true, 'Inherited (On)', 'Inherited (Scale to Match iPad)', 'Value of TARGETED_DEVICE_FAMILY', 'Inherited (Device Family 1)', true, 'Mixed', true, [
+const conditional = control('macCatalystInterface').closest('.field').querySelector('.hint').textContent;
+document.body.textContent = JSON.stringify([hidden, label, mode, origin, phone, enabled, mixed, disabled, conditional, sent.slice(1)]);
+`)).toEqual([true, 'Inherited (On)', 'Inherited (Scale to Match iPad)', 'Value of TARGETED_DEVICE_FAMILY', 'Inherited (Device Family 1)', true, 'Mixed', true, expect.stringMatching(/Debug  Optimize for Mac.*Release  Unavailable/), [
 		{ type: 'setField', id: 'macCatalyst', value: 'YES' },
 		{ type: 'setField', id: 'macCatalystInterface', value: '6' },
 		{ type: 'setField', id: 'macCatalystInterface', value: '' },
