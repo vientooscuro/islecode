@@ -1,0 +1,18 @@
+{
+  "project" : {
+    "configurations" : [
+      "Debug",
+      "Release"
+    ],
+    "name" : "JourneyApp",
+    "schemes" : [
+      "Beta",
+      "JourneyApp"
+    ],
+    "targets" : [
+      "Alpha",
+      "JourneyAppTests",
+      "Beta"
+    ]
+  }
+}

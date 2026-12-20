@@ -27,7 +27,8 @@ function compute(directives, decide, lineCount) {
 	const begin = (frame, directive, condition) => {
 		const unknowns = new Set();
 		let state;
-		if (frame.parent === 'inactive') {
+		// After a taken branch, or inside an inactive one, the condition is not even looked at, as the compiler does.
+		if (frame.parent === 'inactive' || frame.noneTaken === false) {
 			state = 'inactive';
 		} else {
 			const value = condition === true ? true : decide(directive, unknowns);
