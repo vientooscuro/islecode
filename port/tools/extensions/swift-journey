@@ -69,8 +69,9 @@ done
 
 [[ $suite != objc ]] || make -C "$work/workspace" >"$work/make.log" 2>&1 || { cat "$work/make.log"; exit 2; }
 if [[ $suite == ios ]]; then
-  runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and (.platform == "iOS"))] | sort_by(.version) | last | .identifier')
-  type=$(xcrun simctl list devicetypes -j | jq -r '[.devicetypes[] | select(.productFamily == "iPhone")] | last | .identifier')
+  # The newest iOS runtime and the highest plain "iPhone N" it supports.
+  read -r runtime type < <(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and .platform == "iOS")] | sort_by(.version | split(".") | map(tonumber)) | last
+    | [.identifier, ([.supportedDeviceTypes[] | select(.productFamily == "iPhone" and (.name | test("^iPhone [0-9]+$")))] | sort_by(.name | ltrimstr("iPhone ") | tonumber) | last | .identifier)] | join(" ")')
   simulator=$(xcrun simctl create rscode-journey "$type" "$runtime") || { echo "cannot create a simulator ($type, $runtime)" >&2; exit 2; }
 fi
 
