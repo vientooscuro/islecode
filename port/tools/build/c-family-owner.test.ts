@@ -146,12 +146,15 @@ test('clangd starts with its first document and stops when the last one moves to
 	expect(w.commands).toEqual(['clangd.activate', 'clangd.shutdown']);
 });
 
-test('swift-vscode is activated for a document it owns', () => {
+test('swift-vscode is activated for a document it owns, after the code that opened it', async () => {
 	const w = window(tree('/w/pkg/Package.swift'));
 	w.isSwiftActive.value = false;
 	w.open('/w/b.c');
 	expect(w.activated).toEqual([]);
 	w.open('/w/pkg/a.c');
+	// Its bundle attaches to the state that is being built when the first document is already open.
+	expect(w.activated).toEqual([]);
+	await Promise.resolve();
 	expect(w.activated).toEqual([swiftId]);
 });
 

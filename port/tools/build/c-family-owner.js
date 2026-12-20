@@ -164,7 +164,8 @@ class Owners {
 	activateSwift() {
 		const extension = this.vscode.extensions.getExtension(SWIFT);
 		if (extension && !extension.isActive) {
-			extension.activate().then(undefined, error => console.error(error));
+			// Later: its bundle attaches to this state, which the first call is still building.
+			Promise.resolve().then(() => extension.activate()).catch(error => console.error(error));
 		}
 	}
 
