@@ -1033,6 +1033,9 @@ impl Workbench {
     pub(crate) fn set_debug_focus(&mut self, focus: DebugFocus, reveal: Reveal, window: &mut Window, cx: &mut Context<Self>) {
         let session_changed = focus.session != self.debug.focus.session;
         self.debug.focus = focus;
+        if let (Some(session), Some(thread)) = (&self.debug.focus.session, self.debug.focus.thread) {
+            self.debug_view.collapsed_rows.remove(&format!("thread/{session}/{thread}"));
+        }
         if session_changed {
             self.debug_console.selected_session = None;
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
@@ -1527,6 +1530,8 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        let thread_prefix = format!("thread/{session_id}/");
+        self.debug_view.collapsed_rows.retain(|row| !row.starts_with(&thread_prefix));
         self.debug_memory_session_changed(session_id, None);
         if self.debug.sessions.is_empty() {
             self.debug.multi_session_view = false;

@@ -771,13 +771,51 @@ impl Workbench {
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }
+            let xcode = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.xcode_session();
             for thread in &session.threads {
                 let thread_key = format!("thread/{}/{}", session.id, thread.id);
                 // "Only show the threads in the call stack if there is more than 1 thread."
                 let show_thread = session.threads.len() > 1;
                 if show_thread {
                     let item = CallStackItem::Thread(session.id.clone(), thread.id);
-                    rows.push((self.debug_row(thread_key.clone(), depth, Some(true), false, list_focused, cx).child(thread.name.clone()).child(state_label(thread.state_label())).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), depth, false));
+                    let expanded = !xcode || !self.debug_view.collapsed_rows.contains(&thread_key);
+                    let row = self.debug_row(thread_key.clone(), depth, Some(expanded), false, list_focused, cx);
+                    let row = if xcode {
+                        // LLDB appends a queue name. Keep Thread N visible even with a narrow navigator.
+                        let (name, queue) = thread.name.split_once(" Queue: ").unwrap_or((&thread.name, ""));
+                        let queue = match queue {
+                            "com.apple.main-thread" | "com.apple.main-thread (serial)" => "Main",
+                            other => other,
+                        };
+                        let state = if thread.stopped && thread.stopped_details["threadId"].is_null() {
+                            crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#paused"), "Paused").into_owned()
+                        } else {
+                            thread.state_label()
+                        };
+                        let hover = format!("{}\n{state}", thread.name);
+                        let icon = if thread.stopped { "debug-pause" } else { "debug-continue" };
+                        row.relative()
+                            .overflow_hidden()
+                            .gap(px(4.))
+                            .pr(px(6.))
+                            .aria_label(hover.clone())
+                            .child(div().flex_none().size(px(16.)).rounded_full().flex().items_center().justify_center().bg(self.color("badge.background")).child(self.icon(icon, 12., 12., self.foreground_or("badge.foreground"))))
+                            .child(div().min_w_0().truncate().child(name.to_owned()))
+                            .when(!queue.is_empty(), |row| row.child(div().flex_1().min_w_0().truncate().text_color(self.foreground_or("descriptionForeground")).child(queue.to_owned())))
+                            .child(self.hover_target(gpui::SharedString::from(format!("{thread_key}/hover")), HoverContent::Text(hover), HoverOptions::mouse()))
+                            .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                                if !wb.debug_view.collapsed_rows.remove(&thread_key) {
+                                    wb.debug_view.collapsed_rows.insert(thread_key.clone());
+                                }
+                                cx.notify();
+                            }))
+                    } else {
+                        row.child(thread.name.clone()).child(state_label(thread.state_label()))
+                    };
+                    rows.push((row.on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), depth, false));
+                    if !expanded {
+                        continue;
+                    }
                 }
                 let frame_depth = depth + usize::from(show_thread);
                 let frames = &thread.frames;
@@ -819,8 +857,14 @@ impl Workbench {
                         .debug_row(format!("frame/{}/{}", session.id, frame.id), frame_depth, None, focused, list_focused, cx)
                         .when(frame.deemphasized(), |row| row.opacity(0.7))
                         .overflow_hidden()
-                        .child(div().flex_1().flex_shrink_0().whitespace_nowrap().font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)).child(frame.name.clone()))
-                        .child(self.frame_file(frame, focused))
+                        .when(xcode, |row| {
+                            let indicator = self.foreground_or("descriptionForeground");
+                            row.relative()
+                                .child(div().flex_none().mr(px(5.)).when(!focused, |number| number.text_color(indicator)).text_size(px(11.)).child((index - 1).to_string()))
+                                .child(self.hover_target(gpui::SharedString::from(format!("frame/{}/{}/hover", session.id, frame.id)), HoverContent::Text(format!("{}\n{}  {}:{}", frame.name, frame.source_name(), frame.line, frame.column)), HoverOptions::mouse()))
+                        })
+                        .child(div().flex_1().when(!xcode, |name| name.flex_shrink_0()).when(xcode, |name| name.min_w_0().truncate()).whitespace_nowrap().font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)).child(frame.name.clone()))
+                        .child(self.frame_file(frame, focused, xcode))
                         .on_mouse_down(MouseButton::Right, frame_menu)
                         .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                             let focus = super::debug_service::DebugFocus { session: Some(session_id.clone()), thread: Some(thread_id), frame: Some(frame_id) };
@@ -844,7 +888,7 @@ impl Workbench {
 
     /// callStackView.ts `StackFramesRenderer`: the source name 0.8em before the `line:column` count badge, which
     /// debugColors.ts draws at 60% opacity outside the selected row.
-    fn frame_file(&self, frame: &StackFrame, selected: bool) -> Div {
+    fn frame_file(&self, frame: &StackFrame, selected: bool, xcode: bool) -> Div {
         let alpha = if selected { 1. } else { 0.6 };
         let faded = |color: Rgba| Rgba { a: color.a * alpha, ..color };
         let line = match frame.column {
@@ -865,6 +909,9 @@ impl Workbench {
             .text_color(faded(self.color("badge.foreground")))
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
             .child(line);
+        if xcode {
+            return div().flex_none().ml(px(5.)).mr(px(6.)).child(badge);
+        }
         let name = div().min_w_0().mr(px(10.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(frame.source_name());
         div().flex().min_w_0().ml(px(10.4)).mr(px(12.)).justify_end().items_center().overflow_hidden().child(name).child(badge)
     }
@@ -1337,6 +1384,37 @@ mod tests {
         cx.update(|window, cx| drop(window.draw(cx)));
         assert!(cx.debug_bounds("scope/Locals/entry1000").is_some());
         assert!(cx.debug_bounds("scope/Locals/entry0").is_none());
+    }
+
+    #[gpui::test]
+    fn xcode_call_stack_folds_a_thread_and_reveals_it_on_the_next_stop(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, window};
+        use super::super::debug_service::{DebugFocus, Reveal};
+        let folder = Folder::new("lldb-threads");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut session = Session::new("s".into(), 1, json!({"name": "App", "request": "attach", "type": "lldb-dap"}), json!({"type": "rscode-xcode"}), None, json!({}));
+            session.initialized = true;
+            session.set_threads(&[json!({"id": 1, "name": "Thread 1 Queue: com.apple.main-thread (serial)"}), json!({"id": 2, "name": "Thread 2"})]);
+            for thread in &mut session.threads {
+                thread.stopped = true;
+                thread.frames = vec![StackFrame { id: thread.id + 8, name: "ContentView.body.getter".into(), source: json!({ "path": "/View.swift" }), line: 5, column: 9, ..Default::default() }];
+            }
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus = focus.clone();
+            workbench.show_debug_view(cx);
+            workbench.open_debug_console(false, window, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("frame/s/9").is_some());
+        click("thread/s/1", cx);
+        assert!(cx.debug_bounds("frame/s/9").is_none());
+        assert!(cx.debug_bounds("frame/s/10").is_some());
+        workbench.update_in(cx, |wb, window, cx| wb.set_debug_focus(focus, Reveal::No, window, cx));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("frame/s/9").is_some());
     }
 
     #[gpui::test]

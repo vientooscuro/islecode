@@ -2627,14 +2627,20 @@ impl Workbench {
                     let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).model_visible(x))
                 };
-                let content = div()
+                let row = div()
                     .relative()
                     .flex_1()
                     .h_full()
                     .overflow_hidden()
-                    .text_color(colors.text)
-                    .children(self.stack_frame_line(editor, index))
-                    .child(current_line)
+                    .text_color(colors.text);
+                let stack_frame = self.stack_frame_line(editor, index);
+                // An opaque current line would hide the execution position in Islands Dark.
+                let row = if stack_frame.is_some() && self.xcode_session() {
+                    row.child(current_line).children(stack_frame)
+                } else {
+                    row.children(stack_frame).child(current_line)
+                };
+                let content = row
                     .child(self.wrapped_segment_clip(content, segment, shift, scroll_left, char_width))
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
