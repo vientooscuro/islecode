@@ -13,10 +13,13 @@ const skippedBuiltins = [...scanSource.matchAll(/(?:REMOVED|TEST)_BUILTINS: \[&s
 const inertSource = readFileSync(join(import.meta.dir, '../../patches/src-extHostInertModules.patch'), 'utf8');
 export const inertPackages = [...inertSource.matchAll(/^\+\t\['([^']+)', \{/gm)].map(match => match[1]);
 
-// native/crates/app/src/languages/grammars.rs TREESITTER_ALLOWED_SUPPORT, read from the source so they cannot drift: the
-// languages of VS Code's tree-sitter grammars the app loads.
+// native/crates/app/src/languages/grammars.rs TREESITTER_ALLOWED_SUPPORT and RAINBOW_GRAMMARS, read from the source so they
+// cannot drift: the languages of VS Code's tree-sitter grammars the app tokenizes with, and those the semantic highlighting
+// reads without a highlights query.
 const grammarsSource = readFileSync(join(import.meta.dir, '../../../native/crates/app/src/languages/grammars.rs'), 'utf8');
-export const treeSitterLanguages = [...grammarsSource.match(/TREESITTER_ALLOWED_SUPPORT: \[&str; \d+\] = \[([^\]]*)\]/)![1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+const grammarList = (name: string) => [...grammarsSource.match(new RegExp(`${name}: \\[&str; \\d+\\] = \\[([^\\]]*)\\]`))![1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+export const treeSitterLanguages = grammarList('TREESITTER_ALLOWED_SUPPORT');
+export const treeSitterGrammars = [...new Set([...treeSitterLanguages, ...grammarList('RAINBOW_GRAMMARS')])];
 
 // Not loaded at runtime: sources, maps, docs and tests.
 const skippedFile = /\.(ts|map|md|markdown)$|^(LICENSE|CHANGELOG|README)/i;

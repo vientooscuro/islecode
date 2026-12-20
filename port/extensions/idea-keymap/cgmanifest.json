@@ -1,0 +1,17 @@
+{
+	"registrations": [
+		{
+			"component": {
+				"type": "git",
+				"git": {
+					"name": "JetBrains/intellij-community",
+					"repositoryUrl": "https://github.com/JetBrains/intellij-community",
+					"commitHash": "666cd44ae2e77b67cf892c8f64ab199ad70e69ca"
+				}
+			},
+			"license": "Apache-2.0",
+			"description": "The keys of package.json come from the default keymaps in platform/platform-resources/src/keymaps and from the action descriptors of platform, plugins/git4idea, plugins/github and plugins/terminal, Copyright (C) JetBrains s.r.o., Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)."
+		}
+	],
+	"version": 1
+}

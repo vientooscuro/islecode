@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Rgba, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Rgba, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -12,7 +12,15 @@ use super::panel::PanelView;
 use super::testing_filter::TestingFilter;
 use crate::editor::OpenEditor;
 use crate::menus::{MenuAction, MenuId, menu_group_actions};
+use crate::references_model::{Location, Range};
 use crate::testing::{ExpandState, GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, ResultState};
+
+/// `GoToRelatedTestAction`: the test's range, else the start of its file.
+fn test_location(test: &crate::testing::TestItem) -> Option<Location> {
+    let start = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
+    let range = if test.item["range"].is_object() { test.item["range"].clone() } else { start };
+    Location::from_dto(&json!({ "uri": test.item["uri"], "range": range }))
+}
 
 /// testing.contribution.ts `Testing.ResultsPanelId`, the panel container of the Test Results view.
 pub const TEST_RESULTS_VIEW_ID: &str = "workbench.panel.testResults";
@@ -180,6 +188,15 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        let related = [("testing.goToRelatedTest", false, false), ("testing.peekRelatedTest", false, true), ("testing.goToRelatedCode", true, false), ("testing.peekRelatedCode", true, true)];
+        for (id, code, peek) in related {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                if let Some(locations) = workbench.related_locations(code, cx) {
+                    workbench.go_to_related_test(code, peek, locations, window, cx);
+                }
+                Outcome::done()
+            });
+        }
         for (id, group) in [("testing.runTest", GROUP_RUN), ("testing.debugTest", GROUP_DEBUG)] {
             self.commands.register(id, move |workbench, args, window, cx| {
                 let ids: Vec<String> = args.iter().filter_map(|arg| arg.as_str().or(arg["id"].as_str()).map(str::to_owned)).collect();
@@ -237,6 +254,44 @@ impl Workbench {
                 Outcome::done()
             });
         }
+    }
+
+    /// testServiceImpl.ts `getTestsRelatedToCode` at the cursor, or `getCodeRelatedToTest` of the tests there.
+    fn related_locations(&self, code: bool, cx: &mut Context<Self>) -> Option<Task<Vec<Location>>> {
+        let editor = self.editors.active()?;
+        let document = editor.document();
+        let head = editor.selection().head;
+        let position = (head.line + 1, crate::editor::utf16_column(&document.lines[head.line], head.column) + 1);
+        if !code {
+            let args = vec![document.uri(), json!({ "lineNumber": position.0, "column": position.1 })];
+            let reply = self.host.call_cancellable("ExtHostTesting", "$getTestsRelatedToCode", args);
+            return Some(cx.spawn(async move |workbench, cx| {
+                let Ok(Ok(Value::Array(ids))) = reply.await else { return Vec::new() };
+                let locations = workbench.read_with(cx, |workbench, _| ids.iter().filter_map(|id| test_location(workbench.testing.collection.items.get(id.as_str()?)?)).collect());
+                locations.unwrap_or_default()
+            }));
+        }
+        let tests = self.tests_at_position(&document.path.to_string_lossy(), position);
+        let replies: Vec<_> = tests.into_iter().map(|id| self.host.call_cancellable("ExtHostTesting", "$getCodeRelatedToTest", vec![json!(id)])).collect();
+        Some(cx.spawn(async move |_, _| {
+            let answers = futures::future::join_all(replies).await;
+            answers.into_iter().filter_map(|answer| answer.ok()?.ok()).flat_map(|locations| locations.as_array().cloned().unwrap_or_default()).filter_map(|location| Location::from_dto(&location)).collect()
+        }))
+    }
+
+    /// testExplorerActions.ts `getTestsAtCursor`: the tests of the innermost range around the 1-based position, else of
+    /// the nearest one before it; of two with one range, not the child.
+    fn tests_at_position(&self, path: &str, position: (usize, usize)) -> Vec<String> {
+        let mut tests: Vec<(Range, &str)> = self.testing.collection.tests_in_file(path).filter_map(|test| Some((Range::from_dto(&test.item["range"])?, test.id.as_str()))).collect();
+        tests.sort_by(|a, b| (a.0.start, std::cmp::Reverse(a.0.end), a.1).cmp(&(b.0.start, std::cmp::Reverse(b.0.end), b.1)));
+        let best = tests.iter().rev().find(|(range, _)| range.contains(position)).or_else(|| tests.iter().rev().find(|(range, _)| range.start < position)).map(|(range, _)| (range.start, range.end));
+        let mut found: Vec<String> = Vec::new();
+        for (range, id) in tests {
+            if Some((range.start, range.end)) == best && !found.iter().any(|parent| crate::testing::parent_id(id) == Some(parent.as_str())) {
+                found.push(id.to_owned());
+            }
+        }
+        found
     }
 
     /// The command's tests, else testExplorerActions.ts's "No tests found here" notification.

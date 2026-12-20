@@ -1,4 +1,4 @@
-// The app folder of a packaged RSCode, the same on every OS (port/tools/linux/package-linux, port/tools/macos/package-app):
+// The app folder of a packaged build, the same on every OS (port/tools/linux/package-linux, port/tools/macos/package-app):
 // package.json, the extension host bundle, the upstream media the workbench reads,
 // the shipped built-in extensions (port/tools/package/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
@@ -6,8 +6,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, read
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { copyFetchedBuiltin, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 import { copyTsrs } from '../tsrs/package.ts';
+import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 const root = join(import.meta.dir, '../../..');
@@ -16,12 +17,12 @@ const root = join(import.meta.dir, '../../..');
 // version `<VERSION>-insider`, as gulpfile.vscode.ts writes them. `commit` and `date` identify the build to the update
 // service (update.rs `Build`); `release`, the port's build of that version, comes from port/product.json. Env: VERSION,
 // PRERELEASE=1, PRODUCT (a JSON object merged in, for tests).
-export async function buildProduct() {
+export async function buildProduct(platform: string = process.platform) {
 	const prerelease = process.env.PRERELEASE === '1';
 	const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
 	return {
 		...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
-		...JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8')),
+		...portProduct(platform),
 		version,
 		quality: prerelease ? 'insider' : 'stable',
 		commit: (await Bun.$`git rev-parse HEAD`.cwd(root).text()).trim(),
@@ -154,9 +155,11 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
 	// them; the app parses with its own tree-sitter runtime, so not tree-sitter.wasm.
 	const treeSitterWasm = realpathSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm'));
-	for (const language of treeSitterLanguages) {
-		const wasm = `wasm/tree-sitter-${language}.wasm`;
+	for (const grammar of treeSitterGrammars) {
+		const wasm = `wasm/tree-sitter-${grammar}.wasm`;
 		cpSync(join(treeSitterWasm, wasm), join(app, 'node_modules/@vscode/tree-sitter-wasm', wasm));
+	}
+	for (const language of treeSitterLanguages) {
 		const highlights = `src/vs/editor/common/languages/highlights/${language}.scm`;
 		cpSync(join(vscodeSrc, highlights), join(app, highlights));
 	}

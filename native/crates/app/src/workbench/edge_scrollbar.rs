@@ -37,9 +37,10 @@ pub(super) struct EdgeScrollbars {
     hovered: Option<EdgeTarget>,
 }
 
-/// Whether a vertical track ends at the window's right card margin: its card's content edge, a stroke from the margin.
+/// Whether a vertical track ends at the window's right card margin: its card's content edge, a stroke from the margin,
+/// the islands design's being the wider one.
 pub(super) fn at_window_edge(track: Bounds<Pixels>, window: &Window) -> bool {
-    window.viewport_size().width - track.right() <= px(super::layout::CARD_MARGIN + 1.5)
+    window.viewport_size().width - track.right() <= px(super::layout::ISLANDS_GAP + 1.5)
 }
 
 impl Workbench {

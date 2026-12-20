@@ -202,6 +202,8 @@ impl Workbench {
     /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
     pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
+        // The islands stripe's 30px cells have room for the small badge only.
+        let compact = compact || self.islands_design();
         let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
         let badge = div()
             .absolute()

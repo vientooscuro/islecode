@@ -73,6 +73,15 @@ impl AuxiliaryWindows {
         self.active
     }
 
+    /// The overlays show in the Commit or Push window (`commit_view`), which `part` stands for.
+    pub(super) fn activate_commit_window(&mut self, part: u32, active: bool) {
+        match active {
+            true => self.active = Some(part),
+            false if self.active == Some(part) => self.active = None,
+            false => {}
+        }
+    }
+
     fn part_of_window(&self, handle: AnyWindowHandle) -> Option<u32> {
         self.windows.iter().find(|window| window.handle.is_some_and(|own| AnyWindowHandle::from(own) == handle)).map(|window| window.part)
     }
@@ -99,6 +108,9 @@ impl Render for AuxiliaryWindow {
 pub(crate) fn window_workbench(window: &Window, cx: &App) -> Option<Entity<Workbench>> {
     if let Some(Some(workbench)) = window.root::<Workbench>() {
         return Some(workbench);
+    }
+    if let Some(Some(commit)) = window.root::<super::commit_view::CommitWindow>() {
+        return commit.read(cx).workbench.upgrade();
     }
     let Some(Some(auxiliary)) = window.root::<AuxiliaryWindow>() else { return None };
     auxiliary.read(cx).workbench.upgrade()
@@ -398,6 +410,7 @@ impl Workbench {
 
     /// The main window closes or reloads: its editor windows close with it and keep their state.
     pub(super) fn remove_auxiliary_windows(&mut self, cx: &mut Context<Self>) {
+        self.close_commit_windows(cx);
         self.save_editor_part_state();
         for state in std::mem::take(&mut self.auxiliary_windows.windows) {
             self.auxiliary_windows.closing.extend(state.handle);
@@ -426,6 +439,9 @@ impl Workbench {
     /// The window that shows `group`: its part's, the active part's for a group in no part; `None` before the
     /// window opened or drew.
     pub(super) fn group_window(&self, group: u32) -> Option<AnyWindowHandle> {
+        if group == crate::editor::COMMIT_GROUP {
+            return self.commit_window();
+        }
         match self.part_of_group(group).unwrap_or(self.editor_groups.active_part()) {
             MAIN_PART => self.auxiliary_windows.main_window,
             part => self.auxiliary_windows.windows.iter().find(|window| window.part == part)?.handle.map(AnyWindowHandle::from),

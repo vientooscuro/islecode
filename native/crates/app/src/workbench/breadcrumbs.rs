@@ -104,7 +104,8 @@ impl Workbench {
     }
 
     pub(super) fn breadcrumbs_visible(&self, editor: &crate::editor::OpenEditor) -> bool {
-        self.breadcrumbs_possible(editor) && !self.drawing_compact_part() && self.setting("breadcrumbs.enabled") != json!(false)
+        // The islands design has the path in the status bar.
+        self.breadcrumbs_possible(editor) && !self.drawing_compact_part() && !self.islands_design() && self.setting("breadcrumbs.enabled") != json!(false)
     }
 
     /// `_updateCkBreadcrumbsActive`: the widget has the focus or its picker shows.

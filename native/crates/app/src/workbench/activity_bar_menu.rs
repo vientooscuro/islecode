@@ -60,7 +60,7 @@ fn toggle_pinned_command(part: Part, id: &str) -> String {
 /// `openCommandActionDescriptor.id` of the containers that have one (viewContainerModel.ts `keybindingId`).
 fn container_open_command(container: &'static str) -> Option<&'static str> {
     match container {
-        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" => Some(container),
+        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" | super::pull_requests_view::PULL_REQUESTS_CONTAINER | super::commit_view::COMMIT_CONTAINER => Some(container),
         // views.ts `registerViewContainer` gives an extension's container `{ id: viewContainer.id }`, Testing's included.
         extension if extension.starts_with("workbench.view.extension.") => Some(extension),
         _ => None,
@@ -245,6 +245,10 @@ impl Workbench {
     pub(super) fn drop_composite(&mut self, container: &'static str, part: Part, target: Option<(&'static str, bool)>, window: &mut Window, cx: &mut Context<Self>) {
         let id = if part == Part::SideBar && container == TESTING_CONTAINER { TESTING_ITEM } else { container };
         if self.container_location(container) != part {
+            // These views draw in the side bar only.
+            if [super::pull_requests_view::PULL_REQUESTS_CONTAINER, super::commit_view::COMMIT_CONTAINER].contains(&container) {
+                return;
+            }
             self.move_view_container(container, part, window, cx);
             let Some((target, before)) = target else { return };
             self.place_bar_item(part, id, target, before, cx);
@@ -298,7 +302,7 @@ impl Workbench {
 
     /// compositeBar.ts `getContextMenuActions` with the part's `fillExtraContextMenuActions`, and the commands whose
     /// keybindings the container items show.
-    fn bar_menu_actions(&mut self, part: Part, context: &crate::contextkey::KeyContext) -> (Vec<MenuAction>, HashMap<String, String>) {
+    pub(super) fn bar_menu_actions(&mut self, part: Part, context: &crate::contextkey::KeyContext) -> (Vec<MenuAction>, HashMap<String, String>) {
         let (mut actions, keybinding_commands) = self.bar_pin_actions(part);
         match part {
             Part::SideBar => self.fill_activity_bar_menu(&mut actions, context),
@@ -358,7 +362,9 @@ impl Workbench {
         let align = submenu(MenuId::PanelAlignmentMenu, &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#align panel"), "Align Panel"));
         let labels = if self.setting("workbench.panel.showLabels") == false { &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#showLabels"), "Show Labels") } else { &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#showIcons"), "Show Icons") };
         let command = |id: &str, title: &str| MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None };
-        actions.extend([MenuAction::Separator, position, align, command(PANEL_SHOW_LABELS, labels), command("workbench.action.togglePanel", &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#hidePanel"), "Hide Panel"))]);
+        actions.extend([MenuAction::Separator, position, align]);
+        actions.extend(self.full_width_panel_action());
+        actions.extend([command(PANEL_SHOW_LABELS, labels), command("workbench.action.togglePanel", &crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelPart#hidePanel"), "Hide Panel"))]);
     }
 
     /// auxiliaryBarPart.ts `fillExtraContextMenuActions`; labels show only beside a side activity bar (`canShowLabels`).
@@ -433,7 +439,9 @@ impl Workbench {
             .map(|(location, label)| command(&format!("{MOVE_CONTAINER_PREFIX}{}", location_code(location)), label.into()))
             .collect();
         actions.push(MenuAction::Separator);
-        actions.push(MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#moveToMenu"), "Move To").into_owned(), actions: moves, checked: false });
+        if ![super::pull_requests_view::PULL_REQUESTS_CONTAINER, super::commit_view::COMMIT_CONTAINER].contains(&container) {
+            actions.push(MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#moveToMenu"), "Move To").into_owned(), actions: moves, checked: false });
+        }
         if default != current || self.view_to_reset(container).is_some() {
             actions.push(command(RESET_LOCATION, crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#resetLocation"), "Reset Location").into_owned()));
         }
@@ -741,7 +749,7 @@ impl Workbench {
     }
 
     /// `openComposite`: an activity item runs its open command, a tab opens its container.
-    fn open_bar_composite(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_bar_composite(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         if part == Part::SideBar {
             self.execute_command(id, Vec::new(), window, cx);
             return;

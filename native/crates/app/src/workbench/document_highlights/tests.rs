@@ -133,3 +133,21 @@ fn word_highlight_trigger_command_refreshes_highlights(cx: &mut TestAppContext) 
     answer(&receiver, "$provideDocumentHighlights", json!([{ "range": range(2, 5, 8), "kind": 1 }]), cx);
     assert_eq!(highlights(&workbench, cx), [(1, 4..7)]);
 }
+
+/// wordHighlighter.ts `moveNext` and `moveBack`, round the ends; F7 reads `hasWordHighlights`.
+#[gpui::test]
+fn next_and_previous_highlight_move_the_cursor_round(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "highlights-next", "foo\nbar foo\nfoo\n");
+    let has = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["hasWordHighlights"] == true);
+    run(&workbench, cx, "cursorBottom");
+    assert!(!has(cx), "no word on the empty line");
+    run(&workbench, cx, "cursorTop");
+    assert!(has(cx));
+    let mut go = |command: &str| {
+        run(&workbench, cx, command);
+        workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head)
+    };
+    let next = "editor.action.wordHighlight.next";
+    assert_eq!([go(next), go(next), go(next)], [Position::new(1, 4), Position::new(2, 0), Position::new(0, 0)]);
+    assert_eq!(go("editor.action.wordHighlight.prev"), Position::new(2, 0));
+}

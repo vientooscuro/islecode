@@ -471,7 +471,9 @@ impl Workbench {
             self.refresh_language_status(cx);
             self.linked_editing_reinitialize(true, cx);
         }
-        self.semantic_tokens_language_changed(&crate::editor::uri_string(scheme, path), cx);
+        let uri = crate::editor::uri_string(scheme, path);
+        self.semantic_tokens_language_changed(&uri, cx);
+        self.rainbow_language_changed(&uri, cx);
         cx.notify();
     }
 

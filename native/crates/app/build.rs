@@ -1,6 +1,6 @@
 //! The NLS index: every `localize`/`localize2` call of src/vs with literal key and message, as
 //! `module\tkey\tmessage` lines (the message's escapes kept), for the display language (src/nls.rs).
-//! The binary's own Info.plist, for a run outside RSCode.app (`cargo run`), and the Dock icons; on Windows the
+//! The binary's own Info.plist, for a run outside the app bundle (`cargo run`), and the Dock icons; on Windows the
 //! executable's icon and version resource.
 
 use std::path::Path;
@@ -66,28 +66,31 @@ fn embed_windows_resources(vscode: &Path) {
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock
 /// name the product instead of the executable.
 fn embed_info_plist() {
-    let product = manifest_dir().join("../../../port/product.json");
-    println!("cargo::rerun-if-changed={}", product.display());
-    let product: serde_json::Value = serde_json::from_slice(&std::fs::read(&product).unwrap()).unwrap();
+    let [base, darwin] = ["product.json", "product.darwin.json"].map(|name| -> serde_json::Value {
+        let file = manifest_dir().join("../../../port").join(name);
+        println!("cargo::rerun-if-changed={}", file.display());
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap()
+    });
+    let name = |key: &str| darwin[key].as_str().or(base[key].as_str()).unwrap().to_owned();
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleName</key><string>{}</string><key>CFBundleDisplayName</key><string>{}</string></dict></plist>\n",
-        product["nameShort"].as_str().unwrap(),
-        product["nameLong"].as_str().unwrap()
+        name("nameShort"),
+        name("nameLong")
     );
     let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("Info.plist");
     std::fs::write(&path, plist).unwrap();
     println!("cargo::rustc-link-arg-bins=-Wl,-sectcreate,__TEXT,__info_plist,{}", path.display());
 }
 
-/// port/AppIcon.icon, port/AppIconBars.icon and port/AppIconBarsCream.icon rendered by Icon Composer's ictool, light (`Default`) and `Dark`,
+/// port/macos/AppIcon.icon, port/AppIconBars.icon and port/AppIconBarsCream.icon rendered by Icon Composer's ictool, light (`Default`) and `Dark`,
 /// as `<icon>-<rendition>.png`: the Dock icons app_icon.rs sets. 412 px in a 512 px canvas, Apple's 824/1024 icon grid.
 fn render_app_icons() {
     let developer = std::process::Command::new("xcode-select").arg("-p").output().expect("xcode-select runs (Xcode installed)");
     let developer = String::from_utf8(developer.stdout).unwrap();
     let ictool = Path::new(developer.trim()).parent().unwrap().join("Applications/Icon Composer.app/Contents/Executables/ictool");
     let out = std::env::var("OUT_DIR").unwrap();
-    for name in ["AppIcon", "AppIconBars", "AppIconBarsCream"] {
-        let icon = manifest_dir().join(format!("../../../port/{name}.icon"));
+    for (folder, name) in [("port/macos", "AppIcon"), ("port", "AppIconBars"), ("port", "AppIconBarsCream")] {
+        let icon = manifest_dir().join(format!("../../../{folder}/{name}.icon"));
         println!("cargo::rerun-if-changed={}", icon.display());
         for rendition in ["Default", "Dark"] {
             let png = Path::new(&out).join(format!("{name}-{rendition}.png"));

@@ -317,7 +317,9 @@ impl Workbench {
         for id in [FILE_VIEW, OUTLINE_VIEW, TIMELINE_VIEW] {
             self.commands.register(format!("{id}.focus"), move |workbench, _, window, cx| {
                 let previous_focus = window.focused(cx);
-                if !workbench.open_moved_view(id, cx) {
+                if id == OUTLINE_VIEW && workbench.splits_tool_windows() {
+                    workbench.open_structure(cx);
+                } else if !workbench.open_moved_view(id, cx) {
                     drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
                     workbench.expand_pane(PaneContainer::Explorer, id, cx);
                 }
@@ -507,11 +509,16 @@ impl Workbench {
                 continue;
             }
             let id = container.id;
-            let active = self.side_bar_view == SideBarView::Contributed(id) && self.is_part_visible(Part::SideBar);
+            let active = self.side_bar_view == SideBarView::Contributed(id) && self.top_tool_window_shown();
             let inactive = self.activity_item_foreground("activity", id, window, cx);
             let icon = match (&container.icon, active) {
-                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
+                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name, window, cx),
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
+                (icon, _) if self.islands_design() => {
+                    let state = self.stripe_state(active, window, cx);
+                    let mask = icon.file_svg().expect("a file icon").mask();
+                    self.stripe_cell(state, mask.size(px(18.)).text_color(self.stripe_foreground(state)))
+                }
                 (icon, _) => {
                     let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
                     let mask = icon.file_svg().expect("a file icon").mask();

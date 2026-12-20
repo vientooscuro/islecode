@@ -7,11 +7,13 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use block2::RcBlock;
+use block2::{DynBlock, RcBlock};
 use base64::Engine;
 use objc2::rc::Retained;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, define_class, msg_send};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSObject, NSString, NSURL, NSURLResponse, NSURLSession, NSURLSessionConfiguration,
+    NSArray, NSData, NSDictionary, NSError, NSHTTPURLResponse, NSMutableURLRequest, NSNumber, NSObject, NSString, NSURL, NSURLRequest, NSURLResponse, NSURLSession, NSURLSessionConfiguration, NSURLSessionDelegate, NSURLSessionTask, NSURLSessionTaskDelegate,
 };
 
 use super::{Request, Response, SessionProxy};
@@ -235,6 +237,36 @@ pub(super) fn lookup_kerberos_authorization(spn: &str) -> anyhow::Result<String>
     }
 }
 
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and the class has no ivars and no Drop.
+    #[unsafe(super(NSObject))]
+    #[name = "RSCodeRefuseRedirects"]
+    struct RefuseRedirects;
+
+    // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
+    unsafe impl NSObjectProtocol for RefuseRedirects {}
+
+    // SAFETY: the protocol has no requirements of its own.
+    unsafe impl NSURLSessionDelegate for RefuseRedirects {}
+
+    // SAFETY: the method has the protocol's signature.
+    unsafe impl NSURLSessionTaskDelegate for RefuseRedirects {
+        #[unsafe(method(URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:))]
+        fn will_redirect(&self, _session: &NSURLSession, _task: &NSURLSessionTask, _response: &NSHTTPURLResponse, _request: &NSURLRequest, completion: &DynBlock<dyn Fn(*mut NSURLRequest)>) {
+            // A null request makes the redirect itself the response.
+            completion.call((null_mut(),));
+        }
+    }
+);
+
+impl RefuseRedirects {
+    fn new() -> Retained<Self> {
+        let this = Self::alloc().set_ivars(());
+        // SAFETY: `init` of NSObject on the object allocated above.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
 pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_authorization: Option<&str>) -> anyhow::Result<Response> {
     let url = NSURL::URLWithString(&NSString::from_str(options.url)).with_context(|| format!("invalid URL {}", options.url))?;
     let request = NSMutableURLRequest::requestWithURL(&url);
@@ -264,19 +296,24 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
         };
         let _ = sender.send(result);
     });
-    let session = match proxy {
-        Some(proxy) => {
-            let configuration = NSURLSessionConfiguration::defaultSessionConfiguration();
+    let own_session = proxy.is_some() || !options.follow_redirects;
+    let session = if own_session {
+        // The default session's cache writes requests to disk with their headers, credentials included.
+        let configuration = if options.follow_redirects { NSURLSessionConfiguration::defaultSessionConfiguration() } else { NSURLSessionConfiguration::ephemeralSessionConfiguration() };
+        if let Some(proxy) = proxy {
             // SAFETY: the dictionary holds the CFNetwork proxy keys with string, number and string array values.
             unsafe { configuration.setConnectionProxyDictionary(Some(&proxy_dictionary(proxy))) };
-            NSURLSession::sessionWithConfiguration(&configuration)
         }
-        None => NSURLSession::sharedSession(),
+        let delegate = (!options.follow_redirects).then(|| ProtocolObject::from_retained(RefuseRedirects::new()));
+        // SAFETY: without a queue the session makes its own serial one, and it retains the delegate until it is invalidated.
+        unsafe { NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&configuration, delegate.as_deref(), None) }
+    } else {
+        NSURLSession::sharedSession()
     };
     // SAFETY: the completion block only moves owned data into a channel, so it may run on the session's queue.
     let task = unsafe { session.dataTaskWithRequest_completionHandler(&request, &completion) };
     task.resume();
-    if proxy.is_some() {
+    if own_session {
         session.finishTasksAndInvalidate();
     }
     let result = receiver.recv().context("the request was dropped")?;

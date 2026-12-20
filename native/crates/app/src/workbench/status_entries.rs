@@ -38,7 +38,8 @@ pub(super) struct DrawnStatusEntry {
 impl Workbench {
     /// The entries of one side whose priority `keep` accepts, in statusbarModel.ts order.
     pub(super) fn extension_status_items(&self, left: bool, keep: impl Fn(f64) -> bool, foreground: Rgba, cx: &mut Context<Self>) -> Vec<(bool, AnyElement)> {
-        let entries = self.status_entries.iter().filter(|entry| entry.align_left == left && keep(entry.priority));
+        let islands = self.islands_design();
+        let entries = self.status_entries.iter().filter(|entry| entry.align_left == left && keep(entry.priority) && !(islands && Self::islands_moves_entry(&entry.entry_id)));
         entries.filter_map(|entry| self.status_bar_extension_entry(entry, foreground, cx)).collect()
     }
 

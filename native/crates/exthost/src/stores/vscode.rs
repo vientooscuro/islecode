@@ -167,7 +167,7 @@ impl Gallery {
         anyhow::ensure!(is_store_url(url) && (!plain(url) || plain(&self.store.url)), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Accept", accept), ("Content-Type", "application/json")];
-        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })
+        request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60), follow_redirects: true })
     }
 
     /// `query`: the text's `category:`, `tag:` and `featured` become filters; returns the page and the total.
@@ -503,7 +503,7 @@ impl Gallery {
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json;api-version=3.0-preview.1")];
         let url = format!("{}/extensionquery", self.store.url);
-        request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60) })
+        request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60), follow_redirects: true })
     }
 
     /// `queryRawGalleryExtensions`: a 4xx answers no extensions.

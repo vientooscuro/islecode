@@ -988,6 +988,7 @@ impl Workbench {
     /// `workbench.editor.closeOnFileDelete`; a file added back ends the orphan state.
     pub(super) fn files_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.search_editor_files_changed(&changes, cx);
+        self.commit_files_changed(cx);
         // explorerService.ts `onDidChangeFiles`: the tree reads the disk as it draws, so a file added to or deleted
         // from a folder it shows draws it again; so does a shown folder deleted or added itself, a workspace folder
         // above all, whose parent the tree does not show and whose deleted children `coalesce` drops.

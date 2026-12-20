@@ -3,13 +3,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, Pixels, Window, px};
+use gpui::{Context, Window, px};
 use serde_json::json;
 
 use super::Workbench;
 use crate::commands::Outcome;
 
-const ROW_HEIGHT: Pixels = px(22.);
 
 /// The list commands the Explorer takes while it has focus; the Search view's results take the same ids.
 pub(super) const EXPLORER_LIST_COMMANDS: [&str; 24] = [
@@ -201,16 +200,17 @@ impl Workbench {
         let path = rows[index].path.clone();
         let list = self.explorer.scroll.bounds();
         let padding = if self.explorer.find.is_open() { px(30.) } else { px(0.) };
-        let inset = px(self.pane_row_inset());
-        let origin = gpui::point(list.left() + inset, list.top() + padding + ROW_HEIGHT * index as f32 + self.explorer.scroll.offset().y);
-        let bounds = gpui::Bounds::new(origin, gpui::size(list.size.width - inset * 2., ROW_HEIGHT));
+        let inset = px(if self.islands_design() { super::islands::TREE_ROW_INSET } else { self.pane_row_inset() });
+        let row_height = px(self.tree_row_height(super::list_scroll::ListId::Explorer));
+        let origin = gpui::point(list.left() + inset, list.top() + padding + row_height * index as f32 + self.explorer.scroll.offset().y);
+        let bounds = gpui::Bounds::new(origin, gpui::size(list.size.width - inset * 2., row_height));
         let content = super::hover::HoverContent::Text(crate::quick_input::path_label(&path, None));
         self.show_managed_hover(("explorer-hover", index), content, super::hover::HoverOptions::mouse(), bounds, window, cx);
     }
 
     /// listWidget.ts `focusNextPage` and `focusPreviousPage`: the last (first) row of the page, else one page on.
     fn focus_explorer_page(&mut self, down: bool, focus: Option<usize>, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let list = crate::list_tree::ListScroll { count: paths.len(), row_height: f32::from(ROW_HEIGHT), viewport: f32::from(self.explorer.scroll.bounds().size.height), scroll_top: -f32::from(self.explorer.scroll.offset().y) };
+        let list = crate::list_tree::ListScroll { count: paths.len(), row_height: self.tree_row_height(super::list_scroll::ListId::Explorer), viewport: f32::from(self.explorer.scroll.bounds().size.height), scroll_top: -f32::from(self.explorer.scroll.offset().y) };
         let Some((target, scroll_top)) = crate::list_tree::page_focus(list, down, focus) else { return };
         self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         let tree = self.folder.as_mut().expect("the Explorer has rows");

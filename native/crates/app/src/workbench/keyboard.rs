@@ -37,7 +37,11 @@ impl<F: FnOnce() -> crate::contextkey::KeyContext> crate::contextkey::Context fo
 pub struct Keybindings {
     pub(super) defaults: Vec<Item>,
     /// The rules of keybindings.json, kept to rebuild the resolver when the keyboard layout changes.
-    overrides: Vec<Item>,
+    pub(super) overrides: Vec<Item>,
+    /// The `rscode.keymap` the resolver is built for.
+    pub(super) keymap: Value,
+    /// Escape goes to the editor unless the focused widget uses it (`escape_to_editor`).
+    pub(super) escape_to_editor: bool,
     /// `<user data>/User/keybindings.json`.
     pub(super) user_file: Option<PathBuf>,
     watcher: Option<Watcher>,
@@ -76,7 +80,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, escape_to_editor: false, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -159,6 +163,8 @@ impl Workbench {
     /// The keybindings the core and extensions contribute; `set_user_keybindings` puts them in the resolver.
     pub fn set_default_keybindings(&mut self, defaults: Vec<Item>) {
         self.keybindings.defaults = self.with_user_keybindings_resource(defaults);
+        // Last of the defaults: over every extension's, under the user's.
+        self.keybindings.defaults.extend(super::commit_view::keybindings());
     }
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
@@ -182,6 +188,7 @@ impl Workbench {
                 keybindings::with_keybindings_resource(&mut item.precondition, &resource);
             }
         }
+        super::commit_view::add_palette_items(&mut menu);
         self.quick_access.menu = menu;
     }
 
@@ -195,8 +202,9 @@ impl Workbench {
         self.rebuild_resolver();
     }
 
-    fn rebuild_resolver(&mut self) {
-        self.keybindings.resolver = Resolver::new(self.keybindings.defaults.clone(), self.keybindings.overrides.clone());
+    pub(super) fn rebuild_resolver(&mut self) {
+        let (defaults, overrides) = self.keymap_rules();
+        self.keybindings.resolver = Resolver::new(defaults, overrides);
         self.keybindings.generation += 1;
     }
 
@@ -339,6 +347,7 @@ impl Workbench {
         let mut log = Vec::new();
         let (resolution, winner) = self.resolve_key(chord, window, cx, &mut log);
         let repeats = can_repeat && winner.is_some_and(|item| item.repeat.is_some() && item.chords.len() > 1) && matches!(resolution, Resolution::KbFound { .. });
+        let escape_to_editor = super::keymap_picker::is_escape_to_editor(keystroke, winner);
         let previous = self.keybindings.repeat.take();
         for line in &log {
             self.log_keybinding(line);
@@ -375,6 +384,10 @@ impl Workbench {
         }
         if self.content_hover_stop_key_down(keystroke, window, cx) || self.workbench_hover_key_down(keystroke, window, cx) {
             cx.stop_propagation();
+            return;
+        }
+        self.keybindings.escape_to_editor = escape_to_editor;
+        if escape_to_editor {
             return;
         }
         // Start before execute_command, which may await extension activation. A click meanwhile must end it.
@@ -781,6 +794,8 @@ impl Workbench {
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
             self.suggest_context(&mut context);
+            // wordHighlighter.ts `ctxHasWordHighlights`.
+            context.insert("hasWordHighlights".into(), json!(!editor.highlights.is_empty()));
             self.snippet_context(&mut context);
             self.tab_completion_context(&mut context);
             self.parameter_hints_context(&mut context);
@@ -849,11 +864,14 @@ impl Workbench {
             SideBarView::Search => self.search_context(window, &mut context),
             SideBarView::Scm => {}
             SideBarView::Extensions => self.extensions_context(true, window, &mut context),
+            SideBarView::PullRequests => self.pull_requests_context(window, &mut context),
+            SideBarView::Commit => {}
             SideBarView::Debug | SideBarView::Testing | SideBarView::Contributed(_) | SideBarView::Generated(_) => {}
         }
         if self.container_location(super::extensions_view::VIEWLET_ID) != super::layout::Part::SideBar {
             self.extensions_context(false, window, &mut context);
         }
+        self.commit_context(window, &mut context);
         self.open_editors_context(window, &mut context);
         self.outline_context(window, &mut context);
         // After the side bar's keys, whose list is not focused: the notebook's cell list (notebookCellList.ts) and the breadcrumbs picker are lists.
@@ -861,6 +879,7 @@ impl Workbench {
             context.insert("listFocus".into(), json!(true));
         }
         self.scm_key_context(window, &mut context);
+        self.git_window_context(window, &mut context);
         self.debug_context(window, &mut context);
         self.testing_service_context(&mut context);
         self.testing_results_list_context(window, &mut context);
@@ -873,6 +892,7 @@ impl Workbench {
         self.task_context(&mut context);
         self.timeline_context(window, &mut context);
         self.accessibility_context(&mut context);
+        self.part_focus_context(window, &mut context);
         context
     }
 

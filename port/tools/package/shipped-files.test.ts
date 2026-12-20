@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyFetchedBuiltin, fetchedBuiltinNames, shipsFetchedFile } from './shipped-files.ts';
+import { vscodeSrc } from '../lib/vscode-src.ts';
+import { copyFetchedBuiltin, fetchedBuiltinNames, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -55,4 +56,10 @@ test("a package ships SweetPad's CLI with its mode bits, its relative link and i
 	expect([lstatSync(join(target, 'cli/sweetpad-dap')).isSymbolicLink(), readlinkSync(join(target, 'cli/sweetpad-dap'))]).toEqual([true, 'sweetpad']);
 	expect(readdirSync(join(target, 'cli/licenses/lzraven'))).toEqual(['LICENSE']);
 	rmSync(tmp, { recursive: true, force: true });
+});
+
+test('a package ships the grammars that color the syntax and those that find the variables, each once', () => {
+	expect(treeSitterLanguages).toEqual(['css', 'typescript', 'ini', 'regex']);
+	expect([...treeSitterGrammars].sort()).toEqual(['css', 'ini', 'javascript', 'python', 'regex', 'rust', 'tsx', 'typescript']);
+	expect(treeSitterGrammars.filter(grammar => !existsSync(join(vscodeSrc, `node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-${grammar}.wasm`)))).toEqual([]);
 });

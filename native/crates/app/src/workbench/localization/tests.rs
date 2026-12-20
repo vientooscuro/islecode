@@ -78,8 +78,9 @@ fn display_language_restart_dialog_uses_the_language_pack_templates() {
         },
     }));
     let (message, detail) = restart_dialog_text("English");
-    assert_eq!(message, "要重新啟動 RSCode 以切換到 English 嗎?");
-    assert_eq!(detail, "若要將顯示語言變更為 English，RSCode 必須重新啟動。");
+    let name = crate::product::name_long();
+    assert_eq!(message, format!("要重新啟動 {name} 以切換到 English 嗎?"));
+    assert_eq!(detail, format!("若要將顯示語言變更為 English，{name} 必須重新啟動。"));
 }
 
 #[test]

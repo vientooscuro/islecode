@@ -91,7 +91,7 @@ impl Workbench {
         if self.update_title_bar_entry_visible() && self.setting("workbench.activityBar.location") == "top" {
             return None;
         }
-        let name = crate::product::get("nameShort").as_str().unwrap_or("RSCode");
+        let name = crate::product::name_short();
         match &self.update_state {
             State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => {
                 Some((Badge::Number(1), crate::nls::localize_args("vs/workbench/contrib/update/browser/update#updateIsReady", "New {0} update available.", &[name])))
@@ -109,7 +109,7 @@ impl Workbench {
     /// shown become a prompt that opens product.json `releaseNotesUrl`.
     pub(crate) fn show_release_notes_after_update(&mut self, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
         let current = crate::product::display_version();
-        let url = crate::product::get("releaseNotesUrl").as_str().filter(|_| !skip);
+        let url = crate::product::release_notes_url().filter(|_| !skip);
         self.offer_release_notes(&current, url, window, cx);
     }
 

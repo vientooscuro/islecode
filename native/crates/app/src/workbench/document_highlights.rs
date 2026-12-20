@@ -54,6 +54,9 @@ impl Workbench {
             .detach();
             Outcome::Pending(receiver)
         });
+        for (id, next) in [("editor.action.wordHighlight.next", true), ("editor.action.wordHighlight.prev", false)] {
+            self.commands.register(id, move |workbench, _, _, cx| workbench.move_to_word_highlight(next, cx));
+        }
         // `TriggerWordHighlightAction` (wordHighlighter.ts): trigger a fresh word highlight query at the active cursor.
         self.commands.register("editor.action.wordHighlight.trigger", |workbench, _, _, cx| {
             workbench.document_highlights.key = None;
@@ -65,6 +68,34 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+    }
+
+    /// `moveNext` and `moveBack`: the cursor to the start of the highlight after or before the one it is in.
+    fn move_to_word_highlight(&mut self, next: bool, cx: &mut Context<Self>) -> Outcome {
+        let viewport = self.editors.viewport;
+        let Some(editor) = self.editors.active() else { return Outcome::done() };
+        let mut highlights = editor.highlights.clone();
+        highlights.sort_by_key(|(line, columns)| (*line, columns.start));
+        if highlights.is_empty() {
+            return Outcome::done();
+        }
+        let head = editor.selection().head;
+        let index = highlights.iter().position(|(line, columns)| *line == head.line && columns.start <= head.column && head.column <= columns.end).map_or(-1, |index| index as isize);
+        let target = (index + if next { 1 } else { -1 }).rem_euclid(highlights.len() as isize) as usize;
+        let (line, columns) = highlights[target].clone();
+        let document = editor.document();
+        let content = document.lines[line].clone();
+        let word: String = content.chars().skip(columns.start).take(columns.len()).collect();
+        drop(document);
+        self.aria_alert(&format!("{content}, {} of {} for '{word}'", target + 1, highlights.len()));
+        self.run_on_active_editor(
+            |editor| {
+                editor.move_to(Position::new(line, columns.start), false);
+                editor.reveal_range(Position::new(line, columns.start), Position::new(line, columns.end), crate::editor::VerticalReveal::CenterIfOutsideViewport, viewport);
+                None
+            },
+            cx,
+        )
     }
 
     /// `getOccurrencesAtPosition` over the extension providers: `None` when none serves the model; the future gives

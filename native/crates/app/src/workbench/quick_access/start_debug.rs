@@ -128,13 +128,39 @@ impl Workbench {
         (entries, accepts)
     }
 
-    /// The pick's `accept`: `selectConfiguration`, then `startDebugging` with `startedByUser`.
-    pub(super) fn accept_debug_pick(&mut self, pick: DebugPick, window: &mut Window, cx: &mut Context<Self>) {
+    /// The configurations among `debug_picks`, as a menu names them: launch.json's, then the recent dynamic ones.
+    pub(in crate::workbench) fn debug_configuration_picks(&self) -> Vec<(String, Option<String>, DebugPick)> {
+        let (entries, accepts) = self.debug_picks("");
+        let items = entries.into_iter().filter_map(|entry| if let Entry::Item(item) = entry { Some(item) } else { None });
+        let picks = items.zip(accepts).filter_map(|(item, accept)| match accept {
+            Accept::Debug(pick @ (DebugPick::Launch { .. } | DebugPick::RecentDynamic { .. })) => Some((item.label, item.description, pick)),
+            _ => None,
+        });
+        picks.collect()
+    }
+
+    /// `selectConfiguration` of a configuration pick.
+    pub(in crate::workbench) fn select_debug_pick(&mut self, pick: &DebugPick) {
         match pick {
             DebugPick::Launch { folder, name } => {
                 self.debug.selected = Some((Some(folder.clone()), name.clone()));
                 self.debug.selected_type = None;
                 self.store_selected_configuration();
+            }
+            DebugPick::RecentDynamic { name, debug_type } => {
+                let (folder, _) = self.selected_launch();
+                self.select_dynamic_configuration(folder, name.clone(), debug_type.clone());
+            }
+            DebugPick::AddConfiguration(_) | DebugPick::Dynamic(_) => {}
+        }
+    }
+
+    /// The pick's `accept`: `selectConfiguration`, then `startDebugging` with `startedByUser`.
+    pub(super) fn accept_debug_pick(&mut self, pick: DebugPick, window: &mut Window, cx: &mut Context<Self>) {
+        match pick {
+            DebugPick::Launch { ref folder, ref name } => {
+                self.select_debug_pick(&pick);
+                let (folder, name) = (folder.clone(), name.clone());
                 drop(self.start_debugging(Some(folder), json!(name), json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
             }
             // `ADD_CONFIGURATION_ID` with the folder's launch.json.

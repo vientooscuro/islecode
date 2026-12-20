@@ -329,6 +329,18 @@ impl EditorGrid {
         self.relayout();
     }
 
+    /// gridview.ts `resizeView` by a change: the group along its branch, and its branch along the one above.
+    pub fn resize_by(&mut self, group: u32, width: f32, height: f32) {
+        self.restore();
+        let path = self.find(group);
+        for depth in (0..path.len()).rev().take(2) {
+            let change = if self.orientation_at(depth) == Orientation::Horizontal { width } else { height };
+            let split = &mut self.branch_mut(&path[..depth]).split;
+            split.resize_view(path[depth], split.visible_size(path[depth]) + change);
+        }
+        self.relayout();
+    }
+
     /// gridview.ts `isViewExpanded`: every other view on the group's path sits at its minimum.
     pub fn is_expanded(&self, group: u32) -> bool {
         if self.maximized.is_some() {
@@ -929,6 +941,18 @@ mod tests {
         let sash = grid.sashes(4.)[0].id.clone();
         grid.reset_sash(&sash);
         assert_eq!(sizes(&grid), [(1, 533., 1200.), (2, 533., 1200.), (3, 534., 1200.)]);
+    }
+
+    #[test]
+    fn resize_by_moves_the_groups_edge_along_both_branches() {
+        let mut grid = EditorGrid::new(1, 1000., 600.);
+        grid.add_group(1, Direction::Right, 2, SplitSizing::Distribute);
+        grid.add_group(2, Direction::Down, 3, SplitSizing::Distribute);
+        grid.resize_by(2, 60., -60.);
+        assert_eq!(sizes(&grid), [(1, 440., 600.), (2, 560., 240.), (3, 560., 360.)]);
+        // Its height has no branch to move in: nothing changes.
+        grid.resize_by(1, 0., 60.);
+        assert_eq!(sizes(&grid)[0], (1, 440., 600.));
     }
 
     #[test]

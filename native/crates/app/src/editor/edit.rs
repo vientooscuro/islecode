@@ -1283,6 +1283,9 @@ impl OpenEditor {
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);
+        if let Some(rainbow) = &mut model.rainbow {
+            rainbow.accept_edit(&change);
+        }
         drop(model);
         change
     }
