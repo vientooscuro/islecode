@@ -46,6 +46,8 @@ const AUXILIARY_BAR_LAST_SIZE_KEY: &str = "workbench.auxiliaryBar.lastNonMaximiz
 pub(super) struct PartGrid {
     /// Laid out on the first render, when the window size the default part sizes come from is known.
     pub(super) grid: Option<Grid>,
+    /// The normal layout stays intact while Git fills the area above and beside the panel.
+    git_restore: Option<Box<Grid>>,
     hovered: Option<Sash>,
     hover: Option<(Sash, Task<()>)>,
     /// `SASH_GRIPPERS_HIDDEN_ATTRIBUTE`: the grippers receded after `workbench.sash.autoHideGrippersDelay` without
@@ -205,6 +207,9 @@ impl Workbench {
     /// never hide together (`setEditorHidden`) unless the secondary side bar is maximized. Showing another part, or
     /// hiding the secondary side bar, leaves its maximized state first; done when that already showed or hid the part.
     pub(super) fn set_part_hidden(&mut self, part: Part, hidden: bool, cx: &mut Context<Self>) {
+        if part != Part::ActivityBar && (part != Part::Panel || hidden) {
+            self.restore_git_grid(cx);
+        }
         let leaves_maximized = match part {
             Part::AuxiliaryBar => hidden,
             Part::ActivityBar => false,
@@ -261,8 +266,30 @@ impl Workbench {
         }
     }
 
-    /// `isPanelMaximized`: the editor hidden while the panel is centered or on a side, the secondary side bar not maximized.
+    pub(super) fn can_maximize_git(&self) -> bool {
+        let arrangement = self.arrangement();
+        arrangement.panel == Position::Bottom && arrangement.alignment == Alignment::Justify
+            && self.active_container_in(Part::Panel) == Some(super::git_log_view::GIT_CONTAINER) && self.git_window_visible()
+    }
+
+    pub(super) fn restore_git_grid(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(grid) = self.part_grid.git_restore.take() else { return false };
+        self.part_grid.grid = Some(*grid);
+        self.part_grid.hovered = None;
+        self.part_grid.hover = None;
+        cx.notify();
+        true
+    }
+
+    /// Named layouts and session storage describe the normal arrangement even while Git fills the window.
+    fn normal_grid(&self) -> Option<&Grid> {
+        self.part_grid.git_restore.as_deref().or(self.part_grid.grid.as_ref())
+    }
+
     pub(super) fn is_panel_maximized(&self) -> bool {
+        if self.part_grid.git_restore.is_some() {
+            return true;
+        }
         let arrangement = self.arrangement();
         (arrangement.alignment == Alignment::Center || !arrangement.panel.is_horizontal()) && !self.is_part_visible(Part::Editor) && !self.is_auxiliary_bar_maximized()
     }
@@ -274,6 +301,9 @@ impl Workbench {
     /// `setAuxiliaryBarMaximized`: the side bar, the panel and the editor hide around the shown secondary side bar,
     /// and come back as they were with the bar at its earlier width. False when the state was already `maximized`.
     pub(super) fn set_auxiliary_bar_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) -> bool {
+        if maximized {
+            self.restore_git_grid(cx);
+        }
         if maximized == self.is_auxiliary_bar_maximized() {
             return false;
         }
@@ -326,7 +356,19 @@ impl Workbench {
 
     /// `toggleMaximizedPanel`: hides the editor, keeping the panel's size to come back at.
     pub(super) fn toggle_maximized_panel(&mut self, cx: &mut Context<Self>) {
+        if self.restore_git_grid(cx) {
+            return;
+        }
         let Some(grid) = self.part_grid.grid.as_ref() else { return };
+        if self.can_maximize_git() {
+            let [width, height] = grid.dimensions();
+            let sizes = PartSizes { side_bar: grid.size(Part::SideBar), panel: height, auxiliary_bar: grid.size(Part::AuxiliaryBar) };
+            let expanded = Grid::new(width, height, sizes, grid.arrangement(), |part| part == Part::Panel || (part == Part::ActivityBar && grid.is_visible(part)));
+            self.part_grid.git_restore = self.part_grid.grid.replace(expanded).map(Box::new);
+            self.part_grid.hovered = None;
+            self.part_grid.hover = None;
+            return cx.notify();
+        }
         let horizontal = grid.arrangement().panel.is_horizontal();
         let panel_size = grid.is_visible(Part::Panel).then(|| grid.size(Part::Panel));
         let maximize = !self.is_panel_maximized();
@@ -357,6 +399,7 @@ impl Workbench {
 
     /// `setPanelPosition`: the panel shows, keeps its size for the other direction and moves next to the editor.
     pub(super) fn set_panel_position(&mut self, position: Position, cx: &mut Context<Self>) {
+        self.restore_git_grid(cx);
         if !self.is_part_visible(Part::Panel) {
             self.set_part_hidden(Part::Panel, false, cx);
         }
@@ -391,6 +434,7 @@ impl Workbench {
 
     /// `setPanelAlignment`: only a top or bottom panel aligns, and only a centered one stays maximized.
     pub(super) fn set_panel_alignment(&mut self, alignment: Alignment, cx: &mut Context<Self>) {
+        self.restore_git_grid(cx);
         if !self.arrangement().panel.is_horizontal() {
             self.set_panel_position(Position::Bottom, cx);
         }
@@ -542,6 +586,7 @@ impl Workbench {
 
     /// Forgets the laid out grid so the next render reads the folder's stored layout.
     pub(super) fn reset_part_grid(&mut self) {
+        self.part_grid.git_restore = None;
         self.part_grid.grid = None;
     }
 
@@ -566,7 +611,7 @@ impl Workbench {
     /// (`onDidVisibilityChange`). Upstream saves the sizes on shutdown only; the port saves them after each sash drag,
     /// as its storage writes synchronously and the app can exit without a shutdown phase.
     pub(super) fn store_part_layout(&self) {
-        let grid = self.part_grid.grid.as_ref().expect("a sash drags in the grid");
+        let grid = self.normal_grid().expect("a sash drags in the grid");
         let mut profile = self.profile_storage.lock().unwrap();
         for (key, part) in [("sideBar.size", Part::SideBar), ("panel.size", Part::Panel), ("auxiliaryBar.size", Part::AuxiliaryBar)] {
             profile.set(&format!("{STORAGE_PREFIX}{key}"), (grid.size(part).round() as i64).to_string());
@@ -620,6 +665,9 @@ impl Workbench {
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
+        if self.part_grid.git_restore.is_some() && (stored != self.arrangement() || !self.can_maximize_git()) {
+            self.restore_git_grid(cx);
+        }
         if self.part_grid.grid.is_none() {
             let mut sizes = self.stored_part_sizes(width, f32::from(viewport.height), stored.panel);
             let mut hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();

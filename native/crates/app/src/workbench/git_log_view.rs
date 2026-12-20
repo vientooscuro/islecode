@@ -1767,6 +1767,7 @@ impl Workbench {
         if resources.is_empty() {
             return self.notify_warning("There are no changes to show.");
         }
+        self.restore_git_grid(cx);
         let source = json!({ "scheme": "rscode-git-log", "path": format!("/{title}") });
         let options = json!({ "multiDiffSourceUri": source, "title": title, "resources": resources });
         let outcome = self.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx);

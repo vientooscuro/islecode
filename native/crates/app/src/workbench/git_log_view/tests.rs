@@ -103,6 +103,70 @@ fn days_start_at_local_midnight() {
 }
 
 #[gpui::test]
+fn maximizing_the_full_width_git_panel_is_temporary_and_restores_both_side_bars(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("maximize");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, _, cx| {
+        for part in [Part::SideBar, Part::AuxiliaryBar] {
+            workbench.set_part_hidden(part, false, cx);
+        }
+        let grid = workbench.part_grid.grid.as_mut().unwrap();
+        grid.resize(Part::SideBar, 271.);
+        grid.resize(Part::AuxiliaryBar, 313.);
+        grid.resize(Part::Panel, 354.);
+    });
+    let layout = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.parts_layout_state().unwrap());
+    let before = layout(cx);
+    assert!(before.side_bar.visible && before.auxiliary_bar.visible);
+    let maximize = "workbench.action.toggleMaximizedPanel";
+    let height = cx.debug_bounds("git-log-list").unwrap().size.height;
+    run(&workbench, maximize, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_panel_maximized());
+        let grid = workbench.part_grid.grid.as_ref().unwrap();
+        for part in [Part::SideBar, Part::AuxiliaryBar, Part::Editor] {
+            assert!(!grid.is_visible(part));
+        }
+        assert_eq!(grid.part_bounds(Part::Panel).unwrap()[3], grid.dimensions()[1]);
+    });
+    assert!(cx.debug_bounds("git-log-list").unwrap().size.height > height + px(300.));
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    assert_eq!(layout(cx), before);
+    assert_eq!(cx.debug_bounds("git-log-list").unwrap().size.height, height);
+    run(&workbench, maximize, cx);
+    run(&workbench, TOGGLE, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.is_panel_maximized());
+        assert!(!workbench.is_part_visible(Part::Panel));
+        assert!(workbench.is_part_visible(Part::Editor));
+    });
+    run(&workbench, TOGGLE, cx);
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.action.focusActiveEditorGroup", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor)));
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.action.toggleZenMode", cx);
+    run(&workbench, "workbench.action.toggleZenMode", cx);
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    run(&workbench, "rscode.toolWindow.structure", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.top_tool_window_shown() && workbench.structure_shown()));
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.debug.action.toggleRepl", cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.git_window_visible());
+        assert!(workbench.is_part_visible(Part::Editor));
+        assert!(workbench.is_part_visible(Part::Panel));
+    });
+    assert_eq!(layout(cx).side_bar, before.side_bar);
+    assert_eq!(layout(cx).auxiliary_bar, before.auxiliary_bar);
+}
+
+#[gpui::test]
 fn the_tool_window_opens_on_the_log_and_closes(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("window");
