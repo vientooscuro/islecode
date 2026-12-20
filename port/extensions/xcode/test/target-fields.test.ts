@@ -33,6 +33,59 @@ test('the deployment key follows the SDK', () => {
 	expect(fields.deploymentKey(new Map())).toBe('IPHONEOS_DEPLOYMENT_TARGET');
 });
 
+test('Mac Catalyst is specific to native iOS apps across all configurations', () => {
+	const hasControl = (model: any, target: any) => fields.readFields(model, target, {}).some((f: any) => f.id === 'macCatalyst');
+	expect(hasControl(project, app)).toBe(true);
+	for (const target of project.targets.filter((t: any) => t !== app)) expect(hasControl(project, target)).toBe(false);
+	expect(hasControl(project, { ...app, isa: 'PBXAggregateTarget' })).toBe(false);
+	for (const sdk of ['macosx', 'watchos', 'appletvos', 'xros', '$(UNKNOWN_SDK)']) {
+		const model = load(text, '/w/GroupsApp.xcodeproj');
+		model.configurations(app.id)[1].settings.SDKROOT = sdk;
+		expect(hasControl(model, app)).toBe(false);
+	}
+	expect(hasControl(load(text.replaceAll('SDKROOT = iphoneos;', '').replaceAll('IPHONEOS_DEPLOYMENT_TARGET = 17.0;', ''), '/w/GroupsApp.xcodeproj'), app)).toBe(false);
+});
+
+test('Mac Catalyst separates inherited settings, mixed overrides and Mac interface families', () => {
+	const model = load(text, '/w/GroupsApp.xcodeproj');
+	const [debug, release] = model.configurations(app.id).map((c: any) => c.settings);
+	const key = 'TARGETED_DEVICE_FAMILY[sdk=macosx*]';
+	const read = () => Object.fromEntries(fields.readFields(model, app, {}).map((f: any) => [f.id, f]));
+	expect(read().macCatalyst).toMatchObject({ value: '', inherited: true });
+	expect(read().macCatalystInterface).toBeUndefined();
+	for (const config of model.configurations()) config.settings.SUPPORTS_MACCATALYST = 'YES';
+	debug.SUPPORTS_MACCATALYST = '$(inherited)';
+	expect(read().macCatalyst).toMatchObject({ value: 'YES', inherited: true, sources: { Debug: 'project', Release: 'project' } });
+	expect(read().macCatalystInterface).toMatchObject({ value: '2', inherited: true, sourceKey: 'TARGETED_DEVICE_FAMILY' });
+	debug[key] = '6';
+	expect(read().macCatalystInterface).toMatchObject({ mixed: true, perConfiguration: { Debug: '6', Release: '2' } });
+	release.TARGETED_DEVICE_FAMILY = '1,2,6';
+	expect(read().macCatalystInterface).toMatchObject({ value: '6', mixed: true });
+	expect(read().devices.readOnly).toMatch(/Build Settings/);
+	release.SUPPORTS_MACCATALYST = 'NO';
+	expect(read().macCatalyst).toMatchObject({ mixed: true, perConfiguration: { Debug: 'YES', Release: 'NO' } });
+	expect(read().macCatalystInterface).toBeUndefined();
+});
+
+test('Mac Catalyst respects xcconfig values and reports unsupported variants', () => {
+	const model = load(text, '/w/GroupsApp.xcodeproj');
+	const configurations = model.configurations.bind(model);
+	model.configurations = (id: string) => configurations(id).map((c: any) => id === app.id ? { ...c, xcconfig: 'App.xcconfig' } : c);
+	const settings = new Map([['SUPPORTS_MACCATALYST', 'YES'], ['TARGETED_DEVICE_FAMILY[sdk=macosx*]', '6']]);
+	const read = () => Object.fromEntries(fields.readFields(model, app, { 'App.xcconfig': settings }).map((f: any) => [f.id, f]));
+	expect(read().macCatalyst).toMatchObject({ value: 'YES', inherited: true, sources: { Debug: 'target xcconfig', Release: 'target xcconfig' } });
+	for (const config of model.configurations(app.id)) delete config.settings.TARGETED_DEVICE_FAMILY;
+	expect(read().macCatalystInterface).toMatchObject({ value: '6', inherited: true });
+	settings.set('TARGETED_DEVICE_FAMILY[sdk=iphoneos*]', '1');
+	expect(read().macCatalystInterface.readOnly).toBeUndefined();
+	settings.set('TARGETED_DEVICE_FAMILY[sdk=macosx*]', '$(CUSTOM_FAMILY)');
+	expect(read().macCatalystInterface.readOnly).toMatch(/Build Settings/);
+	settings.set('SUPPORTS_MACCATALYST[config=Debug]', 'NO');
+	expect(read().macCatalyst.readOnly).toMatch(/Build Settings/);
+	expect(read().macCatalyst.sourceKey).toBe('SUPPORTS_MACCATALYST[config=Debug]');
+	expect(read().macCatalystInterface).toBeUndefined();
+});
+
 test('validation: what each field accepts', () => {
 	expect(fields.validateField('bundleId', 'dev.rscode.app-1')).toBeUndefined();
 	expect(fields.validateField('bundleId', 'bad id')).toMatch(/letters/);

@@ -62,6 +62,19 @@ test('setField writes through the CLI, then the page gets fresh state', async ()
 	expect(posted.at(-1).type).toBe('state');
 });
 
+test('Mac Catalyst rejects edits for other targets, disabled modes and invalid values before a write', async () => {
+	for (const target of ['GroupsAppTests', 'GroupsKit', 'GroupsApp']) {
+		const { session, cli, posted } = harness({ target });
+		await session.onMessage({ type: 'setField', id: 'macCatalyst', value: target === 'GroupsApp' ? '1' : 'YES' });
+		await session.onMessage({ type: 'setField', id: 'macCatalystInterface', value: '6' });
+		expect(cli).toEqual([]);
+		expect(posted.filter((m: any) => m.type === 'warn')).toHaveLength(2);
+	}
+	const { session, cli } = harness({ text: text.replaceAll('TARGETED_DEVICE_FAMILY = "1,2";', 'SUPPORTS_MACCATALYST = YES; TARGETED_DEVICE_FAMILY = "$(CUSTOM)";') });
+	await session.onMessage({ type: 'setField', id: 'macCatalystInterface', value: '2' });
+	expect(cli).toEqual([]);
+});
+
 test('a bad message or a bad value is refused and says so; nothing is written', async () => {
 	const { session, posted, cli } = harness();
 	await session.onMessage({ type: 'nope' });

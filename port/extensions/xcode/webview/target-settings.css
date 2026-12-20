@@ -92,6 +92,8 @@ body .search input[type="search"] { width: 100%; padding-inline-start: 30px; min
 .caption { font-weight: 500; overflow-wrap: anywhere; }
 .entry { display: flex; align-items: center; gap: 9px; }
 .entry > :is(select, input, .choices) { width: 100%; }
+.entry > .icon { color: var(--muted); flex: none; }
+.entry > select { min-width: 0; text-overflow: ellipsis; }
 .entry > .platform + input { max-width: 8em; }
 .platform { color: var(--muted); }
 .origin { justify-self: end; font-size: var(--small); white-space: nowrap; min-width: max-content; }
