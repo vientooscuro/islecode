@@ -31,6 +31,10 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	const data = check(`
 		app.style.maxWidth = '260px';
 		results.rows = [...app.querySelectorAll('[data-metric]')].map(row => row.dataset.metric);
+		results.edges = [...app.querySelectorAll('.spark')].map(svg => {
+			const { left, right } = svg.getBoundingClientRect();
+			return [left, right];
+		});
 		results.sparks = app.querySelectorAll('.spark path').length;
 		results.energy = text('[data-metric="energy"]');
 		results.platform = text('.platform');
@@ -53,6 +57,10 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 		message({ type:'sample', id:7, value:{ time:1000, cpuPercent:57 } });
 		results.otherProcess = text('[data-metric="cpu"] .value');
 	`, true);
+	expect(data.edges).toHaveLength(5);
+	const [left, right] = data.edges[0];
+	expect(right).toBeGreaterThan(left);
+	for (const edges of data.edges) expect(edges).toEqual([left, right]);
 	expect(data.rows).toEqual(['cpu', 'memory', 'energy', 'disk', 'network']);
 	expect(data.sparks).toBeGreaterThanOrEqual(5);
 	expect(data.energy).toMatch(/Energy Impact.*≈ Moderate/);
