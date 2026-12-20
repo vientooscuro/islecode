@@ -151,6 +151,26 @@ const classInfo = (label, uikit, fields, ...sections) => ({
 	sections: [{ section: label, fields }, ...sections, ...VIEW],
 });
 
+const controller = (label, uikit, fields) => ({
+	label, uikit, identity: IDENTITY_CONTROLLER, sections: fields ? [{ section: label, fields }] : [],
+});
+const gesture = (label, uikit, fields = []) => ({
+	label, uikit, identity: IDENTITY_VIEW.slice(0, 4),
+	sections: [{ section: label, fields: [
+		...fields, bool('enabled', 'Enabled'),
+		bool('cancelsTouchesInView', 'Cancel Touches in View', { def: true }),
+		bool('delaysTouchesBegan', 'Delay Touches Began'), bool('delaysTouchesEnded', 'Delay Touches Ended', { def: true }),
+	] }],
+});
+const touches = int('numberOfTouchesRequired', 'Touches', { min: 1, def: 1 });
+const pan = [
+	int('minimumNumberOfTouches', 'Minimum Touches', { min: 1, def: 1 }),
+	int('maximumNumberOfTouches', 'Maximum Touches', { min: 1 }),
+];
+const imageInsets = f('imageInsets', 'Image Insets', 'insets', { key: 'imageInsets', tag: 'inset' });
+const BLUR_STYLES = E('extraLight', 'light', 'dark', 'regular', 'prominent',
+	...['UltraThin', 'Thin', '', 'Thick', 'Chrome'].flatMap(weight => ['', 'Light', 'Dark'].map(tint => 'system' + weight + 'Material' + tint)));
+
 const CLASSES = {
 	view: { label: 'View', uikit: 'UIView', identity: IDENTITY_VIEW, sections: VIEW },
 	label: { label: 'Label', uikit: 'UILabel', identity: IDENTITY_VIEW, sections: [
@@ -198,6 +218,9 @@ const CLASSES = {
 			f('configurationStyle', 'Style', 'enum', { under: 'configuration', attr: 'style', values: E('plain', 'gray', 'tinted', 'filled', 'borderless', 'bordered', 'borderedTinted', 'borderedProminent') }),
 			f('configurationTitle', 'Configuration Title', 'string', { under: 'configuration', attr: 'title' }),
 			f('configurationSubtitle', 'Subtitle', 'string', { under: 'configuration', attr: 'subtitle' }),
+			f('configurationTitleFont', 'Title Font', 'font', { under: 'configuration', key: 'titleFontDescription' }),
+			f('configurationSubtitleFont', 'Subtitle Font', 'font', { under: 'configuration', key: 'subtitleFontDescription' }),
+			f('configurationContentInsets', 'Content Insets', 'insets', { under: 'configuration', key: 'contentInsets', tag: 'directionalEdgeInsets' }),
 			f('configurationCorner', 'Corner Style', 'enum', { under: 'configuration', attr: 'cornerStyle', values: E('dynamic', 'fixed', 'capsule', 'small', 'medium', 'large') }),
 			f('configurationSize', 'Size', 'enum', { under: 'configuration', attr: 'buttonSize', values: E('mini', 'small', 'medium', 'large') }),
 			f('configurationPlacement', 'Image Placement', 'enum', { under: 'configuration', attr: 'imagePlacement', values: E('leading', 'trailing', 'top', 'bottom') }),
@@ -315,6 +338,8 @@ const CLASSES = {
 			choice('style', 'Style', E('plain', 'grouped', 'insetGrouped')),
 			choice('dataMode', 'Content', E('prototypes', 'static', 'dynamic')),
 			choice('separatorStyle', 'Separator', E('default', 'singleLine', 'singleLineEtched', 'none')),
+			choice('separatorInsetReference', 'Separator Reference', E('fromCellEdges', 'fromAutomaticInsets')),
+			f('separatorInset', 'Separator Insets', 'insets', { key: 'separatorInset', tag: 'inset' }),
 			num('rowHeight', 'Row Height'),
 			num('estimatedRowHeight', 'Estimated Row Height'),
 			num('sectionHeaderHeight', 'Header Height'),
@@ -419,6 +444,8 @@ const CLASSES = {
 		choice('style', 'Style', E('automatic', 'wheels', 'compact', 'inline')),
 		int('minuteInterval', 'Minute Interval', { min: 1, max: 30, def: 1 }),
 		bool('useCurrentDate', 'Use Current Date', { def: true }),
+		num('countDownDuration', 'Countdown (Seconds)', { min: 0, max: 86399 }),
+		str('localeIdentifier', 'Locale', { under: 'locale' }),
 		str('date', 'Date (ISO 8601)', { under: 'date', attr: 'timeIntervalSinceReferenceDate', date: true }),
 		str('minimumDate', 'Minimum (ISO 8601)', { under: 'minimumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
 		str('maximumDate', 'Maximum (ISO 8601)', { under: 'maximumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
@@ -458,6 +485,28 @@ const CLASSES = {
 		bool('showsPointsOfInterest', 'Points of Interest', { def: true }),
 	]),
 	collectionReusableView: classInfo('Reusable View', 'UICollectionReusableView', [str('reuseIdentifier', 'Identifier')]),
+	refreshControl: { label: 'Refresh Control', uikit: 'UIRefreshControl', identity: IDENTITY_VIEW, sections: [...CONTROL, ...VIEW] },
+	sceneKitView: classInfo('SceneKit View', 'SCNView', [
+		bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
+	]),
+	visualEffectView: classInfo('Visual Effect View', 'UIVisualEffectView', [
+		choice('blurStyle', 'Blur', BLUR_STYLES, { under: 'blurEffect', attr: 'style', def: 'regular' }),
+		choice('vibrancyStyle', 'Vibrancy', E('label', 'secondaryLabel', 'tertiaryLabel', 'quaternaryLabel', 'fill', 'secondaryFill', 'tertiaryFill', 'separator'), { under: 'vibrancyEffect', attr: 'style' }),
+	]),
+	wkWebView: classInfo('Web View', 'WKWebView', [
+		bool('allowsBackForwardNavigationGestures', 'Navigation Gestures'),
+		bool('allowsLinkPreview', 'Link Preview', { def: true }),
+		str('customUserAgent', 'User Agent'),
+	], { section: 'Configuration', fields: [
+		str('applicationNameForUserAgent', 'Application Name', { under: 'webConfiguration' }),
+		bool('allowsInlineMediaPlayback', 'Inline Playback', { under: 'webConfiguration' }),
+		bool('allowsAirPlayForMediaPlayback', 'AirPlay', { under: 'webConfiguration', def: true }),
+		bool('allowsPictureInPictureMediaPlayback', 'Picture in Picture', { under: 'webConfiguration', def: true }),
+		bool('suppressesIncrementalRendering', 'Suppress Incremental Rendering', { under: 'webConfiguration' }),
+		num('minimumFontSize', 'Minimum Font Size', { under: 'preferences', min: 0, def: 0 }),
+		bool('javaScriptEnabled', 'JavaScript', { under: 'preferences', def: true }),
+		bool('javaScriptCanOpenWindowsAutomatically', 'JavaScript Pop-Ups', { under: 'preferences' }),
+	] }),
 	webView: classInfo('Web View', 'UIWebView', [
 		bool('scalesPageToFit', 'Scale to Fit'),
 		bool('mediaPlaybackRequiresUserAction', 'Playback Requires User Action', { def: true }),
@@ -498,8 +547,40 @@ const CLASSES = {
 			choice('displayModeButtonVisibility', 'Display Mode Button', E('automatic', 'always', 'never')),
 			choice('primaryBackgroundStyle', 'Primary Background', E('none', 'sidebar')),
 			num('preferredPrimaryColumnWidthFraction', 'Primary Width Fraction', { min: 0, max: 1, step: 0.05 }),
+			num('minimumPrimaryColumnWidth', 'Minimum Primary Width', { min: 0 }),
+			num('maximumPrimaryColumnWidth', 'Maximum Primary Width', { min: 0 }),
+			choice('primaryEdge', 'Primary Edge', E('leading', 'trailing')),
+			bool('presentsWithGesture', 'Present With Gesture', { def: true }),
 		] },
 	] },
+	collectionViewController: controller('Collection View Controller', 'UICollectionViewController'),
+	pageViewController: controller('Page View Controller', 'UIPageViewController', [
+		choice('transitionStyle', 'Transition Style', E('pageCurl', 'scroll'), { def: 'pageCurl' }),
+		choice('navigationOrientation', 'Orientation', E('horizontal', 'vertical')),
+		choice('spineLocation', 'Spine Location', E('none', 'min', 'mid', 'max')),
+		bool('doubleSided', 'Double-Sided'),
+	]),
+	glkViewController: controller('GLK View Controller', 'GLKViewController', [
+		int('preferredFramesPerSecond', 'Frames per Second', { min: 1 }),
+		bool('pauseOnWillResignActive', 'Pause When Inactive', { def: true }),
+		bool('resumeOnDidBecomeActive', 'Resume When Active', { def: true }),
+	]),
+	avPlayerViewController: controller('AVPlayer View Controller', 'AVPlayerViewController', [
+		bool('showsPlaybackControls', 'Show Playback Controls', { def: true }),
+		choice('videoGravity', 'Video Gravity', E('resizeAspect', 'resizeAspectFill', 'resize')),
+	]),
+	tapGestureRecognizer: gesture('Tap Gesture', 'UITapGestureRecognizer', [int('numberOfTapsRequired', 'Taps', { min: 1, def: 1 }), touches]),
+	panGestureRecognizer: gesture('Pan Gesture', 'UIPanGestureRecognizer', pan),
+	screenEdgePanGestureRecognizer: gesture('Screen Edge Pan Gesture', 'UIScreenEdgePanGestureRecognizer', pan),
+	swipeGestureRecognizer: gesture('Swipe Gesture', 'UISwipeGestureRecognizer', [choice('direction', 'Direction', E('right', 'left', 'up', 'down')), touches]),
+	pinchGestureRecognizer: gesture('Pinch Gesture', 'UIPinchGestureRecognizer', [num('scale', 'Scale', { min: 0, def: 1 })]),
+	rotationGestureRecognizer: gesture('Rotation Gesture', 'UIRotationGestureRecognizer', [num('rotation', 'Rotation (Radians)', { def: 0 })]),
+	// The unexpected spelling is the tag serialized by Interface Builder.
+	pongPressGestureRecognizer: gesture('Long Press Gesture', 'UILongPressGestureRecognizer', [
+		int('numberOfTapsRequired', 'Taps', { min: 0, def: 0 }), touches,
+		num('minimumPressDuration', 'Minimum Duration', { min: 0, def: 0.5 }),
+		num('allowableMovement', 'Allowable Movement', { min: 0, def: 10 }),
+	]),
 	navigationItem: { label: 'Navigation Item', uikit: 'UINavigationItem', identity: [str('userLabel', 'Label')], sections: [
 		{ section: 'Navigation Item', fields: [
 			str('title', 'Title'),
@@ -516,6 +597,10 @@ const CLASSES = {
 			int('tag', 'Tag'),
 			str('selectedImage', 'Selected Image'),
 			str('badgeValue', 'Badge'),
+			color('badgeColor', 'Badge Color'),
+			imageInsets,
+			num('titlePositionX', 'Title Offset X', { under: 'titlePositionAdjustment', attr: 'horizontal', def: 0 }),
+			num('titlePositionY', 'Title Offset Y', { under: 'titlePositionAdjustment', attr: 'vertical', def: 0 }),
 			bool('enabled', 'Enabled'),
 		] },
 	] },
@@ -527,6 +612,7 @@ const CLASSES = {
 			int('tag', 'Tag', { def: 0 }),
 			num('width', 'Width', { min: 0, def: 0 }),
 			color('tintColor', 'Tint'),
+			imageInsets,
 			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo', 'close')),
 			bool('enabled', 'Enabled'),
 		] },
@@ -541,16 +627,10 @@ for (const [tag, cls] of Object.entries(CLASSES)) {
 
 // The tags that read as another class for the inspector: the generic UIKit view of anything IB does not model here.
 const ALIASES = {
-	collectionViewController: 'viewController',
-	pageViewController: 'viewController',
-	glkViewController: 'viewController',
-	avPlayerViewController: 'viewController',
 	tableViewCellContentView: 'view',
 	pickerView: 'view',
-	wkWebView: 'view',
-	sceneKitView: 'view',
+	containerView: 'view',
 	textLayoutView: 'view',
-	visualEffectView: 'view',
 };
 
 // Size fields: priorities (hugging and compression) and the margins switches. Written as attributes of the element.
@@ -573,15 +653,11 @@ const SIZE_FIELDS = [
 
 const classOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag] : Object.hasOwn(ALIASES, tag) ? CLASSES[ALIASES[tag]] : undefined;
 
-/** The UIKit class name Interface Builder shows for a tag, `View` for anything unknown. */
+/** UIKit class names for tags that share the generic view inspector. */
 const UIKIT_NAMES = {
-	viewController: 'UIViewController', tableViewController: 'UITableViewController', collectionViewController: 'UICollectionViewController', navigationController: 'UINavigationController',
-	tabBarController: 'UITabBarController', splitViewController: 'UISplitViewController', pageViewController: 'UIPageViewController', avPlayerViewController: 'AVPlayerViewController',
-	glkViewController: 'GLKViewController', tableViewCellContentView: 'UIView', navigationBar: 'UINavigationBar', toolbar: 'UIToolbar', tabBar: 'UITabBar', searchBar: 'UISearchBar',
-	datePicker: 'UIDatePicker', pickerView: 'UIPickerView', mapView: 'MKMapView', wkWebView: 'WKWebView', webView: 'UIWebView', sceneKitView: 'SCNView', stepper: 'UIStepper',
-	collectionReusableView: 'UICollectionReusableView', visualEffectView: 'UIVisualEffectView',
+	tableViewCellContentView: 'UIView', pickerView: 'UIPickerView', containerView: 'UIView', textLayoutView: 'UIView',
 };
 const uikitName = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].uikit : Object.hasOwn(UIKIT_NAMES, tag) ? UIKIT_NAMES[tag] : `${tag[0].toUpperCase()}${tag.slice(1)}`;
-const labelOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].label : tag === 'tableViewCellContentView' ? 'Content View' : tag === 'wkWebView' ? 'Web View' : tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+const labelOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].label : tag === 'tableViewCellContentView' ? 'Content View' : tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
 
 module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES };

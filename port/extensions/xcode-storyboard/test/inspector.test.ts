@@ -157,7 +157,7 @@ test('custom scalar properties on nested IB values stay with their own holder', 
 });
 
 test('scalar values cannot modify references, XML metadata or unrecognized object graphs', () => {
-	const text = fixture('<customWidget id="test" sourceID="unknown" destinationId="missing" delegate="absent" reference="missing" owner="gone" ref="missing" xmlVersion="1" futureText="A"><string key="unknown">Known</string><opaque key="retained" id="others" value="gone"/><color key="tint" systemColor="systemRedColor" id="bad"/><string key="collision">First</string><string key="collision">Second</string></customWidget>');
+	const text = fixture('<customWidget id="test" sourceID="unknown" destinationId="missing" delegate="absent" reference="missing" owner="gone" ref="missing" xmlVersion="1" futureText="A"><string key="unknown">Known</string><opaque key="retained" id="others" value="gone"/><color key="tint" systemColor="systemRedColor" id="bad"/><color key="accent" ref="other"/><string key="collision">First</string><string key="collision">Second</string></customWidget>');
 	const extras = inspect(openDocument(text), 'test')!.sections.flatMap(section => section.fields);
 	expect(extras.map(item => item.value)).toEqual(['A', 'Known']);
 	for (const reference of ['others', 'test', 'aaa-bb-ccc']) expect(() => edit(text, extras[0].id, reference)).toThrow();
@@ -197,4 +197,51 @@ test('range, zoom and page changes never persist an out-of-bounds selection', ()
 	const page = fixture('<pageControl id="test" numberOfPages="3" currentPage="2"/>');
 	expect(() => edit(page, 'currentPage', 3)).toThrow();
 	expect(value(edit(page, 'numberOfPages', 2), 'currentPage')).toBe(1);
+});
+
+test('nested button typography, locale and visual effects create only the required property nodes', () => {
+	const btn = fixture('<button id="test"/>');
+	const font = { kind: 'system', size: 20 };
+	const title = edit(btn, 'configurationTitleFont', font);
+	const subtitle = edit(title, 'configurationSubtitleFont', { kind: 'boldSystem', size: 14 });
+	expect(value(subtitle, 'configurationTitleFont')).toEqual(font);
+	expect(subtitle.match(/<buttonConfiguration /g)).toHaveLength(1);
+	expect(value(edit(subtitle, 'configurationSubtitleFont', { kind: 'default' }), 'configurationSubtitleFont')).toEqual({ kind: 'default' });
+	const date = fixture('<datePicker id="test"/>');
+	expect(edit(date, 'localeIdentifier', 'de_DE')).toContain('<locale key="locale" localeIdentifier="de_DE"/>');
+	expect(() => edit(date, 'localeIdentifier', '" bad="text')).toThrow();
+	const view = fixture('<visualEffectView id="test"><blurEffect style="dark"/></visualEffectView>');
+	const effect = edit(view, 'vibrancyStyle', 'fill');
+	expect(effect).toContain('<vibrancyEffect style="fill"><blurEffect style="dark"/></vibrancyEffect>');
+	expect(value(effect, 'blurStyle')).toBe('dark');
+	const light = edit(effect, 'blurStyle', 'light');
+	expect(edit(light, 'vibrancyStyle', '')).toBe(view.replace('dark', 'light'));
+});
+
+test('scrolling pages and gesture recognizer bounds reject combinations that cannot be represented', () => {
+	const pages = fixture('<pageViewController id="test" transitionStyle="scroll"/>');
+	expect(value(edit(pages, 'spineLocation', ''), 'spineLocation')).toBe('none');
+	expect(() => edit(pages, 'doubleSided', true)).toThrow(/scroll/i);
+	expect(() => edit(pages, 'spineLocation', 'mid')).toThrow(/scroll/i);
+	const curled = edit(edit(pages, 'transitionStyle', 'pageCurl'), 'doubleSided', true);
+	expect(() => edit(curled, 'transitionStyle', 'scroll')).toThrow(/scroll/i);
+	const gesture = fixture('<panGestureRecognizer id="test" minimumNumberOfTouches="2"/>');
+	expect(() => edit(gesture, 'maximumNumberOfTouches', 1)).toThrow(/touch/i);
+	expect(value(edit(gesture, 'maximumNumberOfTouches', 3), 'maximumNumberOfTouches')).toBe(3);
+});
+
+test('unknown views use known validation for attributes that are present and isolate extra fields', () => {
+	const view = fixture('<vendorWidget id="test" alpha="0.3" contentMode="center" futureValue="A"><rect key="frame" x="1" y="2" width="3" height="4"/></vendorWidget>');
+	const inspector = inspect(openDocument(view), 'test')!;
+	expect(inspector.sections.map(s => s.name)).toEqual(['Attributes', 'Additional Properties']);
+	expect(value(view, 'alpha')).toBe(0.3);
+	expect(value(view, 'contentMode')).toBe('center');
+	expect(() => edit(view, 'contentMode', 'invalid')).toThrow(/not one of/);
+	expect(() => edit(view, 'alpha', 42)).toThrow(/number/);
+	expect(() => edit(view, 'opaque', false)).toThrow(/no such property/);
+	expect(inspector.sections.at(-1)!.fields.map(field => field.value)).toEqual(['A']);
+	const segment = fixture('<segmentedControl id="test"><segments><segment title="A" extra="A"/><segment title="B" extra="B"/></segments></segmentedControl>');
+	const extras = inspect(openDocument(segment), 'test')!.sections.at(-1)!.fields;
+	expect(extras.map(item => item.value)).toEqual(['A', 'B']);
+	expect(edit(segment, extras[0].id, 'First')).toBe(segment.replace('extra="A"', 'extra="First"'));
 });

@@ -3,7 +3,7 @@
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
-const { fieldsOf, segments, editSegments, referenceValue, UNDER, byKey, keyed, accessChild, holderOf } = require('./inspector-fields');
+const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf } = require('./inspector-fields');
 const { ibNumber } = require('./format');
 const { isSystemColor, SYSTEM_COLORS } = require('./colors');
 
@@ -30,9 +30,11 @@ function findField(tag, id, doc, entry) {
 function addHolder(doc, el, field, value, kids) {
 	const key = field.state ?? field.under;
 	const name = field.state ? 'state' : UNDER[key];
-	const attrs = [['key', key]];
+	const attrs = [['key', propertyKey(key)]];
 	if (name === 'size') {
 		for (const axis of ['width', 'height']) attrs.push([axis, field.attr === axis ? value : ibNumber(DEFAULT_COORDS[key]?.[axis] ?? 0)]);
+	} else if (name === 'offsetWrapper') {
+		for (const axis of ['horizontal', 'vertical']) attrs.push([axis, field.attr === axis ? value : '0.0']);
 	} else if (key === 'edgesForExtendedLayout') {
 		// No mask means all edges. In an explicit mask, an omitted edge is off.
 		for (const side of ['top', 'left', 'bottom', 'right']) if (side !== field.attr || value === 'YES') attrs.push([side, 'YES']);
@@ -41,9 +43,10 @@ function addHolder(doc, el, field, value, kids) {
 		if (value !== undefined) attrs.push([field.attr, value]);
 	}
 	const spec = { name, attrs, kids };
-	if (accessChild(field)) {
-		const parent = keyed(el, 'accessibilityConfiguration');
-		return parent ? addChild(doc, parent, spec) : addChild(doc, el, { name: 'accessibility', attrs: [['key', 'accessibilityConfiguration']], kids: [spec] });
+	const parentKey = PARENT[key];
+	if (parentKey) {
+		const parent = keyed(el, parentKey);
+		return parent ? addChild(doc, parent, spec) : addChild(doc, el, { name: UNDER[parentKey], attrs: [['key', propertyKey(parentKey)]], kids: [spec] });
 	}
 	return addChild(doc, field.source ?? el, spec);
 }
@@ -412,12 +415,35 @@ function editStrings(doc, el, key, value) {
 	return edits;
 }
 
+function editEffect(doc, el, field, style) {
+	const vibrancy = child(el, 'vibrancyEffect');
+	const parent = vibrancy ?? el;
+	const blur = child(parent, 'blurEffect');
+	if (field.under === 'blurEffect') {
+		if (!style) style = 'regular';
+		return blur ? xml.setAttr(doc.xml, blur, 'style', style) : addChild(doc, parent, { name: 'blurEffect', attrs: [['style', style]] });
+	}
+	if (vibrancy) {
+		if (style) return xml.setAttr(doc.xml, vibrancy, 'style', style);
+		if (vibrancy.attrs.some(a => a.n !== 'style') || vibrancy.kids.some(node => node !== blur && (node.t !== 't' || doc.text.slice(node.s, node.e).trim()))) {
+			throw new Error('Vibrancy contains other properties.');
+		}
+		return [{ start: vibrancy.s, end: vibrancy.e, text: blur ? doc.text.slice(blur.s, blur.e) : '<blurEffect style="regular"/>' }];
+	}
+	if (!style) return [];
+	const spec = { name: 'vibrancyEffect', attrs: [['style', style]], kids: [{ name: 'blurEffect', attrs: [['style', 'regular']] }] };
+	// A vibrancy effect contains its blur effect. Keep any existing blur attributes byte-for-byte.
+	if (!blur) return addChild(doc, el, spec);
+	return [{ start: blur.s, end: blur.e, text: `<vibrancyEffect style="${xml.encode(style)}">${doc.text.slice(blur.s, blur.e)}</vibrancyEffect>` }];
+}
+
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	const holder = holderOf(el, field);
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.list) return editStrings(doc, el, field.list, coerced);
+	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color') {
 		let edits = [];
 		if (coerced.kind === 'system') {
@@ -427,11 +453,13 @@ function editsFor(doc, entry, field, coerced) {
 		return [...edits, ...(holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]))];
 	}
 	if (field.type === 'font') {
-		return setKeyed(doc, holder, field.key, fontSpec(field.key, coerced));
+		const spec = fontSpec(field.key, coerced);
+		return holder ? setKeyed(doc, holder, field.key, spec) : spec ? addHolder(doc, el, field, undefined, [spec]) : [];
 	}
 	if (field.type === 'insets') {
 		const sides = Object.entries(insetKeys(field)).map(([key, side]) => [key, ibNumber(coerced[side])]);
-		return setKeyed(doc, holder, field.key, { name: field.tag, attrs: [['key', field.key], ...sides] });
+		const spec = { name: field.tag, attrs: [['key', field.key], ...sides] };
+		return holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]);
 	}
 	const string = actualString(holder, field);
 	if (string) return editString(doc, string, coerced);
@@ -451,7 +479,7 @@ function editsFor(doc, entry, field, coerced) {
 	}
 	if (clear) {
 		const left = holder.attrs.filter(a => a.n !== field.attr && a.n !== 'key');
-		if (field.date || field.under === 'isElement' || (field.under === 'accessibilityConfiguration' && left.length === 0 && holder.kids.length === 0)) {
+		if ((field.date || field.under === 'locale' || field.under === 'isElement' || field.under === 'accessibilityConfiguration') && left.length === 0 && holder.kids.length === 0) {
 			return xml.removeElement(doc.xml, holder);
 		}
 		return xml.removeAttr(doc.xml, holder, field.attr);
@@ -471,6 +499,14 @@ function checkRelated(doc, entry, field, value, coerced) {
 		if (field.id === 'editable' && keyed(entry.el, 'dataDetectorTypes')?.attrs.some(a => a.v === 'YES')) throw new Error('Turn off data detection before enabling Editable.');
 	}
 	if (field.id === 'minuteInterval' && 60 % value !== 0) throw new Error('The minute interval must divide evenly into an hour.');
+	if (field.id === 'localeIdentifier' && value && !/^[a-zA-Z0-9][a-zA-Z0-9_@=.-]{0,127}$/.test(value)) throw new Error('The locale identifier is invalid.');
+	if (entry.tag === 'pageViewController' && ['transitionStyle', 'doubleSided', 'spineLocation'].includes(field.id)) {
+		const get = key => key === field.id ? coerced : attr(entry.el, key);
+		if (get('transitionStyle') === 'scroll' && (get('doubleSided') === 'YES' || !['', 'none', undefined].includes(get('spineLocation')))) {
+			throw new Error('Scrolling pages must be single-sided and have no spine.');
+		}
+		if (get('spineLocation') === 'mid' && get('doubleSided') !== 'YES') throw new Error('A middle spine requires double-sided pages.');
+	}
 	if (field.date && coerced) {
 		const date = key => {
 			const element = keyed(entry.el, key);
@@ -494,6 +530,12 @@ function rangeEdits(doc, entry, field, value) {
 	};
 	if (key === 'minimumZoomScale' || key === 'maximumZoomScale') {
 		if (read('minimumZoomScale', 1) > read('maximumZoomScale', 1)) throw new Error('Minimum zoom cannot exceed maximum zoom.');
+	}
+	if ((key === 'minimumNumberOfTouches' || key === 'maximumNumberOfTouches') && read('minimumNumberOfTouches', 1) > read('maximumNumberOfTouches', Infinity)) {
+		throw new Error('Minimum touches cannot exceed maximum touches.');
+	}
+	if ((key === 'minimumPrimaryColumnWidth' || key === 'maximumPrimaryColumnWidth') && read('minimumPrimaryColumnWidth', 0) > read('maximumPrimaryColumnWidth', Infinity)) {
+		throw new Error('Minimum column width cannot exceed maximum width.');
 	}
 	if (entry.tag === 'pageControl' && (key === 'numberOfPages' || key === 'currentPage')) {
 		return clamp('currentPage', 0, Math.max(0, read('numberOfPages', 0) - 1));
@@ -525,10 +567,14 @@ function setField(doc, entry, fieldId, value) {
 		throw new Error('This object has no such property.');
 	}
 	if (unchanged(value, readField(doc, entry, field))) return [];
-	const coerced = coerce(field, value);
+	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
 	checkRelated(doc, entry, field, value, coerced);
 	const edits = editsFor(doc, entry, field, coerced);
 	edits.push(...rangeEdits(doc, entry, field, value));
+	if (entry.tag === 'pageViewController' && field.id === 'transitionStyle' && value === 'scroll' && !attr(entry.el, 'spineLocation')) {
+		// IB infers a middle spine even for scrolling pages when the attribute is missing.
+		edits.push(...xml.setAttr(doc.xml, entry.el, 'spineLocation', 'none'));
+	}
 	if (field.source?.name === 'segment' && (field.attr === 'title' || field.attr === 'image') && coerced) {
 		const other = field.attr === 'title' ? 'image' : 'title';
 		const old = byKey(field.source, other);

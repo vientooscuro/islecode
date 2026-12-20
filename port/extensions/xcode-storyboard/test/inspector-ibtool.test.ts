@@ -90,3 +90,55 @@ test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date
 		'Xsw-01-ghi': { enabled: false, title: 'Notify' },
 	});
 }, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens nested web, calendar, visual effect, layout and gesture fields', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+	const view = (tag: string, id: string, kids = '') => `<${tag} fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" id="${id}"><rect key="frame" x="10" y="10" width="180" height="100"/><autoresizingMask key="autoresizingMask" flexibleMaxX="YES" flexibleMaxY="YES"/>${kids}</${tag}>`;
+	text = text.replace('</subviews>', [
+		view('wkWebView', 'Web-aa-xxx'),
+		view('visualEffectView', 'Eff-aa-xxx', '<view key="contentView" contentMode="scaleToFill" id="Vew-aa-Qqq"><rect key="frame" x="0" y="0" width="180" height="100"/></view><blurEffect style="regular"/>'),
+		view('datePicker', 'Dat-aa-xxx'),
+		view('collectionView', 'Col-aa-xxx', '<collectionViewFlowLayout key="collectionViewLayout" id="Lyt-aa-xxx"/>'),
+		view('button', 'Btn-aa-xxx', '<state key="normal" title="Press"/>'),
+		'</subviews>',
+	].join(''));
+	text = text.replace('</objects>', '<pongPressGestureRecognizer id="Ges-aa-xxx"/><panGestureRecognizer id="Pan-aa-xxx"/></objects>');
+	await roundTrip('xib', text, {
+		'Web-aa-xxx': {
+			allowsBackForwardNavigationGestures: true, allowsLinkPreview: false, customUserAgent: 'Demo',
+			minimumFontSize: 12, javaScriptEnabled: false, javaScriptCanOpenWindowsAutomatically: true,
+			allowsInlineMediaPlayback: true, allowsAirPlayForMediaPlayback: false, allowsPictureInPictureMediaPlayback: false,
+			applicationNameForUserAgent: 'App', suppressesIncrementalRendering: true,
+		},
+		'Eff-aa-xxx': { vibrancyStyle: 'fill', blurStyle: 'systemThinMaterialDark' },
+		'Dat-aa-xxx': { datePickerMode: 'countDownTimer', countDownDuration: 300, localeIdentifier: 'fr_FR' },
+		'Lyt-aa-xxx': { itemSizeWidth: 40, itemSizeHeight: 42, headerReferenceSizeHeight: 27, sectionInset: { top: 4, bottom: 5, leading: 2, trailing: 3 } },
+		'Btn-aa-xxx': { configurationTitleFont: { kind: 'system', size: 13 }, configurationSubtitleFont: { kind: 'boldSystem', size: 14 }, configurationContentInsets: { top: 1, leading: 2, bottom: 3, trailing: 4 } },
+		'Ges-aa-xxx': { minimumPressDuration: 1, allowableMovement: 8, numberOfTouchesRequired: 2, delaysTouchesBegan: true },
+		'Pan-aa-xxx': { cancelsTouchesInView: false, minimumNumberOfTouches: 2, maximumNumberOfTouches: 4 },
+	});
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens page, media, split view and tab item properties', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const scene = (tag: string, index: number, children = '') => `
+        <scene sceneID="Sce-0${index}-abc">
+            <objects>
+                <${tag} storyboardIdentifier="Scene${index}" id="Ctl-0${index}-abc" sceneMemberID="viewController">${children}</${tag}>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Rsp-0${index}-abc" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>`;
+	text = text.replace('</scenes>', [
+		scene('pageViewController', 0),
+		scene('avPlayerViewController', 1),
+		scene('splitViewController', 2),
+		scene('viewController', 3, '<tabBarItem key="tabBarItem" title="Overview" id="Tab-00-abc"/>'),
+		'</scenes>',
+	].join(''));
+	await roundTrip('storyboard', text, {
+		'Ctl-00-abc': { transitionStyle: 'scroll', spineLocation: 'none', navigationOrientation: 'vertical', title: 'Pages' },
+		'Ctl-01-abc': { showsPlaybackControls: false, videoGravity: 'resizeAspectFill' },
+		'Ctl-02-abc': { presentsWithGesture: false, primaryEdge: 'trailing', minimumPrimaryColumnWidth: 220, maximumPrimaryColumnWidth: 340 },
+		'Tab-00-abc': { badgeValue: '42', imageInsets: { top: 2, leading: 1, bottom: 3, trailing: 4 }, titlePositionX: 3, titlePositionY: 2 },
+	});
+}, 30000);

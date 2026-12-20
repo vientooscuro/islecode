@@ -14,18 +14,22 @@ const UNDER = {
 	textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration', dataDetectorTypes: 'dataDetectorType',
 	autoresizingMask: 'autoresizingMask',
 	shadowOffset: 'size', titleShadowOffset: 'size', contentOffset: 'size', edgesForExtendedLayout: 'extendedEdge',
+	titlePositionAdjustment: 'offsetWrapper', locale: 'locale', webConfiguration: 'wkWebViewConfiguration', preferences: 'wkPreferences',
+	blurEffect: 'blurEffect', vibrancyEffect: 'vibrancyEffect',
 	date: 'date', minimumDate: 'date', maximumDate: 'date', itemSize: 'size', estimatedItemSize: 'size', headerReferenceSize: 'size', footerReferenceSize: 'size',
 };
 
 const byKey = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
 
-const accessChild = field => field.under === 'isElement' || field.under === 'traits';
-const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === key || attr(kid, 'key') === undefined));
+const PARENT = { isElement: 'accessibilityConfiguration', traits: 'accessibilityConfiguration', preferences: 'webConfiguration' };
+const propertyKey = key => key === 'webConfiguration' ? 'configuration' : key;
+const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === propertyKey(key) || attr(kid, 'key') === undefined));
 
 function holderOf(el, field) {
 	el = field.source ?? el;
 	if (field.under) {
-		if (accessChild(field)) el = keyed(el, 'accessibilityConfiguration');
+		if (PARENT[field.under]) el = keyed(el, PARENT[field.under]);
+		if (field.under === 'blurEffect') el = child(el, 'vibrancyEffect') ?? el;
 		return el && keyed(el, field.under);
 	}
 	if (field.state) {
@@ -77,7 +81,7 @@ function editSegments(doc, el, count) {
 
 // Additional scalar values that this IB version saved. Keep the object graph, designer metadata and raw runtime
 // attributes out of this path. An existing reference can point to a missing object, hence the name and value checks.
-const RESERVED = /^(?:id|key|ref|reference|type|class|customClass|customModule|customModuleProvider|placeholderIdentifier|sceneMemberID|sceneID|selector|source|target|destination|property|eventType|action|relationship|kind|firstItem|secondItem|object|owner|view|controller|constraint|binding|delegate|dataSource|fixedFrame|misplaced|ambiguous|installed|userDefinedRuntimeAttributes|keyPath|prototype|constructor|catalog|xml\w*|toolsVersion|targetRuntime|version|archiveVersion|objectVersion|documentVersion|scene|resource|mask|variation|frame|canvasLocation|plugin|plugIn|module|className)$/i;
+const RESERVED = /^(?:id|key|identifier|ref|reference|type|class|customClass|customModule|customModuleProvider|placeholderIdentifier|sceneMemberID|sceneID|selector|source|target|destination|property|eventType|action|relationship|kind|firstItem|secondItem|object|owner|view|controller|constraint|binding|delegate|dataSource|fixedFrame|misplaced|ambiguous|installed|userDefinedRuntimeAttributes|keyPath|prototype|constructor|catalog|xml\w*|toolsVersion|targetRuntime|version|archiveVersion|objectVersion|documentVersion|scene|resource|mask|variation|frame|canvasLocation|plugin|module|className|outlet|segue|connection)$/i;
 const REFERENCE = /(?:ID|Id|Identifier|Reference|Ref|Outlet|Delegate|DataSource|Target|Source|Destination|Selector|Item|Controller|Guide|Label|View|Cell|Constraint|Segue|Object|Connection|Binding|KeyPath|Class|Module|Provider|Action)$/;
 const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.connections.has(value) || doc.constraints.has(value);
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
@@ -125,7 +129,8 @@ function additionalFields(doc, entry, declared) {
 				visit(node, next, label + ' · ');
 				continue;
 			}
-			if (!VALUES.has(node.name) || names?.has(key) || node.kids.some(kid => kid.t !== 't')) continue;
+			if (!VALUES.has(node.name) || names?.has(key) || attr(source, key) !== undefined || node.kids.some(kid => kid.t !== 't')) continue;
+			if (node.attrs.some(a => a.n !== 'key' && a.n !== 'type' && (RESERVED.test(a.n) || REFERENCE.test(a.n) || referenceValue(doc, a.v)))) continue;
 			const field = { id: id(next), label, key, source, additional: true };
 			if (node.name === 'string') {
 				const content = xml.textOf(doc.xml, node);
@@ -139,14 +144,32 @@ function additionalFields(doc, entry, declared) {
 		}
 	};
 	visit(entry.el, [], '');
+	if (entry.tag === 'segmentedControl') {
+		for (const [index, segment] of segments(entry.el).slice(0, MAX_REPEATED).entries()) {
+			if (attr(segment, 'id') === undefined) visit(segment, ['segment:' + index], 'Segment ' + (index + 1) + ' · ');
+		}
+	}
 	return fields;
 }
 
 function fieldsOf(tag, doc, entry) {
 	const cls = classOf(tag);
-	const identity = cls?.identity ?? [];
+	let identity = cls?.identity ?? [];
 	const sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
+		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.
+		const base = classOf(entry.kind === 'view' ? 'view' : 'viewController');
+		const present = field => {
+			const source = holderOf(entry.el, field);
+			return source && (field.attr ? attr(source, field.attr) !== undefined : !!byKey(source, field.key));
+		};
+		identity = base.identity.filter(present);
+		for (const section of base.sections) {
+			const fields = section.fields.filter(present);
+			if (fields.length) sections.push({ section: section.section, fields });
+		}
+	}
 	if (entry.tag === 'segmentedControl') {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
@@ -159,4 +182,4 @@ function fieldsOf(tag, doc, entry) {
 	return { identity, sections };
 }
 
-module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, byKey, keyed, accessChild, holderOf };
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf };
