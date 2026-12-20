@@ -83,6 +83,13 @@ impl Workbench {
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: self.extensions.clone(), proposed_api: self.proposed_api.clone() };
         let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages, waiting: Vec::new(), content_providers: Default::default(), extensions };
+        let host_debug = self.extension_host_debug.clone();
+        #[cfg(target_os = "macos")]
+        let host_debug = {
+            let mut debug = host_debug;
+            self.xcode_developer_dir = xcode_environment(&self.settings.lock().unwrap().configuration, &mut debug.env);
+            debug
+        };
         let window_state = WindowState {
             launch,
             app_root: self.app_root.clone(),
@@ -92,7 +99,7 @@ impl Workbench {
             workspace_trusted: self.workspace_trust.is_trusted(),
             workspace: self.workspace().cloned(),
             development,
-            host_debug: self.extension_host_debug.clone(),
+            host_debug,
             watch_errors: self.watch_errors.clone(),
             file_changes: self.file_changes.clone(),
         };
@@ -309,4 +316,50 @@ pub(crate) fn workspace_watches(folders: &[WorkspaceFolder], settings: &Settings
         watched.push((folder.to_path_buf(), excludes));
     }
     watched
+}
+
+/// Only the local user can select executables. Never take a toolchain from workspace or folder settings.
+#[cfg(target_os = "macos")]
+fn xcode_environment(configuration: &config::configuration::Configuration, env: &mut Vec<(String, String)>) -> Option<String> {
+    // extHostConfiguration.ts inspect().globalValue includes settings applied to all profiles.
+    let key = Some("rscode.xcode.applicationPath");
+    let Value::String(app) = configuration.local_user.get_value(key).or_else(|| configuration.application.get_value(key))? else { return None };
+    let path = Path::new(&app);
+    if !path.is_absolute() || path.extension().is_none_or(|ext| ext != "app") || app.contains('\0') {
+        return None;
+    }
+    let developer = path.join("Contents/Developer").to_str()?.to_owned();
+    env.push(("RSCODE_XCODE_APP".into(), app));
+    env.push(("DEVELOPER_DIR".into(), developer.clone()));
+    Some(developer)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn xcode_environment_uses_only_the_user_selection_and_resets_to_inheritance() {
+    let key = "rscode.xcode.applicationPath";
+    let mut config = config::configuration::Configuration::default();
+    config.has_workspace = true;
+    config.workspace.set_value(key, json!("/workspace/Other.app"));
+    for selection in ["", "relative.app", "/Applications/Xcode.app/Contents/Developer", "/bad\0.app"] {
+        config.local_user.set_value(key, json!(selection));
+        let mut env = vec![];
+        assert_eq!(xcode_environment(&config, &mut env), None);
+        assert!(env.is_empty());
+    }
+    for version in [26, 27] {
+        let app = format!("/Applications/Xcode {version}.app");
+        config.local_user.set_value(key, json!(app));
+        let mut env = vec![];
+        let terminal = xcode_environment(&config, &mut env).unwrap();
+        assert_eq!(terminal, format!("{app}/Contents/Developer"));
+        assert_eq!(env, [("RSCODE_XCODE_APP".into(), app), ("DEVELOPER_DIR".into(), terminal)]);
+    }
+    config.application.set_value(key, json!("/Applications/Shared.app"));
+    config.local_user.remove_value(key);
+    assert_eq!(xcode_environment(&config, &mut vec![]).as_deref(), Some("/Applications/Shared.app/Contents/Developer"));
+    config.application.remove_value(key);
+    let mut env = vec![];
+    assert_eq!(xcode_environment(&config, &mut env), None);
+    assert!(env.is_empty());
 }

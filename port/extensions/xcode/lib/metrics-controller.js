@@ -1,6 +1,7 @@
 'use strict';
 // Share one active sampler between the Debug sidebar and editor. Only a confirmed
 // debug launch or the native process picker can supply a PID and its device.
+const { openArgs } = require('./xcode-version');
 const path = require('node:path');
 const vscode = require('vscode');
 const { page, makeNonce } = require('./webview-page');
@@ -191,7 +192,7 @@ function register(env) {
 		if (opening) return;
 		opening = true;
 		try {
-			const result = await require('../ui').runner(env).capture('open', ['-b', 'com.apple.dt.Instruments'], { env: { PATH: '/usr/bin:/bin' } });
+			const result = await require('../ui').runner(env).capture('open', openArgs('Instruments'), { env: { PATH: '/usr/bin:/bin' } });
 			if (result.code !== 0) throw new Error();
 		} catch {
 			void vscode.window.showErrorMessage('Could not open Instruments. Check the Xcode installation.');

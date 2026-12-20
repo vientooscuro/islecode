@@ -25,13 +25,13 @@ test('inert off macOS: key false, nothing registered, no search', async () => {
 	expect(debugProviders.length).toBe(0);
 });
 
-test('project commands stay inactive while app monitoring is available without a project', async () => {
+test('an empty window can create projects, choose Xcode and monitor apps', async () => {
 	setPlatform('darwin');
 	state.found = [{ fsPath: '/w/Pods/Pods.xcodeproj/project.pbxproj' }];
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
-	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.stopMonitoring']);
+	expect([...registered.keys()].sort()).toEqual(['rscode.xcode.monitorApp', 'rscode.xcode.newProject', 'rscode.xcode.selectVersion', 'rscode.xcode.stopMonitoring']);
 });
 
 test('active with a project: key true, commands and a dynamic debug provider', async () => {
@@ -83,13 +83,14 @@ test('SweetPad enabled: Run delegates', async () => {
 	expect(executed).toContain('sweetpad.build.launch');
 });
 
-test('only new projects and process monitoring are available before activating a project', () => {
+test('standalone commands have independent platform, trust and monitoring guards', () => {
 	const manifest = require('../package.json');
 	const gate = /rscode\.xcode\.active/;
 	const c = manifest.contributes;
 	for (const item of c.menus.titleBar) expect(item.when).toMatch(gate);
 	const early = new Map([
 		['rscode.xcode.newProject', 'isMac'],
+		['rscode.xcode.selectVersion', 'isMac'],
 		['rscode.xcode.monitorApp', 'isMac && isWorkspaceTrusted'],
 		['rscode.xcode.stopMonitoring', 'rscode.xcode.monitoringApp'],
 	]);

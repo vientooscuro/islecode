@@ -45,17 +45,18 @@ async function refresh(env) {
 exports.activate = async context => {
 	const env = createEnvironment(context);
 	const api = require('./api').create(env);
-	// Every contribution is gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
+	// Project commands are gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, false);
 	if (process.platform !== 'darwin') {
 		return api;
 	}
-	// A running process or a new project can be selected before an Xcode project exists.
+	// A local window can select Xcode, create a project or monitor running apps before opening a project.
 	context.subscriptions.push(
 		vscode.commands.registerCommand('rscode.xcode.monitorApp', () => require('./lib/metric-sessions').monitor(env)),
 		vscode.commands.registerCommand('rscode.xcode.stopMonitoring', () => env.metrics?.stopMonitoring()),
 	);
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.newProject', () => require('./targets').createProject(env)));
+	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.selectVersion', () => require('./lib/xcode-version').selectVersion(vscode)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
 	await refresh(env);
