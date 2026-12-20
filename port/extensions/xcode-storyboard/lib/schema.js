@@ -294,12 +294,13 @@ const gesture = (label, uikit, fields = []) => ({
 		...fields, bool('enabled', 'Enabled'),
 		bool('cancelsTouchesInView', 'Cancel Touches in View', { def: true }),
 		bool('delaysTouchesBegan', 'Delay Touches Began'), bool('delaysTouchesEnded', 'Delay Touches Ended', { def: true }),
+		bool('requiresExclusiveTouchType', 'Requires One Touch Type', { def: true }),
 	] }],
 });
-const touches = int('numberOfTouchesRequired', 'Touches', { min: 1, def: 1 });
+const touches = int('numberOfTouchesRequired', 'Touches', { min: 0, def: 1, iosOnly: true });
 const pan = [
-	int('minimumNumberOfTouches', 'Minimum Touches', { min: 1, def: 1 }),
-	int('maximumNumberOfTouches', 'Maximum Touches', { min: 1 }),
+	int('minimumNumberOfTouches', 'Minimum Touches', { min: 1, def: 1, iosOnly: true }),
+	int('maximumNumberOfTouches', 'Maximum Touches', { min: 1, iosOnly: true }),
 ];
 const imageInsets = f('imageInsets', 'Image Insets', 'insets', { key: 'imageInsets', tag: 'inset' });
 const BLUR_STYLES = E('extraLight', 'light', 'dark', 'regular', 'prominent',
@@ -812,19 +813,20 @@ const CLASSES = {
 		bool('showsPlaybackControls', 'Show Playback Controls', { def: true }),
 		choice('videoGravity', 'Video Gravity', E('resizeAspect', 'resizeAspectFill', 'resize')),
 	]),
-	tapGestureRecognizer: gesture('Tap Gesture', 'UITapGestureRecognizer', [int('numberOfTapsRequired', 'Taps', { min: 1, def: 1 }), touches]),
+	gestureRecognizer: gesture('Custom Gesture Recognizer', 'UIGestureRecognizer'),
+	tapGestureRecognizer: gesture('Tap Gesture', 'UITapGestureRecognizer', [int('numberOfTapsRequired', 'Taps', { min: 0, def: 1 }), touches]),
 	panGestureRecognizer: gesture('Pan Gesture', 'UIPanGestureRecognizer', pan),
 	screenEdgePanGestureRecognizer: gesture('Screen Edge Pan Gesture', 'UIScreenEdgePanGestureRecognizer', [
 		...pan, ...['Top', 'Bottom', 'Left', 'Right'].map(side => bool('edge' + side, side + ' Edge', { attr: side.toLowerCase(), path: [['rectEdge', 'edges']] })),
 	]),
-	swipeGestureRecognizer: gesture('Swipe Gesture', 'UISwipeGestureRecognizer', [choice('direction', 'Direction', E('right', 'left', 'up', 'down')), touches]),
-	pinchGestureRecognizer: gesture('Pinch Gesture', 'UIPinchGestureRecognizer', [num('scale', 'Scale', { min: 0, def: 1 })]),
-	rotationGestureRecognizer: gesture('Rotation Gesture', 'UIRotationGestureRecognizer', [num('rotation', 'Rotation (Radians)', { def: 0 })]),
+	swipeGestureRecognizer: gesture('Swipe Gesture', 'UISwipeGestureRecognizer', [choice('direction', 'Direction', E('right', 'left', 'up', 'down'), { def: 'right' }), touches]),
+	pinchGestureRecognizer: gesture('Pinch Gesture', 'UIPinchGestureRecognizer', [num('scale', 'Scale', { step: 0.1, def: 1 })]),
+	rotationGestureRecognizer: gesture('Rotation Gesture', 'UIRotationGestureRecognizer', [num('rotation', 'Rotation (Degrees)', { def: 0 })]),
 	// The unexpected spelling is the tag serialized by Interface Builder.
 	pongPressGestureRecognizer: gesture('Long Press Gesture', 'UILongPressGestureRecognizer', [
 		int('numberOfTapsRequired', 'Taps', { min: 0, def: 0 }), touches,
-		num('minimumPressDuration', 'Minimum Duration', { min: 0, def: 0.5 }),
-		num('allowableMovement', 'Allowable Movement', { min: 0, def: 10 }),
+		num('minimumPressDuration', 'Minimum Duration (Seconds)', { min: 0, step: 0.1, def: 0.5 }),
+		num('allowableMovement', 'Allowable Movement (Points)', { min: 0, def: 10 }),
 	]),
 	navigationItem: { label: 'Navigation Item', uikit: 'UINavigationItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Navigation Item', fields: [

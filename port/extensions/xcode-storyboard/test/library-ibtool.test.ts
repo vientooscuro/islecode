@@ -14,6 +14,11 @@ warmUp();
 const work = scratch();
 afterAll(() => work.remove());
 
+function assignGestureClass(text: string, id: string) {
+	const doc = openDocument(text);
+	return applyEdits(text, setField(doc, doc.objects.get(id), 'customClass', 'DrawingGestureRecognizer'));
+}
+
 async function roundTrip(ext: 'storyboard' | 'xib', text: string) {
 	const source = work.write('Library.' + ext, text);
 	const serialized = join(work.dir, 'Written.' + ext);
@@ -45,6 +50,7 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 		scenes.set(kind, result.id);
 	}
 	for (const kind of kindsFor(openDocument(text), home)) add(home, kind);
+	text = assignGestureClass(text, ids.get('gestureRecognizer')!);
 	add(scenes.get('tableViewController')!, 'refreshControl');
 	const rootTable = openDocument(text).objects.get(scenes.get('tableViewController')!).children.find(kid => kid.tag === 'tableView').id;
 	text = applyEdits(text, changeTableMode(openDocument(text), rootTable, 'static').edits);
@@ -121,6 +127,7 @@ test.skipIf(!hasIbtool)('ibtool reopens XIB library controls without storyboard-
 		text = applyEdits(text, result.edits);
 		ids.set(tag, result.id);
 	}
+	text = assignGestureClass(text, ids.get('gestureRecognizer')!);
 	expect(text).not.toContain('<prototypes>');
 	expect(text).not.toContain('<cells>');
 	const doc = await roundTrip('xib', text);

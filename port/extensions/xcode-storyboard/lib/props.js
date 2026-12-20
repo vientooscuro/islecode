@@ -20,6 +20,7 @@ const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
 const { layoutFields, editLayoutField } = require('./layout-guides');
+const { editGesture } = require('./gestures');
 const { textValue } = richText;
 const textRuns = (el, source, key) => richText.textRuns(el, source, key, readColor);
 const { ibNumber } = require('./format');
@@ -238,7 +239,7 @@ function readField(doc, entry, field) {
 	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout) return field.def;
+	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout || field.gesture) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -611,6 +612,7 @@ function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.layout) return editLayoutField(doc, entry, field, coerced);
+	if (field.gesture) return editGesture(doc, entry, field, coerced, addChild);
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
