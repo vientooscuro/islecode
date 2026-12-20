@@ -97,11 +97,12 @@ test('back indicator edits never leave a transition mask unpaired or discard an 
 	expect(text).toContain('backIndicatorTransitionMaskImage="Mask"');
 	expect(() => change(text, 'backIndicatorTransitionMaskImage', '')).toThrow();
 	expect(change(text, 'backIndicatorImage', '')).toBe(story);
-	text = change(story, 'backIndicatorImageSystemName', 'chevron.left');
+	const existing = story.replace('<resources>', '<resources><image name="chevron.left" catalog="system" width="14" height="22"/>');
+	text = change(existing, 'backIndicatorImageSystemName', 'chevron.left');
 	expect(text).toContain('<imageReference key="backIndicatorImage" image="chevron.left" catalog="system"/>');
 	expect(text).toContain('<imageReference key="backIndicatorTransitionMaskImage" image="chevron.left" catalog="system"/>');
 	expect(() => change(text.replace('key="backIndicatorTransitionMaskImage"', 'key="backIndicatorTransitionMaskImage" extra="keep"'), 'backIndicatorImage', '')).toThrow();
-	expect(change(text, 'backIndicatorImage', '')).toBe(story);
+	expect(change(text, 'backIndicatorImage', '')).toBe(existing);
 });
 
 test('a controller can own a single navigation item without adding it to its view hierarchy', () => {

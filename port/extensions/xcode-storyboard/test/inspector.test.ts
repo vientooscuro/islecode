@@ -10,6 +10,8 @@ import { validate } from '../messages.js';
 
 const story = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 const fixture = (view: string) => `<document targetRuntime="iOS.CocoaTouch"><objects>${view}</objects></document>`;
+const withSymbol = (text: string, name: string) => text.replace('</document>',
+	`<resources><image name="${name}" catalog="system" width="19" height="16" custom="keep"/></resources></document>`);
 const fields = (text: string, id = 'test') => {
 	const inspector = inspect(openDocument(text), id)!;
 	return [...inspector.identity, ...inspector.sections.flatMap(section => section.fields), ...inspector.size?.fields ?? []];
@@ -268,7 +270,7 @@ test('autoresizing keeps each dimension and margin independent', () => {
 });
 
 test('system symbol image references and multiline text keep their storage representation', () => {
-	const image = fixture('<imageView id="test"><imageReference key="image" image="pencil" catalog="system" symbolScale="large"/></imageView>');
+	const image = withSymbol(fixture('<imageView id="test"><imageReference key="image" image="pencil" catalog="system" symbolScale="large"/></imageView>'), 'pencil.circle');
 	expect(value(image, 'image')).toBe('pencil');
 	expect(edit(image, 'image', 'pencil.circle')).toBe(image.replace('pencil', 'pencil.circle'));
 	const text = fixture('<textView id="test" text="One"/>');
@@ -339,7 +341,7 @@ test('system font weight follows the font and preserves the point size and priva
 });
 
 test('a symbol scale belongs to its exact state and never turns an asset into a symbol', () => {
-	const text = fixture('<button id="test"><state key="normal" image="asset"/><state key="selected"><imageReference key="image" image="star" catalog="system"/></state><buttonConfiguration key="configuration"><imageReference key="image" image="heart" catalog="system" symbolScale="small"/></buttonConfiguration></button>');
+	const text = withSymbol(fixture('<button id="test"><state key="normal" image="asset"/><state key="selected"><imageReference key="image" image="star" catalog="system"/></state><buttonConfiguration key="configuration"><imageReference key="image" image="heart" catalog="system" symbolScale="small"/></buttonConfiguration></button>'), 'heart');
 	expect(value(text, 'selectedImageSymbolScale')).toBe('default');
 	expect(edit(text, 'configurationImageSymbolScale', 'large')).toBe(text.replace('small', 'large'));
 	expect(() => edit(text, 'imageSymbolScale', 'small')).toThrow();
@@ -368,7 +370,7 @@ test('image sources switch between asset and SF Symbol without changing other ke
 });
 
 test('direct system images keep their catalog on rename and never apply it to the highlight', () => {
-	const source = fixture('<imageView id="test" image="star.fill" catalog="system" highlighted="YES" highlightedImage="Highlight"/>');
+	const source = withSymbol(fixture('<imageView id="test" image="star.fill" catalog="system" highlighted="YES" highlightedImage="Highlight"/>'), 'star');
 	expect(value(source, 'imageSource')).toBe('system');
 	expect(value(source, 'highlightedImageSource')).toBe('asset');
 	expect(drawOf(openDocument(source).objects.get('test'))).toMatchObject({ image: 'Highlight' });
@@ -414,7 +416,7 @@ test('image edits reject ambiguous representations, object references and destru
 	}
 	const ambiguous = fixture(`<imageView id="test" image="Asset">${ref}</imageView>`);
 	expect(() => edit(ambiguous, 'image', 'star')).toThrow();
-	const extra = fixture(`<imageView id="test">${ref.replace('/>', ' future="preserved"/>')}</imageView>`);
+	const extra = withSymbol(fixture(`<imageView id="test">${ref.replace('/>', ' future="preserved"/>')}</imageView>`), 'star');
 	expect(edit(extra, 'image', 'star')).toBe(extra.replace('heart', 'star'));
 	expect(() => edit(extra, 'imageSource', 'asset')).toThrow();
 	for (const name of ['star\nimage', '../star', 'star other', 'bad<key', 'a'.repeat(257)]) {

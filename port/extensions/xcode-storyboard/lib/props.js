@@ -6,7 +6,7 @@ const { readSymbol, editSymbol } = require('./preferred-symbol');
 const { SIZE_FIELDS } = require('./schema');
 const { stringProperty } = require('./model');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
-const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
+const { imageField, imageValue, editImage, pairedIndicator, ensureSymbolResource } = require('./images');
 const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
 const { editListStyle } = require('./list-content');
@@ -848,6 +848,10 @@ function setField(doc, entry, fieldId, value) {
 	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
 	checkRelated(doc, entry, field, value, coerced);
 	const edits = editsFor(doc, entry, field, coerced);
+	if (edits.length && !field.additional && (field.imageEdit || (field.type === 'string' && imageField(field)) ||
+		(field.attr === 'symbolScale' && field.source?.name === 'imageReference'))) {
+		edits.push(...ensureSymbolResource(doc, holderOf(entry.el, field), field, coerced));
+	}
 	edits.push(...rangeEdits(doc, entry, field, value));
 	if (entry.tag === 'pageViewController' && field.id === 'transitionStyle' && value === 'scroll' && !attr(entry.el, 'spineLocation')) {
 		// IB infers a middle spine even for scrolling pages when the attribute is missing.

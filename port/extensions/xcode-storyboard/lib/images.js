@@ -69,6 +69,30 @@ function symbolSpec(key, name) {
 	return { name: 'imageReference', attrs: [['key', key], ['image', name], ['catalog', 'system']] };
 }
 
+// Without a matching document resource, ibtool can reopen a system reference as a local asset.
+// A symbol may share its name with a project image. Never replace that image or remove shared resources.
+function ensureSymbolResource(doc, holder, field, value) {
+	let name;
+	if (field.imageEdit === 'symbol') name = value;
+	else if (field.imageEdit === 'source') {
+		if (value === 'system') name = imageValue(holder, field.attr)?.image;
+	} else if (field.attr === 'symbolScale') {
+		if (holder && attr(holder, 'catalog') === 'system') name = attr(holder, 'image');
+	} else if (imageValue(holder, field.attr)?.symbol) name = value;
+	if (!name) return [];
+	requireSymbol(name);
+	const containers = xml.childrenNamed(doc.root, 'resources');
+	const resources = containers[0];
+	if (containers.length > 1 || attr(doc.root, 'resources') !== undefined ||
+		resources?.attrs.some(a => ['id', 'ref', 'reference', 'target', 'source', 'destination'].includes(a.n))) {
+		throw new Error('The document has an ambiguous image resource collection.');
+	}
+	if (doc.resources.images.some(image => image.name === name && attr(image.el, 'catalog') === 'system')) return [];
+	// Use IB's placeholder size until it can look up the exact metrics from the platform catalog.
+	const spec = { name: 'image', attrs: [['name', name], ['catalog', 'system'], ['width', '32'], ['height', '32']] };
+	return resources ? insertSpec(doc, resources, spec) : insertSpec(doc, doc.root, { name: 'resources', kids: [spec] });
+}
+
 function editImage(doc, holder, field, value, insert) {
 	const key = field.imageEdit === 'directScale' ? 'image' : field.attr;
 	const matches = holder ? elements(holder).filter(kid => attr(kid, 'key') === key) : [];
@@ -135,4 +159,4 @@ function pairedIndicator(doc, holder, field, value) {
 	return [...keys.flatMap(key => xml.removeAttr(doc.xml, holder, key)), ...insertSpec(doc, holder, rendered, before < 0 ? undefined : before)];
 }
 
-module.exports = { imageField, imageFields, imageValue, editImage, symbolSpec, pairedIndicator };
+module.exports = { imageField, imageFields, imageValue, editImage, symbolSpec, pairedIndicator, ensureSymbolResource };
