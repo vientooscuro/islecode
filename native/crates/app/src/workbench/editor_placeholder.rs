@@ -89,6 +89,7 @@ impl Workbench {
     pub(super) fn run_placeholder_action(&mut self, label: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let (error, scheme, path, uri) = (editor.document().open_error.clone(), editor.document().scheme.clone(), editor.document().path.clone(), editor.document().uri());
+        let editor_provided = editor.text_model().content_provided;
         if scheme == super::search_editor_view::SEARCH_EDITOR_SCHEME {
             return match label {
                 "Try Again" => self.reopen_search_editor_file(&path, cx),
@@ -106,6 +107,7 @@ impl Workbench {
                     self.reopen_file_editor(&scheme, &path, false, false, cx);
                 }
             }
+            (Some(OpenError::Failed), "Try Again") if editor_provided => self.retry_text_model(&uri, cx),
             (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&scheme, &path, false, false, cx),
             (Some(OpenError::Failed | OpenError::Info(_)), "Show Logs") => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),
             (Some(OpenError::Failed), _) => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),

@@ -514,9 +514,13 @@ impl Workbench {
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
             let result = match model.await {
-                Ok(()) => workbench.update_in(cx, |workbench, window, cx| workbench.api_open_editor(&args, window, cx)).unwrap_or_else(|_| Err(serialized_error("Canceled"))),
-                Err(error) => Err(error),
+                Ok(()) => workbench.update_in(cx, |workbench, window, cx| workbench.api_open_editor(&args, window, cx)),
+                Err(error) => workbench.update_in(cx, |workbench, window, cx| {
+                    workbench.open_error_placeholder(&args[0], &open_options(&args), &error, window, cx);
+                    Ok(Value::Null)
+                }),
             };
+            let result = result.unwrap_or_else(|_| Err(serialized_error("Canceled")));
             drop(sender.send(result));
         })
         .detach();
@@ -541,13 +545,12 @@ impl Workbench {
             "untitled" => drop(self.try_open_document(resource, &Value::Null, &Value::Null, false, cx)?),
             _ => {}
         }
-        let column_and_options = args.get(1).unwrap_or(&Value::Null);
-        let mut options = column_and_options[1].clone();
-        // `_workbench.open` and `_workbench.openWith` carry the column in the options already.
-        if (options.is_object() || options.is_null()) && options["position"].is_null() {
-            options["position"] = column_and_options[0].clone();
+        let options = open_options(args);
+        if let Err(error) = self.try_show_text_document(resource, &options, window, cx)
+            && !self.open_error_placeholder(resource, &options, &error, window, cx)
+        {
+            return Err(error);
         }
-        self.try_show_text_document(resource, &options, window, cx)?;
         Ok(Value::Null)
     }
 
@@ -700,6 +703,17 @@ impl Workbench {
         self.insert_snippets(insert, cx);
         Ok(json!(true))
     }
+}
+
+/// The editor options of `_workbench.open`'s arguments, the column as their `position`.
+fn open_options(args: &[Value]) -> Value {
+    let column_and_options = args.get(1).unwrap_or(&Value::Null);
+    let mut options = column_and_options[1].clone();
+    // `_workbench.open` and `_workbench.openWith` carry the column in the options already.
+    if (options.is_object() || options.is_null()) && options["position"].is_null() {
+        options["position"] = column_and_options[0].clone();
+    }
+    options
 }
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are
