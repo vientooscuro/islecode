@@ -485,10 +485,7 @@
 			"sha256": "32030694fa6c0ef438f4e4219f84677cd32f603c7faa4c71a283efc1f5b51751",
 			"platforms": [
 				"darwin"
-			],
-			"configurationDefaults": {
-				"clangd.enable": false
-			}
+			]
 		},
 		{
 			"name": "sweetpad.sweetpad",
