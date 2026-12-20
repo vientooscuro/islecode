@@ -8,7 +8,7 @@ const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
 const { editableReference, frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { layoutFields, pinGuides } = require('./layout-guides');
 const { variationFields, variationKeys } = require('./variations');
-const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
+const { kindsFor, containerOf, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
@@ -58,13 +58,13 @@ function libraryFor(doc, entry) {
 	const result = [];
 	for (let target = entry; target; target = target.parent) {
 		const kinds = kindsFor(doc, target.id);
-		const container = kinds.some(kind => VIEW_KINDS.includes(kind));
+		// Drag points are local to the XML insertion target, which may be an identified content view.
+		const container = kinds.some(kind => VIEW_KINDS.includes(kind)) ? containerOf(doc, target.id) : undefined;
 		for (const kind of kinds) {
 			const view = VIEW_KINDS.includes(kind);
 			if (!view && entry !== target) continue;
 			const group = view ? 'Views' : GESTURE_KINDS.includes(kind) ? 'Gestures' : 'Items';
-			const root = view && target.kind === 'controller' ? target.children.find(child => child.kind === 'view' && attr(child.el, 'key') === 'view') : target;
-			result.push({ kind, label: labelOf(kind), cls: uikitName(kind), group, parent: target.id, container: view ? root?.id : undefined });
+			result.push({ kind, label: labelOf(kind), cls: uikitName(kind), group, parent: target.id, container: view ? container?.id : undefined });
 		}
 		if (container) break;
 	}

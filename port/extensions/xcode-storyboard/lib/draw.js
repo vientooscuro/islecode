@@ -17,6 +17,11 @@ const color = (el, key) => {
 };
 const keep = value => (value && value.kind !== 'default' ? value : undefined);
 const num = (el, name) => (attr(el, name) === undefined ? undefined : Number(attr(el, name)));
+const sizeOf = (el, key) => {
+	const value = keyed(el, key);
+	if (value?.name === 'size') return [num(value, 'width'), num(value, 'height')];
+};
+const positiveSize = size => size?.every(n => Number.isFinite(n) && n > 0) ? size : undefined;
 
 function runtimeValue(el, keyPath) {
 	const holder = child(el, 'userDefinedRuntimeAttributes');
@@ -199,19 +204,24 @@ function drawOf(entry) {
 			set('distribution', attr(el, 'distribution'));
 			set('alignment', attr(el, 'alignment'));
 			break;
+		case 'collectionViewCell': {
+			// A custom prototype size takes precedence over the type of its content view.
+			const content = keyed(el, 'contentView');
+			set('customSize', positiveSize(sizeOf(el, 'customSize')));
+			d.automatic = !d.customSize && content?.name === 'collectionViewCellContentView' && Boolean(attr(content, 'id'));
+			break;
+		}
 		case 'collectionView': {
 			const flow = keyed(el, 'collectionViewLayout');
 			if (flow?.name !== 'collectionViewFlowLayout') break;
-			const size = key => {
-				const value = keyed(flow, key);
-				return value && [num(value, 'width'), num(value, 'height')];
-			};
+			const estimate = sizeOf(flow, 'estimatedItemSize');
 			const inset = keyed(flow, 'sectionInset');
 			d.flow = {
 				horizontal: attr(flow, 'scrollDirection') === 'horizontal',
 				reference: attr(flow, 'sectionInsetReference'),
 				spacing: num(flow, 'minimumInteritemSpacing'), line: num(flow, 'minimumLineSpacing'),
-				item: size('itemSize'), header: size('headerReferenceSize'), footer: size('footerReferenceSize'),
+				item: sizeOf(flow, 'itemSize'), header: sizeOf(flow, 'headerReferenceSize'), footer: sizeOf(flow, 'footerReferenceSize'),
+				estimated: positiveSize(estimate), automatic: estimate?.[0] === -1 && estimate[1] === -1,
 				inset: inset && ['minX', 'minY', 'maxX', 'maxY'].map(axis => num(inset, axis) ?? 0),
 			};
 			break;

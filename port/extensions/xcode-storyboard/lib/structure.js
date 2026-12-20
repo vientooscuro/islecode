@@ -756,4 +756,4 @@ function addConstraint(doc, spec) {
 	return { edits, id };
 }
 
-module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS, sceneKinds };
+module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, containerOf, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS, sceneKinds };
