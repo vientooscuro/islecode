@@ -336,7 +336,7 @@ test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button ba
 			configurationSubtitleFontWeight: 'bold', preferredBehavioralStyle: 'pad',
 		},
 		'Btn-01-xyz': { imageSymbolScale: 'large' },
-		'Ttl-lb-001': { fontWeight: 'semibold', adjustsFontSizeToFit: true, minimumScaleFactor: 0.5, baselineAdjustment: 'alignCenters' },
+		'Ttl-lb-001': { fontWeight: 'semibold', autoshrink: 'minimumScale', minimumScaleFactor: 0.5, baselineAdjustment: 'alignCenters' },
 		'Cel-01-pqr': {
 			cellText: 'Sample', cellTextColor: blue, cellFont: { kind: 'system', size: 17, weight: 'heavy' },
 			focusStyle: 'custom', separatorInset: { top: 0, leading: 11, bottom: 0, trailing: 17 },

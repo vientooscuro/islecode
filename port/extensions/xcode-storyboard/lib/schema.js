@@ -21,6 +21,7 @@ const CONTENT_MODES = E('scaleToFill', 'scaleAspectFit', 'scaleAspectFill', 'red
 const ALIGNMENTS = E('left', 'center', 'right', 'justified', 'natural');
 const CELL_STYLES = E('IBUITableViewCellStyleDefault', 'IBUITableViewCellStyleValue1', 'IBUITableViewCellStyleValue2', 'IBUITableViewCellStyleSubtitle');
 const BREAKS = E('wordWrap', 'characterWrap', 'clip', 'headTruncation', 'tailTruncation', 'middleTruncation');
+const sizingRule = choice('sizingRule', 'Sizing Rule', E('typographic', 'oversize'), { def: 'typographic', omitDefault: true, required: true });
 const LINE_BREAK_STRATEGIES = {
 	standard: null, none: [], pushOut: ['pushOut'], hangulWordPriority: ['hangulWordPriority'],
 	hangulWordPriorityAndPushOut: ['pushOut', 'hangulWordPriority'],
@@ -329,9 +330,14 @@ const CLASSES = {
 			}),
 			bool('adjustsLetterSpacingToFitWidth', 'Tighten Letter Spacing'),
 			bool('showsExpansionTextWhenTruncated', 'Shows Expansion Text'),
-			bool('adjustsFontSizeToFit', 'Autoshrink', { def: true }),
-			num('minimumFontSize', 'Min Font Size', { min: 0 }),
-			num('minimumScaleFactor', 'Min Font Scale', { min: 0, max: 1, step: 0.05 }),
+			choice('autoshrink', 'Autoshrink', E('fixed', 'minimumScale', 'minimumSize'), {
+				attr: 'adjustsFontSizeToFit', required: true,
+				labels: { fixed: 'Fixed Font Size', minimumScale: 'Minimum Font Scale', minimumSize: 'Minimum Font Size' },
+			}),
+			num('minimumScaleFactor', 'Minimum Font Scale', { limitMode: 'minimumScale', min: 0.001, max: 1 }),
+			num('minimumFontSize', 'Minimum Font Size', { limitMode: 'minimumSize', min: 0.001 }),
+			sizingRule,
+			bool('enablesMarqueeWhenAncestorFocused', 'Marquee on Ancestor Focus', { tvOnly: true }),
 			num('preferredMaxLayoutWidth', 'Preferred Width', { min: 0 }),
 			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 			choice('baselineAdjustment', 'Baseline', E('alignBaselines', 'alignCenters', 'none'), { def: 'alignCenters' }),
@@ -417,7 +423,8 @@ const CLASSES = {
 			choice('borderStyle', 'Border Style', E('none', 'line', 'bezel', 'roundedRect')),
 			choice('clearButtonMode', 'Clear Button', E('never', 'whileEditing', 'unlessEditing', 'always')),
 			bool('adjustsFontSizeToFit', 'Adjust to Fit', { def: true }),
-			num('minimumFontSize', 'Min Font Size', { min: 0 }),
+			num('minimumFontSize', 'Min Font Size', { min: 0, def: 0 }),
+			sizingRule,
 			bool('clearsOnBeginEditing', 'Clear When Editing Begins'),
 			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
 			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
@@ -440,6 +447,10 @@ const CLASSES = {
 			bool('editable', 'Editable'),
 			bool('selectable', 'Selectable'),
 			bool('findInteractionEnabled', 'Find & Replace', { iosOnly: true }),
+			choice('textLayout', 'Text Layout', E('default', 'textKit1', 'textKit2'), {
+				attr: 'layoutManager', def: 'default', required: true, omitDefault: true,
+				labels: { textKit1: 'TextKit 1', textKit2: 'TextKit 2' },
+			}),
 			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
 			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 		] },

@@ -8,6 +8,7 @@ const { classOf, SIZE_FIELDS, barSelection } = require('./schema');
 const { editableReference } = require('./model');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
+const { labelFields } = require('./text-sizing');
 const { cellSections } = require('./cell-fields');
 const { listInspector } = require('./list-content');
 const { buttonCounts } = require('./button-groups');
@@ -308,6 +309,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
+		if (tag === 'label') sections[0] = { ...sections[0], fields: labelFields(entry.el, sections[0].fields, doc.platform === 'tvos') };
 		// Keep the excluded keys declared so an existing iOS attribute cannot reappear as an extra tvOS field.
 		if (doc.platform === 'tvos') sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.iosOnly) }));
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
