@@ -27,7 +27,8 @@ app=${APP:-$root/native/target/debug/rscode}
 sources=${JOURNEY_EXTENSIONS:-}
 [[ -d $sources ]] || { echo "set JOURNEY_EXTENSIONS to a folder with the four extensions (unpacked or as .vsix)" >&2; exit 2; }
 # A short path: user-data holds unix sockets, which have a length limit.
-work=$(mktemp -d /tmp/swift-journey.XXXXXX)
+# /tmp is a symlink: debug info records the real path, and a breakpoint must match it.
+work=$(mktemp -d "$(cd /tmp && pwd -P)/swift-journey.XXXXXX")
 simulator=
 app_pid=
 

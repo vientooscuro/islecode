@@ -20,6 +20,8 @@ exports.run = async () => {
 	}, 300000);
 
 	await step('diagnostics for a type error, then cleared', async () => {
+		// The SDK step switches the editor, which closes the earlier document objects: take fresh ones.
+		const main = await open(MAIN), greeter = await open(GREETER);
 		await withAppended(main, '\nlet broken: Int = "text"\n', async () => {
 			const found = await waitFor(() => errors(main.uri)[0], 60000, 'an error diagnostic');
 			context.error = `${found.source ?? '?'}: ${found.message}`;
@@ -29,6 +31,7 @@ exports.run = async () => {
 	}, 150000);
 
 	await step('completion', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		return withAppended(main, '\n_ = greeting.\n', async start => {
 			const position = new vscode.Position(start.line + 1, '_ = greeting.'.length);
 			const list = await waitFor(async () => {
@@ -40,6 +43,7 @@ exports.run = async () => {
 	}, 90000);
 
 	await step('hover', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const hovers = await waitFor(async () => {
 			const result = await vscode.commands.executeCommand('vscode.executeHoverProvider', main.uri, at(main, 'makeGreeting', { delta: 2 }));
 			return result?.length ? result : undefined;
@@ -50,12 +54,14 @@ exports.run = async () => {
 	});
 
 	await step('definition in another file', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const found = locations(await vscode.commands.executeCommand('vscode.executeDefinitionProvider', main.uri, at(main, 'makeGreeting', { delta: 2 })));
 		check(found.some(l => l.uri.path.endsWith('Greeter.swift')), JSON.stringify(found.map(l => l.uri.toString())));
 		return `${found[0].uri.path.split('/').slice(-3).join('/')}:${found[0].range.start.line + 1}`;
 	});
 
 	await step('definition into the SDK opens', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const found = locations(await vscode.commands.executeCommand('vscode.executeDefinitionProvider', greeter.uri, at(greeter, 'String', { delta: 2 })));
 		check(found.length > 0, 'no definition for String');
 		const target = found[0].uri;
@@ -78,19 +84,21 @@ exports.run = async () => {
 	await step('Build All runs with exit code 0', async () => {
 		const task = (context.tasks ?? []).find(t => /build all/i.test(t.name));
 		check(task, () => `no Build All among ${(context.tasks ?? []).map(t => t.name).join(' | ')}`);
+		const seen = [];
 		const ended = new Promise(resolve => {
-			const subscription = vscode.tasks.onDidEndTaskProcess(e => { if (e.execution.task.name === task.name) { subscription.dispose(); resolve(e.exitCode); } });
+			const subscription = vscode.tasks.onDidEndTaskProcess(e => { seen.push(`process ${e.execution.task.name}=${e.exitCode}`); if (e.execution.task.name === task.name) { subscription.dispose(); resolve(e.exitCode); } });
 		});
 		const finished = new Promise(resolve => {
-			const subscription = vscode.tasks.onDidEndTask(e => { if (e.execution.task.name === task.name) { subscription.dispose(); resolve(true); } });
+			const subscription = vscode.tasks.onDidEndTask(e => { seen.push(`end ${e.execution.task.name}`); if (e.execution.task.name === task.name) { subscription.dispose(); resolve(true); } });
 		});
 		await vscode.tasks.executeTask(task);
-		const code = await Promise.race([ended, finished.then(() => sleep(3000).then(() => 'no onDidEndTaskProcess')), sleep(300000).then(() => 'timeout')]);
-		check(code === 0, `exit code ${code}`);
+		const code = await Promise.race([ended, finished.then(() => sleep(3000).then(() => 'onDidEndTask but no onDidEndTaskProcess')), sleep(120000).then(() => 'neither onDidEndTaskProcess nor onDidEndTask in 120 s')]);
+		check(code === 0, `${code} (events: ${seen.join(', ') || 'none'})`);
 		return `${task.name}: exit code 0`;
-	}, 330000);
+	}, 200000);
 
 	await step('references', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const found = await waitFor(async () => {
 			const result = locations(await vscode.commands.executeCommand('vscode.executeReferenceProvider', greeter.uri, at(greeter, 'makeGreeting', { delta: 2 })));
 			return result.some(l => l.uri.path.endsWith('main.swift')) ? result : undefined;
@@ -99,6 +107,7 @@ exports.run = async () => {
 	}, 120000);
 
 	await step('rename edit', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const edit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', greeter.uri, at(greeter, 'makeGreeting', { delta: 2 }), 'buildGreeting');
 		check(edit, 'no workspace edit');
 		const files = new Set(edit.entries().map(([uri]) => uri.path.split('/').pop()));
@@ -107,6 +116,7 @@ exports.run = async () => {
 	});
 
 	await step('document symbols', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', greeter.uri);
 		const names = JSON.stringify(symbols.map(s => s.name));
 		check(names.includes('Greeting') && names.includes('makeGreeting'), names);
@@ -114,19 +124,20 @@ exports.run = async () => {
 	});
 
 	await step('semantic tokens', async () => {
+		const main = await open(MAIN), greeter = await open(GREETER);
 		const tokens = await waitFor(async () => {
 			const result = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', greeter.uri);
 			return result?.data?.length ? result : undefined;
-		}, 60000, 'semantic tokens');
+		}, 45000, 'semantic tokens');
 		const legend = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', greeter.uri);
 		return `${tokens.data.length / 5} tokens, ${legend?.tokenTypes.length ?? 0} types in the legend`;
-	});
+	}, 90000);
 
 	// The executable is built by Build All; a failed task must not hide the debugger steps.
 	await step('executable is built', async () => {
 		const { existsSync } = require('node:fs');
-		const path = fileUri('.build/debug/journey-exe').fsPath;
-		if (!existsSync(path)) {
+		// SwiftPM's default build system puts products under .build/out/Products/Debug, the older one under .build/debug.
+		if (!['.build/out/Products/Debug/journey-exe', '.build/debug/journey-exe'].some(path => existsSync(fileUri(path).fsPath))) {
 			require('node:child_process').execFileSync('swift', ['build', '--product', 'journey-exe'], { cwd: fileUri('.').fsPath, stdio: 'ignore', timeout: 280000 });
 			return 'built with swift build because Build All left no binary';
 		}
