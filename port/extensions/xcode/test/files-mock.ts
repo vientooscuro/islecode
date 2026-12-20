@@ -2,9 +2,12 @@
 export function extend(vscode: any, state: any) {
 	class EventEmitter {
 		listeners: ((value: any) => void)[] = [];
-		event = (listener: (value: any) => void) => (this.listeners.push(listener), { dispose() {} });
-		fire(value: any) { this.listeners.forEach(listener => listener(value)); }
-		dispose() {}
+		event = (listener: (value: any) => void) => {
+			this.listeners.push(listener);
+			return { dispose: () => { this.listeners = this.listeners.filter(item => item !== listener); } };
+		};
+		fire(value: any) { return Promise.all(this.listeners.map(listener => listener(value))); }
+		dispose() { this.listeners.length = 0; }
 	}
 	const watcher = () => {
 		const make = () => (listener: any) => ({ dispose() {} });
@@ -25,7 +28,16 @@ export function extend(vscode: any, state: any) {
 		const buttons = rest.filter(item => typeof item === 'string');
 		return state.answer?.(kind, text, buttons);
 	};
+	const tree = () => state.treeViews.get('rscode.xcode.project');
+	Object.defineProperty(vscode.window, 'activeTextEditor', { get: () => tree()?.editor, configurable: true });
 	Object.assign(vscode.window, {
+		onDidChangeActiveTextEditor: (listener: any) => tree().editors.event(listener),
+		tabGroups: {
+			get all() { return tree()?.groups ?? []; },
+			get activeTabGroup() { return this.all[0]; },
+			onDidChangeTabs: (listener: any) => tree().tabs.event(listener),
+			onDidChangeTabGroups: (listener: any) => tree().tabGroups.event(listener),
+		},
 		showWarningMessage: ask('warning'),
 		showErrorMessage: ask('error'),
 		showInformationMessage: ask('info'),
@@ -33,7 +45,19 @@ export function extend(vscode: any, state: any) {
 		showInputBox: async (options: any) => state.input?.(options),
 		showTextDocument: async (uri: any) => state.opened.push(uri.fsPath),
 		createWebviewPanel: (type: string, title: string) => { const panel: any = { type, title, posted: [] as any[], disposeHandlers: [] as any[], webview: { html: '', cspSource: 'csp:', options: undefined, asWebviewUri: (uri: any) => ({ toString: () => `webview:${uri.fsPath}` }), postMessage: async (m: any) => panel.posted.push(m), onDidReceiveMessage: (listener: any) => { panel.receive = listener; return { dispose() {} }; } }, reveal() { panel.revealed = (panel.revealed ?? 0) + 1; }, onDidDispose: (h: any) => { panel.disposeHandlers.push(h); return { dispose() {} }; } }; state.panels.push(panel); return panel; },
-		createTreeView: (id: string, options: any) => (state.treeViews.set(id, options), { dispose() {} }),
+		createTreeView: (id: string, options: any) => {
+			const visibility = new EventEmitter();
+			const view = {
+				...options,
+				visible: false, visibility, onDidChangeVisibility: visibility.event,
+				editors: new EventEmitter(), tabs: new EventEmitter(), tabGroups: new EventEmitter(),
+				reveals: [] as any[],
+				async reveal(item: any, options: any) { this.reveals.push({ item, options }); },
+				dispose() {},
+			};
+			state.treeViews.set(id, view);
+			return view;
+		},
 	});
 	Object.assign(vscode, {
 		ViewColumn: { Active: -1 },

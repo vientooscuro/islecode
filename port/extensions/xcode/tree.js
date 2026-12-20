@@ -36,6 +36,67 @@ function toItem(described) {
 	return item;
 }
 
+function activeFile() {
+	const { activeTextEditor, tabGroups } = vscode.window;
+	// activeTabGroup is not available until the first tab model arrives. Custom editors
+	// (asset catalogs, storyboards, string catalogs) have a tab but no text editor.
+	const input = tabGroups.all.length ? tabGroups.activeTabGroup.activeTab?.input : undefined;
+	const uri = input?.viewType ? input.uri : activeTextEditor?.document.uri ?? input?.uri;
+	return uri?.scheme === 'file' ? absolutePath(uri.fsPath) : undefined;
+}
+
+function followEditor(env, view, data) {
+	let current;
+	let pending = Promise.resolve();
+	async function reveal(force) {
+		const file = force || view.visible ? activeFile() : undefined;
+		if (!file) {
+			current = undefined;
+			return;
+		}
+		if (!force && current?.file === file) {
+			return;
+		}
+		if (!force && vscode.workspace.getConfiguration('explorer').get('autoReveal') === false) {
+			current = undefined;
+			return;
+		}
+		const request = { file };
+		current = request;
+		const stale = () => current !== request || (!force && !view.visible);
+		const failed = error => {
+			if (!stale()) {
+				current = undefined;
+				env.output.appendLine(`Could not reveal the active file: ${error.message}`);
+			}
+		};
+		try {
+			const element = await data.find(file, stale);
+			if (!element) {
+				return;
+			}
+			// The host can still be opening the previous file's parents. Let that finish
+			// before selecting the latest file. A reveal of a hidden view would reopen it.
+			pending = pending.then(() => {
+				if (!stale()) {
+					return view.reveal(element, { select: true, focus: false, expand: false });
+				}
+			}).catch(failed);
+			return pending;
+		} catch (error) {
+			failed(error);
+		}
+	}
+	const sync = () => reveal(false);
+	const reset = () => { current = undefined; };
+	sync();
+	return {
+		sync,
+		reset,
+		force: () => reveal(true),
+	};
+}
+
 function register(env) {
 	const cache = projects(env);
 	const changes = new vscode.EventEmitter();
@@ -45,17 +106,25 @@ function register(env) {
 		readDir: async dir => (await fs.readdir(dir, { withFileTypes: true })).map(entry => ({ name: entry.name, dir: entry.isDirectory() })),
 		readText: file => fs.readFile(file, 'utf8').catch(() => ''),
 	});
-	const provider = { onDidChangeTreeData: changes.event, getChildren: element => data.children(element), getTreeItem: element => toItem(data.describe(element)) };
+	const provider = { onDidChangeTreeData: changes.event, getChildren: data.children, getParent: data.parent, getTreeItem: element => toItem(data.describe(element)) };
 	const view = vscode.window.createTreeView('rscode.xcode.project', { treeDataProvider: provider, showCollapseAll: true });
+	const follow = followEditor(env, view, data);
 
 	// A save of project.pbxproj or contents.xcworkspacedata, and the files the workbench creates, renames or deletes.
 	let timer;
 	const changed = file => {
 		if (file) {
 			cache.invalidate(file.replace(/\/project\.pbxproj$/, ''));
+			if (file.endsWith('/contents.xcworkspacedata')) {
+				data.invalidate();
+			}
 		}
 		clearTimeout(timer);
-		timer = setTimeout(() => changes.fire(undefined), 250);
+		timer = setTimeout(() => {
+			changes.fire(undefined);
+			follow.reset();
+			follow.sync();
+		}, 250);
 	};
 	const watchers = ['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata'].map(glob => {
 		const watcher = vscode.workspace.createFileSystemWatcher(glob);
@@ -72,12 +141,18 @@ function register(env) {
 		view,
 		changes,
 		...watchers,
+		view.onDidChangeVisibility(follow.sync),
+		vscode.window.onDidChangeActiveTextEditor(follow.sync),
+		vscode.window.tabGroups.onDidChangeTabs(follow.sync),
+		vscode.window.tabGroups.onDidChangeTabGroups(follow.sync),
 		vscode.workspace.onDidCreateFiles(() => changed()),
 		vscode.workspace.onDidDeleteFiles(() => changed()),
 		vscode.workspace.onDidRenameFiles(() => changed()),
-		{ dispose: () => clearTimeout(timer) },
+		{ dispose() { clearTimeout(timer); follow.reset(); } },
+		command('revealActiveFile', follow.force),
 		command('refreshProjectTree', () => {
 			cache.invalidate();
+			data.invalidate();
 			changed();
 		}),
 		command('revealInFinder', element => {
