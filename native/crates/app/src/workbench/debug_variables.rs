@@ -11,6 +11,7 @@ use super::Workbench;
 use super::debug_view::{DebugTreeRow, Editing, ROW_HEIGHT, VARIABLES_VIEW, WATCH_VIEW};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
+use super::variable_menu::component;
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
 
@@ -143,7 +144,7 @@ impl Workbench {
                 }
                 (0..indices.map_or(rows.len(), <[usize]>::len)).filter(|&position| {
                     let variable = &rows[indices.map_or(position, |indices| indices[position])];
-                    variable.has_children() && open.contains(variable.name.rsplit('/').next().unwrap_or_default())
+                    variable.has_children() && open.contains(component(&variable.name).as_ref())
                 }).collect()
             };
             let split = visible.map(|indices| {
@@ -171,10 +172,9 @@ impl Workbench {
     }
 
     /// A projected row can be offscreen. Check its path through the loaded, expanded parents only.
-    /// Adapter names may contain '/', so consume each name before the next path separator.
     fn projected_path_visible(&self, session: &str, key: &str, path: &str, parent: Option<i64>) -> bool {
         let visible = |row: &Variable, default: bool| {
-            let Some(suffix) = path.strip_prefix(row.name.as_str()) else { return false };
+            let Some(suffix) = path.strip_prefix(component(&row.name).as_ref()) else { return false };
             suffix.is_empty() || suffix.strip_prefix('/').is_some_and(|tail| {
                 row.has_children() && self.row_expanded(&key[..key.len() - suffix.len()], default)
                     && self.projected_path_visible(session, key, tail, Some(row.variables_reference))
@@ -196,7 +196,7 @@ impl Workbench {
         let first = self.debug.scopes.iter().position(|scope| !scope.expensive);
         let mut paths = Vec::new();
         for (index, scope) in self.debug.scopes.iter().enumerate() {
-            let key = format!("scope/{}", scope.name);
+            let key = format!("scope/{}", component(&scope.name));
             if scope.has_children() && self.row_expanded(&key, self.debug_view.expand_first_scope && first == Some(index)) {
                 paths.push((scope.variables_reference, key));
             }
@@ -215,7 +215,7 @@ impl Workbench {
             let Some(order) = self.debug_view.variables.orders.get(&reference) else { continue };
             for &position in &order.branches {
                 let Some(row) = rows.get(position) else { continue };
-                let key = format!("{path}/{}", row.name);
+                let key = format!("{path}/{}", component(&row.name));
                 if self.debug_view.expanded.contains(&key) {
                     paths.push((row.variables_reference, key));
                 }

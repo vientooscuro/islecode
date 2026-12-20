@@ -13,7 +13,7 @@ use super::call_stack_menu::CallStackItem;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook};
 use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
-use super::variable_menu::VariableMenuRow;
+use super::variable_menu::{VariableMenuRow, component};
 use crate::debug::session::{Session, StackFrame, State, Variable};
 use crate::input_box::InputBox;
 use crate::menus::{Entry, MenuId};
@@ -602,7 +602,7 @@ impl Workbench {
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
         for (index, scope) in self.debug.scopes.iter().enumerate() {
             viewport.advance(1);
-            let key = format!("scope/{}", scope.name);
+            let key = format!("scope/{}", component(&scope.name));
             let expanded = self.row_expanded(&key, self.debug_view.expand_first_scope && Some(index) == first_cheap);
             let reference = scope.variables_reference;
             let row_key = key.clone();
@@ -623,7 +623,7 @@ impl Workbench {
     fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<DebugTreeRow>, viewport: &mut super::debug_variables::Viewport, window: &Window, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
         viewport.visit(self, children, reference, depth, rows, |viewport, variable, rows| {
-            let key = format!("{parent}/{}", variable.name);
+            let key = format!("{parent}/{}", component(&variable.name));
             let visualizer_row = (session.to_owned(), reference, variable.name.clone());
             if let Some(visualized) = self.debug.visualizers.visualized.get(&visualizer_row) {
                 let before = rows.len();
