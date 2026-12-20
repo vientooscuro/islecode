@@ -1,0 +1,108 @@
+/* The App Log view in the panel: the theme's own colors, the editor font for the log, fixed 20px log rows. */
+:root {
+	--surface: var(--vscode-panel-background, var(--vscode-editor-background, Canvas));
+	--ink: var(--vscode-foreground, CanvasText);
+	--muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--ink) 70%, var(--surface)));
+	--edge: var(--vscode-panel-border, color-mix(in srgb, var(--ink) 14%, var(--surface)));
+	--control-edge: var(--vscode-input-border, var(--vscode-contrastBorder, color-mix(in srgb, var(--ink) 22%, var(--surface))));
+	--hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--ink) 6%, var(--surface)));
+	--focus: var(--vscode-focusBorder, #2479d4);
+	--badge: var(--vscode-badge-background, color-mix(in srgb, var(--focus) 22%, var(--surface)));
+	--badge-ink: var(--vscode-badge-foreground, var(--ink));
+	--error: var(--vscode-errorForeground, #d04040);
+	--warning: var(--vscode-editorWarning-foreground, #b7780b);
+	--mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+	--mono-size: var(--vscode-editor-font-size, 12px);
+	--row: 20px;
+	color-scheme: light dark;
+}
+body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
+body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+	margin: 0;
+	overflow: hidden;
+	font: var(--vscode-font-size, 13px)/1.4 var(--vscode-font-family, -apple-system, system-ui, sans-serif);
+	background: var(--surface);
+	color: var(--ink);
+}
+#app { display: flex; flex-direction: column; height: 100%; }
+button, input, select { font: inherit; color: inherit; margin: 0; }
+button.action {
+	background: var(--vscode-button-secondaryBackground, transparent);
+	color: var(--vscode-button-secondaryForeground, var(--ink));
+	border: 1px solid var(--vscode-button-border, var(--control-edge));
+	border-radius: 4px;
+	padding: 1px 8px;
+	min-height: 22px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+button.action:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); }
+button[aria-pressed="true"] {
+	background: var(--vscode-button-background, var(--focus));
+	color: var(--vscode-button-foreground, #fff);
+	border-color: transparent;
+}
+:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+input.search, select {
+	background: var(--vscode-input-background, var(--surface));
+	color: var(--vscode-input-foreground, var(--ink));
+	border: 1px solid var(--control-edge);
+	border-radius: 4px;
+	min-height: 24px;
+	padding: 1px 6px;
+}
+input.search { flex: 1 1 14em; min-width: 8em; }
+input.search::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
+
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--edge); }
+.modes { display: inline-flex; }
+.modes .action:first-child { border-radius: 4px 0 0 4px; }
+.modes .action:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.status { color: var(--muted); font-size: .92em; margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.notice { padding: 4px 8px; color: var(--warning); border-bottom: 1px solid var(--edge); }
+.notice a { color: var(--vscode-textLink-foreground, var(--focus)); }
+
+.body { flex: 1; display: flex; min-height: 0; }
+.events { flex: 0 0 clamp(180px, 26%, 320px); display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--edge); }
+.events-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--edge); }
+.sort { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); margin-right: auto; }
+.event-list { flex: 1; overflow: auto; }
+.event { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; }
+.event:hover { background: var(--hover); }
+.event.other { border-bottom: 1px solid var(--edge); font-style: italic; }
+.event.off .name, .event.off .count { color: var(--muted); }
+.event.disabled { opacity: .5; }
+.event .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.event .count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.event .action { display: none; min-height: 18px; padding: 0 6px; font-size: .9em; }
+.event:hover .action, .event:focus-within .action { display: inline-block; }
+.hint { padding: 8px; color: var(--muted); }
+
+.log { flex: 1; position: relative; min-width: 0; }
+.viewport { position: absolute; inset: 0; overflow: auto; font: var(--mono-size)/var(--row) var(--mono); }
+.spacer { position: relative; min-width: 100%; }
+.row { position: absolute; left: 0; right: 0; top: 0; height: var(--row); display: flex; gap: 8px; padding: 0 8px; white-space: nowrap; contain: strict; }
+.row:hover { background: var(--hover); }
+.row .time, .row .source { color: var(--muted); flex: none; }
+.row .source { width: 6.5em; overflow: hidden; text-overflow: ellipsis; }
+.row .badge {
+	flex: none;
+	max-width: 16em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	align-self: center;
+	line-height: 16px;
+	padding: 0 6px;
+	border-radius: 8px;
+	background: var(--badge);
+	color: var(--badge-ink);
+}
+.row .text { overflow: hidden; text-overflow: ellipsis; }
+.row.stderr .text { color: var(--error); }
+/* An event with continuation lines: they show on hover and go with it into Copy Visible and Save As. */
+.row.grouped .text::after { content: " \2026"; color: var(--muted); }
+.empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; text-align: center; color: var(--muted); pointer-events: none; }
