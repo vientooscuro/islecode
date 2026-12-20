@@ -513,8 +513,10 @@ fn leaving_a_detached_head_asks_about_its_commits(cx: &mut TestAppContext) {
     check_out(cx);
     act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(1, cx));
     cx.simulate_input("kept");
-    cx.simulate_keystrokes("enter");
-    settle(cx);
+    cx.run_until_parked();
+    let typed = workbench.update(cx, |workbench, _| workbench.quick_inputs.current_mut().map(|input| input.input_box.value.clone()));
+    assert_eq!(typed.as_deref(), Some("kept"), "it asks for the name");
+    run(&workbench, "quickInput.accept", cx);
     assert_eq!((test.git(&["symbolic-ref", "--short", "HEAD"]).as_str(), test.head()), ("kept", own));
     // On a branch there is nothing to ask.
     act(&workbench, cx, |workbench, window, cx| workbench.check_out_git_reference("refs/heads/main".into(), window, cx));
@@ -536,4 +538,47 @@ fn a_refused_message_comes_back_to_its_form(cx: &mut TestAppContext) {
     test.git(&["checkout", "--", "src/one.rs"]);
     click("git-form-accept", cx);
     assert_eq!(subjects(&workbench, cx), ["four", "three", "typed at length", "one"]);
+}
+
+/// Push works before the Git window was ever open, and says why when it cannot.
+#[gpui::test]
+fn push_needs_no_open_git_window_and_says_why_it_cannot(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("push");
+    let (workbench, cx) = window(&test, cx);
+    let push = |cx: &mut VisualTestContext| {
+        run(&workbench, "rscode.git.push", cx);
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.git.repository.is_none());
+            workbench.push_dialog_states()
+        })
+    };
+    assert_eq!(push(cx), ["no remote"]);
+    test.add_remote();
+    assert_eq!(push(cx), ["origin/main"]);
+    test.git(&["checkout", "-q", "--detach"]);
+    let detached = push(cx);
+    assert!(matches!(&detached[..], [why] if why.contains("HEAD is detached")), "{detached:?}");
+    // No repository, and none that may be read: the dialog shows a message in place of the list.
+    let trusted = workbench.update(cx, |workbench, _| std::mem::replace(&mut workbench.workspace_trust, untrusted()));
+    assert_eq!(push(cx), ["Pushing is not available in Restricted Mode."]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.workspace_trust = trusted;
+        drop(workbench.handle_scm_request("$unregisterSourceControl", &[json!(0)], window, cx));
+    });
+    assert_eq!(push(cx), ["Open a folder with a Git repository to push."]);
+}
+
+#[gpui::test]
+fn refresh_opens_the_hidden_window_and_an_action_without_a_repository_says_so(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("hidden");
+    let (workbench, cx) = window(&test, cx);
+    act(&workbench, cx, |workbench, window, cx| workbench.fetch_git_remotes(window, cx));
+    assert!(messages(&workbench, cx)[0].contains("needs an open Git repository"));
+    run(&workbench, REFRESH, cx);
+    assert_eq!(subjects(&workbench, cx).len(), 4);
+    workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted());
+    act(&workbench, cx, |workbench, window, cx| workbench.fetch_git_remotes(window, cx));
+    assert!(messages(&workbench, cx)[0].contains("Restricted Mode"));
 }

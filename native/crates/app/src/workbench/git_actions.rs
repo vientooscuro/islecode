@@ -166,7 +166,12 @@ impl Workbench {
         done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
         let asked = self.git.asked.take();
-        let (Some(repository), true) = (self.git.repository.clone(), self.workspace_trust.is_trusted()) else { return };
+        if !self.workspace_trust.is_trusted() {
+            return self.notify_warning(format!("{label} is not available in Restricted Mode."));
+        }
+        let Some(repository) = self.git.repository.clone() else {
+            return self.notify_warning(format!("{label} needs an open Git repository. The Git window shows whether there is one."));
+        };
         if let Some(running) = self.git.busy {
             return self.notify_warning(format!("{label} did not run, as {running} is still running."));
         }
