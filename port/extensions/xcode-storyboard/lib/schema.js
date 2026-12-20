@@ -64,7 +64,8 @@ const SCROLL = { section: 'Scroll View', fields: [
 	num('minimumZoomScale', 'Min Zoom', { min: 0, def: 1 }),
 	num('maximumZoomScale', 'Max Zoom', { min: 0, def: 1 }),
 	bool('bouncesZoom', 'Zoom Bounces', { def: true }),
-	choice('contentInsetAdjustmentBehavior', 'Content Insets', E('automatic', 'scrollableAxes', 'never', 'always'), { def: 'automatic' }),
+	choice('contentInsetAdjustmentBehavior', 'Adjust Insets', E('automatic', 'scrollableAxes', 'never', 'always'), { def: 'automatic' }),
+	f('contentInset', 'Content Insets', 'insets', { key: 'contentInset', tag: 'inset', manualLayout: true }),
 	f('scrollIndicatorInsets', 'Indicator Insets', 'insets', { key: 'scrollIndicatorInsets', tag: 'inset' }),
 ] };
 
@@ -323,6 +324,8 @@ const barInsets = [
 const BLUR_STYLES = E('extraLight', 'light', 'dark', 'regular', 'prominent',
 	...['UltraThin', 'Thin', '', 'Thick', 'Chrome'].flatMap(weight => ['', 'Light', 'Dark'].map(tint => 'system' + weight + 'Material' + tint)));
 const SCENE_FIELDS = [
+	choice('preferredRenderingAPI', 'Rendering API', E('1', '2'), { labels: { '1': 'Metal', '2': 'OpenGL ES' } }),
+	bool('loops', 'Loop', { def: true }),
 	str('sceneName', 'Scene'), bool('jitteringEnabled', 'Jittering'), bool('wantsMultisampling', 'Multisampling'),
 	bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
 ];
@@ -390,6 +393,7 @@ const CLASSES = {
 		] },
 		{ section: 'Configuration', fields: [
 			f('configurationMode', 'Mode', 'enum', { configurationMode: true, values: E('legacy', 'configured') }),
+			f('configurationMacStyle', 'Mac Style', 'enum', { under: 'configuration', attr: 'macIdiomStyle', iosOnly: true, values: E('automatic', 'bordered', 'borderless', 'borderlessTinted') }),
 			f('configurationStyle', 'Style', 'enum', { under: 'configuration', attr: 'style', values: E('plain', 'gray', 'tinted', 'filled') }),
 			f('configurationTitle', 'Configuration Title', 'string', { under: 'configuration', attr: 'title' }),
 			f('configurationSubtitle', 'Subtitle', 'string', { under: 'configuration', attr: 'subtitle' }),
@@ -752,6 +756,7 @@ const CLASSES = {
 		bool('findInteractionEnabled', 'Find in Page'),
 		str('customUserAgent', 'User Agent'),
 	], { section: 'Configuration', fields: [
+		choice('selectionGranularity', 'Selection', E('character'), { under: 'webConfiguration', labels: { character: 'By Character' } }),
 		str('applicationNameForUserAgent', 'Application Name', { under: 'webConfiguration' }),
 		bool('ignoresViewportScaleLimits', 'Ignore Viewport Scale Limits', { under: 'webConfiguration' }),
 		f('mediaTypesRequiringUserActionForPlayback', 'Require Tap to Play', 'enum', {

@@ -333,6 +333,9 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
 		if (tag === 'label') sections[0] = { ...sections[0], fields: labelFields(entry.el, sections[0].fields, doc.platform === 'tvos') };
+		if (attr(doc.root, 'useAutolayout') === 'YES' && declared.some(field => field.manualLayout)) {
+			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.manualLayout) }));
+		}
 		// Keep the excluded keys declared so an existing iOS attribute cannot reappear as an extra tvOS field.
 		if (doc.platform === 'tvos') {
 			// IB interprets a missing editable flag as YES even on tvOS. Keep the field until it can be turned off.

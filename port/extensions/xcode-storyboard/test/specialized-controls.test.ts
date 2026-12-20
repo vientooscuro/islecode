@@ -72,6 +72,58 @@ async function reopen(name: string, text: string) {
 	return openDocument(readFileSync(written, 'utf8'));
 }
 
+const margins = { top: 8, leading: 9, bottom: 11, trailing: 14 };
+
+test('scroll content insets are available only in a document without Auto Layout', () => {
+	const { doc, id } = add(openDocument(newStoryboard()), 'scrollView');
+	expect(values(doc, id)).not.toHaveProperty('contentInset');
+	expect(() => change(doc, id, 'contentInset', margins)).toThrow(/property/);
+	const manual = openDocument(doc.text.replace('useAutolayout="YES"', 'useAutolayout="NO"'));
+	const inset = change(manual, id, 'contentInset', margins);
+	expect(values(inset, id).contentInset).toEqual(margins);
+	expect(change(inset, id, 'contentInset', '').text).toBe(manual.text);
+});
+
+test('Mac Style, WebKit selection and the SceneKit renderer can all return to the document default', () => {
+	for (const [tag, field, xml, value] of [
+		['button', 'configurationMacStyle', 'macIdiomStyle', 'borderless'],
+		['wkWebView', 'selectionGranularity', 'selectionGranularity', 'character'],
+		['sceneKitView', 'preferredRenderingAPI', 'preferredRenderingAPI', '1'],
+	]) {
+		const { doc, id } = add(openDocument(newStoryboard()), tag);
+		const start = tag === 'button' ? change(doc, id, 'configurationMode', 'configured') : doc;
+		const edited = change(start, id, field, value);
+		expect(edited.text).toContain(`${xml}="${value}"`);
+		expect(values(edited, id)[field]).toBe(value);
+		expect(() => change(edited, id, field, 'unsupported')).toThrow();
+		expect(change(edited, id, field, '').text).toBe(start.text);
+	}
+	const scene = add(openDocument(newStoryboard()), 'sceneKitView');
+	expect(values(scene.doc, scene.id).loops).toBe(true);
+	const button = add(openDocument(tvStoryboard()), 'button');
+	expect(values(button.doc, button.id)).not.toHaveProperty('configurationMacStyle');
+});
+
+test.skipIf(!hasIbtool)('ibtool keeps Mac appearance, SceneKit API, selection and manual insets', async () => {
+	let doc = openDocument(newStoryboard().replace('useAutolayout="YES"', 'useAutolayout="NO"')
+		.replace('useSafeAreas="YES"', 'useSafeAreas="NO"').replace(/<viewLayoutGuide [^>]+\/>/, ''));
+	const checks = new Map<string, Record<string, unknown>>();
+	for (const [tag, edits] of Object.entries({
+		button: { configurationMode: 'configured', configurationMacStyle: 'borderlessTinted' },
+		wkWebView: { selectionGranularity: 'character' },
+		sceneKitView: { preferredRenderingAPI: '1', loops: false },
+		arscnView: { preferredRenderingAPI: '2', loops: false },
+		scrollView: { contentInset: margins }, textView: { contentInset: margins },
+	})) {
+		const added = add(doc, tag);
+		doc = added.doc;
+		checks.set(added.id, edits);
+		for (const [key, value] of Object.entries(edits)) doc = change(doc, added.id, key, value);
+	}
+	const result = await reopen('RenderingOptions', doc.text);
+	for (const [id, settings] of checks) expect(values(result, id)).toMatchObject(settings);
+}, 30000);
+
 const views: Record<string, { cls: string; changes: Record<string, unknown> }> = {
 	control: { cls: 'UIControl', changes: { enabled: false, highlighted: true, contentHorizontalAlignment: 'leading' } },
 	pasteControl: { cls: 'UIPasteControl', changes: {
