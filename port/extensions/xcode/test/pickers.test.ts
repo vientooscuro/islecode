@@ -522,3 +522,41 @@ test('SweetPad workspace and scheme configuration follow the selected local cont
 		for (const item of subscriptions) item?.dispose();
 	}
 });
+
+test('a first build shares its actual scheme and simulator with the next SweetPad run', async () => {
+	sweetpad();
+	destinations();
+	const registration = vscode.commands.executeCommand;
+	const sent: any[] = [];
+	vscode.commands.executeCommand = async (id, ...args) => {
+		if (id.startsWith('sweetpad.')) {
+			sent.push([id, args[0]]);
+			await ui.syncBuildSelection(env, args[0]);
+		}
+		return registration(id, ...args);
+	};
+	choose = ({ items, kind }) => items.findIndex((row: any) => row.label === (kind === 'scheme' ? 'GroupsKit' : 'Lab Sim'));
+	const accepted: any[] = [];
+	const result = await ui.resolveSelection(env, { ask: true, allowGeneric: true, acceptChoice: (v: any) => !!accepted.push(v) });
+	expect(result).toMatchObject({ scheme: 'GroupsKit', destination: { id: 'Sim', type: 'iOSSimulator' } });
+	expect(accepted[0]).toEqual({ scheme: 'GroupsKit', configuration: 'Debug' });
+	expect(sent).toEqual([
+		['sweetpad.build.setDefaultScheme', { scheme: 'GroupsKit' }],
+		['sweetpad.destinations.select', { destination: { id: 'iossimulator-Sim', type: 'iOSSimulator', name: 'Lab Sim' } }],
+	]);
+	expect(state.config).toEqual({});
+	expect((await ui.resolveSelection(env, { ask: true })).destination.id).toBe('Sim');
+	expect(sent).toHaveLength(2);
+	expect(picks).toHaveLength(2);
+});
+
+test('launch overrides and a superseded choice never rewrite the shared selection', async () => {
+	sweetpad();
+	destinations();
+	const overridden = { scheme: 'GroupsApp', configuration: 'Debug', destination: { type: 'iOSSimulator', id: 'Local' } };
+	expect(await ui.resolveSelection(env, { ask: true, overrides: overridden })).toMatchObject(overridden);
+	choose = () => 0;
+	expect(await ui.resolveSelection(env, { ask: true, acceptChoice: () => false })).toBeUndefined();
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual([]);
+	expect(saved.size).toBe(0);
+});

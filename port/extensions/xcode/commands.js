@@ -141,4 +141,4 @@ async function profileInstruments(env) {
 	return require('./device-commands').profile(env);
 }
 
-module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, openInXcode, openSimulator, pairDevice, profileInstruments };
+module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

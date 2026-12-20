@@ -169,7 +169,7 @@ async function syncBuildSelection(env, update) {
 	const { workspacePath, scheme, destination, explicit } = update;
 	const moved = workspacePath && workspacePath !== env.container.path;
 	if (workspacePath) env.workspaceRequest = workspacePath;
-	if (workspacePath && env.sweetpadWorkspace !== workspacePath) {
+	if (workspacePath && (moved || env.sweetpadWorkspace !== workspacePath)) {
 		if (env.switching?.file !== workspacePath) {
 			env.switching = { file: workspacePath, done: selectWorkspace(env, workspacePath) };
 		}
@@ -408,11 +408,18 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
 	}
+	const share = !overrides?.scheme && !overrides?.destination && !overrides?.configuration;
 	if (!chosen.scheme) {
 		const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
 		if (!scheme || !current() || choose().scheme) return;
 		const { configuration } = currentSelection(env, info, { ...overrides, scheme });
 		if (!acceptChoice({ scheme, configuration })) return;
+		if (share) {
+			const valid = () => current() && !choose().scheme;
+			if (!await require('./commands').applyScheme(scheme, valid) || !current()) return;
+			const selected = choose().scheme;
+			if (selected && selected !== scheme) return;
+		}
 		await saveChoices(env, { scheme });
 		if (!current()) return;
 		selectionChanged(env);
@@ -433,6 +440,16 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 			if (!current() || afterSave.destination || afterSave.scheme !== chosen.scheme || afterSave.configuration !== chosen.configuration) return;
 			await rememberMac(env, chosen.scheme, destination);
 		} else {
+			if (share) {
+				const valid = () => {
+					const now = choose();
+					return current() && now.scheme === chosen.scheme && now.configuration === chosen.configuration && !now.destination;
+				};
+				if (!await require('./commands').applyDestination(destination, valid) || !current()) return;
+				const now = choose();
+				if (now.scheme !== chosen.scheme || now.configuration !== chosen.configuration
+					|| now.destination && !selection.sameDestination(now.destination, destination)) return;
+			}
 			await rememberDevice(env, undefined, destination, picked.icon);
 		}
 		if (!current()) return;
