@@ -1,6 +1,7 @@
 //! A viewport for the Variables pane. Variable references are scoped to the paused frame.
 //! Keep the adapter order and identity in DebugService, even while sorting or filtering a nested array.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -17,13 +18,57 @@ use crate::input_box::InputBox;
 
 pub(super) const VARIABLE_TOOLS: &str = "isle-variable-tools";
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum SortBy {
+    #[default]
+    Declaration,
+    Name,
+    Type,
+    Value,
+}
+
+impl SortBy {
+    fn compare(self, left: (&str, Option<&Variable>), right: (&str, Option<&Variable>)) -> Ordering {
+        let by_name = || crate::explorer::compare_file_names(left.0, right.0);
+        if self == SortBy::Name {
+            return by_name();
+        }
+        let (Some(a), Some(b)) = (left.1, right.1) else {
+            return right.1.is_some().cmp(&left.1.is_some()).then_with(by_name);
+        };
+        match self {
+            SortBy::Declaration | SortBy::Name => Ordering::Equal,
+            SortBy::Type => match (&a.type_name, &b.type_name) {
+                (Some(a), Some(b)) => crate::explorer::compare_file_names(a, b),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            }.then_with(by_name),
+            SortBy::Value => {
+                let number = |s: &str| (s.len() <= 64).then(|| s.parse::<f64>().ok()).flatten();
+                match (number(&a.value), number(&b.value)) {
+                    (Some(x), Some(y)) => x.total_cmp(&y).then_with(|| {
+                        a.value.parse::<i128>().ok().cmp(&b.value.parse::<i128>().ok())
+                    }),
+                    (None, None) => crate::explorer::compare_file_names(&a.value, &b.value),
+                    (a, b) => b.is_some().cmp(&a.is_some()),
+                }.then_with(by_name)
+            }
+        }
+    }
+}
+
 pub(super) struct Variables {
     pub filter: InputBox,
     pub filter_view: InputView,
     pub filter_focus: gpui::FocusHandle,
     pub types: bool,
-    pub sorted: bool,
+    pub sort: SortBy,
+    pub sidebar_sort: SortBy,
+    pub watch_sort: SortBy,
+    pub watch_indices: Vec<usize>,
     pub formats: Formats,
+    pub menu_serial: u64,
+    pub menu_key: Option<String>,
+    pub summary_input: Option<i64>,
     pub expressions: bool,
     pub console_only: bool,
     pub width: f32,
@@ -38,8 +83,10 @@ pub(super) struct Variables {
 struct Order {
     // Positions in adapter order which may have open subtrees, including above the viewport.
     branches: Vec<usize>,
-    // A split-only projection. The sidebar has no controls for its filter or ordering.
+    // The split's filter and sort never affect the sidebar or a Watch sharing the same DAP handle.
     split: Option<Projection>,
+    sidebar: Option<Projection>,
+    watch: Option<Projection>,
 }
 
 struct Projection {
@@ -51,19 +98,23 @@ impl Variables {
     pub(super) fn new(cx: &mut gpui::App) -> Variables {
         Variables {
             filter: InputBox::default(), filter_view: InputView::default(), filter_focus: cx.focus_handle(),
-            types: true, sorted: false, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
-            orders: HashMap::new(), formats: Formats::default(),
+            sort: SortBy::Declaration, sidebar_sort: SortBy::Declaration, watch_sort: SortBy::Declaration, watch_indices: Vec::new(),
+            types: true, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
+            orders: HashMap::new(), formats: Formats::default(), menu_serial: 0, menu_key: None, summary_input: None,
         }
     }
 
     pub(super) fn clear_rows(&mut self) {
         self.orders.clear();
+        self.watch_indices.clear();
         self.advance_revision();
     }
 
     pub(super) fn advance_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.formats.invalidate();
+        self.menu_serial = self.menu_serial.wrapping_add(1);
+        self.menu_key = None;
     }
 }
 
@@ -91,14 +142,45 @@ impl Workbench {
             && self.container_location(super::debug_console::DEBUG_PANEL_ID) == super::layout::Part::Panel
     }
 
+    pub(super) fn index_watch_expressions(&mut self) {
+        let islands = self.islands_variable_menu();
+        let options = &mut self.debug_view.variables;
+        options.watch_indices.clear();
+        if !islands || options.watch_sort == SortBy::Declaration {
+            return;
+        }
+        let expressions = &self.debug.model.watch_expressions;
+        let row = |i: usize| {
+            let expression = &expressions[i];
+            (expression.name.as_str(), self.debug.watch_values.get(&expression.id))
+        };
+        options.watch_indices.extend(0..expressions.len());
+        options.watch_indices.sort_by(|&a, &b| options.watch_sort.compare(row(a), row(b)));
+    }
+
+    pub(super) fn change_variable_sort(&mut self, watch: bool, sort: SortBy, cx: &mut Context<Self>) {
+        if watch {
+            self.debug_view.variables.watch_sort = sort;
+            self.index_watch_expressions();
+        } else if self.xcode_split() {
+            self.debug_view.variables.sort = sort;
+        } else {
+            self.debug_view.variables.sidebar_sort = sort;
+        }
+        self.index_variables();
+        self.scrollable_handle(if watch { WATCH_VIEW } else { VARIABLES_VIEW }).set_offset(Default::default());
+        cx.notify();
+    }
+
     /// Only an explicit filter/sort, a changed expansion or an adapter response can change this projection.
     pub(super) fn index_variables(&mut self) {
         let xcode = self.xcode_session();
+        let islands = xcode || self.islands_variable_menu();
         let variables = &mut self.debug_view.variables;
         variables.orders.clear();
         let Some(session) = &self.debug.focus.session else { return };
         let query = if xcode { variables.filter.value.trim().to_lowercase() } else { String::new() };
-        let sorted = xcode && variables.sorted;
+        let sorted = islands && [variables.sort, variables.sidebar_sort, variables.watch_sort].into_iter().any(|sort| sort != SortBy::Declaration);
         let open: HashSet<_> = self.debug_view.expanded.iter().filter_map(|key| {
             let path = key.strip_prefix("scope/").or_else(|| key.strip_prefix("watch/"))?;
             path.rsplit_once('/').map(|(_, name)| name)
@@ -131,15 +213,6 @@ impl Workbench {
             }
         }
         for ((_, reference), rows) in lists() {
-            let visible = (sorted || !query.is_empty()).then(|| {
-                let mut indices: Vec<_> = (0..rows.len()).filter(|&i| {
-                    matches(&rows[i], &query) || (rows[i].has_children() && retained.contains(&rows[i].variables_reference))
-                }).collect();
-                if sorted {
-                    indices.sort_by_cached_key(|&i| rows[i].name.to_lowercase());
-                }
-                indices
-            });
             let branches = |indices: Option<&[usize]>| {
                 if open.is_empty() {
                     return Vec::new();
@@ -149,11 +222,25 @@ impl Workbench {
                     variable.has_children() && open.contains(component(&variable.name).as_ref())
                 }).collect()
             };
-            let split = visible.map(|indices| {
-                let projected = branches(Some(&indices));
-                Projection { indices, branches: projected }
+            let project = |sort: SortBy, filter: &str| {
+                if !islands || (sort == SortBy::Declaration && filter.is_empty()) {
+                    return None;
+                }
+                let mut indices: Vec<_> = (0..rows.len()).filter(|&i| {
+                    matches(&rows[i], filter) || (rows[i].has_children() && retained.contains(&rows[i].variables_reference))
+                }).collect();
+                if sort != SortBy::Declaration {
+                    let row = |i: usize| (rows[i].name.as_str(), Some(&rows[i]));
+                    indices.sort_by(|&a, &b| sort.compare(row(a), row(b)));
+                }
+                Some(Projection { branches: branches(Some(&indices)), indices })
+            };
+            variables.orders.insert(*reference, Order {
+                branches: branches(None),
+                split: project(variables.sort, &query),
+                sidebar: project(variables.sidebar_sort, ""),
+                watch: project(variables.watch_sort, ""),
             });
-            variables.orders.insert(*reference, Order { branches: branches(None), split });
         }
         if !query.is_empty() && self.xcode_split() {
             // Enter uses the list focus, Copy Value the selection. They can differ after a right click.
@@ -241,6 +328,7 @@ pub(super) struct Viewport {
     visible: Range<usize>,
     position: usize,
     split: bool,
+    watch: bool,
     pub style: Option<VariableStyle>,
     pub requests: Vec<Request>,
 }
@@ -265,13 +353,14 @@ impl Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
             split: view == VARIABLES_VIEW && workbench.xcode_split(),
+            watch: view == WATCH_VIEW,
             requests: Vec::new(),
             style,
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None, requests: Vec::new() }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false, watch: false, style: None, requests: Vec::new() }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
@@ -288,7 +377,9 @@ impl Viewport {
         mut draw: impl FnMut(&mut Viewport, &Variable, &mut Vec<DebugTreeRow>)) {
         let unlimited = self.visible.end == usize::MAX;
         let order = (!unlimited).then(|| workbench.debug_view.variables.orders.get(&reference)).flatten();
-        let projection = order.filter(|_| self.split).and_then(|order| order.split.as_ref());
+        let projection = order.filter(|_| self.style.is_some()).and_then(|order| {
+            if self.split { order.split.as_ref() } else if self.watch { order.watch.as_ref() } else { order.sidebar.as_ref() }
+        });
         let indices = projection.map(|projection| projection.indices.as_slice());
         let branches = match projection {
             Some(projection) => projection.branches.as_slice(),
@@ -426,7 +517,7 @@ impl Workbench {
             foreground: self.foreground_or("foreground"),
             muted: self.foreground_or("descriptionForeground"),
             type_color: self.color("debugTokenExpression.name"),
-            show_types: self.debug_view.variables.types || !self.xcode_split(),
+            show_types: self.debug_view.variables.types,
         })
     }
 
@@ -559,13 +650,17 @@ impl Workbench {
             tabs = tabs.child(self.action_bar_item(VARIABLE_TOOLS, key, tab, cx));
         }
         header = header.child(tabs).child(div().flex_1());
+        let sort = if state.expressions { state.watch_sort } else { state.sort };
+        let sort_title = match sort {
+            SortBy::Declaration => "Sort by Name",
+            SortBy::Name => "Sorted by Name (Click to Reset)",
+            SortBy::Type => "Sorted by Type (Click to Reset)",
+            SortBy::Value => "Sorted by Value (Click to Reset)",
+        };
         for (key, title, symbol, selected) in [
             ("isle-var-types", "Show Types", "symbol-type-parameter", state.types),
-            ("isle-var-sort", "Sort by Name", "list-ordered", state.sorted),
+            ("isle-var-sort", sort_title, "list-ordered", sort != SortBy::Declaration),
         ] {
-            if state.expressions && key == "isle-var-sort" {
-                continue;
-            }
             let toggle = self.icon(symbol, 22., 15., if selected { active } else { muted }).id(key).debug_selector(move || key.into())
                 .role(Role::Button).aria_label(title).aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
                 .rounded(px(6.)).cursor_pointer().when(selected, |toggle| {
@@ -578,9 +673,8 @@ impl Workbench {
                     if key == "isle-var-types" {
                         wb.debug_view.variables.types ^= true;
                     } else {
-                        wb.debug_view.variables.sorted ^= true;
-                        wb.index_variables();
-                        wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
+                        let sort = if selected { SortBy::Declaration } else { SortBy::Name };
+                        return wb.change_variable_sort(wb.debug_view.variables.expressions, sort, cx);
                     }
                     cx.notify();
                 }));
@@ -680,7 +774,12 @@ impl Workbench {
             } else {
                 self.debug.scopes.is_empty().then_some(("layers", "No variables in this frame."))
             };
-            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree).when_some(empty, |items, (icon, label)| {
+            let items = div().id("isle-variable-content").debug_selector(|| "isle-variable-content".into())
+                .relative().flex_1().min_h_0().flex().flex_col()
+                .on_mouse_down(MouseButton::Right, cx.listener(move |wb, event: &MouseDownEvent, window, cx| {
+                    wb.show_variable_pane_menu(expressions, gpui::Bounds::new(event.position, Default::default()), window, cx);
+                }))
+                .child(tree).when_some(empty, |items, (icon, label)| {
                 let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
                 let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
                     .rounded(px(6.)).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))

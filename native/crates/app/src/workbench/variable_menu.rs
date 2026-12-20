@@ -15,12 +15,13 @@ use crate::debug::session::Variable;
 use crate::menus::{MenuId, menu_group_actions};
 
 mod formats;
+mod islands;
 mod value;
 pub(super) use formats::{Formats, Request};
 pub(super) use value::component;
 
 /// A row a variable menu opens on.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum VariableMenuRow {
     /// A Variables view or hover row: its session, the parent's `variablesReference` and the variable.
     Variable { menu: MenuId, session: String, parent_reference: i64, variable: Variable },
@@ -52,28 +53,48 @@ impl Workbench {
     /// variablesView.ts `openContextMenuForVariableTreeElement` and watchExpressionsView.ts `onContextMenu`: a session
     /// that `supportsDataBreakpoints` answers `dataBreakpointInfo` first, which sets the Break on Value items' keys.
     pub(super) fn show_variable_menu(&mut self, row: VariableMenuRow, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        if let VariableMenuRow::Variable { variable, .. } = &row
+        let islands = self.islands_variable_menu() && !matches!(row, VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, .. });
+        if !islands && let VariableMenuRow::Variable { variable, .. } = &row
             && variable.value.is_empty()
         {
             return;
         }
+        let options = &mut self.debug_view.variables;
+        options.menu_serial = options.menu_serial.wrapping_add(1);
+        if !islands {
+            options.menu_key = None;
+        }
+        let serial = options.menu_serial;
+        self.debug_view.data_breakpoint_info = None;
         self.debug_view.menu_variable = match &row {
             VariableMenuRow::Variable { session, parent_reference, variable, .. } => Some(Editing::Variable { session: session.clone(), parent_reference: *parent_reference, name: variable.name.clone(), watch: false }),
             VariableMenuRow::WatchVariable { session, parent_reference, variable } => Some(Editing::Variable { session: session.clone(), parent_reference: *parent_reference, name: variable.name.clone(), watch: true }),
             VariableMenuRow::WatchExpression { .. } => None,
         };
-        let Some((session_id, arguments)) = self.data_breakpoint_info_arguments(&row) else {
+        let request = self.data_breakpoint_info_arguments(&row).filter(|(_, args)| {
+            !islands || args.get("variablesReference").is_some() || args["name"].as_str().is_some_and(value::plain_path)
+        });
+        let Some((session_id, arguments)) = request else {
             return self.open_variable_menu(&row, None, anchor, window, cx);
         };
+        let shown = self.context_menus_shown;
         let reply = self.dap_request(&session_id, "dataBreakpointInfo", arguments);
         cx.spawn_in(window, async move |workbench, cx| {
             let info = match answer(reply).await {
                 Ok(info) => info,
                 // The Variables view's menu does not open on a failed request; the Watch view's opens without the items.
-                Err(_) if matches!(row, VariableMenuRow::Variable { .. }) => return,
+                Err(_) if !islands && matches!(row, VariableMenuRow::Variable { .. }) => return,
                 Err(_) => Value::Null,
             };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if workbench.debug_view.variables.menu_serial != serial || workbench.context_menus_shown != shown {
+                    return;
+                }
+                if islands && workbench.debug_view.variables.menu_key.as_deref()
+                    .is_some_and(|key| workbench.tree_element(key).as_ref() != Some(&row))
+                {
+                    return;
+                }
                 workbench.debug_view.data_breakpoint_info = Some(info.clone());
                 workbench.open_variable_menu(&row, Some(&info), anchor, window, cx);
             });
@@ -88,7 +109,9 @@ impl Workbench {
         }
         let (menu, args) = self.variable_menu_context(row, &mut context);
         let mut actions = menu_group_actions(&self.menus, menu, &context, |group| group != "inline");
-        if self.lldb_menu_path().is_some() {
+        if self.debug_view.variables.menu_key.is_some() && self.islands_variable_menu() {
+            actions = self.islands_variable_actions(Some(row), actions);
+        } else if self.lldb_menu_path().is_some() {
             use crate::menus::MenuAction;
             if !actions.is_empty() {
                 actions.push(MenuAction::Separator);
@@ -334,10 +357,10 @@ impl Workbench {
     }
 
     pub(super) fn register_variable_menu_commands(&mut self) {
+        self.register_islands_variable_commands();
         for (id, command) in [(LLDB_PRINT, "po"), (LLDB_RAW, "frame variable -R --")] {
             self.commands.register(id, move |workbench, _, window, cx| {
-                if let Some(path) = workbench.lldb_menu_path() {
-                    let expression = format!("{command} {path}");
+                if let Some(expression) = workbench.variable_print_command(command) {
                     workbench.debug_console.selected_session = None;
                     workbench.open_debug_console(false, window, cx);
                     workbench.evaluate_in_repl(expression, window, cx);
@@ -392,6 +415,9 @@ impl Workbench {
         // variablesView.ts COPY_VALUE_ID: the expression's or variable's value evaluated again, else the shown value;
         // without an argument (Cmd+C) the focused view's selected row.
         self.commands.register("workbench.debug.viewlet.action.copyValue", |workbench, args, window, cx| {
+            if workbench.islands_variable_menu() && args.is_empty() && workbench.copy_selected_variable(window, cx) {
+                return Outcome::done();
+            }
             let selected = workbench.focused_tree_element(true, window).map(|row| workbench.tree_element_argument(&row));
             let Some(arg) = args.first().or(selected.as_ref()) else { return Outcome::done() };
             let (element_context, expression, value) = match arg.get("variable") {

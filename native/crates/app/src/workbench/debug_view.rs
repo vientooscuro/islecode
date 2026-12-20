@@ -429,7 +429,12 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         let inset = self.pane_row_inset();
         let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().child(row).children(guides.row(index, inset)));
-        let list = self.scrollable(id, None, body.group(group).children(rows), cx).flex_1();
+        let list = self.scrollable(id, None, body.group(group).children(rows), cx).flex_1()
+            .when(matches!(id, VARIABLES_VIEW | WATCH_VIEW), |list| {
+                list.on_mouse_down(MouseButton::Right, cx.listener(move |wb, event: &MouseDownEvent, window, cx| {
+                    wb.show_variable_pane_menu(id == WATCH_VIEW, gpui::Bounds::new(event.position, Default::default()), window, cx);
+                }))
+            });
         let body = if navigator {
             div().flex().flex_col().flex_1().min_h_0().child(list.min_h_0()).child(self.navigator_footer(window, cx)).into_any_element()
         } else {
@@ -659,7 +664,7 @@ impl Workbench {
             };
             let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx)
                 .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, variable, depth, expandable.then_some(expanded)))
-                .group(group).child(label).children(actions);
+                .group(group.clone()).child(label).children(actions);
             // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
             let editable = !in_watch && self.can_set_variable_value(variable);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -672,7 +677,7 @@ impl Workbench {
                 }
             }));
             row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                workbench.show_variable_menu(menu_row.clone(), gpui::Bounds::new(event.position, Default::default()), window, cx);
+                workbench.show_tree_variable_menu(&group, menu_row.clone(), event, window, cx);
             }));
             rows.push((row.into_any_element(), depth, self.row_selected(&key)));
             if expanded {
@@ -718,7 +723,10 @@ impl Workbench {
         let mut rows = Vec::new();
         let session = self.debug.focus.session.clone().unwrap_or_default();
         let mut viewport = super::debug_variables::Viewport::new(self, WATCH_VIEW, list_focused, window);
-        for expression in &self.debug.model.watch_expressions {
+        let watches = &self.debug.model.watch_expressions;
+        let sorted = &self.debug_view.variables.watch_indices;
+        for (index, expression) in watches.iter().enumerate() {
+            let expression = if viewport.style.is_some() && sorted.len() == watches.len() { &watches[sorted[index]] } else { expression };
             viewport.advance(1);
             let key = format!("watch/{}", expression.id);
             if [Some(Editing::Watch(expression.id.clone())), Some(Editing::WatchValue(expression.id.clone()))].contains(&self.debug_view.editing) {
@@ -738,7 +746,8 @@ impl Workbench {
             };
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
-            let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
+            let (row_key, session_id, reference, id) = (gpui::SharedString::from(key.clone()), session.clone(), value.variables_reference, expression.id.clone());
+            let menu_key = row_key.clone();
             let menu_row = VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() };
             let actions = self.row_shows_actions(&key).then(|| self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)));
             let label = if let Some(style) = &viewport.style {
@@ -762,7 +771,7 @@ impl Workbench {
                 }
             }));
             row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                workbench.show_variable_menu(menu_row.clone(), gpui::Bounds::new(event.position, Default::default()), window, cx);
+                workbench.show_tree_variable_menu(&menu_key, menu_row.clone(), event, window, cx);
             }));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {

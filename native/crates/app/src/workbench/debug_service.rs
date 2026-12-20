@@ -1149,6 +1149,7 @@ impl Workbench {
         self.debug.watch_values.clear();
         self.debug_view.variables.clear_rows();
         self.debug_view.menu_variable = None;
+        self.debug_view.data_breakpoint_info = None;
         if matches!(self.debug_view.editing, Some(Editing::WatchValue(_) | Editing::Variable { .. })) {
             self.debug_view.editing = None;
             self.debug_view.edit_error = None;
@@ -1168,6 +1169,7 @@ impl Workbench {
         self.debug_view.variables.formats.invalidate_watches(None);
         let (Some(session_id), Some(frame_id)) = (self.debug.focus.session.clone(), self.debug.focus.frame) else {
             self.debug.watch_values.clear();
+            self.index_watch_expressions();
             cx.notify();
             return;
         };
@@ -1188,6 +1190,7 @@ impl Workbench {
         .detach();
         let watches = self.debug.model.watch_expressions.clone();
         self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
+        self.index_watch_expressions();
         for watch in watches {
             let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
             let session_id = session_id.clone();
@@ -1206,6 +1209,7 @@ impl Workbench {
                     let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
                     workbench.debug_view.variables.formats.invalidate_watches(Some(&watch.id));
                     workbench.debug.watch_values.insert(watch.id, value);
+                    workbench.index_watch_expressions();
                     if expanded {
                         workbench.load_expanded_variables(window, cx);
                     }
@@ -1679,6 +1683,9 @@ impl Workbench {
     /// The picker or input box of the start flow: Enter answers the item's handle (the selected handles joined by
     /// commas with `can_select_many`) or the typed value.
     pub fn debug_pick_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_summary_input(id, &event, cx) {
+            return;
+        }
         match event {
             Event::Accept(_) => {
                 let Some(input) = self.quick_inputs.get(id) else { return };
