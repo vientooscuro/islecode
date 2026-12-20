@@ -5,14 +5,70 @@
   "displayName": "OzmaCRM and OzmaDB",
   "description": "Browse Ozma entities, views and source, run FunQL and inspect JavaScript and SQL.",
   "license": "LicenseRef-IsleCode-1.0",
-  "engines": { "vscode": "^1.151.0" },
+  "engines": {
+    "vscode": "^1.151.0"
+  },
   "main": "./extension.js",
-  "extensionDependencies": ["rscode.databases"],
-  "capabilities": { "untrustedWorkspaces": { "supported": false } },
-  "activationEvents": ["onCommand:rscode.ozma.open"],
+  "extensionDependencies": [
+    "rscode.databases"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onCommand:rscode.ozma.open",
+    "onCommand:rscode.ozma.fromEditor",
+    "onLanguage:funql"
+  ],
   "contributes": {
     "commands": [
-      { "command": "rscode.ozma.open", "category": "Ozma", "title": "Open OzmaCRM or OzmaDB" }
-    ]
+      {
+        "command": "rscode.ozma.open",
+        "category": "Ozma",
+        "title": "Open OzmaCRM or OzmaDB"
+      },
+      {
+        "command": "rscode.ozma.fromEditor",
+        "category": "Ozma",
+        "title": "Open Selection or File in Ozma",
+        "icon": "$(database)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "rscode.ozma.fromEditor",
+          "when": "editorLangId == funql || editorLangId == sql || editorLangId == javascript",
+          "group": "navigation@9"
+        }
+      ]
+    },
+    "languages": [
+      {
+        "id": "funql",
+        "aliases": [
+          "FunQL",
+          "OzmaQL"
+        ],
+        "extensions": [
+          ".funql",
+          ".ozmaql"
+        ]
+      }
+    ],
+    "grammars": [
+      {
+        "language": "funql",
+        "scopeName": "source.funql",
+        "path": "./funql.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[funql]": {
+        "editor.semanticHighlighting.enabled": true
+      }
+    }
   }
 }

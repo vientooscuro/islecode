@@ -5,7 +5,7 @@ const metadata = new Map([
 	['Entity', ['entities', 'name']],
 	['View', ['user_views', 'name', 'query']],
 	['Action', ['actions', 'name', 'function']],
-	['Trigger', ['triggers', 'name', 'procedure']],
+	['Trigger', ['triggers', 'full_name', 'procedure']],
 	['Module', ['modules', 'path', 'source']],
 ]);
 
@@ -74,12 +74,21 @@ async function connect({ host, user, database }, password = '') {
 		return post(base + path, data, token);
 	}
 
-	async function entries({ limit, offset, ...body }, item) {
+	async function entries({ limit, offset, render, ...body }, item) {
 		const path = item ? 'by_name/' + segment(item.schema) + '/' + segment(item.name) : 'anonymous';
 		const { info, result } = await request('/views/' + path + '/entries', { args: {}, ...body, chunk: { limit, offset } });
+		const visible = info.columns.map((column, index) => ({ column, index, attrs: result.columnAttributes?.[index] }))
+			.filter(({ attrs }) => !render || attrs?.visible !== false);
 		return {
-			columns: info.columns.map(column => column.name),
-			rows: result.rows.slice(0, limit).map(row => row.values.map(cell => cell.value ?? null)),
+			...(render && result.attributes?.type === 'form' ? { form: true } : {}),
+			columns: visible.map(({ column, attrs }) => {
+				const caption = render && attrs?.caption;
+				return typeof caption === 'string' && caption ? caption : column.name;
+			}),
+			rows: result.rows.slice(0, limit).map(row => visible.map(({ index }) => {
+				const cell = row.values[index];
+				return render ? cell.pun ?? cell.value ?? null : cell.value ?? null;
+			})),
 		};
 	}
 
@@ -101,6 +110,22 @@ async function connect({ host, user, database }, password = '') {
 				if (kind === 'Entity' || !/^Ozma HTTP (400|403|404)\./.test(error.message)) throw error;
 			}
 		}
+		const entities = new Map(items.filter(item => item.kind === 'Entity').map(item => [item.id, item]));
+		for (const table of ['column_fields', 'computed_fields']) {
+			const query = `select entity_id, array_agg(name) as fields from public.${table} group by entity_id order by entity_id`;
+			try {
+				for (let offset = 0; offset < entities.size; offset += 500) {
+					const { rows } = await entries({ query, limit: 500, offset });
+					for (const [id, fields] of rows) {
+						const entity = entities.get(id);
+						if (entity && Array.isArray(fields)) entity.fields = [...(entity.fields || ['id']), ...fields];
+					}
+					if (rows.length < 500) break;
+				}
+			} catch (error) {
+				if (!/^Ozma HTTP (400|403|404)\./.test(error.message)) throw error;
+			}
+		}
 		return items;
 	}
 
@@ -118,7 +143,7 @@ async function connect({ host, user, database }, password = '') {
 		return `select * from ${JSON.stringify(item.schema)}.${JSON.stringify(item.name)}`;
 	}
 
-	async function query(text, item, limit, mode, kind) {
+	async function query(text, item, limit, mode, kind, args = {}) {
 		if (mode === 'sql') {
 			const result = await request('/introspection/sql', { sql: text, maxRows: Math.min(5000, limit) });
 			if (!result.ok) return diagnostics(result);
@@ -141,12 +166,26 @@ async function connect({ host, user, database }, password = '') {
 			let args;
 			try { args = JSON.parse(text); } catch {}
 			if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Enter view arguments as a JSON object.');
-			return entries({ args, limit }, item);
+			return entries({ args, limit, render: true }, item);
 		}
-		return entries({ query: text, limit });
+		return entries({ query: text, limit, render: true, args });
 	}
 
-	return { catalog, source, preview, query, close: () => controller.abort() };
+	async function publish(item, original, text) {
+		if (item.kind !== 'View' || typeof original !== 'string' || !text.trim()) throw Error('Load the UserView source before publishing.');
+		if (text === original) throw Error('No changes to publish.');
+		const { rows } = await entries({
+			query: `select schema_id=>name as schema_name, name, query from public.user_views where id = ${item.id}`, limit: 1
+		});
+		const [schema, name, current] = rows[0] || [];
+		if (schema !== item.schema || name !== item.name) throw Error('UserView moved or was deleted. Refresh the catalog.');
+		if (current !== original) throw Error('The server version changed. Reopen the UserView and merge your edits.');
+		const operation = { type: 'update', entity: { schema: 'public', name: 'user_views' }, id: item.id, fields: { query: text } };
+		const response = await request('/transaction/', { operations: [operation] });
+		if (response.results?.length !== 1) throw Error('Unconfirmed update. Check the server before retrying.');
+	}
+
+	return { catalog, source, preview, query, publish, close: () => controller.abort() };
 }
 
 module.exports = { connect };

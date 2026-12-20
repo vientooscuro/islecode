@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-$nonce'; script-src 'nonce-$nonce'">
+<style nonce="$nonce">$css</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true"><defs>
+<symbol id="db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/></symbol>
+<symbol id="table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></symbol>
+<symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+</defs></svg>
+<div id="notice" role="alert" hidden></div>
+<main id="home" hidden>
+<header><svg><use href="#db"/></svg><h1>Databases</h1></header>
+<section id="saved" hidden><h2>Project Connections</h2><div id="profiles"></div></section>
+<form id="form">
+<h2>New Connection</h2>
+<div id="engines"></div>
+<div id="fields">
+<label class="wide">Connection Name<input id="name" placeholder="Optional"></label>
+<label id="hostField"><span id="hostLabel">Host</span><input id="host" required></label>
+<label id="portField">Port<input id="port" type="number" min="1" max="65535" required></label>
+<label id="databaseField"><span id="databaseLabel">Database</span><input id="database"></label>
+<label id="userField"><span id="userLabel">User</span><input id="user"></label>
+<label id="authField">Authentication Database<input id="authSource" placeholder="Same as database"></label>
+<label id="tlsField" class="check"><input id="tls" type="checkbox" checked>Use TLS (Verified)</label>
+</div>
+<p id="hint"></p>
+<footer><label class="check"><input type="checkbox" id="save" checked>Save in This Project</label><button class="primary" id="connect">Connect</button></footer>
+</form>
+</main>
+<div id="work" hidden>
+<header><button id="toggle" aria-label="Toggle Explorer">☰</button><i></i><strong id="title"></strong><span id="engine"></span><span class="spacer"></span><button id="disconnect">Disconnect</button></header>
+<div id="layout">
+<aside>
+<header><h2>Explorer</h2><span class="spacer"></span><button id="refresh" title="Refresh Catalog" aria-label="Refresh Catalog">↻</button></header>
+<input type="search" id="search" placeholder="Filter objects…" aria-label="Filter objects">
+<nav id="objects"></nav>
+</aside>
+<article>
+<header><select id="mode" aria-label="Language"></select><span class="spacer"></span><button id="restore" hidden>Restore Draft</button><button id="source">Edit Source</button><button id="publish">Publish…</button><button id="editor" title="Open a Copy in IsleCode">Open in Editor</button></header>
+<div id="codeArea"><pre id="paint" aria-hidden="true"></pre><textarea wrap="off" id="query" aria-label="Query" spellcheck="false" autocapitalize="off"></textarea></div>
+<footer><small id="context"></small><span class="spacer"></span><button id="validate">Validate</button><button id="run" class="primary"></button></footer>
+<header class="results"><h2>Results</h2><small id="stats" role="status"></small><span class="spacer"></span><button id="presentation" hidden>Form</button><button id="copy" hidden>Copy JSON</button></header>
+<div id="grid"></div>
+</article>
+</div>
+</div>
+<dialog id="detail"><header><strong id="column"></strong><span class="spacer"></span><button id="close">Close</button></header><pre id="value"></pre></dialog>
+<script nonce="$nonce">$tokens</script>
+<script nonce="$nonce">$script</script>
+</body></html>

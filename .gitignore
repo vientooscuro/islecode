@@ -7,3 +7,5 @@
 /node_modules
 /port/results/raw
 /result
+
+/port/extensions/databases/node_modules/

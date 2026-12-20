@@ -84,3 +84,31 @@ test('rejects unsafe API and token endpoints before connecting', async () => {
 		await assert.rejects(connect({ host: 'sample', user: 'test', database: host }), /HTTPS/);
 	}
 });
+
+test('UserView renders form metadata and refuses stale source or a renamed target', async () => {
+	const item = { kind: 'View', schema: 'crm', name: 'contacts', id: 9 };
+	const updates = [];
+	let current = ['crm', 'contacts', 'select 1'];
+	await fixture(async (url, options) => {
+		const body = JSON.parse(options.body);
+		if (url.endsWith('/transaction/')) {
+			updates.push(body.operations);
+			return Response.json({ results: [{}] });
+		}
+		if (body.query) return entries(['schema', 'name', 'query'], [current]);
+		return Response.json({
+			info: { columns: [{ name: 'id' }, { name: 'owner' }] },
+			result: { attributes: { type: 'form' }, columnAttributes: [{ visible: false }, { caption: 'Contact' }],
+				rows: [{ values: [{ value: 7 }, { value: 2, pun: 'Alice' }] }] }
+		});
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		assert.deepEqual(await db.query('{}', item, 5, 'view'), { form: true, columns: ['Contact'], rows: [['Alice']] });
+		await assert.rejects(db.publish(item, 'select 0', 'select 2'), /changed/);
+		await db.publish(item, 'select 1', 'select 2');
+		current = ['crm', 'other', 'select 1'];
+		await assert.rejects(db.publish(item, 'select 1', 'select 2'), /moved/);
+		assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: 'user_views' },
+			id: 9, fields: { query: 'select 2' } }]]);
+	});
+});

@@ -1,0 +1,54 @@
+{
+  "name": "databases",
+  "displayName": "Databases",
+  "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB and SQLite.",
+  "version": "1.0.0",
+  "publisher": "rscode",
+  "license": "LicenseRef-IsleCode-1.0",
+  "engines": {
+    "vscode": "^1.151.0"
+  },
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "activationEvents": [
+    "onCommand:rscode.databases.open",
+    "onCommand:rscode.databases.ozmaEditor",
+    "onLanguage:funql"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "rscode.databases.open",
+        "title": "Open Database Explorer",
+        "category": "Databases",
+        "icon": "$(database)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "rscode.databases.open",
+          "when": "view == workbench.explorer.fileView",
+          "group": "navigation@5"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "rscode.databases.open",
+          "when": "explorerResourceIsFolder",
+          "group": "navigation@9"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "mongodb": "6.22.0",
+    "mysql2": "3.27.0",
+    "pg": "8.23.1",
+    "pg-cursor": "2.22.1"
+  }
+}
