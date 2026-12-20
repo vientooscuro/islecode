@@ -7,6 +7,8 @@ pub mod configuration;
 pub mod disassembly;
 pub mod repl_completions;
 pub mod session;
+pub(crate) mod symbolic;
+pub use symbolic::SymbolicOptions;
 #[cfg(test)]
 mod tests;
 
@@ -285,29 +287,6 @@ impl Breakpoint {
             object.insert("triggeredBy".into(), json!(triggered_by));
         }
         Value::Object(object)
-    }
-}
-
-/// Options of a symbolic breakpoint created in the workbench. These stay in workspace storage.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SymbolicOptions {
-    pub label: String,
-    pub module: String,
-    pub message: Option<String>,
-    pub auto_continue: bool,
-}
-
-impl SymbolicOptions {
-    fn from_storage(value: &Value) -> Option<Self> {
-        Some(Self {
-            label: value["label"].as_str()?.to_owned(),
-            module: value["module"].as_str()?.to_owned(),
-            message: match &value["message"] {
-                Value::Null => None,
-                message => Some(message.as_str()?.to_owned()),
-            },
-            auto_continue: value["autoContinue"].as_bool()?,
-        })
     }
 }
 
@@ -674,7 +653,8 @@ impl DebugModel {
                 breakpoint.fallback && breakpoint.supports_condition && breakpoint.supported_sessions.is_empty()
                     && breakpoint.description.is_none() && breakpoint.condition_description.is_none()
                     && filter["filter"] == breakpoint.filter
-                    && matches!((breakpoint.filter.as_str(), breakpoint.label.as_str()), ("swift_throw", "Swift Throw") | ("objc_throw", "Objective-C Throw"))
+                    && (breakpoint.filter == "swift_throw" && breakpoint.label == "Swift Throw"
+                        || symbolic::EXCEPTION_FILTERS.contains(&(breakpoint.filter.as_str(), breakpoint.label.as_str())))
             });
             if let Some(index) = preset {
                 let breakpoint = &mut self.exception_breakpoints[index];
@@ -787,7 +767,7 @@ impl DebugModel {
             let mut object = breakpoint.base.to_json();
             object.insert("name".into(), json!(breakpoint.name));
             if let Some(options) = &breakpoint.symbolic {
-                object.insert("symbolic".into(), json!({ "label": options.label, "module": options.module, "message": options.message, "autoContinue": options.auto_continue }));
+                object.insert("symbolic".into(), json!(options));
             }
             Value::Object(object)
         });
