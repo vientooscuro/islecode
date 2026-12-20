@@ -106,6 +106,37 @@ test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button ba
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separate image keys', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = (kind: string) => {
+		const result = addObject(openDocument(text), 'Hvw-01-abc', kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const set = (id: string, field: string, value: string) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(id), field, value));
+	};
+	const picture = add('imageView');
+	const segmented = add('segmentedControl');
+	const button = 'Btn-01-xyz';
+	set(picture, 'image', 'star');
+	set(picture, 'imageSource', 'system');
+	set(picture, 'highlightedImageSystemName', 'heart');
+	set(picture, 'highlightedImageSource', 'asset');
+	set(segmented, 'segment0ImageSystemName', 'square.and.arrow.up');
+	set(button, 'configurationImageSystemName', 'heart');
+	set(button, 'disabledImageSystemName', 'lock.fill');
+	await roundTrip('storyboard', text, {
+		[picture]: { image: 'star', imageSource: 'system', imageSymbolScale: 'small', highlightedImage: 'Highlight', highlightedImageSource: 'asset' },
+		[segmented]: { segment0Image: 'square.and.arrow.up', segment0ImageSource: 'system', segment0ImageSymbolScale: 'large' },
+		[button]: {
+			configurationImage: 'heart', configurationImageSource: 'system', configurationImageSymbolScale: 'medium',
+			disabledImage: 'lock.fill', disabledImageSource: 'system', disabledImageSymbolScale: 'small',
+		},
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
 	const add = (kind: string) => {

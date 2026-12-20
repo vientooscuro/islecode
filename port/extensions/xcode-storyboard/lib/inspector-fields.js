@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const xml = require('./xml');
 const { isId } = require('./format');
 const { classOf, SIZE_FIELDS } = require('./schema');
+const { imageFields } = require('./images');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -41,29 +42,17 @@ function holderOf(el, field) {
 	return el;
 }
 
-function actualImage(el, field) {
-	if (el && field.attr && /(?:^image|Image|^background|^disabledBackground)$/.test(field.attr) && attr(el, field.attr) === undefined) {
-		const ref = byKey(el, field.attr);
-		if (ref?.name === 'imageReference') return ref;
-	}
-}
-
 function detailFields(el, field) {
 	if (field.type !== 'font' && field.type !== 'string') return [field];
 	const holder = holderOf(el, field);
+	if (field.type === 'string') return imageFields(holder, field);
 	if (!holder) return [field];
-	const source = field.type === 'font' ? byKey(holder, field.key) : actualImage(holder, field);
+	const source = byKey(holder, field.key);
 	if (!source || attr(source, 'id') !== undefined || xml.elements(source).length || attr(source, 'ref') !== undefined) return [field];
 	if (source.name === 'fontDescription' && ['system', 'boldSystem'].includes(attr(source, 'type')) && !attr(source, 'style') && !attr(source, 'name')) {
 		return [field, {
 			id: field.id + 'Weight', type: 'enum', label: field.label + ' Weight', values: FONT_WEIGHTS,
 			attr: 'weight', source, fontWeight: true, def: attr(source, 'type') === 'boldSystem' ? 'bold' : 'regular',
-		}];
-	}
-	if (source.name === 'imageReference' && attr(source, 'catalog') === 'system') {
-		return [field, {
-			id: field.id + 'SymbolScale', type: 'enum', label: field.label + ' Symbol Scale', values: ['default', 'small', 'medium', 'large'],
-			attr: 'symbolScale', source, def: 'default',
 		}];
 	}
 	return [field];
@@ -238,4 +227,4 @@ function fieldsOf(tag, doc, entry) {
 	return { identity, sections };
 }
 
-module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, actualImage, FONT_WEIGHTS };
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS };

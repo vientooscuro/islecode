@@ -3,7 +3,8 @@
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
-const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, actualImage, FONT_WEIGHTS } = require('./inspector-fields');
+const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS } = require('./inspector-fields');
+const { imageField, imageValue, editImage } = require('./images');
 const { ibNumber } = require('./format');
 const { isSystemColor, SYSTEM_COLORS } = require('./colors');
 
@@ -191,8 +192,9 @@ function readField(doc, entry, field) {
 		const insets = holder && byKey(holder, field.key);
 		return insets && Object.fromEntries(Object.entries(insetKeys(field)).map(([key, side]) => [side, Number(attr(insets, key) ?? 0)]));
 	}
-	const ref = actualImage(holder, field);
-	if (ref) return attr(ref, 'image');
+	if (field.imageEdit === 'source') return imageValue(holder, field.attr)?.symbol ? 'system' : 'asset';
+	if (field.imageEdit === 'symbol') return undefined;
+	if (imageField(field) && !field.additional && field.type === 'string') return imageValue(holder, field.attr)?.image;
 	const raw = holder && attr(holder, field.attr);
 	if (field.date && raw !== undefined) return readDate(raw);
 	if (raw === undefined && field.def !== undefined) {
@@ -517,13 +519,12 @@ function editsFor(doc, entry, field, coerced) {
 		return addChild(doc, holder, { name: 'string', attrs: [['key', field.childText]], text: coerced });
 	}
 	const clear = !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
+	if (field.imageEdit || (imageField(field) && !field.additional && field.type === 'string')) {
+		const edits = editImage(doc, holder, field, coerced, spec => holder ? addChild(doc, holder, spec) : addHolder(doc, el, field, undefined, [spec]));
+		if (edits) return edits;
+	}
 	if (!holder) {
 		return clear ? [] : addHolder(doc, el, field, coerced);
-	}
-	const ref = actualImage(holder, field);
-	if (ref) {
-		if (attr(ref, 'id') !== undefined || xml.elements(ref).length) throw new Error('The image contains another object.');
-		return clear ? xml.removeElement(doc.xml, ref) : xml.setAttr(doc.xml, ref, 'image', coerced);
 	}
 	if (clear) {
 		const left = holder.attrs.filter(a => a.n !== field.attr && a.n !== 'key');
@@ -644,4 +645,4 @@ function setField(doc, entry, fieldId, value) {
 	return edits;
 }
 
-module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };
+module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, imageValue, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };

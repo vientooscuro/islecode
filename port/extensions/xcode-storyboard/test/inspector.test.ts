@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
-import { setField } from '../lib/props.js';
+import { imageValue, setField } from '../lib/props.js';
 import { applyEdits } from '../lib/xml.js';
 import { validate } from '../messages.js';
 
@@ -206,6 +206,60 @@ test('a symbol scale belongs to its exact state and never turns an asset into a 
 	expect(() => edit(text, 'imageSymbolScale', 'small')).toThrow();
 	expect(() => edit(text, 'selectedImageSymbolScale', 'huge')).toThrow();
 	expect(() => edit(edit(text, 'selectedImage', ''), 'selectedImageSymbolScale', 'small')).toThrow();
+});
+
+test('image sources switch between asset and SF Symbol without changing other keys', () => {
+	const source = fixture('<imageView id="test" image="star"><imageReference key="highlightedImage" image="heart" catalog="system" symbolScale="small"/></imageView>');
+	expect(value(source, 'imageSource')).toBe('asset');
+	expect(value(source, 'highlightedImageSource')).toBe('system');
+	const symbol = edit(source, 'imageSource', 'system');
+	expect(value(symbol, 'image')).toBe('star');
+	expect(edit(symbol, 'imageSource', 'system')).toBe(symbol);
+	const large = edit(symbol, 'imageSymbolScale', 'large');
+	const el = openDocument(large).objects.get('test').el;
+	expect(imageValue(el)).toEqual({ image: 'star', symbol: true, symbolScale: 'large' });
+	expect(imageValue(el, 'highlightedImage')).toEqual({ image: 'heart', symbol: true, symbolScale: 'small' });
+	expect(imageValue(el, 'missing')).toBeUndefined();
+	const asset = edit(large, 'imageSource', 'asset');
+	expect(imageValue(openDocument(asset).objects.get('test').el)).toEqual({ image: 'star', symbol: false });
+	expect(value(asset, 'highlightedImageSymbolScale')).toBe('small');
+	expect(edit(asset, 'image', 'My Icon')).toContain('image="My Icon"');
+	expect(() => edit(asset, 'imageSource', 'other')).toThrow();
+	expect(() => edit(asset, 'imageSymbolScale', 'large')).toThrow();
+});
+
+test('adding the first symbol creates the exact missing holder and preserves configured titles', () => {
+	let button = fixture('<button id="test"><state key="normal" title="Press"/></button>');
+	button = edit(button, 'configurationImageSystemName', 'square.and.arrow.up');
+	button = edit(button, 'disabledImageSystemName', 'lock.fill');
+	expect(value(button, 'configurationImage')).toBe('square.and.arrow.up');
+	expect(value(button, 'disabledImageSource')).toBe('system');
+	expect(value(button, 'disabledImage')).toBe('lock.fill');
+	expect(value(button, 'title')).toBe('Press');
+	expect(value(button, 'image')).toBeUndefined();
+	expect(() => edit(button, 'configurationImageSystemName', 'stale')).toThrow();
+	const input = fixture('<segmentedControl id="test"><segments><segment title="First"/><segment title="Other"/></segments></segmentedControl>');
+	const segmented = edit(input, 'segment0ImageSystemName', 'star');
+	expect(value(segmented, 'segment0Title')).toBeUndefined();
+	expect(value(segmented, 'segment0Image')).toBe('star');
+	expect(value(segmented, 'segment1Title')).toBe('Other');
+});
+
+test('image edits reject ambiguous representations, object references and destructive conversions', () => {
+	const ref = '<imageReference key="image" catalog="system" image="heart"/>';
+	for (const text of [ref + ref, ref.replace('catalog=', 'ref="owner" catalog='), ref.replace('/>', '><child/></imageReference>')]) {
+		const source = fixture(`<imageView id="test">${text}</imageView>`);
+		expect(() => edit(source, 'image', 'star')).toThrow();
+		expect(() => edit(source, 'imageSource', 'asset')).toThrow();
+	}
+	const ambiguous = fixture(`<imageView id="test" image="Asset">${ref}</imageView>`);
+	expect(() => edit(ambiguous, 'image', 'star')).toThrow();
+	const extra = fixture(`<imageView id="test">${ref.replace('/>', ' future="preserved"/>')}</imageView>`);
+	expect(edit(extra, 'image', 'star')).toBe(extra.replace('heart', 'star'));
+	expect(() => edit(extra, 'imageSource', 'asset')).toThrow();
+	for (const name of ['star\nimage', '../star', 'star other', 'bad<key', 'a'.repeat(257)]) {
+		expect(() => edit(fixture('<imageView id="test"/>'), 'imageSystemName', name)).toThrow();
+	}
 });
 
 test('the first configured background creates only the required parents and validates its values', () => {
