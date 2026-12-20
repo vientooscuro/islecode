@@ -97,7 +97,7 @@ impl Workbench {
         let badge = || div().h(px(22.)).rounded(px(3.)).bg(fill).flex().items_center().px(px(5.)).text_color(foreground)
             .when(self.theme.kind.is_high_contrast(), |badge| badge.border_1().border_color(color));
         cell = cell.debug_selector(move || format!("git-labels-{row}"))
-            .child(badge().min_w_0().gap(px(4.)).child(div().min_w_0().truncate().child(first.text.clone())).child(self.icon(icon, 14., 13., foreground).flex_none()));
+            .child(badge().min_w_0().gap(px(4.)).child(div().min_w_0().truncate().text_ellipsis_start().child(first.text.clone())).child(self.icon(icon, 14., 13., foreground).flex_none()));
         if labels.len() > 1 {
             cell = cell.child(badge().flex_none().child(format!("+{}", labels.len() - 1)));
         }

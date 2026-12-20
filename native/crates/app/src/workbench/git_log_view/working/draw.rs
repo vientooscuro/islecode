@@ -41,9 +41,8 @@ impl Workbench {
 
     pub(in crate::workbench::git_log_view) fn working_pane(&self, window: &Window, width: f32, cx: &mut Context<Self>) -> Div {
         let pane = &self.git.working;
-        let background = if self.theme.kind.is_high_contrast() { self.color("panel.background") }
-            else { color_mix(self.color("activityBar.background"), 0.68, self.color("panel.background")) };
-        let frame = div().h_full().flex().flex_col().bg(background).debug_selector(|| "git-working-pane".into());
+        let background = self.git_side_background();
+        let frame = div().h_full().flex().flex_col().debug_selector(|| "git-working-pane".into());
         if let Some(error) = &pane.error {
             return frame.child(self.git_message(error.clone()).child(self.git_link(FILES_BAR, "git-working-retry", "Try Again", cx, |workbench, _, cx| workbench.load_working_copy(false, cx))));
         }
@@ -54,7 +53,7 @@ impl Workbench {
         let branch = changes.branch.as_deref().unwrap_or("Detached HEAD");
         let count = changes.count;
         let caption = if count == 1 { "1 file change on".to_owned() } else { format!("{count} file changes on") };
-        let chip = div().min_w_0().truncate().px(px(5.)).rounded(px(3.)).text_color(self.foreground_or("foreground")).bg(color_mix(self.working_color(), 0.28, background)).child(branch.to_owned());
+        let chip = div().min_w_0().truncate().text_ellipsis_start().px(px(5.)).rounded(px(3.)).text_color(self.foreground_or("foreground")).bg(color_mix(self.working_color(), 0.28, background)).child(branch.to_owned());
         let headline = div().flex().flex_none().items_center().justify_center().gap(px(6.)).h(px(32.)).px(px(10.)).whitespace_nowrap().border_b_1().border_color(self.git_line())
             .child(div().flex_none().child(caption)).child(chip);
         let sort = if pane.layout.descending { "arrow-up" } else { "arrow-down" };
@@ -66,7 +65,10 @@ impl Workbench {
                 cx.notify();
             }));
         if compact {
-            tools = tools.child(div().min_w_0().truncate().text_color(self.color("descriptionForeground")).child(format!("{count} on {branch}")));
+            let caption = div().flex().min_w_0().text_color(self.color("descriptionForeground"))
+                .child(div().flex_none().child(format!("{count} on ")))
+                .child(div().min_w_0().truncate().text_ellipsis_start().child(branch.to_owned()));
+            tools = tools.child(caption);
         }
         let mut tools = tools.child(div().flex_1());
         for (id, label, icon, grouped) in [("git-working-path", "Path", "list-flat", false), ("git-working-tree", "Tree", "list-tree", true)] {
@@ -87,23 +89,43 @@ impl Workbench {
             tools = tools.child(self.action_bar_item(FILES_BAR, id, button, cx));
         }
         let focused = self.git.files_focus.is_focused(window);
-        let rows = uniform_list("git-working-list", pane.rows.len(), cx.processor(move |workbench, range: Range<usize>, _, cx| {
-            range.map(|row| workbench.working_row(row, focused, width, cx)).collect::<Vec<_>>()
-        })).track_scroll(&pane.scroll).size_full();
-        let handle = pane.scroll.0.borrow().base_handle.clone();
-        let files = div().id("git-working-files").debug_selector(|| "git-working-files".into()).track_focus(&self.git.files_focus).role(Role::Tree).aria_label("Working Changes")
-            .relative().flex_1().min_h_0().overflow_hidden().child(rows).child(self.scrollable_layer("git-working-files", &handle, cx));
-        let frame = frame.when(!compact, |frame| frame.child(headline)).child(tools).child(files);
-        if changes.operation.is_some() || !changes.conflicts.is_empty() {
-            return frame.child(div().flex_none().flex().items_center().justify_center().h(px(36.))
-                .child(self.git_link(FILES_BAR, "git-working-resolve", "Open Commit Window", cx, |workbench, window, cx| workbench.open_commit(window, cx))));
+        let mut files = div().id("git-working-files").debug_selector(|| "git-working-files".into())
+            .track_focus(&self.git.files_focus).role(Role::Tree).aria_label("Working Changes").flex().flex_col().flex_1();
+        let mut minimum = 0.;
+        for (set, section) in &pane.rows.sections {
+            minimum += TREE_ROW;
+            files = files.child(self.working_row(section.start, focused, width, cx));
+            if section.len() == 1 {
+                continue;
+            }
+            minimum += TREE_ROW;
+            let id = match set {
+                ChangeSet::Conflicts => "git-working-conflicts",
+                ChangeSet::Unstaged => "git-working-unstaged",
+                ChangeSet::Staged => "git-working-staged",
+            };
+            let scroll = &pane.scroll[*set as usize];
+            let offset = section.start + 1;
+            let rows = uniform_list(id, section.len() - 1, cx.processor(move |workbench, range: Range<usize>, _, cx| {
+                range.map(|index| workbench.working_row(offset + index, focused, width, cx)).collect::<Vec<_>>()
+            })).track_scroll(scroll).size_full();
+            let handle = scroll.0.borrow().base_handle.clone();
+            files = files.child(div().relative().flex_1().min_h(px(TREE_ROW)).overflow_hidden().child(rows).child(self.scrollable_layer(id, &handle, cx)));
         }
-        frame.child(self.working_editor(changes, window, width, height, cx))
+        let controls = div().flex_none().flex().flex_col().when(!compact, |bar| bar.child(headline)).child(tools);
+        let frame = frame.child(controls).child(files.min_h(px(minimum)));
+        let frame = if changes.operation.is_some() || !changes.conflicts.is_empty() {
+            frame.child(div().flex_none().flex().items_center().justify_center().h(px(36.))
+                .child(self.git_link(FILES_BAR, "git-working-resolve", "Open Commit Window", cx, |workbench, window, cx| workbench.open_commit(window, cx))))
+        } else {
+            frame.child(self.working_editor(changes, window, width, height, cx))
+        };
+        div().h_full().child(frame.id("git-working-form").overflow_y_scroll().track_scroll(&pane.form))
     }
 
     fn working_row(&self, row: usize, focused: bool, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let pane = &self.git.working;
-        let Some((entry, changes)) = pane.rows.get(row).zip(pane.changes.as_ref()) else { return div().into_any_element() };
+        let Some((entry, changes)) = pane.rows.items.get(row).zip(pane.changes.as_ref()) else { return div().into_any_element() };
         let mut frame = self.git_tree_row("git-working-file", row, 0, pane.focused == Some(row), focused);
         let muted = self.color("descriptionForeground");
         let foreground = self.foreground_or("foreground");
@@ -114,13 +136,13 @@ impl Workbench {
                 let set = *set;
                 let (label, id, action, color) = match set {
                     ChangeSet::Unstaged => ("Unstaged Files", "git-stage-all", if width < 340. { "Stage All" } else { "Stage All Changes" }, "gitDecoration.addedResourceForeground"),
-                    ChangeSet::Staged => ("Staged Files", "git-unstage-all", "Unstage All", "gitDecoration.deletedResourceForeground"),
+                    ChangeSet::Staged => ("Staged Files", "git-unstage-all", "Unstage All", "charts.orange"),
                     ChangeSet::Conflicts => ("Conflicts", "", "", "errorForeground"),
                 };
                 let count = changes.files(set).len();
                 let open = !pane.layout.folded.contains(&set);
                 let title = format!("{label} ({count})");
-                frame = frame.role(Role::TreeItem).aria_label(title.clone()).aria_expanded(open).border_b_1().border_color(self.git_line())
+                frame = frame.flex_none().role(Role::TreeItem).aria_label(title.clone()).aria_expanded(open).border_b_1().border_color(self.git_line())
                     .child(arrow(open)).child(div().flex_1().min_w_0().truncate().child(title));
                 if count != 0 && set != ChangeSet::Conflicts {
                     let accent = self.foreground_or(color);
@@ -139,7 +161,7 @@ impl Workbench {
                     frame = frame.child(button);
                 }
             }
-            Row::Entry(set, node) => {
+            Row::Entry { set, node } => {
                 frame = frame.pl(px(10. + node.depth as f32 * 16.)).role(Role::TreeItem);
                 match &node.item {
                     TreeItem::Folder { open, count, .. } => {
@@ -156,8 +178,8 @@ impl Workbench {
                         let show_folder = !pane.layout.tree && !folder.is_empty();
                         frame = frame.aria_label(format!("{path}, {}", file.kind.label())).gap(px(4.))
                             .child(self.icon(icon, 16., 13., self.foreground_or(color)))
-                            .when(show_folder, |frame| frame.child(div().min_w_0().truncate().text_color(muted).child(format!("{}/", one_line(&folder)))))
-                            .child(div().min_w_0().truncate().text_color(foreground).child(name))
+                            .when(show_folder, |frame| frame.child(div().min_w_0().truncate().text_ellipsis_middle().text_color(muted).child(format!("{}/", one_line(&folder)))))
+                            .child(div().min_w_0().truncate().text_ellipsis_middle().text_color(foreground).child(name))
                             .when_some(file.original.as_ref(), |frame, old| frame.child(div().min_w_0().truncate().text_color(muted).child(format!("from {}", one_line(&old.label())))))
                             .child(div().flex_1());
                         if set != ChangeSet::Conflicts {

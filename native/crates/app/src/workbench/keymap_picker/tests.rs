@@ -86,6 +86,35 @@ fn assert_keys(os: Os, keymap_name: &str, focus: &[&str], expected: &[(&str, &st
     assert_eq!(found, expected, "{os:?} {keymap_name}");
 }
 
+/// Compare the two tables after scanning extensions, at the same boundary as `Workbench::rebuild_resolver`.
+#[test]
+#[ignore = "measure resolver construction on a quiet machine with --release --nocapture"]
+fn keymap_resolver_build_time() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let defaults = default_keybindings_in(Os::Macintosh, &[keymap()]);
+    let tables = [json!("vscode"), json!("idea")];
+    let mut samples = [Vec::new(), Vec::new()];
+    for round in 0..110 {
+        for offset in 0..2 {
+            let index = (round + offset) % 2;
+            let keymap = &tables[index];
+            let start = Instant::now();
+            let resolver = black_box(Resolver::new(effective_defaults(&defaults, keymap), effective_overrides(Vec::new(), keymap)));
+            let elapsed = start.elapsed().as_secs_f64() * 1000.;
+            drop(resolver);
+            if round >= 10 {
+                samples[index].push(elapsed);
+            }
+        }
+    }
+    for (name, mut times) in tables.into_iter().zip(samples) {
+        times.sort_by(f64::total_cmp);
+        eprintln!("{name} resolver over 100 builds: median {:.3} ms, p95 {:.3} ms", (times[49] + times[50]) / 2., times[94]);
+    }
+}
+
 #[test]
 fn macos_keys_in_the_editor_are_ideas() {
     assert_keys(Os::Macintosh, "idea", EDITOR, &[
