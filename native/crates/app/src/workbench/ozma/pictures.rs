@@ -46,12 +46,11 @@ impl Pictures {
                 data: data.clone(),
             });
             cx.observe_release(&entity, |source, cx| {
-                if cx.has_asset::<Thumbnail>(source) {
-                    if let Some(Some(image)) = cx.fetch_asset::<Thumbnail>(source) {
-                        cx.drop_image(image, None);
-                    }
-                    cx.remove_asset::<Thumbnail>(source);
+                // use_asset starts this entry before release. Only this observer removes it.
+                if let Some(Some(image)) = cx.fetch_asset::<Thumbnail>(source) {
+                    cx.drop_image(image, None);
                 }
+                cx.remove_asset::<Thumbnail>(source);
             })
             .detach();
             entity
@@ -89,4 +88,53 @@ pub(super) fn embedded_source(raw: &str) -> bool {
                 .and_then(|s| s.strip_prefix(kind))
                 .is_some_and(|rest| rest.starts_with(";base64,"))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use gpui::{Styled, canvas};
+    use std::rc::Rc;
+
+    struct NotePicture(Option<Rc<Pictures>>, Arc<str>);
+
+    impl gpui::Render for NotePicture {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            let pictures = self.0.clone();
+            let data = self.1.clone();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, cx| {
+                    if let Some(pictures) = pictures {
+                        pictures.paint(&[data], bounds, window, cx);
+                    }
+                },
+            )
+            .size(px(32.))
+        }
+    }
+
+    #[gpui::test]
+    fn closing_a_note_releases_its_decoded_thumbnail(cx: &mut gpui::TestAppContext) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 3).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let data = format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner()));
+        let handle = cx.add_window(|_, _| NotePicture(Some(Rc::default()), data.into()));
+        cx.run_until_parked();
+        let source = handle
+            .update(cx, |note, _, cx| {
+                let pictures = note.0.as_ref().unwrap();
+                assert_eq!(pictures.0.borrow().len(), 1);
+                let source = pictures.0.borrow()[0].read(cx).clone();
+                let image = cx.fetch_asset::<Thumbnail>(&source).flatten().unwrap();
+                assert_eq!(image.size(0).height.0, 3);
+                note.0 = None;
+                cx.notify();
+                source
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!cx.update(|cx| cx.has_asset::<Thumbnail>(&source)));
+    }
 }
