@@ -9,11 +9,13 @@ use serde_json::{Value, json};
 use super::super::list_scroll::ListId;
 use super::super::layout::{ISLANDS_GAP, ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part};
 use super::super::output_view::OUTPUT_VIEW_ID;
+use super::super::part_grid::TOGGLE_FULL_WIDTH_PANEL;
 use super::super::part_grid::tests::{Stores, open, stores};
 use super::super::themes::HostColorScheme;
 use super::{PANEL_STRIPE, STATUS_BAR_HEIGHT, StripeState, TITLE_BAR_HEIGHT, branch_name, editor_entry_rank, project_color, project_initials};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
+use crate::menus::MenuAction;
 use crate::workbench::Workbench;
 
 pub(in crate::workbench) struct Folder(pub(in crate::workbench) std::path::PathBuf);
@@ -185,7 +187,8 @@ fn the_cards_stand_apart_on_the_shell(cx: &mut TestAppContext) {
     });
     assert_eq!(margins[0], [0., ISLANDS_TOP_GAP, 0., 0.]);
     assert_eq!(margins[1], [ISLANDS_GAP, ISLANDS_TOP_GAP, ISLANDS_GAP, 0.]);
-    assert_eq!(margins[2], [ISLANDS_GAP, ISLANDS_GAP, ISLANDS_GAP, 0.]);
+    // It starts at the stripe, as the side bar above it.
+    assert_eq!(margins[2], [0., ISLANDS_GAP, ISLANDS_GAP, 0.]);
     // Compact density is the classic design's.
     set(&workbench, "window.density.layout", json!("compact"), cx);
     assert_eq!(part(&workbench, Part::SideBar, cx), side_bar);
@@ -446,4 +449,144 @@ fn the_stripe_counts_the_problems(cx: &mut TestAppContext) {
     assert!(shown(cx, "badge-rscode.toolWindow.problems").is_some());
     let badge = workbench.read_with(cx, |workbench, _| workbench.panel_container_badge(super::super::problems_view::MARKERS_CONTAINER_ID));
     assert_eq!(badge, Some(super::BadgeContent::Text("2".into())));
+}
+
+/// The bottom tool windows span the ones at the left and leave the stripe its height. A choice of Align Panel wins, the
+/// classic design keeps the panel centered, and one at a side stands beside the editor.
+#[gpui::test]
+fn the_panel_spans_the_left_tool_windows_until_the_user_aligns_it(cx: &mut TestAppContext) {
+    let folder = Folder::new("align");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    let parts = |cx: &mut VisualTestContext| [Part::ActivityBar, Part::SideBar, Part::Editor, Part::Panel].map(|shown| part(&workbench, shown, cx));
+    let alignment = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.arrangement().alignment.name());
+    let spans = |cx: &mut VisualTestContext| {
+        let [stripe, side_bar, editor, panel] = parts(cx);
+        assert_eq!((panel[0], panel[2]), (stripe[2], editor[0] + editor[2] - stripe[2]), "from the stripe to the right edge");
+        assert_eq!((side_bar[1] + side_bar[3], editor[1] + editor[3]), (panel[1], panel[1]), "both end at the panel");
+        assert_eq!(stripe[3], panel[1] + panel[3], "the stripe keeps the full height");
+    };
+    assert_eq!(alignment(cx), "justify");
+    spans(cx);
+    // Both left cards end above it.
+    run(&workbench, "rscode.toolWindow.structure", cx);
+    spans(cx);
+    let sashes = workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().sashes());
+    let [_, side_bar, _, panel] = parts(cx);
+    assert!(sashes.iter().any(|(sash, _, [_, _, width, _])| !sash.vertical && *width >= panel[2] - ISLANDS_GAP), "one sash over the whole panel: {sashes:?}");
+    assert!(sashes.iter().any(|(sash, _, [x, _, _, height])| sash.vertical && (x - side_bar[0] - side_bar[2]).abs() < 12. && *height <= side_bar[3]), "the side bar's stops at the panel: {sashes:?}");
+
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(alignment(cx), "center");
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(alignment(cx), "justify");
+
+    run(&workbench, "workbench.action.positionPanelRight", cx);
+    let [_, side_bar, editor, panel] = parts(cx);
+    assert!(panel[0] >= editor[0] + editor[2] && side_bar[3] == editor[3] && panel[3] == editor[3]);
+    run(&workbench, "workbench.action.positionPanelBottom", cx);
+    spans(cx);
+
+    let full = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("rscode.toolWindows.fullWidthPanel"));
+    let beside = |cx: &mut VisualTestContext| {
+        let [_, side_bar, editor, panel] = parts(cx);
+        assert!(panel[0] == editor[0] && side_bar[3] == editor[3] + panel[3]);
+    };
+    // Align Panel writes the setting, and the setting moves the panel at once.
+    run(&workbench, "workbench.action.alignPanelCenter", cx);
+    beside(cx);
+    assert_eq!(full(cx), json!(false));
+    set(&workbench, "rscode.toolWindows.fullWidthPanel", json!(true), cx);
+    spans(cx);
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    beside(cx);
+    run(&workbench, "workbench.action.alignPanelJustify", cx);
+    spans(cx);
+    assert_eq!(full(cx), json!(true));
+    // A one-sided choice is not the setting's, until the user toggles it.
+    run(&workbench, "workbench.action.alignPanelLeft", cx);
+    assert_eq!((alignment(cx), full(cx)), ("left", json!(true)));
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    spans(cx);
+}
+
+/// The choice is there after a restart, and neither design changes the other's.
+#[gpui::test]
+fn the_panel_s_width_survives_a_restart_and_classic_ignores_it(cx: &mut TestAppContext) {
+    let folder = Folder::new("width");
+    let alignment = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.arrangement().alignment.name());
+    {
+        let (workbench, cx) = window(&folder, "islands", cx);
+        run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+        assert_eq!(alignment(&workbench, cx), "center");
+    }
+    let (workbench, cx) = window(&folder, "islands", cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    run(&workbench, "workbench.action.alignPanelJustify", cx);
+    assert_eq!(alignment(&workbench, cx), "justify");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("rscode.toolWindows.fullWidthPanel")), json!(false), "classic stores its own");
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert_eq!(alignment(&workbench, cx), "center");
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert_eq!(alignment(&workbench, cx), "justify");
+}
+
+/// An older extension has the design but not this setting: missing is off.
+#[gpui::test]
+fn a_missing_width_setting_leaves_the_panel_beside_the_tool_windows(cx: &mut TestAppContext) {
+    let folder = Folder::new("missing");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let mut description = (*extension.description).clone();
+    description["contributes"]["configuration"]["properties"].as_object_mut().unwrap().remove("rscode.toolWindows.fullWidthPanel").unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[(extension.id.as_str(), &description)]), folder.0.join("User"), None);
+    workbench.update(cx, |workbench, cx| {
+        *workbench.settings.lock().unwrap() = settings;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.islands_design(), workbench.arrangement().alignment.name())), (true, "center"));
+}
+
+#[gpui::test]
+fn the_panel_s_menus_have_the_checked_full_width(cx: &mut TestAppContext) {
+    let folder = Folder::new("menus");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    let item = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let found = workbench.context_menu.as_ref().expect("a menu shows").levels[0].actions.iter().find_map(|action| match action {
+                MenuAction::Command { id, title, enabled, checked, .. } if id == TOGGLE_FULL_WIDTH_PANEL => Some((title.clone(), *enabled, *checked)),
+                _ => None,
+            });
+            workbench.hide_context_menu(window, cx);
+            found
+        })
+    };
+    for (selector, checked) in [("rscode.toolWindow.problems", true), ("pane-composite-title", false)] {
+        let bounds = shown(cx, selector).unwrap();
+        cx.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(item(cx), Some(("Full Width".to_owned(), true, checked)), "{selector}");
+        run(&workbench, TOGGLE_FULL_WIDTH_PANEL, cx);
+    }
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_bar_context_menu(Part::Panel, Default::default(), window, cx));
+    assert_eq!(item(cx), None);
+}
+
+/// The classic design can leave a maximized panel; the design's wide one cannot be maximized, so the editor comes back.
+#[gpui::test]
+fn a_maximized_panel_gives_the_editor_back_to_the_design(cx: &mut TestAppContext) {
+    let folder = Folder::new("maximized");
+    let (workbench, cx) = window(&folder, "classic", cx);
+    run(&workbench, "workbench.action.togglePanel", cx);
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor)));
+    set(&workbench, "rscode.design", json!("islands"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor) && workbench.is_part_visible(Part::Panel)));
+    assert!(part(&workbench, Part::Editor, cx)[3] > 100.);
 }

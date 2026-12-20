@@ -45,6 +45,11 @@
 					"default": true,
 					"description": "Controls whether the side bar can show a second tool window below the first. Applies to the islands design."
 				},
+				"rscode.toolWindows.fullWidthPanel": {
+					"type": "boolean",
+					"default": true,
+					"description": "Controls whether the bottom panel spans the whole window, under the left tool windows. Applies to the islands design."
+				},
 				"rscode.runWidget.enabled": {
 					"type": "boolean",
 					"default": true,
