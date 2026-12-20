@@ -70,6 +70,10 @@ class Controller {
 			return;
 		}
 		this.scope = scope;
+		// The other scope's runs would sum up wrong until the refresh that follows.
+		this.runs = [];
+		this.defaultRuns = undefined;
+		this.loaded = false;
 		await this.storage.update(SCOPE_KEY, scope);
 		this.onChange();
 	}

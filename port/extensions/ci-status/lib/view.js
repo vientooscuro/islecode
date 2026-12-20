@@ -82,10 +82,13 @@ class RunsProvider {
 				// The view's message and welcome content say why.
 				return [];
 			}
+			if (!controller.loaded) {
+				return [{ type: 'message', label: 'Loading...', icon: 'loading~spin' }];
+			}
 			if (controller.scope === 'branch' && !controller.branch) {
 				return [{ type: 'message', label: 'No branch is checked out (detached HEAD).' }];
 			}
-			if (controller.loaded && !controller.runs.length) {
+			if (!controller.runs.length) {
 				return [{ type: 'message', label: controller.scope === 'branch' ? `No workflow runs on ${controller.branch}.` : 'No workflow runs in this repository.' }];
 			}
 			return controller.runs.map(run => ({ type: 'run', run }));

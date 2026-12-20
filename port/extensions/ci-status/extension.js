@@ -105,6 +105,8 @@ exports.activate = context => {
 				Object.assign(status, { text: '$(github) CI: Select Repository', tooltip: 'Several remotes are on GitHub: select the repository of CI Status.' });
 			} else if (problem && !loaded) {
 				Object.assign(status, { text: '$(warning) CI', tooltip: problem.message });
+			} else if (!loaded) {
+				Object.assign(status, { text: '$(github) CI', tooltip: `CI Status: loading the runs of ${slug(controller.repo)}` });
 			} else {
 				const { text, tooltip } = statusText(scope, summary);
 				Object.assign(status, { text, tooltip: `${tooltip}${problem ? `\n${problem.message}` : ''}\n${slug(controller.repo)}` });

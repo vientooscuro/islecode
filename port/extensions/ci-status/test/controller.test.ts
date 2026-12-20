@@ -152,3 +152,14 @@ test('jobs are asked again only while their run changes', async () => {
 	await controller.jobs(running);
 	expect(fake.calls.filter(call => call.args[1].includes('/jobs')).length).toBe(3);
 });
+
+test('a new scope drops the runs of the old one until its refresh', async () => {
+	const { controller } = setup({ answer: args => ({ stdout: args.includes('.default_branch') ? 'main\n' : fixture('runs-branch.json') }) });
+	await controller.discover();
+	await controller.refresh();
+	expect([controller.loaded, controller.runs.length]).toEqual([true, 3]);
+	await controller.setScope('repository');
+	expect([controller.loaded, controller.runs.length, controller.summary().state]).toEqual([false, 0, 'none']);
+	await controller.refresh();
+	expect([controller.loaded, controller.defaultBranch]).toEqual([true, 'main']);
+});
