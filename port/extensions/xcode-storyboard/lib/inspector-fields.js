@@ -13,6 +13,7 @@ const { inputFields } = require('./text-input');
 const { cellSections } = require('./cell-fields');
 const { listInspector } = require('./list-content');
 const { layoutSections } = require('./collection-layout');
+const { mapSections, MAP_KEYS } = require('./mapkit');
 const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
@@ -181,6 +182,7 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	const known = new Map();
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
 	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout']));
+	if (entry.tag === 'mapView' || entry.tag === 'lookAroundViewController') known.set(entry.el, new Set(MAP_KEYS));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	if (GESTURE_KINDS.includes(entry.tag)) known.set(entry.el, new Set(GESTURE_KEYS));
@@ -298,6 +300,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
 	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
+	if (tag === 'mapView' || tag === 'lookAroundViewController') mapSections(doc, entry, sections);
 	if (tag === 'imageView' || tag === 'button') sections.splice(1, 0, ...symbolSections(entry));
 	if (entry.tag === 'tableViewCell') {
 		const list = listInspector(doc, entry);
