@@ -105,7 +105,7 @@ impl Workbench {
 
     /// `selectConfiguration(launch, name, config, { type })`: the name selected under the provider's type and put
     /// first in the recent list.
-    fn select_dynamic_configuration(&mut self, folder: Option<PathBuf>, name: String, debug_type: String) {
+    pub(super) fn select_dynamic_configuration(&mut self, folder: Option<PathBuf>, name: String, debug_type: String) {
         let mut recent = self.recent_dynamic_configurations();
         recent.retain(|(known_name, known_type)| *known_name != name || *known_type != debug_type);
         recent.insert(0, (name.clone(), debug_type.clone()));

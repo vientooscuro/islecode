@@ -196,7 +196,7 @@ fn inputs_lists_and_widgets_keep_their_keys() {
         ("f4", "explorer.openAndPassFocus"),
         ("backspace", "moveFileToTrash"),
         ("shift+escape", "workbench.action.closeSidebar"),
-        ("cmd+-", "list.collapseAll"),
+        ("cmd+-", "workbench.files.action.collapseExplorerFolders"),
         // IDEA has no action there, and VS Code's would hide the side bar or start a chord.
         ("cmd+b", "nothing"),
         ("cmd+j", "nothing"),
@@ -209,6 +209,24 @@ fn inputs_lists_and_widgets_keep_their_keys() {
     assert_keys(Os::Macintosh, "idea", &commit_message, &[("cmd+enter", "scm.acceptInput"), ("alt+up", "scm.forceViewPreviousCommit")]);
     let selection = [EDITOR, &["editorHasSelection"]].concat();
     assert_keys(Os::Macintosh, "idea", &selection, &[("cmd+d", "editor.action.duplicateSelection"), ("cmd+alt+l", "editor.action.formatSelection")]);
+}
+
+/// tool_windows.rs: the islands design closes the focused card alone, and Structure is one of them.
+#[test]
+fn a_tool_window_key_closes_its_own_card() {
+    let resolver = resolver(Os::Macintosh, "idea", &[], Vec::new());
+    let islands = |focus: &[&str], view: &str| {
+        let mut context = context("idea", focus);
+        context.extend([("config.rscode.design".to_owned(), json!("islands")), ("focusedView".to_owned(), json!(view))]);
+        ["cmd+1", "cmd+7", "shift+escape"].map(|key| press(&resolver, &context, key))
+    };
+    assert_eq!(islands(EXPLORER, "workbench.explorer.fileView"), ["rscode.toolWindow.hideTop", "outline.focus", "rscode.toolWindow.hideTop"]);
+    assert_eq!(islands(&["sideBarFocus", "listFocus"], "outline"), ["workbench.view.explorer", "rscode.toolWindow.structure", "rscode.toolWindow.structure"]);
+    let mut project = context("idea", EXPLORER);
+    assert_eq!(["cmd+shift+=", "cmd+-", "alt+f1"].map(|key| press(&resolver, &project, key)), ["rscode.explorer.expandAll", "workbench.files.action.collapseExplorerFolders", "workbench.files.action.showActiveFileInExplorer"]);
+    project = context("idea", &["sideBarFocus", "listFocus"]);
+    project.insert("activeViewlet".into(), json!("workbench.view.pullRequests"));
+    assert_eq!(press(&resolver, &project, "cmd+r"), "pullRequests.refresh");
 }
 
 #[test]

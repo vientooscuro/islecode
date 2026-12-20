@@ -79,7 +79,6 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 - `EditorFocusGutter`: macOS `shift+alt+6 f`, Windows and Linux `shift+alt+6 f`
 - `EditorScrollToCenter`: macOS `ctrl+l`, Windows and Linux `ctrl+m`
 - `EditorShowGutterIconTooltip`: macOS `shift+alt+6 t`, Windows and Linux `shift+alt+6 t`
-- `ExpandAll`: macOS `cmd+numpad_add`, Windows and Linux `ctrl+numpad_add`
 - `ExpandExpandableComponent`: macOS `shift+enter`, Windows and Linux `shift+enter`
 - `ExpandRecursively`: macOS `cmd+numpad_add`, Windows and Linux `ctrl+numpad_add`
 - `ExpandToLevel1`: macOS `cmd+numpad_multiply 1`, Windows and Linux `ctrl+numpad_multiply 1`
@@ -106,7 +105,6 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 - `MoveElementRight`: macOS `shift+alt+cmd+right`, Windows and Linux `ctrl+shift+alt+right`
 - `PasteMultiple`: macOS `shift+cmd+v`, Windows and Linux `ctrl+shift+v`
 - `PopupHector`: macOS `shift+alt+cmd+h`, Windows and Linux `ctrl+shift+alt+h`
-- `ProjectViewExpandAll`: macOS `shift+cmd+numpad_add`, Windows and Linux `ctrl+shift+numpad_add`
 - `QuickActionPopup`: macOS `alt+cmd+enter`, Windows and Linux `ctrl+alt+enter`
 - `RecentChanges`: macOS `shift+alt+c`, Windows and Linux `shift+alt+c`
 - `RecentLocations`: macOS `shift+cmd+e`, Windows and Linux `ctrl+shift+e`
@@ -250,7 +248,5 @@ RSCode does not have these commands of VS Code yet.
 - `Vcs.Push`: macOS `shift+cmd+k`, Windows and Linux `ctrl+shift+k`. To come: open the Push window.
 - `Git.Commit.And.Push.Executor`: macOS `alt+cmd+k`, Windows and Linux `ctrl+alt+k`. To come: Commit and Push, while the Commit window has the focus.
 - `ActivateVersionControlToolWindow`: macOS `cmd+9`, Windows and Linux `alt+9`. To come: toggle the Git tool window.
-- `ActivateStructureToolWindow`: macOS `cmd+7`, Windows and Linux `alt+7`. To come: toggle the Structure tool window (rscode.toolWindow.structure on islands-chrome).
-- `Github.PullRequest.List.Reload`: macOS `cmd+r`, Windows and Linux `ctrl+f5`. To come: refresh the Pull Requests tool window while it has the focus (its context key).
 
 <!-- end of generated -->

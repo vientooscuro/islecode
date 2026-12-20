@@ -7,14 +7,15 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
 
 use exthost::request::{Request, request};
 use serde_json::{Value, json};
+
+use crate::git_command::{OUTPUT_LIMIT, prepare, run_to_end};
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -25,8 +26,14 @@ const PAGE_SIZE: u64 = 30;
 /// GitHub's search answers no result past the first 1000.
 const SEARCH_LIMIT: u64 = 1000;
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
-const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+/// Only for commands that change nothing: one that writes, stopped, leaves lock files and a half-switched tree.
+const READ: Option<Duration> = Some(Duration::from_secs(60));
+const READ_REMOTE: Option<Duration> = Some(Duration::from_secs(300));
+const WRITE: Option<Duration> = None;
+/// Fetches commits without naming them. A server that sends nothing for a minute ends it, as no timeout does.
+const FETCH: [&str; 11] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--"];
+/// For every git call: git 2.47 and later tell each credential helper not to ask.
+const GIT_CONFIG: [&str; 2] = ["-c", "credential.interactive=never"];
 
 const LIST_QUERY: &str = "query($query: String!, $first: Int!, $after: String, $owner: String!, $name: String!, $meta: Boolean!) {
   viewer @include(if: $meta) { login }
@@ -95,13 +102,18 @@ fn parse_remote_url(url: &str) -> Option<(String, String, String)> {
         }
     };
     let host = authority.to_ascii_lowercase();
+    let ssh = !url.contains("://") || url.starts_with("ssh://") || url.starts_with("git+ssh://");
     let host = match host.as_str() {
-        "www.github.com" | "ssh.github.com" => GITHUB.to_owned(),
+        "ssh.github.com" if ssh => GITHUB.to_owned(),
+        "www.github.com" if !ssh => GITHUB.to_owned(),
+        // gh gives github.com's token for any name below it, and a tenant's for any name below the tenant's.
+        _ if host.ends_with(".github.com") => return None,
+        _ if host.strip_suffix(".ghe.com").is_some_and(|tenant| tenant.is_empty() || tenant.contains('.')) => return None,
         _ => host,
     };
     let path = path.trim_matches('/');
     let (owner, name) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
-    let host_like = host.contains('.') && !host.starts_with(['-', '.']) && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(&byte));
+    let host_like = host.contains('.') && !host.starts_with(['-', '.']) && !host.ends_with('.') && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(&byte));
     let segment = |text: &str| !text.is_empty() && text != "." && text != ".." && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-._".contains(&byte));
     (host_like && segment(owner) && segment(name)).then(|| (host, owner.to_owned(), name.to_owned()))
 }
@@ -168,8 +180,11 @@ pub struct Tool<'a> {
     pub program: &'a str,
     pub args: &'a [&'a str],
     pub directory: Option<&'a Path>,
+    /// Added to the environment.
+    pub env: &'a [(String, String)],
     pub input: &'a str,
-    pub timeout: Duration,
+    /// None for a command that writes.
+    pub timeout: Option<Duration>,
 }
 
 /// A request to a repository's API; a body makes it a POST.
@@ -191,43 +206,20 @@ pub struct System;
 impl Connection for System {
     fn run(&self, tool: &Tool) -> Result<Vec<u8>, String> {
         let mut command = Command::new(tool.program);
-        command.args(tool.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(tool.args);
         if let Some(directory) = tool.directory {
             command.current_dir(directory);
         }
-        // Nothing may ask: git takes an empty askpass as none and does not fall back to the terminal, ssh asks only a
-        // program that does not exist, Git Credential Manager and gh stay silent.
-        for (name, value) in [("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "force"), ("GCM_INTERACTIVE", "never"), ("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GIT_OPTIONAL_LOCKS", "0")] {
-            command.env(name, value);
-        }
+        prepare(&mut command);
+        command.envs([("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GIT_OPTIONAL_LOCKS", "0")]);
+        command.envs(tool.env.iter().map(|(name, value)| (name, value)));
         if tool.program == "gh" && !tool.args.contains(&GITHUB) {
             // gh gives these to any host it is asked about, signed in or not.
             for name in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
                 command.env_remove(name);
             }
         }
-        exthost::hide_console(&mut command);
-        let mut child = command.spawn().map_err(|error| format!("{}: {error}", tool.program))?;
-        let mut stdin = child.stdin.take().expect("piped");
-        let _ = stdin.write_all(tool.input.as_bytes());
-        drop(stdin);
-        let stdout = read_to_end(child.stdout.take().expect("piped"));
-        let stderr = read_to_end(child.stderr.take().expect("piped"));
-        let deadline = Instant::now() + tool.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{} took too long.", tool.program));
-                }
-            }
-        };
-        // A process the program left behind may hold its pipes open.
-        let output = |receiver: mpsc::Receiver<Vec<u8>>| receiver.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
-        if status.success() { Ok(output(stdout)) } else { Err(without_credentials(String::from_utf8_lossy(&output(stderr)).trim())) }
+        run_to_end(command, tool.program, tool.input.into(), tool.timeout, OUTPUT_LIMIT).map(|(output, _)| output).map_err(|error| error.message)
     }
 
     fn request(&self, call: &Call) -> Result<(u16, Vec<u8>), String> {
@@ -243,29 +235,6 @@ impl Connection for System {
     }
 }
 
-fn read_to_end(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        let _ = sender.send(bytes);
-    });
-    receiver
-}
-
-/// git prints a remote's URL in its errors, with the user and password someone may have put there.
-fn without_credentials(message: &str) -> String {
-    let mut rest = message;
-    let mut clean = String::with_capacity(message.len());
-    while let Some(start) = rest.find("://") {
-        let (before, after) = rest.split_at(start + 3);
-        clean.push_str(before);
-        let end = after.find(|c: char| c == '/' || c == '\'' || c.is_whitespace()).unwrap_or(after.len());
-        rest = after[..end].rfind('@').map_or(after, |at| &after[at + 1..]);
-    }
-    clean + rest
-}
-
 /// Why there is no answer, as the view says it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -278,6 +247,8 @@ pub enum Problem {
     RateLimited { signed_in: bool },
     /// A tracked file has changes.
     DirtyTree,
+    /// Files git does not track, ignored ones too, are in the way.
+    Overwrites(Vec<String>),
     Other(String),
 }
 
@@ -297,6 +268,10 @@ impl fmt::Display for Problem {
             Problem::SignIn => "GitHub did not accept the saved credentials.",
             Problem::RateLimited { .. } => "GitHub's request limit is reached. Try again later.",
             Problem::DirtyTree => "Commit or stash your changes before you check out a pull request.",
+            Problem::Overwrites(files) => {
+                let more = if files.len() > 5 { ", ..." } else { "" };
+                return write!(formatter, "The check out would overwrite files that git does not track: {}{more}. Move or delete them, then try again.", files[..files.len().min(5)].join(", "));
+            }
             Problem::Other(message) => message,
         })
     }
@@ -636,16 +611,96 @@ impl Session {
     }
 }
 
-fn run_git(connection: &dyn Connection, git: &Git, args: &[&str], timeout: Duration) -> Result<String, Problem> {
-    // git 2.47 and later tell every credential helper.
-    let args = [&["-c", "credential.interactive=never"], args].concat();
-    let output = connection.run(&Tool { program: &git.program, args: &args, directory: Some(&git.root), input: "", timeout }).map_err(Problem::Other)?;
+fn run_git(connection: &dyn Connection, git: &Git, args: &[&str], timeout: Option<Duration>) -> Result<String, Problem> {
+    run_git_with(connection, git, args, &[], timeout)
+}
+
+fn run_git_with(connection: &dyn Connection, git: &Git, args: &[&str], env: &[(String, String)], timeout: Option<Duration>) -> Result<String, Problem> {
+    let args = [&GIT_CONFIG, args].concat();
+    let output = connection.run(&Tool { program: &git.program, args: &args, directory: Some(&git.root), env, input: "", timeout }).map_err(Problem::Other)?;
     Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+/// The empty folder the git commands of one check out or fetch look for hooks in, removed with it. A hook in the tree
+/// would be the pull request's own code. git's `/dev/null` is no such place on Windows: there it can name a folder on
+/// the current drive, which another user may make.
+struct NoHooks(PathBuf);
+
+impl NoHooks {
+    fn new(git: &Git) -> Result<NoHooks, Problem> {
+        #[cfg(windows)]
+        // The profile's own folder: %TEMP% can be one that others write to.
+        let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let parent = Some(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(std::env::temp_dir));
+        NoHooks::in_folder(parent.as_deref().ok_or_else(|| NoHooks::failed("there is no folder of the user's own"))?, git)
+    }
+
+    fn in_folder(parent: &Path, git: &Git) -> Result<NoHooks, Problem> {
+        let failed = NoHooks::failed::<std::io::Error>;
+        // Links resolved, to tell where it is. The path git gets is not the `\\?\` one this gives on Windows.
+        let resolved = parent.canonicalize().map_err(failed)?;
+        // A root git cannot have is an error of the git calls to come.
+        if git.root.canonicalize().is_ok_and(|root| resolved.starts_with(root)) {
+            return Err(NoHooks::failed("the folder for temporary files is in the repository"));
+        }
+        let parent = if cfg!(windows) { std::path::absolute(parent).map_err(failed)? } else { resolved };
+        let folder = parent.join(format!("rscode-no-hooks-{:016x}{:016x}", NoHooks::random()?, NoHooks::random()?));
+        if folder.to_str().is_none() {
+            return Err(NoHooks::failed("the path of the folder for temporary files is not Unicode"));
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails when something has the name already.
+        builder.create(&folder).map_err(failed)?;
+        Ok(NoHooks(folder))
+    }
+
+    fn random() -> Result<u64, Problem> {
+        getrandom::u64().map_err(NoHooks::failed)
+    }
+
+    fn failed<T: fmt::Display>(reason: T) -> Problem {
+        Problem::Other(format!("Could not turn off Git hooks, so nothing was changed: {reason}."))
+    }
+
+    /// Runs a command that writes, without a hook: no script, and none of the config (`hook.<name>.command`, git 2.54).
+    fn run(&self, connection: &dyn Connection, git: &Git, args: &[&str]) -> Result<(), Problem> {
+        let config = run_git(connection, git, &["config", "--null", "--name-only", "--list"], READ)?;
+        let hooks: BTreeSet<&str> = config.split('\0').filter_map(|key| Some(key.strip_prefix("hook.")?.rsplit_once('.')?.0)).collect();
+        // Through the environment: `-c` ends a name at its first `=`.
+        let mut env = vec![("GIT_CONFIG_COUNT".to_owned(), hooks.len().to_string())];
+        for (index, hook) in hooks.into_iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{index}"), format!("hook.{hook}.enabled")));
+            env.push((format!("GIT_CONFIG_VALUE_{index}"), "false".to_owned()));
+        }
+        let folder = format!("core.hooksPath={}", self.0.to_str().expect("checked when it was made"));
+        run_git_with(connection, git, &[&["-c", folder.as_str()], args].concat(), &env, WRITE).map(drop).map_err(|problem| match problem {
+            Problem::Other(message) => match overwritten_files(&message) {
+                files if files.is_empty() => Problem::Other(message),
+                files => Problem::Overwrites(files),
+            },
+            problem => problem,
+        })
+    }
+}
+
+impl Drop for NoHooks {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+/// The files git names when it refuses to overwrite what it does not track.
+fn overwritten_files(message: &str) -> Vec<String> {
+    let refused = |line: &&str| line.contains("untracked working tree files would be overwritten") || line.contains("would lose untracked files in them");
+    message.lines().skip_while(|line| !refused(line)).skip(1).take_while(|line| line.starts_with('\t')).map(|line| line.trim().to_owned()).collect()
 }
 
 /// The first remote on github.com, or on an Enterprise host gh has a token for.
 pub fn connect(connection: &dyn Connection, git: &Git) -> Result<Session, Problem> {
-    for repository in remotes(&run_git(connection, git, &["remote", "-v"], GIT_TIMEOUT)?) {
+    for repository in remotes(&run_git(connection, git, &["remote", "-v"], READ)?) {
         let token = token(connection, git, &repository.host);
         if token.is_some() || repository.host == GITHUB {
             return Ok(Session { repository, token });
@@ -657,7 +712,7 @@ pub fn connect(connection: &dyn Connection, git: &Git) -> Result<Session, Proble
 /// gh's token for the host, else for github.com what git's credential helper keeps. Another host's password is not
 /// asked for: nothing says that the host is GitHub's. What the programs print on a failure is dropped.
 fn token(connection: &dyn Connection, git: &Git, host: &str) -> Option<Token> {
-    let gh = connection.run(&Tool { program: "gh", args: &["auth", "token", "--hostname", host], directory: None, input: "", timeout: TOKEN_TIMEOUT });
+    let gh = connection.run(&Tool { program: "gh", args: &["auth", "token", "--hostname", host], directory: None, env: &[], input: "", timeout: Some(TOKEN_TIMEOUT) });
     if let Some(token) = gh.ok().and_then(|output| Token::new(std::str::from_utf8(&output).ok()?)) {
         return Some(token);
     }
@@ -665,7 +720,7 @@ fn token(connection: &dyn Connection, git: &Git, host: &str) -> Option<Token> {
         return None;
     }
     let input = format!("protocol=https\nhost={host}\n\n");
-    let output = connection.run(&Tool { program: &git.program, args: &["-c", "credential.interactive=never", "credential", "fill"], directory: Some(&git.root), input: &input, timeout: TOKEN_TIMEOUT }).ok()?;
+    let output = connection.run(&Tool { program: &git.program, args: &[&GIT_CONFIG[..], &["credential", "fill"]].concat(), directory: Some(&git.root), env: &[], input: &input, timeout: Some(TOKEN_TIMEOUT) }).ok()?;
     std::str::from_utf8(&output).ok()?.lines().find_map(|line| line.strip_prefix("password=")).and_then(Token::new)
 }
 
@@ -785,6 +840,7 @@ pub struct Changes {
 pub fn changes(connection: &dyn Connection, session: &Session, git: &Git, pull_request: &PullRequest) -> Result<Changes, Problem> {
     let repository = &session.repository;
     let number = pull_request.number;
+    let no_hooks = NoHooks::new(git)?;
     let base = match pull_request.base.clone() {
         Some(base) => base,
         None => {
@@ -794,15 +850,15 @@ pub fn changes(connection: &dyn Connection, session: &Session, git: &Git, pull_r
     };
     let head_ref = format!("refs/pull/{number}/head");
     let base_ref = format!("refs/heads/{}", base.branch);
-    let listed = run_git(connection, git, &["ls-remote", "--", &repository.remote, &head_ref, &base_ref], FETCH_TIMEOUT)?;
+    let listed = run_git(connection, git, &["ls-remote", "--", &repository.remote, &head_ref, &base_ref], READ_REMOTE)?;
     let head = listed_commit(&listed, &head_ref).ok_or_else(|| Problem::Other(format!("The commits of pull request #{number} are gone.")))?;
     // An open pull request is compared with its base branch as it is now, a finished one with the base it had.
     let open = matches!(pull_request.state, State::Open | State::Draft);
     let base = listed_commit(&listed, &base_ref).filter(|_| open).unwrap_or(&base.commit);
-    run_git(connection, git, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", &repository.remote, base, head], FETCH_TIMEOUT)?;
-    let fork_point = run_git(connection, git, &["merge-base", base, head], GIT_TIMEOUT)?;
+    no_hooks.run(connection, git, &[&FETCH[..], &[&repository.remote, base, head]].concat())?;
+    let fork_point = run_git(connection, git, &["merge-base", base, head], READ)?;
     let fork_point = Some(fork_point.trim()).filter(|id| is_object_id(id)).ok_or_else(|| Problem::Other("The pull request shares no commit with its base branch.".to_owned()))?;
-    let files = run_git(connection, git, &["diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", fork_point, head, "--"], GIT_TIMEOUT)?;
+    let files = run_git(connection, git, &["diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", fork_point, head, "--"], READ)?;
     Ok(Changes { base: fork_point.to_owned(), head: head.to_owned(), files: changed_files(&files) })
 }
 
@@ -829,29 +885,31 @@ fn changed_files(output: &str) -> Vec<ChangedFile> {
 }
 
 /// Switches to the local branch `pr/<number>` with the pull request's commits and answers its name. It never forces:
-/// a changed tracked file refuses, and so does a local branch with commits of its own.
+/// a changed tracked file refuses, and so do a file git does not track where the pull request has one, and a local
+/// branch with commits of its own. No hook runs.
 pub fn check_out(connection: &dyn Connection, session: &Session, git: &Git, number: u64) -> Result<String, Problem> {
-    if !run_git(connection, git, &["status", "--porcelain", "--untracked-files=no"], GIT_TIMEOUT)?.trim().is_empty() {
+    if !run_git(connection, git, &["status", "--porcelain", "--untracked-files=no"], READ)?.trim().is_empty() {
         return Err(Problem::DirtyTree);
     }
+    let no_hooks = NoHooks::new(git)?;
     let remote = &session.repository.remote;
     let head_ref = format!("refs/pull/{number}/head");
-    let listed = run_git(connection, git, &["ls-remote", "--", remote, &head_ref], FETCH_TIMEOUT)?;
+    let listed = run_git(connection, git, &["ls-remote", "--", remote, &head_ref], READ_REMOTE)?;
     let head = listed_commit(&listed, &head_ref).ok_or_else(|| Problem::Other(format!("The commits of pull request #{number} are gone.")))?;
-    run_git(connection, git, &["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", remote, head], FETCH_TIMEOUT)?;
+    no_hooks.run(connection, git, &[&FETCH[..], &[remote, head]].concat())?;
     let branch = format!("pr/{number}");
     let local_ref = format!("refs/heads/{branch}");
-    if run_git(connection, git, &["show-ref", "--verify", "--quiet", &local_ref], GIT_TIMEOUT).is_ok() {
-        if run_git(connection, git, &["merge-base", "--is-ancestor", &local_ref, head], GIT_TIMEOUT).is_err() {
+    if run_git(connection, git, &["show-ref", "--verify", "--quiet", &local_ref], READ).is_ok() {
+        if run_git(connection, git, &["merge-base", "--is-ancestor", &local_ref, head], READ).is_err() {
             return Err(Problem::Other(format!("The local branch {branch} has commits the pull request does not have. Rename or delete it first.")));
         }
-        run_git(connection, git, &["switch", "--no-guess", &branch], GIT_TIMEOUT)?;
-        run_git(connection, git, &["merge", "--ff-only", "--quiet", head], GIT_TIMEOUT)?;
+        no_hooks.run(connection, git, &["switch", "--no-overwrite-ignore", "--no-guess", &branch])?;
+        no_hooks.run(connection, git, &["merge", "--no-overwrite-ignore", "--ff-only", "--quiet", head])?;
     } else {
-        run_git(connection, git, &["switch", "--no-track", "--create", &branch, head], GIT_TIMEOUT)?;
+        no_hooks.run(connection, git, &["switch", "--no-overwrite-ignore", "--no-track", "--create", &branch, head])?;
         // As `gh pr checkout` does, so `git pull` takes the pull request's new commits.
-        run_git(connection, git, &["config", &format!("branch.{branch}.remote"), remote], GIT_TIMEOUT)?;
-        run_git(connection, git, &["config", &format!("branch.{branch}.merge"), &head_ref], GIT_TIMEOUT)?;
+        run_git(connection, git, &["config", &format!("branch.{branch}.remote"), remote], WRITE)?;
+        run_git(connection, git, &["config", &format!("branch.{branch}.merge"), &head_ref], WRITE)?;
     }
     Ok(branch)
 }

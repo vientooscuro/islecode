@@ -31,6 +31,9 @@ const SCM = "focusedView == 'workbench.scm' && !inputFocus";
 const GIT = 'config.git.enabled && !git.missing';
 const STOPPED = "debugState == 'stopped'";
 const DIFF = 'textCompareEditorActive';
+/** The design whose side bar holds Structure below the other tool window. */
+const ISLANDS = "config.rscode.design == 'islands'";
+const STRUCTURE = "focusedView == 'outline'";
 const PALETTE = '!inQuickOpen';
 
 const refactor = (kind: string): Rule => ({ command: 'editor.action.refactor', args: { kind }, when: CODE_ACTIONS });
@@ -39,6 +42,7 @@ const run = (...commands: string[]) => ({ command: 'runCommands', args: { comman
 const sideBar = (view: string, focused: string): Rule[] => [
 	{ command: view, when: ANYWHERE },
 	{ command: 'workbench.action.closeSidebar', when: focused },
+	{ command: 'rscode.toolWindow.hideTop', when: `${focused} && ${ISLANDS}` },
 ];
 /** Expand all to a level: what is below it folds. */
 const expandToLevel = (level: number): Rule => ({ ...run('editor.unfoldAll', `editor.foldLevel${level + 1}`), when: FOLDING });
@@ -218,7 +222,12 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	ExpandAllToLevel3: expandToLevel(3),
 	ExpandAllToLevel4: expandToLevel(4),
 	ExpandAllToLevel5: expandToLevel(5),
-	CollapseAll: { command: 'list.collapseAll' },
+	CollapseAll: [
+		{ command: 'list.collapseAll' },
+		{ command: 'workbench.files.action.collapseExplorerFolders', when: EXPLORER },
+	],
+	ExpandAll: { command: 'rscode.explorer.expandAll', when: EXPLORER },
+	ProjectViewExpandAll: { command: 'rscode.explorer.expandAll', when: EXPLORER },
 	CollapseTreeNode: { command: 'list.collapse' },
 	ExpandTreeNode: { command: 'list.expand' },
 
@@ -241,6 +250,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'search.action.refreshSearchResults', when: 'searchViewletFocus && !inputFocus' },
 		{ command: 'git.refresh', when: `${GIT} && ${SCM}` },
 	],
+	'Github.PullRequest.List.Reload': { command: 'pullRequests.refresh', when: "activeViewlet == 'workbench.view.pullRequests' && sideBarFocus && !inputFocus" },
 	Synchronize: { command: 'workbench.files.action.refreshFilesExplorer', when: ANYWHERE },
 
 	// Run
@@ -320,16 +330,22 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	// Tool windows
 	ActivateFindToolWindow: sideBar('workbench.view.search', 'searchViewletFocus'),
 	ActivateProjectToolWindow: sideBar('workbench.view.explorer', 'explorerViewletFocus'),
-	ActivateRunToolWindow: { command: 'rscode.toolWindow.run', when: ANYWHERE },
+	ActivateRunToolWindow: { command: 'workbench.debug.action.toggleRepl', when: ANYWHERE },
 	ActivateDebugToolWindow: sideBar('workbench.view.debug', "activeViewlet == 'workbench.view.debug' && sideBarFocus"),
 	ActivateProblemsViewToolWindow: { command: 'workbench.actions.view.problems', when: ANYWHERE },
 	ActivateUnitTestsToolWindow: sideBar('workbench.view.extension.test', "focusedView == 'workbench.view.testing'"),
+	ActivateStructureToolWindow: [
+		{ command: 'outline.focus', when: ANYWHERE },
+		{ command: 'rscode.toolWindow.structure', when: `${STRUCTURE} && ${ISLANDS}` },
+	],
 	ActivateTerminalToolWindow: [
 		{ command: 'workbench.action.terminal.focus', when: ANYWHERE },
 		{ command: 'workbench.action.terminal.toggleTerminal', when: 'terminalFocus' },
 	],
 	HideActiveWindow: [
 		{ command: 'workbench.action.closeSidebar', when: 'sideBarFocus && !inQuickOpen', keepDefault: true },
+		{ command: 'rscode.toolWindow.hideTop', when: `sideBarFocus && !inQuickOpen && ${ISLANDS}` },
+		{ command: 'rscode.toolWindow.structure', when: `${STRUCTURE} && sideBarFocus && !inQuickOpen && ${ISLANDS}` },
 		{ command: 'workbench.action.closePanel', when: 'panelFocus && !inQuickOpen && !terminalFindVisible' },
 		{ command: 'workbench.action.closeAuxiliaryBar', when: 'auxiliaryBarFocus && !inQuickOpen' },
 	],
@@ -369,8 +385,6 @@ export const pending: Record<string, { rules: Rule[]; final: string }> = {
 	'Vcs.Push': { rules: [{ command: 'git.push', when: `${GIT} && gitOpenRepositoryCount != 0` }], final: 'open the Push window' },
 	'Git.Commit.And.Push.Executor': { rules: [], final: 'Commit and Push, while the Commit window has the focus' },
 	ActivateVersionControlToolWindow: { rules: [{ command: 'rscode.toolWindow.git', when: ANYWHERE }], final: 'toggle the Git tool window' },
-	ActivateStructureToolWindow: { rules: [{ command: 'outline.focus', when: ANYWHERE }], final: 'toggle the Structure tool window (rscode.toolWindow.structure on islands-chrome)' },
-	'Github.PullRequest.List.Reload': { rules: [], final: 'refresh the Pull Requests tool window while it has the focus (its context key)' },
 };
 
 /**
@@ -432,7 +446,7 @@ export const unmapped: Record<string, string[]> = {
 	'VS Code has no such command': [
 		'GotoSuperMethod', 'GotoRelated', 'GotoCustomRegion', 'SwitchHeaderSource', 'MethodHierarchy*', 'HippieCompletion', 'HippieBackwardCompletion', 'RecentLocations', 'ExternalJavaDoc',
 		'EditorContextInfo', 'ContextHelp', 'ViewSource', 'PasteMultiple', 'MoveElementLeft', 'MoveElementRight', 'Unwrap', 'ChangeTypeSignature', 'QuickActionPopup', 'EditorScrollToCenter', 'ScrollTreeToCenter',
-		'ExpandToLevel*', 'ExpandAll', 'ExpandRecursively', 'FullyExpandTreeNode', 'ProjectViewExpandAll', 'ExpandExpandableComponent', 'CollapseExpandableComponent', 'RunInspection', 'CodeInspection.OnEditor',
+		'ExpandToLevel*', 'ExpandRecursively', 'FullyExpandTreeNode', 'ExpandExpandableComponent', 'CollapseExpandableComponent', 'RunInspection', 'CodeInspection.OnEditor',
 		'PopupHector', 'ToggleRenderedDocPresentation', 'TypeHierarchyBase.BaseOnThisType', 'SwitchCoverage', 'UpdateRunningApplication', 'ToggleTemporaryLineBreakpoint', 'EditBreakpoint', 'Debugger.MarkObject',
 		'JumpToLastWindow', 'ShowContent', 'RestoreDefaultLayout', 'ActivateServicesToolWindow', 'ActivateNuGetToolWindow', 'RecentChanges', 'TextSearchAction', 'ForceRefresh', 'ExportToTextFile', 'CopyElement',
 		'ShowFilterPopup', 'EditorFocusGutter', 'EditorShowGutterIconTooltip', 'SelectVirtualTemplateElement', 'FocusMainToolbar', 'FocusStatusBar', 'MainMenuButton.ShowMenu', 'ClickLink', 'DumpLookupElementWeights',
