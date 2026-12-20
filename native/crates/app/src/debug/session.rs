@@ -290,6 +290,8 @@ impl Session {
         if self.session_type() == "lldb-dap" {
             if command == "setFunctionBreakpoints" {
                 self.symbolic.functions_sent += 1;
+                // Hit counts belong to this installation, even if a function keeps its adapter id.
+                self.symbolic.hits.clear();
             }
             // A late modules response must not resume a user pause, a step, or a changed breakpoint.
             if matches!(command, "setFunctionBreakpoints" | "setBreakpoints" | "setExceptionBreakpoints" | "setInstructionBreakpoints" | "setDataBreakpoints"

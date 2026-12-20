@@ -380,10 +380,16 @@ mod tests {
         adapter.reply(&old, json!({ "breakpoints": [{ "id": 42, "verified": true }] }));
         adapter.stop_at_function();
         assert!(adapter.host.try_iter().all(|message| message.method != "$sendDAMessage" || !matches!(message.args[1]["command"].as_str(), Some("continue" | "modules"))));
+        adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
+        adapter.workbench.update(adapter.cx, |workbench, cx| drop(workbench.send_all_breakpoints("test", &[], cx)));
+        let reinstalled = adapter.request("setFunctionBreakpoints");
+        adapter.reply(&reinstalled, json!({ "breakpoints": [{ "id": 41, "verified": true }] }));
+        adapter.stop_at_function();
         adapter.workbench.read_with(adapter.cx, |workbench, _| {
             assert!(workbench.debug.session("test").unwrap().thread(7).unwrap().stopped);
-            let [ReplElement::Output { value, .. }] = workbench.debug.repl.as_slice() else { panic!("one message without resuming") };
+            let [ReplElement::Output { value, count, .. }] = workbench.debug.repl.as_slice() else { panic!("two identical messages") };
             assert_eq!(value, "marker_hit #2\n");
+            assert_eq!(*count, 2, "the first non-ignored hit after reinstall is #2 again");
         });
     }
 

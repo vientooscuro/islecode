@@ -394,11 +394,8 @@ impl Workbench {
     pub(crate) fn breakpoints_changed(&mut self, change: BreakpointsChange, send_to_sessions: bool, cx: &mut Context<Self>) {
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
-            for session in &mut self.debug.sessions {
+            for session in self.debug.sessions.iter_mut().filter(|session| session.session_type() == "lldb-dap") {
                 session.symbolic.revision += 1;
-                for id in change.changed.iter().chain(&change.removed) {
-                    session.symbolic.hits.remove(id);
-                }
             }
             let mut delta = Map::new();
             if !change.added.is_empty() {
