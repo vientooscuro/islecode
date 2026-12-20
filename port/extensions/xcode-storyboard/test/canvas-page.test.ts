@@ -208,3 +208,37 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('Design reflects control values and lets the inspector select managed toolbar items', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-controls-'));
+	try {
+		const path = join(folder, 'controls.storyboard');
+		const base = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(path, base.replace('<subviews>', `<subviews>
+			<stepper id="steps" minimumValue="1" maximumValue="3" value="3"><rect key="frame" x="16" y="340" width="94" height="32"/></stepper>
+			<activityIndicatorView id="busy" animating="YES"><rect key="frame" x="150" y="340" width="20" height="20"/></activityIndicatorView>
+			<datePicker id="picker" style="inline" datePickerMode="date" useCurrentDate="NO"><rect key="frame" x="20" y="390" width="353" height="262"/><date key="date" timeIntervalSinceReferenceDate="803260800"/></datePicker>
+			<toolbar id="tools"><rect key="frame" x="12" y="690" width="350" height="44"/><items><barButtonItem id="save" title="Save" style="done"/></items></toolbar>
+			<imageView id="star"><rect key="frame" x="214" y="340" width="30" height="30"/><imageReference key="image" image="star" catalog="system"/><color key="tintColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></imageView>`));
+		const file = await build(path, folder, 'dark');
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	window.dispatchEvent(new MessageEvent('message', { data: { type: 'assets', images: [], colors: [], symbols: [{ name: 'star', width: 22, height: 21, png: 'iVBORw0KGgoAAAA' }] } }));
+	const canvas = document.querySelector('.cv-root');
+	canvas.setPointerCapture = () => {};
+	const item = document.querySelector('.cv-item[data-id="save"]');
+	item.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true,button:0,clientX:10,clientY:10}));
+	canvas.dispatchEvent(new PointerEvent('pointerup'));
+	const symbol = document.querySelector('.cv-symbol');
+	document.title = JSON.stringify([document.querySelector('.cv-stepper span:last-child').style.opacity,
+		document.querySelectorAll('.cv-spinner span').length, document.querySelectorAll('.cv-weekday').length,
+		symbol.style.maskImage.startsWith('url("data:image/png;base64,'), symbol.style.backgroundColor, item.textContent,
+		window.__sent.some(item => item.type === 'select' && item.id === 'save')]);
+}, 800));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=965,775', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['0.3', 8, 7, true, 'rgb(255, 0, 0)', 'Save', true]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

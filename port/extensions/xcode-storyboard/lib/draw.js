@@ -127,14 +127,27 @@ function drawOf(entry) {
 		}
 		case 'switch':
 			d.on = yes(el, 'on', false);
+			set('onTint', keep(color(el, 'onTintColor')));
+			set('thumbTint', keep(color(el, 'thumbTintColor')));
+			set('style', attr(el, 'preferredStyle'));
+			set('text', attr(el, 'title'));
 			break;
 		case 'slider':
 			set('value', num(el, 'value'));
 			set('min', num(el, 'minValue'));
 			set('max', num(el, 'maxValue'));
+			set('trackTint', keep(color(el, 'maximumTrackTintColor')));
+			set('progressTint', keep(color(el, 'minimumTrackTintColor')));
+			set('thumbTint', keep(color(el, 'thumbTintColor')));
+			set('minimumImage', imageValue(el, 'minimumValueImage'));
+			set('maximumImage', imageValue(el, 'maximumValueImage'));
 			break;
 		case 'progressView':
 			set('value', num(el, 'progress'));
+			set('trackTint', keep(color(el, 'trackTintColor')));
+			set('progressTint', keep(color(el, 'progressTintColor')));
+			set('trackImage', imageValue(el, 'trackImage'));
+			set('progressImage', imageValue(el, 'progressImage'));
 			break;
 		case 'segmentedControl':
 			d.segments = segments(el);
@@ -144,6 +157,9 @@ function drawOf(entry) {
 		case 'pageControl':
 			set('pages', num(el, 'numberOfPages'));
 			set('page', num(el, 'currentPage'));
+			set('activeTint', keep(color(el, 'currentPageIndicatorTintColor')));
+			set('pageTint', keep(color(el, 'pageIndicatorTintColor')));
+			if (d.pages === 1 && yes(el, 'hidesForSinglePage')) d.hidden = true;
 			break;
 		case 'stackView':
 			set('axis', attr(el, 'axis'));
@@ -165,12 +181,69 @@ function drawOf(entry) {
 			set('accessory', attr(el, 'accessoryType'));
 			d.cell = true;
 			break;
+		case 'activityIndicatorView':
+			d.animating = yes(el, 'animating', false);
+			set('style', attr(el, 'style'));
+			set('color', keep(color(el, 'color')));
+			if (!d.animating && yes(el, 'hidesWhenStopped')) d.hidden = true;
+			break;
+		case 'stepper':
+			set('value', num(el, 'value'));
+			set('min', num(el, 'minimumValue'));
+			set('max', num(el, 'maximumValue'));
+			set('wraps', yes(el, 'wraps', false));
+			break;
+		case 'visualEffectView':
+			set('blur', attr(child(el, 'blurEffect') ?? el, 'style'));
+			break;
+		case 'datePicker': {
+			const date = keyed(el, 'date'), locale = keyed(el, 'locale');
+			if (date && !yes(el, 'useCurrentDate', false)) set('seconds', num(date, 'timeIntervalSinceReferenceDate'));
+			if (locale) set('locale', attr(locale, 'localeIdentifier'));
+			set('mode', attr(el, 'datePickerMode'));
+			set('style', attr(el, 'style'));
+			set('duration', num(el, 'countDownDuration'));
+			set('interval', num(el, 'minuteInterval'));
+			break;
+		}
+		case 'barButtonItem':
+		case 'tabBarItem':
+		case 'navigationItem':
+			set('text', attr(el, 'title'));
+			set('placement', attr(el, 'key'));
+			set('systemItem', attr(el, 'systemItem'));
+			set('style', attr(el, 'style'));
+			set('badge', attr(el, 'badgeValue'));
+			set('badgeColor', keep(color(el, 'badgeColor')));
+			set('width', num(el, 'width'));
+			set('selectedImage', imageValue(el, 'selectedImage'));
+			Object.assign(d, imageValue(el));
+			break;
 		case 'navigationBar':
 		case 'tabBar':
 		case 'toolbar':
-		case 'searchBar':
+		case 'searchBar': {
 			d.bar = entry.tag;
+			const appearance = keyed(el, 'standardAppearance');
+			set('fill', (appearance && keep(color(appearance, 'backgroundColor'))) ?? keep(color(el, 'barTintColor')));
+			set('barStyle', attr(el, 'barStyle'));
+			set('translucent', yes(el, 'translucent', true));
+			if (entry.tag === 'searchBar') {
+				set('text', attr(el, 'text'));
+				set('placeholder', attr(el, 'placeholder'));
+				set('prompt', attr(el, 'prompt'));
+				set('cancel', yes(el, 'showsCancelButton', false));
+				set('bookmark', yes(el, 'showsBookmarkButton', false));
+				set('style', attr(el, 'searchBarStyle'));
+				set('backgroundImage', imageValue(el, 'backgroundImage'));
+				const scopes = child(el, 'scopeButtonTitles');
+				if (scopes && yes(el, 'showsScopeBar')) {
+					d.scopes = xml.childrenNamed(scopes, 'string').map(s => xml.textOf({ text: entry.source }, s));
+					set('selected', num(el, 'selectedScopeButtonIndex'));
+				}
+			}
 			break;
+		}
 		default:
 	}
 	const mask = child(el, 'autoresizingMask');

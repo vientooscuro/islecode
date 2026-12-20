@@ -1,0 +1,186 @@
+'use strict';
+// Design-time UIKit controls. These are selectable illustrations, not live pickers or search inputs.
+globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark }) {
+	const systemTitles = {
+		add: '+', edit: 'Edit', done: 'Done', cancel: 'Cancel', save: 'Save', close: '×', play: '▶', pause: 'Ⅱ', stop: '■',
+		refresh: '↻', reply: '↩', undo: '↶', redo: '↷', rewind: '◀◀', fastForward: '▶▶', more: '•••',
+	};
+	const itemTitle = d => d.text ?? (Object.hasOwn(systemTitles, d.systemItem) ? systemTitles[d.systemItem] :
+		d.systemItem?.replace(/([A-Z])/g, ' $1').replace(/^./, first => first.toUpperCase()));
+	const fill = () => isDark() ? '#76768052' : '#7676801f';
+
+	function barItem(item, tint, tab = false, selected = false) {
+		const d = item.draw ?? {};
+		const space = d.systemItem === 'flexibleSpace' || d.systemItem === 'fixedSpace';
+		const style = { color: colorOf(d.tint, tint) };
+		if (space) style.flex = d.systemItem === 'flexibleSpace' ? '1' : `0 0 ${d.width ?? 16}px`;
+		if (d.disabled) style.opacity = '0.45';
+		if (d.hidden) style.display = 'none';
+		if (d.style === 'done') style.fontWeight = '600';
+		const image = asset(selected && d.selectedImage ? d.selectedImage : d, true);
+		const title = space ? '' : itemTitle(d);
+		const badge = d.badge && h('span', { class: 'cv-badge', text: d.badge, style: { backgroundColor: colorOf(d.badgeColor, '#ff3b30') } });
+		const label = (!image || tab) && h('span', { text: title });
+		const content = badge ? h('span', { class: 'cv-badged' }, image ?? label, badge) : image;
+		return h('span', { class: 'cv-v cv-item' + (tab ? ' tab' : ''), style, 'data-managed': 'true', 'data-id': item.id },
+			content, (!badge || image) && label);
+	}
+
+	function navigation(div, item, tint) {
+		if (!item) return;
+		const buttons = (item.children ?? []).filter(button => button.tag === 'barButtonItem');
+		const left = buttons.filter(b => b.draw?.placement?.startsWith('left'));
+		const right = buttons.filter(b => !left.includes(b));
+		const side = group => h('div', { class: 'cv-actions' }, group.map(button => barItem(button, tint)));
+		div.append(side(left), h('span', { class: 'cv-v cv-item nav', 'data-managed': 'true', 'data-id': item.id,
+			text: item.title ?? item.draw?.text ?? '', style: { color: label() } }), side(right));
+	}
+
+	function search(div, d, tint) {
+		div.classList.add('cv-search');
+		if (d.prompt) div.append(h('span', { class: 'cv-prompt', text: d.prompt }));
+		const field = h('span', { class: 'cv-search-field', style: { background: fill() } },
+			h('span', { class: 'cv-glass' }), h('span', { text: d.text || d.placeholder || 'Search', style: { color: d.text ? label() : '#8e8e93' } }),
+			d.bookmark && h('span', { class: 'cv-bookmark', style: { color: tint } }));
+		div.append(h('div', { class: 'cv-search-line' }, field, d.cancel && h('span', { text: 'Cancel', style: { color: tint } })));
+		if (d.scopes?.length) div.append(h('div', { class: 'cv-search-line scopes', style: { background: fill() } },
+			d.scopes.map((title, i) => h('span', { class: 'cv-segment' + (i === (d.selected ?? 0) ? ' active' : ''), text: title }))));
+	}
+
+	function bar(div, node, d) {
+		const tint = colorOf(d.tint, accent());
+		div.classList.add('cv-chrome');
+		const dark = isDark() || d.barStyle === 'black';
+		const background = dark ? '#1c1c1e' : '#f9f9f9';
+		if (!d.bg && d.style !== 'minimal') div.style.backgroundColor = colorOf(d.fill, background + (d.translucent ? 'e6' : ''));
+		div.style.color = dark ? '#fff' : '#000';
+		if (d.bar === 'searchBar') return search(div, d, tint);
+		if (d.bar === 'navigationBar') {
+			div.classList.add('cv-nav');
+			return navigation(div, node.children.filter(item => item.tag === 'navigationItem').at(-1), tint);
+		}
+		div.style.borderTop = '1px solid #8e8e9344';
+		const tab = d.bar === 'tabBar';
+		for (const [index, item] of node.children.filter(item => item.tag === (tab ? 'tabBarItem' : 'barButtonItem')).entries()) {
+			div.append(barItem(item, tab && index > 0 ? '#8e8e93' : tint, tab, index === 0));
+		}
+	}
+
+	function dateParts(d) {
+		const seconds = d.seconds;
+		const instant = seconds === undefined ? new Date() : new Date(Date.UTC(2001, 0, 1) + 1000 * seconds);
+		if (!Number.isFinite(instant.getTime())) return;
+		const interval = Math.max(1, Math.min(30, d.interval ?? 1));
+		instant.setMinutes(Math.floor(instant.getMinutes() / interval) * interval);
+		let locale;
+		if (d.locale && d.locale.length <= 80) {
+			try { locale = Intl.getCanonicalLocales(d.locale.replaceAll('_', '-'))[0]; } catch {}
+		}
+		const format = (options, value = instant) => value.toLocaleString(locale, options);
+		const date = (day, minutes) => {
+			const shifted = new Date(instant);
+			shifted.setDate(shifted.getDate() + day);
+			shifted.setMinutes(shifted.getMinutes() + minutes);
+			return shifted;
+		};
+		const day = d.mode !== 'time' && d.mode !== 'countDownTimer';
+		const time = d.mode !== 'date' && d.mode !== 'countDownTimer';
+		const parts = (index = 0) => {
+			const strings = [];
+			if (day) strings.push(format({ month: 'short', day: 'numeric', year: 'numeric' }, date(index, 0)));
+			if (time) strings.push(format({ hour: 'numeric', minute: '2-digit' }, date(0, interval * index)));
+			if (!day && !time) {
+				const total = (Math.floor((d.duration ?? 0) / 60) + 1440 + index * interval) % 1440;
+				strings.push(`${Math.floor(total / 60)} h`, `${total % 60} min`);
+			}
+			return strings;
+		};
+		return { parts, instant, format, day };
+	}
+
+	function picker(div, data) {
+		div.classList.add('cv-wheel');
+		for (let index = -2; index <= 2; index++) {
+			const style = { opacity: String([1, 0.43, 0.18][Math.abs(index)]) };
+			if (!index) style.background = fill();
+			const cells = data ? data.parts(index).map(text => h('span', { text })) : [h('span', { class: 'cv-wheel-empty' })];
+			div.append(h('div', { style }, cells));
+		}
+	}
+
+	function calendar(div, data, tint) {
+		const { instant, format } = data;
+		const date = new Date(instant);
+		date.setDate(1);
+		const starts = date.getDay();
+		const month = date.getMonth();
+		const grid = h('div', { class: 'cv-calendar' });
+		div.append(h('div', { class: 'cv-month', text: format({ month: 'long', year: 'numeric' }) }), grid);
+		for (let i = 0; i < 7; i++) {
+			const ref = new Date(2023, 0, 1 + i);
+			grid.append(h('span', { class: 'cv-weekday', text: format({ weekday: 'short' }, ref) }));
+		}
+		for (let i = 0; i < starts; i++) grid.append(h('span'));
+		for (let i = 1; i <= 31 && date.getMonth() === month; i++) {
+			const style = i === instant.getDate() ? { background: tint, color: '#fff' } : {};
+			grid.append(h('span', { text: String(i), style }));
+			date.setDate(i + 1);
+		}
+	}
+
+	function paint(div, node, d) {
+		const tint = colorOf(d.tint, accent());
+		div.style.color = label();
+		if (d.bar) return bar(div, node, d);
+		switch (node.tag) {
+			case 'pickerView':
+				picker(div);
+				break;
+			case 'datePicker': {
+				const data = dateParts(d);
+				if (!data) break;
+				if (d.style === 'wheels' || d.mode === 'countDownTimer') picker(div, data);
+				else if (d.style === 'inline' && data.day) {
+					div.classList.add('cv-dates');
+					calendar(div, data, tint);
+					if (data.parts().length > 1) div.append(h('span', { text: data.parts()[1] }));
+				} else {
+					div.classList.add('cv-date');
+					for (const text of data.parts()) div.append(h('span', { text, style: { background: fill() } }));
+				}
+				break;
+			}
+			case 'stepper': {
+				div.classList.add('cv-stepper');
+				div.style.backgroundColor ||= fill();
+				for (const [text, atLimit] of [['−', (d.value ?? 0) <= (d.min ?? 0)], ['+', (d.value ?? 0) >= (d.max ?? 100)]]) {
+					div.append(h('span', { text, style: { opacity: atLimit && !d.wraps ? '0.3' : '1' } }));
+				}
+				break;
+			}
+			case 'activityIndicatorView': {
+				const large = ['large', 'whiteLarge'].includes(d.style);
+				const size = large ? 36 : 20;
+				const color = colorOf(d.color, d.style?.startsWith('white') ? '#fff' : '#8e8e93');
+				const spinner = h('div', { class: 'cv-spinner' + (d.animating ? ' moving' : ''), style: { width: `${size}px`, height: `${size}px` } });
+				for (let i = 0; i < 8; i++) spinner.append(h('span', { style: { background: color, opacity: String((i + 1) / 8), transform: `rotate(${45 * i}deg)` } }));
+				div.append(spinner);
+				break;
+			}
+			case 'visualEffectView': {
+				const dark = /dark/i.test(d.blur) || (!/light/i.test(d.blur) && isDark());
+				div.style.backdropFilter = 'blur(18px) saturate(1.6)';
+				div.style.backgroundColor ||= (dark ? '#202022' : '#f0f0f4') + (/thin/i.test(d.blur) ? '55' : 'b0');
+				break;
+			}
+			case 'wkWebView':
+			case 'webView':
+			case 'mapView':
+			case 'sceneKitView':
+				div.classList.add('cv-ph');
+				div.append(h('span', { text: node.cls }));
+				break;
+		}
+	}
+	return { paint, navigation };
+};

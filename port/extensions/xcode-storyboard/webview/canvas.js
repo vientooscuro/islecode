@@ -119,9 +119,15 @@
 				const style = {};
 				if (run.font) style.font = fontStyle(run.font, 17);
 				if (run.color) style.color = colorOf(run.color, 'inherit');
+				if (run.background) style.backgroundColor = colorOf(run.background);
+				if (run.underline || run.strikethrough) style.textDecorationLine = [run.underline && 'underline', run.strikethrough && 'line-through'].filter(Boolean).join(' ');
+				if (run.kern !== undefined) style.letterSpacing = `${run.kern}px`;
+				if (run.baselineOffset) style.verticalAlign = `${run.baselineOffset}px`;
 				element.append(h('span', { style, text: run.text }));
 			}
 		}
+
+		const controls = globalThis.StoryboardControls({ h, asset, colorOf, accent: TINT, label: LABEL, isDark: () => dark });
 
 		function paintContent(div, node, d, w, hgt) {
 			const text = h('div', { class: 'cv-t' });
@@ -201,25 +207,46 @@
 					break;
 				}
 				case 'switch': {
+					if (d.style === 'checkbox') {
+						const box = h('span', { text: d.on ? '✓' : '', style: { backgroundColor: d.on ? colorOf(d.onTint, TINT()) : 'transparent' } });
+						div.classList.add('cv-check');
+						div.style.color = LABEL();
+						div.append(box, h('span', { text: d.text }));
+						break;
+					}
 					div.style.width = '51px';
 					div.style.height = '31px';
 					div.style.borderRadius = '16px';
-					div.style.background = d.on ? '#34c759' : dark ? '#39393d' : '#e9e9ea';
-					div.append(h('div', { class: 'cv-thumb', style: { ...rect(d.on ? 22 : 2, 2, 27, 27) } }));
+					div.style.background = d.on ? colorOf(d.onTint, '#34c759') : dark ? '#39393d' : '#e9e9ea';
+					div.append(h('div', { class: 'cv-thumb', style: { ...rect(d.on ? 22 : 2, 2, 27, 27), background: colorOf(d.thumbTint, '#fff') } }));
 					break;
 				}
 				case 'slider': {
 					const min = d.min ?? 0, max = d.max ?? 1, fraction = Math.max(0, Math.min(1, ((d.value ?? 0) - min) / (max - min || 1)));
 					const top = `${hgt / 2 - 1}px`;
-					const width = `${fraction * 100}%`;
-					div.append(h('div', { class: 'cv-track', style: { top } }),
-						h('div', { class: 'cv-track', style: { width, top, background: TINT() } }),
-						h('div', { class: 'cv-thumb', style: rect(w * fraction - 14, hgt / 2 - 14, 28, 28) }));
+					const before = d.minimumImage && asset(d.minimumImage, true);
+					const after = d.maximumImage && asset(d.maximumImage, true);
+					const start = before ? 28 : 0;
+					const length = Math.max(1, w - start - (after ? 28 : 0));
+					const thumb = Math.min(28, length);
+					const offset = start + (length - thumb) * fraction;
+					div.style.color = colorOf(d.tint, TINT());
+					for (const [image, left] of [[before, 0], [after, w - 21]]) {
+						if (!image) continue;
+						Object.assign(image.style, { position: 'absolute', ...rect(left, (hgt - 21) / 2, 21, 21) });
+						div.append(image);
+					}
+					const track = { top, left: `${start}px` };
+					div.append(h('div', { class: 'cv-track', style: { ...track, width: `${length}px`, background: colorOf(d.trackTint) } }),
+						h('div', { class: 'cv-track', style: { ...track, width: `${offset + thumb / 2 - start}px`, background: colorOf(d.progressTint, div.style.color) } }),
+						h('div', { class: 'cv-thumb', style: { ...rect(offset, (hgt - thumb) / 2, thumb, thumb), background: colorOf(d.thumbTint, '#fff') } }));
 					break;
 				}
 				case 'progressView': {
-					div.append(h('div', { class: 'cv-track progress' }),
-						h('div', { class: 'cv-track progress', style: { width: `${(d.value ?? 0) * 100}%`, background: TINT() } }));
+					const progress = Math.max(0, Math.min(d.value ?? 0, 1));
+					const tint = colorOf(d.progressTint, colorOf(d.tint, TINT()));
+					div.append(h('div', { class: 'cv-track progress', style: { background: colorOf(d.trackTint) } }, d.trackImage && asset(d.trackImage, false)),
+						h('div', { class: 'cv-track progress', style: { width: `${progress * 100}%`, background: tint } }, d.progressImage && asset(d.progressImage, false)));
 					break;
 				}
 				case 'segmentedControl': {
@@ -254,7 +281,7 @@
 					div.style.justifyContent = 'center';
 					div.style.alignItems = 'center';
 					div.style.gap = '9px';
-					for (let i = 0; i < Math.min(d.pages ?? 3, 30); i++) div.append(h('div', { class: 'cv-page', style: { background: i === (d.page ?? 0) ? LABEL() : '#8e8e9388' } }));
+					for (let i = 0; i < Math.min(d.pages ?? 3, 30); i++) div.append(h('div', { class: 'cv-page', style: { background: i === (d.page ?? 0) ? colorOf(d.activeTint, LABEL()) : colorOf(d.pageTint, '#8e8e9388') } }));
 					break;
 				}
 				case 'imageView': {
@@ -268,14 +295,7 @@
 					break;
 				}
 				default:
-					if (d.bar) {
-						div.style.background = dark ? '#1c1c1ecc' : '#f9f9f9cc';
-						div.style.borderBottom = d.bar === 'navigationBar' ? '1px solid #8e8e9344' : '';
-						div.style.borderTop = d.bar === 'tabBar' ? '1px solid #8e8e9344' : '';
-					} else if (['wkWebView', 'mapView', 'datePicker', 'pickerView', 'webView', 'sceneKitView', 'stepper', 'activityIndicatorView', 'visualEffectView'].includes(node.tag)) {
-						div.classList.add('cv-ph');
-						div.append(h('span', { text: node.cls }));
-					}
+					controls.paint(div, node, d);
 			}
 		}
 
@@ -388,12 +408,14 @@
 				}
 				if (mode === 'approx' && insets.nav) {
 					const item = body?.children.find(node => node.tag === 'navigationItem');
-					screen.append(h('div', { class: 'cv-navbar', text: item?.title, style: {
+					const bar = h('div', { class: 'cv-navbar cv-nav', style: {
 						height: `${insets.nav}px`, top: `${insets.top - insets.nav}px`, color: LABEL(),
-					} }));
+					} });
+					controls.navigation(bar, item, TINT());
+					screen.append(bar);
 				}
 				const nav = scene.objects.find(o => o.kind === 'controller' && /navigationController|tabBarController|splitViewController/.test(o.tag));
-				if (nav) screen.append(h('div', { class: 'cv-v cv-ph', style: { inset: '0' } }, h('span', { text: nav.name })));
+				if (nav) screen.append(h('div', { class: 'cv-controller' }, h('span', { text: nav.name })));
 			}
 		}
 
