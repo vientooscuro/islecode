@@ -135,12 +135,16 @@ pub struct InputView {
     text: Rc<RefCell<InputText>>,
 }
 
+/// Ordered, disjoint byte ranges in the unwrapped UTF-8 value.
+pub(super) type InputColors = Rc<Vec<(Range<usize>, Rgba)>>;
+
 #[derive(PartialEq)]
 struct ShapeKey {
     display: String,
     font: Font,
     font_size: Pixels,
     text_color: Rgba,
+    colors: Option<InputColors>,
     marked: Option<Range<usize>>,
     wrap_width: Option<Pixels>,
 }
@@ -1077,6 +1081,11 @@ impl Workbench {
 
     /// The input element: the value (or placeholder) with its selection, marked text and caret.
     pub(super) fn input_text(&self, id: InputId, look: InputLook, cx: &mut Context<Self>) -> impl IntoElement {
+        self.colored_input_text(id, look, None, cx)
+    }
+
+    pub(super) fn colored_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = colors.filter(|colors| !look.password && !colors.is_empty());
         let (value, selected_range, caret_char) = match self.input_box(id) {
             Some(input) => (input.value.as_str(), input.selected_range(), input.selection.1),
             None => ("", 0..0, 0),
@@ -1205,6 +1214,7 @@ impl Workbench {
                                 && key.font == font
                                 && key.font_size == font_size
                                 && key.text_color == text_color
+                                && key.colors == colors
                                 && key.marked == marked
                                 && key.wrap_width == wrap_width
                         });
@@ -1237,6 +1247,19 @@ impl Workbench {
                                             runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
                                             runs.push(plain(byte_end - marked.end));
                                         }
+                                        _ if let Some(colors) = &colors => {
+                                            let mut cursor = byte_start;
+                                            let first = colors.partition_point(|(range, _)| range.end <= byte_start);
+                                            for (range, color) in colors[first..].iter().take_while(|(range, _)| range.start < byte_end) {
+                                                let from = range.start.max(byte_start);
+                                                if cursor < from {
+                                                    runs.push(plain(from - cursor));
+                                                }
+                                                cursor = range.end.min(byte_end);
+                                                runs.push(TextRun { color: (*color).into(), ..plain(cursor - from) });
+                                            }
+                                            runs.push(plain(byte_end - cursor));
+                                        }
                                         _ => runs.push(plain(line_text.len())),
                                     }
                                     runs.retain(|run| run.len > 0);
@@ -1251,7 +1274,7 @@ impl Workbench {
                                     char_start += line_text.chars().count() + usize::from(line_ends);
                                 }
                             }
-                            text.cache_key = Some(ShapeKey { display, font, font_size, text_color, marked, wrap_width });
+                            text.cache_key = Some(ShapeKey { display, font, font_size, text_color, colors, marked, wrap_width });
                             text.lines = lines;
                             text.content_width = content_width;
                         }
