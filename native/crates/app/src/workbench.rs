@@ -46,6 +46,7 @@ mod debug_dynamic;
 pub(crate) mod debug_service;
 pub(crate) mod debug_task_runner;
 mod debug_view;
+mod debug_variables;
 mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;

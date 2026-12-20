@@ -22,6 +22,8 @@ use super::view_locations::{EXPLORER_CONTAINER, SCM_CONTAINER, SEARCH_CONTAINER,
 use super::view_visibility::container_storage_id;
 use crate::split_view::{SashState, SplitView, View};
 
+const XCODE_PROCESS: &str = "rscode.xcode.process";
+
 /// `--vscode-workbench-paneHeaderHeight` of the modern layout.
 pub const HEADER_SIZE: f32 = 28.;
 /// paneview.ts: a vertical pane's default `minimumBodySize`.
@@ -411,7 +413,7 @@ impl Workbench {
         self.limit_scm_repositories_pane();
         self.layout_container(PaneContainer::Search, height, vec![(SEARCH_VIEW, false)], cx);
         let mut debug = self.debug_views();
-        debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
+        debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, id != XCODE_PROCESS)));
         let created = self.layout_container(PaneContainer::Debug, height, debug, cx);
         self.limit_breakpoints_pane();
         // breakpointsView.ts `layoutBody` sets the pane's limits in the first layout, before `restoreViewSizes`.
@@ -485,6 +487,9 @@ impl Workbench {
         let storage_key = |id: &'static str| if selector && id == super::islands::XCODE_VIEW { FILE_VIEW } else { id };
         let order = |id| global_state.iter().find(|view| view["id"] == storage_key(id)).and_then(|view| view["order"].as_f64());
         descriptors.sort_by(|a, b| order(a.0).unwrap_or(f64::MAX).total_cmp(&order(b.0).unwrap_or(f64::MAX)));
+        if container == PaneContainer::Debug && !horizontal {
+            descriptors.sort_by_key(|(id, _)| *id != XCODE_PROCESS);
+        }
         let bottom_gap = self.pane_view_bottom_gap(container);
         let panes = self.panes_mut(container);
         panes.stored_sizes.clear();
@@ -498,7 +503,11 @@ impl Workbench {
             let primary = selector && id == super::islands::XCODE_VIEW;
             pane_states.push((id, primary || !state["collapsed"].as_bool().unwrap_or(collapsed_by_default), size));
         }
-        panes.view = Some(PaneView::new(height, bottom_gap, &pane_states, horizontal));
+        let mut view = PaneView::new(height, bottom_gap, &pane_states, horizontal);
+        if container == PaneContainer::Debug && !horizontal && view.ids().first() == Some(&XCODE_PROCESS) {
+            view.set_body_limits(0, 180., 218.);
+        }
+        panes.view = Some(view);
         true
     }
 
@@ -1052,6 +1061,20 @@ mod tests {
     use super::*;
 
     const EXPLORER: [(&str, bool, Option<f32>); 3] = [(FILE_VIEW, true, None), (OUTLINE_VIEW, false, None), (TIMELINE_VIEW, false, None)];
+
+    #[gpui::test]
+    fn xcode_process_pane_precedes_the_call_stack_and_keeps_room_for_threads(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            let container = PaneContainer::Debug;
+            workbench.layout_panes(container, 860., vec![(CALL_STACK_VIEW, false), (XCODE_PROCESS, false), (BREAKPOINTS_VIEW, false)], false, cx);
+            let panes = workbench.panes(container).view.as_ref().unwrap();
+            assert_eq!(panes.ids(), [XCODE_PROCESS, CALL_STACK_VIEW, BREAKPOINTS_VIEW]);
+            assert!(panes.is_expanded(0));
+            assert!((180.0..=218.0).contains(&(panes.sizes()[0] - HEADER_SIZE)));
+            assert!(panes.sizes()[1] > 200.);
+        });
+    }
 
     #[test]
     fn body_limits_clamp_the_pane_and_the_others_take_the_change() {

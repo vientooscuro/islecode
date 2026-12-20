@@ -103,6 +103,15 @@ impl Workbench {
                 div()
                     .flex()
                     .items_center()
+                    .when(workbench.xcode_can_split(), |actions| {
+                        actions.child(workbench.debug_chip("isle-show-variables", "Variables", !workbench.debug_view.variables.console_only, cx, |wb, _, _| {
+                            wb.debug_view.variables.console_only ^= true;
+                        })).when(workbench.debug.focus.frame.is_some(), |actions| {
+                            actions.child(workbench.debug_chip("isle-show-raw", "Raw", false, cx, |wb, window, cx| {
+                                wb.evaluate_in_repl("frame variable -R".into(), window, cx);
+                            }))
+                        })
+                    })
                     .when(workbench.view_filter_in_header(REPL_VIEW_ID), |actions| actions.child(workbench.debug_console_filter_box(window, cx)))
                     .child(workbench.action_bar_item(REPL_VIEW_ID, "find", find, cx).debug_selector(|| "repl-title-find".into()))
                     .when(workbench.repl_sessions().len() > 1, |actions| actions.child(workbench.action_bar_item(REPL_VIEW_ID, "session", workbench.repl_session_select(cx), cx)))
@@ -511,7 +520,9 @@ impl Workbench {
             }));
         let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
+        let is_lldb = self.xcode_session() && shown == self.debug.focus.session;
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
+        let prompt_width = if is_lldb { 58. } else { 20. };
         let input_height = line_height + 8.;
         let input = div()
             .relative()
@@ -522,10 +533,10 @@ impl Workbench {
             .border_t_1()
             .border_color(self.color("panel.border"))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
-            .child(self.icon("chevron-right", 20., 16., prompt_color))
+            .when(is_lldb, |row| row.child(div().w(px(prompt_width)).pl(px(7.)).flex_none().text_color(self.foreground_or("testing.iconPassed")).child("(lldb)")))
+            .when(!is_lldb, |row| row.child(self.icon("chevron-right", 20., 16., prompt_color)))
             .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
-            // The chevron is 20px wide.
-            .children(self.repl_suggest_widget(20., input_height, window, cx));
+            .children(self.repl_suggest_widget(prompt_width, input_height, window, cx));
         let console = div()
             .flex_1()
             .min_h_0()
@@ -537,13 +548,14 @@ impl Workbench {
             .line_height(px(line_height))
             .child(tree)
             .child(input);
-        div()
+        let body = div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .children((!self.view_filter_in_header(REPL_VIEW_ID)).then(|| self.debug_console_filter_box(window, cx)))
-            .child(console)
+            .child(console);
+        if is_lldb { self.xcode_console_body(body, window, cx) } else { body }
     }
 
     /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a
@@ -630,7 +642,11 @@ impl Workbench {
                 let input = crate::debug::ansi::truncate_long_lines(input, crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
                 let styled = self.repl_input_label(&input);
                 let selection = self.selectable_text(REPL_TEXTS, styled.layout(), input.into_owned().into(), "\n");
-                let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(div().relative().child(selection).child(styled));
+                let is_lldb = self.xcode_session() && Some(repl_element_session(element)) == self.debug.focus.session.as_deref();
+                let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(line_height))
+                    .when(is_lldb, |row| row.text_color(self.foreground_or("testing.iconPassed")).child(div().flex_none().pr(px(7.)).child("(lldb)")))
+                    .when(!is_lldb, |row| row.child(self.icon("arrow-small-right", 16., 16., icon)))
+                    .child(div().relative().child(selection).child(styled));
                 let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
                     let shown = Variable { name: String::new(), ..result.clone() };

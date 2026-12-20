@@ -25,7 +25,43 @@ pub(super) enum VariableMenuRow {
     WatchVariable { session: String, parent_reference: i64, variable: Variable },
 }
 
+const LLDB_PRINT: &str = "islecode.debug.printDescription";
+const LLDB_RAW: &str = "islecode.debug.rawValue";
+
+/// An adapter's evaluateName may be an arbitrary expression. Forward only plain paths to LLDB commands.
+fn lldb_path(variable: &Variable) -> Option<&str> {
+    let name = variable.evaluate_name.as_deref().filter(|name| !name.is_empty()).unwrap_or(&variable.name);
+    if name.is_empty() || name.len() > 1024 {
+        return None;
+    }
+    for field in name.split('.') {
+        let mut parts = field.split('[');
+        let mut identifier = parts.next()?.bytes();
+        if !matches!(identifier.next()?, b'a'..=b'z' | b'A'..=b'Z' | b'_')
+            || !identifier.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return None;
+        }
+        for index in parts {
+            let number = index.strip_suffix(']')?;
+            if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+        }
+    }
+    Some(name)
+}
+
 impl Workbench {
+    fn lldb_menu_path(&self) -> Option<&str> {
+        let Editing::Variable { session, parent_reference, name, .. } = self.debug_view.menu_variable.as_ref()? else { return None };
+        if self.debug.focus.session.as_ref() != Some(session) || self.debug.focus.frame.is_none() || !self.xcode_session() {
+            return None;
+        }
+        let variable = self.debug.children.get(&(session.clone(), *parent_reference))?.iter().find(|child| child.name == *name)?;
+        lldb_path(variable)
+    }
+
     /// variablesView.ts `openContextMenuForVariableTreeElement` and watchExpressionsView.ts `onContextMenu`: a session
     /// that `supportsDataBreakpoints` answers `dataBreakpointInfo` first, which sets the Break on Value items' keys.
     pub(super) fn show_variable_menu(&mut self, row: VariableMenuRow, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -64,7 +100,16 @@ impl Workbench {
             insert_data_breakpoint_keys(info, &mut context);
         }
         let (menu, args) = self.variable_menu_context(row, &mut context);
-        let actions = menu_group_actions(&self.menus, menu, &context, |group| group != "inline");
+        let mut actions = menu_group_actions(&self.menus, menu, &context, |group| group != "inline");
+        if self.lldb_menu_path().is_some() {
+            use crate::menus::MenuAction;
+            if !actions.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+            for (id, title) in [(LLDB_PRINT, "Print Description"), (LLDB_RAW, "Show Raw Value")] {
+                actions.push(MenuAction::Command { id: id.into(), title: title.into(), enabled: true, checked: false, alt: None });
+            }
+        }
         self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
     }
 
@@ -261,6 +306,7 @@ impl Workbench {
             }
             _ => return,
         };
+        let revision = self.debug_view.variables.revision;
         let reply = self.dap_request(&session_id, command, arguments);
         cx.spawn_in(window, async move |workbench, cx| {
             let result = answer(reply).await;
@@ -269,10 +315,14 @@ impl Workbench {
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if revision != workbench.debug_view.variables.revision {
+                    return;
+                }
                 match (result, edited) {
                     (Ok(body), Some((key, name))) => {
                         if let Some(variable) = workbench.debug.children.get_mut(&key).and_then(|children| children.iter_mut().find(|child| child.name == name)) {
                             apply_set_response(variable, &body);
+                            workbench.index_variables();
                         }
                     }
                     (Ok(_), None) => {}
@@ -288,6 +338,17 @@ impl Workbench {
     }
 
     pub(super) fn register_variable_menu_commands(&mut self) {
+        for (id, command) in [(LLDB_PRINT, "po"), (LLDB_RAW, "frame variable -R --")] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                if let Some(path) = workbench.lldb_menu_path() {
+                    let expression = format!("{command} {path}");
+                    workbench.debug_console.selected_session = None;
+                    workbench.open_debug_console(false, window, cx);
+                    workbench.evaluate_in_repl(expression, window, cx);
+                }
+                Outcome::done()
+            });
+        }
         // variablesView.ts SET_VARIABLE_ID on `variableInternalContext`, the row the menu opened on; debugCommands.ts
         // `debug.setVariable` (Enter) on the Variables view's focused variable.
         self.commands.register("debug.setVariable", |workbench, args, window, cx| {
@@ -471,6 +532,16 @@ pub(super) mod tests {
 
     fn variable(name: &str, value: &str, evaluate_name: Option<&str>) -> Variable {
         Variable { name: name.into(), value: value.into(), evaluate_name: evaluate_name.map(str::to_owned), ..Variable::default() }
+    }
+
+    #[test]
+    fn isle_variables_limit_lldb_commands_to_plain_paths() {
+        for path in ["user", "_root.list[2].name", "array[0][1]"] {
+            assert_eq!(lldb_path(&variable("a", "1", Some(path))), Some(path));
+        }
+        for input in ["-o", ".name", "a..b", "a[", "a[-1]", "getValue()", "a\nquit", "a[b]", "a[2]b"] {
+            assert_eq!(lldb_path(&variable("a", "1", Some(input))), None);
+        }
     }
 
     /// debug.contribution.ts's `DebugVariablesContext`, `DebugHoverContext` and `DebugWatchContext` items over

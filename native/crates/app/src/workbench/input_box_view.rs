@@ -57,6 +57,7 @@ pub enum InputId {
     IconSelectSearch,
     CommentsFilter,
     DebugConsoleFilter,
+    VariableFilter,
     TestingFilter,
     PullRequestsSearch,
     CommitMessage,
@@ -73,7 +74,7 @@ impl InputId {
     }
 }
 
-const INPUTS: [InputId; 39] = [
+const INPUTS: [InputId; 40] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -104,6 +105,7 @@ const INPUTS: [InputId; 39] = [
     InputId::IconSelectSearch,
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
+    InputId::VariableFilter,
     InputId::TestingFilter,
     InputId::PullRequestsSearch,
     InputId::CommitMessage,
@@ -391,6 +393,7 @@ impl Workbench {
             InputId::CommitMessage => &self.commit.message_view,
             InputId::Git(field) => &self.git.field(field).view,
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
+            InputId::VariableFilter => &self.debug_view.variables.filter_view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
             InputId::NotebookFind => &self.notebook_views.find.find_view,
@@ -437,6 +440,7 @@ impl Workbench {
             InputId::CommitMessage => &mut self.commit.message_view,
             InputId::Git(field) => &mut self.git.field_mut(field).view,
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
+            InputId::VariableFilter => &mut self.debug_view.variables.filter_view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
             InputId::NotebookFind => &mut self.notebook_views.find.find_view,
@@ -483,6 +487,7 @@ impl Workbench {
             InputId::CommitMessage => &self.commit.message_focus,
             InputId::Git(field) => &self.git.field(field).focus,
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
+            InputId::VariableFilter => &self.debug_view.variables.filter_focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
             InputId::NotebookFind => &self.notebook_views.find.find_focus,
@@ -526,6 +531,7 @@ impl Workbench {
             InputId::CommitMessage => Some(&self.commit.message),
             InputId::Git(field) => Some(&self.git.field(field).input),
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
+            InputId::VariableFilter => Some(&self.debug_view.variables.filter),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
             InputId::NotebookFind => Some(&self.notebook_views.find.find_input),
@@ -671,6 +677,10 @@ impl Workbench {
             }
             InputId::Git(field) => {
                 self.edit_git_field(field, edit, cx);
+                Outcome::done()
+            }
+            InputId::VariableFilter => {
+                self.edit_variable_filter(edit, cx);
                 Outcome::done()
             }
             InputId::DebugConsoleFilter => {
@@ -1106,6 +1116,7 @@ impl Workbench {
                 InputId::CommitMessage => "commit-message-text".into(),
                 InputId::Git(field) => ("git-window-text", field as usize).into(),
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
+                InputId::VariableFilter => "isle-variable-filter-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),
                 InputId::NotebookFind => "notebook-find-text".into(),

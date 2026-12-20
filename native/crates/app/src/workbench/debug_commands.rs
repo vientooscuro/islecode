@@ -191,10 +191,14 @@ impl Workbench {
             workbench.show_debug_view(cx);
             Outcome::done()
         });
-        self.commands.register("workbench.debug.viewlet.action.addWatchExpression", |workbench, _, _, cx| {
-            workbench.debug_view.editing = Some(super::debug_view::Editing::NewWatch);
-            workbench.debug_view.input = crate::input_box::InputBox::default();
-            workbench.show_debug_view(cx);
+        self.commands.register("workbench.debug.viewlet.action.addWatchExpression", |workbench, _, window, cx| {
+            if workbench.xcode_split() {
+                workbench.start_debug_view_edit(super::debug_view::Editing::NewWatch, window, cx);
+            } else {
+                workbench.debug_view.editing = Some(super::debug_view::Editing::NewWatch);
+                workbench.debug_view.input = crate::input_box::InputBox::default();
+                workbench.show_debug_view(cx);
+            }
             Outcome::done()
         });
         self.commands.register("workbench.debug.viewlet.action.removeAllWatchExpressions", |workbench, _, window, cx| {
@@ -307,6 +311,7 @@ impl Workbench {
         self.debug.focus.frame = None;
         self.debug.scopes.clear();
         self.debug.children.clear();
+        self.debug_view.variables.clear_rows();
         self.update_debug_inline_values(cx);
         cx.notify();
         Outcome::Pending(reply)
