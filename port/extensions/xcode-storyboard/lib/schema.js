@@ -634,7 +634,9 @@ const CLASSES = {
 	]),
 	tapGestureRecognizer: gesture('Tap Gesture', 'UITapGestureRecognizer', [int('numberOfTapsRequired', 'Taps', { min: 1, def: 1 }), touches]),
 	panGestureRecognizer: gesture('Pan Gesture', 'UIPanGestureRecognizer', pan),
-	screenEdgePanGestureRecognizer: gesture('Screen Edge Pan Gesture', 'UIScreenEdgePanGestureRecognizer', pan),
+	screenEdgePanGestureRecognizer: gesture('Screen Edge Pan Gesture', 'UIScreenEdgePanGestureRecognizer', [
+		...pan, ...['Top', 'Bottom', 'Left', 'Right'].map(side => bool('edge' + side, side + ' Edge', { attr: side.toLowerCase(), path: [['rectEdge', 'edges']] })),
+	]),
 	swipeGestureRecognizer: gesture('Swipe Gesture', 'UISwipeGestureRecognizer', [choice('direction', 'Direction', E('right', 'left', 'up', 'down')), touches]),
 	pinchGestureRecognizer: gesture('Pinch Gesture', 'UIPinchGestureRecognizer', [num('scale', 'Scale', { min: 0, def: 1 })]),
 	rotationGestureRecognizer: gesture('Rotation Gesture', 'UIRotationGestureRecognizer', [num('rotation', 'Rotation (Radians)', { def: 0 })]),

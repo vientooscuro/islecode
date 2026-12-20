@@ -291,6 +291,21 @@ test.skipIf(!hasIbtool)('ibtool keeps an explicit initial scene and a storyboard
 	expect(reopened.scenes).toHaveLength(2);
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool keeps simulated bars separate from navigation bars and a gesture edge mask', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const gesture = addObject(openDocument(text), 'Hvw-01-abc', 'screenEdgePanGestureRecognizer');
+	text = applyEdits(text, gesture.edits);
+	await roundTrip('storyboard', text, {
+		'Nv1-aB-c2d': { simulatedStatusBar: 'darkContent', simulatedTopBar: 'none', simulatedBottomBar: 'toolbar', simulatedBottomBarStyle: 'black' },
+		'Hom-e1-vc1': {
+			simulatedStatusBar: 'lightContent', simulatedTopBar: 'navigationBar', simulatedTopBarStyle: 'black',
+			simulatedTopBarPrompted: false, simulatedTopBarTranslucent: false, simulatedBottomBar: 'tabBar', simulatedBottomBarTranslucent: false,
+		},
+		'Det-a1-vc2': { simulatedStatusBar: 'none', simulatedTopBar: 'inferred', simulatedBottomBar: 'none' },
+		[gesture.id]: { edgeLeft: true, edgeTop: true, edgeRight: true, edgeBottom: true },
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains a controller freeform size and accepts the switch back to inferred', async () => {
 	const source = newStoryboard();
 	const doc = openDocument(source);
