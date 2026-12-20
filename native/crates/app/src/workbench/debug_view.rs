@@ -915,7 +915,7 @@ impl Workbench {
                         }));
                     rows.push((row.into_any_element(), frame_depth, focused));
                 }
-                if thread.stopped && thread.total_frames.is_some() {
+                if thread.stopped && thread.total_frames.is_some_and(|total| total > thread.frames.len() as u64) {
                     let (session_id, thread_id) = (session.id.clone(), thread.id);
                     let row = self
                         .debug_row(format!("more/{}/{}", session.id, thread.id), frame_depth, None, false, list_focused, cx)

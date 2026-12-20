@@ -37,6 +37,7 @@ enum Debuggee {
 }
 
 /// debugStorage.ts `DEBUG_CHOSEN_ENVIRONMENTS_KEY`, and debugConfigurationManager.ts's selected launch.
+pub(super) const STACK_PAGE_SIZE: usize = 20;
 const CHOSEN_ENVIRONMENTS_KEY: &str = "debug.chosenenvironment";
 const SELECTED_CONFIG_KEY: &str = "debug.selectedconfigname";
 const SELECTED_ROOT_KEY: &str = "debug.selectedroot";
@@ -901,6 +902,7 @@ impl Workbench {
         if let Some(session) = self.debug.session_mut(&session_id) {
             session.repl_references_from = session::next_repl_id();
         }
+        self.debug_view.variables.formats.begin_stop(&session_id);
         let symbolic = symbolic::Hit::begin(&mut self.debug, &session_id, &body);
         self.remove_run_to_cursor_breakpoint(cx);
         // Sent at once with `hitBreakpointIds`, as the dependent breakpoints may take a moment to set.
@@ -938,7 +940,7 @@ impl Workbench {
                     if let Some(hit) = &symbolic && !hit.current(workbench.debug.session(&session_id)?) {
                         return None;
                     }
-                    Some(workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": 20 })))
+                    Some(workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": STACK_PAGE_SIZE })))
                 });
                 let Ok(Some(reply)) = reply else { return };
                 let frames = answer(reply).await.unwrap_or_default();
@@ -1002,7 +1004,7 @@ impl Workbench {
     /// callStackView.ts "Load More Stack Frames": the next 20 frames after those fetched.
     pub(crate) fn fetch_more_frames(&mut self, session_id: &str, thread_id: i64, cx: &mut Context<Self>) {
         let Some(start) = self.debug.session(session_id).and_then(|session| session.thread(thread_id)).map(|thread| thread.frames.len()) else { return };
-        let reply = self.dap_request(session_id, "stackTrace", json!({ "threadId": thread_id, "startFrame": start, "levels": 20 }));
+        let reply = self.dap_request(session_id, "stackTrace", json!({ "threadId": thread_id, "startFrame": start, "levels": STACK_PAGE_SIZE }));
         let session_id = session_id.to_owned();
         cx.spawn(async move |this, cx| {
             let Ok(body) = answer(reply).await else { return };
@@ -1013,7 +1015,7 @@ impl Workbench {
                 let Some(thread) = workbench.debug.session_mut(&session_id).and_then(|session| session.thread_mut(thread_id)) else { return };
                 let more = std::mem::replace(&mut thread.frames, fetched);
                 thread.frames.extend(more);
-                thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize > thread.frames.len());
+                thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize >= thread.frames.len());
                 cx.notify();
             });
         })
@@ -1043,7 +1045,7 @@ impl Workbench {
                 instruction_pointer_reference: frame["instructionPointerReference"].as_str().map(str::to_owned),
             })
             .collect();
-        thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize > thread.frames.len());
+        thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize >= thread.frames.len());
     }
 
     /// The focus after a stop: the focused session or none focused takes the stopped thread
@@ -1218,11 +1220,12 @@ impl Workbench {
         let watches = self.debug.model.watch_expressions.clone();
         self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
         self.index_watch_expressions();
-        if !watches.is_empty() && self.islands_variable_menu() {
+        let track_watches = !watches.is_empty() && self.islands_variable_menu();
+        if track_watches {
             if !self.workspace_trust.is_trusted() || self.debug_view.variables.evaluations.blocked() {
                 return;
             }
-            self.debug_view.variables.evaluations.sent = true;
+            self.debug_view.variables.evaluations.sent(watches.len());
         }
         for watch in watches {
             let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
@@ -1234,8 +1237,13 @@ impl Workbench {
                     evaluate_lazy(&this, cx, &session_id, &mut value).await;
                 }
                 let _ = on_workbench(&this, cx, |workbench, window, cx| {
-                    if revision != workbench.debug_view.variables.revision
-                        || !workbench.debug.model.watch_expressions.iter().any(|expression| expression.id == watch.id && expression.name == value.name)
+                    if revision != workbench.debug_view.variables.revision {
+                        return;
+                    }
+                    if track_watches {
+                        workbench.debug_view.variables.evaluations.answered();
+                    }
+                    if !workbench.debug.model.watch_expressions.iter().any(|expression| expression.id == watch.id && expression.name == value.name)
                     {
                         return;
                     }

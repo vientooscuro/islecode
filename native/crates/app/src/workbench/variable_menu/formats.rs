@@ -17,6 +17,7 @@ struct Identity {
     thread: Option<i64>,
     function: String,
     caller_depth: Option<u64>,
+    temporary: bool,
     source: String,
     path: String,
     ty: Option<String>,
@@ -39,6 +40,9 @@ impl Identity {
             thread: wb.debug.focus.thread,
             function: frame.map(|frame| frame.name.clone()).unwrap_or_else(|| wb.debug.focus.frame.unwrap_or_default().to_string()),
             caller_depth: current.map(|(_, depth)| depth),
+            temporary: thread.is_some_and(|thread| {
+                thread.total_frames.is_none() && thread.frames.len() >= super::super::debug_service::STACK_PAGE_SIZE
+            }),
             source: frame.and_then(|frame| frame.path().or_else(|| frame.source["name"].as_str())).unwrap_or_default().to_owned(),
             path,
             ty: variable.type_name.clone(),
@@ -73,6 +77,15 @@ impl Formats {
         });
         self.rendered.retain(|key, _| keep(key));
         self.pending.retain(|key, _| keep(key));
+    }
+
+    // An adapter that omits totalFrames may return the same prefix for distinct recursive
+    // calls. Such formats are safe only during this stop, even when frame ids are reused.
+    pub(in crate::workbench) fn begin_stop(&mut self, session: &str) {
+        self.choices.retain(|_, choices| {
+            choices.retain(|(id, _)| !id.temporary || id.session != session);
+            !choices.is_empty()
+        });
     }
 
     pub(in crate::workbench) fn end_session(&mut self, session: &str) {
@@ -218,12 +231,17 @@ impl Workbench {
             command.push_str(&request.path);
             formats.pending.insert(request.key.clone(), ticket);
         }
-        self.debug_view.variables.evaluations.sent = true;
+        let revision = self.debug_view.variables.revision;
+        self.debug_view.variables.evaluations.sent(1);
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": command, "frameId": frame, "context": "repl" }));
         cx.spawn_in(window, async move |wb, cx| {
             let response = answer(reply).await;
             let values = response.as_ref().ok().and_then(|body| body["result"].as_str()).map(dump_values).unwrap_or_default();
             let _ = wb.update_in(cx, |wb, _, cx| {
+                if revision != wb.debug_view.variables.revision {
+                    return;
+                }
+                wb.debug_view.variables.evaluations.answered();
                 let mut changed = false;
                 let writable = wb.can_format_variables();
                 for request in group {

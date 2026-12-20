@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Role, SharedString, Window, div, prelude::*, px, relative};
 use serde_json::Value;
@@ -56,17 +57,36 @@ impl SortBy {
     }
 }
 
-/// Some adapters invalidate variables on every evaluate. Permit one automatic refresh, then
-/// wait for an explicit action or a new stop. Scopes and children still refresh on every event.
+/// An adapter can invalidate variables during or immediately after every evaluate. Allow one
+/// retry per burst. Independent changes after a quiet interval start a fresh watch evaluation.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Evaluations {
-    pub sent: bool,
+    pending: usize,
+    quiet_since: Option<Instant>,
     echoes: u8,
 }
 
 impl Evaluations {
+    pub(super) fn sent(&mut self, count: usize) {
+        self.pending += count;
+        self.quiet_since = None;
+    }
+
+    pub(super) fn answered(&mut self) {
+        if self.pending > 0 {
+            self.pending -= 1;
+            if self.pending == 0 {
+                self.quiet_since = Some(Instant::now());
+            }
+        }
+    }
+
     pub(super) fn invalidated(self) -> Self {
-        Self { sent: false, echoes: self.echoes.saturating_add(u8::from(self.sent)) }
+        if self.pending == 0 && self.quiet_since.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            return Self::default();
+        }
+        let echoes = self.echoes.saturating_add(1);
+        Self { pending: 0, quiet_since: (echoes >= 2).then(Instant::now), echoes }
     }
 
     pub(super) fn blocked(&self) -> bool {
@@ -255,12 +275,11 @@ impl Workbench {
 
     /// Only an explicit filter/sort, a changed expansion or an adapter response can change this projection.
     pub(super) fn index_variables(&mut self) {
-        let xcode = self.visual_debug_session();
-        let islands = xcode || self.islands_variable_menu();
+        let islands = self.visual_debug_session();
         let variables = &mut self.debug_view.variables;
         variables.orders.clear();
         let Some(session) = &self.debug.focus.session else { return };
-        let query = if xcode { variables.filter.value.trim().to_lowercase() } else { String::new() };
+        let query = if islands { variables.filter.value.trim().to_lowercase() } else { String::new() };
         let sorted = islands && (variables.sort != SortBy::Declaration || variables.sidebar_sort != SortBy::Declaration);
         let watch_sorted = islands && variables.watch_sort != SortBy::Declaration;
         let open: HashSet<_> = self.debug_view.expanded.iter().filter_map(|key| {
@@ -888,6 +907,25 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_memory_changes_do_not_permanently_block_watch_evaluation() {
+        let mut eval = Evaluations::default();
+        eval.sent(2);
+        eval.answered();
+        eval = eval.invalidated();
+        eval.sent(1);
+        eval.answered();
+        eval = eval.invalidated();
+        assert!(eval.blocked());
+        eval.quiet_since = Some(Instant::now() - Duration::from_secs(2));
+        eval = eval.invalidated();
+        assert!(!eval.blocked());
+        eval.sent(1);
+        eval.answered();
+        eval.quiet_since = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(eval.invalidated().echoes, 0);
+    }
 
     #[gpui::test]
     fn sorting_watches_only_projects_their_expanded_children(cx: &mut gpui::TestAppContext) {

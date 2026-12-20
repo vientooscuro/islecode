@@ -326,6 +326,7 @@ fn recursive_calls_keep_separate_formats_across_frame_id_changes(cx: &mut TestAp
     let stop = |ids: &[i64], focus: i64, cx: &mut VisualTestContext| {
         wb.update(cx, |wb, cx| {
             wb.clear_debug_variables();
+            wb.debug_view.variables.formats.begin_stop("s");
             wb.debug.sessions[0].threads = vec![Thread {
                 id: 1, stopped: true,
                 frames: ids.iter().map(|&id| StackFrame {
@@ -353,6 +354,15 @@ fn recursive_calls_keep_separate_formats_across_frame_id_changes(cx: &mut TestAp
     assert_eq!(call["arguments"]["frameId"], 90);
     respond(&wb, cx, &call, true, json!({"result":"(Int) counter = 0x2b"}));
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_view.variables.formats.value(COUNTER), Some("0x2b")));
+
+    let page: Vec<_> = (1..=20).rev().collect();
+    stop(&page, 20, cx);
+    open(cx, COUNTER);
+    choose(&wb, cx, "islecode.debug.format.hex");
+    let call = sent_request(&host, "evaluate");
+    respond(&wb, cx, &call, true, json!({"result":"(Int) counter = 0x2c"}));
+    stop(&page, 20, cx);
+    assert!(dap(&host).is_empty(), "a repeated prefix without totalFrames cannot identify the same invocation");
 }
 
 #[gpui::test]

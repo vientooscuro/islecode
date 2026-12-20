@@ -76,7 +76,7 @@ pub struct Thread {
     /// The `stopped` event's body while stopped.
     pub stopped_details: Value,
     pub frames: Vec<StackFrame>,
-    /// `totalFrames` when the adapter reported more than were fetched.
+    /// Reported `totalFrames`. A full page without this value does not establish the stack depth.
     pub total_frames: Option<u64>,
     /// debugModel.ts `Thread.lastSteppingGranularity`: the granularity of the last step request.
     pub last_stepping_granularity: Option<&'static str>,
