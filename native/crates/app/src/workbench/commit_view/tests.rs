@@ -377,8 +377,12 @@ fn the_view_docks_and_remembers_it(cx: &mut TestAppContext) {
     fixture.cx.update(|window, _| window.refresh());
     fixture.cx.run_until_parked();
     assert!(fixture.cx.debug_bounds("commit-tree").is_some());
+    let (toolbar, last) = (fixture.cx.debug_bounds("commit-tree").unwrap(), fixture.cx.debug_bounds(COLLAPSE_ALL).unwrap());
+    assert!(last.right() <= toolbar.right(), "the toolbar fits the side bar: {last:?} {toolbar:?}");
+    fixture.message("draft");
     fixture.run("workbench.action.closeSidebar");
     fixture.run(OPEN);
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.selected_text()), "draft");
     assert!(!fixture.is_open(), "it opens where it was");
     fixture.workbench.read_with(fixture.cx, |workbench, _| assert!(workbench.is_part_visible(Part::SideBar)));
     // Show Diff opens an editor with the checkboxes.

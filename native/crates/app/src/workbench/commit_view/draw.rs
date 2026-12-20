@@ -265,12 +265,12 @@ impl Workbench {
     }
 
     fn commit_separator(&self) -> Div {
-        div().w(px(1.)).h(px(16.)).mx(px(4.)).flex_none().bg(self.color("editorGroup.border"))
+        div().w(px(1.)).h(px(16.)).mx(px(2.)).flex_none().bg(self.color("editorGroup.border"))
     }
 
     fn commit_toolbar(&self, cx: &mut Context<Self>) -> Div {
         let idle = self.commit.busy.is_none();
-        let bar = self.action_bar(TOOL_BAR, false, div(), cx).h(px(TOOLBAR_HEIGHT)).flex_none().flex().items_center().gap(px(2.)).pl(px(INSET - 4.)).pr(px(4.)).overflow_hidden();
+        let bar = self.action_bar(TOOL_BAR, false, div(), cx).h(px(TOOLBAR_HEIGHT)).flex_none().flex().items_center().gap(px(1.)).pl(px(INSET - 4.)).overflow_hidden();
         let mut bar = bar
             .child(self.commit_tool(TOOL_BAR, Tool { enabled: idle, ..Tool::new("refresh", REFRESH, "Refresh") }, cx))
             .child(self.commit_tool(TOOL_BAR, Tool { enabled: idle, ..Tool::new("discard", ROLLBACK, "Rollback...") }, cx))

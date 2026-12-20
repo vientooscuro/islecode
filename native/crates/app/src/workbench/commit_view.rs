@@ -379,6 +379,8 @@ impl Workbench {
             return;
         }
         self.load_commit_state();
+        // Typing replaces the draft of last time; another key keeps it.
+        self.commit.message.select_all();
         if self.commit.docked {
             self.show_view_container(COMMIT_CONTAINER, cx);
             window.focus(&self.commit.message_focus, cx);
