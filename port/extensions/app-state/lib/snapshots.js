@@ -53,7 +53,8 @@ async function preferenceFiles(container, fs) {
 	const folder = join(container, 'Library', 'Preferences');
 	try {
 		return (await fs.readdir(folder)).filter(name => name.endsWith('.plist') && !name.startsWith('.')).map(name => join(folder, name));
-	} catch {
+	} catch (error) {
+		if (error.code !== 'ENOENT') throw error;
 		return [];
 	}
 }
@@ -69,10 +70,10 @@ async function skeleton(container, fs) {
 	return keep;
 }
 
-/** Empties a container: every entry but the container manager's metadata, then the skeleton folders made again. */
-async function emptyContainer(container, dataPath, fs) {
+/** Empties a container: every entry but the container manager's metadata, then the skeleton folders made again on reset. */
+async function emptyContainer(container, dataPath, fs, { reset = false } = {}) {
 	assertContainer(container, dataPath);
-	const keep = await skeleton(container, fs);
+	const keep = reset ? await skeleton(container, fs) : [];
 	for (const name of await fs.readdir(container)) {
 		if (name === METADATA) continue;
 		await fs.rm(join(container, name), { recursive: true, force: true });
@@ -145,7 +146,7 @@ class Snapshots {
 	/** Forgets cfprefsd's copy of every preferences file of these containers (they are about to change). */
 	async dropPreferences(udid, containers) {
 		for (const container of containers) {
-			for (const file of await preferenceFiles(container, this.fs)) await this.simctl.defaultsDelete(udid, file).catch(() => {});
+			for (const file of await preferenceFiles(container, this.fs)) await this.simctl.defaultsDelete(udid, file);
 		}
 	}
 
@@ -156,17 +157,63 @@ class Snapshots {
 		if (meta.bundleId !== app.bundleId) throw new Error(`The snapshot is of ${meta.bundleId}`);
 		const { steps, skipped } = restorePlan(meta, dir, app);
 		for (const step of steps) assertContainer(step.target, device.dataPath);
-		await this.simctl.terminate(device.udid, app.bundleId);
-		await this.dropPreferences(device.udid, steps.map(step => step.target));
-		for (const step of steps) {
-			await emptyContainer(step.target, device.dataPath, this.fs);
-			await this.ditto(step.from, step.target);
-			for (const file of await preferenceFiles(step.from, this.fs)) {
-				const target = join(step.target, relative(step.from, file));
-				await this.simctl.defaultsImport(device.udid, target, file);
+		const work = await this.fs.mkdtemp(join(this.storage, 'restore-'));
+		let keepBackup = false;
+		try {
+			await this.fs.mkdir(join(work, 'incoming'));
+			await this.fs.mkdir(join(work, 'original'));
+			// Check every source, including shared groups, before touching any live container.
+			for (const [index, step] of steps.entries()) {
+				step.staged = join(work, 'incoming', String(index));
+				step.backup = join(work, 'original', String(index));
+				if (!(await this.fs.lstat(step.from)).isDirectory()) throw new Error('Missing snapshot container');
+				await this.ditto(step.from, step.staged);
+				await this.fs.rm(join(step.staged, METADATA), { force: true });
 			}
+			await this.simctl.terminate(device.udid, app.bundleId);
+			for (const step of steps) {
+				await this.ditto(step.target, step.backup);
+				await this.fs.rm(join(step.backup, METADATA), { force: true });
+				for (const file of await preferenceFiles(step.target, this.fs)) {
+					await this.simctl.defaultsExport(device.udid, file, join(step.backup, relative(step.target, file)));
+				}
+			}
+			const changed = [];
+			try {
+				for (const step of steps) {
+					changed.push(step);
+					await this.dropPreferences(device.udid, [step.target]);
+					await this.replaceContainer(device, step.target, step.staged);
+				}
+			} catch (error) {
+				await this.fs.rm(join(work, 'incoming'), { recursive: true, force: true }).catch(() => {});
+				const failures = [];
+				for (const step of changed.reverse()) {
+					try {
+						await this.dropPreferences(device.udid, [step.target]).catch(failure => failures.push(failure.message));
+						await this.replaceContainer(device, step.target, step.backup);
+					} catch (rollback) {
+						failures.push(rollback.message);
+					}
+				}
+				if (failures.length) {
+					keepBackup = true;
+					throw new Error(`${error.message}. Rollback incomplete (${failures.join(', ')}). Recovery files: ${work}`);
+				}
+				throw error;
+			}
+			return { skipped };
+		} finally {
+			if (!keepBackup) await this.fs.rm(work, { recursive: true, force: true });
 		}
-		return { skipped };
+	}
+
+	async replaceContainer(device, target, source) {
+		await emptyContainer(target, device.dataPath, this.fs);
+		await this.ditto(source, target);
+		for (const file of await preferenceFiles(source, this.fs)) {
+			await this.simctl.defaultsImport(device.udid, join(target, relative(source, file)), file);
+		}
 	}
 
 	/** Quits the app and empties its containers. */
@@ -175,7 +222,7 @@ class Snapshots {
 		for (const container of containers) assertContainer(container, device.dataPath);
 		await this.simctl.terminate(device.udid, app.bundleId);
 		await this.dropPreferences(device.udid, containers);
-		for (const container of containers) await emptyContainer(container, device.dataPath, this.fs);
+		for (const container of containers) await emptyContainer(container, device.dataPath, this.fs, { reset: true });
 	}
 
 	async remove(bundleId, id) {

@@ -46,7 +46,11 @@ test('Simctl.apps converts listapps output with plutil from stdin, never through
 	expect(calls[1]).toEqual(['plutil', ['-convert', 'json', '-o', '-', '-'], '{ "dev.example.probe" = { ApplicationType = User; }; }']);
 	const failing = new simctl.Simctl(async () => ({ code: 1, stdout: '', stderr: 'Invalid device: nope\n' }));
 	await expect(failing.apps('nope')).rejects.toThrow('Invalid device: nope');
-	expect(await failing.terminate(U, 'dev.example.probe')).toBe(false);
+	await expect(failing.terminate(U, 'dev.example.probe')).rejects.toThrow('Invalid device: nope');
+	const stopped = new simctl.Simctl(async () => ({ code: 3, stderr: 'found nothing to terminate' }));
+	expect(await stopped.terminate(U, 'dev.example.probe')).toBe(false);
+	const timeout = new simctl.Simctl(async () => ({ code: null, timedOut: true, stderr: 'No such process' }));
+	await expect(timeout.terminate(U, 'dev.example.probe')).rejects.toThrow('Timed out');
 });
 
 test('defaults write addresses the preferences file by path and takes the value as one exact plist element', () => {

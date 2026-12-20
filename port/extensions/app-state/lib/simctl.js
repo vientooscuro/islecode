@@ -101,7 +101,9 @@ class Simctl {
 	/** Resolves false when the app was not running. */
 	async terminate(udid, bundleId) {
 		const result = await this.capture('xcrun', ['simctl', 'terminate', udid, bundleId], { timeoutMs: 20000 });
-		return result.code === 0;
+		if (result.code === 0) return true;
+		if (result.code != null && !result.timedOut && /(?:found nothing to terminate|no such process|application (?:is |was )?not running)/i.test(result.stderr)) return false;
+		throw new Error(failure(result));
 	}
 
 	launch(udid, bundleId) {

@@ -76,8 +76,8 @@ test('restore quits the app, drops cfprefsd\u2019s copy, replaces the containers
 	expect(readFileSync(join(other, 'Documents', 'other.txt'), 'utf8')).toBe('another app');
 	const prefs = join(appData, 'Library', 'Preferences');
 	expect(calls[0]).toEqual(['terminate', 'U', 'dev.example.probe']);
-	expect(calls.slice(1, 3).map(call => call.slice(0, 3)).sort()).toEqual([['delete', 'U', join(prefs, 'dev.example.probe.plist')], ['delete', 'U', join(prefs, 'suite.plist')]]);
-	expect(calls.at(-1)).toEqual(['import', 'U', join(prefs, 'dev.example.probe.plist'), join(storage, 'snapshots', 'dev.example.probe', meta.id, 'data', 'Library', 'Preferences', 'dev.example.probe.plist')]);
+	expect(calls.filter(call => call[0] === 'delete').map(call => call.slice(0, 3)).sort()).toEqual([['delete', 'U', join(prefs, 'dev.example.probe.plist')], ['delete', 'U', join(prefs, 'suite.plist')]]);
+	expect(calls.at(-1)).toEqual(['import', 'U', join(prefs, 'dev.example.probe.plist'), expect.stringContaining('/incoming/0/Library/Preferences/dev.example.probe.plist')]);
 	// A group the app no longer has is skipped and named.
 	const fewer = { ...app, groups: [] };
 	expect(await store.restore({ app: fewer, device, id: meta.id })).toEqual({ skipped: ['group.dev.example.shared'] });
@@ -110,4 +110,74 @@ test('only a container folder of the device is ever emptied', async () => {
 	expect(calls).toEqual([]);
 	expect(snapshots.savePlan(app, '/s', new Date('2026-01-01T00:00:00Z')).items.map((item: any) => item.folder)).toEqual(['data', 'groups/group.dev.example.shared']);
 	expect(snapshots.safeName('../a b')).toBe('.._a_b');
+});
+
+test('a missing group in the snapshot leaves all live data and preferences untouched', async () => {
+	const store = new snapshots.Snapshots({ capture, fs, simctl, storage });
+	const meta = await store.save({ app, device });
+	rmSync(join(store.snapshotDir(app.bundleId, meta.id), 'groups'), { recursive: true });
+	write(join(appData, 'Documents', 'notes.txt'), 'current');
+	calls = [];
+	await expect(store.restore({ app, device, id: meta.id })).rejects.toThrow();
+	expect(calls).toEqual([]);
+	expect(readFileSync(join(appData, 'Documents', 'notes.txt'), 'utf8')).toBe('current');
+	expect(readFileSync(join(group, 'shared.txt'), 'utf8')).toBe('shared');
+});
+
+test('a group import failure rolls back both containers and the latest live preferences', async () => {
+	const plist = join(group, 'Library', 'Preferences', 'group.plist');
+	write(plist, 'before');
+	write(join(appData, 'SnapshotOnly', 'item'), 'saved');
+	let live = 'snapshot';
+	const prefs = new Map<string, string>();
+	const store = new snapshots.Snapshots({ capture, fs, storage, simctl: {
+		...simctl,
+		defaultsExport: async (_: string, path: string, file: string) => write(file, live),
+		defaultsImport: async (_: string, path: string, file: string) => {
+			const value = readFileSync(file, 'utf8');
+			if (path === plist && value === 'snapshot') throw new Error('group import failed');
+			prefs.set(path, value);
+		},
+	} });
+	const meta = await store.save({ app, device });
+	rmSync(join(appData, 'SnapshotOnly'), { recursive: true });
+	live = 'current';
+	write(join(appData, 'Documents', 'notes.txt'), 'edited');
+	write(join(group, 'shared.txt'), 'also edited');
+	await expect(store.restore({ app, device, id: meta.id })).rejects.toThrow('group import failed');
+	expect(readFileSync(join(appData, 'Documents', 'notes.txt'), 'utf8')).toBe('edited');
+	expect(readFileSync(join(group, 'shared.txt'), 'utf8')).toBe('also edited');
+	expect(existsSync(join(appData, 'SnapshotOnly'))).toBe(false);
+	expect(prefs.get(plist)).toBe('current');
+	expect(prefs.get(join(appData, 'Library', 'Preferences', 'dev.example.probe.plist'))).toBe('current');
+	expect(readdirSync(storage)).toEqual(['snapshots']);
+});
+
+test('a failed termination prevents both restore and reset', async () => {
+	const store = new snapshots.Snapshots({ capture, fs, storage, simctl: {
+		...simctl,
+		terminate: async () => { throw new Error('Timed out'); },
+	} });
+	const meta = await store.save({ app, device });
+	write(join(appData, 'Documents', 'notes.txt'), 'current');
+	calls = [];
+	await expect(store.restore({ app, device, id: meta.id })).rejects.toThrow('Timed out');
+	await expect(store.reset({ app, device })).rejects.toThrow('Timed out');
+	expect(calls).toEqual([]);
+	expect(readFileSync(join(appData, 'Documents', 'notes.txt'), 'utf8')).toBe('current');
+});
+
+test('a failed rollback reports the retained original files for recovery', async () => {
+	const store = new snapshots.Snapshots({ capture, fs, storage, simctl });
+	const meta = await store.save({ app, device });
+	write(join(appData, 'Documents', 'notes.txt'), 'unsaved edits');
+	store.capture = async (file: string, args: string[], options: any) => {
+		if (args[1] === appData) return { code: 1, stderr: 'No space left on device' };
+		return capture(file, args, options);
+	};
+	const error = await store.restore({ app, device, id: meta.id }).catch((error: Error) => error);
+	expect(error.message).toContain('Rollback incomplete');
+	const recovery = error.message.split('Recovery files: ')[1];
+	expect(readFileSync(join(recovery, 'original', '0', 'Documents', 'notes.txt'), 'utf8')).toBe('unsaved edits');
+	expect(existsSync(join(recovery, 'incoming'))).toBe(false);
 });
