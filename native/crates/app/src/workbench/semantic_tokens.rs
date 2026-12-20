@@ -20,6 +20,7 @@ use crate::commands::Outcome;
 use crate::editor::{ContentChange, OpenEditor, SharedModel, TextModel, char_column, expand_tabs};
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::{Candidate, LanguageFeatures};
+use crate::rainbow::{RoleTokens, Roles};
 use crate::semantic_tokens::{
     SemanticToken, SemanticTokensDto, SemanticTokensLegend, SemanticTokensProviderStyling, TokenStyle, apply_content_change, apply_semantic_tokens_edits,
     decode_semantic_tokens_dto, is_semantic_coloring_enabled, to_multiline_tokens,
@@ -445,7 +446,29 @@ impl Workbench {
         }
         self.semantic_tokens.watchers.get_mut(uri).expect("a watched model").response = Some(Response { handle, result_id, data });
         model.borrow_mut().semantic_tokens.set(styled, true);
+        self.rainbow_tokens_answered(uri, &model, pending_changes, cx);
         self.reschedule_document_tokens_if_needed(uri, pending_changes, cx);
+    }
+
+    /// What the last answer for the model at `uri` calls a parameter and a variable; `None` without tokens, as from a
+    /// server still loading.
+    pub(super) fn provider_roles(&self, uri: &str) -> Option<Roles> {
+        let response = self.semantic_tokens.watchers.get(uri)?.response.as_ref().filter(|response| !response.data.is_empty())?;
+        Roles::of(&legend(&self.language_features.registration(response.handle)?.metadata))
+    }
+
+    /// The last answer for the model at `uri`, `changes` made since it was asked for.
+    pub(super) fn role_tokens(&self, uri: &str, changes: &[ContentChange]) -> Option<RoleTokens> {
+        let roles = self.provider_roles(uri)?;
+        let data = self.semantic_tokens.watchers.get(uri)?.response.as_ref()?.data.clone();
+        Some(RoleTokens { data, roles, changes: changes.to_vec() })
+    }
+
+    /// Asks the provider of the model at `uri` again, if it answered before.
+    pub(super) fn refetch_document_tokens(&mut self, uri: &str, cx: &mut Context<Self>) {
+        if self.provider_roles(uri).is_some() {
+            self.schedule_document_tokens(uri, Duration::ZERO, cx);
+        }
     }
 
     fn reschedule_document_tokens_if_needed(&mut self, uri: &str, pending_changes: &[ContentChange], cx: &mut Context<Self>) {

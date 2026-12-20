@@ -2517,6 +2517,7 @@ impl Workbench {
                     highlights = crate::syntax::overlay_colors(highlights, &colored);
                 }
                 let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
+                let highlights = self.overlay_rainbow(highlights, editor, index, tab_size);
                 let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
                 let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
                 let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));

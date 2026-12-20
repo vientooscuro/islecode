@@ -15,7 +15,7 @@ use crate::editor::folding::FoldingMarkers;
 use crate::theme::strip_jsonc;
 
 pub(crate) mod grammars;
-pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, set_app_root, tree_sitter_grammar};
+pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, rainbow_grammar, set_app_root, tree_sitter_grammar};
 
 pub const PLAINTEXT: &str = "plaintext";
 pub const BINARY_TEXT_FILE_MODE: &str = "code-text-binary";

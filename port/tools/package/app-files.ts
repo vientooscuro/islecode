@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, read
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { inertPackages, packageDirs, portBuiltins, shippedBuiltins, shipsFetchedFile, treeSitterLanguages } from './shipped-files.ts';
+import { inertPackages, packageDirs, portBuiltins, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 import { copyTsrs } from '../tsrs/package.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
@@ -151,9 +151,11 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
 	// them; the app parses with its own tree-sitter runtime, so not tree-sitter.wasm.
 	const treeSitterWasm = realpathSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm'));
-	for (const language of treeSitterLanguages) {
-		const wasm = `wasm/tree-sitter-${language}.wasm`;
+	for (const grammar of treeSitterGrammars) {
+		const wasm = `wasm/tree-sitter-${grammar}.wasm`;
 		cpSync(join(treeSitterWasm, wasm), join(app, 'node_modules/@vscode/tree-sitter-wasm', wasm));
+	}
+	for (const language of treeSitterLanguages) {
 		const highlights = `src/vs/editor/common/languages/highlights/${language}.scm`;
 		cpSync(join(vscodeSrc, highlights), join(app, highlights));
 	}

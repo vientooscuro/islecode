@@ -303,6 +303,9 @@ impl Workbench {
         if affects(change, "editor.semanticHighlighting.enabled") {
             self.semantic_tokens_settings_changed(false, cx);
         }
+        if affects(change, super::rainbow::SETTING) {
+            self.rainbow_settings_changed(cx);
+        }
         if affects(change, "editor.linkedEditing") || affects(change, "editor.renameOnType") {
             self.linked_editing_reinitialize(false, cx);
         }
