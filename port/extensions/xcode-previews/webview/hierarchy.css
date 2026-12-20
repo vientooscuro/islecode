@@ -5,42 +5,52 @@ html, body, #app { height: 100%; }
 section { min-height: 0; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
 section:nth-child(2) { background: var(--surface); }
 h2 { padding: 12px 12px 4px; }
-.bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 6px 10px 10px; }
+.heading, .bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 10px 10px; }
+.heading { justify-content: space-between; padding: 8px 10px 0 12px; }
+.heading h2 { padding: 0; }
+.zoom { display: flex; align-items: center; gap: 2px; }
+.scale { min-width: 5ch; font-size: var(--small); text-align: center; font-variant-numeric: tabular-nums; }
+.heading button, .bar button { min-height: 25px; padding: 2px 8px; }
+.zoom .quiet { font-size: 1.15em; color: var(--ink); }
+.bar label { white-space: nowrap; }
 input[type="search"], input[type="text"] { flex: 1 1 100px; }
-input[type="range"] { width: 92px; }
+input[type="range"] { width: clamp(60px, 7vw, 92px); }
 label { display: inline-flex; gap: 6px; align-items: center; }
-#tree { flex: 1 1 auto; overflow: auto; position: relative; margin: 4px; }
+#tree { flex: 1 1 auto; overflow: hidden auto; position: relative; margin: 4px; }
 #tree:focus-visible, #view:focus-visible { outline-offset: -2px; }
 #tree .spacer { position: relative; }
-.row { position: absolute; left: 0; right: 0; height: 24px; line-height: 24px; border-radius: var(--row-radius); white-space: nowrap; cursor: default; display: flex; align-items: center; }
-.row:hover { background: var(--vscode-list-hoverBackground); }
-.row.selected { background: var(--vscode-list-activeSelectionBackground); color: var(--vscode-list-activeSelectionForeground); }
+.row { position: absolute; left: 0; right: 0; height: 24px; line-height: 24px; border-radius: var(--row-radius); padding-right: 6px; white-space: nowrap; cursor: default; display: flex; align-items: center; overflow: hidden; }
+.row:hover { background: var(--hover); }
+.row.selected { background: var(--vscode-list-activeSelectionBackground, var(--tint)); color: var(--vscode-list-activeSelectionForeground, var(--ink)); box-shadow: inset 2px 0 var(--focus); }
+.row.selected .name { font-weight: 600; }
 .row .twisty { width: 16px; text-align: center; flex: none; }
-.row .meta { color: var(--vscode-descriptionForeground); margin-left: 8px; overflow: hidden; text-overflow: ellipsis; }
-.row.selected .meta { color: inherit; opacity: .8; }
-.row.dim { opacity: .5; }
-.row .flag { margin-left: 6px; color: var(--vscode-editorWarning-foreground); }
-#view { flex: 1 1 auto; position: relative; overflow: hidden; perspective: 2400px; cursor: grab; background: var(--panel); border-top: 1px solid var(--edge); }
+.row .name, .row .meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.row .meta { color: var(--muted); max-width: 38%; margin-left: auto; padding-left: 6px; font-size: var(--small); font-variant-numeric: tabular-nums; }
+.row.selected .meta, .row.selected .flag { color: inherit; }
+.row.dim .name { font-style: italic; }
+.row .flag { margin-left: 6px; max-width: 25%; overflow: hidden; text-overflow: ellipsis; color: var(--warning); font-size: var(--small); }
+#view { flex: 1 1 auto; position: relative; overflow: hidden; cursor: grab; background: var(--panel); border-top: 1px solid var(--edge); touch-action: none; }
 #view:active { cursor: grabbing; }
-#world { position: absolute; left: 50%; top: 50%; transform-style: preserve-3d; }
+#world { position: absolute; left: 50%; top: 50%; transform-origin: 0 0; transform-style: preserve-3d; }
 .layer { position: absolute; box-sizing: border-box; outline: 1px solid var(--vscode-editorWidget-border, rgba(128,128,128,.5)); background-size: 100% 100%; background-repeat: no-repeat; }
 .layer img { width: 100%; height: 100%; display: block; pointer-events: none; }
-.layer.selected { outline: 2px solid var(--vscode-focusBorder); background-color: rgba(0, 122, 204, .15); }
+.layer.selected { outline: 2px solid var(--focus); background-color: color-mix(in srgb, var(--accent) 15%, transparent); }
 .layer.hiddenview { outline-style: dashed; opacity: .6; }
 #props { flex: 1 1 auto; overflow: auto; padding: 0 12px 12px; }
-#props h3 { margin: 14px 0 8px; border-top: 1px solid var(--edge); padding-top: 12px; }
-#props dl { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 6px 10px; overflow-wrap: anywhere; margin: 0; }
-#props dt { color: var(--vscode-descriptionForeground); }
-#props dd { margin: 0; overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.92em; }
+#props h3 { margin: 10px 0 7px; border-top: 1px solid var(--edge); padding-top: 9px; }
+#props dl { display: grid; grid-template-columns: minmax(0, 31%) minmax(0, 1fr); gap: 5px 8px; overflow-wrap: anywhere; margin: 0; }
+#props dt { color: var(--muted); font-size: var(--small); }
+#props dd { margin: 0; font-family: var(--mono); font-size: var(--small); }
+#props dd[title]:not([title=""]) { font: inherit; font-weight: 500; }
 #props .constraint { margin: 4px 0; padding: 4px 6px; border-left: 2px solid var(--vscode-panel-border, transparent); overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; }
 #props .constraint.conflict { border-left-color: var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
 #props .constraint.inactive { opacity: .55; }
 #props .constraint:focus, #props .object-link:focus-visible { outline: 1px solid var(--vscode-focusBorder, currentColor); outline-offset: 2px; }
 #props .object-link { display: inline; padding: 0; min-height: 0; max-width: 100%; border: 0; border-radius: 0; background: transparent; color: var(--vscode-textLink-foreground, currentColor); font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere; text-decoration: underline; }
 #props .object-link:hover { color: var(--vscode-textLink-activeForeground, currentColor); }
-#props .warn { color: var(--vscode-editorWarning-foreground); }
+#props .warn { color: var(--warning); }
 #preview { max-width: 100%; max-height: 140px; margin-top: 8px; background-image: repeating-conic-gradient(rgba(128,128,128,.25) 0% 25%, transparent 0% 50%); background-size: 12px 12px; }
-.note { padding: 6px 8px; color: var(--vscode-descriptionForeground); }
+.note { padding: 6px 0; color: var(--muted); }
 
 @media (max-width: 740px) {
 	#app { grid-template-columns: minmax(150px, 40%) minmax(175px, 1fr); grid-template-rows: 56% 1fr; gap: 6px; padding: 6px; }
