@@ -452,9 +452,10 @@ const CLASSES = {
 		SCROLL,
 		...VIEW,
 	] },
+	collectionViewLayout: { label: 'Custom Layout', uikit: 'UICollectionViewLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [] },
 	collectionViewFlowLayout: { label: 'Flow Layout', uikit: 'UICollectionViewFlowLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Flow Layout', fields: [
-			choice('scrollDirection', 'Scroll Direction', E('vertical', 'horizontal')),
+			choice('scrollDirection', 'Scroll Direction', E('vertical', 'horizontal'), { def: 'vertical' }),
 			num('minimumLineSpacing', 'Min Line Spacing', { def: 10 }),
 			num('minimumInteritemSpacing', 'Min Item Spacing', { def: 10 }),
 			...size('itemSize', 'Item', 1),

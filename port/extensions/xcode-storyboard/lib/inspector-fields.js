@@ -10,6 +10,7 @@ const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
 const { listInspector } = require('./list-content');
+const { layoutSections } = require('./collection-layout');
 const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
@@ -163,6 +164,7 @@ function additionalFields(doc, entry, declared) {
 	const fields = [];
 	const known = new Map();
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
+	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout']));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	for (const field of declared) {
@@ -261,6 +263,7 @@ function fieldsOf(tag, doc, entry) {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
+	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
 	if (entry.tag === 'tableViewCell') {
 		const list = listInspector(doc, entry);
 		if (list) {
