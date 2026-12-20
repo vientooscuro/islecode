@@ -215,10 +215,15 @@ impl Workbench {
 
     fn add_symbol_preset(&mut self, symbol: &str, cx: &mut Context<Self>) {
         let model = &mut self.debug.model;
-        let id = model.function_breakpoints.iter().find(|bp| bp.name == symbol).map(|bp| bp.base.id.clone());
-        let (id, change) = if let Some(id) = id {
-            let change = model.set_enablement(&id, true);
-            (id, change)
+        let existing = model.function_breakpoints.iter_mut().find(|bp| bp.name == symbol);
+        let (id, change) = if let Some(bp) = existing {
+            // Re-adding a preset affects this symbol only, even when all breakpoints are deactivated.
+            let mut change = BreakpointsChange::default();
+            if !bp.base.enabled {
+                bp.base.enabled = true;
+                change.changed.push(bp.base.id.clone());
+            }
+            (bp.base.id.clone(), change)
         } else {
             let id = generate_uuid();
             model.function_breakpoints.push(FunctionBreakpoint {
@@ -230,7 +235,11 @@ impl Workbench {
         };
         self.debug_view.selected = Some(format!("function/{id}"));
         self.debug_view.collapsed_rows.remove(WORKSPACE);
-        self.breakpoints_changed(change, true, cx);
+        if change.is_empty() {
+            cx.notify();
+        } else {
+            self.breakpoints_changed(change, true, cx);
+        }
     }
 
     fn choose_exception_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -876,11 +885,19 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         wb.update(cx, |wb, _| wb.debug.focus.session = None);
-        for _ in 0..2 {
-            run(&wb, "islecode.debug.constraintBreakpoint", cx);
-            run(&wb, "islecode.debug.testFailureBreakpoint", cx);
-        }
+        run(&wb, "islecode.debug.constraintBreakpoint", cx);
+        run(&wb, "islecode.debug.testFailureBreakpoint", cx);
+        wb.update(cx, |wb, _| {
+            let model = &mut wb.debug.model;
+            model.breakpoints_activated = false;
+            model.function_breakpoints[1].base.enabled = false;
+        });
+        run(&wb, "islecode.debug.constraintBreakpoint", cx);
+        wb.read_with(cx, |wb, _| assert!(!wb.debug.model.breakpoints_activated));
+        run(&wb, "islecode.debug.testFailureBreakpoint", cx);
         wb.read_with(cx, |wb, _| {
+            assert!(!wb.debug.model.breakpoints_activated);
+            assert!(wb.debug.model.function_breakpoints[1].base.enabled);
             assert!(wb.debug_view.navigator.form.is_none());
             let names: Vec<_> = wb.debug.model.function_breakpoints.iter().map(|bp| bp.name.as_str()).collect();
             assert_eq!(names, ["UIViewAlertForUnsatisfiableConstraints", "-[XCTestCase recordIssue:]"]);
