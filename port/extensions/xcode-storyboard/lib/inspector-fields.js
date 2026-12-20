@@ -177,6 +177,8 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	const fields = [];
 	const known = new Map();
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
+	// Localize owns both flags. ibtool can reopen a menu command with an input or an image but fails to compile it.
+	if (entry.tag === 'command') known.set(entry.el, new Set(['mirroring', 'input', 'image', 'modifierFlags', 'actionName', 'alternates']));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	for (const field of declared) {

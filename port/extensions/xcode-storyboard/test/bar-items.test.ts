@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { addConnectionEdits, connectionElement } from '../lib/codeconn.js';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
@@ -128,6 +129,46 @@ function sample(tv = false) {
 	const tab = openDocument(text).objects.get(bar).children[0].id;
 	return { text, nav, button, tab };
 }
+
+test.skipIf(!hasIbtool)('ibtool keeps a bar command property list, localization flags and action', async () => {
+	const { text, button } = sample();
+	const addMenu = addObject(openDocument(text), button, 'menu');
+	const doc = openDocument(applyEdits(text, addMenu.edits));
+	const first = doc.objects.get(addMenu.id).children[0].id;
+	const second = addObject(doc, addMenu.id, 'command');
+	const input = work.write('Commands.storyboard', applyEdits(doc.text, second.edits));
+	const seed = work.write('Commands.plist', `<plist version="1.0"><dict><key>${first}</key><dict>
+		<key>propertyListString</key><string>Before</string><key>ibInspectedLocalizationType</key><integer>1</integer>
+	</dict></dict></plist>`);
+	const imported = join(work.dir, 'OriginalCommands.storyboard');
+	await ibtool(['--import', seed, '--write', imported, input]);
+	let changed = readFileSync(imported, 'utf8');
+	expect(value(changed, 'localizationMode', first)).toBe('withoutMirroring');
+	expect(value(changed, 'propertyListString', first)).toBe('Before');
+	const propertyList = '{title = "Copy & Paste";\ncount = 1;}';
+	changed = edit(changed, 'localizationMode', 'never', first);
+	changed = edit(changed, 'propertyListString', propertyList, first);
+	changed = edit(changed, 'localizationMode', 'withoutMirroring', second.id);
+	const updated = openDocument(changed);
+	const { owner, spec } = connectionElement(updated, 'action', {
+		source: first, controller: updated.initialViewController, name: 'copy', collection: false, existing: false, event: undefined,
+	});
+	const source = work.write('Connected.storyboard', applyEdits(changed, addConnectionEdits(updated, owner, spec)));
+	const written = join(work.dir, 'ReopenedCommands.storyboard');
+	const compiled = join(work.dir, 'Commands.storyboardc');
+	await ibtool(['--write', written, '--compile', compiled, source]);
+	expect(existsSync(compiled)).toBe(true);
+	const saved = readFileSync(written, 'utf8');
+	expect(value(saved, 'propertyListString', first)).toBe(propertyList);
+	expect(value(saved, 'localizationMode', first)).toBe('never');
+	expect(openDocument(saved).objects.get(first).connections[0].selector).toBe('copy:');
+	const query = work.write('CommandQuery.plist', `<plist version="1.0"><dict>
+		<key>IBUICommand</key><array><string>ibInspectedLocalizationType</string><string>propertyListString</string></array>
+	</dict></plist>`);
+	const data = await ibtool(['--export', query, written]);
+	expect(data[first]).toEqual({ ibInspectedLocalizationType: 2, propertyListString: propertyList });
+	expect(data[second.id].ibInspectedLocalizationType).toBe(1);
+}, 30000);
 
 test.skipIf(!hasIbtool)('ibtool imports, reopens and exports customized iOS bar items', async () => {
 	const { text, nav, button, tab } = sample();

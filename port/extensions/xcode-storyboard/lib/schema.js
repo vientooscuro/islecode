@@ -875,6 +875,8 @@ const CLASSES = {
 		{ section: 'Command', fields: [
 			str('title', 'Title'),
 			str('discoverabilityTitle', 'Discoverability Title'),
+			str('propertyListString', 'Property List', { def: '' }),
+			choice('localizationMode', 'Localize', E('automatic', 'withoutMirroring', 'never'), { attr: 'localization', required: true }),
 			choice('menuElementState', 'State', E('off', 'on', 'mixed'), { def: 'off' }),
 			commandAttribute('disabled', 'Disabled'),
 			commandAttribute('hidden', 'Hidden'),

@@ -22,7 +22,7 @@ function describeField(doc, entry, field) {
 	if (field.required || field.configurationMode || field.viewSlot) out.required = true;
 	if (field.run || field.source?.name === 'segment' || field.source?.name === 'listContentConfiguration' || field.additional) out.indexed = true;
 	out.value = readField(doc, entry, field);
-	if (field.type === 'string' && ((entry.tag === 'label' && field.id === 'text') ||
+	if (field.type === 'string' && (field.id === 'propertyListString' || (entry.tag === 'label' && field.id === 'text') ||
 		(entry.tag === 'button' && ['title', 'subtitle'].includes(field.attr)) || /[\r\n]/.test(out.value ?? ''))) {
 		out.multiline = true;
 	}
@@ -121,9 +121,10 @@ function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 	}
 	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
 	const events = actionEvents(entry);
+	const command = entry.tag === 'command' && !entry.connections.some(c => c.kind === 'action');
 	out.connections = {
 		relationships: relationships(doc, entry),
-		owner: owner?.reference ? undefined : owner?.id, events, action: Boolean(events.length || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
+		owner: owner?.reference ? undefined : owner?.id, events, action: Boolean(events.length || command || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
 		popover: doc.platform !== 'tvos' && Boolean(popoverAnchor(entry)),
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),
 		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry).map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),

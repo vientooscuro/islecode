@@ -302,6 +302,10 @@ function connectionElement(doc, kind, { source, controller, name, event, collect
 	}
 	const events = actionEvents(owner);
 	if (event && !events.includes(event)) throw new Error('This event is not available on the selected control.');
+	// Interface Builder silently keeps only the last action of a menu command.
+	if (owner.tag === 'command' && owner.connections.some(c => c.kind === 'action')) {
+		throw new Error('This command already has an action. Edit it in Connections.');
+	}
 	const type = event ?? events[0];
 	const selector = existing ? name : `${name}:`;
 	if (owner.connections.some(c => c.selector === selector && c.eventType === type && c.destination === dest.id)) throw new Error('This action is already connected.');
