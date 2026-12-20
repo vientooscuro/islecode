@@ -333,9 +333,9 @@ fn a_content_provider_s_document_is_never_dirty(cx: &mut TestAppContext) {
 fn the_context_keys_of_a_content_provider_s_editor(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
     show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}"));
-    let keys = ["editorReadonly", "activeEditorIsReadonly", "activeEditorCanToggleReadonly", "activeEditorCanRevert", "activeEditor"];
+    let keys = ["editorReadonly", "activeEditorIsReadonly", "activeEditorCanToggleReadonly", "activeEditorCanRevert", "activeEditor", "resourceFilename", "resourceExtname", "breadcrumbsPossible"];
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
-    let expected = serde_json::json!([true, false, false, false, "workbench.editors.textResourceEditor"]);
+    let expected = serde_json::json!([true, false, false, false, "workbench.editors.textResourceEditor", "UIKit.swiftinterface", ".swiftinterface", false]);
     assert_eq!(serde_json::json!(keys.map(|key| context[key].clone())), expected, "{keys:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -367,6 +367,21 @@ fn a_file_system_provider_s_document_stays_writable(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
         assert!(editor.is_dirty() && workbench.breadcrumbs_visible(editor));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// breadcrumbsControl.ts `_canShowBreadcrumbsFor`: none for a resource without a file system provider. Shown, they ended
+/// in the file of the query's `buildSettingsFrom` (the comment on rscode#1150).
+#[gpui::test]
+fn a_content_provider_s_document_has_no_breadcrumbs(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.breadcrumbs_visible(workbench.editors.active().unwrap())), "a file has them");
+    show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}"));
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let (scheme, path) = workbench.breadcrumbs_resource(editor, None);
+        assert!(!workbench.breadcrumbs_visible(editor), "shows {:?}", workbench.breadcrumb_file_segments(&scheme, &path).0);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

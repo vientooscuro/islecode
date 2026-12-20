@@ -472,7 +472,7 @@ impl Workbench {
     fn references_peek_title(&self, widget: &PeekWidget, cx: &mut Context<Self>) -> Stateful<Div> {
         let (file_name, folder) = match widget.revealed.map(|reference| &widget.model.references[reference].location) {
             Some(location) => {
-                let path = super::host_requests::uri_parts(&location.resource).map(|(_, path)| path).unwrap_or_default();
+                let path = resource_path(&location.resource);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 // referencesWidget.ts `getUriLabel(dirname(uri))`: not relative, so the whole folder.
                 (name, path.parent().map(|folder| self.tildify(folder)).unwrap_or_default())
@@ -565,7 +565,7 @@ impl Workbench {
         let (twistie, depth, content) = match row {
             TreeRow::File(group) => {
                 let file = &widget.model.groups[group];
-                let path = super::host_requests::uri_parts(&file.resource).map(|(_, path)| path).unwrap_or_default();
+                let path = resource_path(&file.resource);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let folder = path.parent().unwrap_or(std::path::Path::new(""));
                 let count = file.children.len();
@@ -678,6 +678,11 @@ enum Selected {
     Open,
     Side,
     Goto,
+}
+
+/// The resource's path without its query, for the names shown.
+fn resource_path(resource: &serde_json::Value) -> std::path::PathBuf {
+    super::host_requests::uri_parts(resource).map(|(scheme, path)| crate::editor::split_query(scheme, &path).0.to_path_buf()).unwrap_or_default()
 }
 
 /// `tree.reveal`: the row scrolled into the tree's view.

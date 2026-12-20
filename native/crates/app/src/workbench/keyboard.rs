@@ -822,8 +822,8 @@ impl Workbench {
                 context.insert("historyNavigationBackwardsEnabled".into(), json!(true));
             }
             context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&resource.scheme)));
-            let path = &resource.path;
-            context.insert("resource".into(), json!(crate::editor::uri_string(&resource.scheme, path)));
+            context.insert("resource".into(), json!(resource.uri_string()));
+            let (path, _) = crate::editor::split_query(&resource.scheme, &resource.path);
             context.insert("resourceScheme".into(), json!(resource.scheme));
             context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
