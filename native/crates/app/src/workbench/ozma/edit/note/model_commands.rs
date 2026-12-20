@@ -23,7 +23,9 @@ pub(super) fn apply(source: &Document, input: &InputBox, command: Structure) -> 
             if rows.len() > 1 {
                 return None;
             }
-            let caret = rule(&mut doc, range.end)?;
+            // Selecting a whole line often includes its newline, but not the next block.
+            let end = range.end.min(doc.row_start(rows.start) + doc.lines[rows.start].len);
+            let caret = rule(&mut doc, end)?;
             (caret, caret)
         }
         _ => {
@@ -94,6 +96,10 @@ fn code(doc: &mut Document, mut rows: Range<usize>) -> Option<()> {
         }
         line.push(Run::new(text, Marks::default()));
         line.encode();
+        if unwrap && line.markdown.contains('|') {
+            // A Markdown table shown in a code sample must remain literal text.
+            line.markdown = line.markdown.replace('|', "\\|");
+        }
         doc.lines[row] = Rc::new(line);
     }
     if !unwrap {

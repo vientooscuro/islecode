@@ -472,3 +472,22 @@ fn removing_a_table_reuses_the_paragraph_already_between_blocks() {
         assert_document(&editor, &input, source);
     }
 }
+
+#[test]
+fn rule_after_line_selection_cannot_strip_the_next_heading() {
+    let (mut editor, mut input) = visual("a\n# Keep");
+    editor.edit(&mut input, |i| i.select(0, 2));
+    assert!(editor.structure(&mut input, Structure::Rule));
+    assert_document(&editor, &input, "a\n***\n\n# Keep");
+    assert_eq!(input.selection, (3, 3));
+    assert_eq!(editor.document().unwrap().position(input.selection.1), (2, 0));
+}
+
+#[test]
+fn unwrapping_code_keeps_table_examples_as_literal_paragraphs() {
+    let (mut editor, mut input) = visual("```md\n| A | B |\n| --- | --- |\n| c | d |\n```");
+    assert!(editor.structure(&mut input, Structure::CodeBlock));
+    let reopened = Document::parse(editor.markdown());
+    assert_eq!(reopened.text(), input.value);
+    assert!(reopened.lines.iter().all(|line| line.block.kind == Kind::Paragraph));
+}
