@@ -821,7 +821,8 @@
 			const target = state.addFocus ? document.getElementById(state.addFocus) : panel.querySelector(`[data-id="${CSS.escape(state.focus)}"]`);
 			target?.closest('.section.folded')?.querySelector('.fold')?.click();
 			if (state.addFocus) target?.focus({ preventScroll: true });
-			target?.scrollIntoView({ block: 'nearest' });
+			const region = state.addFocus ? target?.closest('.section') : target;
+			region?.scrollIntoView({ block: region.offsetHeight > panel.clientHeight ? 'start' : 'nearest' });
 			target?.classList.add('focused');
 			state.focus = state.addFocus = undefined;
 		}

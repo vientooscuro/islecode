@@ -481,7 +481,9 @@ window.addEventListener('load', () => setTimeout(() => {
 	drag(document.querySelector('.cv-v[data-id="Btn-01-xyz"]'));
 	setTimeout(() => {
 		const kind = document.getElementById('constraint-new-kind');
-		const before = [kind?.value, document.activeElement?.id, mutations().length, !!document.querySelector('.cv-lead')];
+		const add = document.querySelector('.constraint-new .primary').getBoundingClientRect();
+		const before = [kind?.value, document.activeElement?.id, mutations().length, !!document.querySelector('.cv-lead'),
+			add.bottom <= document.getElementById('inspector-panel').getBoundingClientRect().bottom];
 		kind.value = 'equal'; kind.dispatchEvent(new Event('change'));
 		document.querySelector('.constraint-new .primary').click();
 		document.querySelector('[title="Fit all scenes"]').click();
@@ -496,7 +498,7 @@ window.addEventListener('load', () => setTimeout(() => {
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1420,950', '--virtual-time-budget=1700', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		const [before, sent] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
-		expect(before).toEqual(['align', 'constraint-new-kind', 0, false, 'Det-a1-vc2', 1]);
+		expect(before).toEqual(['align', 'constraint-new-kind', 0, false, true, 'Det-a1-vc2', 1]);
 		expect(sent).toEqual([
 			{ type: 'addConstraint', revision: 5, spec: { kind: 'equal', views: ['Ttl-lb-001', 'Btn-01-xyz'], attribute: 'width', constant: 0 } },
 			{ type: 'addSegue', revision: 5, from: 'Ttl-lb-001', to: 'Det-a1-vc2', kind: 'show' },

@@ -23,19 +23,18 @@
 
 	// Stronger independent equations enter the basis first. Saved sizes then origins resolve free dimensions.
 	// Each row references only later pivots, so a single backward pass recovers every frame.
-	function solve(rows, count) {
+	function solve(rows, count, budget) {
 		rows.sort((a, b) => b.priority - a.priority);
 		const bounds = rows.filter(row => row.relation !== 'equal');
 		const active = new Set();
 		let values;
-		let remaining = 500000;
 		for (let pass = 0; pass < 9; pass++) {
 			const pivots = new Map(), basis = [];
 			for (const row of rows) {
 				if (row.relation !== 'equal' && !active.has(row)) continue;
 				let current = row;
 				while (current.terms.size) {
-					if ((remaining -= current.terms.size) < 0 || current.terms.size > 256) throw BUDGET;
+					if ((budget.remaining -= current.terms.size) < 0 || current.terms.size > 256) throw BUDGET;
 					let first, pivot, largest = 0;
 					for (const [key, coeff] of current.terms) {
 						const found = pivots.get(key);
@@ -205,9 +204,15 @@
 				const rhs = c.second ? anchor(views.get(c.second), c.secondAttribute) : scalar();
 				add(lhs, rhs, c.constant ?? 0, c.priority ?? 1000, c.relation, multiplier(c.multiplier), c);
 			}
-			const values = solve(rows, count);
-			for (const row of rows) {
-				if (row.constraint && row.priority >= 1000 && residual(row, values) > .01) issues.push({ id: row.constraint.id, reason: 'conflict' });
+			const budget = { remaining: 500000 };
+			let values = solve(rows, count, budget);
+			const conflicts = rows.filter(row => row.constraint && row.priority >= 1000 && residual(row, values) > .01);
+			if (conflicts.length) {
+				// A rejected equation may already have pushed a size to its nonnegative bound.
+				// Project the consistent subset once, sharing the original work limit.
+				for (const row of conflicts) issues.push({ id: row.constraint.id, reason: 'conflict' });
+				const rejected = new Set(conflicts);
+				values = solve(rows.filter(row => !rejected.has(row)), count, budget);
 			}
 			const frames = new Map();
 			for (const [key, view] of views) {

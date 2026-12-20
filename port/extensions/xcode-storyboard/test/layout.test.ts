@@ -117,3 +117,19 @@ test('collection flow projects both axes, background, supplementary views and in
 		header: [0,6,24,114], a: [32,10,85,44], b: [32,70,85,44], c: [129,10,85,44], footer: [224,6,16,114],
 	});
 });
+
+test('a conflict cannot collapse an otherwise selectable view to zero height', () => {
+	const title = make('title', [12, 16, 70, 24]);
+	const button = make('button', [12, 60, 80, 34]);
+	const scene = make('root', [0, 0, 200, 300], [title, button], [
+		eq('title', 'top', 16, 'root', 'top'),
+		eq('button', 'top', 20, 'title', 'bottom'),
+		eq('title', 'top', 0, 'button', 'top', { id: 'impossible' }),
+	]);
+	const { frames, issues } = layout(scene, 200, 300);
+	expect(issues).toEqual([{ id: 'impossible', reason: 'conflict' }]);
+	expect(frames.get('title')).toEqual(title.frame);
+	expect(frames.get('button')).toEqual(button.frame);
+	scene.constraints = [eq('title', 'height', 0)];
+	expect(layout(scene, 200, 300).frames.get('title')?.[3]).toBe(0);
+});
