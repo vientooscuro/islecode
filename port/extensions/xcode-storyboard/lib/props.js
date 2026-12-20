@@ -11,6 +11,7 @@ const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
 const { editListStyle } = require('./list-content');
 const { checkLayoutField, editLayout } = require('./collection-layout');
+const { editCellSize } = require('./collection-cell');
 const { editMap } = require('./mapkit');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
@@ -244,6 +245,7 @@ function readField(doc, entry, field) {
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
+	if (field.cellContent) return field.def;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
@@ -654,6 +656,7 @@ function editsFor(doc, entry, field, coerced) {
 		addChild, addHolder, editString, propertyElement, setKeyed, readFont, fontSpec, unchanged,
 	});
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
+	if (field.cellContent) return editCellSize(doc, entry, field, coerced, editSize);
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
 	if (field.split) return editSplit(doc, entry, field, coerced);
 	if (field.contentSize || field.contentAxis) return editPreferredContentSize(doc, el, field, coerced);

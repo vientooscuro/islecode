@@ -11,6 +11,7 @@ const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = r
 const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { CELL_REFS, slotOf } = require('./cell-fields');
+const { collectionContent, isCollectionContent } = require('./collection-cell');
 const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
 const { ITEM_CONTROLLERS } = require('./schema');
@@ -23,7 +24,7 @@ const SIZE_ATTRS = ['width', 'height'];
 const ALIGN_ATTRS = ['top', 'bottom', 'leading', 'trailing', 'left', 'right', 'centerX', 'centerY', 'firstBaseline', 'baseline'];
 
 const HOSTS = new Set(['view', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionReusableView']);
-const CONTENT_HOSTS = new Set(['tableViewCell', 'collectionViewCell', 'visualEffectView']);
+const CONTENT_HOSTS = new Set(['tableViewCell', 'visualEffectView']);
 const LAUNCH_KINDS = new Set(['view', 'label', 'imageView', 'stackView', 'visualEffectView', 'progressView', 'activityIndicatorView']);
 // ibtool accepts some iOS views in Apple TV files even though their classes are absent from the tvOS SDK.
 const IOS_ONLY_VIEWS = new Set([
@@ -45,8 +46,10 @@ const rootOf = entry => {
 	return entry.kind === 'controller' ? entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view') : entry;
 };
 const named = (el, key) => xml.elements(el).find(kid => attr(kid, 'key') === key);
-const contentOf = entry => {
+const contentOf = (doc, entry) => {
 	if (entry?.kind !== 'view') return;
+	if (entry.tag === 'collectionViewCell') return collectionContent(doc, entry);
+	if (isCollectionContent(entry)) return collectionContent(doc, entry.parent) === entry ? entry : undefined;
 	if (HOSTS.has(entry.tag)) return entry;
 	if (!CONTENT_HOSTS.has(entry.tag)) return;
 	const el = named(entry.el, 'contentView');
@@ -56,7 +59,7 @@ const contentOf = entry => {
 
 function containerOf(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	return need(contentOf(rootOf(entry)), 'This object cannot contain views.');
+	return need(contentOf(doc, rootOf(entry)), 'This object cannot contain views.');
 }
 
 const BEFORE_SUBVIEWS = ['viewLayoutGuide', 'keyboardLayoutGuide', 'color', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'connections', 'fontDescription'];
@@ -98,7 +101,7 @@ function kindsFor(doc, id) {
 	if (!selected || selected.reference || !doc.supported || doc.duplicates?.includes(id)) return [];
 	const entry = rootOf(selected);
 	const result = [];
-	if (contentOf(entry)) {
+	if (contentOf(doc, entry)) {
 		for (const kind of VIEW_KINDS) {
 			if (doc.platform === 'tvos' && IOS_ONLY_VIEWS.has(kind)) continue;
 			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene || repeated(entry))) continue;
@@ -316,6 +319,7 @@ function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	if (entry.reference && !editableReference(doc, entry)) throw new Error('Select a unique reference in a standard storyboard.');
 	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
+	if (isCollectionContent(entry)) throw new Error('A collection cell needs its content view.');
 	const keyCommand = isKeyCommand(doc, entry);
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
 	if (!keyCommand && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
