@@ -53,9 +53,9 @@ impl BuildProgress {
                     &self.prefix
                 };
                 let line = line.trim_start();
-                if let Some((action, measurement)) = status(line, complete) {
-                    self.phase = phase(action).unwrap_or("Building");
-                    self.measurement = Some(measurement);
+                if let Some((phase, measurement)) = status(line, complete) {
+                    self.phase = phase;
+                    self.measurement = measurement;
                 } else if self.measurement.is_none() && let Some(phase) = phase(line) {
                     self.phase = phase;
                 }
@@ -88,14 +88,17 @@ fn is_build(task: &Task, execution: &Value) -> bool {
     };
     let Some(tool) = tool.and_then(|tool| tool.trim_matches(['\'', '"']).rsplit(['/', '\\']).next()) else { return false };
     match tool.strip_suffix(".exe").unwrap_or(tool) {
-        "swift" | "cargo" => subcommand == Some("build"),
+        "swift" | "cargo" | "bazel" | "bazelisk" => subcommand == Some("build"),
+        "gradle" | "gradlew" | "gradle.bat" | "gradlew.bat" => subcommand
+            .and_then(|name| name.rsplit(':').next())
+            .is_some_and(|name| name == "build" || name.starts_with("assemble")),
         "cmake" => subcommand == Some("--build"),
         "ninja" | "ninja-build" => !matches!(subcommand, Some("-t" | "-h" | "--help" | "--version")),
         _ => false,
     }
 }
 
-fn status(line: &str, complete: bool) -> Option<(&str, Measurement)> {
+fn status(line: &str, complete: bool) -> Option<(&'static str, Option<Measurement>)> {
     if let Some(line) = line.strip_prefix("Building [") {
         // Cargo Format::progress prints "Building [==>  ] 4/10: crate". The last
         // digit of a packet need not be the last digit of the denominator.
@@ -104,7 +107,11 @@ fn status(line: &str, complete: bool) -> Option<(&str, Measurement)> {
             return None;
         }
         let end = rest.find([':', ' ', '\r', '\n']).or(complete.then_some(rest.len()))?;
-        return Some(("Building", steps(&rest[..end])?));
+        return Some(("Building", Some(steps(&rest[..end])?)));
+    }
+
+    if line.starts_with(['<', '│']) || line.starts_with("[#") || line.starts_with("[.") {
+        return gradle_status(line);
     }
 
     // Ninja's default NINJA_STATUS and SwiftPM's NinjaProgressAnimation use [n/m].
@@ -114,13 +121,39 @@ fn status(line: &str, complete: bool) -> Option<(&str, Measurement)> {
         return None;
     }
     let number = number.trim();
-    let measurement = if let Some(percent) = number.strip_suffix('%') {
-        let percent = decimal(percent)?;
-        (percent <= 100).then_some(Measurement::Percent(percent))?
-    } else {
-        steps(number)?
+    if number == "Planning deferred tasks" {
+        return Some(("Planning", None));
+    }
+    let measurement = if number.ends_with('%') { percentage(number)? } else { steps(number)? };
+    Some((phase(action).unwrap_or("Building"), Some(measurement)))
+}
+
+// Gradle ProgressBar.formatProgress reports progress within the current phase.
+fn gradle_status(line: &str) -> Option<(&'static str, Option<Measurement>)> {
+    let (bar, rest) = match line.chars().next()? {
+        '<' => line[1..].split_once("> ")?,
+        '[' => line[1..].split_once("] ")?,
+        '│' => line.strip_prefix('│')?.split_once("│ ")?,
+        _ => return None,
     };
-    Some((action, measurement))
+    if bar.is_empty() || !bar.chars().all(|c| matches!(c, '=' | '-' | '#' | '.' | '·' | '█'..='▏')) {
+        return None;
+    }
+    let mut fields = rest.split_ascii_whitespace();
+    let percent = percentage(fields.next()?);
+    let phase = match fields.next()? {
+        "INITIALIZING" => "Initializing",
+        "CONFIGURING" => "Configuring",
+        "EXECUTING" => "Executing",
+        "FINISHING" => "Finishing",
+        _ => return None,
+    };
+    Some((phase, percent))
+}
+
+fn percentage(text: &str) -> Option<Measurement> {
+    let percent = decimal(text.strip_suffix('%')?)?;
+    (percent <= 100).then_some(Measurement::Percent(percent))
 }
 
 fn phase(action: &str) -> Option<&'static str> {
@@ -140,8 +173,28 @@ fn phase(action: &str) -> Option<&'static str> {
 
 fn steps(number: &str) -> Option<Measurement> {
     let (current, total) = number.split_once('/')?;
-    let (current, total) = (decimal(current)?, decimal(total)?);
+    // Swift Build uses U+2009 around the slash, Bazel uses regular spaces.
+    let (current, total) = (current.trim(), total.trim());
+    let (current, total) = if number.contains(" / ") {
+        (bazel_count(current)?, bazel_count(total)?)
+    } else {
+        (decimal(current)?, decimal(total)?)
+    };
     (total > 0 && current <= total).then_some(Measurement::Steps(current, total))
+}
+
+// ExecutionProgressReceiver.getProgressString uses English thousands separators.
+fn bazel_count(text: &str) -> Option<u32> {
+    let Some((first, groups)) = text.split_once(',') else { return decimal(text) };
+    if first.len() > 3 || first.starts_with('0') {
+        return None;
+    }
+    groups.split(',').try_fold(decimal(first)?, |value, group| {
+        if group.len() != 3 {
+            return None;
+        }
+        value.checked_mul(1000)?.checked_add(decimal(group)?)
+    })
 }
 
 fn decimal(text: &str) -> Option<u32> {
@@ -164,10 +217,15 @@ mod tests {
             json!({ "commandLine": "cmake --build out" }),
             json!({ "command": "cargo", "args": ["build"] }),
             json!({ "commandLine": "ninja -C out" }),
+            json!({ "commandLine": "gradle build" }),
+            json!({ "commandLine": "./gradlew :app:assembleDebug" }),
+            json!({ "process": "gradlew.bat", "args": ["assemble"] }),
+            json!({ "commandLine": "bazel build //app:app" }),
+            json!({ "command": "bazelisk", "args": ["build", "//..."] }),
         ] {
             assert!(BuildProgress::for_task(&task, &command).is_some(), "{command}");
         }
-        for command in ["swift test", "cargo run", "echo swift build", "ninja --version"] {
+        for command in ["swift test", "cargo run", "echo swift build", "ninja --version", "gradle test", "./gradlew :app:test", "bazel test //..."] {
             assert!(BuildProgress::for_task(&task, &json!({ "commandLine": command })).is_none());
         }
         let test = Task { group: Some(json!({ "_id": "test" })), ..Task::default() };
@@ -195,6 +253,37 @@ mod tests {
         assert_eq!(build.measurement, Some(Measurement::Percent(7)));
         build.feed("4: crate\x1b]9;4;1;5\x1b\\\r");
         assert_eq!(build.measurement, Some(Measurement::Steps(2, 34)));
+    }
+
+    #[test]
+    fn build_progress_reads_swift_build_redraws_and_bazel_action_counts() {
+        let mut build = BuildProgress::for_task(&Task::default(), &json!({ "commandLine": "swift build" })).unwrap();
+        build.feed("\x1b[2K\r[Planning deferred tasks]");
+        assert_eq!((build.phase, build.measurement), ("Planning", None));
+        build.feed("\x1b[2K\r[4\u{2009}/\u{2009}7]\x1b[2K\r[5\u{2009}/\u{2009}8] BeaconKit");
+        assert_eq!((build.phase, build.measurement), ("Building", Some(Measurement::Steps(5, 8))));
+        build.feed("\x1b[2K\r[14\u{2009}/\u{2009}44]");
+        assert_eq!(build.measurement, Some(Measurement::Steps(14, 44)));
+        build.feed("\r[23 / 69] Compiling source");
+        assert_eq!(build.measurement, Some(Measurement::Steps(23, 69)));
+        build.feed("\r[1,024 / 2,048] Linking app");
+        assert_eq!(build.measurement, Some(Measurement::Steps(1024, 2048)));
+        build.feed("\r[2,3 / 456]\r[1 0 / 15]\r[+1 / 42]\r[3 / 0]\r[9 / 8]\r[1 / 4,294,967,296]");
+        assert_eq!(build.measurement, Some(Measurement::Steps(1024, 2048)));
+    }
+
+    #[test]
+    fn build_progress_tracks_gradle_phase_percentages() {
+        let mut build = BuildProgress::for_task(&Task::default(), &json!({ "commandLine": "./gradlew build" })).unwrap();
+        build.feed("<-------------> 0% INITIALIZING [1s]\r");
+        assert_eq!((build.phase, build.measurement), ("Initializing", Some(Measurement::Percent(0))));
+        build.feed("[####...........] 25% CONFIGURING [3s]\r");
+        assert_eq!((build.phase, build.measurement), ("Configuring", Some(Measurement::Percent(25))));
+        build.feed("\x1b[1m<\x1b[32m====\x1b[0m---------> 3");
+        build.feed("3% EXECUTING [8s]\x1b[0m\r");
+        assert_eq!((build.phase, build.measurement), ("Executing", Some(Measurement::Percent(33))));
+        build.feed("│████████▌······│ 101% FINISHING [9s]");
+        assert_eq!((build.phase, build.measurement), ("Finishing", None));
     }
 
     #[test]
