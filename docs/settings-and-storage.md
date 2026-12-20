@@ -34,6 +34,10 @@ Port decision, not upstream: a folder's configuration is read from `.vscode`, `.
 
 **Invariant:** the merged models are cached per folder and language, and the `config.*` context keys as one map (`config/src/configuration.rs::context_keys`, read on every key through `app/src/workbench/keyboard.rs::key_context`). Code that assigns a layer field of `Configuration` calls `config/src/configuration.rs::layers_changed` after it. Without the call, reads return the old value.
 
+The user data folder is `~/<dataFolderName>` of the product (`app/src/main.rs::default_user_data`), so the macOS app and an RSCode on the same Mac keep separate ones. On its first start the macOS app copies the settings, keybindings, tasks, snippets, profiles and extensions out of RSCode's folder once (`app/src/rscode_data.rs::copy_once`), unless its own folder exists or `--user-data-dir` or `--extensions-dir` is given. Storage, caches, logs, backups, `mcp.json`, `argv.json` and the keychain's secrets are not copied.
+
+**Invariant:** the copy only reads RSCode's folder, and is made beside the new folder and renamed, so a start that dies halfway leaves nothing that counts as done.
+
 ## Reading, writing and change
 
 A read is `config/src/service.rs::get_value` with `config/src/configuration.rs::Overrides` (a resource and a language). In the workbench use `app/src/workbench/explorer_actions.rs::setting` for a plain key and `app/src/workbench/format.rs::language_setting` for a value of the editor's language. A read takes the settings lock and reads the cached merge, so a `render` can ask for the value it needs each frame and needs no listener.
