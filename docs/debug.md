@@ -114,6 +114,8 @@ In the split panel, Variables and Watch stay next to the console. Filter Variabl
 
 In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Run starts the built executable, F5 starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
 
+The destination in the status bar opens Choose Destination. A saved Mac choice applies to its scheme only. Selecting a simulator or a phone in SweetPad clears the previous Mac override. An explicit destination in a launch configuration still takes precedence for that launch. If you switch devices or schemes during test discovery, refresh Testing to list the tests for the new selection. A pending build for the old selection does not transfer to the new one.
+
 Mac test debugging uses the host from Xcode's matching test run file. A hostless test gets a private copy of the XCTest agent. An app-hosted test waits for the named executable. Avoid starting the same executable in a second Xcode window while the debugger is waiting. A short test can finish before LLDB attaches, particularly under load. In that case the test runner reports a missing attach and leaves the decision to retry to the developer.
 
 ### Inspect a stopped process
@@ -126,7 +128,9 @@ Open Breakpoints and select + for Swift Error, Exception, Symbolic, Runtime Issu
 
 ### Monitor a running process
 
-Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.
+Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. The device picker also matches the model name. Search for the app by name or PID. You can use this command in a trusted local window without an Xcode project. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.
+
+Choose 15, 30 or 60 seconds in the report. Hover over the chart or focus it and press Left or Right to inspect a sample. Home and End select the earliest and latest visible samples. Disk and Network use a solid and a dashed line so both directions remain visible when their rates coincide.
 
 | Gauge | Reading |
 |---|---|
