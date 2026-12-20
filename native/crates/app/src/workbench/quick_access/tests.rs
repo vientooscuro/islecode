@@ -472,9 +472,10 @@ fn the_xcode_dynamic_configuration_is_selected_without_a_launch_json(cx: &mut Te
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A folder whose launch.json has a configuration keeps it: the Xcode provider is not asked.
+/// A folder whose launch.json has a configuration keeps it and the Xcode provider is not asked, until the file is
+/// deleted in the open window: then the selection falls back to the Xcode configuration.
 #[gpui::test]
-fn a_launch_json_configuration_is_not_replaced_by_the_xcode_one(cx: &mut TestAppContext) {
+fn a_launch_json_configuration_keeps_the_selection_until_it_is_deleted(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -493,6 +494,32 @@ fn a_launch_json_configuration_is_not_replaced_by_the_xcode_one(cx: &mut TestApp
     cx.run_until_parked();
     assert!(host.try_iter().all(|message| message.method != "$provideDebugConfigurations"));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.selected_launch().1), Some("App".into()));
+
+    // The launch.json deleted in the open window: the selection falls back to the Xcode configuration.
+    std::fs::remove_file(folder.join(".vscode/launch.json")).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    let mut asked = 0;
+    loop {
+        cx.run_until_parked();
+        let messages: Vec<_> = host.try_iter().collect();
+        if messages.is_empty() {
+            break;
+        }
+        for message in messages {
+            let answer = match message.method {
+                "$provideDebugConfigurations" => {
+                    asked += 1;
+                    json!([{ "name": "Xcode: Run and Debug", "type": "rscode-xcode", "request": "launch" }])
+                }
+                _ => serde_json::Value::Null,
+            };
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer));
+            }
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.selected_launch().1), Some("Xcode: Run and Debug".into()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

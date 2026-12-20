@@ -134,21 +134,25 @@ impl Workbench {
         .detach();
     }
 
-    /// A dynamic provider of a `SELECTED_BY_DEFAULT` type that registers while nothing is selected (no launch.json
-    /// configuration, no stored pick): its first configuration for the first folder becomes the selection. Only that
-    /// provider is asked, so no `onDebug` activation starts other extensions at startup.
-    pub(super) fn select_default_dynamic(&mut self, provider: &super::debug_service::ConfigurationProvider, window: &mut Window, cx: &mut Context<Self>) {
-        if provider.trigger_kind != DYNAMIC || !provider.has_provide || !SELECTED_BY_DEFAULT.contains(&provider.debug_type.as_str()) || self.selected_launch().1.is_some() {
+    /// While nothing is selected (no launch.json configuration, no stored pick) and a dynamic provider of a
+    /// `SELECTED_BY_DEFAULT` type is registered, its first configuration for the first folder becomes the selection.
+    /// Runs when such a provider registers and when the `launch` setting changes, so deleting the last launch.json
+    /// configuration in an open window falls back to it too. Only that provider is asked, so no `onDebug` activation
+    /// starts other extensions.
+    pub(super) fn select_default_dynamic(&mut self, cx: &mut Context<Self>) {
+        if self.selected_launch().1.is_some() {
             return;
         }
+        let provider = self.debug.providers.iter().find(|provider| provider.trigger_kind == DYNAMIC && provider.has_provide && SELECTED_BY_DEFAULT.contains(&provider.debug_type.as_str()));
+        let Some(provider) = provider else { return };
         let Some(folder) = self.workspace_folders().into_iter().next() else { return };
         let debug_type = provider.debug_type.clone();
         let reply = self.host.call("ExtHostDebugService", "$provideDebugConfigurations", vec![json!(provider.handle), exthost::scan::file_uri(&folder)]);
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let Ok(provided) = answer(reply).await else { return };
             let name = provided.as_array().and_then(|configurations| configurations.first()).and_then(|config| config["name"].as_str()).filter(|name| !name.is_empty()).map(str::to_owned);
             let Some(name) = name else { return };
-            let _ = on_workbench(&this, cx, |workbench, _, cx| {
+            let _ = this.update(cx, |workbench, cx| {
                 if workbench.selected_launch().1.is_none() {
                     workbench.select_dynamic_configuration(Some(folder), name, debug_type);
                     cx.notify();

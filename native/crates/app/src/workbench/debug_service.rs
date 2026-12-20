@@ -280,8 +280,8 @@ impl Workbench {
                     has_resolve2: arg(4) == true,
                     handle: arg(5).as_i64().unwrap_or_default(),
                 };
-                self.select_default_dynamic(&provider, window, cx);
                 self.debug.providers.push(provider);
+                self.select_default_dynamic(cx);
             }
             "$unregisterDebugConfigurationProvider" => self.debug.providers.retain(|provider| Some(provider.handle) != arg(0).as_i64()),
             "$registerDebugAdapterDescriptorFactory" | "$unregisterDebugAdapterDescriptorFactory" => {}
