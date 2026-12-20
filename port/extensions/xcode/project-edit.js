@@ -1,6 +1,7 @@
 'use strict';
 // What the file commands and the offers after a workbench event share: the projects of the workspace, the guarded editor,
 // and one way to run an edit and tell the user what happened, with Undo.
+const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const vscode = require('vscode');
 const exec = require('./lib/exec');
@@ -19,9 +20,15 @@ async function cliPath() {
 }
 
 async function writeAtomic(file, content) {
-	const temporary = `${file}.rscode-${process.pid}`;
-	await fs.writeFile(temporary, content);
-	await fs.rename(temporary, file);
+	const temporary = `${file}.rscode-${randomUUID()}`;
+	try {
+		// `wx`: never through a file or a link that is already there.
+		await fs.writeFile(temporary, content, { flag: 'wx' });
+		await fs.rename(temporary, file);
+	} catch (error) {
+		await fs.rm(temporary, { force: true });
+		throw error;
+	}
 }
 
 function editorOf(env) {

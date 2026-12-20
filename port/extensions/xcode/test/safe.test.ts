@@ -81,3 +81,22 @@ test('insideWorkspace resolves symlinks before it decides', async () => {
 	expect(await insideWorkspace('/etc/hosts', [ws])).toBe(false);
 	expect(await insideWorkspace(join(ws, 'ok.swift'), [])).toBe(false);
 });
+
+test('a symlink out of the workspace is outside, also when what it names does not exist yet', async () => {
+	const { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } = require('node:fs');
+	const { insideWorkspace } = require('../lib/safe');
+	const root = realpathSync(mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'safe-')));
+	const [work, out] = [`${root}/work`, `${root}/out`];
+	mkdirSync(`${work}/sub`, { recursive: true });
+	mkdirSync(out);
+	symlinkSync(`${out}/new.txt`, `${work}/dangling.txt`);
+	symlinkSync(`${out}/later`, `${work}/folder`);
+	symlinkSync('../out/relative.txt', `${work}/relative.txt`);
+	symlinkSync(`${work}/loop-b`, `${work}/loop-a`);
+	symlinkSync(`${work}/loop-a`, `${work}/loop-b`);
+	symlinkSync(`${work}/sub/new.txt`, `${work}/inner.txt`);
+	const inside = (name: string) => insideWorkspace(`${work}/${name}`, [work]);
+	expect(await Promise.all(['dangling.txt', 'folder/file.txt', 'relative.txt', 'loop-a'].map(inside))).toEqual([false, false, false, false]);
+	expect(await Promise.all(['new.txt', 'sub/deep/new.txt', 'inner.txt'].map(inside))).toEqual([true, true, true]);
+	rmSync(root, { recursive: true, force: true });
+});

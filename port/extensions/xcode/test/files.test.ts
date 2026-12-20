@@ -43,6 +43,15 @@ describe.skipIf(!CLI)('the file commands and offers, with the real CLI on a copy
 		expect(names(w.model().locate(file).targets)).toEqual(['GroupsApp']);
 	});
 
+	test('New File never writes through a symlink that holds the name', async () => {
+		const { w } = setup();
+		const outside = join(mkdtempSync(join(tmpdir(), 'xc-out-')), 'made.swift');
+		symlinkSync(outside, join(w.dir, 'Kit/Made.swift'));
+		state.input = async () => 'Made.swift';
+		await state.registered.get('rscode.xcode.newFile')!({ fsPath: join(w.dir, 'Kit') });
+		expect([existsSync(outside), state.opened]).toEqual([false, []]);
+	});
+
 	test('New File in a synchronized folder only creates the file', async () => {
 		const { w } = setup();
 		state.input = async () => 'Made.swift';

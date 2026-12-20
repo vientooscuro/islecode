@@ -31,7 +31,10 @@ function cliArgs(command, options, positionals) {
 	return positionals?.length > 0 ? [...args, '--', ...positionals] : args;
 }
 
-async function real(file) {
+const MAX_LINKS = 32;
+
+/** The real path of `file`, whose end may not exist yet. A dangling symlink counts as what it names: a write through it lands there. */
+async function real(file, links = 0) {
 	const parts = [];
 	for (let current = file; ; current = posix.dirname(current)) {
 		try {
@@ -40,6 +43,13 @@ async function real(file) {
 			if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
 				throw error;
 			}
+		}
+		const target = await fs.readlink(current).catch(() => undefined);
+		if (target !== undefined) {
+			if (links === MAX_LINKS) {
+				throw new Error(`Too many symbolic links: ${file}`);
+			}
+			return real(posix.join(posix.resolve(posix.dirname(current), target), ...parts.reverse()), links + 1);
 		}
 		if (current === '/') {
 			return file;
@@ -54,7 +64,10 @@ async function insideWorkspace(file, folders) {
 	if (!checked) {
 		return false;
 	}
-	const target = await real(checked);
+	const target = await real(checked).catch(() => undefined);
+	if (target === undefined) {
+		return false;
+	}
 	for (const folder of folders) {
 		const root = await real(posix.normalize(folder));
 		if (target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`)) {
