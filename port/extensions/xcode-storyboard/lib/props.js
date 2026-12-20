@@ -18,6 +18,7 @@ const { configurationMode, configurationOf, editConfigurationMode } = require('.
 const { addViewSlot } = require('./view-slots');
 const { readWebMask, editWebMask } = require('./webkit');
 const { readModifier, editKeyCommand } = require('./key-commands');
+const { readAlternateModifier, editAlternateModifier } = require('./command-alternates');
 const { readSplit, editSplit } = require('./split-controller');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
@@ -245,7 +246,8 @@ function readField(doc, entry, field) {
 	if (field.newSlot || field.newBackButton) return;
 	if (field.listStyle) return field.current;
 	if (field.configurationMode) return configurationMode(el);
-	if (field.modifierBit) return readModifier(el, field.modifierBit);
+	if (field.modifierBit) return field.alternate ? readAlternateModifier(field.source ?? el, field.modifierBit) : readModifier(el, field.modifierBit);
+	if (field.showAlternate) return false;
 	if (field.id === 'localizationMode') return attr(el, 'localization') === 'NO' ? 'never' :
 		attr(el, 'mirroring') === 'NO' ? 'withoutMirroring' : 'automatic';
 	if (field.segmentCount) return segments(el).length;
@@ -635,6 +637,15 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.listStyle) return editListStyle(doc, entry, coerced, addChild);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
+	if (field.showAlternate) return coerced === 'YES' ? xml.setAttr(doc.xml, field.source, 'id', idFactory(doc)()) : [];
+	if (field.alternate) {
+		const item = field.source ?? el;
+		if (field.modifierBit) return editAlternateModifier(doc, field.source ? entry : entry.parent, item, field.modifierBit, coerced);
+		if (field.attr === 'actionName' && (!require('./codeconn').validSelector(coerced) || coerced.split(':').length > 3)) {
+			throw new Error('Enter a selector such as copy: with up to two arguments.');
+		}
+		return editControlString(doc, item, field, coerced);
+	}
 	if (field.id === 'localizationMode') {
 		if (!coerced) throw new Error('Choose how to localize this command.');
 		return ['localization', 'mirroring'].flatMap(key => {

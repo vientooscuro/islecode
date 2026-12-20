@@ -73,6 +73,7 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	add(barButton, 'menu');
 	const buttonMenu = add(ids.get('button')!, 'menu');
 	const command = add(add(buttonMenu, 'menu'), 'command');
+	const alternate = add(command, 'commandAlternate');
 	expect([...ids.keys()].sort()).toEqual([...KINDS].sort());
 	const doc = await roundTrip('storyboard', text);
 	expect(doc.initialViewController).toBe(home);
@@ -84,6 +85,7 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	expect(doc.objects.get(staticRow).parent.id).toBe(section);
 	expect(doc.objects.get(rowLabel).parent.parent.id).toBe(staticRow);
 	expect(doc.objects.get(command)?.parent.tag).toBe('menu');
+	expect(doc.objects.get(alternate)?.parent.id).toBe(command);
 	expect(segues(doc).filter(link => link.connection.kind === 'relationship')).toHaveLength(5);
 	const split = scenes.get('splitViewController');
 	expect(segues(doc).filter(link => link.from.id === split).map(link => link.connection.relationship).sort()).toEqual(['detailViewController', 'masterViewController']);

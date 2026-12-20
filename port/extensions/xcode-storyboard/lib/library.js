@@ -47,7 +47,7 @@ Object.assign(SIZES, {
 
 const VIEW_KINDS = Object.freeze(Object.keys(SIZES));
 const GESTURE_KINDS = Object.freeze(['tapGestureRecognizer', 'swipeGestureRecognizer', 'panGestureRecognizer', 'screenEdgePanGestureRecognizer', 'pinchGestureRecognizer', 'rotationGestureRecognizer', 'pongPressGestureRecognizer', 'gestureRecognizer']);
-const KINDS = Object.freeze([...VIEW_KINDS, 'tableViewCell', 'tableViewSection', 'collectionViewCell', 'refreshControl', 'navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command', 'keyCommand', ...GESTURE_KINDS]);
+const KINDS = Object.freeze([...VIEW_KINDS, 'tableViewCell', 'tableViewSection', 'collectionViewCell', 'refreshControl', 'navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command', 'commandAlternate', 'keyCommand', ...GESTURE_KINDS]);
 
 const origin = (width, height) => rect({ x: 0, y: 0, width, height });
 const emptyMask = () => ({ name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] });
