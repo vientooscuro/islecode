@@ -1,0 +1,64 @@
+{
+	"name": "target-conditions",
+	"displayName": "Target Conditions",
+	"description": "Dims the #if branches of Swift and Objective-C files that the chosen Xcode target and configuration do not compile, and shows which targets take each branch.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:swift",
+		"onLanguage:objective-c",
+		"onLanguage:objective-cpp"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Target Conditions runs xcodebuild in the workspace to read the build settings."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.targetConditions.select",
+				"title": "Select Target and Configuration...",
+				"category": "Target Conditions"
+			},
+			{
+				"command": "rscode.targetConditions.showConditions",
+				"title": "Show Active Compilation Conditions",
+				"category": "Target Conditions"
+			},
+			{
+				"command": "rscode.targetConditions.refresh",
+				"title": "Reload Build Settings",
+				"category": "Target Conditions"
+			}
+		],
+		"configuration": {
+			"title": "Target Conditions",
+			"properties": {
+				"rscode.targetConditions.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Dim the #if branches that the chosen target and configuration do not compile."
+				},
+				"rscode.targetConditions.opacity": {
+					"type": "number",
+					"default": 0.55,
+					"minimum": 0.1,
+					"maximum": 1,
+					"description": "The opacity of the lines of an inactive #if branch."
+				}
+			}
+		}
+	}
+}

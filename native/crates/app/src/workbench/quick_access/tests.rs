@@ -410,6 +410,119 @@ fn a_dynamic_selection_keeps_its_type_for_f5(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The fork's default selection (port/notes.md "Apple development in IsleCode"): in a folder without launch.json
+/// configurations, the Xcode extension's dynamic provider gives the run widget its first configuration as soon as it
+/// registers; js-debug's dynamic type stays unselected, and a launch.json configuration keeps the selection.
+#[gpui::test]
+fn the_xcode_dynamic_configuration_is_selected_without_a_launch_json(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-debug-default-dynamic-{}", std::process::id()));
+    let folder = dir.join("App");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx));
+    cx.run_until_parked();
+    let asked = Rc::new(Cell::new(Vec::<serde_json::Value>::new()));
+    let replies = |cx: &mut gpui::VisualTestContext| loop {
+        cx.run_until_parked();
+        let messages: Vec<_> = host.try_iter().collect();
+        if messages.is_empty() {
+            return;
+        }
+        for message in messages {
+            let answer = match message.method {
+                "$provideDebugConfigurations" => {
+                    let mut seen = asked.take();
+                    seen.push(message.args[0].clone());
+                    asked.set(seen);
+                    json!([{ "name": "Xcode: Run and Debug", "type": "rscode-xcode", "request": "launch" }])
+                }
+                _ => serde_json::Value::Null,
+            };
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer));
+            }
+        }
+    };
+    let register = |debug_type: &str, handle: i64, cx: &mut gpui::VisualTestContext| {
+        let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$registerDebugConfigurationProvider".into(), args: vec![json!(debug_type), json!(2), json!(true), json!(false), json!(false), json!(handle)] };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
+    };
+    let selection = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.selected_launch().1, workbench.workspace_storage.lock().unwrap().get("debug.selectedtype").map(str::to_owned)));
+
+    register("pwa-node", 1, cx);
+    replies(cx);
+    assert_eq!(asked.take(), Vec::<serde_json::Value>::new(), "js-debug's provider is not asked");
+    assert_eq!(selection(cx), (None, None));
+
+    register("rscode-xcode", 2, cx);
+    replies(cx);
+    assert_eq!(asked.take(), vec![json!(2)], "only the Xcode provider is asked");
+    assert_eq!(selection(cx), (Some("Xcode: Run and Debug".into()), Some("rscode-xcode".into())));
+
+    // A second registration (a restarted host) finds the selection and asks nothing.
+    register("rscode-xcode", 3, cx);
+    replies(cx);
+    assert_eq!(asked.take(), Vec::<serde_json::Value>::new());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A folder whose launch.json has a configuration keeps it and the Xcode provider is not asked, until the file is
+/// deleted in the open window: then the selection falls back to the Xcode configuration.
+#[gpui::test]
+fn a_launch_json_configuration_keeps_the_selection_until_it_is_deleted(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-debug-default-launch-{}", std::process::id()));
+    let folder = dir.join("App");
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": "App", "type": "rscode-xcode", "request": "launch" }] }).to_string()).unwrap();
+    let workspace = config::workspace::Workspace::folder(folder.clone());
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx));
+    cx.run_until_parked();
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$registerDebugConfigurationProvider".into(), args: vec![json!("rscode-xcode"), json!(2), json!(true), json!(false), json!(false), json!(1)] };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
+    cx.run_until_parked();
+    assert!(host.try_iter().all(|message| message.method != "$provideDebugConfigurations"));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.selected_launch().1), Some("App".into()));
+
+    // The launch.json deleted in the open window: the selection falls back to the Xcode configuration.
+    std::fs::remove_file(folder.join(".vscode/launch.json")).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    let mut asked = 0;
+    loop {
+        cx.run_until_parked();
+        let messages: Vec<_> = host.try_iter().collect();
+        if messages.is_empty() {
+            break;
+        }
+        for message in messages {
+            let answer = match message.method {
+                "$provideDebugConfigurations" => {
+                    asked += 1;
+                    json!([{ "name": "Xcode: Run and Debug", "type": "rscode-xcode", "request": "launch" }])
+                }
+                _ => serde_json::Value::Null,
+            };
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer));
+            }
+        }
+    }
+    assert_eq!(asked, 1);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.selected_launch().1), Some("Xcode: Run and Debug".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn removing_a_recently_used_pick_keeps_the_others() {
     let mut input = crate::quick_input::QuickInput::new(1, crate::quick_input::Kind::QuickPick);

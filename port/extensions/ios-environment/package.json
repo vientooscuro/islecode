@@ -1,0 +1,281 @@
+{
+	"name": "ios-environment",
+	"displayName": "iOS Environment",
+	"description": "Checks Xcode, the Command Line Tools, simulator runtimes, disk space, DerivedData, CocoaPods, Swift packages, Git LFS and worktree setup before a build fails, and fixes the cheap things.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:**/project.pbxproj",
+		"workspaceContains:**/contents.xcworkspacedata",
+		"workspaceContains:Package.swift",
+		"workspaceContains:**/Podfile",
+		"workspaceContains:Gemfile"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.environment.refresh",
+				"title": "Refresh",
+				"category": "Environment",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.environment.show",
+				"title": "Show Environment",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.selectXcode",
+				"title": "Select Xcode Version...",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.restartExtensions",
+				"title": "Restart Extensions",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.openSoftwareUpdate",
+				"title": "Open Software Update",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.showCommand",
+				"title": "Show Install Command",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.downloadPlatform",
+				"title": "Download iOS Platform...",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.cleanProjectDerivedData",
+				"title": "Clean This Project's DerivedData...",
+				"category": "Environment",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.environment.cleanOldDerivedData",
+				"title": "Clean Old DerivedData...",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.revealDerivedData",
+				"title": "Reveal DerivedData in Finder",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.podInstall",
+				"title": "Run pod install",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.bundleInstall",
+				"title": "Run bundle install",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.resolvePackages",
+				"title": "Resolve Swift Packages",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.lfsPull",
+				"title": "Run git lfs pull",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.setUpWorktree",
+				"title": "Set Up Worktree...",
+				"category": "Environment"
+			},
+			{
+				"command": "rscode.environment.openSettings",
+				"title": "Open Environment Settings",
+				"category": "Environment"
+			}
+		],
+		"views": {
+			"explorer": [
+				{
+					"id": "rscode.environment.view",
+					"name": "Environment",
+					"when": "rscode.environment.active"
+				}
+			]
+		},
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.environment.refresh",
+					"when": "view == rscode.environment.view",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.environment.showCommand",
+					"when": "false"
+				},
+				{
+					"command": "rscode.environment.restartExtensions",
+					"when": "false"
+				},
+				{
+					"command": "rscode.environment.openSettings",
+					"when": "false"
+				},
+				{
+					"command": "rscode.environment.refresh",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.show",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.selectXcode",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.openSoftwareUpdate",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.downloadPlatform",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.cleanProjectDerivedData",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.cleanOldDerivedData",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.revealDerivedData",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.podInstall",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.bundleInstall",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.resolvePackages",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.lfsPull",
+					"when": "rscode.environment.active"
+				},
+				{
+					"command": "rscode.environment.setUpWorktree",
+					"when": "rscode.environment.active"
+				}
+			]
+		},
+		"taskDefinitions": [
+			{
+				"type": "rscode-environment",
+				"required": [
+					"action"
+				],
+				"properties": {
+					"action": {
+						"type": "string",
+						"description": "The Environment view's fix this task runs."
+					}
+				}
+			}
+		],
+		"configuration": {
+			"title": "Environment",
+			"properties": {
+				"rscode.environment.disk.warningGB": {
+					"type": "number",
+					"default": 30,
+					"minimum": 0,
+					"description": "Free space, in GB, on the volume of DerivedData or of the workspace below which the Environment view warns."
+				},
+				"rscode.environment.disk.errorGB": {
+					"type": "number",
+					"default": 10,
+					"minimum": 0,
+					"description": "Free space, in GB, below which the Environment view reports an error and shows it in the status bar."
+				},
+				"rscode.environment.derivedData.olderThanDays": {
+					"type": "number",
+					"default": 14,
+					"minimum": 1,
+					"description": "Clean Old DerivedData removes the project folders in DerivedData unused for this many days. The open project's folder is always kept."
+				},
+				"rscode.environment.derivedData.useTrash": {
+					"type": "boolean",
+					"default": true,
+					"description": "Move cleaned DerivedData folders to the Trash instead of deleting them. The space is freed when the Trash is emptied."
+				},
+				"rscode.environment.refreshOnFocus": {
+					"type": "boolean",
+					"default": true,
+					"description": "Check the environment again when the window gets focus, at most every 30 seconds."
+				},
+				"rscode.environment.worktreeSetup": {
+					"type": "array",
+					"default": [],
+					"scope": "resource",
+					"markdownDescription": "How to set up a linked git worktree of this repository. Each entry is `{ \"copy\": \"<path relative to the main checkout>\", \"to\": \"<path in this worktree>\" }` (`to` defaults to `copy`) for a file or folder git does not track, or `{ \"run\": \"<shell command>\" }`, run in a terminal in the worktree after the copies. Copies are real copies, never links, and never overwrite. **Set Up Worktree** asks before it copies or runs anything.",
+					"items": {
+						"type": "object",
+						"oneOf": [
+							{
+								"required": [
+									"copy"
+								],
+								"properties": {
+									"copy": {
+										"type": "string"
+									},
+									"to": {
+										"type": "string"
+									}
+								},
+								"additionalProperties": false
+							},
+							{
+								"required": [
+									"run"
+								],
+								"properties": {
+									"run": {
+										"type": "string"
+									}
+								},
+								"additionalProperties": false
+							}
+						]
+					}
+				}
+			}
+		}
+	}
+}

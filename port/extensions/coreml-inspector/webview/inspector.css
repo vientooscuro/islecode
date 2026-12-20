@@ -1,0 +1,103 @@
+/* The Core ML Inspector page: the theme's own colors and fonts, tables in the editor font for numbers. */
+:root {
+	--surface: var(--vscode-editor-background, Canvas);
+	--ink: var(--vscode-foreground, CanvasText);
+	--muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--ink) 70%, var(--surface)));
+	--edge: var(--vscode-editorWidget-border, var(--vscode-panel-border, color-mix(in srgb, var(--ink) 14%, var(--surface))));
+	--control-edge: var(--vscode-input-border, var(--vscode-contrastBorder, color-mix(in srgb, var(--ink) 22%, var(--surface))));
+	--hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--ink) 6%, var(--surface)));
+	--focus: var(--vscode-focusBorder, #2479d4);
+	--badge: var(--vscode-badge-background, color-mix(in srgb, var(--focus) 22%, var(--surface)));
+	--badge-ink: var(--vscode-badge-foreground, var(--ink));
+	--error: var(--vscode-errorForeground, #d04040);
+	--warning: var(--vscode-editorWarning-foreground, #b7780b);
+	--info: var(--vscode-editorInfo-foreground, var(--focus));
+	--ok: var(--vscode-testing-iconPassed, #388a34);
+	--ane: var(--vscode-charts-green, #388a34);
+	--gpu: var(--vscode-charts-blue, #2479d4);
+	--cpu: var(--vscode-charts-orange, #d18616);
+	--none: var(--vscode-charts-lines, color-mix(in srgb, var(--ink) 30%, var(--surface)));
+	--mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+	--mono-size: var(--vscode-editor-font-size, 12px);
+	color-scheme: light dark;
+}
+body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
+body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+body {
+	margin: 0;
+	padding: 16px 24px 32px;
+	font: var(--vscode-font-size, 13px)/1.45 var(--vscode-font-family, -apple-system, system-ui, sans-serif);
+	background: var(--surface);
+	color: var(--ink);
+}
+#app { max-width: 1100px; }
+h1 { font-size: 1.6em; font-weight: 600; margin: 0 0 6px; word-break: break-all; }
+h2 { font-size: 1.15em; font-weight: 600; margin: 0 0 8px; }
+h3 { font-size: 1em; font-weight: 600; margin: 14px 0 6px; }
+p { margin: 4px 0; }
+.head { margin-bottom: 12px; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.badge { background: var(--badge); color: var(--badge-ink); border-radius: 10px; padding: 0 8px; font-size: 0.9em; }
+.badge.warn { background: color-mix(in srgb, var(--warning) 25%, var(--surface)); color: var(--ink); }
+.facts, .note, .hint { color: var(--muted); }
+.summary { font-style: italic; }
+.section { border-top: 1px solid var(--edge); padding: 12px 0; }
+.problems { margin: 8px 0; }
+.problem { border-left: 3px solid var(--info); padding: 4px 10px; margin: 6px 0; background: color-mix(in srgb, var(--info) 8%, var(--surface)); }
+.problem.error { border-color: var(--error); background: color-mix(in srgb, var(--error) 8%, var(--surface)); }
+.problem.warning { border-color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); }
+.problem-inline { color: var(--error); }
+.warn-note { border-left: 3px solid var(--warning); padding-left: 10px; color: var(--ink); }
+.ok { color: var(--ok); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.unit { display: inline-flex; align-items: center; gap: 4px; }
+button, input, select { font: inherit; color: inherit; }
+button.action {
+	background: var(--vscode-button-background, var(--focus));
+	color: var(--vscode-button-foreground, white);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 2px;
+	padding: 2px 12px;
+	min-height: 26px;
+	min-width: 120px;
+	cursor: pointer;
+}
+button.action:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, var(--focus)); }
+button.action:disabled { opacity: 0.5; cursor: default; }
+button.cancel, button.reveal {
+	min-width: 0;
+	background: var(--vscode-button-secondaryBackground, transparent);
+	color: var(--vscode-button-secondaryForeground, var(--ink));
+	border-color: var(--control-edge);
+}
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 1px solid var(--focus); outline-offset: 1px; }
+input.iterations { width: 80px; }
+input.iterations, select {
+	background: var(--vscode-input-background, var(--surface));
+	border: 1px solid var(--control-edge);
+	border-radius: 2px;
+	padding: 2px 4px;
+}
+.running .status { font-variant-numeric: tabular-nums; }
+table.grid { border-collapse: collapse; width: 100%; margin: 6px 0; }
+table.grid th, table.grid td { text-align: left; padding: 3px 10px 3px 0; border-bottom: 1px solid var(--edge); vertical-align: top; }
+table.grid th { font-weight: 600; color: var(--muted); }
+table.grid td { word-break: break-word; }
+table.compact { width: auto; min-width: 320px; }
+table.numbers td { font-family: var(--mono); font-size: var(--mono-size); font-variant-numeric: tabular-nums; }
+table.keys td:first-child { width: 30%; color: var(--muted); }
+table.grid tbody tr:hover { background: var(--hover); }
+.bars { margin: 8px 0; max-width: 720px; }
+.bar-row { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 8px; margin: 4px 0; }
+.bar-label { color: var(--muted); }
+.bar { display: flex; height: 14px; border-radius: 2px; overflow: hidden; background: var(--none); }
+.part.neuralEngine { background: var(--ane); }
+.part.gpu { background: var(--gpu); }
+.part.cpu { background: var(--cpu); }
+.part.unknown { background: var(--none); }
+details > summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
+.files .reveal { margin: 4px 0 6px; }
+@media (forced-colors: active) {
+	.part { forced-color-adjust: none; border-right: 1px solid CanvasText; }
+}

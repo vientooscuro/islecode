@@ -144,6 +144,17 @@ test('a launch without diagnostics passes no environment of its own', async () =
 	expect('sourceMap' in config).toBe(false);
 });
 
+test('a launch environment reaches the paused app on top of the diagnostics, and a second inserted library stops before the build', async () => {
+	const runner = fakeRunner();
+	await d.prepareSimulatorSession({ runner, container, selection, cwd: '/w', log: () => {}, diagnostics: { ...diagnosticsOff, mallocScribble: true }, launchEnvironment: { DYLD_INSERT_LIBRARIES: '/k.dylib', RS_X: 'y' } });
+	const env = (runner.calls.at(-1) as any).options.env;
+	expect(env).toMatchObject({ SIMCTL_CHILD_MallocScribble: '1', SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: '/k.dylib', SIMCTL_CHILD_RS_X: 'y' });
+	const blocked = fakeRunner();
+	await expect(d.prepareSimulatorSession({ runner: blocked, container, selection, cwd: '/w', log: () => {}, diagnostics: { ...diagnosticsOff, mainThreadChecker: true }, launchEnvironment: { DYLD_INSERT_LIBRARIES: '/k.dylib' } })).rejects.toThrow('Main Thread Checker');
+	await expect(d.prepareSimulatorSession({ runner: blocked, container, selection, cwd: '/w', log: () => {}, launchEnvironment: { 'bad name': 'x' } })).rejects.toThrow('is not a variable name');
+	expect(blocked.calls).toEqual([]);
+});
+
 test('conflicting sanitizers stop before the build', async () => {
 	const runner = fakeRunner();
 	await expect(d.prepareSimulatorSession({ runner, container, selection, cwd: '/w', log: () => {}, diagnostics: { ...diagnosticsOff, addressSanitizer: true, threadSanitizer: true } })).rejects.toThrow(/cannot run together/);
