@@ -11,7 +11,7 @@ const simctl = require('../lib/simctl');
 const provider = require('../debug-provider');
 const appOutput = require('../lib/app-output');
 const { createFiles, OutputTail, simulatorTemp } = appOutput;
-const originals = { getExtension: vscode.extensions.getExtension, capture: exec.capture, run: exec.run };
+const originals = { executeCommand: vscode.commands.executeCommand, getExtension: vscode.extensions.getExtension, capture: exec.capture, run: exec.run };
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const until = async (check: () => boolean, ms = 5000) => {
 	for (const start = Date.now(); !check() && Date.now() - start < ms;) await Bun.sleep(10);
@@ -103,6 +103,7 @@ const events = new EventEmitter();
 let env: any;
 let launches: { args: string[]; options: any }[];
 let appended: string[];
+let routed: [string, string][];
 let activeSession: any;
 let devices: string;
 const savedDevices = appOutput.paths.devices;
@@ -111,6 +112,11 @@ beforeEach(() => {
 	reset();
 	launches = [];
 	appended = [];
+	routed = [];
+	vscode.commands.executeCommand = async (id, ...args) => {
+		if (id === '_debug.appendSimulatorOutput') routed.push([args[0], args[1]]);
+		else await originals.executeCommand(id, ...args);
+	};
 	activeSession = undefined;
 	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-a' };
 	const event = (name: string) => (fn: (...args: any[]) => void) => {
@@ -147,6 +153,7 @@ beforeEach(() => {
 afterEach(() => {
 	for (const disposable of env.context.subscriptions) disposable.dispose();
 	Object.assign(exec, { capture: originals.capture, run: originals.run });
+	vscode.commands.executeCommand = originals.executeCommand;
 	vscode.extensions.getExtension = originals.getExtension;
 	appOutput.paths.devices = savedDevices;
 	rmSync(devices, { recursive: true, force: true });
@@ -175,16 +182,19 @@ test('a simulator debug session shows the app output in its Debug Console and pa
 		{ udid: 'a', bundleId: 'dev.example.Probe', stream: 'stderr', source: 'debug', text: 'warning' },
 		{ udid: 'a', bundleId: 'dev.example.Probe', stream: 'stdout', source: 'debug', text: '[Analytics] launch' },
 	]);
-	expect(appended.sort()).toEqual(['[Analytics] launch\n', 'warning\n']);
+	expect(routed).toEqual([['S1', '[Analytics] launch\n'], ['S1', 'warning\n']]);
 	// Another focused session gets none of this app's output.
 	activeSession = { id: 'other' };
 	appendFileSync(stdout, 'later\n');
 	await until(() => lines.length === 3);
-	expect(appended).toHaveLength(2);
+	expect(routed.at(-1)).toEqual(['S1', 'later\n']);
 	activeSession = session;
 	appendFileSync(stdout, 'last words');
 	events.emit('end', session);
+	activeSession = { id: 'other' };
 	await until(() => !existsSync(stdout));
+	expect(routed.slice(3)).toEqual([['S1', 'last words\n']]);
+	expect(appended).toEqual([]);
 	expect(lines.at(-1).text).toBe('last words');
 	expect(existsSync(join(stdout, '..'))).toBe(false);
 });
@@ -196,8 +206,8 @@ test('without an observer the Debug Console still shows the output; a failed lau
 	events.emit('start', session);
 	activeSession = session;
 	appendFileSync(stdout, 'hello\n');
-	await until(() => appended.length === 1);
-	expect(appended).toEqual(['hello\n']);
+	await until(() => routed.length === 1);
+	expect(routed).toEqual([['S2', 'hello\n']]);
 	expect(env.appOutput).toBeUndefined();
 	events.emit('end', session);
 	await until(() => !existsSync(stdout));

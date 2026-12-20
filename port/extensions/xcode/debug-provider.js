@@ -35,8 +35,7 @@ function release(sessions, app) {
 	void app.output?.stop();
 }
 
-// The launched app's stdout and stderr, as Xcode shows them: in the session's Debug Console while it is the active
-// one (the console API appends to the focused session), and to the extensions observing app output.
+// activeDebugConsole follows focus, which can move before the final asynchronous read completes.
 async function followOutput(env, app) {
 	const { simulatorTemp, createFiles, OutputTail, notify } = require('./lib/app-output');
 	let files;
@@ -50,15 +49,17 @@ async function followOutput(env, app) {
 	let launched;
 	const tail = new OutputTail(files, (stream, lines) => {
 		notify(env.appOutput, { ...launched, stream, source: 'debug' }, lines);
-		const console = vscode.debug.activeDebugConsole;
-		if (app.sessionId && console && vscode.debug.activeDebugSession?.id === app.sessionId) console.append(lines.join('\n') + '\n');
+		if (app.sessionId) {
+			void vscode.commands.executeCommand('_debug.appendSimulatorOutput', app.sessionId, lines.join('\n') + '\n')
+				.then(undefined, error => env.output.appendLine(String(error)));
+		}
 	});
 	return app.output = {
 		files,
-		start({ udid, bundleId }) {
+		launched({ udid, bundleId }) {
 			launched = { udid, bundleId };
-			tail.start();
 		},
+		start: () => tail.start(),
 		stop: () => tail.stop(),
 	};
 }
@@ -87,6 +88,7 @@ function simulatorSessions(env) {
 				if (app) {
 					clearTimeout(app.timeout);
 					app.sessionId = session.id;
+					app.output?.start();
 					if (app.inspectable && vscode.window.registerWebviewViewProvider) {
 						processSessions.controller(env).started(session);
 					}
@@ -146,7 +148,7 @@ async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment
 	const output = await followOutput(env, app);
 	return prepareSimulatorSession({
 		output: output?.files,
-		onLaunch: started => output?.start(started),
+		onLaunch: started => output?.launched(started),
 		runner,
 		container: env.container,
 		selection: chosen,

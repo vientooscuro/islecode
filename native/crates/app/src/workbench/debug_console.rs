@@ -438,6 +438,16 @@ impl Workbench {
     pub(super) fn register_debug_console_commands(&mut self) {
         self.register_lldb_actions();
         self.register_lldb_input_commands();
+        // The simulator can flush its last output after session_ended has already moved focus.
+        self.commands.register("_debug.appendSimulatorOutput", |workbench, args, _, cx| {
+            if let [Value::String(id), Value::String(text)] = args.as_slice()
+                && !workbench.debug_console.ignored_sessions.contains(id)
+                && workbench.debug.sessions.iter().chain(&workbench.debug.inactive_sessions).any(|session| session.id == *id && session.session_type() == "lldb-dap")
+            {
+                workbench.append_to_repl(id, text, Severity::Info, None, cx);
+            }
+            Outcome::done()
+        });
         // debugViewlet.ts, in the Run and Debug container's Views submenu.
         self.commands.register("debug.toggleReplIgnoreFocus", |workbench, _, window, cx| {
             match workbench.panel_view_visible(DEBUG_PANEL_ID) {
@@ -1125,6 +1135,26 @@ mod tests {
         workbench.update(cx, |workbench, _| {
             assert_eq!(workbench.debug.focus.session.as_deref(), Some("b"));
             assert!(matches!(workbench.shown_repl_elements()[..], [ReplElement::Output { value, .. }] if value == "from b"));
+        });
+    }
+
+    #[gpui::test]
+    fn simulator_output_follows_the_ended_session_until_its_console_is_cleared(cx: &mut TestAppContext) {
+        let (workbench, cx) = workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            let app = crate::debug::session::Session::new("sim".into(), 2, json!({ "type": "lldb-dap", "name": "App" }), json!({}), None, json!({}));
+            wb.debug.sessions = vec![app, session("other", None, "separate")];
+            wb.debug.focus.session = Some("sim".into());
+            wb.session_ended("sim", window, cx);
+            wb.select_repl("other", window, cx);
+            let args = vec![json!("sim"), json!("last words\n")];
+            drop(wb.execute_command("_debug.appendSimulatorOutput", args.clone(), window, cx));
+            assert!(wb.shown_repl_elements().is_empty());
+            wb.select_repl("sim", window, cx);
+            assert!(matches!(wb.shown_repl_elements()[..], [ReplElement::Output { value, .. }] if value == "last words\n"));
+            drop(wb.execute_command("workbench.debug.panel.action.clearReplAction", Vec::new(), window, cx));
+            drop(wb.execute_command("_debug.appendSimulatorOutput", args, window, cx));
+            assert!(wb.debug.repl.is_empty());
         });
     }
 
