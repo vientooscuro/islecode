@@ -45,6 +45,9 @@ enum RSInspectorEntry {
     var nextID = 0
     var images = 0
     var remainingPixels: CGFloat = 32_000_000
+    var remainingConstraints = 8192
+    var controllerCount = 0
+    var controllerViews: [ObjectIdentifier: UIViewController] = [:]
     var truncated = false
     static let maxDepth = 128
     static let maxNodes = 4000
@@ -60,9 +63,13 @@ enum RSInspectorEntry {
             let screen = UIScreen.main
             let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
             var roots: [[String: Any]] = []
-            for window in windows {
+            if windows.count > 64 { truncated = true }
+            for window in windows.prefix(64) {
                 guard accepts(depth: 0) else { break }
-                var node = describe(view: window, in: window, owner: window.rootViewController)
+                controllerViews.removeAll(keepingCapacity: true)
+                if let root = window.rootViewController { indexControllers(root) }
+                var node = describe(view: window, in: window)
+                if let root = window.rootViewController?.viewIfLoaded { node["windowRootView"] = address(root) }
                 node["windowLevel"] = window.windowLevel.rawValue
                 node["isKey"] = window.isKeyWindow
                 roots.append(node)
@@ -102,7 +109,30 @@ enum RSInspectorEntry {
 
     private func address(_ object: AnyObject) -> String { String(format: "0x%lx", UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque())) }
 
-    private func describe(view: UIView, in window: UIWindow, depth: Int = 0, owner: UIViewController? = nil) -> [String: Any] {
+    // Index containment independently of the responder chain. Never load an offscreen controller's view.
+    private func indexControllers(_ root: UIViewController) {
+        var seen = Set<ObjectIdentifier>()
+        var pending = [root]
+        while let controller = pending.popLast() {
+            guard seen.insert(ObjectIdentifier(controller)).inserted else { continue }
+            guard controllerCount < Self.maxNodes else {
+                truncated = true
+                return
+            }
+            controllerCount += 1
+            if let view = controller.viewIfLoaded { controllerViews[ObjectIdentifier(view)] = controller }
+            let children = controller.children
+            let presented = controller.presentedViewController
+            guard controllerCount + pending.count + children.count + (presented == nil ? 0 : 1) <= Self.maxNodes else {
+                truncated = true
+                continue
+            }
+            pending.append(contentsOf: children)
+            if let presented { pending.append(presented) }
+        }
+    }
+
+    private func describe(view: UIView, in window: UIWindow, depth: Int = 0) -> [String: Any] {
         let id = nextID
         nextID += 1
         var node: [String: Any] = [
@@ -115,15 +145,19 @@ enum RSInspectorEntry {
         if let label = view.accessibilityLabel { node["accessibilityLabel"] = label }
         if let background = color(view.backgroundColor) { node["background"] = background }
         node["tint"] = color(view.tintColor)
-        let controller = (view.next as? UIViewController) ?? owner
-        if let controller {
+        let responder = view.next as? UIViewController
+        let owner = responder?.viewIfLoaded === view ? responder : controllerViews[ObjectIdentifier(view)]
+        if let controller = owner, controller.viewIfLoaded === view {
+            node["isControllerView"] = true
             node["controller"] = "\(String(describing: type(of: controller)).prefix(160).prefix(while: { $0 != "<" })) \(address(controller))"
+            if let parent = controller.parent?.viewIfLoaded { node["parentControllerView"] = address(parent) }
         }
         node["layer"] = layerProperties(view.layer)
         node["properties"] = properties(of: view)
         node["ambiguous"] = view.hasAmbiguousLayout
-        node["constraints"] = view.constraints.prefix(100).map(constraint)
-        node["layoutConstraints"] = view.constraintsAffectingLayout(for: .horizontal).prefix(40).map(constraint) + view.constraintsAffectingLayout(for: .vertical).prefix(40).map(constraint)
+        node["constraints"] = constraints(view.constraints, limit: 100)
+        node["layoutConstraints"] = constraints(view.constraintsAffectingLayout(for: .horizontal), limit: 40)
+            + constraints(view.constraintsAffectingLayout(for: .vertical), limit: 40)
         if (view as? UITextInputTraits)?.isSecureTextEntry == true { return node }
         node["image"] = image(of: view.layer, id: id)
         var children: [[String: Any]] = []
@@ -131,7 +165,7 @@ enum RSInspectorEntry {
         for child in view.subviews {
             guard accepts(depth: depth + 1) else { break }
             viewLayers.insert(ObjectIdentifier(child.layer))
-            children.append(describe(view: child, in: window, depth: depth + 1, owner: controller))
+            children.append(describe(view: child, in: window, depth: depth + 1))
         }
         for layer in view.layer.sublayers ?? [] where !viewLayers.contains(ObjectIdentifier(layer)) {
             guard accepts(depth: depth + 1) else { break }
@@ -202,14 +236,29 @@ enum RSInspectorEntry {
         return list
     }
 
+    private func constraints(_ list: @autoclosure () -> [NSLayoutConstraint], limit: Int) -> [[String: Any]] {
+        guard remainingConstraints > 0 else {
+            truncated = true
+            return []
+        }
+        let all = list()
+        let items = all.prefix(min(limit, remainingConstraints))
+        if items.count < all.count { truncated = true }
+        remainingConstraints -= items.count
+        return items.map(constraint)
+    }
+
     private func constraint(_ constraint: NSLayoutConstraint) -> [String: Any] {
-        func item(_ object: AnyObject?) -> String { object.map { "\(type(of: $0)) \(address($0))" } ?? "-" }
+        func item(_ object: AnyObject?) -> String { object.map { "\(String(describing: type(of: $0)).prefix(120)) \(address($0))" } ?? "-" }
         var result: [String: Any] = [
+            "address": address(constraint),
             "first": item(constraint.firstItem), "firstAttribute": constraint.firstAttribute.rawValue, "relation": constraint.relation.rawValue,
             "second": item(constraint.secondItem), "secondAttribute": constraint.secondAttribute.rawValue, "constant": Double(constraint.constant),
-            "multiplier": Double(constraint.multiplier), "priority": Double(constraint.priority.rawValue), "active": constraint.isActive, "description": constraint.description,
+            "multiplier": Double(constraint.multiplier), "priority": Double(constraint.priority.rawValue), "active": constraint.isActive, "description": String(constraint.description.prefix(512)),
         ]
-        if let identifier = constraint.identifier { result["identifier"] = identifier }
+        if let identifier = constraint.identifier { result["identifier"] = String(identifier.prefix(160)) }
+        if let owner = (constraint.firstItem as? UILayoutGuide)?.owningView { result["firstGuideOwner"] = address(owner) }
+        if let owner = (constraint.secondItem as? UILayoutGuide)?.owningView { result["secondGuideOwner"] = address(owner) }
         return result
     }
 
