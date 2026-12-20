@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{Workbench, draw::ROW_HEIGHT};
 use crate::git_command::GitRunner;
-use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository};
+use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, one_line};
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
 
@@ -110,13 +110,11 @@ impl Workbench {
         let loaded = cx.background_executor().spawn(async move {
             let mut repositories: Vec<PushRepository> = Vec::new();
             for folder in roots {
-                let top = GitRunner::new(program.clone(), folder, log.clone()).text(&crate::git_command::GitCommand::query(["rev-parse", "--show-toplevel"]));
-                let Some(root) = top.ok().filter(|top| !top.is_empty()).map(std::path::PathBuf::from) else { continue };
-                if repositories.iter().any(|repository| repository.repository.git.root == root) {
+                let Some(repository) = Repository::of_folder(GitRunner::new(program.clone(), folder, log.clone())) else { continue };
+                if repositories.iter().any(|known| known.repository.git.root == repository.git.root) {
                     continue;
                 }
-                let target = targets.iter().find(|(known, _)| **known == *root).and_then(|(_, target)| target.clone());
-                let repository = Repository::new(GitRunner::new(program.clone(), root, log.clone()));
+                let target = targets.iter().find(|(known, _)| **known == *repository.git.root).and_then(|(_, target)| target.clone());
                 let outgoing = repository.outgoing(target.clone()).map_err(|error| error.message);
                 repositories.push(PushRepository { repository, outgoing, target });
             }
@@ -446,7 +444,7 @@ impl Workbench {
 
     fn push_file_row(&self, at: usize, (kind, path): &(Kind, RepoPath)) -> AnyElement {
         let foreground = self.color("foreground");
-        let name = path.name().into_owned();
+        let name = one_line(&path.name()).into_owned();
         let on_disk = std::path::PathBuf::from(&name);
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&on_disk, self.languages.language_of(&on_disk, ""), self.theme.kind, 13., ROW_HEIGHT, foreground));
         div()
@@ -460,7 +458,7 @@ impl Workbench {
             .aria_label(format!("{}, {}", path.label(), kind.label()))
             .children(icon.map(|icon| icon.flex_none().mr(px(5.))))
             .child(div().flex_none().max_w_full().truncate().text_color(self.commit_kind_color(*kind)).child(name))
-            .child(div().min_w_0().ml(px(6.)).truncate().text_color(self.color("descriptionForeground")).child(path.folder().into_owned()))
+            .child(div().min_w_0().ml(px(6.)).truncate().text_color(self.color("descriptionForeground")).child(one_line(&path.folder()).into_owned()))
             .into_any_element()
     }
 

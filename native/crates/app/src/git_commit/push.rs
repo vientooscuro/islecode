@@ -92,12 +92,12 @@ impl Repository {
 
     fn commits_to_send(&self, head: &str, target: &Target) -> Result<Vec<OutgoingCommit>, GitError> {
         let count = format!("--max-count={}", LISTED + 1);
-        let mut command = GitCommand::query(["log", "-z", "--no-renames", "--diff-merges=first-parent", "--name-status", "--format=%x01%H%x00%s%x00%an%x00%at%x00", &count, head, "--not"]);
+        let mut command = GitCommand::query(["log", "-z", "--no-renames", "--diff-merges=first-parent", "--name-status", super::LOG_FORMAT, &count, head, "--not"]);
         command.args.push(match &target.known {
             Some(known) => known.clone(),
             None => format!("--remotes={}", target.remote),
         });
-        self.run(&command).map(|output| parse_outgoing(&output))
+        self.run(&command).map(|output| super::parse_log(&output).into_iter().map(|(summary, files)| OutgoingCommit { summary, files }).collect())
     }
 
     /// Sends the branch. The only place that pushes.
@@ -132,22 +132,4 @@ impl GitError {
     pub fn is_push_rejection(&self) -> bool {
         self.message.contains("[rejected]")
     }
-}
-
-fn parse_outgoing(output: &[u8]) -> Vec<OutgoingCommit> {
-    let summaries = super::parse_history(output);
-    let files = output.split(|byte| *byte == 1).filter(|commit| !commit.is_empty()).map(|commit| {
-        let mut fields = commit.split(|byte| *byte == 0).skip(4).map(|field| field.strip_prefix(b"\n").unwrap_or(field)).filter(|field| !field.is_empty());
-        let mut files = Vec::new();
-        while let (Some(state), Some(path)) = (fields.next(), fields.next()) {
-            let kind = match state[0] {
-                b'A' => Kind::Added,
-                b'D' => Kind::Deleted,
-                _ => Kind::Modified,
-            };
-            files.push((kind, RepoPath::new(path)));
-        }
-        files
-    });
-    summaries.into_iter().zip(files).map(|(summary, files)| OutgoingCommit { summary: CommitSummary { path: None, ..summary }, files }).collect()
 }

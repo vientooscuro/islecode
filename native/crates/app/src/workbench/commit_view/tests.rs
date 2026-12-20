@@ -305,7 +305,7 @@ fn files_are_deleted_ignored_and_moved_to_a_changelist(cx: &mut TestAppContext) 
     assert!(!fixture.root().join("junk").exists());
     fixture.select("[x].log");
     fixture.run(IGNORE);
-    assert_eq!(std::fs::read_to_string(fixture.root().join(".gitignore")).unwrap(), "/out/\\[x\\].log\n");
+    assert_eq!(std::fs::read_to_string(fixture.root().join(".gitignore")).unwrap(), "/out/\\[x].log\n");
     assert_eq!(fixture.rows(), ["x Changes", "  x a.txt", "  x b.txt", "o Unversioned Files", "  o .gitignore"]);
     fixture.select("b.txt");
     fixture.run(NEW_LIST);
@@ -498,11 +498,4 @@ fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
     fixture.git(&["commit", "-q", "--allow-empty", "-m", "third"]);
     fixture.run(push_dialog::RUN);
     assert_eq!(pushed(&fixture), "second\nfirst");
-}
-
-#[test]
-fn ignore_patterns_are_literal() {
-    assert_eq!(ignore_pattern("a b/[x]*.log", false), "/a b/\\[x\\]\\*.log");
-    assert_eq!(ignore_pattern("out", true), "/out/");
-    assert_eq!(ignore_pattern("end ", false), "/end\\ ");
 }

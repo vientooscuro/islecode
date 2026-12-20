@@ -184,6 +184,7 @@ impl Workbench {
                 keybindings::with_keybindings_resource(&mut item.precondition, &resource);
             }
         }
+        super::commit_view::add_palette_items(&mut menu);
         self.quick_access.menu = menu;
     }
 

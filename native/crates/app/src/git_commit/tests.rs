@@ -700,6 +700,80 @@ fn a_files_history_follows_its_rename() {
     assert_eq!(repo.repository.file_history(&RepoPath::new("new"), 1).unwrap().len(), 1);
 }
 
+/// What git ignores of `names`, all of them on disk.
+#[cfg(unix)]
+fn ignored(repo: &Repo, names: &[&str]) -> Vec<String> {
+    let input = names.join("\0") + "\0";
+    // Fails when it ignores none.
+    let output = repo.repository.run(&GitCommand::query(["check-ignore", "-z", "--no-index", "--stdin"]).input(input)).unwrap_or_default();
+    String::from_utf8(output).unwrap().split_terminator('\0').map(str::to_owned).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_chosen_file_is_ignored() {
+    let names = [
+        " start", "start", "end ", "end", "ends  ", "ends", " both ", "both", "#hash", "hash", "!not", "not", "a*b", "axb", "a?b", "a[x]b", "a\\b", "ab", "end\\", "кэш", "кэшx", "a]b", "tab\t", "tab", "**", "sub/a*b", "sub/axb", "line\nbreak", "line", "break",
+        "cr\rbreak",
+    ];
+    let repo = Repo::empty("ignore");
+    names.iter().for_each(|name| repo.write(name, "1\n"));
+    for chosen in names {
+        let _ = std::fs::remove_file(repo.path(".gitignore"));
+        let result = repo.repository.ignore(&[(RepoPath::new(chosen), false)]);
+        if chosen.contains(['\n', '\r']) {
+            assert!(result.unwrap_err().message.contains("has a line break"));
+            assert!(!repo.path(".gitignore").exists());
+            continue;
+        }
+        result.unwrap();
+        assert_eq!(ignored(&repo, &names), [chosen], "{chosen:?}");
+    }
+    // A hostile name among good ones stops all of them.
+    repo.write(".gitignore", "kept\n");
+    assert!(repo.repository.ignore(&[(RepoPath::new("start"), false), (RepoPath::new("x\n*"), false)]).is_err());
+    assert_eq!(repo.read(".gitignore"), "kept\n");
+    std::fs::remove_file(repo.path(".gitignore")).unwrap();
+    repo.repository.ignore(&[(RepoPath::new("sub"), true)]).unwrap();
+    assert_eq!(ignored(&repo, &names), ["sub/a*b", "sub/axb"]);
+}
+
+#[test]
+fn gitignore_keeps_its_form() {
+    let repo = Repo::empty("ignore-form");
+    let add = |before: &str, name: &str| {
+        repo.write(".gitignore", before);
+        repo.repository.ignore(&[(RepoPath::new(name), false)]).unwrap();
+        repo.read(".gitignore")
+    };
+    assert_eq!(add("a\r\nb\r\n", "new"), "a\r\nb\r\n/new\r\n");
+    assert_eq!(add("a\nb", "new"), "a\nb\n/new\n");
+    assert_eq!(add("", "new"), "/new\n");
+    assert_eq!(add("/new\r\na\r\n", "new"), "/new\r\na\r\n");
+    assert_eq!(add("a\n/new", "new"), "a\n/new");
+    assert_eq!(std::fs::read_dir(repo.repository.root()).unwrap().count(), 2, "nothing is left beside it");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_gitignore_link_is_not_followed() {
+    let repo = Repo::empty("ignore-link");
+    let outside = repo.folder.join("outside");
+    std::fs::write(&outside, "mine\n").unwrap();
+    std::os::unix::fs::symlink(&outside, repo.path(".gitignore")).unwrap();
+    assert!(repo.repository.ignore(&[(RepoPath::new("a"), false)]).unwrap_err().message.contains("not a regular file"));
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_path_does_not_pass_for_a_commit() {
+    let log = b"\x01aaa\0one\0Ada\x0010\0\0\nM\0\x01bbb\0A\0D\0R100\0old\0new\nline\0\0\x01ccc\0two\0Bob\x0020\0";
+    let commits = parse_log(log);
+    assert_eq!(commits.iter().map(|(commit, _)| (commit.hash.as_str(), commit.subject.as_str(), commit.time)).collect::<Vec<_>>(), [("aaa", "one", 10), ("ccc", "two", 20)]);
+    assert_eq!(commits[0].1, [(Kind::Modified, RepoPath::new("\x01bbb")), (Kind::Added, RepoPath::new("D")), (Kind::Renamed, RepoPath::new("new\nline"))]);
+    assert_eq!(one_line("a\nb\x01"), "a\u{fffd}b\u{fffd}");
+}
+
 #[test]
 fn changelists_follow_the_changes() {
     let change = |path: &str, kind| Change::new(path.as_bytes(), kind);

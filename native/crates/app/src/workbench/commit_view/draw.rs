@@ -94,6 +94,7 @@ impl Workbench {
             .child(body)
             .children(crate::workbench::title_bar_style::resize_edges(window))
             .children(overlays)
+            .when(self.auxiliary_windows.active() == Some(part), |root| root.child(self.aria_live_region()))
             .into_any_element()
     }
 
@@ -367,6 +368,8 @@ impl Workbench {
     }
 
     fn commit_row(&self, at: usize, row: &Row, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+        // By what it shows: a screen reader takes another id for another row.
+        let key = std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), &row.id) as usize;
         let view = &self.commit;
         let foreground = self.color("foreground");
         let selected = view.selected.contains(&row.id);
@@ -376,7 +379,7 @@ impl Workbench {
         let icon_color = self.foreground_or("icon.foreground");
         let chevron = div().w(px(16.)).flex_none().children(row.expanded.map(|expanded| {
             let id = row.id.clone();
-            self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 14., icon_color).id(("commit-twistie", at)).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+            self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 14., icon_color).id(("commit-twistie", key)).cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 workbench.toggle_commit_row(id.clone(), cx);
             }))
@@ -384,7 +387,7 @@ impl Workbench {
         let checkbox = row.check.map(|check| {
             let id = row.id.clone();
             self.commit_checkbox(check)
-                .id(("commit-check", at))
+                .id(("commit-check", key))
                 .debug_selector(move || format!("commit-check-{at}"))
                 .role(Role::CheckBox)
                 .aria_label(row.label.clone())
@@ -417,7 +420,7 @@ impl Workbench {
         let (id, menu_id, is_group) = (row.id.clone(), row.id.clone(), row.expanded.is_some());
         let label = row.label.clone();
         let content = div()
-            .id(("commit-row", at))
+            .id(("commit-row", key))
             .debug_selector(move || format!("commit-row-{label}"))
             .role(Role::TreeItem)
             .aria_label(aria)
@@ -684,7 +687,7 @@ impl Workbench {
         let muted = self.color("descriptionForeground");
         let head = self.commit.repository(&key).and_then(|repository| repository.status.head.clone()).unwrap_or_default();
         let original = change.original.as_ref().unwrap_or(&change.path).label().into_owned();
-        let head = change.head_blob.is_some().then(|| div().h(px(22.)).pl(px(22.)).flex().items_center().gap(px(8.)).child(head[..8.min(head.len())].to_owned()).child(div().min_w_0().truncate().text_color(muted).child(original)));
+        let head = change.head_blob.is_some().then(|| div().h(px(22.)).pl(px(22.)).flex().items_center().gap(px(8.)).child(head[..8.min(head.len())].to_owned()).child(div().min_w_0().truncate().text_color(muted).child(one_line(&original).into_owned())));
         let id = RowId::File(key);
         let checkbox = check.map(|check| {
             self.commit_checkbox(check).id("commit-file-check").debug_selector(|| "commit-file-check".into()).role(Role::CheckBox).aria_label("Include the File in the Commit").cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.toggle_row_check(&id, cx)))

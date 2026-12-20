@@ -20,7 +20,7 @@ use crate::commands::Outcome;
 use crate::dialog::InTests;
 use crate::editor::uri_string;
 use crate::git_command::{GitLog, GitRunner};
-use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitSummary, Kind, RepoPath, Repository, Status};
+use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitSummary, Kind, RepoPath, Repository, Status, one_line};
 use crate::input_box::InputBox;
 use crate::keybindings::{Item as Keybinding, parse_keybinding, primary_keys};
 use crate::notifications::{Notification, Severity};
@@ -113,6 +113,30 @@ pub(super) fn keybindings() -> Vec<Keybinding> {
             Keybinding::new(parse_keybinding(&primary_keys(key)), command, None, crate::contextkey::Expr::deserialize(&when), true)
         })
         .collect()
+}
+
+/// The commands that need no row of the tree, for the Command Palette of the islands design.
+pub(super) fn add_palette_items(menu: &mut Vec<crate::command_palette::MenuItem>) {
+    let commands = [
+        (OPEN, "Commit..."),
+        (PUSH, "Push..."),
+        (DOCK, "Dock or Undock the Commit Window"),
+        (STASH, "Stash Silently"),
+        (NEW_LIST, "New Changelist..."),
+        (AMEND, "Toggle Amend"),
+        (MESSAGES, "Commit Message History..."),
+    ];
+    // The menu comes again with each profile.
+    menu.retain(|item| commands.iter().all(|(id, _)| item.id != *id));
+    menu.extend(commands.map(|(id, title)| crate::command_palette::MenuItem {
+        id: id.into(),
+        title: title.into(),
+        category: Some("Commit".into()),
+        description: None,
+        when: crate::contextkey::Expr::deserialize("config.rscode.design == 'islands'"),
+        precondition: None,
+        source: None,
+    }));
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -672,10 +696,8 @@ impl Workbench {
             let mut seen = HashSet::new();
             let mut answers = Vec::new();
             for folder in roots {
-                let top = GitRunner::new(program.clone(), folder, log.clone()).text(&crate::git_command::GitCommand::query(["rev-parse", "--show-toplevel"]));
-                let Some(root) = top.ok().filter(|top| !top.is_empty()).map(PathBuf::from) else { continue };
-                if seen.insert(root.clone()) {
-                    let repository = Repository::new(GitRunner::new(program.clone(), root, log.clone()));
+                let Some(repository) = Repository::of_folder(GitRunner::new(program.clone(), folder, log.clone())) else { continue };
+                if seen.insert(repository.git.root.clone()) {
                     let status = repository.status(ignored);
                     let message = prepare.then(|| repository.prepared_message()).flatten();
                     answers.push((repository, status, message));
@@ -1088,7 +1110,7 @@ impl Workbench {
             return;
         }
         let what = match &files[..] {
-            [file] => format!("the changes of {}", file.path.name()),
+            [file] => format!("the changes of {}", one_line(&file.path.name())),
             files => format!("the changes of {} files", files.len()),
         };
         let unkept = files.iter().filter(|key| self.commit.change(key).is_some_and(|change| !change.submodule && matches!(change.kind, Kind::Modified | Kind::Renamed | Kind::Conflict)) && self.rollback_limits(&key.path.on_disk(&key.root)).is_none()).count();
@@ -1150,7 +1172,7 @@ impl Workbench {
         let files: Vec<PathBuf> = self.commit.selected_files().into_iter().filter(|key| self.commit.change(key).is_some_and(|change| !change.submodule && change.kind != Kind::Deleted)).map(|key| key.path.on_disk(&key.root)).collect();
         let message = match &files[..] {
             [] => return,
-            [file] => format!("Delete {}?", file.file_name().unwrap_or_default().to_string_lossy()),
+            [file] => format!("Delete {}?", one_line(&file.file_name().unwrap_or_default().to_string_lossy())),
             files => format!("Delete {} files?", files.len()),
         };
         let use_trash = self.commit.use_trash;
@@ -1232,50 +1254,32 @@ impl Workbench {
         });
     }
 
-    /// Add to .gitignore of the repository's root, anchored and with git's pattern signs escaped.
+    /// Add to .gitignore of the repository's root.
     fn ignore_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = match &self.commit.selected[..] {
-            [RowId::Folder(root, Group::Unversioned, folder)] => Some((root.clone(), ignore_pattern(folder, true))),
-            _ => None,
-        };
-        let mut by_root: HashMap<Arc<Path>, Vec<String>> = HashMap::new();
-        match folder {
-            Some((root, pattern)) => by_root.entry(root).or_default().push(pattern),
-            None => {
+        let mut chosen: HashMap<Arc<Path>, Vec<(RepoPath, bool)>> = HashMap::new();
+        match &self.commit.selected[..] {
+            [RowId::Folder(root, Group::Unversioned, folder)] => chosen.entry(root.clone()).or_default().push((RepoPath::new(folder.as_str()), true)),
+            _ => {
                 for key in self.commit.selected_files().into_iter().filter(|key| self.commit.change(key).is_some_and(|change| change.kind == Kind::Unversioned)) {
-                    by_root.entry(key.root.clone()).or_default().push(ignore_pattern(&key.path.label(), false));
+                    chosen.entry(key.root.clone()).or_default().push((key.path, false));
                 }
             }
         }
-        if by_root.is_empty() {
+        if chosen.is_empty() {
             return;
         }
-        let dirty = by_root.keys().any(|root| self.editors.model("file", &root.join(".gitignore")).is_some_and(|model| model.is_dirty()));
-        if dirty {
+        if chosen.keys().any(|root| self.editors.model("file", &root.join(".gitignore")).is_some_and(|model| model.is_dirty())) {
             return self.commit_error("Save .gitignore first.", cx);
         }
+        let work: Vec<(Repository, Vec<(RepoPath, bool)>)> = self.commit.repositories.iter().filter_map(|repository| Some((repository.repository.clone(), chosen.remove(&repository.root)?))).collect();
         self.run_commit_work(
             "Ignoring...",
             window,
             cx,
-            move || {
-                by_root.iter().try_for_each(|(root, patterns)| {
-                    let file = root.join(".gitignore");
-                    let mut text = match std::fs::read(&file) {
-                        Ok(text) => text,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                        Err(error) => return Err(error),
-                    };
-                    if !text.is_empty() && !text.ends_with(b"\n") {
-                        text.push(b'\n');
-                    }
-                    patterns.iter().for_each(|pattern| text.extend_from_slice(format!("{pattern}\n").as_bytes()));
-                    std::fs::write(file, text)
-                })
-            },
+            move || work.iter().try_for_each(|(repository, paths)| repository.ignore(paths)),
             |workbench, result, _, cx| {
                 if let Err(error) = result {
-                    workbench.commit_error(format!(".gitignore cannot be written: {error}"), cx);
+                    workbench.commit_error(error.message, cx);
                 }
             },
         );
@@ -1287,7 +1291,7 @@ impl Workbench {
         let Some(change) = self.commit.change(&key).cloned() else { return };
         let Some(repository) = self.commit.repository(&key).map(|repository| repository.repository.clone()) else { return };
         let path = change.original.unwrap_or(change.path);
-        let name = path.name().into_owned();
+        let name = one_line(&path.name()).into_owned();
         self.run_commit_work(
             "Reading History...",
             window,
@@ -1598,22 +1602,4 @@ impl Workbench {
             context.insert("activeViewlet".into(), json!(COMMIT_CONTAINER));
         }
     }
-}
-
-/// A .gitignore line of one path from the root.
-fn ignore_pattern(path: &str, folder: bool) -> String {
-    let mut pattern = String::from("/");
-    for letter in path.chars() {
-        if matches!(letter, '*' | '?' | '[' | ']' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(letter);
-    }
-    if folder {
-        pattern.push('/');
-    } else if pattern.ends_with(' ') {
-        pattern.pop();
-        pattern.push_str("\\ ");
-    }
-    pattern
 }

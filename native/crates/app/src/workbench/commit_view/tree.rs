@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::git_commit::{Change, Changelists, Kind, LineChange, Part, RepoPath, Repository, Status};
+use crate::git_commit::{Change, Changelists, Kind, LineChange, Part, RepoPath, Repository, Status, one_line};
 
 /// A file of the tree. A path can be there twice: deleted from the index and unversioned on disk.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -221,12 +221,12 @@ impl FolderRows<'_> {
     fn push_file(&mut self, file: usize, depth: usize) {
         let change = &self.repository.status.changes[file];
         let detail = match (&change.original, self.options.by_folder) {
-            (Some(original), _) => format!("\u{2190} {}", original.label()),
+            (Some(original), _) => format!("\u{2190} {}", one_line(&original.label())),
             (None, true) => String::new(),
-            (None, false) => change.path.folder().into_owned(),
+            (None, false) => one_line(&change.path.folder()).into_owned(),
         };
         let id = RowId::File(self.repository.key(change));
-        self.rows.push(Row { id, depth, label: change.path.name().into_owned(), detail, kind: Some(change.kind), active: false, check: self.checks.of(self.repository, change), expanded: None, files: (self.index, vec![file]) });
+        self.rows.push(Row { id, depth, label: one_line(&change.path.name()).into_owned(), detail, kind: Some(change.kind), active: false, check: self.checks.of(self.repository, change), expanded: None, files: (self.index, vec![file]) });
     }
 
     /// `files`, sorted by path and all under the first `prefix` bytes of their folders: the folders first, one that
@@ -255,7 +255,7 @@ impl FolderRows<'_> {
             let id = RowId::Folder(repository.root.clone(), self.group.clone(), folder[..end].to_owned());
             let expanded = !self.options.collapsed.contains(&id);
             let detail = if count == 1 { "1 file".to_owned() } else { format!("{count} files") };
-            self.rows.push(Row { check: joined(repository, self.checks, under), id, depth, label: folder[prefix..end].to_owned(), detail, kind: None, active: false, expanded: Some(expanded), files: (self.index, under.to_vec()) });
+            self.rows.push(Row { check: joined(repository, self.checks, under), id, depth, label: one_line(&folder[prefix..end]).into_owned(), detail, kind: None, active: false, expanded: Some(expanded), files: (self.index, under.to_vec()) });
             if expanded {
                 self.push(under, end + 1, depth + 1);
             }

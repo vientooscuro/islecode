@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::git_command::{GitCommand, GitError, GitRunner};
 
 mod changelists;
+mod ignore;
 mod push;
 #[cfg(test)]
 mod tests;
@@ -26,6 +27,7 @@ pub use push::{Outgoing, OutgoingCommit, PushRequest, PushTags, Target};
 
 /// git looks for a NUL in this many first bytes to call a file binary (xdiff-interface.c `buffer_is_binary`).
 const BINARY_PROBE: usize = 8000;
+const LOG_FORMAT: &str = "--format=%x01%H%x00%s%x00%an%x00%at%x00";
 
 /// A path from the repository's root as git has it: bytes with `/` between the folders.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -63,6 +65,14 @@ impl RepoPath {
         return root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&self.0));
         #[cfg(not(unix))]
         root.join(self.label().as_ref())
+    }
+}
+
+/// `text` for one line of a list or a question: a name can have line breaks and other control characters in it.
+pub fn one_line(text: &str) -> Cow<'_, str> {
+    match text.contains(char::is_control) {
+        true => Cow::Owned(text.replace(char::is_control, "\u{fffd}")),
+        false => Cow::Borrowed(text),
     }
 }
 
@@ -448,6 +458,19 @@ impl Repository {
         Repository { git, env: Vec::new() }
     }
 
+    /// The repository `folder` is in.
+    pub fn of_folder(git: GitRunner) -> Option<Self> {
+        let top = Repository::new(git.clone()).path(&["rev-parse", "--show-toplevel"]).ok()?;
+        (!top.as_os_str().is_empty()).then(|| Repository::new(GitRunner { root: top, ..git }))
+    }
+
+    /// The path a command prints, less git's one line end: the path can end with others of its own.
+    fn path(&self, arguments: &[&str]) -> Result<PathBuf, GitError> {
+        let output = self.run(&GitCommand::query(arguments.iter().copied()))?;
+        let path = output.strip_suffix(b"\n").unwrap_or(&output);
+        std::str::from_utf8(path).map(PathBuf::from).map_err(|_| refused("The repository's path is not UTF-8."))
+    }
+
     fn run(&self, command: &GitCommand) -> Result<Vec<u8>, GitError> {
         match self.env.is_empty() {
             true => self.git.run(command),
@@ -465,7 +488,7 @@ impl Repository {
     }
 
     fn git_dir(&self) -> Result<PathBuf, GitError> {
-        self.text(&GitCommand::query(["rev-parse", "--absolute-git-dir"])).map(PathBuf::from)
+        self.path(&["rev-parse", "--absolute-git-dir"])
     }
 
     /// A setting's value, `None` when it has none.
@@ -513,7 +536,8 @@ impl Repository {
     pub fn prepared_message(&self) -> Option<String> {
         let git_dir = self.git_dir().ok()?;
         let read = |path: PathBuf| std::fs::read_to_string(path).ok().filter(|text| !text.trim().is_empty());
-        let without_comments = |text: String| text.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>().join("\n").trim_end().to_owned();
+        let comment = self.config(&["core.commentChar"]).filter(|comment| comment != "auto").unwrap_or_else(|| "#".to_owned());
+        let without_comments = |text: String| text.lines().filter(|line| !line.starts_with(&comment)).collect::<Vec<_>>().join("\n").trim_end().to_owned();
         ["MERGE_MSG", "SQUASH_MSG"].iter().find_map(|name| read(git_dir.join(name))).map(without_comments).or_else(|| {
             let template = PathBuf::from(self.config(&["--type=path", "commit.template"])?);
             read(self.root().join(template))
@@ -825,24 +849,47 @@ impl Repository {
     pub fn file_history(&self, path: &RepoPath, count: usize) -> Result<Vec<CommitSummary>, GitError> {
         let Ok(path) = std::str::from_utf8(&path.0) else { return Err(refused("The file's name is not UTF-8.")) };
         let count = format!("--max-count={count}");
-        let command = GitCommand::query(["log", &count, "--follow", "--name-only", "-z", "--format=%x01%H%x00%s%x00%an%x00%at%x00", "--", path]).env("GIT_LITERAL_PATHSPECS", "1");
+        let command = GitCommand::query(["log", &count, "--follow", "--name-status", "-z", LOG_FORMAT, "--", path]).env("GIT_LITERAL_PATHSPECS", "1");
         let output = self.run(&command)?;
-        Ok(parse_history(&output))
+        Ok(parse_log(&output).into_iter().map(|(commit, files)| CommitSummary { path: files.into_iter().next().map(|(_, path)| path), ..commit }).collect())
     }
 }
 
-/// `%x01` starts a commit: hash, subject, author and time, then the file's path.
-fn parse_history(output: &[u8]) -> Vec<CommitSummary> {
+/// `git log -z --name-status` in `LOG_FORMAT`. Read field by field, never searched for a mark: a path can have any byte
+/// but NUL in it and must not pass for a commit.
+fn parse_log(output: &[u8]) -> Vec<(CommitSummary, Vec<(Kind, RepoPath)>)> {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let commits = output.split(|byte| *byte == 1).filter(|commit| !commit.is_empty());
+    let mut fields = output.split(|byte| *byte == 0);
+    let mut commits: Vec<(CommitSummary, Vec<(Kind, RepoPath)>)> = Vec::new();
+    while let Some(field) = fields.next() {
+        // git puts a line end before the first file of a commit.
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        match field.first() {
+            None => {}
+            Some(1) => {
+                let mut next = || fields.next().map(text).unwrap_or_default();
+                let (subject, author, time) = (next(), next(), next());
+                commits.push((CommitSummary { hash: text(&field[1..]), subject, author, time: time.parse().unwrap_or(0), path: None }, Vec::new()));
+            }
+            Some(state) => {
+                let Some(mut path) = fields.next() else { break };
+                let kind = match state {
+                    b'A' => Kind::Added,
+                    b'D' => Kind::Deleted,
+                    // The old path comes first.
+                    b'R' | b'C' => {
+                        path = fields.next().unwrap_or(path);
+                        Kind::Renamed
+                    }
+                    _ => Kind::Modified,
+                };
+                if let Some((_, files)) = commits.last_mut() {
+                    files.push((kind, RepoPath::new(path)));
+                }
+            }
+        }
+    }
     commits
-        .filter_map(|commit| {
-            let mut fields = commit.split(|byte| *byte == 0);
-            let (hash, subject, author, time) = (text(fields.next()?), text(fields.next()?), text(fields.next()?), text(fields.next()?));
-            let path = fields.map(|path| path.strip_prefix(b"\n").unwrap_or(path)).find(|path| !path.is_empty()).map(RepoPath::new);
-            Some(CommitSummary { hash, subject, author, time: time.parse().ok()?, path })
-        })
-        .collect()
 }
 
 struct Entry {
