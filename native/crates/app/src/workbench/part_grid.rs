@@ -565,7 +565,7 @@ impl Workbench {
     /// `saveState`'s part sizes, a hidden part's the size it comes back at, and the visibility a sash snapped
     /// (`onDidVisibilityChange`). Upstream saves the sizes on shutdown only; the port saves them after each sash drag,
     /// as its storage writes synchronously and the app can exit without a shutdown phase.
-    fn store_part_layout(&self) {
+    pub(super) fn store_part_layout(&self) {
         let grid = self.part_grid.grid.as_ref().expect("a sash drags in the grid");
         let mut profile = self.profile_storage.lock().unwrap();
         for (key, part) in [("sideBar.size", Part::SideBar), ("panel.size", Part::Panel), ("auxiliaryBar.size", Part::AuxiliaryBar)] {
@@ -575,6 +575,40 @@ impl Workbench {
         for part in [Part::SideBar, Part::Panel, Part::AuxiliaryBar] {
             workspace.set(&format!("{STORAGE_PREFIX}{}", hidden_key(part)), (!grid.is_visible(part)).to_string());
         }
+    }
+
+    /// layout.ts `resizePart`: a side bar along its width, the panel away from the editor, the editor both ways, where the
+    /// active group of several takes the change first.
+    pub(super) fn resize_part(&mut self, part: Part, width: f32, height: f32, cx: &mut Context<Self>) {
+        let horizontal = self.arrangement().panel.is_horizontal();
+        let (mut width, mut height) = match part {
+            Part::SideBar | Part::AuxiliaryBar => (width, 0.),
+            Part::Panel if horizontal => (0., height),
+            Part::Panel => (width, 0.),
+            _ => (width, height),
+        };
+        if part == Part::Editor {
+            self.leave_panel_group();
+            let group = self.editors.id;
+            if let Some(grid) = self.editor_groups.grid.as_mut().filter(|grid| grid.groups().len() > 1) {
+                let size = |grid: &crate::editor_grid::EditorGrid| grid.bounds().into_iter().find(|(id, _)| *id == group).map(|(_, rect)| (rect.width, rect.height));
+                let before = size(grid);
+                grid.resize_by(group, width, height);
+                let after = size(grid);
+                if before.map(|size| size.0) != after.map(|size| size.0) {
+                    width = 0.;
+                }
+                if before.map(|size| size.1) != after.map(|size| size.1) {
+                    height = 0.;
+                }
+            }
+        }
+        let Some(grid) = self.part_grid.grid.as_mut().filter(|grid| grid.is_visible(part)) else { return };
+        if width != 0. || height != 0. {
+            grid.resize_by(part, width, height);
+            self.store_part_layout();
+        }
+        cx.notify();
     }
 
     /// The grid's middle row for a window of `viewport`: every part where the grid puts it, inside its card margins,

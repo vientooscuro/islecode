@@ -9,6 +9,9 @@ use super::layout::Part;
 #[cfg(test)]
 mod tests;
 
+/// layoutActions.ts `RESIZE_INCREMENT`.
+const RESIZE_INCREMENT: f32 = 60.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum FocusPart {
     Editor,
@@ -29,6 +32,39 @@ impl Workbench {
             workbench.focus_pane_composite(Part::SideBar, window, cx);
             Outcome::done()
         });
+        // panelActions.ts `SwitchCompositeViewAction`.
+        for (id, next) in [("workbench.action.nextPanelView", true), ("workbench.action.previousPanelView", false)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                workbench.switch_panel_view(next, window, cx);
+                Outcome::done()
+            });
+        }
+        // layoutActions.ts `BaseResizeViewAction`: Width and Height resize the editor, Size the focused part.
+        let sizes = [
+            ("workbench.action.increaseViewSize", false, [1., 1.]),
+            ("workbench.action.decreaseViewSize", false, [-1., -1.]),
+            ("workbench.action.increaseViewWidth", true, [1., 0.]),
+            ("workbench.action.decreaseViewWidth", true, [-1., 0.]),
+            ("workbench.action.increaseViewHeight", true, [0., 1.]),
+            ("workbench.action.decreaseViewHeight", true, [0., -1.]),
+        ];
+        for (id, editor, [width, height]) in sizes {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                if workbench.auxiliary_part_of_window(window).is_some() {
+                    return Outcome::done();
+                }
+                let part = match workbench.focused_part(window, cx) {
+                    _ if editor => Part::Editor,
+                    Some(FocusPart::Editor) => Part::Editor,
+                    Some(FocusPart::SideBar) => Part::SideBar,
+                    Some(FocusPart::Panel) => Part::Panel,
+                    Some(FocusPart::AuxiliaryBar) => Part::AuxiliaryBar,
+                    _ => return Outcome::done(),
+                };
+                workbench.resize_part(part, width * RESIZE_INCREMENT, height * RESIZE_INCREMENT, cx);
+                Outcome::done()
+            });
+        }
         self.commands.register("workbench.action.focusNextPart", |workbench, _, window, cx| {
             workbench.focus_next_or_previous_part(true, window, cx);
             Outcome::done()
@@ -60,7 +96,7 @@ impl Workbench {
         if self.status_bar_focus.is_focused(window) {
             return Some(FocusPart::StatusBar);
         }
-        if self.pull_requests_focused(bar, window) {
+        if self.pull_requests_focused(bar, window) || self.commit.docked && self.commit_focused(bar, window) {
             return Some(FocusPart::SideBar);
         }
         if self.git_window_focused(bar, window) {
@@ -79,6 +115,37 @@ impl Workbench {
             });
         }
         window.focused(cx).map(|_| FocusPart::Editor)
+    }
+
+    /// The panel's container beside the active one in its bar, round the ends, with the focus.
+    fn switch_panel_view(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_part_visible(Part::Panel) {
+            return;
+        }
+        let containers: Vec<&'static str> = self.bar_items(Part::Panel).into_iter().map(|(id, _)| id).collect();
+        let Some(index) = self.active_container_in(Part::Panel).and_then(|active| containers.iter().position(|id| *id == active)) else { return };
+        let target = containers[(index + if next { 1 } else { containers.len() - 1 }) % containers.len()];
+        match self.panel.views.iter().find(|view| view.id == target).map(|view| view.open) {
+            Some(open) => open(self, window, cx),
+            None => self.show_view_container(target, cx),
+        }
+    }
+
+    /// contextkeys.ts `SideBarFocusContext`, `PanelFocusContext` and `AuxiliaryBarFocusContext`: the part of the view in
+    /// `focusedView`, which is empty while an editor has the focus.
+    /// `rscode.inputHasText` is the port's own: Escape in a filter first clears it.
+    pub(super) fn part_focus_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
+        if context.get("inputFocus") == Some(&serde_json::json!(true)) && self.focused_input(window).and_then(|id| self.input_box(id)).is_some_and(|input| !input.value.is_empty()) {
+            context.insert("rscode.inputHasText".into(), serde_json::json!(true));
+        }
+        let view = context.get("focusedView").and_then(|view| view.as_str()).filter(|view| !view.is_empty()).and_then(|view| self.movable_view(view));
+        let key = match view.map(|view| self.container_location(self.view_container(&view))) {
+            Some(Part::SideBar) => "sideBarFocus",
+            Some(Part::Panel) => "panelFocus",
+            Some(Part::AuxiliaryBar) => "auxiliaryBarFocus",
+            _ => return,
+        };
+        context.insert(key.into(), serde_json::json!(true));
     }
 
     /// navigationActions.ts `findVisibleNeighbour`: the part after `part` in F6's order, skipping the hidden ones; an
@@ -140,6 +207,9 @@ impl Workbench {
         }
         if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
             return self.open_pull_requests(window, cx);
+        }
+        if container == super::commit_view::COMMIT_CONTAINER {
+            return self.open_commit(window, cx);
         }
         let views = self.views_in(container);
         if let Some(view) = views.iter().find(|view| self.is_view_visible(view.id)).or(views.first()) {

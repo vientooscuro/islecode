@@ -55,6 +55,14 @@ impl Workbench {
             workbench.set_debug_focus(focus, super::debug_service::Reveal::PreservingFocus, window, cx);
             Outcome::done()
         });
+        self.commands.register("workbench.action.debug.callStackTop", |workbench, _, window, cx| {
+            let focus = &workbench.debug.focus;
+            if let (Some(session), Some(thread)) = (focus.session.clone(), focus.thread) {
+                let top = workbench.debug.focus_target(Some(&session), Some(thread));
+                workbench.set_debug_focus(top, super::debug_service::Reveal::TakingFocus, window, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("debug.openView", |workbench, _, _, cx| {
             workbench.show_debug_view(cx);
             Outcome::done()

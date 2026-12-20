@@ -403,8 +403,12 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarGoMenu, None, "workbench.action.navigateForward", "&&Forward", "1_history_nav", 2., None, Some("canNavigateForward")),
     (MenuId::MenubarGoMenu, None, "workbench.action.navigateToLastEditLocation", "&&Last Edit Location", "1_history_nav", 3., None, Some("canNavigateToLastEditLocation")),
     (MenuId::MenubarGoMenu, Some(MenuId::MenubarSwitchEditorMenu), "", "Switch &&Editor", "2_editor_nav", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.nextEditor", "&&Next Editor", "2_any", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.previousEditor", "&&Previous Editor", "2_any", 2., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openNextRecentlyUsedEditor", "&&Next Used Editor", "3_any_used", 1., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openPreviousRecentlyUsedEditor", "&&Previous Used Editor", "3_any_used", 2., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.nextEditorInGroup", "&&Next Editor in Group", "4_group", 1., None, None),
+    (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.previousEditorInGroup", "&&Previous Editor in Group", "4_group", 2., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openNextRecentlyUsedEditorInGroup", "&&Next Used Editor in Group", "5_group_used", 1., None, None),
     (MenuId::MenubarSwitchEditorMenu, None, "workbench.action.openPreviousRecentlyUsedEditorInGroup", "&&Previous Used Editor in Group", "5_group_used", 2., None, None),
     (MenuId::MenubarGoMenu, Some(MenuId::MenubarSwitchGroupMenu), "", "Switch &&Group", "2_editor_nav", 2., None, None),
@@ -497,6 +501,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarHelpMenu, None, "workbench.action.showAboutDialog", "&&About", "z_about", 1., Some("!isMacNative"), None),
     // preferences.contribution.ts
     (MenuId::MenubarPreferencesMenu, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
+    // RSCode's own, with the built-in extension that has the setting.
+    (MenuId::MenubarPreferencesMenu, None, crate::workbench::keymap_picker::SELECT_KEYMAP, "Keymap...", "2_configuration", 4.5, Some("config.rscode.keymap"), None),
     // configureSnippets.ts `ConfigureSnippetsAction`; the native menu shows the title, as the reference does.
     (MenuId::MenubarPreferencesMenu, None, "workbench.action.openSnippets", "Configure Snippets", "2_configuration", 5., None, None),
     // themes.contribution.ts
@@ -509,6 +515,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "workbench.view.extensions", "Extensions", "2_configuration", 3., None, None),
     (MenuId::GlobalActivity, None, "workbench.action.tasks.openUserTasks", "Tasks", "2_configuration", 6., Some(TASK_EXECUTION_SUPPORTED), None),
     (MenuId::GlobalActivity, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
+    (MenuId::GlobalActivity, None, crate::workbench::keymap_picker::SELECT_KEYMAP, "Keymap...", "2_configuration", 4.5, Some("config.rscode.keymap"), None),
     (MenuId::GlobalActivity, None, "workbench.action.openSnippets", "Snippets", "2_configuration", 5., None, None),
     (MenuId::GlobalActivity, Some(MenuId::ThemesSubMenu), "", "Themes", "2_configuration", 7., None, None),
     // update.ts `appendUpdateMenuItems`; Installing Update... and Cancelling Update... are for states macOS does not
@@ -584,6 +591,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::WebviewContext, None, "editor.action.clipboardCopyAction", "Copy", "5_cutcopypaste", 2., Some("!preventDefaultContextMenuItems"), None),
     (MenuId::WebviewContext, None, "editor.action.clipboardPasteAction", "Paste", "5_cutcopypaste", 3., Some("!preventDefaultContextMenuItems"), None),
     // debugEditorActions.ts `OpenDisassemblyViewAction`.
+    // testExplorerActions.ts
+    (MenuId::EditorContext, None, "testing.goToRelatedTest", "Go to Related Test", "testing", 4., Some("testing.canGoToRelatedTest && !testing.activeEditorHasTests"), None),
+    (MenuId::EditorContext, None, "testing.goToRelatedCode", "Go to Related Code", "testing", 4., Some("testing.activeEditorHasTests && testing.canGoToRelatedCode"), None),
+    (MenuId::EditorContext, None, "testing.peekRelatedTest", "Peek Related Test", "testing", 5., Some("testing.canGoToRelatedTest && !testing.activeEditorHasTests && !inReferenceSearchEditor && !isInEmbeddedEditor"), None),
+    (MenuId::EditorContext, None, "testing.peekRelatedCode", "Peek Related Code", "testing", 5., Some("testing.activeEditorHasTests && testing.canGoToRelatedCode && !inReferenceSearchEditor && !isInEmbeddedEditor"), None),
     (MenuId::EditorContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "debug", 5., Some("inDebugMode && !panelFocus && debugState == 'stopped' && editorTextFocus && disassembleRequestSupported && languageSupportsDisassembleRequest"), Some("focusedStackFrameHasInstructionReference")),
     (MenuId::EditorContext, None, "workbench.action.showCommands", "Command Palette...", "z_commands", 1., Some("!editorSimpleInput"), None),
     // testResultsViewContent.ts `testing.callStack.run` and `testing.callStack.debug`; callStackWidget.ts `callStackWidget.goToFile`.

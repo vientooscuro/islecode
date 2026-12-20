@@ -212,3 +212,31 @@ fn reveal_in_test_explorer_selects_and_scrolls_to_the_row(cx: &mut TestAppContex
     let middle = 22. * 100. - (viewport - 22.) / 2.;
     assert!(viewport > 0. && (scroll_top - middle).abs() < 1., "scroll top {scroll_top}, viewport {viewport}");
 }
+
+/// testExplorerActions.ts `GoToRelatedTest` and `GoToRelatedCode`: the tests the host names for the cursor's code, and
+/// the code it names for the innermost test at the cursor.
+#[gpui::test]
+fn related_tests_and_code_open_where_the_host_says(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = workbench_with_tests("test-related", &[("c\0t", "t", 1), ("c\0u", "u", 3)], cx);
+    let line = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head.line);
+    let go = |command: &str, method: &str, answer: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        let mut args = Vec::new();
+        for message in host.try_iter().filter(|message| message.method == method) {
+            args.push(message.args.clone());
+            let _ = message.reply.expect("a call").send(Ok(answer.clone()));
+        }
+        cx.run_until_parked();
+        args
+    };
+    let asked = go("testing.goToRelatedTest", "$getTestsRelatedToCode", json!(["c\0u", "c\0gone"]), cx);
+    assert_eq!(asked[0][1], json!({ "lineNumber": 1, "column": 1 }));
+    assert_eq!(line(cx), 2);
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let code = json!([{ "uri": uri, "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 } }]);
+    assert_eq!(go("testing.goToRelatedCode", "$getCodeRelatedToTest", code, cx), [vec![json!("c\0u")]]);
+    assert_eq!(line(cx), 1);
+    // Between the tests the one before the cursor counts, and no answer says so in the editor.
+    assert_eq!(go("testing.goToRelatedCode", "$getCodeRelatedToTest", json!([]), cx), [vec![json!("c\0t")]]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editor_message_visible()));
+}

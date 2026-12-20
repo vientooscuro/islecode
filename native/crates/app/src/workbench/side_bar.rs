@@ -5,15 +5,18 @@ use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, Sh
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
+use super::commit_view::COMMIT_CONTAINER;
 use super::pull_requests_view::{PULL_REQUESTS_CONTAINER, PULL_REQUESTS_ICON};
 use super::search_view::SideBarView;
 use super::view_containers::{ContainerIcon, IconSvg};
 
 /// The view containers of the activity bar: icon in the activity bar, icon in the compact bar, title, command, view.
 /// Icons are registered icon ids, resolved through the product icon theme and their defaults.
-pub(super) const VIEW_CONTAINERS: [(&str, &str, &str, &str, Option<SideBarView>); 6] = [
+pub(super) const VIEW_CONTAINERS: [(&str, &str, &str, &str, Option<SideBarView>); 7] = [
     ("explorer-view-icon", "explorer-view-icon", "Explorer", "workbench.view.explorer", Some(SideBarView::Explorer)),
     ("search-view-icon", "search", "Search", "workbench.view.search", Some(SideBarView::Search)),
+    // In the islands design in place of Source Control, which its command still shows (`container_hidden_if_empty`).
+    ("git-commit", "git-commit", "Commit", COMMIT_CONTAINER, Some(SideBarView::Commit)),
     ("source-control-view-icon", "source-control-view-icon", "Source Control", "workbench.view.scm", Some(SideBarView::Scm)),
     // Only in the islands design (`container_hidden_if_empty`).
     (PULL_REQUESTS_ICON, PULL_REQUESTS_ICON, "Pull Requests", PULL_REQUESTS_CONTAINER, Some(SideBarView::PullRequests)),

@@ -93,7 +93,7 @@ fn only_the_islands_design_has_the_container(cx: &mut TestAppContext) {
     let fake = signed_in();
     let (workbench, _host, cx) = window(fake.clone(), cx);
     let ids = |workbench: &Workbench| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-    workbench.read_with(cx, |workbench, _| assert_eq!(ids(workbench)[..4], ["workbench.view.explorer", "workbench.view.search", "workbench.view.scm", PULL_REQUESTS_CONTAINER]));
+    workbench.read_with(cx, |workbench, _| assert_eq!(ids(workbench)[..4], ["workbench.view.explorer", "workbench.view.search", "workbench.view.commit", PULL_REQUESTS_CONTAINER]));
     run(&workbench, PULL_REQUESTS_CONTAINER, cx);
     workbench.update(cx, |workbench, cx| {
         assert_eq!(workbench.side_bar_view, SideBarView::PullRequests);

@@ -689,7 +689,7 @@ fn is_entry(editor: &OpenEditor) -> bool {
 }
 /// An editor the host has no `TextEditor` for: a comment input, or a model over the sync limit.
 fn is_not_host_editor(editor: &OpenEditor) -> bool {
-    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.document().too_large_for_syncing
+    editor.document().scheme == crate::workbench::comments::INPUT_SCHEME || editor.document().scheme == crate::workbench::commit_view::COMMIT_SCHEME || editor.document().too_large_for_syncing
 }
 
 pub fn snapshot_id(editor: &OpenEditor) -> String {

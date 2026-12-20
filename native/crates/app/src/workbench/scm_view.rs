@@ -259,6 +259,8 @@ impl Workbench {
     /// One `MainThreadSCM` request.
     pub(crate) fn handle_scm_request(&mut self, method: &str, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         self.record_scm_input_value(method, args);
+        // The git extension saw the repository change.
+        self.commit_files_changed(cx);
         if method == "$onDidChangeHistoryProviderHistoryItemRefs" {
             if let (Some(handle), Some(changes)) = (args.first().and_then(Value::as_u64), args.get(1)) {
                 self.scm_history_item_refs_changed(handle, changes["silent"] == true, cx);

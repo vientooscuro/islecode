@@ -980,9 +980,12 @@ pub const MODAL_GROUP: u32 = u32::MAX - 1;
 /// The Test Results view's code editors (testResultsOutput.ts content providers), in the panel like the Output view's.
 pub const TEST_RESULTS_GROUP: u32 = u32::MAX - 2;
 
+/// The Commit window's diff (workbench/commit_view), outside the editor part as a panel view's code editors are.
+pub const COMMIT_GROUP: u32 = u32::MAX - 3;
+
 /// Whether `id` is a group of a panel view's code editors.
 pub fn is_panel_group(id: u32) -> bool {
-    id == PANEL_GROUP || id == TEST_RESULTS_GROUP
+    matches!(id, PANEL_GROUP | TEST_RESULTS_GROUP | COMMIT_GROUP)
 }
 
 /// A peek widget's embedded code editor: referencesWidget.ts `_preview`, callHierarchyPeek.ts and typeHierarchyPeek.ts

@@ -74,6 +74,32 @@ pub(super) const REFERENCES: SymbolKind = SymbolKind {
     context_key: "editorHasReferenceProvider",
 };
 
+/// testExplorerActions.ts `TestNavigationAction`: the testing service finds the locations, so no provider kind is asked.
+const RELATED_TEST: SymbolKind = SymbolKind {
+    register: "",
+    provide: "",
+    title: ("vs/workbench/contrib/testing/browser/testExplorerActions#relatedTests", "Related Tests"),
+    no_result_word: ("vs/workbench/contrib/testing/browser/testExplorerActions#noTestFound", "No related tests found."),
+    no_result: ("vs/workbench/contrib/testing/browser/testExplorerActions#noTestFound", "No related tests found."),
+    setting: "Test",
+    context_key: "testing.canGoToRelatedTest",
+};
+const RELATED_CODE: SymbolKind = SymbolKind {
+    title: ("vs/workbench/contrib/testing/browser/testExplorerActions#relatedCode", "Related Code"),
+    no_result_word: ("vs/workbench/contrib/testing/browser/testExplorerActions#noRelatedCode", "No related code found."),
+    no_result: ("vs/workbench/contrib/testing/browser/testExplorerActions#noRelatedCode", "No related code found."),
+    context_key: "testing.canGoToRelatedCode",
+    ..RELATED_TEST
+};
+
+impl SymbolKind {
+    /// `editor.gotoLocation.alternative<...>Command`, which names the tests in the plural.
+    fn alternative_setting(&self) -> String {
+        let name = if self.setting == "Test" { "Tests" } else { self.setting };
+        format!("editor.gotoLocation.alternative{name}Command")
+    }
+}
+
 /// `SymbolNavigationActionConfig` and the action's provider.
 #[derive(Clone, Copy)]
 struct Action {
@@ -245,13 +271,30 @@ impl Workbench {
     fn run_symbol_navigation(&mut self, action: Action, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
-        let state = (editor.model_id, editor.text_model().version_id, head);
         let asked = anchor.as_ref().map_or(head, |anchor| anchor.start);
         let position = json!({ "lineNumber": asked.line + 1, "column": utf16_column(&editor.document().lines[asked.line], asked.column) + 1 });
         let task = match &generic {
             Some(generic) => Task::ready(generic.locations.clone()),
             None => self.provide_locations(action.kind, editor, position, action.compact, cx),
         };
+        self.navigate_to_locations(action, task, generic, anchor, window, cx);
+    }
+
+    /// `GoToRelatedTestAction` and `GoToRelatedCodeAction` over the locations the testing service asks for.
+    pub(super) fn go_to_related_test(&mut self, code: bool, peek: bool, locations: Task<Vec<Location>>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match (code, peek) {
+            (false, false) => "testing.goToRelatedTest",
+            (false, true) => "testing.peekRelatedTest",
+            (true, false) => "testing.goToRelatedCode",
+            (true, true) => "testing.peekRelatedCode",
+        };
+        let kind = if code { RELATED_CODE } else { RELATED_TEST };
+        self.navigate_to_locations(Action { id, kind, open_to_side: false, open_in_peek: peek, compact: false, mute_message: false }, locations, None, None, window, cx);
+    }
+
+    fn navigate_to_locations(&mut self, action: Action, task: Task<Vec<Location>>, generic: Option<GenericLocations>, anchor: Option<Range<Position>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        let state = (editor.model_id, editor.text_model().version_id, editor.selection().head);
         let title = if generic.is_some() { crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/goToCommands#generic.title"), "Locations") } else { crate::nls::localize_key(Some(action.kind.title.0), action.kind.title.1) };
         let task = self.show_editor_progress_while(task, super::editor_progress::SHOW_WHILE_DELAY, cx);
         let operation = self.start_cancellable_operation();
@@ -288,7 +331,7 @@ impl Workbench {
         let at_result = model.reference_at(&editor.document().uri_string(), (head.line + 1, utf16_column(&line, head.column) + 1)).is_some();
         let alternative = match &generic {
             Some(_) => None,
-            None => self.setting(&format!("editor.gotoLocation.alternative{}Command", action.kind.setting)).as_str().and_then(|id| ACTIONS.into_iter().find(|other| other.id == id)),
+            None => self.setting(&action.kind.alternative_setting()).as_str().and_then(|id| ACTIONS.into_iter().find(|other| other.id == id)),
         };
         if model.references.len() == 1
             && at_result
@@ -300,7 +343,7 @@ impl Workbench {
             self.goto_symbol.active_alternatives.retain(|id| *id != action.id);
             return;
         }
-        let setting = || self.setting(&format!("editor.gotoLocation.multiple{}s", action.kind.setting)).as_str().unwrap_or("peek").to_string();
+        let setting = || self.setting(&format!("editor.gotoLocation.multiple{}s", action.kind.setting)).as_str().filter(|value| !value.is_empty()).unwrap_or("peek").to_string();
         let preference = generic.and_then(|generic| generic.multiple).map(String::from).unwrap_or_else(setting);
         let selection = editor.selection();
         if action.open_in_peek || preference == "peek" && model.references.len() > 1 {

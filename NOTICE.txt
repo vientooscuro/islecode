@@ -26,6 +26,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+The keys of the IntelliJ IDEA keymap (port/extensions/idea-keymap, port/tools/generate/idea-keymap/shortcuts.json) come from the default keymaps and action descriptors of IntelliJ IDEA Community (github.com/JetBrains/intellij-community, commit 666cd44ae2e77b67cf892c8f64ab199ad70e69ca), under the Apache License, Version 2.0 (LICENSE.txt). They were converted to the key names of Visual Studio Code and mapped to its commands. The NOTICE.txt of IntelliJ IDEA Community says:
+
+This software includes code from IntelliJ IDEA
+Copyright (C) JetBrains s.r.o.
+https://www.jetbrains.com/idea/
+
 The landing page in site/ follows the layout and styles of poo's landing page (github.com/morajabi/poo), under the MIT License below.
 
 poo

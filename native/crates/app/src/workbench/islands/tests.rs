@@ -431,8 +431,10 @@ fn more_lists_the_tool_windows_without_room_and_keeps_the_open_one(cx: &mut Test
     run(&workbench, &format!("{}.none", super::MORE_COMMAND), cx);
     click(super::MORE_COMMAND, cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
-    run(&workbench, &format!("{}.{}", super::MORE_COMMAND, hidden[0]), cx);
-    assert!(!overflow(cx).contains(&hidden[0]), "the opened one takes a place");
+    // Commit opens a window of its own.
+    let opened = hidden.iter().find(|id| **id != crate::workbench::commit_view::COMMIT_CONTAINER).unwrap();
+    run(&workbench, &format!("{}.{opened}", super::MORE_COMMAND), cx);
+    assert!(!overflow(cx).contains(opened), "the opened one takes a place");
 }
 
 #[gpui::test]

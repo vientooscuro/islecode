@@ -70,6 +70,16 @@ pub struct DiffInput {
     pub custom: Option<CustomDiff>,
     /// A diff widget a view embeds with fixed options (testResultsOutput.ts `diffEditorOptions`), not a diff editor.
     pub embedded: bool,
+    /// The Commit window's diff: its own options, and a checkbox per change in the gutter.
+    pub commit: Option<CommitDiff>,
+}
+
+/// What the Commit window's diff reads in place of the `diffEditor.*` settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommitDiff {
+    pub side_by_side: bool,
+    pub ignore_whitespace: bool,
+    pub hide_unchanged: bool,
 }
 
 /// A custom editor's diff: its view type, and whether it is one `CustomEditorDiffInput` (inline) rather than a
@@ -89,7 +99,7 @@ pub struct ComputedDiff {
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: crate::editor::Scroll::default(), custom: None, embedded: false }
+        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: crate::editor::Scroll::default(), custom: None, embedded: false, commit: None }
     }
 
     /// `computeLabels` name: the preferred label, else `original ↔ modified`; customEditorDiffInput.ts `getName`
