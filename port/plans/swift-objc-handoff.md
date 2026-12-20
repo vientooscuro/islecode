@@ -15,6 +15,7 @@ RSCode replaces Xcode for iOS development on macOS. Nothing a developer does dai
 5. Added the Storyboard inspector, canvas layout, size classes, image resolution, launch restrictions, simulator Run diagnostics, debugging for hostless and UI tests, group moves, structured Info.plist editing, index updates and cleanup, a transient model for provider commands, and CLI dependency notices. The two files gaps are closed in [the ledger](../ledger/units/workbench-contrib.md). [Frame measurements](../notes.md#swift-and-variables-frame-timings) cover Swift and Variables.
 6. Updated the support plan, implementation notes, coverage, README and site. The URI start handler remains disabled by decision.
 7. Added My Mac and Mac Catalyst build, run, debug and test destinations, Mac interface controls, LLDB variable actions, symbolic breakpoint actions and [process monitoring](../../docs/debug.md#monitor-a-running-process). Measured a running test app on a paired physical iPhone and a local Mac. The device F5 and account checks below are independent.
+8. Added the Islands [Xcode navigator and local build reports](../../docs/debug.md#build-and-inspect-an-xcode-project), searchable scheme, target and destination pickers and an [Xcode test tree](../../docs/test-explorer.md#xcode-tests). Verified single-method selection and retry against a macOS project containing XCTest and Swift Testing targets.
 
 ## Remaining boundaries
 

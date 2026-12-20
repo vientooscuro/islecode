@@ -110,11 +110,21 @@ Use the disclosure arrows to inspect a structured result, or press Alt+Up from t
 
 In the split panel, Variables and Watch stay next to the console. Filter Variables narrows the tree without changing the expression. The editor and console use the bundled JetBrains Mono family by default. Set `editor.fontFamily` or `editor.fontLigatures` in Settings to override it. The terminal has its own ligature setting.
 
+## Build and inspect an Xcode project
+
+Open a local project or workspace in Islands. The navigator above the sidebar switches between Project, Search, Issues, Testing, Debug, Breakpoints and Build Reports. The scheme and destination in the title bar are independent buttons. Type part of a name, move with the arrow keys and press Enter to select or Escape to keep the current choice. Target Settings has a separate product picker so inspecting a framework or test bundle leaves the run scheme selected.
+
+The device picker lists compatible recent destinations, connected devices and simulators. A generic SDK is useful for Build and Clean. Choose a specific destination to run, debug or test. The Xcode extension calls `xcodebuild` directly for Build and Clean, honors the configured command, build arguments, architecture and environment, and notifies the bundled SweetPad index bridge on success. The selected project, scheme, configuration and destination identify the build. Supported launch workflows can still use SweetPad.
+
+Open Build Reports for local history. Select a build, clean, package resolution or test operation to inspect recognized steps while they arrive. Recent limits the display to the last 100 messages. Filter by severity or text, expand a target, jump to a file, or export a sanitized summary. The Xcode output channel carries the detailed process output. History retains 20 operations in this window and resets when the workspace folders change.
+
+Select the issue counts in the title bar or open Issues to see the latest build diagnostics together with editor warnings and errors. The filter can isolate a severity or a source. Select a message to open its source position when available. The Breakpoints page groups stops by file and distinguishes conditions, hit counts, logpoints and disabled breakpoints. See [Xcode tests](test-explorer.md#xcode-tests) for discovery and reruns.
+
 ## Debug an Apple app
 
 In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Run starts the built executable, F5 starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
 
-The destination in the status bar opens Choose Destination. A saved Mac choice applies to its scheme only. Selecting a simulator or a phone in SweetPad clears the previous Mac override. An explicit destination in a launch configuration still takes precedence for that launch. If you switch devices or schemes during test discovery, refresh Testing to list the tests for the new selection. A pending build for the old selection does not transfer to the new one.
+The destination in the status bar opens Choose Destination. A saved Mac choice applies to its scheme only. Selecting a simulator or a phone in SweetPad clears the previous Mac override. An explicit destination in a launch configuration still takes precedence for that launch. When the selected scheme or device changes, Testing discards obsolete discovery results. Use Refresh to prepare missing test products for the new destination.
 
 Mac test debugging uses the host from Xcode's matching test run file. A hostless test gets a private copy of the XCTest agent. An app-hosted test waits for the named executable. Avoid starting the same executable in a second Xcode window while the debugger is waiting. A short test can finish before LLDB attaches, particularly under load. In that case the test runner reports a missing attach and leaves the decision to retry to the developer.
 
