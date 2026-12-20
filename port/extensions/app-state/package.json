@@ -1,0 +1,161 @@
+{
+	"name": "app-state",
+	"displayName": "App State",
+	"description": "What an app on a booted iOS simulator holds: UserDefaults edited live, keychain items, container files with a SQLite browser, and QA snapshots.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Debuggers",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onView:rscode.appState.view",
+		"onCommand:rscode.appState.show",
+		"onCommand:rscode.appState.selectApp"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.appState.show",
+				"title": "Show App State",
+				"category": "App State"
+			},
+			{
+				"command": "rscode.appState.refresh",
+				"title": "Refresh",
+				"category": "App State",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.appState.selectApp",
+				"title": "Choose App...",
+				"category": "App State",
+				"icon": "$(device-mobile)"
+			},
+			{
+				"command": "rscode.appState.saveSnapshot",
+				"title": "Save Snapshot...",
+				"category": "App State",
+				"icon": "$(save)"
+			},
+			{
+				"command": "rscode.appState.restoreSnapshot",
+				"title": "Restore Snapshot...",
+				"category": "App State",
+				"icon": "$(history)"
+			},
+			{
+				"command": "rscode.appState.resetAppData",
+				"title": "Reset App Data...",
+				"category": "App State",
+				"icon": "$(trash)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.appState.show",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.appState.refresh",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.appState.selectApp",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.appState.saveSnapshot",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.appState.restoreSnapshot",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.appState.resetAppData",
+					"when": "isMac"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.appState.selectApp",
+					"when": "view == rscode.appState.view",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.appState.refresh",
+					"when": "view == rscode.appState.view",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.appState.saveSnapshot",
+					"when": "view == rscode.appState.view",
+					"group": "snapshots@1"
+				},
+				{
+					"command": "rscode.appState.restoreSnapshot",
+					"when": "view == rscode.appState.view",
+					"group": "snapshots@2"
+				},
+				{
+					"command": "rscode.appState.resetAppData",
+					"when": "view == rscode.appState.view",
+					"group": "snapshots@3"
+				}
+			]
+		},
+		"viewsContainers": {
+			"panel": [
+				{
+					"id": "rscode-appState",
+					"title": "App State",
+					"icon": "$(database)"
+				}
+			]
+		},
+		"views": {
+			"rscode-appState": [
+				{
+					"id": "rscode.appState.view",
+					"name": "App State",
+					"type": "webview",
+					"when": "isMac"
+				}
+			]
+		},
+		"configuration": {
+			"title": "App State",
+			"properties": {
+				"rscode.appState.refreshInterval": {
+					"type": "number",
+					"scope": "window",
+					"default": 3,
+					"minimum": 1,
+					"maximum": 60,
+					"markdownDescription": "Seconds between two checks of the shown preferences file and of the expanded folders while App State is visible. Nothing is polled while it is hidden or on the Keychain and Snapshots tabs."
+				},
+				"rscode.appState.sqliteRowLimit": {
+					"type": "number",
+					"scope": "window",
+					"default": 200,
+					"minimum": 10,
+					"maximum": 5000,
+					"description": "The rows of a SQLite table App State reads at a time."
+				}
+			}
+		}
+	}
+}
