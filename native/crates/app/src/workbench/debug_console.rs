@@ -94,9 +94,13 @@ impl DebugConsole {
     }
 }
 
+fn lldb_adapter(session: &crate::debug::session::Session) -> bool {
+    matches!(session.configuration["type"].as_str(), Some("lldb-dap" | "lldb" | "sweetpad-lldb" | "rscode-xcode"))
+}
+
 impl Workbench {
     pub(super) fn lldb_session(&self, session: &crate::debug::session::Session) -> bool {
-        matches!(session.configuration["type"].as_str(), Some("lldb-dap" | "lldb" | "sweetpad-lldb" | "rscode-xcode")) && self.islands_design()
+        lldb_adapter(session) && self.islands_design()
     }
 
     /// debug.contribution.ts registers the Debug Console container in the panel at order 2, after Output.
@@ -267,6 +271,11 @@ impl Workbench {
         let Some(shown) = self.shown_repl_session() else { return self.debug.focus.session.is_none() };
         self.debug.session(&shown).is_some_and(|session| !session.exited)
             && self.debug.focused_session().is_some_and(|session| !session.exited && self.repl_owner(&session.id) == shown)
+    }
+
+    /// Entry points such as Selection to Debug Console and the variable menu bypass the input widget.
+    pub(super) fn repl_writable(&self) -> bool {
+        self.repl_matches_focus() && (self.workspace_trust.is_trusted() || !self.debug.focused_session().is_some_and(lldb_adapter))
     }
 
     fn shown_repl_elements(&self) -> Vec<&ReplElement> {
@@ -444,6 +453,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("debug.replPaste", |workbench, _, window, cx| {
+            if !workbench.repl_writable() {
+                return Outcome::done();
+            }
             let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty()) else { return Outcome::done() };
             let value = format!("{}{pasted}", workbench.debug_console.input.value);
             workbench.edit_debug_console_input(|input| input.set_value(value), cx);
@@ -457,7 +469,7 @@ impl Workbench {
         });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             workbench.hide_repl_suggest();
-            if !workbench.repl_matches_focus() || workbench.debug.focused_session().is_some_and(|session| workbench.lldb_session(session) && !workbench.workspace_trust.is_trusted()) {
+            if !workbench.repl_writable() {
                 return Outcome::done();
             }
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
@@ -476,6 +488,9 @@ impl Workbench {
 
     /// repl.ts `navigateHistory`, through `history.showPrevious` and `history.showNext`.
     pub(super) fn walk_repl_history(&mut self, back: bool, cx: &mut Context<Self>) {
+        if !self.repl_writable() {
+            return;
+        }
         let lldb = self.debug.focused_session().is_some_and(|session| self.lldb_session(session));
         let console = &mut self.debug_console;
         if lldb && console.history.is_nowhere() {
@@ -500,7 +515,7 @@ impl Workbench {
 
     /// `debugService.addReplExpression`: the input as an element, then the `repl` evaluation's result below it.
     pub(crate) fn evaluate_in_repl(&mut self, expression: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.repl_matches_focus() {
+        if !self.repl_writable() {
             return;
         }
         let Some(session_id) = self.debug.focus.session.clone() else {
@@ -547,6 +562,9 @@ impl Workbench {
     }
 
     pub(super) fn edit_debug_console_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        if !self.repl_writable() {
+            return;
+        }
         let before = self.debug_console.input.len();
         edit(&mut self.debug_console.input);
         let input = &self.debug_console.input;
@@ -801,20 +819,27 @@ impl Workbench {
         let text = strip_ansi(&text);
         let expression = expression.map(str::to_owned);
         let session_id = self.debug.focus.session.clone();
-        let supported = self.repl_matches_focus() && self.debug.focused_session().is_some_and(|session| {
+        let supported = self.repl_writable() && self.debug.focused_session().is_some_and(|session| {
             session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index).is_some_and(|row| repl_element_session(row) == session.id)
         });
         let (Some(expression), Some(session_id), Some(frame), true) = (expression, session_id, self.debug.focus.frame, supported) else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             return;
         };
+        let id = self.debug.repl[index].id();
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": frame, "context": "clipboard" }));
-        cx.spawn_in(window, async move |_, cx| {
-            let copied = match reply.await {
-                Ok(Ok(body)) => body["result"].as_str().map_or(text, str::to_owned),
-                _ => text,
-            };
-            cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied))).ok();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = reply.await;
+            let _ = this.update(cx, |wb, cx| {
+                if wb.debug.focus.session.as_deref() != Some(&session_id) || !wb.repl_matches_focus() || wb.repl_row_index(index, id).is_none() {
+                    return;
+                }
+                let copied = match reply {
+                    Ok(Ok(body)) if wb.repl_writable() => body["result"].as_str().map_or(text, str::to_owned),
+                    _ => text,
+                };
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied));
+            });
         })
         .detach();
     }
@@ -1271,6 +1296,31 @@ mod tests {
         });
         cx.run_until_parked();
         workbench.update(cx, |wb, _| assert!(wb.text_selection.to_text().is_empty()));
+    }
+
+    #[gpui::test]
+    fn repl_untrusted_lldb_can_only_copy_the_original_result(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.debug.sessions[0].capabilities["supportsClipboardContext"] = json!(true);
+            wb.debug.focus.frame = Some(1);
+            wb.debug.repl.push(ReplElement::Evaluation {
+                id: next_repl_id(), session_id: "a".into(), input: "p x".into(), result: Some(Variable { value: "saved".into(), ..Default::default() }),
+            });
+            wb.workspace_trust.enabled = true;
+            wb.workspace_trust.set_workspace_trust(false, &mut wb.workspace_storage.lock().unwrap(), false).unwrap();
+            wb.evaluate_in_repl("selection".into(), window, cx);
+            wb.walk_repl_history(true, cx);
+            wb.edit_debug_console_input(|input| input.set_value("typed".into()), cx);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("paste".into()));
+            drop(wb.execute_command("debug.replPaste", Vec::new(), window, cx));
+            drop(wb.execute_command("repl.action.acceptInput", Vec::new(), window, cx));
+            drop(wb.execute_command("debug.replCopy", vec![json!(0), json!(true)], window, cx));
+            assert!(adapter_traffic(&receiver).0.is_empty());
+            assert_eq!(wb.debug_console.input.value, "p count");
+            assert_eq!(wb.debug.repl.len(), 1);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("saved"));
+        });
     }
 
     #[gpui::test]

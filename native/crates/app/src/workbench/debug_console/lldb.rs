@@ -151,7 +151,7 @@ impl Workbench {
                 cache.lines.clear();
             }
         }
-        let editable = self.repl_matches_focus() && self.workspace_trust.is_trusted();
+        let editable = self.repl_writable();
         Some(View { session, editable, panel, input, visible, tail, cache })
     }
 
@@ -213,7 +213,7 @@ impl Workbench {
     // a session, a change of focus or the draft it was opened for.
     fn pick_lldb_command(&mut self, history: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.debug.focused_session().filter(|session| self.lldb_session(session)) else { return };
-        if !self.repl_matches_focus() || !self.workspace_trust.is_trusted() {
+        if !self.repl_writable() {
             return;
         }
         let session = (session.id.clone(), session.handle);
@@ -236,7 +236,7 @@ impl Workbench {
             let Ok(Some(answer)) = reply.await else { return };
             let Some((text, _)) = answer.parse::<usize>().ok().and_then(|index| choices.get(index)) else { return };
             let _ = this.update_in(cx, |wb, window, cx| {
-                if !wb.workspace_trust.is_trusted() || !wb.repl_matches_focus() || !wb.debug_console_visible()
+                if !wb.repl_writable() || !wb.debug_console_visible()
                     || !wb.debug.focused_session().is_some_and(|current| current.id == session.0 && current.handle == session.1 && wb.lldb_session(current))
                     || wb.debug_console.input.value != draft
                 {
