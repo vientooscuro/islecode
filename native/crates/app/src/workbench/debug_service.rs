@@ -402,7 +402,7 @@ impl Workbench {
         self.index_source_breakpoints();
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
-            for session in self.debug.sessions.iter_mut().filter(|session| session.session_type() == "lldb-dap") {
+            for session in self.debug.sessions.iter_mut().filter(|session| session.uses_lldb_dap()) {
                 session.symbolic.revision += 1;
             }
             let mut delta = Map::new();
@@ -682,7 +682,7 @@ impl Workbench {
             return Vec::new();
         }
         let capabilities = session.capabilities.clone();
-        let lldb = session.session_type() == "lldb-dap";
+        let lldb = session.uses_lldb_dap();
         let activated = self.debug.model.breakpoints_activated;
         let mut uris = cleared.to_vec();
         for breakpoint in &self.debug.model.breakpoints {
@@ -786,7 +786,7 @@ impl Workbench {
     /// Sends one of the `set*Breakpoints` requests; the answer's breakpoints match `ids` by position.
     fn send_breakpoint_request(&mut self, session_id: &str, command: &str, arguments: Value, ids: Vec<String>, cx: &mut Context<Self>) -> Reply {
         let reply = self.dap_request(session_id, command, arguments);
-        let functions = self.debug.session(session_id).filter(|session| command == "setFunctionBreakpoints" && session.session_type() == "lldb-dap")
+        let functions = self.debug.session(session_id).filter(|session| command == "setFunctionBreakpoints" && session.uses_lldb_dap())
             .map(|session| (session.handle, session.symbolic.functions_sent));
         let (sender, receiver) = oneshot::channel();
         let session_id = session_id.to_owned();
@@ -1086,7 +1086,7 @@ impl Workbench {
         self.clear_debug_variables();
         // The Variables view draws the scopes it showed until the new frame's come back unless it draws again now.
         cx.notify();
-        self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.xcode_session() || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
+        self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.visual_debug_session() || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
         self.debug_view.call_stack_selects_focus = self.debug_view.call_stack_view_created || self.is_view_visible(super::debug_view::CALL_STACK_VIEW);
         self.disassembly_focus_changed(cx);
         if reveal != Reveal::No && let Some(frame) = self.debug.focused_frame().cloned() {

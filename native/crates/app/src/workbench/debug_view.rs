@@ -797,7 +797,7 @@ impl Workbench {
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }
-            let xcode = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.xcode_session();
+            let xcode = self.debug.focus.session.as_deref() == Some(session.id.as_str()) && self.visual_debug_session();
             for thread in &session.threads {
                 let thread_key = format!("thread/{}/{}", session.id, thread.id);
                 // "Only show the threads in the call stack if there is more than 1 thread."
@@ -1471,6 +1471,26 @@ mod tests {
             cx.notify();
         });
         cx.update(|window, cx| drop(window.draw(cx)));
+    }
+
+    #[gpui::test]
+    fn visual_debug_plugin_pairs_locals_with_the_adapter_console(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, window};
+        let folder = Folder::new("visual-debug");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
+        for (adapter, enabled, lldb) in [("third-party", true, false), ("lldb-dap", true, true), ("isle-rust", true, true), ("isle-cpp", true, true), ("other", false, false)] {
+            workbench.update(cx, |wb, cx| {
+                let session = wb.debug.session_mut("s").unwrap();
+                session.configuration = json!({"type": adapter, "name": "Launch", "noDebug": !enabled});
+                session.unresolved_configuration = json!({});
+                assert_eq!(wb.xcode_session(), lldb);
+                assert_eq!(wb.xcode_split(), enabled);
+                cx.notify();
+            });
+            cx.update(|window, cx| drop(window.draw(cx)));
+            assert_eq!(cx.debug_bounds("isle-debug-locals").is_some(), enabled);
+        }
     }
 
     #[gpui::test]

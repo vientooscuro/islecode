@@ -365,7 +365,7 @@ impl Workbench {
     pub(super) fn stack_frame_line(&self, editor: &OpenEditor, index: usize) -> Option<Div> {
         let (_, is_top, _) = self.stack_frames_in(editor).into_iter().find(|(line, ..)| *line == index as u32 + 1)?;
         let color = if is_top { "editor.stackFrameHighlightBackground" } else { "editor.focusedStackFrameHighlightBackground" };
-        let background = if is_top && self.xcode_session() && !matches!(self.theme.kind, crate::theme::ThemeKind::HighContrastDark | crate::theme::ThemeKind::HighContrastLight) {
+        let background = if is_top && self.visual_debug_session() && !matches!(self.theme.kind, crate::theme::ThemeKind::HighContrastDark | crate::theme::ThemeKind::HighContrastLight) {
             let mut tint = self.foreground_or("testing.iconPassed");
             tint.a = 0.16;
             tint

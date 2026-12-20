@@ -41,6 +41,48 @@ There is no event emitter. The views are `impl Workbench` methods that read `sel
 
 A flow that waits on the adapter (a start, a restart, a lazy variable) is an async function that takes a `WeakEntity<Workbench>` and re-enters through `app/src/workbench/debug_service.rs::on_workbench` for each step. It holds no borrow of the workbench across an `await`.
 
+## Visual debugging in Islands
+
+Every language with a Debug Adapter Protocol (DAP) extension can use the same layout. Select the Islands design, open a trusted project, set a breakpoint with F9 and start debugging with F5. If several extensions handle the same language, pick the debugger you want. On the first pause with a stack frame, the panel pairs Variables and Watch with the selected session's console. Use the Variables button to hide the tree, or close the panel to return the views to the sidebar. A custom view placement, `debug.openDebug` set to `neverOpen`, and Run Without Debugging keep their respective behavior.
+
+Use the call stack to change threads and frames. The variable tree can filter by name, type or value, sort rows and toggle types. Evaluation, expandable values and data breakpoints depend on the adapter. LLDB commands are available for LLDB sessions only. A third-party extension needs no IsleCode API to participate.
+
+### Optional debugger extensions
+
+Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the five files in `port/debug-plugins/dist/` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
+
+| Language and launch type | Default target | Local tools and overrides |
+|---|---|---|
+| Rust, `isle-rust` | Build the nearest Cargo package and pick an executable if several are built. Outside Cargo, compile the active file with symbols. | Cargo, rustc and LLDB DAP. Use `cargoArgs` for a bin or example. |
+| C++, `isle-cpp` | Compile the active translation unit with clang++, debug symbols and no optimization. | clang++ and LLDB DAP. Set `compiler` and `compilerArgs` for another compatible compiler. Use a build task and `program` for multi-file targets. |
+| Python, `isle-python` | Run the active script with the workspace .venv interpreter, falling back to python3 on Unix or python on Windows. | Install debugpy in that interpreter with `python -m pip install debugpy`. Set `python` to choose another interpreter or `module` to launch a module. |
+| C#, `isle-csharp` | Build the nearest .csproj in Debug and launch its TargetPath. Pick a project when several share a directory. | .NET SDK with MSBuild 17.8 or later and NetCoreDbg. Set `project` or `framework` to disambiguate. |
+| Dart, `isle-dart` | Run the active Dart CLI script through the SDK debug adapter. | Dart SDK with `dart debug_adapter`. Use `toolArgs` for tool options. Flutter device launch requires a Flutter extension. |
+
+For Rust and C++, IsleCode uses the LLVM extension when available. Otherwise it runs lldb-dap directly, locating it with xcrun on macOS. Set `adapterPath` to an absolute executable path when the adapter is outside PATH. For Dart this is the dart executable, for Python the interpreter hosting debugpy.
+
+A `.vscode/launch.json` example for an existing build task:
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug CLI",
+            "type": "isle-cpp",
+            "request": "launch",
+            "preLaunchTask": "Build CLI",
+            "program": "${workspaceFolder}/build/cli",
+            "args": ["--verbose"]
+        }
+    ]
+}
+```
+
+An explicit `program` skips the provider's automatic build. Relative program paths use the project root. Build options can reference `${workspaceFolder}`, `${file}` and `${fileDirname}`. Stop and press F5 to rebuild after edits. Restart can reuse a previously resolved executable.
+
+Run `node --test port/debug-plugins/*.test.js` to check the packages, provider registrations and target selection.
+
 ## LLDB in the Islands design
 
 At a breakpoint, open Debug Console and press Ctrl+Space for commands or type `p object.` to ask for members in the selected frame. Tab inserts the highlighted item. Up and Down move in the list. Escape closes it. Completion uses the adapter and frame variables without evaluating the draft. The result depends on the language, frame and debug information available to LLDB.

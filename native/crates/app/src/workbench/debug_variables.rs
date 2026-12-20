@@ -73,7 +73,11 @@ impl Workbench {
     pub(super) fn xcode_session(&self) -> bool {
         let Some(session) = self.debug.focused_session() else { return false };
         self.lldb_session(session)
-            && (session.unresolved_configuration["type"] == "rscode-xcode" || self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true)))
+            && (session.uses_lldb_dap() || session.unresolved_configuration["type"] == "rscode-xcode" || self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true)))
+    }
+
+    pub(super) fn visual_debug_session(&self) -> bool {
+        self.debug.focused_session().is_some_and(|session| !session.no_debug()) && self.islands_design()
     }
 
     pub(super) fn xcode_split(&self) -> bool {
@@ -81,7 +85,7 @@ impl Workbench {
     }
 
     pub(super) fn xcode_can_split(&self) -> bool {
-        self.xcode_session() && self.shown_repl_session() == self.debug.focus.session
+        self.visual_debug_session() && self.shown_repl_session() == self.debug.focus.session
             && self.stays_in(VARIABLES_VIEW, super::debug_view::DEBUG_CONTAINER)
             && self.stays_in(WATCH_VIEW, super::debug_view::DEBUG_CONTAINER)
             && self.stays_in(super::debug_commands::REPL_VIEW_ID, super::debug_console::DEBUG_PANEL_ID)
@@ -90,7 +94,7 @@ impl Workbench {
 
     /// Only an explicit filter/sort, a changed expansion or an adapter response can change this projection.
     pub(super) fn index_variables(&mut self) {
-        let xcode = self.xcode_session();
+        let xcode = self.visual_debug_session();
         let variables = &mut self.debug_view.variables;
         variables.orders.clear();
         let Some(session) = &self.debug.focus.session else { return };
@@ -334,7 +338,7 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     if variable.error {
         return "error";
     }
-    if matches!(value, "nil" | "null" | "nullptr" | "NULL" | "(null)") {
+    if matches!(value, "None" | "nil" | "null" | "nullptr" | "NULL" | "(null)") {
         return "circle-slash";
     }
     if matches!(variable.name.as_str(), "self" | "this") {
@@ -347,9 +351,9 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     let base = ty.split(['<', ' ', '*']).next().unwrap_or("");
     match base {
         "Bool" | "BOOL" | "bool" => return "symbol-boolean",
-        "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
-        "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
-        "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
+        "str" | "string" | "std::string" | "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
+        "list" | "tuple" | "List" | "Vec" | "std::vector" | "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
+        "dict" | "Map" | "HashMap" | "std::map" | "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
         _ => {}
     }
     if let Some(element) = ty.strip_prefix('[') {
@@ -411,7 +415,7 @@ fn variable_summary(variable: &Variable) -> String {
 
 impl Workbench {
     pub(super) fn variable_style(&self, window: &Window, focused: bool) -> Option<VariableStyle> {
-        self.debug.focused_session().is_some_and(|session| self.lldb_session(session)).then(|| VariableStyle {
+        self.visual_debug_session().then(|| VariableStyle {
             family: self.global_editor_font(window).family,
             features: self.global_editor_font_features(),
             selection: self.theme.color(if focused { "list.activeSelectionForeground" } else { "list.inactiveSelectionForeground" }),
@@ -705,6 +709,10 @@ mod tests {
         for (ty, value, expected) in [
             ("Swift.Optional<Swift.Int>", "nil", "circle-slash"),
             ("Swift.Optional<Swift.Bool>", "1", "symbol-boolean"),
+            ("dict", "3 items", "symbol-object"),
+            ("NoneType", "None", "circle-slash"),
+            ("List<int>", "2 items", "symbol-array"),
+            ("std::vector<int>", "size=2", "symbol-array"),
             ("Swift.Int?", "0xff", "symbol-number"),
             ("NSString *", "0x1", "symbol-string"),
             ("[Int]", "3 values", "symbol-array"),

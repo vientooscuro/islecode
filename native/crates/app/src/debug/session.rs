@@ -294,6 +294,11 @@ impl Session {
         dto
     }
 
+    pub fn uses_lldb_dap(&self) -> bool {
+        // The standalone extensions launch LLVM directly when the LLVM extension is absent.
+        matches!(self.session_type(), "lldb-dap" | "isle-rust" | "isle-cpp")
+    }
+
     pub fn session_type(&self) -> &str {
         self.configuration["type"].as_str().unwrap_or_default()
     }
@@ -328,7 +333,7 @@ impl Session {
 
     /// rawDebugSession.ts `send`: the request message with the next sequence number; its answer goes to `reply`.
     pub fn request(&mut self, command: &str, arguments: Value, reply: Pending) -> Value {
-        if self.session_type() == "lldb-dap" {
+        if self.uses_lldb_dap() {
             if command == "setFunctionBreakpoints" {
                 self.symbolic.functions_sent += 1;
                 self.symbolic.bindings = None;

@@ -30,7 +30,7 @@ pub(super) struct Hit {
 impl Hit {
     pub(super) fn begin(debug: &mut DebugService, id: &str, body: &Value) -> Option<Self> {
         let session = debug.session_mut(id)?;
-        if session.session_type() != "lldb-dap" {
+        if !session.uses_lldb_dap() {
             return None;
         }
         session.symbolic.stop += 1;
@@ -42,7 +42,7 @@ impl Hit {
     }
 
     fn resolve(session: &Session, model: &DebugModel, body: &Value) -> Option<Self> {
-        if session.session_type() != "lldb-dap" || !session.initialized || session.no_debug() || session.terminated || session.exited
+        if !session.uses_lldb_dap() || !session.initialized || session.no_debug() || session.terminated || session.exited
             || !model.breakpoints_activated || session.symbolic.functions_sent != session.symbolic.functions_bound
             || session.capabilities["supportsFunctionBreakpoints"] != true || body["reason"] != "breakpoint"
             || body["allThreadsStopped"] != true || body["threadCausedFocus"] == false || body["text"].as_str().is_some_and(|text| !text.is_empty())

@@ -101,7 +101,7 @@ impl DebugConsole {
 }
 
 fn lldb_adapter(session: &crate::debug::session::Session) -> bool {
-    matches!(session.configuration["type"].as_str(), Some("lldb-dap" | "lldb" | "sweetpad-lldb" | "rscode-xcode"))
+    session.uses_lldb_dap() || matches!(session.session_type(), "lldb" | "sweetpad-lldb" | "rscode-xcode")
 }
 
 impl Workbench {
@@ -673,7 +673,7 @@ impl Workbench {
             .flex_col()
             .children((!self.view_filter_in_header(REPL_VIEW_ID)).then(|| self.debug_console_filter_box(window, cx)))
             .child(console);
-        if self.xcode_session() && shown == self.debug.focus.session { self.xcode_console_body(body, window, cx) } else { body }
+        if self.visual_debug_session() && shown == self.debug.focus.session { self.xcode_console_body(body, window, cx) } else { body }
     }
 
     /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a
