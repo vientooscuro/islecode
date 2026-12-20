@@ -5,12 +5,13 @@ const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
 const { screenOf } = require('./devices');
 const { listParts } = require('./library');
+const { stringProperty } = require('./model');
 const { labelOf } = require('./schema');
 
 const { attr, child, elements } = xml;
 const SCENE_KINDS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController',
-	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController',
+	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController', 'viewControllerPlaceholder',
 ]);
 const DEFAULTS = {
 	pageViewController: [['transitionStyle', 'scroll'], ['navigationOrientation', 'horizontal'], ['spineLocation', 'none']],
@@ -37,10 +38,10 @@ function insertSpec(doc, parent, spec, at) {
 }
 
 function storyboardIdentifier(doc, kind) {
-	const base = kind[0].toUpperCase() + kind.slice(1);
+	const base = kind === 'viewControllerPlaceholder' ? 'StoryboardReference' : kind[0].toUpperCase() + kind.slice(1);
 	const used = new Set();
 	for (const object of doc.objects.values()) {
-		const name = attr(object.el, 'storyboardIdentifier');
+		const name = object.kind === 'controller' ? stringProperty(object, 'storyboardIdentifier') : attr(object.el, 'storyboardIdentifier');
 		if (name) used.add(name);
 	}
 	if (!used.has(base)) return base;
@@ -101,6 +102,7 @@ function insertScenes(doc, specs) {
 function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 	if (!doc.supported || doc.kind !== 'storyboard' || doc.launchScreen) throw new Error('Only standard storyboards can have new scenes.');
 	if (!SCENE_KINDS.includes(kind)) throw new Error('Unknown scene type.');
+	if (kind === 'viewControllerPlaceholder' && embeddedSize) throw new Error('Create a storyboard reference as a separate scene.');
 	if (xml.childrenNamed(doc.root, 'scenes').length > 1) throw new Error('This document has more than one scenes collection.');
 	const id = nextId();
 	const device = screenOf(doc.device?.id, doc.device?.orientation);
@@ -134,7 +136,7 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 			links.push({ name: 'segue', attrs: [['destination', destination], ['kind', 'relationship'], ['relationship', relationship], ['id', nextId()]] });
 		}
 		kids.push({ name: 'connections', kids: links });
-	} else if (!['pageViewController', 'avPlayerViewController'].includes(kind)) {
+	} else if (!['pageViewController', 'avPlayerViewController', 'viewControllerPlaceholder'].includes(kind)) {
 		kids.push(rootView(doc, kind, id, nextId, size));
 	}
 	const edits = insertScenes(doc, [scene(nextId, kind, id, at, kids, identifier), ...children]);

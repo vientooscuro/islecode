@@ -3,6 +3,7 @@
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
+const { stringProperty } = require('./model');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { addCellSlot } = require('./cell-fields');
@@ -671,7 +672,28 @@ function editsFor(doc, entry, field, coerced) {
 	return xml.setAttr(doc.xml, holder, field.attr, coerced);
 }
 
+function checkReference(entry, field, value) {
+	const nodes = xml.elements(entry.el).filter(node => attr(node, 'key') === field.attr);
+	if (nodes.length && (nodes.length !== 1 || nodes[0] !== actualString(entry.el, field))) {
+		throw new Error('This reference property has an ambiguous value.');
+	}
+	if (value === '') return;
+	if (['storyboardName', 'referencedIdentifier', 'bundleIdentifier', 'storyboardIdentifier'].includes(field.id) &&
+		(value.trim() !== value || /[\r\n\t]/.test(value))) throw new Error(`Check the spacing in ${field.label}.`);
+	if (field.id === 'storyboardName' && (/[/\\:]/.test(value) || value === '.' || value === '..')) {
+		throw new Error('Enter a storyboard name without a path.');
+	}
+	if (field.id === 'bundleIdentifier' && !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$/.test(value)) {
+		throw new Error('Enter a bundle identifier such as com.example.Shop.');
+	}
+}
+
 function checkRelated(doc, entry, field, value, coerced) {
+	if (entry.reference) checkReference(entry, field, coerced);
+	if (field.id === 'storyboardIdentifier' && coerced && doc.scenes.some(({ controller }) =>
+		controller && controller !== entry && (entry.reference || controller.reference) && stringProperty(controller, field.id) === coerced)) {
+		throw new Error('Another scene already uses that Storyboard ID.');
+	}
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
 	if (entry.tag === 'button' && field.id.startsWith('configuration')) {
 		if (doc.duplicates?.includes(entry.id)) throw new Error('The button identifier is ambiguous.');

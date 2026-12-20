@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
 const { ambiguousIds, constraintScope } = require('./constraint-fields');
-const { frameOf, openDocument } = require('./model');
+const { editableReference, frameOf, openDocument } = require('./model');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
@@ -38,7 +38,10 @@ const viewEntry = (doc, id) => {
 	return entry;
 };
 
-const rootOf = entry => entry.kind === 'controller' ? entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view') : entry;
+const rootOf = entry => {
+	if (entry.reference) return;
+	return entry.kind === 'controller' ? entry.children.find(kid => kid.kind === 'view' && attr(kid.el, 'key') === 'view') : entry;
+};
 const named = (el, key) => xml.elements(el).find(kid => attr(kid, 'key') === key);
 const contentOf = entry => {
 	if (entry?.kind !== 'view') return;
@@ -90,7 +93,7 @@ function repeated(entry) {
 /** Exact targets for both the palette and host-side validation. A layout object is never a drop target. */
 function kindsFor(doc, id) {
 	const selected = doc.objects.get(id);
-	if (!selected || !doc.supported || doc.duplicates?.includes(id)) return [];
+	if (!selected || selected.reference || !doc.supported || doc.duplicates?.includes(id)) return [];
 	const entry = rootOf(selected);
 	const result = [];
 	if (contentOf(entry)) {
@@ -308,6 +311,7 @@ function removeConstraint(doc, id) {
 /** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (entry.reference && !editableReference(doc, entry)) throw new Error('Select a unique reference in a standard storyboard.');
 	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
 	const keyCommand = isKeyCommand(doc, entry);
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
@@ -548,7 +552,7 @@ function moveTo(doc, id, parentId, index) {
 /** Wraps a scene's controller in a navigation controller: a new scene to its left with a root view controller segue. */
 function embedInNavigation(doc, controllerId) {
 	const entry = need(doc.objects.get(controllerId), 'The object is gone.');
-	if (entry.kind !== 'controller' || entry.tag === 'navigationController') {
+	if (entry.kind !== 'controller' || entry.reference || entry.tag === 'navigationController') {
 		throw new Error('Select a view controller.');
 	}
 	const used = new Set(doc.ids);

@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const xml = require('./xml');
 const { isId } = require('./format');
 const { classOf, SIZE_FIELDS } = require('./schema');
+const { editableReference } = require('./model');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
@@ -225,6 +226,9 @@ function fieldsOf(tag, doc, entry) {
 	let identity = cls?.identity ?? [];
 	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	if (entry.reference) {
+		return editableReference(doc, entry) ? { identity, sections } : { identity: [], sections: [] };
+	}
 	if (entry.kind === 'placeholder' && attr(entry.el, 'placeholderIdentifier') === 'IBFilesOwner') {
 		identity = classOf('view').identity.slice(0, 4);
 	}
