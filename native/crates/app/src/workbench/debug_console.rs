@@ -1,7 +1,7 @@
 //! The Debug Console (repl.ts, replViewer.ts): the REPL elements of the focused session's output and evaluations,
 //! and the input that evaluates an expression in the focused frame.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -21,6 +21,7 @@ use super::view_filter::ViewFilter;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
+mod lldb;
 mod repl_suggest;
 
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
@@ -32,7 +33,7 @@ const FILTER_HISTORY_STORAGE_KEY: &str = "debug.repl.filterHistory";
 const FILTER_VALUE_STORAGE_KEY: &str = "debug.repl.filterValue";
 
 /// The console's texts in the window's `TextSelection` (repl.css `user-select: text`).
-const REPL_TEXTS: TextSurface = "repl";
+pub(super) const REPL_TEXTS: TextSurface = "repl";
 
 pub struct DebugConsole {
     pub focus: FocusHandle,
@@ -60,6 +61,7 @@ pub struct DebugConsole {
     /// The input's suggest widget, and the `completions` request that will fill it.
     suggest: Option<repl_suggest::ReplSuggest>,
     suggest_request: Option<Task<()>>,
+    lldb: RefCell<lldb::Cache>,
 }
 
 impl DebugConsole {
@@ -84,11 +86,16 @@ impl DebugConsole {
             find: super::debug_hover::TreeFind::new(cx),
             suggest: None,
             suggest_request: None,
+            lldb: RefCell::default(),
         }
     }
 }
 
 impl Workbench {
+    pub(super) fn lldb_session(&self, session: &crate::debug::session::Session) -> bool {
+        matches!(session.configuration["type"].as_str(), Some("lldb-dap" | "lldb" | "sweetpad-lldb" | "rscode-xcode")) && self.islands_design()
+    }
+
     /// debug.contribution.ts registers the Debug Console container in the panel at order 2, after Output.
     pub(super) fn register_debug_console_panel_view(&mut self) {
         self.register_panel_view(PanelView {
@@ -106,11 +113,7 @@ impl Workbench {
                     .when(workbench.xcode_can_split(), |actions| {
                         actions.child(workbench.debug_chip("isle-show-variables", "Variables", !workbench.debug_view.variables.console_only, cx, |wb, _, _| {
                             wb.debug_view.variables.console_only ^= true;
-                        })).when(workbench.debug.focus.frame.is_some(), |actions| {
-                            actions.child(workbench.debug_chip("isle-show-raw", "Raw", false, cx, |wb, window, cx| {
-                                wb.evaluate_in_repl("frame variable -R".into(), window, cx);
-                            }))
-                        })
+                        }))
                     })
                     .when(workbench.view_filter_in_header(REPL_VIEW_ID), |actions| actions.child(workbench.debug_console_filter_box(window, cx)))
                     .child(workbench.action_bar_item(REPL_VIEW_ID, "find", find, cx).debug_selector(|| "repl-title-find".into()))
@@ -149,6 +152,7 @@ impl Workbench {
         self.debug_console.filtering = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             let _ = workbench.update(cx, |workbench, cx| {
+                workbench.text_selection.collapse_in(REPL_TEXTS);
                 let console = &mut workbench.debug_console;
                 console.filter_query = console.filter.value.clone();
                 console.filter_history.add_to_history(&console.filter_query, false);
@@ -180,10 +184,13 @@ impl Workbench {
     }
 
     fn debug_console_filter_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let shown = self.shown_repl_elements();
-        let filtered = shown.iter().filter(|element| self.repl_element_visible(element)).count();
-        let total = shown.len();
         let console = &self.debug_console;
+        let (filtered, total) = if console.filter_query.is_empty() {
+            (0, 0)
+        } else {
+            let shown = self.shown_repl_elements();
+            (shown.iter().filter(|element| self.repl_element_visible(element)).count(), shown.len())
+        };
         self.view_filter_box(
             ViewFilter {
                 container: REPL_VIEW_ID,
@@ -202,6 +209,9 @@ impl Workbench {
     /// replFilter.ts `ReplFilter.filter`: inputs, results and variables always show; an output shows unless an
     /// `!exclude` term matches it, and, when include terms exist, only if one of them matches.
     fn repl_element_visible(&self, element: &ReplElement) -> bool {
+        if self.debug_console.filter_query.is_empty() {
+            return true;
+        }
         let text = match element {
             ReplElement::Evaluation { .. } => return true,
             ReplElement::Variable { .. } => return true,
@@ -226,25 +236,26 @@ impl Workbench {
     pub(super) fn shown_repl_session(&self) -> Option<String> {
         let ignored = &self.debug_console.ignored_sessions;
         if let Some(selected) = self.debug_console.selected_session.as_ref().filter(|id| !ignored.contains(*id)) {
-            return Some(self.repl_owner(selected));
+            return Some(self.repl_owner(selected).to_owned());
         }
         if let Some(focused) = &self.debug.focus.session {
-            return Some(self.repl_owner(focused));
+            return Some(self.repl_owner(focused).to_owned());
         }
         let first = self.debug.sessions_including_inactive().into_iter().find(|session| !ignored.contains(&session.id));
-        first.map(|session| self.repl_owner(&session.id)).or_else(|| self.debug.repl.last().map(|element| self.repl_owner(repl_element_session(element))))
+        first.map(|session| self.repl_owner(&session.id)).or_else(|| self.debug.repl.last().map(|element| self.repl_owner(repl_element_session(element)))).map(str::to_owned)
     }
 
     /// `mapFocusedSessionToSelected`: a session that merges its console with its parent's writes to the parent's.
-    fn repl_owner(&self, session_id: &str) -> String {
+    fn repl_owner<'a>(&'a self, session_id: &'a str) -> &'a str {
         let mut owner = session_id;
-        while let Some(session) = self.debug.sessions_including_inactive().into_iter().find(|session| session.id == owner) {
+        for _ in 0..self.debug.sessions.len() + self.debug.inactive_sessions.len() {
+            let Some(session) = self.debug.sessions.iter().chain(&self.debug.inactive_sessions).find(|session| session.id == owner) else { break };
             match &session.parent {
                 Some(parent) if session.options["repl"] == "mergeWithParent" => owner = parent,
                 _ => break,
             }
         }
-        owner.to_owned()
+        owner
     }
 
     /// repl.ts acceptReplInput: an inactive console cannot evaluate through another session.
@@ -257,7 +268,7 @@ impl Workbench {
 
     fn shown_repl_elements(&self) -> Vec<&ReplElement> {
         let shown = self.shown_repl_session();
-        self.debug.repl.iter().filter(|element| Some(self.repl_owner(repl_element_session(element))) == shown).collect()
+        self.debug.repl.iter().filter(|element| Some(self.repl_owner(repl_element_session(element))) == shown.as_deref()).collect()
     }
 
     /// `SelectReplActionViewItem.getSessions`: the sessions with a console of their own.
@@ -336,6 +347,8 @@ impl Workbench {
 
     /// repl.ts `selectRepl`: focus the session, or its stopped or first child (`resolveChildSession`).
     pub(super) fn select_repl(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text_selection.collapse_in(REPL_TEXTS);
+        self.hide_repl_suggest();
         if self.debug.session(session_id).is_none() {
             self.debug_console.selected_session = Some(session_id.to_owned());
             cx.notify();
@@ -357,6 +370,8 @@ impl Workbench {
     /// repl.ts `clearRepl`: empties the shown console; a cleared inactive session leaves the picker.
     pub(super) fn clear_repl(&mut self) {
         let Some(shown) = self.shown_repl_session() else { return };
+        self.text_selection.collapse_in(REPL_TEXTS);
+        self.debug_console.lldb.take();
         let repl = std::mem::take(&mut self.debug.repl);
         let kept = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != shown).collect();
         self.debug.repl = kept;
@@ -368,7 +383,9 @@ impl Workbench {
 
     /// replModel.ts `removeReplExpressions`: empties the session's console, the parent's when it merges with it.
     pub(super) fn remove_repl_expressions(&mut self, session_id: &str) {
-        let owner = self.repl_owner(session_id);
+        let owner = self.repl_owner(session_id).to_owned();
+        self.text_selection.collapse_in(REPL_TEXTS);
+        self.debug_console.lldb.take();
         let repl = std::mem::take(&mut self.debug.repl);
         self.debug.repl = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != owner).collect();
     }
@@ -430,7 +447,7 @@ impl Workbench {
         });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
             workbench.hide_repl_suggest();
-            if !workbench.repl_matches_focus() {
+            if !workbench.repl_matches_focus() || workbench.debug.focused_session().is_some_and(|session| workbench.lldb_session(session) && !workbench.workspace_trust.is_trusted()) {
                 return Outcome::done();
             }
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
@@ -470,6 +487,9 @@ impl Workbench {
             cx.notify();
             return;
         };
+        if self.debug.focused_session().is_some_and(|session| self.lldb_session(session)) {
+            self.scrollable_handle("repl-tree").scroll_to_bottom();
+        }
         let index = self.debug.repl.len();
         self.debug.repl.push(ReplElement::Evaluation { session_id: session_id.clone(), input: expression.clone(), result: None });
         cx.notify();
@@ -518,16 +538,21 @@ impl Workbench {
         self.text_selection.begin(REPL_TEXTS);
         let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
         let shown = self.shown_repl_session();
+        let lldb = self.lldb_view(shown.as_deref());
+        let mut row = 0;
         let mut shown_elements = Vec::new();
         for (index, element) in self.debug.repl.iter().enumerate() {
-            if Some(self.repl_owner(repl_element_session(element))) != shown || !self.repl_element_visible(element) {
+            if Some(self.repl_owner(repl_element_session(element))) != shown.as_deref() || !self.repl_element_visible(element) {
                 continue;
             }
-            shown_elements.push(element);
+            if self.debug_console.find.open {
+                shown_elements.push(element);
+            }
             if self.repl_find_keeps(element) {
                 // `flex_none`: once the rows overflow, a shrinking row would stop at its `min_h` and a wrapped output
                 // would draw over the row below (issue #82).
-                rows = rows.child(self.repl_element(index, element, line_height, cx).flex_none().debug_selector(move || format!("repl-element-{index}")));
+                rows = rows.child(self.repl_element(index, element, line_height, lldb.as_ref(), row, cx).flex_none().debug_selector(move || format!("repl-element-{index}")));
+                row += 1;
             }
         }
         let list = self
@@ -540,35 +565,22 @@ impl Workbench {
                 }
             }));
         let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
-        let focused = self.debug_console.input_focus.is_focused(window);
-        let is_lldb = self.xcode_session() && shown == self.debug.focus.session;
-        let prompt_color = self.color("debugConsoleInputIcon.foreground");
-        let prompt_width = if is_lldb { 58. } else { 20. };
-        let input_height = line_height + 8.;
-        let input = div()
-            .relative()
-            .flex_none()
-            .h(px(input_height))
-            .flex()
-            .items_center()
-            .border_t_1()
-            .border_color(self.color("panel.border"))
-            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
-            .when(is_lldb, |row| row.child(div().w(px(prompt_width)).pl(px(7.)).flex_none().text_color(self.foreground_or("testing.iconPassed")).child("(lldb)")))
-            .when(!is_lldb, |row| row.child(self.icon("chevron-right", 20., 16., prompt_color)))
-            .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
-            .children(self.repl_suggest_widget(prompt_width, input_height, window, cx));
-        let console = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .track_focus(&self.debug_console.focus)
-            .font_family("Menlo")
-            .text_size(px(font_size))
-            .line_height(px(line_height))
-            .child(tree)
-            .child(input);
+        let console = div().flex_1().min_w_0().min_h_0().flex().flex_col().track_focus(&self.debug_console.focus);
+        let console = if let Some(lldb) = &lldb {
+            let code = div().flex_1().min_w_0().min_h_0().flex().flex_col()
+                .font_family(self.global_editor_font(window).family).text_size(px(font_size)).line_height(px(19.))
+                .child(tree).child(self.lldb_input(lldb, window, cx));
+            console.child(self.lldb_header(lldb, cx)).child(code)
+        } else {
+            let focused = self.debug_console.input_focus.is_focused(window);
+            let input_height = line_height + 8.;
+            let input = div().relative().flex_none().h(px(input_height)).flex().items_center().border_t_1().border_color(self.color("panel.border"))
+                .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
+                .child(self.icon("chevron-right", 20., 16., self.color("debugConsoleInputIcon.foreground")))
+                .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
+                .children(self.repl_suggest_widget(20., input_height, window, cx));
+            console.font_family("Menlo").text_size(px(font_size)).line_height(px(line_height)).child(tree).child(input)
+        };
         let body = div()
             .flex_1()
             .min_h_0()
@@ -576,12 +588,15 @@ impl Workbench {
             .flex_col()
             .children((!self.view_filter_in_header(REPL_VIEW_ID)).then(|| self.debug_console_filter_box(window, cx)))
             .child(console);
-        if is_lldb { self.xcode_console_body(body, window, cx) } else { body }
+        if self.xcode_session() && shown == self.debug.focus.session { self.xcode_console_body(body, window, cx) } else { body }
     }
 
     /// debugANSIHandling.ts `handleANSIOutput` with repl.css's `code-*` rules; the theme's ANSI colors keep a
     /// contrast ratio of 4 against the panel, as its theming participant does.
     fn ansi_output(&self, value: &str) -> (String, Vec<(std::ops::Range<usize>, gpui::HighlightStyle)>) {
+        if !value.contains('\u{1b}') {
+            return (crate::debug::ansi::truncate_long_lines(value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned(), Vec::new());
+        }
         let palette = crate::terminal::colors::TerminalColors::new(&self.theme).palette;
         let background = self.color("panel.background");
         let resolve = |color: AnsiColor| -> gpui::Hsla {
@@ -611,7 +626,7 @@ impl Workbench {
         (text, highlights)
     }
 
-    fn repl_element(&self, index: usize, element: &ReplElement, line_height: f32, cx: &mut Context<Self>) -> Div {
+    fn repl_element(&self, index: usize, element: &ReplElement, line_height: f32, lldb: Option<&lldb::View>, position: usize, cx: &mut Context<Self>) -> Div {
         let severity_color = |severity: Severity| match severity {
             Severity::Warning => self.color("debugConsole.warningForeground"),
             Severity::Error => self.color("debugConsole.errorForeground"),
@@ -626,9 +641,16 @@ impl Workbench {
                     row = row.child(div().flex_none().mr(px(6.)).px(px(4.)).rounded(px(8.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(count.to_string()));
                 }
                 let text = SharedString::from(text);
-                let styled = StyledText::new(text.clone()).with_highlights(highlights);
+                let mut color = severity_color(*severity);
+                let styled = match lldb {
+                    Some(view) if matches!(severity, Severity::Info | Severity::Ignore) || text.starts_with("(lldb)") => {
+                        color = self.foreground_or("foreground");
+                        self.lldb_output_label(view, index, position, &text, highlights)
+                    }
+                    _ => StyledText::new(text.clone()).with_highlights(highlights),
+                };
                 let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
-                row = row.child(div().relative().flex_1().min_w_0().text_color(severity_color(*severity)).whitespace_normal().child(selection).child(styled));
+                row = row.child(div().relative().flex_1().min_w_0().text_color(color).whitespace_normal().child(selection).child(styled));
                 if let Some((path, line)) = source {
                     let name = path.rsplit('/').next().unwrap_or_default().to_owned();
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
@@ -659,28 +681,21 @@ impl Workbench {
                 self.repl_menu_row(index, false, cx).flex().min_h(px(line_height)).child(self.icon(if variable.has_children() { "chevron-right" } else { "blank" }, 16., 16., self.foreground_or("icon.foreground"))).child(label)
             }
             ReplElement::Evaluation { input, result, .. } => {
+                if let Some(view) = lldb {
+                    return self.lldb_evaluation(view, index, position, input, result.as_ref(), cx);
+                }
                 let icon = self.foreground_or("icon.foreground");
                 let input = crate::debug::ansi::truncate_long_lines(input, crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
                 let styled = self.repl_input_label(&input);
                 let selection = self.selectable_text(REPL_TEXTS, styled.layout(), input.into_owned().into(), "\n");
-                let is_lldb = self.xcode_session() && Some(repl_element_session(element)) == self.debug.focus.session.as_deref();
                 let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(line_height))
-                    .when(is_lldb, |row| row.text_color(self.foreground_or("testing.iconPassed")).child(div().flex_none().pr(px(7.)).child("(lldb)")))
-                    .when(!is_lldb, |row| row.child(self.icon("arrow-small-right", 16., 16., icon)))
+                    .child(self.icon("arrow-small-right", 16., 16., icon))
                     .child(div().relative().child(selection).child(styled));
                 let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
-                    let mut shown = Variable { name: String::new(), ..result.clone() };
-                    if is_lldb {
-                        // LLDB returns terminal line endings after the last line of command output.
-                        // Keep the original response available to Copy and omit empty acknowledgements.
-                        shown.value.truncate(shown.value.trim_end_matches(['\r', '\n']).len());
-                        if shown.value.is_empty() && shown.variables_reference == 0 && !shown.error {
-                            return rows;
-                        }
-                    }
+                    let shown = Variable { name: String::new(), ..result.clone() };
                     rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(line_height))
-                        .when(!is_lldb, |row| row.child(self.icon("chevron-left", 16., 16., icon)))
+                        .child(self.icon("chevron-left", 16., 16., icon))
                         .child(self.expression_label_in(&shown, &[], None, Some(REPL_TEXTS))));
                 }
                 rows
@@ -1033,6 +1048,139 @@ mod tests {
             }
         }
         (requests, starts)
+    }
+
+    fn lldb_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, &mut gpui::VisualTestContext) {
+        let (workbench, receiver, cx) = workbench_with_host(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            {
+                let mut settings = workbench.settings.lock().unwrap();
+                settings.configuration.has_workspace = true;
+                settings.configuration.workspace.set_value("rscode.design", json!("islands"));
+                settings.configuration.layers_changed();
+            }
+            let mut session = running(json!({}));
+            session.configuration["type"] = json!("lldb-dap");
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus.session = Some("a".into());
+            workbench.debug_console.history.add("bt");
+            workbench.debug_console.history.add("po café.title");
+            workbench.debug_console.input.set_value("p count".into());
+            workbench.open_debug_console(true, window, cx);
+        });
+        cx.run_until_parked();
+        (workbench, receiver, cx)
+    }
+
+    #[gpui::test]
+    fn lldb_history_restores_a_draft_without_evaluating_until_enter(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        let history = cx.debug_bounds("lldb-history").expect("SwiftPM also has the LLDB toolbar");
+        cx.simulate_click(history.center(), gpui::Modifiers::none());
+        workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        assert!(adapter_traffic(&receiver).0.is_empty());
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(workbench.debug_console.input_focus.is_focused(window));
+            let input = &mut workbench.debug_console.input;
+            assert_eq!(input.value, "po café.title");
+            input.undo(false);
+            assert_eq!(input.value, "p count");
+            input.undo(true);
+            drop(workbench.execute_command("repl.action.acceptInput", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        let requests = adapter_traffic(&receiver).0;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["command"], "evaluate");
+        assert_eq!(requests[0]["arguments"]["expression"], "po café.title");
+    }
+
+    #[gpui::test]
+    fn lldb_presets_restore_a_draft_and_discard_a_pick_from_an_old_adapter(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        for restart in [true, false] {
+            let insert = cx.debug_bounds("lldb-commands").expect("LLDB command catalog");
+            cx.simulate_click(insert.center(), gpui::Modifiers::none());
+            workbench.update_in(cx, |workbench, window, cx| {
+                if restart {
+                    workbench.debug.sessions[0].handle += 1;
+                }
+                drop(workbench.execute_command("quickInput.accept", Vec::new(), window, cx));
+            });
+            cx.run_until_parked();
+            workbench.update(cx, |workbench, _| {
+                let draft = &mut workbench.debug_console.input;
+                if !restart {
+                    assert_eq!(draft.value, "po ");
+                    draft.undo(false);
+                }
+                assert_eq!(draft.value, "p count");
+            });
+        }
+        assert!(adapter_traffic(&receiver).0.is_empty());
+    }
+
+    #[gpui::test]
+    fn lldb_follow_stops_while_reading_scrollback_and_keeps_typed_input_shaped(cx: &mut TestAppContext) {
+        let (workbench, _, cx) = lldb_workbench(cx);
+        let scroll = workbench.update(cx, |wb, cx| {
+            wb.debug.repl = (0..120).map(|n| output("a", &format!("step {n}\n"))).collect();
+            wb.debug_console.input.set_value("expr -l swift -- self.total + 42".into());
+            cx.notify();
+            wb.scrollable_handle("repl-tree")
+        });
+        cx.run_until_parked();
+        assert!(scroll.max_offset().y > px(100.));
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        scroll.set_offset(gpui::point(px(0.), px(-80.)));
+        let shaped = workbench.update(cx, |wb, cx| {
+            wb.debug.repl.push(output("a", "another line\n"));
+            wb.debug_console.input.select(0, 4);
+            cx.notify();
+            wb.input_shape_count(InputId::DebugConsole)
+        });
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, px(-80.));
+        assert!(shaped > 0);
+        workbench.update(cx, |wb, _| assert_eq!(wb.input_shape_count(InputId::DebugConsole), shaped));
+        let button = cx.debug_bounds("lldb-bottom").unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    }
+
+    #[gpui::test]
+    fn lldb_selection_contains_only_visible_code_and_copy_all_keeps_older_rows(cx: &mut TestAppContext) {
+        let (workbench, _, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.debug.repl = vec![
+                output("a", "first\n"),
+                ReplElement::Evaluation {
+                    session_id: "a".into(),
+                    input: "po café".into(),
+                    result: Some(Variable { value: "\u{1b}[31m42\u{1b}[0m\r\n".into(), ..Default::default() }),
+                },
+            ];
+            wb.open_repl_find(window, cx);
+            wb.edit_repl_find_input(|input| input.set_value("42".into()), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let from = cx.debug_bounds("repl-element-0").unwrap().origin + gpui::point(px(1.), px(8.));
+        let to = cx.debug_bounds("repl-element-1").unwrap().bottom_right() - gpui::point(px(2.), px(6.));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        workbench.update(cx, |wb, _| {
+            assert_eq!(wb.text_selection.to_text(), "first\npo café\n42");
+            assert_eq!(wb.repl_visible_content(), "first\npo café\n\u{1b}[31m42\u{1b}[0m\n");
+            wb.clear_repl();
+            assert!(wb.text_selection.to_text().is_empty());
+        });
     }
 
     fn simulator_attach(pid: i64) -> Value {

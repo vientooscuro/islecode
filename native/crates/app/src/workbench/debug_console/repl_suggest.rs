@@ -125,7 +125,10 @@ impl Workbench {
 
     /// The focused session when it answers `completions` (repl.ts `onDidFocusSession`).
     fn repl_completions_session(&self) -> Option<&crate::debug::session::Session> {
-        self.debug.focused_session().filter(|session| session.capabilities["supportsCompletionsRequest"] == true)
+        self.debug.focused_session().filter(|session| {
+            session.capabilities["supportsCompletionsRequest"] == true && self.repl_matches_focus()
+                && (!self.lldb_session(session) || self.workspace_trust.is_trusted())
+        })
     }
 
     /// `completionTriggerCharacters`, `.` by default.
@@ -159,7 +162,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, cx| {
                 let input = &workbench.debug_console.input;
                 // The input changed meanwhile: its own request answers it.
-                if input.value != text || input.selection.1 != caret {
+                if input.value != text || input.selection.1 != caret || workbench.repl_completions_session().is_none_or(|session| session.id != session_id) {
                     return;
                 }
                 workbench.debug_console.suggest_request = None;
@@ -189,6 +192,13 @@ impl Workbench {
         let console = &self.debug_console;
         let suggest = console.suggest.as_ref().filter(|_| console.input_focus.is_focused(window))?;
         let left = text_left + console.input_view.x_of_char(&console.input.value, console.input.selection.1);
+        let available = f32::from(self.scrollable_handle("repl-tree").bounds().size.width) - 18.;
+        let (left, width) = if available > 0. && self.debug.focused_session().is_some_and(|session| self.lldb_session(session)) {
+            let width = WIDTH.min(available);
+            (left.clamp(0., available - width), width)
+        } else {
+            (left, WIDTH)
+        };
         let row_height = (12_f32 * 1.4).round();
         let rows = suggest.items.iter().enumerate().skip(suggest.top).take(MAX_VISIBLE).map(|(index, item)| {
             let selected = index == suggest.selected;
@@ -229,7 +239,7 @@ impl Workbench {
                 .absolute()
                 .bottom(px(input_height))
                 .left(px(left))
-                .w(px(WIDTH))
+                .w(px(width))
                 .rounded(px(RADIUS))
                 .overflow_hidden()
                 .when_some(self.theme.color("editorSuggestWidget.border"), |widget, border| widget.border_1().border_color(border))
