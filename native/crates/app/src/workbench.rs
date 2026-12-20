@@ -94,6 +94,7 @@ pub(crate) mod extension_host_restart;
 mod extension_locks;
 mod user_data_profile;
 mod profiles_editor_view;
+pub(crate) mod project_tabs;
 mod icon_label;
 mod icon_select_box;
 mod settings_import;
@@ -680,6 +681,7 @@ pub struct Workbench {
     recently_opened: crate::recently_opened::RecentlyOpened,
     /// Custom dialogs, the shown one first.
     dialogs: Vec<dialog_view::ShownDialog>,
+    project_tabs: project_tabs::ProjectTabs,
     lifecycle: lifecycle::Lifecycle,
     text_file_editor_tracker: text_file_editor_tracker::TextFileEditorTracker,
     banner: banner::Banner,
@@ -1107,6 +1109,7 @@ impl Workbench {
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
             recently_opened: Default::default(),
             dialogs: Vec::new(),
+            project_tabs: Default::default(),
             lifecycle: Default::default(),
             text_file_editor_tracker: Default::default(),
             debug: Default::default(),
@@ -1266,6 +1269,7 @@ impl Workbench {
         workbench.register_host_commands();
         workbench.register_activation_error_commands();
         workbench.register_extension_bisect_commands();
+        workbench.register_project_tabs();
         workbench.register_workspace_commands();
         workbench.register_workspace_editing_commands();
         workbench.register_dialog_commands();
@@ -1580,7 +1584,7 @@ impl Workbench {
         let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         // The islands design shows the project and the branch at the left and a search icon for the command center.
-        let islands = !auxiliary && self.islands_design();
+        let islands = !auxiliary && (self.islands_design() || !self.project_tabs.entries().is_empty());
         let command_center_enabled = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         let command_center_visible = command_center_enabled && !islands;
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
@@ -1808,10 +1812,12 @@ impl Workbench {
             actions.push(title_item(actions_bar, "more", more, cx));
         }
         let right = div()
-            .absolute()
-            .map(|right| if islands { right.top_0().h_full().items_center() } else { right.top(px(7.5 - lift)) })
+            .map(|right| if islands { right.flex_none().h_full().items_center() } else { right.absolute().top(px(7.5 - lift)) })
             // On Windows and in a frameless Linux window the toolbar ends at the window controls.
-            .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
+            .map(|right| {
+                let end = px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. });
+                if islands { right.mr(end) } else { right.right(end) }
+            })
             .opacity(opacity)
             .flex()
             .gap(px(4.))
@@ -1831,14 +1837,15 @@ impl Workbench {
             .when_some(background.filter(|_| !islands), |bar, background| bar.bg(background))
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
+            .when(islands, |bar| bar.flex().flex_row_reverse())
             .child(right)
             // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
             .when(OS != Os::Macintosh || islands, |bar| {
                 // macOS: after the traffic lights, which full screen hides.
                 let mac = OS == Os::Macintosh;
                 let left = if mac { div().flex() } else { self.title_bar_left(auxiliary, foreground, global_context, window, cx) };
-                let left = left.when(islands, |left| left.pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)));
-                bar.child(left.absolute().left_0().top_0().h_full().opacity(opacity))
+                let left = left.when(islands, |left| left.flex_1().min_w_0().overflow_hidden().pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)));
+                bar.child(left.when(!islands, |left| left.absolute().left_0().top_0()).h_full().opacity(opacity))
             })
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.

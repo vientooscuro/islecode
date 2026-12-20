@@ -4,7 +4,7 @@ The workbench is everything in a window around the editors: the layout, the part
 
 ## One entity, many files
 
-`app/src/workbench.rs::Workbench` is the one GPUI entity of a window. It has a field for every model of the window: the file tree, the editor groups, the terminals, the settings, the storage, the extension host queue.
+`app/src/workbench.rs::Workbench` is the GPUI entity for one project tab. It has a field for every model of the project: the file tree, the editor groups, the terminals, the settings, the storage, the extension host queue.
 
 The files in `app/src/workbench` do not define types of their own that own state. Each one is an `impl Workbench` block for one upstream feature, named after it: `app/src/workbench/panel.rs` for `panelPart.ts`, `app/src/workbench/view_locations.rs` for `viewDescriptorService.ts`. A file holds the drawing of the feature, its input handling, its commands and its storage keys. Small state structs of a feature are fields of `Workbench`, defined in the feature's file.
 
@@ -12,7 +12,7 @@ This shape replaces upstream's services and dependency injection. A feature that
 
 **Invariant:** no file in `app/src/workbench` keeps a copy of state that another file owns. Read it from the `Workbench` field each time.
 
-**Do not** add a new entity for a feature because it "feels like a component". A new entity is right only for a separate window (`app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`) or for caching a part (`app/src/workbench/part_view.rs::PartView`).
+**Do not** add a new entity for a feature because it "feels like a component". A new entity is right only for a project tab, a separate window (`app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`) or for caching a part (`app/src/workbench/part_view.rs::PartView`).
 
 ## Layout
 
@@ -31,6 +31,7 @@ The window is a title bar, a grid of parts, and a status bar.
 
 `rscode.design`, contributed by `port/extensions/islands`, chooses between the islands design and upstream's look. `app/src/workbench/islands.rs::islands_design` is its only reader, and a missing setting means classic, which is what tests get. `app/src/workbench/layout.rs::CardStyle` gives the grid its geometry: `island_margins` places the cards and `ISLANDS_GAP` is the shell between them. Compact density applies to the classic design only.
 
+- In the title bar, "+" opens a folder through `workbench.action.openProjectTab`. The active project chip opens Recent and its close button uses the window shutdown checks. The other chips select live workbenches via `app/src/workbench/project_tabs.rs::activate_project_tab`. Only the selected workbench owns references to the others. Selecting a tab transfers those references and restores the project's focus. File tabs and editor groups stay in their original workbench.
 - `islands_backdrop` draws the project's color behind the title bar, which has no background of its own. `islands_stripe` replaces the activity bar; every stripe item goes through `stripe_button`. GPUI clips to rectangles, so a card whose content reaches its bottom ends with `island_bottom_corners`.
 - The side bar part holds two cards (`app/src/workbench/tool_windows.rs`): the active container at the top and Structure, which is the Outline view, at the bottom. `top_tool_window_shown` says whether the container shows; `is_part_visible(Part::SideBar)` is true for either card. `rscode.toolWindows.split` turns Structure off.
 - `rscode.toolWindows.fullWidthPanel` chooses the alignment of a top or bottom panel (`app/src/workbench/part_grid.rs::stored_arrangement`): justify when on, center when off. Align Panel's Justify and Center write that setting; Left and Right are stored as upstream does and win over it.

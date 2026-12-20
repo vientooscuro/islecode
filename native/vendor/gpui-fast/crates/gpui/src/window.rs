@@ -3093,9 +3093,14 @@ impl Window {
         E: 'static + Render,
     {
         let view = cx.new(|cx| build_view(self, cx));
-        self.root = Some(view.clone().into());
-        self.refresh();
+        self.set_root_view(view.clone());
         view
+    }
+
+    /// Select an existing root without rebuilding its entity or replacing the platform window.
+    pub fn set_root_view<E: Render + 'static>(&mut self, view: Entity<E>) {
+        self.root = Some(view.into());
+        self.refresh();
     }
 
     /// Returns the root entity of the window, if it has one.

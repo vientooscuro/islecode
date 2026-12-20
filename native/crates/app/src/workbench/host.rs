@@ -146,13 +146,18 @@ impl Workbench {
             };
             // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
             let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
-            let request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
+            let mut request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             cx.default_global::<RelaunchesInFlight>().0 += 1;
             cx.set_quit_mode(gpui::QuitMode::Explicit);
-            window.remove_window();
+            let index = workbench.project_tabs.entries().iter().position(|entry| entry.id == cx.entity_id());
+            if workbench.detach_project_tab(window, cx) {
+                request.project_tab = window.window_handle().downcast::<Workbench>().map(|handle| super::project_tabs::TabTarget { handle, index });
+            } else {
+                window.remove_window();
+            }
             cx.spawn(async move |_, cx| {
                 if let Some(ended) = ended {
                     let _ = ended.await;
@@ -344,7 +349,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     };
     let mut files = Some(files).filter(|files| !files.is_empty() || files.wait_marker.is_some());
     for (index, path) in workspaces.into_iter().enumerate() {
-        let reuse = index == 0 && !folder_in_new_window;
+        let reuse = index == 0 && !folder_in_new_window && window_on(&path, None, cx).is_none();
         match last_active.filter(|_| reuse) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
@@ -357,7 +362,12 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
     let Some(files) = files else { return };
     let file_to_check = files.open.first().map(|file| file.path.as_path()).or(files.diff.first().map(PathBuf::as_path)).or(files.merge.first().map(PathBuf::as_path));
     let window_on_file = file_to_check.and_then(|file| find_window_on_file(file, cx));
-    match window_on_file.or(last_active).filter(|_| !files_in_new_window) {
+    if let Some((handle, Some(id))) = window_on_file.filter(|_| !files_in_new_window)
+        && !select_project(handle, id, cx)
+    {
+        return;
+    }
+    match window_on_file.map(|(handle, _)| handle).or(last_active).filter(|_| !files_in_new_window) {
         Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
             workbench.open_command_line_files(files, None, window, cx);
             window.activate_window();
@@ -369,24 +379,33 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
 /// windowsFinder.ts `findWindowOnFile`: the first workspace window with a folder that holds the file, else the single
 /// folder window nearest above it. Paths compare ignoring case (`extUriBiasedIgnorePathCase` on macOS). A local file is
 /// never inside a folder of another scheme (`isEqualOrParent` compares URIs).
-fn find_window_on_file(file: &Path, cx: &App) -> Option<WindowHandle<Workbench>> {
+fn find_window_on_file(file: &Path, cx: &App) -> Option<(WindowHandle<Workbench>, Option<gpui::EntityId>)> {
     let file = PathBuf::from(file.to_string_lossy().to_lowercase());
     let holds_file = |folder: &Path| file.starts_with(folder.to_string_lossy().to_lowercase());
-    let mut folder_window: Option<(WindowHandle<Workbench>, usize)> = None;
+    let mut folder_window = None;
     for handle in cx.windows().into_iter().filter_map(|window| window.downcast::<Workbench>()) {
-        let Some(workspace) = handle.read(cx).ok().and_then(|workbench| workbench.workspace()) else { continue };
-        let depth = workspace.folders.iter().filter_map(|folder| folder.local_path()).filter(|folder| holds_file(folder)).map(|folder| folder.as_os_str().len()).max();
-        match (&workspace.file, depth) {
-            (_, None) => {}
-            (Some(_), Some(_)) => return Some(handle),
-            (None, Some(depth)) => {
-                if folder_window.is_none_or(|(_, deepest)| depth > deepest) {
-                    folder_window = Some((handle, depth));
-                }
+        let Ok(root) = handle.read(cx) else { continue };
+        let inactive = root.inactive_projects().map(|tab| (Some(tab.entity_id()), tab.read(cx)));
+        for (id, project) in std::iter::once((None, root)).chain(inactive) {
+            let Some(workspace) = project.workspace() else { continue };
+            let depth = workspace.folders.iter().filter_map(|folder| folder.local_path()).filter(|folder| holds_file(folder)).map(|folder| folder.as_os_str().len()).max();
+            let Some(depth) = depth else { continue };
+            if workspace.file.is_some() {
+                return Some((handle, id));
+            }
+            if folder_window.is_none_or(|(_, deepest)| depth > deepest) {
+                folder_window = Some(((handle, id), depth));
             }
         }
     }
-    folder_window.map(|(handle, _)| handle)
+    folder_window.map(|(target, _)| target)
+}
+
+fn select_project(handle: WindowHandle<Workbench>, id: gpui::EntityId, cx: &mut App) -> bool {
+    handle.update(cx, |workbench, window, cx| {
+        workbench.activate_project_tab(id, window, cx);
+        window.root::<Workbench>().flatten().is_some_and(|root| root.entity_id() == id)
+    }).unwrap_or(false)
 }
 
 /// windowsMainService.ts `open` with `forceNewWindow`: a folder or `.code-workspace` file opens as a new window's
@@ -410,7 +429,13 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
     }
     cx.defer(move |cx| {
         let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(|path| path.to_path_buf())));
-        let existing = location.and_then(|location| window_on(&location, None, cx));
+        let existing = location.as_deref().and_then(|location| window_on(location, None, cx));
+        if let (Some(handle), Some(path)) = (existing, location.as_deref())
+            && let Some(id) = handle.read(cx).ok().and_then(|workbench| workbench.project_on(path, cx))
+            && !select_project(handle, id, cx)
+        {
+            return;
+        }
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
                 workbench.open_command_line_files(request.files, None, window, cx);
@@ -429,7 +454,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
 /// workspace file is `location`.
 pub(super) fn window_on(location: &Path, skip: Option<gpui::AnyWindowHandle>, cx: &App) -> Option<WindowHandle<Workbench>> {
     let mut windows = cx.windows().into_iter().filter(|handle| Some(*handle) != skip).filter_map(|handle| handle.downcast::<Workbench>());
-    windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location().is_some_and(|open| same_location(&open, location))))
+    windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.workspace_location().is_some_and(|open| same_location(&open, location)) || workbench.project_on(location, cx).is_some()))
 }
 
 /// `extUriBiasedIgnorePathCase.isEqual` of two workspace locations, as `file` folder URIs (a path `URI.file` rejects

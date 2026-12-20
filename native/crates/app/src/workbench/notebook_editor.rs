@@ -312,6 +312,12 @@ pub(super) struct CellRow {
 }
 
 impl Workbench {
+    pub(super) fn hide_notebook_views(&self) {
+        for view in self.notebook_views.views.values().filter_map(|view| view.webview.as_ref().map(|layer| &layer.clip)) {
+            view.hide();
+        }
+    }
+
     /// The tab model id and notebook of the active notebook editor.
     pub(super) fn active_notebook_tab(&self) -> Option<(u32, String)> {
         let tab = self.editors.active_tab().filter(|tab| tab.document().scheme == NOTEBOOK_EDITOR_SCHEME)?;

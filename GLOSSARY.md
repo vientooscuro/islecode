@@ -75,7 +75,7 @@ The plain data and functions of one feature, with no knowledge of the window tha
 _Avoid_: service, store, controller
 
 **Workbench**:
-The single owner of all state of one window. Upstream's services are its fields and methods.
+The owner of one project tab’s models, including its editor groups. A window without additional tabs has one workbench. Upstream's services are its fields and methods.
 _Avoid_: app state, window controller, root component
 
 **Part view**:
@@ -83,7 +83,7 @@ The cached drawing of one workbench part, drawn again only when that part is not
 _Avoid_: component, widget, panel
 
 **Session**:
-The thread that owns the connection of one window to its extension host and answers the calls that need no window.
+The thread that owns the connection of one workbench to its extension host and answers the calls that need no window.
 _Avoid_: host thread, RPC thread, connection
 
 **Host sync**:

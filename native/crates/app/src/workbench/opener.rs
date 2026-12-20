@@ -131,6 +131,9 @@ impl Workbench {
     pub fn watch_window_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The title bar, the shell and the activity bar draw the inactive look.
         cx.observe_window_activation(window, |workbench, window, cx| {
+            if !Self::owns_window_focus(window, cx) {
+                return;
+            }
             workbench.host.send("ExtHostWindow", "$onDidChangeWindowFocus", vec![json!(window.is_window_active())]);
             if window.is_window_active() {
                 workbench.window_activated(None, cx);

@@ -1354,6 +1354,12 @@ impl Workbench {
 
 // The step media webview (gettingStartedDetailsRenderer.ts).
 impl Workbench {
+    pub(super) fn hide_welcome_media(&self) {
+        if let Some(media) = &self.welcome.media {
+            media.webview.hide();
+        }
+    }
+
     /// Runs each render: the selected step's svg, markdown or video media has its webview while the page shows it.
     fn update_welcome_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wide = f32::from(self.welcome.size.get().width) > 950.;

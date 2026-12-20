@@ -629,3 +629,47 @@ fn a_maximized_panel_gives_the_editor_back_to_the_design(cx: &mut TestAppContext
     assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor) && workbench.is_part_visible(Part::Panel)));
     assert!(part(&workbench, Part::Editor, cx)[3] > 100.);
 }
+
+#[gpui::test]
+fn project_tabs_keep_dirty_editors_and_close_only_the_selected_project(cx: &mut TestAppContext) {
+    let folder = Folder::new("project-tabs");
+    let (first, cx) = window(&folder, "islands", cx);
+    let root = |cx: &mut VisualTestContext| cx.update(|window, _| window.root::<Workbench>().flatten().unwrap());
+    run(&first, "workbench.action.files.newUntitledFile", cx);
+    cx.simulate_input("unsaved");
+    let second_path = folder.0.join("OzmaBot/api");
+    let add = |cx: &mut VisualTestContext| {
+        click("islands-project-add", cx);
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.directories && !options.files);
+            Some(vec![second_path.clone()])
+        });
+        cx.run_until_parked();
+    };
+    add(cx);
+    let second = root(cx);
+    assert_ne!(first.entity_id(), second.entity_id());
+    second.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.workspace_location(), Some(second_path.clone()));
+        assert!(workbench.editors.active().is_none());
+    });
+    click("islands-project-tab-0", cx);
+    assert_eq!(root(cx).entity_id(), first.entity_id());
+    let version = first.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert!(editor.is_dirty());
+        editor.text_model().version_id
+    });
+    cx.simulate_input("!");
+    first.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().text_model().version_id > version));
+    click("islands-project-add", cx);
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(root(cx).entity_id(), first.entity_id());
+    add(cx);
+    assert_eq!(root(cx).entity_id(), second.entity_id());
+    click("islands-project-close", cx);
+    assert_eq!(root(cx).entity_id(), first.entity_id());
+    assert!(shown(cx, "islands-project-close").is_none());
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+}
