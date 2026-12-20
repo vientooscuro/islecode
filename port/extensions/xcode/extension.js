@@ -1,0 +1,77 @@
+'use strict';
+const vscode = require('vscode');
+const { ACTIVATION_GLOBS, containersFrom, preferred } = require('./lib/project');
+const { DEBUG_TYPE } = require('./lib/debug');
+
+const ACTIVE_KEY = 'rscode.xcode.active';
+const EXCLUDE = '**/{Pods,.build,Carthage,DerivedData,SourcePackages,node_modules}/**';
+const COMMANDS = ['run', 'build', 'stop', 'clean', 'debug', 'test', 'chooseScheme', 'chooseDestination', 'openInXcode', 'openSimulator', 'pairDevice', 'profileInstruments'];
+
+/** What the other files share: the activation context, the output channel, the project found, running children. */
+function createEnvironment(context) {
+	let output;
+	return {
+		context,
+		containers: [],
+		running: new Set(),
+		get output() {
+			output ??= vscode.window.createOutputChannel('Xcode');
+			return output;
+		},
+		get root() {
+			return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		},
+		get container() {
+			const configured = vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath');
+			return preferred(this.containers, typeof configured === 'string' ? configured : undefined, this.root ?? '/');
+		},
+	};
+}
+
+async function discover(env) {
+	if (process.platform !== 'darwin') {
+		return [];
+	}
+	const files = await vscode.workspace.findFiles(`{${ACTIVATION_GLOBS.join(',')}}`, EXCLUDE, 200);
+	return containersFrom(files.map(file => file.fsPath));
+}
+
+async function refresh(env) {
+	env.containers = await discover(env);
+	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
+}
+
+exports.activate = async context => {
+	const env = createEnvironment(context);
+	// Every contribution is gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
+	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, false);
+	if (process.platform !== 'darwin') {
+		return;
+	}
+	await refresh(env);
+	if (env.containers.length === 0) {
+		return;
+	}
+	for (const name of COMMANDS) {
+		// The modules load on first use.
+		context.subscriptions.push(vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => require('./commands')[name](env, ...args)));
+	}
+	const provider = {
+		provideDebugConfigurations: () => require('./lib/debug').dynamicConfigurations(),
+		resolveDebugConfiguration: (folder, config, token) => require('./debug-provider').resolve(env, folder, config, token),
+	};
+	context.subscriptions.push(
+		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		{ dispose: () => stopAll(env) },
+	);
+};
+
+function stopAll(env) {
+	for (const controller of env.running) {
+		controller.abort();
+	}
+	env.running.clear();
+}
+
+exports.deactivate = () => {};

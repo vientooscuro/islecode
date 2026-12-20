@@ -1,0 +1,17 @@
+{
+  "project" : {
+    "configurations" : [
+      "Debug",
+      "Release"
+    ],
+    "name" : "Probe",
+    "schemes" : [
+      "Probe",
+      "ProbePlan"
+    ],
+    "targets" : [
+      "Probe",
+      "ProbeTests"
+    ]
+  }
+}

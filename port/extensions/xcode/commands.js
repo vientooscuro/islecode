@@ -1,0 +1,73 @@
+'use strict';
+const vscode = require('vscode');
+const sweetpad = require('./lib/sweetpad');
+const { DEBUG_TYPE } = require('./lib/debug');
+const ui = require('./ui');
+
+async function delegate(key, { trusted = true } = {}) {
+	if (trusted && !(await ui.requireTrust())) {
+		return;
+	}
+	const id = sweetpad.COMMANDS[key];
+	const result = await sweetpad.plan({
+		extension: vscode.extensions.getExtension(sweetpad.EXTENSION_ID),
+		id,
+		has: async command => (await vscode.commands.getCommands(true)).includes(command),
+	});
+	if (!result.ok) {
+		const show = 'Show SweetPad';
+		if ((await vscode.window.showWarningMessage(sweetpad.message(result.reason), show)) === show) {
+			await vscode.commands.executeCommand('workbench.extensions.search', `@id:${sweetpad.EXTENSION_ID}`);
+		}
+		return;
+	}
+	return vscode.commands.executeCommand(id);
+}
+
+const run = () => delegate('run');
+const build = () => delegate('build');
+const clean = () => delegate('clean');
+const stop = () => delegate('stop', { trusted: false });
+const chooseScheme = () => delegate('chooseScheme');
+const chooseDestination = () => delegate('chooseDestination');
+
+async function test(env) {
+	return delegate('test');
+}
+
+async function debug(env) {
+	if (!(await ui.requireTrust())) {
+		return;
+	}
+	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run on Simulator and Debug' });
+}
+
+async function open(env, file, args) {
+	const result = await ui.runner(env).capture(file, args, {});
+	if (result.code !== 0) {
+		vscode.window.showErrorMessage(`${file} failed: ${result.stderr.trim()}`);
+	}
+}
+
+async function openInXcode(env) {
+	if (!(await ui.requireTrust())) {
+		return;
+	}
+	const active = vscode.window.activeTextEditor?.document.uri;
+	const target = active?.scheme === 'file' ? active.fsPath : env.container?.path;
+	if (target) {
+		await open(env, 'open', ['-a', 'Xcode', target]);
+	}
+}
+
+const openSimulator = env => open(env, 'open', ['-a', 'Simulator']);
+
+async function pairDevice(env) {
+	return require('./device-commands').pair(env);
+}
+
+async function profileInstruments(env) {
+	return require('./device-commands').profile(env);
+}
+
+module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

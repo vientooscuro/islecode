@@ -1,0 +1,24 @@
+'use strict';
+
+// sweetpad.build.destination is { id, type }; the picker of SweetPad writes ids as "iossimulator-<udid>".
+function normalizeDestination(value) {
+	if (!value || typeof value !== 'object' || typeof value.id !== 'string' || !value.id || typeof value.type !== 'string') {
+		return undefined;
+	}
+	const normalized = { id: value.id.replace(/^[a-z]+(?:simulator|device)-/i, ''), type: value.type };
+	return value.name ? { ...normalized, name: value.name } : normalized;
+}
+
+const text = value => (typeof value === 'string' && value ? value : undefined);
+
+// Settings first, then what the user chose before (workspaceState). `missing` lists what must be asked.
+function pick({ settings, remembered, container }) {
+	const known = name => (container.schemes.length === 0 || container.schemes.includes(name) ? name : undefined);
+	const scheme = known(text(settings.scheme)) ?? known(text(remembered.scheme)) ?? (container.schemes.length === 1 ? container.schemes[0] : undefined);
+	const configuration = text(settings.configuration) ?? text(remembered.configuration) ?? (container.configurations.includes('Debug') || container.configurations.length === 0 ? 'Debug' : container.configurations[0]);
+	const destination = normalizeDestination(settings.destination) ?? normalizeDestination(remembered.destination);
+	const missing = [scheme ? undefined : 'scheme', destination ? undefined : 'destination'].filter(Boolean);
+	return { scheme, configuration, destination, missing };
+}
+
+module.exports = { pick, normalizeDestination };
