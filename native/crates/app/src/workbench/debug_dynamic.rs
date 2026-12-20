@@ -17,6 +17,10 @@ const RECENT_KEY: &str = "debug.recentdynamicconfigurations";
 const ACTIVATION_EVENT: &str = "onDebugDynamicConfigurations";
 /// `DebugConfigurationProviderTriggerKind.Dynamic`.
 pub(super) const DYNAMIC: i64 = 2;
+/// The types whose dynamic configuration is selected without a pick (a fork decision, port/notes.md "Apple development
+/// in IsleCode"): the Xcode extension's, so an Xcode project runs from the title bar without a launch.json. Upstream
+/// selects only launch.json configurations by itself; js-debug's dynamic types stay out, or every folder would get one.
+const SELECTED_BY_DEFAULT: &[&str] = &["rscode-xcode"];
 
 /// A `getLaunches()` entry: a folder's launch.json, the `.code-workspace` file's `launch`, or the user settings'.
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +129,30 @@ impl Workbench {
                 // The provider's type, not the config's: a config can have a subtype such as `node-terminal`.
                 workbench.select_dynamic_configuration(folder.clone(), name, debug_type);
                 drop(workbench.start_debugging(folder, config, json!({ "startedByUser": true }), DebugTasks::PreLaunch, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    /// A dynamic provider of a `SELECTED_BY_DEFAULT` type that registers while nothing is selected (no launch.json
+    /// configuration, no stored pick): its first configuration for the first folder becomes the selection. Only that
+    /// provider is asked, so no `onDebug` activation starts other extensions at startup.
+    pub(super) fn select_default_dynamic(&mut self, provider: &super::debug_service::ConfigurationProvider, window: &mut Window, cx: &mut Context<Self>) {
+        if provider.trigger_kind != DYNAMIC || !provider.has_provide || !SELECTED_BY_DEFAULT.contains(&provider.debug_type.as_str()) || self.selected_launch().1.is_some() {
+            return;
+        }
+        let Some(folder) = self.workspace_folders().into_iter().next() else { return };
+        let debug_type = provider.debug_type.clone();
+        let reply = self.host.call("ExtHostDebugService", "$provideDebugConfigurations", vec![json!(provider.handle), exthost::scan::file_uri(&folder)]);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(provided) = answer(reply).await else { return };
+            let name = provided.as_array().and_then(|configurations| configurations.first()).and_then(|config| config["name"].as_str()).filter(|name| !name.is_empty()).map(str::to_owned);
+            let Some(name) = name else { return };
+            let _ = on_workbench(&this, cx, |workbench, _, cx| {
+                if workbench.selected_launch().1.is_none() {
+                    workbench.select_dynamic_configuration(Some(folder), name, debug_type);
+                    cx.notify();
+                }
             });
         })
         .detach();
