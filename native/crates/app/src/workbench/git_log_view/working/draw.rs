@@ -4,7 +4,7 @@ use super::*;
 use gpui::Toggled;
 
 impl Workbench {
-    pub(in crate::workbench::git_log_view) fn working_log_row(&self, _window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(in crate::workbench::git_log_view) fn working_log_row(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let pane = &self.git.working;
         let changes = pane.changes.as_ref()?;
         let active = self.git.working_visible() && self.git.options.details;
@@ -13,26 +13,27 @@ impl Workbench {
         let selected = color_mix(self.color("button.background"), 0.24, background);
         let hover = self.color("list.hoverBackground");
         let muted = self.color("descriptionForeground");
+        let columns = self.git_columns(window);
         let count = changes.count;
         let staged = changes.staged.len();
         let row = div().id("git-working-row").debug_selector(|| "git-working-row".into())
             .role(Role::Button).aria_label(format!("Working Changes, {count} files, {staged} staged")).aria_selected(active)
             .flex().flex_none().items_center().h(px(LOG_ROW)).overflow_hidden().whitespace_nowrap().cursor_pointer()
             .when(active, |row| row.bg(selected)).when(!active, |row| row.hover(move |row| row.bg(hover)))
-            .child(div().flex_none().w(px(108.)).ml(px(8.)).text_color(muted).child("Working Tree"))
-            .child(self.icon("circle-dotted", 26., 18., accent))
-            .child(div().flex_none().mr(px(10.)).px(px(10.)).rounded(px(3.)).text_color(self.foreground_or("foreground")).bg(color_mix(accent, 0.22, background)).child("// WIP"))
+            .when(columns.left, |row| row.child(div().flex_none().w(px(columns.refs)).px(px(8.)).truncate().text_color(muted).child("Working Tree")))
+            .child(self.working_graph(columns, count != 0, if active { selected } else { background }))
+            .child(div().flex_none().debug_selector(|| "git-wip-label".into()).mr(px(10.)).px(px(10.)).rounded(px(3.)).text_color(self.foreground_or("foreground")).bg(color_mix(accent, 0.22, background)).child("// WIP"))
             .map(|row| if count == 0 {
                 row.child(div().text_color(muted).child("No Changes"))
             } else {
-                row.child(self.icon("add", 18., 14., self.color("gitDecoration.addedResourceForeground"))).child(count.to_string())
+                row.child(div().text_color(self.foreground_or("foreground")).child(if count == 1 { "1 change".to_owned() } else { format!("{count} changes") }))
                     .when(staged > 0, |row| row.child(div().ml(px(14.)).text_color(muted).child(format!("{staged} staged"))))
             })
             .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.show_working_copy(window, cx)));
         Some(row)
     }
 
-    fn working_color(&self) -> Rgba {
+    pub(in crate::workbench::git_log_view) fn working_color(&self) -> Rgba {
         if self.theme.kind.is_high_contrast() { self.foreground_or("focusBorder") }
         else if self.theme.kind.is_light() { gpui::rgb(0x097a8b) }
         else { gpui::rgb(0x21b4ca) }

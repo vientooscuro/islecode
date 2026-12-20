@@ -29,6 +29,7 @@ use crate::input_box::InputBox;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::theme::color_mix;
 
+mod graph;
 mod working;
 #[cfg(test)]
 mod tests;
@@ -36,11 +37,9 @@ mod tests;
 pub(super) const GIT_CONTAINER: &str = "rscode.panel.git";
 const GIT_VIEW: &str = "rscode.git.log";
 const REFRESH: &str = "rscode.git.refresh";
-pub(super) const LOG_ROW: f32 = 25.;
+pub(super) const LOG_ROW: f32 = 28.;
 pub(super) const TREE_ROW: f32 = 24.;
 const TOOLBAR_HEIGHT: f32 = 36.;
-const LANE_WIDTH: f32 = 14.;
-const GRAPH_LEFT: f32 = 18.;
 const AUTHOR_WIDTH: f32 = 138.;
 const AUTHOR_NARROW: f32 = 110.;
 /// Between the log's columns.
@@ -157,7 +156,7 @@ pub(super) struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { author: true, date: true, hash: false, tags: true, labels_left: false, highlight: true, details: true, branches: true, group_files: true, branches_width: 600., details_width: 396., files_height: 210. }
+        Options { author: false, date: false, hash: false, tags: true, labels_left: true, highlight: true, details: true, branches: true, group_files: true, branches_width: 0., details_width: 0., files_height: 210. }
     }
 }
 
@@ -207,6 +206,9 @@ struct Label {
 #[derive(Clone, Debug, Default)]
 struct Walk {
     graph: Graph,
+    /// The lane spacing is stable while scrolling, including pages with a single active line.
+    lanes: u16,
+    head_row: Option<usize>,
     /// The commits of HEAD's history that the rows have not reached.
     ahead: HashSet<Oid>,
 }
@@ -229,11 +231,14 @@ fn page(repository: &Repository, query: &Query, graph: bool, skip: usize, count:
         rows.reserve_exact(commits.len());
         current.reserve_exact(commits.len());
         for commit in &commits {
-            rows.push(walk.graph.row(commit.id, &commit.parents));
+            let row = walk.graph.row(commit.id, &commit.parents);
+            walk.lanes = walk.lanes.max(row.width);
             let here = walk.ahead.remove(&commit.id);
             if here {
+                walk.head_row.get_or_insert(skip + rows.len());
                 walk.ahead.extend(commit.parents.iter().copied());
             }
+            rows.push(row);
             current.push(here);
         }
     }
@@ -447,9 +452,6 @@ fn labels(refs: &Refs, tags: bool) -> HashMap<Oid, Vec<Label>> {
         let of = |kind: RefKind| at.iter().map(|index| &refs.refs[*index]).filter(move |reference| reference.kind == kind);
         let mut joined = HashSet::new();
         let mut here = Vec::new();
-        if refs.head == Some(id) && refs.branch.is_none() {
-            here.push(Label { text: "HEAD".into(), kind: RefKind::Tag });
-        }
         for local in of(RefKind::Local) {
             let mut text = String::new();
             for remote in of(RefKind::Remote) {
@@ -460,13 +462,21 @@ fn labels(refs: &Refs, tags: bool) -> HashMap<Oid, Vec<Label>> {
                 }
             }
             text.push_str(local.short());
-            here.push(Label { text: text.into(), kind: RefKind::Local });
+            let label = Label { text: text.into(), kind: RefKind::Local };
+            if refs.branch.as_ref() == Some(&local.name) {
+                here.insert(0, label);
+            } else {
+                here.push(label);
+            }
         }
         here.extend(of(RefKind::Remote).filter(|remote| git_log::split_remote(&refs.remotes, &remote.name).is_none_or(|name| !joined.contains(&name))).map(|remote| Label { text: remote.short().to_owned().into(), kind: RefKind::Remote }));
         here.extend(of(RefKind::Tag).filter(|_| tags).map(|tag| Label { text: tag.short().to_owned().into(), kind: RefKind::Tag }));
         if !here.is_empty() {
             labels.insert(id, here);
         }
+    }
+    if let Some(head) = refs.head.filter(|_| refs.branch.is_none()) {
+        labels.entry(head).or_default().insert(0, Label { text: "HEAD".into(), kind: RefKind::Tag });
     }
     labels
 }
@@ -1132,14 +1142,22 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// The widths of the branches, the details and the log between them: the sashes' sizes, as far as the log keeps room
-    /// for a subject.
-    fn git_pane_widths(&self, window: &Window) -> [f32; 3] {
+    /// Start a drag in the same coordinates as the stored sizes. Using a scaled width here would
+    /// shrink the dragged pane twice on a narrow window.
+    fn git_pane_request(&self, window: &Window) -> ([f32; 2], f32) {
         let options = self.git.options;
         let part = self.container_location(GIT_CONTAINER);
         let bounds = self.part_grid.grid.as_ref().and_then(|grid| grid.part_bounds(part));
-        let room = bounds.map_or_else(|| f32::from(window.viewport_size().width), |[_, _, width, _]| width) - TOOLBAR_WIDTH;
-        let wanted = [if options.branches { options.branches_width } else { 0. }, if options.details { options.details_width } else { 0. }];
+        let sashes = u8::from(options.branches) + u8::from(options.details);
+        let room = bounds.map_or_else(|| f32::from(window.viewport_size().width), |[_, _, width, _]| width) - TOOLBAR_WIDTH - f32::from(sashes);
+        // A width of zero follows the window until the first drag. A double click restores the proportions.
+        let branches = if options.branches_width > 0. { options.branches_width } else { (room * 0.17).max(190.) };
+        let details = if options.details_width > 0. { options.details_width } else { (room * 0.32).max(276.) };
+        ([if options.branches { branches } else { 0. }, if options.details { details } else { 0. }], room)
+    }
+
+    fn git_pane_widths(&self, window: &Window) -> [f32; 3] {
+        let (wanted, room) = self.git_pane_request(window);
         let sides = wanted[0] + wanted[1];
         // Both sides give way alike.
         let scale = ((room * 0.55).max(room - LOG_ROOM).min(room - LOG_MINIMUM).max(0.) / sides.max(1.)).min(1.);
@@ -1167,14 +1185,20 @@ impl Workbench {
                 workbench.git.sash_hovered = hovered.then_some(sash);
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 if event.click_count == 2 {
                     let default = Options::default();
                     return workbench.set_git_options(|options| *options.size(sash) = { default }.size(sash).to_owned(), cx);
                 }
                 let position = if vertical { event.position.x } else { event.position.y };
-                workbench.git.sash = Some((sash, f32::from(position), *workbench.git.options.size(sash)));
+                let ([branches, details], _) = workbench.git_pane_request(window);
+                let initial = match sash {
+                    Sash::Branches => branches,
+                    Sash::Details => details,
+                    Sash::Files => workbench.git.options.files_height,
+                };
+                workbench.git.sash = Some((sash, f32::from(position), initial));
                 cx.notify();
             }));
         div().id(("git-sash-line", sash as usize)).relative().flex_none().map(|place| if vertical { place.w(px(1.)).h_full() } else { place.h(px(1.)).w_full() }).child(line).child(gpui::deferred(handle))
@@ -1270,7 +1294,7 @@ impl Workbench {
             .child(self.git_button(LOG_BAR, "git-log-cherry-pick", "git-pull-request-go-to-changes", "Cherry-Pick", (!git.selected.is_empty() && git.busy.is_none(), false), cx, |workbench, window, cx| workbench.cherry_pick_selection(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-options", "eye", "View Options", (true, false), cx, |workbench, window, cx| workbench.show_git_view_options(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-go-to", "search", "Go to Hash/Branch/Tag", (true, false), cx, |workbench, window, cx| workbench.go_to_git_reference(window, cx)));
-        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).children(self.working_log_row(window, cx)).child(self.git_log_rows(window, cx))
+        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).child(self.log_heading(window)).children(self.working_log_row(window, cx)).child(self.git_log_rows(window, cx))
     }
 
     /// The bar of a rebase, merge, cherry-pick or revert that waits.
@@ -1460,11 +1484,6 @@ impl Workbench {
         self.show_git_menu(items, anchor, window, cx);
     }
 
-    fn lane_color(&self, color: u8) -> Rgba {
-        let key = ["charts.yellow", "charts.blue", "charts.green", "charts.purple", "charts.orange", "charts.red"][usize::from(color % git_log::LANE_COLORS)];
-        color_mix(self.color(key), 0.8, self.color("panel.background"))
-    }
-
     fn git_log_rows(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let git = &self.git;
         if git.log.commits.is_empty() {
@@ -1483,10 +1502,8 @@ impl Workbench {
             git.log.commits.len(),
             cx.processor(move |workbench, range: Range<usize>, window, cx| {
                 let end = range.end;
-                let [.., width] = workbench.git_pane_widths(window);
-                // One width for the rows in view, so that their subjects line up.
-                let lanes = workbench.git.log.graph.get(range.clone()).into_iter().flatten().map(|row| row.width).max().unwrap_or(1);
-                let rows: Vec<AnyElement> = range.map(|row| workbench.commit_row(row, lanes, width, focused, cx)).collect();
+                let columns = workbench.git_columns(window);
+                let rows: Vec<AnyElement> = range.map(|row| workbench.commit_row(row, columns, focused, cx)).collect();
                 if workbench.git.log.more && end + 200 >= workbench.git.log.commits.len() {
                     workbench.load_more_commits(cx);
                 }
@@ -1519,12 +1536,9 @@ impl Workbench {
         div().flex_1().min_h_0().flex().flex_col().children(notice).child(list)
     }
 
-    fn commit_row(&self, row: usize, lanes: u16, width: f32, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_row(&self, row: usize, columns: graph::Columns, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let git = &self.git;
         let Some(commit) = git.log.commits.get(row) else { return div().into_any_element() };
-        let mut options = git.options;
-        options.author &= width >= AUTHOR_FROM;
-        options.date &= width >= DATE_FROM;
         let selected = git.selected.contains(&row);
         let current = git.log.current.get(row).copied().unwrap_or(false);
         let is_head = git.refs.head == Some(commit.id);
@@ -1532,26 +1546,13 @@ impl Workbench {
         let background = match (selected, list_focused) {
             (true, true) => Some(self.color("list.activeSelectionBackground")),
             (true, false) => Some(self.color("list.inactiveSelectionBackground")),
-            _ if options.highlight && current && !self.theme.kind.is_high_contrast() => Some(color_mix(self.color("button.background"), 0.14, panel)),
             _ => None,
         };
         let muted = self.color("descriptionForeground");
-        let graph = git.log.graph.get(row).cloned().unwrap_or_default();
-        let colors: Vec<(git_log::Line, Rgba)> = graph.lines.iter().map(|line| (*line, self.lane_color(line.color))).collect();
-        let graph = graph_canvas(colors, graph.column, self.lane_color(graph.color), is_head.then(|| background.unwrap_or(panel)));
-        let labels = git.labels.get(&commit.id).map(|labels| {
-            let mut group = div().flex_shrink_1().min_w_0().max_w(px((width * 0.2).min(320.))).overflow_hidden().flex().items_center().gap(px(6.)).whitespace_nowrap().text_size(px(12.)).text_color(muted);
-            for label in labels.iter().take(3) {
-                let color = match label.kind {
-                    RefKind::Local => "charts.yellow",
-                    RefKind::Remote => "charts.purple",
-                    RefKind::Tag => "descriptionForeground",
-                };
-                group = group.child(div().min_w_0().flex().items_center().gap(px(3.)).child(self.icon("tag", 14., 13., self.color(color)).flex_none()).child(div().min_w_0().truncate().child(label.text.clone())));
-            }
-            group.when(labels.len() > 3, |group| group.child(format!("+{}", labels.len() - 3)))
-        });
-        let (left, right) = if options.labels_left { (labels, None) } else { (None, labels) };
+        let color = self.lane_color(git.log.graph.get(row).map_or(0, |node| node.color));
+        let graph = self.commit_graph(row, columns, color, background.unwrap_or(panel));
+        let reference = self.reference_cell(row, columns, color);
+        let (left, right) = if columns.left { (Some(reference), None) } else { (None, Some(reference)) };
         let mut aria = format!("{}, {}, {}", commit.subject, commit.author, date_text(commit.time, "%d.%m.%Y, %H:%M"));
         for label in git.labels.get(&commit.id).into_iter().flatten() {
             aria.push_str(", ");
@@ -1577,13 +1578,13 @@ impl Workbench {
                 None => row.hover(move |row| row.bg(hover)),
             })
             .children(outline.map(|color| div().absolute().inset_0().border_1().border_color(color)))
-            .child(graph.h_full().flex_none().w(px(GRAPH_LEFT + LANE_WIDTH * f32::from(lanes) + 16.)))
-            .children(left.map(|labels| labels.pr(px(8.))))
-            .child(div().flex_1().min_w_0().truncate().debug_selector(move || format!("git-subject-{row}")).when(current && is_head, |subject| subject.font_weight(gpui::FontWeight::MEDIUM)).child(commit.subject.to_string()))
-            .children(right.map(|labels| labels.ml(px(COLUMN_GAP)).debug_selector(move || format!("git-labels-{row}"))))
-            .when(options.author, |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(if width < LOG_ROOM { AUTHOR_NARROW } else { AUTHOR_WIDTH })).debug_selector(move || format!("git-author-{row}")).truncate().child(SharedString::from(commit.author.clone()))))
-            .when(options.date, |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH })).debug_selector(move || format!("git-date-{row}")).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
-            .when(options.hash, |row| row.child(div().flex_none().w(px(HASH_WIDTH)).truncate().text_color(muted).child(commit.id.short())))
+            .children(left)
+            .child(graph)
+            .child(div().flex_1().min_w_0().mx(px(8.)).truncate().debug_selector(move || format!("git-subject-{row}")).when(current && is_head, |subject| subject.font_weight(gpui::FontWeight::MEDIUM)).child(commit.subject.to_string()))
+            .children(right)
+            .when(columns.author > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.author)).debug_selector(move || format!("git-author-{row}")).truncate().child(SharedString::from(commit.author.clone()))))
+            .when(columns.date > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.date)).debug_selector(move || format!("git-date-{row}")).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
+            .when(columns.hash > 0., |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(columns.hash)).truncate().text_color(muted).child(commit.id.short())))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 window.focus(&workbench.git.list_focus.clone(), cx);
                 workbench.focus_commit(row, event.modifiers.shift, event.modifiers.secondary(cx), cx);
@@ -1984,41 +1985,4 @@ pub(super) fn list_target(id: &str, focus: Option<usize>, count: usize, page: us
         _ => return None,
     };
     Some(target.min(last))
-}
-
-/// The lanes of one row and the commit's disc; HEAD's commit is a ring filled with `head`.
-fn graph_canvas(lines: Vec<(git_log::Line, Rgba)>, column: u16, color: Rgba, head: Option<Rgba>) -> gpui::Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let x = |column: u16| bounds.left() + px(GRAPH_LEFT + LANE_WIDTH * f32::from(column));
-            let (top, middle, bottom) = (bounds.top(), bounds.center().y, bounds.bottom());
-            for (line, color) in lines {
-                let (from, to) = match line.half {
-                    Half::Upper => (point(x(line.from), top), point(x(line.to), middle)),
-                    Half::Lower => (point(x(line.from), middle), point(x(line.to), bottom)),
-                };
-                if line.from == line.to {
-                    // A straight lane is a rectangle: far cheaper than a path, and most of them are.
-                    window.paint_quad(gpui::fill(Bounds::from_corners(from - point(px(0.75), px(0.)), to + point(px(0.75), px(0.))), color));
-                    continue;
-                }
-                let mut path = PathBuilder::stroke(px(1.5));
-                path.move_to(from);
-                path.line_to(to);
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            }
-            let disc = |window: &mut Window, radius: f32, color: Rgba| {
-                let center = point(x(column), middle);
-                window.paint_quad(gpui::fill(Bounds::from_corners(center - point(px(radius), px(radius)), center + point(px(radius), px(radius))), color).corner_radii(px(radius)));
-            };
-            if let Some(inner) = head {
-                disc(window, 6.5, color);
-                disc(window, 5., inner);
-            }
-            disc(window, if head.is_some() { 3. } else { 4. }, color);
-        },
-    )
 }

@@ -77,6 +77,10 @@ pub(super) struct Pane {
 }
 
 impl Pane {
+    pub(super) fn has_changes(&self) -> bool {
+        self.changes.as_ref().is_some_and(|changes| changes.count != 0)
+    }
+
     pub(super) fn new(cx: &mut gpui::App) -> Self {
         Self {
             changes: None,

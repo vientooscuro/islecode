@@ -453,6 +453,80 @@ fn an_answer_does_not_rewrite_another_branch(cx: &mut TestAppContext) {
     assert_eq!((test.subjects(), test.git(&["rev-parse", "main"])), (["four", "two", "one"].map(str::to_owned).to_vec(), tip.to_string()));
 }
 
+#[gpui::test]
+fn a_compressed_log_keeps_the_detached_head_and_drags_from_the_visible_sash(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("detached with narrow panes");
+    test.git(&["switch", "--detach", "HEAD~1"]);
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    cx.simulate_resize(gpui::size(px(1040.), px(900.)));
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.set_git_options(|options| {
+            options.branches_width = 600.;
+            options.details_width = 396.;
+        }, cx);
+    });
+    for (name, delta) in [("git-sash-Branches", 10.), ("git-sash-Details", -10.)] {
+        let from = cx.debug_bounds(name).unwrap().center();
+        let to = from + point(px(delta), px(0.));
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+        let moved = f32::from(cx.debug_bounds(name).unwrap().center().x - from.x);
+        assert!(moved.signum() == delta.signum() && moved.abs() <= delta.abs() + 1., "{name} moved {moved}");
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let git = &workbench.git;
+        let head = git.refs.head.unwrap();
+        assert!(!git.refs.by_commit().contains_key(&head));
+        assert_eq!(git.labels[&head][0].text.as_ref(), "HEAD");
+    });
+}
+
+#[gpui::test]
+fn git_columns_line_up_after_a_merge_and_the_branch_filter_clears_independently(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("history columns");
+    test.git(&["switch", "-q", "-c", "topic/ui-patch", "HEAD~1"]);
+    test.commit("patch", "fix", "side");
+    test.git(&["switch", "-q", "main"]);
+    test.git(&["merge", "-q", "--no-ff", "-m", "Join topic", "topic/ui-patch"]);
+    test.git(&["tag", "v2.1"]);
+    test.git(&["branch", "aaa/demo"]);
+    test.write("pending", "new");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let git = &workbench.git;
+        assert!(git.log.walk.lanes >= 2);
+        let labels = &git.labels[&git.refs.head.unwrap()];
+        assert_eq!(labels[0].text.as_ref(), "main");
+        assert_eq!(labels.len(), 3);
+    });
+    for width in [1000., 1400., 2056.] {
+        cx.simulate_resize(gpui::size(px(width), px(980.)));
+        settle(cx);
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}"));
+        let (refs, graph, subject) = (bounds("git-header-refs"), bounds("git-header-graph"), bounds("git-header-message"));
+        assert!(refs.right() <= graph.left() && graph.right() <= subject.left(), "{width}");
+        assert_eq!(bounds("git-labels-0").left(), refs.left());
+        assert_eq!(bounds("git-wip-label").left(), subject.left());
+        assert_eq!(bounds("git-subject-0").left(), bounds("git-subject-1").left());
+        assert!(bounds("git-subject-0").size.width >= px(150.), "{width}");
+        assert!(bounds("git-working-summary").right() <= px(width));
+        assert!(bounds("git-branches").right() <= refs.left());
+    }
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Branches, |input| input.set_value("uipa".into()), cx));
+    assert!(cx.debug_bounds("git-branches-matched").is_some());
+    let before = subjects(&workbench, cx);
+    click("git-branches-clear", cx);
+    assert!(cx.debug_bounds("git-branches-matched").is_none());
+    assert_eq!(subjects(&workbench, cx), before);
+}
+
 /// The subject keeps room in a small window, and the toolbar's parts do not lie on each other.
 #[gpui::test]
 fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
@@ -462,6 +536,12 @@ fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
     test.git(&["tag", "v1.0"]);
     let (workbench, cx) = window(&test, cx);
     run(&workbench, TOGGLE, cx);
+    // Saved column choices from the previous log keep their layout and spacing.
+    act(&workbench, cx, |workbench, _, cx| workbench.set_git_options(|options| {
+        options.labels_left = false;
+        options.author = true;
+        options.date = true;
+    }, cx));
     for width in [1000., 1400., 2000.] {
         cx.simulate_resize(gpui::size(px(width), px(800.)));
         settle(cx);
