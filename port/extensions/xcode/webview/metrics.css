@@ -84,6 +84,10 @@ body:has(.summary) { background: var(--vscode-sideBar-background, var(--surface)
 .spark:has(.line[d=""]) { border-bottom: 1px dashed var(--control-edge); height: 0; }
 .area { fill: var(--tone); opacity: .12; }
 .line, .markers { stroke: var(--tone); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+/* A loopback transfer gives the two series identical coordinates. */
+.plot .secondary .line { stroke-dasharray: 5 5; }
+.legend:has(.secondary) .row::before { width: 16px; height: 0; border-radius: 0; border-top: 2px solid var(--tone); background: transparent; }
+.legend:has(.secondary) .secondary::before { border-top-style: dashed; }
 .markers { stroke-width: 4; }
 .spark .line { stroke-width: 1.4; }
 .spark .markers { stroke-width: 2.5; }
@@ -255,7 +259,6 @@ strong { font-weight: 600; white-space: nowrap; }
 	.period button { padding-inline: 7px; }
 }
 @media (max-width: 420px) {
-	.summary .platform { display: none; }
 	.detail .process { flex-wrap: wrap; }
 	.diagnosis { display: flex; flex-wrap: wrap; gap: 4px 9px; }
 }
@@ -265,11 +268,15 @@ strong { font-weight: 600; white-space: nowrap; }
 	.stats div { flex-direction: row; justify-content: space-between; }
 	.stats div + div { border-left: 0; }
 }
+@media (max-width: 270px) {
+	.summary .pid { display: none; }
+}
 @media (max-width: 240px) {
 	.rows .metric { grid-template-columns: 16px 4.2em minmax(0, 1fr) auto; padding-inline: 5px; gap: 4px; }
 	.rows .value { min-width: 0; }
 }
 @media (max-width: 204px) {
+	.summary .platform { display: none; }
 	.rows .icon { display: none; }
 	.rows .metric, .rows .metric[data-metric="energy"] { grid-template-columns: auto minmax(0, 1fr) auto; }
 }

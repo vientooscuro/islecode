@@ -58,7 +58,7 @@ async function runningApps(env, signal) {
 	const choice = await vscode.window.showQuickPick([
 		{ label: '$(device-desktop) My Mac', description: 'macOS' },
 		...devices.map(d => ({ label: '$(device-mobile) ' + d.name, description: d.model + ' · iOS ' + d.osVersion, device: d.udid })),
-	], { title: 'Monitor Running App', placeHolder: 'Choose a device' });
+	], { title: 'Monitor Running App', placeHolder: 'Choose a device by name or model', matchOnDescription: true });
 	if (!choice || signal.aborted) return;
 	if (choice.device) return iphoneProcesses(env, choice.device, signal);
 	const result = await ui.runner(env, signal).capture('/bin/ps', ['-ww', '-U', String(process.getuid()), '-o', 'pid=,comm=']);
@@ -74,7 +74,7 @@ async function monitor(env) {
 		if (!apps.length) throw new Error('No running apps found. Launch the app and try again.');
 		const items = apps.map(target => ({ label: path.basename(target.program), description: 'PID ' + target.pid, target }))
 			.sort((a,b) => a.label.localeCompare(b.label));
-		const item = await vscode.window.showQuickPick(items, { title: 'Monitor Running App', placeHolder: 'Choose an application' });
+		const item = await vscode.window.showQuickPick(items, { title: 'Monitor Running App', placeHolder: 'Choose an application by name or PID', matchOnDescription: true });
 		if (!item || !local()) return;
 		if (item.target.platform === 'macOS') {
 			item.target.started = await require('./process-metrics').identify(item.target);
