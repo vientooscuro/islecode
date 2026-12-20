@@ -174,3 +174,16 @@ test('every view and menu entry of the tree is gated on the active key and decla
 	const declared = new Set(manifest.contributes.commands.map((c: any) => c.command));
 	for (const entry of manifest.contributes.menus['view/item/context']) expect(declared.has(entry.command)).toBe(true);
 });
+
+test('the bundle uses its dedicated editor command and keeps its file icon and resource', () => {
+	const { register } = require('../tree');
+	register(env());
+	const { treeDataProvider } = state.treeViews.get('rscode.xcode.project');
+	for (const [name, command] of [['UI.xcassets', 'rscode.xcodeCatalogs.openCatalog'], ['Shop.xcdatamodeld', 'rscode.xcodeCoreData.openModel'], ['Item.xcdatamodel', 'rscode.xcodeCoreData.openModel']]) {
+		const path = `/w/Kit/${name}`;
+		const row = treeDataProvider.getTreeItem({ type: 'entry', project: { path: FIXTURE }, root: 'kit', dir: path, rel: name, excluded: [] });
+		expect(row.command.command).toBe(command);
+		expect(row.resourceUri.fsPath).toBe(path);
+		expect(row.command.arguments[0].fsPath).toBe(path);
+	}
+});

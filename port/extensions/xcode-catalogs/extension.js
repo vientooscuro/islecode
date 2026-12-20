@@ -7,6 +7,7 @@ exports.activate = context => {
 	context.subscriptions.push(
 		vscode.window.registerCustomEditorProvider(STRINGS, { resolveCustomTextEditor: (document, panel) => resolveStrings(context, document, panel) }, { supportsMultipleEditorsPerDocument: false }),
 		vscode.window.registerCustomEditorProvider(ASSETS, { resolveCustomTextEditor: (document, panel) => resolveAssets(context, document, panel) }, { supportsMultipleEditorsPerDocument: false }),
+		vscode.commands.registerCommand('rscode.xcodeCatalogs.openCatalog', uri => require('./catalog').openCatalog(context, uri)),
 		vscode.commands.registerCommand('rscode.xcodeCatalogs.newAsset', uri => require('./new-asset').newAsset(uri)),
 		vscode.commands.registerCommand('rscode.xcodeCatalogs.reopenAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
 	);
@@ -51,6 +52,9 @@ function resolveStrings(context, document, panel) {
 }
 
 function resolveAssets(context, document, panel) {
+	if (/\.xcassets\/Contents\.json$/i.test(document.uri.path)) {
+		return require('./catalog').resolveCatalog(context, vscode.Uri.joinPath(document.uri, '..'), panel, document);
+	}
 	const { assetKind, safeFileName, FILE_EXTENSIONS } = require('./xcassets');
 	const kind = assetKind(document.uri.path);
 	if (!kind) {
@@ -85,14 +89,7 @@ function resolveAssets(context, document, panel) {
 		showError: message => void vscode.window.showErrorMessage(message),
 		openText: () => void vscode.commands.executeCommand('workbench.action.reopenTextEditor'),
 		listFiles: async () => (await vscode.workspace.fs.readDirectory(setFolder)).map(([name]) => name),
-		writeFile: async (name, bytes) => {
-			// The name was chosen free a moment ago; a file that appeared since is never replaced.
-			const target = vscode.Uri.joinPath(setFolder, safeFileName(name));
-			if (await exists(target)) {
-				throw new Error(`"${name}" already exists`);
-			}
-			await vscode.workspace.fs.writeFile(target, bytes);
-		},
+		writeFile: (name, bytes) => require('./new-asset').writeAssetFile(vscode.Uri.joinPath(setFolder, safeFileName(name)), bytes),
 		pickFile: async () => {
 			const [picked] = (await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Choose Image', filters: { Images: [...FILE_EXTENSIONS] } })) ?? [];
 			if (!picked) {
@@ -116,13 +113,4 @@ function resolveAssets(context, document, panel) {
 		changes.dispose();
 		messages.dispose();
 	});
-}
-
-async function exists(uri) {
-	try {
-		await vscode.workspace.fs.stat(uri);
-		return true;
-	} catch {
-		return false;
-	}
 }

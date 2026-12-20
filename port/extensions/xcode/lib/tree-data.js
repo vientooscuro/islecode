@@ -7,6 +7,7 @@ const { productTypeLabel } = require('./pbxproj');
 const { projectsOf } = require('./xcworkspace');
 
 const POSIX = path.posix;
+const BUNDLE = /\.(?:xcassets|xcdatamodeld?)$/i;
 const HIDDEN_PROJECTS = /(^|\/)(Pods|Carthage|\.build|DerivedData)\//;
 
 /** The path an element stands for, if any. */
@@ -68,7 +69,7 @@ function createTree({ containers, loadProject, readDir, readText }) {
 
 	function syncedChild(project, synced, rel, directory) {
 		const excluded = directory ? [] : synced.targets.filter(target => synced.exceptions.get(target.id)?.has(rel)).map(target => target.name);
-		return { type: directory ? 'dir' : 'entry', project, dir: POSIX.join(synced.dir, rel), root: synced.id, rel, excluded };
+		return { type: directory && !BUNDLE.test(rel) ? 'dir' : 'entry', project, dir: POSIX.join(synced.dir, rel), root: synced.id, rel, excluded };
 	}
 
 	async function directory(element) {
@@ -87,11 +88,11 @@ function createTree({ containers, loadProject, readDir, readText }) {
 	// extHostTreeViews.ts resolves a previously unseen element by id through getParent. Use the
 	// project's existing path index so only the host reads directories as it opens those parents.
 	function fileElement(owner, project, file) {
+		// Reveal the package row for a selected asset or version, even inside a synchronized folder.
 		let hit = project.locate(file);
-		if (!hit) {
-			// Catalogs and versioned models are often single references to the bundle.
-			const bundle = /^(.+\.(?:xcassets|xcdatamodeld?))\//.exec(file)?.[1];
-			hit = bundle && project.locate(bundle);
+		if (!hit || hit.kind === 'synced') {
+			const bundle = /^(.+?\.(?:xcassets|xcdatamodeld?))\//i.exec(file)?.[1];
+			if (bundle) hit = project.locate(bundle) ?? hit;
 		}
 		if (!hit || hit.kind === 'group') {
 			return;

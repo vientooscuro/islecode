@@ -76,6 +76,7 @@ exports.run = async () => {
 	}, 120000);
 
 	for (const [file, viewType] of [
+		['Assets.xcassets/Contents.json', 'rscode.xcassets'],
 		['Assets.xcassets/Accent.colorset/Contents.json', 'rscode.xcassets'],
 		['Localizable.xcstrings', 'rscode.xcstrings'],
 		['Models.xcdatamodeld/Shop 3.xcdatamodel/contents', 'rscode.coredata'],

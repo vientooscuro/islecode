@@ -31,7 +31,9 @@ function toItem(described) {
 		item.resourceUri = vscode.Uri.file(described.path);
 	}
 	if (described.openable) {
-		item.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(described.path)] };
+		const command = /\.xcassets$/i.test(described.path) ? 'rscode.xcodeCatalogs.openCatalog'
+			: /\.xcdatamodeld?$/.test(described.path) ? 'rscode.xcodeCoreData.openModel' : 'vscode.open';
+		item.command = { command, title: 'Open', arguments: [vscode.Uri.file(described.path)] };
 	}
 	return item;
 }

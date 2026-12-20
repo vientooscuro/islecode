@@ -16,7 +16,8 @@
 	"activationEvents": [
 		"onCustomEditor:rscode.xcstrings",
 		"onCustomEditor:rscode.xcassets",
-		"onCommand:rscode.xcodeCatalogs.newAsset"
+		"onCommand:rscode.xcodeCatalogs.newAsset",
+		"onCommand:rscode.xcodeCatalogs.openCatalog"
 	],
 	"contributes": {
 		"customEditors": [
@@ -42,12 +43,20 @@
 					},
 					{
 						"filenamePattern": "**/*.colorset/Contents.json"
+					},
+					{
+						"filenamePattern": "**/*.xcassets/Contents.json"
 					}
 				],
 				"priority": "default"
 			}
 		],
 		"commands": [
+			{
+				"command": "rscode.xcodeCatalogs.openCatalog",
+				"title": "Open Asset Catalog",
+				"category": "Xcode Catalogs"
+			},
 			{
 				"command": "rscode.xcodeCatalogs.reopenAsText",
 				"title": "Reopen as Text",
@@ -70,6 +79,10 @@
 			],
 			"commandPalette": [
 				{
+					"command": "rscode.xcodeCatalogs.openCatalog",
+					"when": "false"
+				},
+				{
 					"command": "rscode.xcodeCatalogs.reopenAsText",
 					"when": "activeCustomEditorId == rscode.xcstrings || activeCustomEditorId == rscode.xcassets"
 				},
@@ -79,6 +92,11 @@
 				}
 			],
 			"explorer/context": [
+				{
+					"command": "rscode.xcodeCatalogs.openCatalog",
+					"when": "explorerResourceIsFolder && resourcePath =~ /\\.xcassets$/",
+					"group": "navigation@1"
+				},
 				{
 					"command": "rscode.xcodeCatalogs.newAsset",
 					"when": "explorerResourceIsFolder && resourcePath =~ /\\.xcassets(\\/|$)/",

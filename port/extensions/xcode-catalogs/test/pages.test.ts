@@ -56,3 +56,26 @@ post({type:'model',view});
 document.body.textContent = JSON.stringify([document.querySelector('h1').textContent,document.activeElement === document.querySelectorAll('[aria-label="Hex"]')[1],sent.at(-1)]);
 `)).toEqual(['Brand', true, { type: 'setColor', index: 1, space: 'srgb', comps: { red: 0, green: 1, blue: 0, alpha: 1 } }]);
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('catalog tiles load one page at a time, handle stale previews and open by index across group filters', () => {
+	expect(run('catalog', `
+const entries = Array.from({length: 42}, (_, index) => ({name: 'Photo' + index, index, kind:'imageset', group:''}));
+entries.push({ name:'<b>Ocean</b>', index:42, group:'Design/Primary', kind:'colorset' });
+post({type:'catalog', generation:3, entries, name:'Media', text:true});
+const pageSize = sent.at(-1).indices.length;
+document.querySelector('nav button:last-child').click();
+const offset = sent.at(-1).indices[0];
+document.querySelector('[data-kind="colorset"]').click();
+const search = document.querySelector('input[type=search]');
+search.value = 'primary';
+search.dispatchEvent(new Event('input'));
+const current = sent.at(-1);
+post({ type:'preview', generation:3, request:current.request-1, index:42, error:'Stale' });
+post({ type:'preview', generation:3, request:current.request, index:42, light:'#008899', dark:'#001122', count:2 });
+document.querySelector('[aria-label="Show List"]').click();
+post({ type:'preview', generation:3, request:sent.at(-1).request, index:42, light:'#008899', dark:'#001122', count:2 });
+const item = document.querySelector('button.asset');
+item.click();
+document.body.textContent = JSON.stringify([pageSize, offset, current.indices, item.querySelectorAll('.swatches span').length, !item.querySelector('b'), item.title.includes('Stale'), document.body.scrollWidth <= innerWidth, sent.at(-1)]);
+`)).toEqual([36, 36, [42], 2, true, false, true, { generation: 3, type: 'open', index: 42 }]);
+}, 25000);

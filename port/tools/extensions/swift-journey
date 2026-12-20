@@ -91,6 +91,7 @@ if [[ $suite == ios ]]; then
   # Keep editor fixtures out of JourneyApp's target membership and use the same inputs as the editor tests.
   resources="$folder/workspace/Interface"
   mkdir -p "$resources/Assets.xcassets/Accent.colorset" || exit 2
+  printf '%s\n' '{"info":{"author":"xcode","version":1}}' >"$resources/Assets.xcassets/Contents.json" || exit 2
   clone port/extensions/xcode-catalogs/test/fixtures/color.colorset.json "$resources/Assets.xcassets/Accent.colorset/Contents.json" || exit 2
   clone port/extensions/xcode-catalogs/test/fixtures/basic.xcstrings "$resources/Localizable.xcstrings" || exit 2
   clone port/extensions/xcode-coredata/test/fixtures/versioned.xcdatamodeld "$resources/Models.xcdatamodeld" || exit 2

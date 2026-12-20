@@ -169,3 +169,28 @@ test('a workspace lists its projects, and a project it lists is not shown twice'
 	await instance.children();
 	expect(reads).toBe(2);
 });
+
+test('a selected version within a Core Data bundle reveals the outer reference, not the version folder', async () => {
+	const { instance } = tree({ text: text.replace('path = ContentView.swift;', 'name = Shop; path = ../Shop.xcdatamodeld;') });
+	const item = await instance.find('/w/App/Shop.xcdatamodeld/Shop 2.xcdatamodel/contents');
+	expect(labels(chain(instance, item))).toEqual(['GroupsApp', 'App', 'Views', 'Shop']);
+});
+
+test('synchronized bundle rows and reveal use the same resource and do not walk through the package', async () => {
+	const files = ['Icons.xcassets', 'Shop.xcdatamodeld', 'Prices.xcdatamodel'];
+	const instance = createTree({
+		containers: () => [{ kind: 'project', path: PROJECT }],
+		loadProject: async () => ({ project: load(text, PROJECT) }),
+		readDir: async () => files.map(name => ({ name, dir: true })),
+	});
+	const kit = (await instance.children((await instance.children())[0]))[1];
+	const rows = (await instance.children(kit)).map(instance.describe);
+	for (const rel of ['Icons.xcassets/Foo.imageset/Contents.json', 'Shop.xcdatamodeld/Shop 2.xcdatamodel/contents', 'Prices.xcdatamodel/contents']) {
+		const selected = await instance.find(`/w/Kit/${rel}`);
+		const row = instance.describe(selected);
+		expect(rows).toContainEqual(row);
+		expect(row.path).toBe(`/w/Kit/${rel.split('/')[0]}`);
+		expect(row.openable).toBe(true);
+		expect(row.collapsible).toBe('none');
+	}
+});
