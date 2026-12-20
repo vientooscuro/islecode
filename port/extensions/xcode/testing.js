@@ -19,22 +19,22 @@ function enabled() {
 }
 
 function register(env) {
-	let current;
 	const apply = () => {
-		if (enabled() && !current) {
-			current = createController(env);
-			env.tests = current;
-		} else if (!enabled() && current) {
-			current.dispose();
-			current = undefined;
-			env.tests = undefined;
-		}
+		const visible = !!env.container && enabled();
+		if (visible === !!env.tests) return;
+		env.tests?.dispose();
+		env.tests = visible ? createController(env) : undefined;
+		env.testsChanged?.fire(visible);
 	};
+	env.updateTests = apply;
 	apply();
-	return [vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()), { dispose: () => current?.dispose() }];
+	return [
+		vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()),
+		{ dispose() { env.updateTests = undefined; env.tests?.dispose(); } },
+	];
 }
 
-async function chooseTestPlan(env, selection, runner, ask) {
+async function chooseTestPlan(env, selection, runner, ask, acceptChoice = () => true) {
 	const configured = vscode.workspace.getConfiguration('rscode.xcode').get('testPlan');
 	if (configured) {
 		return configured;
@@ -49,7 +49,7 @@ async function chooseTestPlan(env, selection, runner, ask) {
 		return remembered;
 	}
 	const plan = ask ? await vscode.window.showQuickPick(plans, { title: 'Choose Test Plan' }) : undefined;
-	if (plan) {
+	if (plan && acceptChoice({ plan })) {
 		await env.context.workspaceState.update('rscode.xcode.testPlan', plan);
 	}
 	return plan;
@@ -61,9 +61,8 @@ function discoveryTarget(env) {
 	return { path: env.container?.path, scheme, configuration, type: destination?.type, id: destination?.id, plan, derivedDataPath: ui.derivedDataPath(env) };
 }
 
-// A picker can fill a previously missing choice. Changes to an existing choice belong to a new request.
 function matches(target, current, picked = {}) {
-	return Object.keys(target).every(key => target[key] === current[key] || (target[key] == null && picked[key] === current[key]));
+	return Object.keys(target).every(key => target[key] === current[key] || (Object.hasOwn(picked, key) && picked[key] === current[key]));
 }
 
 function createController(env) {
@@ -130,12 +129,19 @@ function createController(env) {
 	}
 
 	async function discoverTests({ ask, build }, signal, defer, request, current) {
-		const selection = await ui.resolveSelection(env, { ask, signal });
-		if (signal.aborted || !selection || selection.missing.length > 0) {
-			return;
-		}
+		// Only changes made by this request's own pickers can follow it into a build.
+		const picked = {};
+		const acceptChoice = ({ scheme, destination, plan }) => {
+			if (signal.aborted || !matches(request, discoveryTarget(env), picked)) return false;
+			if (scheme) picked.scheme = scheme;
+			if (destination) Object.assign(picked, { id: destination.id, type: destination.type });
+			if (plan) picked.plan = plan;
+			return true;
+		};
+		const selection = await ui.resolveSelection(env, { ask, signal, acceptChoice });
+		if (signal.aborted || !selection || selection.missing.length > 0) return;
 		const selected = discoveryTarget(env);
-		if (!matches(request, selected, { scheme: selection.scheme, type: selection.destination.type, id: selection.destination.id })) return;
+		if (!matches(request, selected, picked)) return;
 		Object.assign(request, selected);
 		const id = simulatorUse.simulatorId(selection.destination);
 		if (simulatorUse.busy(env, id)) return defer(id);
@@ -146,10 +152,10 @@ function createController(env) {
 			signal.throwIfAborted();
 			if (current()) return result;
 		};
-		const runner = ui.runner(env, signal);
-		const testPlan = await chooseTestPlan(env, selection, runner, ask);
+		const runner = ui.runner(env, signal, current);
+		const testPlan = await chooseTestPlan(env, selection, runner, ask, acceptChoice);
 		const planned = discoveryTarget(env);
-		if (signal.aborted || !matches(request, planned, { plan: testPlan })) return;
+		if (signal.aborted || !matches(request, planned, picked)) return;
 		request.plan = planned.plan;
 		const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
 		try {

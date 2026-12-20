@@ -1,8 +1,7 @@
 import { expect, test } from 'bun:test';
-import { join } from 'node:path';
 
 const controllerOf = require('./sweetpad-tests.js');
-const portExtension = join(import.meta.dir, '../../extensions/xcode');
+const { containersFrom } = require('../../extensions/xcode/lib/project');
 
 /** SweetPad's testing manager, as its bundle has it: one item per open Swift file. */
 class Manager {
@@ -30,17 +29,22 @@ async function window({ files = ['/w/App.xcodeproj/project.pbxproj'], tests = tr
 	const shown = new Set<any>();
 	const listeners: Record<string, (event?: any) => void> = {};
 	const on = (name: string) => (listener: any) => (listeners[name] = listener, { dispose: () => delete listeners[name] });
-	const state = { tests, port, activated: 0, searches: 0 };
+	const state = { tests, port, activated: 0, project: containersFrom(files).length > 0 };
+	const active = () => state.project && state.tests !== false;
+	const api = {
+		observeTests(listener: (active: boolean) => void) {
+			listener(active());
+			return on('tests')(listener);
+		},
+	};
 	const vscode = {
 		extensions: {
-			getExtension: (id: string) => id === 'rscode.xcode' && state.port ? { extensionPath: portExtension, activate: () => (state.activated++, activate()) } : undefined,
+			getExtension: (id: string) => id === 'rscode.xcode' && state.port ? { activate: async () => { state.activated++; await activate(); return api; } } : undefined,
 			onDidChange: on('extensions'),
 		},
 		workspace: {
+			isTrusted: true,
 			textDocuments: ['a.swift', 'b.swift'],
-			getConfiguration: () => ({ get: () => state.tests }),
-			findFiles: async () => (state.searches++, files.map(fsPath => ({ fsPath }))),
-			onDidChangeConfiguration: on('configuration'),
 		},
 		tests: {
 			createTestController(id: string, label: string) {
@@ -60,12 +64,13 @@ async function window({ files = ['/w/App.xcodeproj/project.pbxproj'], tests = tr
 	};
 	const manager = new Manager(vscode);
 	manager.start(vscode);
-	// The search and the port's activation are a few microtasks away.
+	// The port's activation completes asynchronously.
 	const settle = () => Bun.sleep(0);
 	await settle();
 	return {
 		manager, state, listeners, vscode,
-		set: async (tests: boolean) => { state.tests = tests; listeners.configuration({ affectsConfiguration: (name: string) => name === 'rscode.xcode.tests' }); await settle(); },
+		set: async (tests: boolean) => { state.tests = tests; listeners.tests(active()); await settle(); },
+		project: (present: boolean) => { state.project = present; listeners.tests(active()); },
 		trees: () => [...shown].map(({ id, label, profiles, items }) => ({ id, label, profiles, items: [...items].map(([id]: any) => id) })),
 	};
 }
@@ -88,6 +93,18 @@ test("SweetPad's tests stay where the port shows none", async () => {
 		expect((await window({ files })).trees()).toEqual([sweetpad]);
 	}
 	expect((await window({ activate: async () => { throw new Error('failed'); } })).trees()).toEqual([sweetpad]);
+});
+
+test('adding and removing the first project switches the live test controller without reloading', async () => {
+	const { project, trees, state, manager } = await window({ files: [] });
+	expect(trees()).toEqual([sweetpad]);
+	project(true);
+	expect(trees()).toEqual([]);
+	project(false);
+	expect(trees()).toEqual([sweetpad]);
+	expect(state.activated).toBe(1);
+	manager.controller.dispose();
+	expect(trees()).toEqual([]);
 });
 
 test('a change of the setting switches the tree in the open window', async () => {
@@ -115,7 +132,7 @@ test("SweetPad's test command runs with and without its tree", async () => {
 	expect(run).not.toThrow();
 });
 
-test('nothing is shown after SweetPad is disposed, even by a search that ends later', async () => {
+test('nothing is shown after SweetPad is disposed, even by an activation that ends later', async () => {
 	const { manager, listeners, trees, vscode } = await window({ tests: false });
 	manager.controller.dispose();
 	expect([trees(), Object.keys(listeners)]).toEqual([[], []]);

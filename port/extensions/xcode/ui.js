@@ -32,12 +32,13 @@ function waitForBuilds(env, run, options, beforeRetry) {
 }
 
 /** Spawns through the shared output channel; `signal` stops the whole process tree. */
-function runner(env, signal) {
+function runner(env, signal, isCurrent) {
 	const log = line => env.output.appendLine(line);
 	return {
 		stream: (file, args, options) => {
 			log(`$ ${file} ${args.join(' ')}`);
-			return waitForBuilds(env, all => exec.run(tool(file), args, all), { ...options, signal });
+			const start = all => isCurrent && !isCurrent() ? { code: null, aborted: true } : exec.run(tool(file), args, all);
+			return waitForBuilds(env, start, { ...options, signal });
 		},
 		capture: (file, args, options) => exec.capture(tool(file), args, { ...options, signal }),
 		log,
@@ -172,7 +173,7 @@ function currentSelection(env, container = { schemes: [], configurations: [] }, 
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
-async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination }) {
+async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
 	const state = env.context.workspaceState;
 	const info = await listContainer(env, signal);
 	const choose = () => currentSelection(env, info, overrides);
@@ -182,25 +183,28 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 	}
 	if (!chosen.scheme) {
 		const scheme = await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme', placeHolder: 'Scheme to build' });
-		if (!scheme) {
-			return undefined;
-		}
+		if (!scheme || signal?.aborted || choose().scheme || !acceptChoice({ scheme })) return;
 		await state.update(KEY('scheme'), scheme);
 		chosen = choose();
+		if (chosen.scheme !== scheme) return;
 	}
 	if (!chosen.destination) {
-		const destination = await chooseDestination(signal, env, chosen.scheme);
-		if (!destination) {
-			return undefined;
-		}
+		const destination = selection.normalizeDestination(await chooseDestination(signal, env, chosen.scheme));
+		if (!destination || signal?.aborted) return;
+		const latest = choose();
+		if (latest.scheme !== chosen.scheme || latest.configuration !== chosen.configuration || latest.destination) return;
+		if (!acceptChoice({ scheme: chosen.scheme, destination })) return;
 		if (selection.isMac(destination)) {
 			await state.update(KEY('scheme'), chosen.scheme);
 			await rememberMac(env, chosen.scheme, destination);
 		} else {
 			await state.update(KEY('destination'), destination);
 		}
+		const result = choose();
+		if (result.scheme !== chosen.scheme || result.destination?.id !== destination.id || result.destination.type !== destination.type) return;
+		return result;
 	}
-	return choose();
+	return chosen;
 }
 
 function derivedDataPath(env) {

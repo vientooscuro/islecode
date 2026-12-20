@@ -4,6 +4,14 @@
 // the Xcode output channel). Methods are bound to one activation; nothing here runs on its own.
 exports.create = env => ({
 	version: 1,
+	/** SweetPad owns the test tree only while this window has no Xcode controller. */
+	observeTests(listener) {
+		const vscode = require('vscode');
+		env.testsChanged ??= new vscode.EventEmitter();
+		const subscription = env.testsChanged.event(listener);
+		listener(!!env.tests);
+		return subscription;
+	},
 	/** Share only the effective Mac selection with the bundled SweetPad status item. */
 	observeDestination(listener) {
 		const vscode = require('vscode');

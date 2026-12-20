@@ -48,6 +48,8 @@ async function refresh(env) {
 		env.registered = true;
 		env.waitingForProject.dispose();
 		registerProject(env);
+	} else {
+		env.updateTests?.();
 	}
 	env.destinationChanged?.fire();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
@@ -114,6 +116,7 @@ function registerProject(env) {
 
 function stopAll(env) {
 	env.discovery = undefined;
+	env.testsChanged?.dispose();
 	env.destinationChanged?.dispose();
 	for (const controller of env.running) {
 		controller.abort();

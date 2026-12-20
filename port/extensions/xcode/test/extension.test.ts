@@ -39,18 +39,21 @@ test('an early status subscription follows the first project and registers comma
 	state.found = [];
 	const workspace = vscode.workspace as any;
 	const previous = workspace.createFileSystemWatcher;
-	let created: any;
+	let created: any, deleted: any;
 	workspace.createFileSystemWatcher = (glob: string) => {
 		const watcher = previous(glob);
 		if (!created) watcher.onDidCreate = (fn: any) => { created = fn; };
+		else if (!deleted) watcher.onDidDelete = (fn: any) => { deleted = fn; };
 		return watcher;
 	};
 	const ctx = context();
 	const changes: any[] = [];
+	const tests: boolean[] = [];
 	try {
 		const api = await require('../extension').activate(ctx);
 		ctx.subscriptions.push(api.observeDestination((item: any) => changes.push(item)));
-		expect(changes).toEqual([undefined]);
+		ctx.subscriptions.push(api.observeTests((active: boolean) => tests.push(active)));
+		expect(changes).toStrictEqual([undefined]);
 		expect(registered.has('rscode.xcode.chooseDestination')).toBe(false);
 		const project = { fsPath: '/w/App.xcodeproj/project.pbxproj' };
 		state.found = [project];
@@ -60,6 +63,11 @@ test('an early status subscription follows the first project and registers comma
 		expect(registered.has('rscode.xcode.chooseDestination')).toBe(true);
 		expect(debugProviders).toHaveLength(1);
 		expect(state.controllers).toHaveLength(1);
+		state.found = [];
+		await deleted(project);
+		expect(changes.at(-1)).toBeUndefined();
+		expect(tests).toEqual([false, true, false]);
+		expect(contextKeys.get('rscode.xcode.active')).toBe(false);
 	} finally {
 		workspace.createFileSystemWatcher = previous;
 		for (const item of ctx.subscriptions) item?.dispose();

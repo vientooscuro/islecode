@@ -46,6 +46,7 @@ beforeEach(() => {
 	enumerate = async () => true;
 	buildForTesting = async () => {};
 	exec.capture = async (_: string, args: string[], { signal }: any) => {
+		if (args.includes('-showTestPlans')) return ok('{"testPlans":[{"name":"Changed"},{"name":"Other"}]}');
 		if (args.includes('-list')) return ok('{"project":{"schemes":["Probe"],"configurations":["Debug"]}}');
 		if (args.includes('-showBuildSettings')) return ok(readFileSync(fixture('xcodebuild-showbuildsettings.json'), 'utf8'));
 		if (args.includes('-enumerate-tests')) {
@@ -87,6 +88,79 @@ function chooseCatalyst() {
 		destination: { type: 'macCatalyst', id: 'macCatalyst' },
 	} : undefined;
 }
+
+test('a new choice of Catalyst runs discovery immediately without consulting the old simulator', async () => {
+	delete state.config['sweetpad.build.destination'];
+	const store = new Map();
+	env.context.workspaceState = { get: (key: string) => store.get(key), update: (key: string, value: any) => store.set(key, value) };
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	ui.resolveSelection = (env: any, opts: any) => resolve(env, { ...opts, pickDestination: async () => ({ type: 'macCatalyst' }) });
+	try {
+		await tests.refreshHandler();
+		expect(destinations).toEqual(['platform=macOS,variant=Mac Catalyst']);
+		expect(store.get('rscode.xcode.macDestination').scheme).toBe('Probe');
+	} finally {
+		ui.resolveSelection = resolve;
+	}
+});
+
+test('a deferred simulator refresh cannot start a Catalyst build when the debug session ends', async () => {
+	env.simulators = new Set([{ udid: 'A' }]);
+	await tests.refreshHandler();
+	env.simulators.clear();
+	chooseCatalyst();
+	const resumed = Promise.withResolvers<void>();
+	enumerate = async () => { resumed.resolve(); return false; };
+	env.tests.simulatorIdle('A');
+	await resumed.promise;
+	await tests.resolveHandler();
+	expect(calls).toEqual(['enumerate']);
+	expect(destinations).toEqual(['platform=macOS,variant=Mac Catalyst']);
+});
+
+test('a locked test build is not retried after switching to another destination', async () => {
+	enumerate = async () => false;
+	let attempts = 0;
+	exec.run = async (_: string, _args: string[], { onStderr }: any) => {
+		if (++attempts > 1) return ok();
+		chooseCatalyst();
+		onStderr('build database at sample.db: database is locked');
+		return { ...ok(), code: 1 };
+	};
+	await tests.refreshHandler();
+	expect(attempts).toBe(1);
+});
+
+test('a destination change while the picker is open cannot redirect the pending test build', async () => {
+	delete state.config['sweetpad.build.destination'];
+	const store = new Map();
+	env.context.workspaceState = { get: (key: string) => store.get(key), update: (key: string, value: any) => store.set(key, value) };
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	ui.resolveSelection = (env: any, opts: any) => resolve(env, { ...opts, pickDestination: async () => {
+		state.config['sweetpad.build.destination'] = destination('iossimulator-b');
+		return destination('A');
+	} });
+	enumerate = async () => false;
+	try {
+		await tests.refreshHandler();
+		expect(calls).toEqual([]);
+		expect(store.has('rscode.xcode.destination')).toBe(false);
+	} finally {
+		ui.resolveSelection = resolve;
+	}
+});
+
+test('a refresh uses the chosen replacement for an unavailable remembered test plan immediately', async () => {
+	delete state.config['rscode.xcode.testPlan'];
+	const store = new Map([['rscode.xcode.testPlan', 'Unavailable']]);
+	env.context.workspaceState = { get: (key: string) => store.get(key), update: (key: string, value: string) => store.set(key, value) };
+	await tests.refreshHandler();
+	expect(store.get('rscode.xcode.testPlan')).toBe('Changed');
+	expect(calls).toEqual(['enumerate']);
+	expect(tests.items.size).toBeGreaterThan(0);
+});
 
 test('a busy simulator does not block Catalyst test discovery or transfer its pending build', async () => {
 	env.simulators = new Set([{ udid: 'A' }]);

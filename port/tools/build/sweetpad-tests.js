@@ -2,25 +2,6 @@
 // setting rscode.xcode.tests decides which one exists. fetch-builtin-extensions copies this file beside SweetPad's bundle
 // and makes its testing manager take the controller from here.
 'use strict';
-const { join } = require('node:path');
-
-const EXCLUDE = '**/{Pods,.build,Carthage,DerivedData,SourcePackages,node_modules}/**';
-
-/** Whether the port's extension shows this window's tests: it looks for the project the same way. */
-async function portShowsTests({ extensions, workspace }) {
-	const extension = extensions.getExtension('rscode.xcode');
-	if (!extension || workspace.getConfiguration('rscode.xcode').get('tests') === false) {
-		return false;
-	}
-	const { ACTIVATION_GLOBS, containersFrom } = require(join(extension.extensionPath, 'lib/project.js'));
-	const files = await workspace.findFiles(`{${ACTIVATION_GLOBS.join(',')}}`, EXCLUDE, 200);
-	if (containersFrom(files.map(file => file.fsPath)).length === 0) {
-		return false;
-	}
-	// A project generated after the window opened has not activated it.
-	await extension.activate();
-	return true;
-}
 
 /** The results of a command's run while there is no controller to show them. */
 const noRun = new Proxy({}, { get: () => () => { } });
@@ -42,15 +23,7 @@ module.exports = (vscode, manager) => {
 		profiles.forEach(profile => real.createRunProfile(...profile));
 		vscode.workspace.textDocuments.forEach(manager.updateTestItems);
 	};
-	const choose = async () => {
-		const current = ++turn;
-		const hidden = await portShowsTests(vscode).catch(error => {
-			console.error(error);
-			return false;
-		});
-		if (current !== turn) {
-			return;
-		}
+	const updateVisibility = hidden => {
 		if (hidden) {
 			real?.dispose();
 			real = undefined;
@@ -58,10 +31,28 @@ module.exports = (vscode, manager) => {
 			show();
 		}
 	};
-	const subscriptions = [
-		vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && choose()),
-		vscode.extensions.onDidChange(choose),
-	];
+	// Follow the actual Xcode controller, including projects created after activation.
+	let observer;
+	const choose = async () => {
+		const current = ++turn;
+		observer?.dispose();
+		observer = undefined;
+		try {
+			// Even without the extension, wait until the manager has assigned its controller.
+			const extension = vscode.workspace.isTrusted ? vscode.extensions.getExtension('rscode.xcode') : undefined;
+			const api = await extension?.activate();
+			if (current !== turn) return;
+			if (api?.observeTests) {
+				observer = api.observeTests(updateVisibility);
+				return;
+			}
+		} catch (error) {
+			console.error(error);
+		}
+		if (current === turn) updateVisibility(false);
+	};
+	const subscriptions = [vscode.extensions.onDidChange(choose)];
+	if (!vscode.workspace.isTrusted) subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(choose));
 	choose();
 
 	return {
@@ -76,6 +67,7 @@ module.exports = (vscode, manager) => {
 		createTestRun: request => real?.createTestRun(request) ?? noRun,
 		dispose() {
 			turn++;
+			observer?.dispose();
 			subscriptions.forEach(subscription => subscription.dispose());
 			real?.dispose();
 			real = undefined;
