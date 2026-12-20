@@ -44,7 +44,7 @@ class FrameBudgetModel {
 		this.assembler.clear();
 	}
 
-	/** Samples of one line or interval ([{ stage, ms, frame? }]) at time `t` (ms). */
+	/** Samples of one line or interval ([{ stage, ms, frame? }]) at time `t` (ms; null when unknown, now when left out). */
 	add(samples, t = this.now()) {
 		if (this.paused || !samples.length) return;
 		this.samples += samples.length;
@@ -128,7 +128,8 @@ class FrameBudgetModel {
 		const total = describe('Frame', this.series.get(TOTAL));
 		const frames = this.frames();
 		const recent = frames.slice(-Math.min(frames.length, 60));
-		const span = recent.length > 1 ? recent[recent.length - 1].t - recent[0].t : 0;
+		// Frames of a log without times (t null) have no rate.
+		const span = recent.length > 1 && Number.isFinite(recent[0].t) && Number.isFinite(recent[recent.length - 1].t) ? recent[recent.length - 1].t - recent[0].t : 0;
 		return {
 			frames: this.size, budgetMs: this.budgetMs, totalStage: this.totalStage || undefined,
 			fps: span > 0 ? ((recent.length - 1) * 1000) / span : undefined,
