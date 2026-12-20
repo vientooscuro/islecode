@@ -39,7 +39,13 @@ function register(env) {
 	}
 
 	function update() {
-		const choices = Array.from(sessions.values(), item => item.info);
+		// A PID and executable may be identical on two phones. The webview only needs a local ordinal.
+		const devices = new Map();
+		for (const { target: { device } } of sessions.values()) {
+			if (device && !devices.has(device)) devices.set(device, devices.size + 1);
+		}
+		const choices = Array.from(sessions.values(), ({ info, target }) => devices.size > 1 && target.device
+			? { ...info, deviceIndex: devices.get(target.device) } : info);
 		for (const [view, screen] of screens) {
 			send(screen, {
 				type: 'state', view, sessions: choices, selected: selected?.info.id, metric,

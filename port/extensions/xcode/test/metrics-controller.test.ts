@@ -434,6 +434,21 @@ test('a delayed iPhone process lookup cannot create a monitor after teardown or 
 	expect(sessionMetrics.iphoneApplications(iosApps).map((a: any) => a.pid)).toEqual([41]);
 });
 
+test('two iPhones with the same executable and PID receive separate anonymous device numbers', () => {
+	const controller = sessionMetrics.controller(env);
+	replace(iphone, 'startMetrics', () => ({ dispose() {} }));
+	const app = { platform: 'iPhone', pid: 42, program: '/app/Trip', device };
+	controller.monitor(app);
+	const pane = attach();
+	const second = device.replace(/^00/, '11');
+	controller.monitor({ ...app, device: second });
+	controller.monitor({ ...app, pid: 43 });
+	const state = pane.posted.at(-1);
+	expect(state.sessions.map((s: any) => s.deviceIndex)).toEqual([1, 2, 1]);
+	expect(JSON.stringify(state)).not.toContain(device);
+	expect(JSON.stringify(state)).not.toContain(second);
+});
+
 test('a manually selected local app can be removed without ending the active debugger', async () => {
 	const session = await launch();
 	const pane = attach();

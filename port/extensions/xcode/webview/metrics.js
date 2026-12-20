@@ -184,7 +184,10 @@
 	}
 
 	function processHeader() {
-		const options = state.sessions.map(({ id, name, pid, platform }) => [id, [name, platforms[platform], 'PID ' + pid].filter(Boolean).join(' · ')]);
+		const options = state.sessions.map(({ id, name, pid, platform, deviceIndex }) => {
+			const label = deviceIndex ? platforms[platform] + ' (' + deviceIndex + ')' : platforms[platform];
+			return [id, [name, label, 'PID ' + pid].filter(Boolean).join(' · ')];
+		});
 		const multiple = options.length > 1;
 		const platform = platforms[session.platform] ?? '';
 		ui.platform.textContent = platform;

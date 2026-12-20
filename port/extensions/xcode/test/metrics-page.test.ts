@@ -190,6 +190,15 @@ test.skipIf(!existsSync(chrome))('energy report separates relative impact from p
 	expect(data.empty[1]).not.toContain('No Sleep Assertion');
 }, 25000);
 
+test.skipIf(!existsSync(chrome))('the process picker distinguishes identical apps on two phones', () => {
+	const data = check(`
+		const sessions = [1, 2].map(id => ({ id, deviceIndex: id, name: 'Trip', pid: 41, platform: 'iPhone' }));
+		message({ ...initial, sessions });
+		results.names = Array.from(document.querySelectorAll('header select option'), item => item.textContent);
+	`, true);
+	expect(data.names).toEqual(['Trip · iPhone (1) · PID 41', 'Trip · iPhone (2) · PID 41']);
+}, 25000);
+
 test.skipIf(!existsSync(chrome))('iPhone report uses device counters and shows unavailable data without borrowing Mac telemetry', () => {
 	const data = check(`
 		const report = (metric, values) => message({ ...initial, sessions: [{ id: 1, name: 'Phone App', pid: 84, platform: 'iPhone' }], metric, samples: [{time: 1000, ...values}] });
