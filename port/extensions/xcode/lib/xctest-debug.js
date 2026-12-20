@@ -12,7 +12,7 @@ function testTargets(json) {
 	return [...direct, ...(json.TestConfigurations ?? []).filter(item => item.IsEnabled !== false).flatMap(item => item.TestTargets ?? [])];
 }
 
-function chooseHost(text, productsDir, args = [], scheme, destination) {
+function chooseHost(text, productsDir, args = [], scheme, destination, settings) {
 	let targets;
 	try {
 		const json = text.trimStart().startsWith('{') ? JSON.parse(text) : plist.toJs(plist.parse(text).root);
@@ -36,6 +36,12 @@ function chooseHost(text, productsDir, args = [], scheme, destination) {
 	if (folder && (mac && (/-iphonesimulator$/.test(folder) || /-maccatalyst$/.test(folder) !== (destination.type === 'macCatalyst'))
 		|| !mac && /-maccatalyst$/.test(folder))) {
 		return { error: 'The test host was built for another destination.' };
+	}
+	if (mac && folder && settings) {
+		const configured = settings.CONFIGURATION_BUILD_DIR;
+		const expected = configured && path.dirname(configured) === productsDir ? path.basename(configured)
+			: settings.CONFIGURATION && settings.CONFIGURATION + (destination.type === 'macCatalyst' ? '-maccatalyst' : '');
+		if (expected && expected !== folder) return { error: 'The test host was built for another configuration.' };
 	}
 	if (host === agentPath(destination)) return { agent: true };
 	if ((!target.IsAppHostedTestBundle && !target.IsUITestBundle) || !/^__TESTROOT__\/.+\.app$/.test(host)) {
@@ -68,7 +74,7 @@ function privateRun(text, products, program, destination) {
 	return plist.serialize(doc);
 }
 
-function pickXctestrun(files, scheme, testPlan, destination) {
+function candidates(files, scheme, testPlan, destination) {
 	const sdk = isMac(destination) ? '_macosx' : '_iphonesimulator';
 	const prefix = testPlan ? scheme + '_' + testPlan : scheme;
 	return files
@@ -77,7 +83,45 @@ function pickXctestrun(files, scheme, testPlan, destination) {
 			if (!name.startsWith(prefix + '_') || !name.endsWith('.xctestrun')) return false;
 			return testPlan ? name.startsWith(prefix + sdk) : name.includes(sdk);
 		})
-		.sort((a, b) => b.mtime - a.mtime)[0]?.name;
+		.sort((a, b) => b.mtime - a.mtime);
+}
+
+function pickXctestrun(files, scheme, testPlan, destination) {
+	return candidates(files, scheme, testPlan, destination)[0]?.name;
+}
+
+async function selectRun({ files, read, products, args, scheme, destination, settings, testPlan }) {
+	const mac = isMac(destination);
+	const sdk = mac && settings?.SDK_NAME;
+	let error;
+	for (const { name } of candidates(files, scheme, testPlan, destination)) {
+		const version = mac && name.match(/_(macosx[\d.]+)(?:-[\w-]+)?\.xctestrun$/)?.[1];
+		if (sdk && version && version !== sdk) continue;
+		const text = await read(name);
+		const host = chooseHost(text, products, args, scheme, destination, settings);
+		if (!host.error) return { host, text, file: path.join(products, name) };
+		error ??= host.error;
+		if (!mac) break;
+	}
+	throw new Error(error ?? 'The build wrote no matching xctestrun file.');
+}
+
+// LLDB waits by process name, including when two configurations have different binary paths.
+function checkMacHost(env, program) {
+	const name = path.basename(program).toLowerCase();
+	if (env.macTestHosts?.has(name)) throw new Error('A Mac test debug session is already waiting for this executable.');
+	return name;
+}
+
+function reserveMacHost(env, program) {
+	const name = checkMacHost(env, program);
+	const hosts = env.macTestHosts ??= new Set();
+	hosts.add(name);
+	let active = true;
+	return () => {
+		if (active) hosts.delete(name);
+		active = false;
+	};
 }
 
 function withoutBuilding(args, file) {
@@ -100,4 +144,4 @@ function attachConfig({ name, program, adapterPath, cwd, sourceMap }) {
 	};
 }
 
-module.exports = { chooseHost, pickXctestrun, withoutBuilding, attachConfig, privateRun };
+module.exports = { chooseHost, selectRun, checkMacHost, reserveMacHost, pickXctestrun, withoutBuilding, attachConfig, privateRun };

@@ -75,34 +75,32 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 	}
 	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs(target), { cwd: env.root });
 	signal.throwIfAborted();
-	const products = settings.code === 0 && JSON.parse(settings.stdout || '[]')[0]?.buildSettings?.BUILD_DIR;
+	const builtSettings = settings.code === 0 && JSON.parse(settings.stdout || '[]')[0]?.buildSettings;
+	const products = builtSettings?.BUILD_DIR;
 	if (!products || !path.isAbsolute(products)) {
 		throw new Error('xcodebuild did not report where it built the tests.');
 	}
 	const files = (await fs.promises.readdir(products, { withFileTypes: true }))
 		.filter(entry => entry.isFile() && entry.name.endsWith('.xctestrun')).map(entry => entry.name);
-	const found = xctest.pickXctestrun(await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))), selection.scheme, testPlan, selection.destination);
-	if (!found) {
-		throw new Error('The build wrote no xctestrun file.');
-	}
-	const text = await fs.promises.readFile(path.join(products, found), 'utf8');
-	const host = xctest.chooseHost(text, products, args, selection.scheme, selection.destination);
-	if (host.error) {
-		throw new Error(host.error);
-	}
+	const { host, text, file: plan } = await xctest.selectRun({
+		files: await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))),
+		read: name => fs.promises.readFile(path.join(products, name), 'utf8'),
+		products, args, scheme: selection.scheme, destination: selection.destination, settings: builtSettings, testPlan,
+	});
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
 	signal.throwIfAborted();
-	let temporary, session;
+	let temporary, session, release;
 	const stop = async () => {
 		session?.stop();
+		release?.();
 		if (temporary) {
 			await fs.promises.rm(temporary, { recursive: true, force: true }).catch(() => output('Could not remove the temporary test runner.'));
 		}
 	};
 	try {
 		let program = host.program;
-		let file;
 		const mac = isMac(selection.destination);
+		let file = mac ? plan : undefined;
 		if (mac && !host.agent) {
 			const info = path.join(path.dirname(program), '..', 'Info.plist');
 			const binary = await runner.capture('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', info], { signal });
@@ -131,7 +129,10 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 			cwd: env.root,
 			sourceMap: aliasSourceMap({ roots: [env.root].filter(Boolean) }),
 		});
-		if (mac) require('./lib/metric-sessions').trackLaunch(env, config, selection.destination.type);
+		if (mac) {
+			release = xctest.reserveMacHost(env, program);
+			require('./lib/metric-sessions').trackLaunch(env, config, selection.destination.type);
+		}
 		session = await attach({ debug: vscode.debug, folder: vscode.workspace.workspaceFolders?.[0], config, signal, waitForProcess: mac });
 		return { args: xctest.withoutBuilding(args, file), check: session.check, stop };
 	} catch (error) {

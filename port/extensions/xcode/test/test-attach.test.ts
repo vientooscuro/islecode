@@ -39,8 +39,23 @@ test('a fast Mac test waits for LLDB to begin waiting for its process', async ()
 	record.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output: 'Waiting to attach to "UITests-Runner"...' } });
 	const session = await promise;
 	record.tracker.onDidSendMessage(attached);
+	expect(session.check).toThrow(/before LLDB attached/);
+	record.tracker.onDidSendMessage({ event: 'process', body: { name: '/products/UITests-Runner', isLocalProcess: true, systemProcessId: 42 } });
 	session.check();
 	session.stop();
+});
+
+test('a Mac test never accepts a different process with the same name or a remote process', async () => {
+	for (const actual of [{ name: '/other/UITests-Runner' }, { isLocalProcess: false }, { systemProcessId: 0 }, { startMethod: 'launch' }]) {
+		const { promise, record } = handshake({ waitForProcess: true });
+		record.tracker.onWillReceiveMessage(request);
+		record.tracker.onDidSendMessage({ event: 'output', body: { output: 'Waiting to attach to "UITests-Runner"...' } });
+		const monitor = await promise;
+		record.tracker.onDidSendMessage({ event: 'process', body: { name: '/products/UITests-Runner', systemProcessId: 123, ...actual } });
+		record.tracker.onDidSendMessage(attached);
+		expect(monitor.check).toThrow(/expected Mac test host/);
+		monitor.stop();
+	}
 });
 
 test('only the assigned DAP session can arm a launch, and a test finishing without attach is an error', async () => {

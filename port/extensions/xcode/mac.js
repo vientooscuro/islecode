@@ -23,7 +23,7 @@ async function prepare(env, selection, cwd, signal, debug) {
 	if (debug && (adapter.code !== 0 || !adapter.stdout.trim().startsWith('/'))) throw new Error('Xcode could not find lldb-dap.');
 	env.output.show(true);
 	const errors = [];
-	return prepareMacSession({
+	const launch = await prepareMacSession({
 		selection, cwd, signal, runner, container: env.container, diagnostics: await options(env, selection),
 		adapterPath: adapter?.stdout?.trim(), sourceMap: debug?.sourceMap,
 		log(line) {
@@ -32,6 +32,8 @@ async function prepare(env, selection, cwd, signal, debug) {
 		},
 		lastError: () => xcodebuild.firstError(errors),
 	});
+	require('./lib/xctest-debug').checkMacHost(env, launch.program);
+	return launch;
 }
 
 async function perform(env, title, job) {

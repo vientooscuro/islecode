@@ -77,6 +77,44 @@ test('the test run starts from a built-for-testing run, and attaches by waiting 
 	expect('sourceMap' in x.attachConfig({ name: 'T', program: '/p', cwd: '/w', sourceMap: [] })).toBe(false);
 });
 
+test('Mac test selection checks the SDK, product folder and exact scheme before choosing a run', async () => {
+	const run = (scheme: string, folder: string) => JSON.stringify({
+		__xctestrun_metadata__: { ContainerInfo: { SchemeName: scheme } },
+		Logic: { TestHostPath: '__TESTROOT__/' + folder + '/Kit.app', IsAppHostedTestBundle: true },
+	});
+	const data = new Map([
+		['Kit_macosx27.3-arm64.xctestrun', run('Kit', 'Debug-maccatalyst')],
+		['Kit_Plan_macosx27.3-arm64.xctestrun', run('Kit', 'Debug')],
+		['Kit_Other_macosx27.3-arm64.xctestrun', run('Kit_Other', 'Debug-maccatalyst')],
+		['Kit_macosx26.2-arm64.xctestrun', run('Kit', 'Debug-maccatalyst')],
+		['Kit_Extra_macosx27.3-arm64.xctestrun', run('Kit', 'Release-maccatalyst')],
+	]);
+	const select = (type: string, testPlan?: string) => x.selectRun({
+		files: [...data.keys()].map((name, mtime) => ({ name, mtime })),
+		read: async (name: string) => data.get(name), products: '/p', scheme: 'Kit', destination: { type },
+		settings: { SDK_NAME: 'macosx27.3', CONFIGURATION: 'Debug' }, testPlan,
+	});
+	expect((await select('macCatalyst')).host.program).toBe('/p/Debug-maccatalyst/Kit.app/Contents/MacOS/Kit');
+	expect((await select('macOS', 'Plan')).file).toBe('/p/Kit_Plan_macosx27.3-arm64.xctestrun');
+	await expect(select('macCatalyst', 'Plan')).rejects.toThrow(/destination/);
+	data.delete('Kit_macosx27.3-arm64.xctestrun');
+	await expect(select('macCatalyst')).rejects.toThrow();
+});
+
+test('Mac test hosts reserve their executable name until the owning run ends', () => {
+	const env = {};
+	const release = x.reserveMacHost(env, '/p/App');
+	expect(() => x.reserveMacHost(env, '/q/App')).toThrow(/already/);
+	expect(() => x.checkMacHost(env, '/q/app')).toThrow(/already/);
+	x.checkMacHost(env, '/q/Other');
+	release();
+	const second = x.reserveMacHost(env, '/p/App');
+	release();
+	expect(() => x.checkMacHost(env, '/p/App')).toThrow(/already/);
+	second();
+	x.checkMacHost(env, '/p/App');
+});
+
 test('a private xctest run owns one simulator and cleans up on stop or refused attach', async () => {
 	reset();
 	mock.module('vscode', () => vscode);

@@ -1,10 +1,19 @@
 'use strict';
+const path = require('node:path');
+
+function isMacHost(body, program) {
+	if (body?.isLocalProcess === false || (body?.startMethod && body.startMethod !== 'attach') ||
+		!Number.isSafeInteger(body?.systemProcessId) || body.systemProcessId < 2 || typeof body.name !== 'string') return false;
+	// LLDB may resolve Darwin's /var and /tmp symlinks in the process event.
+	const normalize = value => path.normalize(value).replace(/^\/private\/(var|tmp)\//, '/$1/');
+	return path.isAbsolute(body.name) ? normalize(body.name) === normalize(program) : body.name === path.basename(program);
+}
 
 // startDebugging resolves after attach, but xcodebuild must launch the host before attach can finish. For a fast
 // test runner, wait for lldb-dap to prepare its target, not just for the extension host to send the request.
 async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitForProcess = false }) {
 	signal.throwIfAborted();
-	let session, sent, attached, failure, stopped, settled, expiry;
+	let session, sent, attached, confirmed = !waitForProcess, failure, stopped, settled, expiry;
 	let ready, reject;
 	const waiting = new Promise((resolve, fail) => { ready = resolve; reject = fail; });
 	const fail = reason => {
@@ -32,6 +41,10 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 					// A native host can run its entire suite during LLDB target setup.
 					const marker = waitForProcess ? 'Waiting to attach to ' : 'Running preRunCommands:';
 					if (sent && message.event === 'output' && message.body?.output?.includes(marker)) ready();
+					if (waitForProcess && sent && message.event === 'process') {
+						if (isMacHost(message.body, config.program)) confirmed = true;
+						else fail('LLDB did not attach to the expected Mac test host.');
+					}
 					if (message.type === 'response' && message.command === 'attach') {
 						if (message.success) attached = true;
 						else fail(message.message || 'LLDB could not attach to the test host.');
@@ -39,7 +52,7 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 				},
 				onExit() {
 					session = undefined;
-					if (!attached) fail('LLDB exited before attaching to the test host.');
+					if (!attached || !confirmed) fail('The test host or LLDB exited before LLDB attached.');
 				},
 			};
 		},
@@ -73,7 +86,8 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 		if (failure) throw failure;
 		return {
 			check() {
-				if (!attached) throw failure ?? new Error('The test run ended before LLDB attached to the test host.');
+				if (failure) throw failure;
+				if (!attached || !confirmed) throw new Error('The test run ended before LLDB attached to the test host.');
 			},
 			stop,
 		};
