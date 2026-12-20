@@ -160,7 +160,9 @@ impl Workbench {
             .child(self.commit_tool(TITLE_BAR, Tool::new("multiple-windows", DOCK, "Open in a Window"), cx))
             .child(self.commit_menu_tool(TITLE_BAR, "ellipsis", MORE, "More Actions", Self::show_commit_more_menu, cx));
         let frame = self.side_bar_frame().text_color(self.foreground_or("sideBar.foreground")).child(self.side_bar_title_text("Commit".into()).child(bar));
-        frame.child(self.commit_list(DOCKED_MESSAGE_HEIGHT, window, cx).flex_1().min_h_0())
+        // Structure and the bottom panel can leave less height than the fixed controls need.
+        // Keep the tree usable, shrink the draft to a line, then scroll the whole form.
+        frame.child(self.commit_list(DOCKED_MESSAGE_HEIGHT, window, cx).flex_1().min_h_0().id("commit-docked-form").overflow_y_scroll())
     }
 
     fn commit_list(&self, message_height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -171,7 +173,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(self.commit_toolbar(cx))
-            .child(self.commit_tree(window, cx))
+            .child(self.commit_tree(window, cx).min_h(px(3. * ROW_HEIGHT)))
             .child(div().flex_none().border_t_1().border_color(border).child(self.commit_amend_row(cx)))
             .child(self.commit_message_box(message_height, window, cx))
             .children(self.commit.error.clone().map(|error| self.commit_error_box(error, cx)))
@@ -301,7 +303,7 @@ impl Workbench {
     /// The rows, or what stands in their place.
     fn commit_tree(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let view = &self.commit;
-        let message = |text: &str| div().flex_1().min_h_0().pt(px(60.)).px(px(INSET)).text_center().text_color(self.color("descriptionForeground")).debug_selector(|| "commit-empty".into()).child(text.to_owned());
+        let message = |text: &str| div().flex_1().min_h_0().flex().flex_col().justify_center().px(px(INSET)).text_center().text_color(self.color("descriptionForeground")).debug_selector(|| "commit-empty".into()).child(text.to_owned());
         if !self.workspace_trust.is_trusted() {
             let link = div()
                 .id("commit-trust")
@@ -588,7 +590,7 @@ impl Workbench {
             .debug_selector(|| "commit-message".into())
             .role(Role::TextInput)
             .aria_label("Commit Message")
-            .h(px(height))
+            .h_full()
             .px(px(7.))
             .py(px(2.))
             .border_1()
@@ -599,7 +601,7 @@ impl Workbench {
             .items_start()
             .font_family(SharedString::from(font))
             .child(self.input_text(InputId::CommitMessage, InputLook { password: false, placeholder: Some(placeholder.into()), focused }, cx));
-        div().flex_none().px(px(INSET)).child(input)
+        div().h(px(height)).min_h(px(32.)).flex_shrink_1().px(px(INSET)).child(input)
     }
 
     fn commit_error_box(&self, error: String, cx: &mut Context<Self>) -> Stateful<Div> {

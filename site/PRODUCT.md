@@ -16,7 +16,7 @@ Two audiences, both confirmed by the owner. First, a VS Code user who finds VS C
 
 ## Product Purpose
 
-RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The site succeeds when a visitor downloads a release or opens the repository.
+RSCode is VS Code 1.151.0 rebuilt as a native app in Rust on GPUI. The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. It keeps VS Code's look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. The download buttons and benchmarks describe upstream RSCode. This fork uses the Islands layout and IntelliJ IDEA shortcuts by default and builds as IsleCode on macOS. The site succeeds when a visitor downloads a release or opens the repository.
 
 ## Positioning
 
@@ -28,7 +28,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 
 ## Capabilities and Constraints
 
-- The latest release includes macOS, Linux and Windows on x64 and arm64. Windows offers a per-user installer and a portable zip. See `README.md` for packaging and system requirements.
+- RSCode 1.151.0.4 ships macOS and Linux for x64 and arm64, plus a Windows x64 per-user installer and portable zip. The architecture picker lists only matching files in the latest stable release. See `README.md` for packaging and system requirements.
 - Extensions come from Open VSX; more VS Code galleries can be added as stores.
 - Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels.
 - 7233 of 7739 detected UI sites check the display language pack.

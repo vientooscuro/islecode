@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 
-import { architectureOf, downloadFor, latest, platformOf, repo } from "./platform";
+import { architectureOf, downloadFor, downloadsFor, latest, platformOf, repo } from "./platform";
 
 test("platformOf names the desktop platform a download exists for", () => {
   expect(platformOf("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")).toBe(
@@ -48,31 +48,46 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("selects only the requested package from the stable release", async () => {
+test("offers only published architectures and exact stable packages", async () => {
   const names = [
     "RSCode-1.151.0.3-linux-x64.AppImage.zsync",
     "RSCode-1.151.0.3-linux-x64.AppImage",
     "RSCode-1.151.0.3-darwin-arm64.zip",
     "RSCodeUserSetup-x64-1.151.0.3.exe",
+    "RSCode-1.151.0.3-darwin-x64.zip",
+    "RSCodeUserSetup-arm64-1.151.0.2.exe",
   ];
   vi.stubGlobal("fetch", async () =>
     Response.json({ tag_name: "v1.151.0.3", assets: names.map((name) => ({ name })) }),
   );
   const base = repo + "/releases/download/v1.151.0.3/";
+  expect(await downloadsFor("linux")).toEqual([{ arch: "x64", url: base + names[1] }]);
+  expect(await downloadsFor("macos")).toEqual([
+    { arch: "arm64", url: base + names[2] },
+    { arch: "x64", url: base + names[4] },
+  ]);
+  expect(await downloadsFor("windows")).toEqual([{ arch: "x64", url: base + names[3] }]);
   expect(await downloadFor("linux", "x64")).toBe(base + names[1]);
   expect(await downloadFor("macos", "arm64")).toBe(base + names[2]);
   expect(await downloadFor("windows", "x64")).toBe(base + names[3]);
   expect(await downloadFor("windows", "arm64")).toBe(latest);
 });
 
-test("API failures leave the release page available", async () => {
+test("API failures and pre-release tags offer no direct downloads", async () => {
   vi.stubGlobal(
     "fetch",
     vi
       .fn()
       .mockRejectedValueOnce(new Error())
-      .mockResolvedValueOnce(new Response(null, { status: 403 })),
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(
+        Response.json({
+          tag_name: "v1.151.0.5-insider",
+          assets: [{ name: "RSCodeUserSetup-x64-1.151.0.5-insider.exe" }],
+        }),
+      ),
   );
   expect(await downloadFor("linux", "arm64")).toBe(latest);
   expect(await downloadFor("windows", "x64")).toBe(latest);
+  expect(await downloadsFor("windows")).toEqual([]);
 });
