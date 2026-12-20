@@ -1,4 +1,4 @@
-// A tiny host app that instantiates the scenes of a compiled storyboard or the top-level view of a compiled nib, takes a PNG
+// A tiny host app that instantiates the scenes of a compiled storyboard or the requested root of a compiled nib, takes a PNG
 // of each and reports the frame of every object whose restorationIdentifier starts with "rsc_". The interface is a document in
 // and a PNG and frames per object id out:
 //   RenderHost <request.json>   with  { out, dark, scale, bundleDir, items: [{ id, kind, name, identifier?, width, height, freeform? }] }
@@ -37,6 +37,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 	var window: UIWindow?
 	private var windows: [UIWindow] = []
+	private var nibObjects: [String: [Any]] = [:]
 
 	func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
 		guard let windowScene = scene as? UIWindowScene else { return }
@@ -72,21 +73,39 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 			return ["error": "This canvas is too large or too small to render at the selected scale."]
 		}
 		let root: UIViewController
+		var nibWindow: UIWindow?
 		if item.kind == "storyboard" {
 			guard let identifier = item.identifier else { return ["error": "No scene identifier."] }
 			let storyboard = UIStoryboard(name: item.name, bundle: bundle)
 			root = storyboard.instantiateViewController(withIdentifier: identifier)
 		} else {
-			let nib = UINib(nibName: item.name, bundle: bundle)
-			let objects = nib.instantiate(withOwner: UIViewController(), options: nil)
-			guard let view = objects.compactMap({ $0 as? UIView }).first else { return ["error": "The nib has no view."] }
-			let container = UIViewController()
-			container.view = UIView(frame: CGRect(x: 0, y: 0, width: item.width, height: item.height))
-			view.frame = container.view.bounds
-			container.view.addSubview(view)
-			root = container
+			if nibObjects[item.name] == nil {
+				let nib = UINib(nibName: item.name, bundle: bundle)
+				nibObjects[item.name] = nib.instantiate(withOwner: UIViewController(), options: nil)
+			}
+			let objects = nibObjects[item.name] ?? []
+			let object = objects.first { candidate in
+				guard let identifier = item.identifier else { return candidate is UIView }
+				if let controller = candidate as? UIViewController { return controller.restorationIdentifier == identifier }
+				return (candidate as? UIView)?.restorationIdentifier == identifier
+			}
+			if let controller = object as? UIViewController {
+				root = controller
+			} else if let window = object as? UIWindow {
+				window.windowScene = scene
+				nibWindow = window
+				root = window.rootViewController ?? UIViewController()
+			} else if let view = object as? UIView {
+				let container = UIViewController()
+				container.view = UIView(frame: CGRect(origin: .zero, size: size))
+				view.frame = container.view.bounds
+				container.view.addSubview(view)
+				root = container
+			} else {
+				return ["error": "The compiled nib has no matching view or view controller."]
+			}
 		}
-		let window = UIWindow(windowScene: scene)
+		let window = nibWindow ?? UIWindow(windowScene: scene)
 		windows.append(window)
 		let full = item.kind == "storyboard" && item.freeform != true
 		// An emulated device and a rotated preview can have different bounds from the simulator's screen.
@@ -111,7 +130,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 		}
 		FileManager.default.createFile(atPath: "\(request.out)/\(item.id).png", contents: image.pngData())
 		var frames: [String: Any] = [:]
-		collect(root.view, window, &frames)
+		collect(nibWindow ?? root.view, window, &frames)
 		return ["image": "\(item.id).png", "size": [window.bounds.width, window.bounds.height], "frames": frames, "class": String(describing: type(of: root))]
 	}
 

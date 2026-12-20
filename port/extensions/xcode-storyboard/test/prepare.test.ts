@@ -32,3 +32,20 @@ test('screens follow the orientation and fall back to the default phone', () => 
 	expect(screenOf('retina6_12', 'landscape')).toMatchObject({ width: 852, height: 393 });
 	expect(screenOf('nonsense')).toMatchObject({ id: 'retina6_12', width: 393 });
 });
+
+test('independent views and controllers of a nib have distinct render identities and bounds', () => {
+	const source = `<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" targetRuntime="iOS.CocoaTouch"><objects>
+		<placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+		<customObject id="o" customClass="Fixture"/>
+		<view id="a"><rect key="frame" width="200" height="300"/></view>
+		<viewController id="b"><view key="view" id="c"><rect key="frame" width="250" height="450"/></view></viewController>
+		<window id="d"><rect key="frame" width="320" height="560"/></window>
+	</objects></document>`;
+	const { text, doc } = prepareForRender(source);
+	const items = itemsOf(doc, 'Views', screenOf('retina6_12'));
+	expect(items.map(i => [i.id, i.identifier, i.width, i.height])).toEqual([
+		['xib-a', 'rsc_a', 200, 300], ['xib-b', 'rsc_b', 250, 450], ['xib-d', 'rsc_d', 320, 560],
+	]);
+	expect(text).toContain('restorationIdentifier="rsc_b"');
+	expect(text).not.toContain('restorationIdentifier="rsc_o"');
+});

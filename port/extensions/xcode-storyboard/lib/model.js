@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { VIEW_KINDS } = require('./library');
 
-const VIEW_TAGS = new Set([...VIEW_KINDS, 'tableViewCell', 'collectionViewCell', 'collectionReusableView', 'refreshControl']);
+const VIEW_TAGS = new Set([...VIEW_KINDS, 'window', 'tableViewCell', 'collectionViewCell', 'collectionReusableView', 'refreshControl']);
 
 const { attr, child, childrenNamed, elements } = xml;
 

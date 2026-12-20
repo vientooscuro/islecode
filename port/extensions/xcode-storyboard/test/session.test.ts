@@ -500,3 +500,19 @@ test('two weights of one SF Symbol have separate masks while invalid names canno
 	await session.onMessage({ type: 'ready' });
 	expect(requests[0].symbols).toEqual(['star.fill@light', 'star.fill@bold']);
 });
+
+test('XIB roots keep their own canvas centers and expose shared nonvisual objects only once', async () => {
+	const { session, posted } = setup(`<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" targetRuntime="iOS.CocoaTouch"><objects>
+		<placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+		<customObject id="obj" customClass="Store"/>
+		<view id="a" userLabel="Account"><rect key="frame" width="300" height="160"/><point key="canvasLocation" x="-30" y="70"/></view>
+		<window id="win" userLabel="Result"><simulatedNavigationBarMetrics key="simulatedTopBarMetrics"/></window>
+	</objects></document>`);
+	await session.onMessage({ type: 'ready' });
+	const scenes = posted[1].scenes;
+	expect(scenes.map((s: any) => s.objects.map((o: any) => [o.id, o.name]))).toEqual([
+		[['-1', "File's Owner"], ['obj', 'Store'], ['a', 'Account']], [['win', 'Result']],
+	]);
+	expect(scenes[0]).toMatchObject({ initial: false, canvas: { x: -30, y: 70 }, title: 'Account' });
+	expect(scenes[1]).toMatchObject({ title: 'Result', bars: { top: { mode: 'navigationBar' } } });
+});

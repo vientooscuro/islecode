@@ -79,7 +79,7 @@ async function ensureHost(root, { signal } = {}) {
 	return { app, hash };
 }
 
-/** The items the host instantiates: each scene of a storyboard, or the top-level view of a xib. */
+/** The items the host instantiates: each scene of a storyboard, or each independent view or controller of a xib. */
 function itemsOf(doc, name, screen, { deviceId, orientation } = {}) {
 	if (doc.kind === 'storyboard') {
 		const rotate = orientation && orientation !== (doc.device?.orientation ?? 'portrait');
@@ -90,12 +90,16 @@ function itemsOf(doc, name, screen, { deviceId, orientation } = {}) {
 			return { id: scene.id, kind: 'storyboard', name, identifier: sceneIdentifier(scene.id), ...dimensions, freeform: size ? true : undefined };
 		});
 	}
-	const view = doc.topLevel.find(entry => entry.kind === 'view' && frameOf(entry.el));
-	if (!view) {
-		return [];
-	}
-	const frame = frameOf(view.el);
-	return [{ id: 'xib', kind: 'nib', name, width: frame.width, height: frame.height }];
+	return documentScenes(doc).flatMap(scene => {
+		const root = scene.objects.find(entry => entry.kind === 'view' || entry.kind === 'controller');
+		if (!root) return [];
+		const controller = root.kind === 'controller';
+		const view = controller ? root.children.find(entry => entry.kind === 'view' && frameOf(entry.el)) : root;
+		const size = simulatedSize(root.el) ?? (view && frameOf(view.el)) ?? screen;
+		const item = { id: scene.id, kind: 'nib', name, width: size.width, height: size.height };
+		if (controller || scene.id !== 'xib' || root.tag === 'window') item.identifier = `rsc_${root.id}`;
+		return [item];
+	});
 }
 
 /**

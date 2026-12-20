@@ -122,6 +122,6 @@ test('XIB controller previews do not apply one controller keyboard to multiple i
 	const text = edit(source, 'one', 'simulatedKeyboard', 'on');
 	expect(scenes(text)[0].keyboard).toBe('on');
 	const more = text.replace('</objects>', '<viewController keyboardType="off" id="two"/></objects>');
-	expect(scenes(more)[0].keyboard).toBeUndefined();
+	expect(scenes(more).map(scene => [scene.id, scene.keyboard])).toEqual([['xib-one', 'on'], ['xib-two', 'off']]);
 	expect(values(more, 'two').simulatedKeyboard).toBe('off');
 });

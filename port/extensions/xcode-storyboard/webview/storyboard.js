@@ -1028,6 +1028,7 @@
 			state.deviceKey = key;
 			refreshTraits();
 		},
+		sceneOf: id => sceneOfId(id)?.scene,
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 		revealConstraint,
 		pair, secondary: id => state.selected ? pair(state.selected, id) : choose(id),

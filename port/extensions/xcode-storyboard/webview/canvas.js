@@ -391,8 +391,11 @@
 		function sceneSize(scene) {
 			if (scene.objects?.some(node => node.reference)) return [290, 146];
 			if (scene.xib) {
-				const top = scene.objects.find(o => o.frame);
-				return top ? [top.frame[2], top.frame[3]] : [320, 120];
+				const owner = scene.objects.find(o => o.kind === 'view' || o.kind === 'controller');
+				if (!owner) return [320, 120];
+				const frame = owner.frame ?? owner.children.find(c => c.frame && !c.draw?.bar)?.frame;
+				if (scene.freeform) return [scene.freeform.width, scene.freeform.height];
+				if (frame && frame[2] > 0 && frame[3] > 0) return frame.slice(2);
 			}
 			if (!deviceId && scene.freeform) {
 				const { width, height } = scene.freeform;
@@ -405,9 +408,14 @@
 		}
 		const state = () => api.state;
 
+		let nextNibX;
 		function locate(scene, index) {
 			const [w, hgt] = sceneSize(scene);
-			if (scene.xib) return { x: 0, y: 0, w, h: hgt };
+			if (scene.xib && !scene.canvas) {
+				const x = nextNibX;
+				nextNibX += w + 72;
+				return { x, y: 0, w, h: hgt };
+			}
 			const c = scene.canvas;
 			if (c) return { x: c.x - w / 2, y: c.y - hgt / 2, w, h: hgt };
 			return { x: index * (w + GAP), y: 0, w, h: hgt };
@@ -416,8 +424,8 @@
 		const parents = new Map();
 		// Safe areas are a design-time estimate. Only the simulator knows actual device and controller bar geometry.
 		function safeInsets(scene, width, height, body) {
-			if (scene.xib || state().meta.platform !== 'ios') return {};
-			const custom = scene.freeform && !deviceId;
+			if (state().meta.platform !== 'ios' || !body) return {};
+			const custom = scene.xib || scene.freeform && !deviceId;
 			const tablet = Math.min(width, height) >= 600;
 			const compact = !tablet && width > height;
 			const long = Math.max(width, height);
@@ -458,7 +466,7 @@
 			const { nav, item, navHeight, large, prompt, lower, lowerHeight, status, statusHeight, home } = bars;
 			const element = (model, style) => h('div', { class: 'cv-navbar' + (model.id ? ' cv-v' : ''), 'data-id': model.id, 'data-managed': 'true', style });
 			if (nav) {
-				const content = item ?? { tag: 'navigationItem', id: body.id, title: body.title };
+				const content = item ?? { tag: 'navigationItem', id: body.title ? body.id : undefined, title: body.title };
 				const bar = element(nav, { height: `${navHeight}px`, top: `${statusHeight}px`,
 					gridTemplateRows: [prompt && '30px', '1fr', large && '52px'].filter(Boolean).join(' ') });
 				controls.bar(bar, { children: [content] }, { ...nav.draw, bar: 'navigationBar', prompted: prompt, showLarge: large });
@@ -485,7 +493,7 @@
 			screen.className = `cv-screen${dark ? ' dark' : ''}`;
 			const shot = rendered.get(scene.id);
 			const [w, hgt] = [box.rect.w, box.rect.h];
-			const body = box.body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
+			const body = box.body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.kind === 'view');
 			const insets = box.insets = safeInsets(scene, w, hgt, body);
 			if (body?.reference) {
 				const { storyboard, identifier, bundle } = body.reference;
@@ -500,11 +508,11 @@
 				screen.append(h('img', { class: `cv-img${stale ? ' stale' : ''}`, src: shot.png, alt: `${scene.title} rendered on the simulator`, draggable: 'false' }));
 				for (const [id, frame] of Object.entries(shot.frames)) screen.append(h('div', { class: 'cv-v hit', 'data-id': id, style: rect(...frame.a) }));
 			} else {
-				const roots = scene.xib ? scene.objects.filter(o => o.frame) : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
+				const roots = scene.xib && body?.kind === 'view' ? [body] : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
 				const guides = body?.children.filter(c => c.kind === 'guide') ?? [];
 				for (const top of roots) {
-					if (!top.frame || top.excluded || (!scene.xib && top.draw?.bar && body.kind === 'controller')) continue;
-					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
+					if (!top.frame || top.excluded || (top.draw?.bar && body.kind === 'controller')) continue;
+					const frame = [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
 					if (projection) {
 						box.issues.push(...projection.issues);
@@ -637,6 +645,12 @@
 				if (arrow.relationship) parents.set(arrow.to, state().scenes.get(arrow.from));
 			}
 			scenes = state().order.map(id => state().scenes.get(id)).filter(Boolean);
+			nextNibX = 0;
+			if (scenes[0]?.xib) {
+				for (const scene of scenes) {
+					if (scene.canvas) nextNibX = Math.max(nextNibX, scene.canvas.x + sceneSize(scene)[0] / 2 + 72);
+				}
+			}
 			scenes.forEach((scene, index) => placeScene(scene, index));
 			for (const [id, box] of boxes) if (!state().scenes.has(id)) { box.node.remove(); boxes.delete(id); }
 			redrawArrows();
@@ -807,7 +821,7 @@
 		function selectScene(scene) {
 			if (!scene) return;
 			fit(scene.id);
-			const first = scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.frame);
+			const first = scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.kind === 'view');
 			if (first?.id) api.choose(first.id);
 		}
 		function deviceTraits() {
@@ -905,6 +919,10 @@
 				if (!this.fitted && scenes.length && scenes.length >= (state().meta?.count ?? 0)) {
 					this.fitted = true;
 					selectScene(firstScene());
+				} else if (scenes[0]?.xib && selectedSceneId && !boxes.has(selectedSceneId)) {
+					const target = selected && api.sceneOf?.(selected);
+					if (target) this.select(selected, target.id, selectedTag);
+					else selectScene(firstScene());
 				} else if (selectedSceneId) scenePicker.value = selectedSceneId;
 			},
 			highlightConstraint,

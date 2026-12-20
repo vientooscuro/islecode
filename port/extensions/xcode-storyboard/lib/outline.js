@@ -48,6 +48,7 @@ function nameOf(entry) {
 			return attr(el, 'customClass') ?? classLabel(entry.tag);
 		default:
 	}
+	if (entry.tag === 'customObject') return attr(el, 'customClass') || classLabel(entry.tag);
 	if (entry.tag === 'view' && attr(el, 'key') === 'view') {
 		return 'View';
 	}
@@ -116,7 +117,7 @@ function sceneTitle(scene) {
 	const controller = scene.controller;
 	const label = controller ? nameOf(controller) : undefined;
 	if (controller?.reference) return label;
-	return scene.xib ? 'Objects' : `${scene.comment ?? label ?? 'Scene'} Scene`;
+	return scene.xib ? scene.comment ?? 'Objects' : `${scene.comment ?? label ?? 'Scene'} Scene`;
 }
 
 /** The outline tree under one scene; every node carries only what the page needs. */
@@ -163,17 +164,29 @@ function sceneOutline(doc, scene, traits) {
 		id: scene.id, title: sceneTitle(scene), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y },
 		sizeMode: simulatedSizeMode(owner?.el), freeform: simulatedSize(owner?.el), bars: owner && simulatedBars(owner.el),
 		keyboard: keyboard && (attr(owner.el, keyboard.attr) ?? keyboard.def),
-		initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node),
+		initial: Boolean(scene.controller && scene.controller.id === doc.initialViewController), xib: scene.xib || undefined, objects: scene.objects.map(node),
 	};
 }
 
-/** The scenes of a storyboard; a xib has one synthetic scene holding its top-level objects. */
+/** One canvas per visual XIB root. File's Owner and other shared objects stay in the first outline. */
 function documentScenes(doc) {
 	if (doc.kind === 'storyboard') {
 		return doc.scenes;
 	}
 	const objects = doc.root.kids.find(kid => kid.t === 'e' && kid.name === 'objects');
-	return objects ? [{ el: objects, id: 'xib', objects: doc.topLevel, comment: 'Objects', canvas: { x: 0, y: 0 }, controller: undefined, xib: true }] : [];
+	if (!objects) return [];
+	const base = { el: objects, id: 'xib', objects: doc.topLevel, comment: 'Objects', xib: true };
+	const roots = doc.topLevel.filter(entry => entry.kind === 'view' || entry.kind === 'controller');
+	if (roots.length < 2) return [base];
+	const shared = doc.topLevel.filter(entry => entry.kind !== 'view' && entry.kind !== 'controller');
+	return roots.map((root, index) => {
+		const point = root.el.kids.find(k => k.t === 'e' && k.name === 'point' && attr(k, 'key') === 'canvasLocation');
+		const x = point && Number(attr(point, 'x')), y = point && Number(attr(point, 'y'));
+		return {
+			...base, id: `xib-${root.id}`, comment: nameOf(root), objects: index ? [root] : [...shared, root],
+			canvas: Number.isFinite(x) && Number.isFinite(y) ? { x, y } : undefined,
+		};
+	});
 }
 
 /** Segue arrows between scenes for the canvas, with the kind and identifier to label them. */

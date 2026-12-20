@@ -292,6 +292,17 @@ function createSession(host) {
 			const result = await host.render({ text: doc.text, ...options });
 			if (disposed || ticket !== pending || renderedVersion !== host.getVersion()) return;
 			const frames = Object.create(null);
+			const owners = new Map();
+			if (doc.kind === 'xib') {
+				for (const scene of documentScenes(doc)) {
+					const stack = [...scene.objects];
+					while (stack.length) {
+						const node = stack.pop();
+						owners.set(node.id, scene.id);
+						stack.push(...node.children);
+					}
+				}
+			}
 			for (const [id, scene] of Object.entries(result.scenes)) {
 				if (scene.error) {
 					host.showError(`${id}: ${scene.error}`);
@@ -299,7 +310,7 @@ function createSession(host) {
 				}
 				const own = Object.create(null);
 				for (const [objectId, report] of Object.entries(scene.frames ?? {})) {
-					if ((doc.objects.get(objectId)?.scene?.id === id || (id === 'xib' && doc.objects.has(objectId))) && report && Array.isArray(report.a) && report.a.length === 4 && report.a.every(Number.isFinite)) {
+					if ((doc.objects.get(objectId)?.scene?.id ?? owners.get(objectId)) === id && report && Array.isArray(report.a) && report.a.length === 4 && report.a.every(Number.isFinite)) {
 						own[objectId] = report;
 						frames[objectId] = report;
 					}

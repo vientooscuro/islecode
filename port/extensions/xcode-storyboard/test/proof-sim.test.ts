@@ -121,11 +121,31 @@ test.skipIf(!enabled)('UIKit uses the edited freeform bounds and rich text witho
 	const sized = field(field(field(main, controller, 'simulatedSizeMode', 'freeform'), controller, 'freeformSizeWidth', 334), controller, 'freeformSizeHeight', 510);
 	const typography = field(sized, label, 'font', { kind: 'system', size: 22 });
 	const text = field(field(typography, label, 'textFormat', 'attributed'), label, 'textRun0Text', 'Check & Compare');
+	const multiple = cell.replace('</objects>', `<viewController id="Acc-01-vcl" userLabel="Account" keyboardType="on">
+            <view key="view" id="Acc-01-main">
+                <rect key="frame" x="0" y="0" width="320" height="560"/>
+                <subviews>
+                    <label opaque="NO" text="Account" id="Acc-01-lab">
+                        <rect key="frame" x="24" y="76" width="210" height="24"/>
+                        <fontDescription key="fontDescription" type="boldSystem" pointSize="24"/>
+                    </label>
+                </subviews>
+            </view>
+            <simulatedNavigationBarMetrics key="simulatedTopBarMetrics"/>
+        </viewController>
+        <window id="Win-01-res" resizesToFullScreen="NO" userLabel="Result">
+            <rect key="frame" x="0" y="0" width="320" height="200"/>
+            <subviews>
+                <label text="Result" id="Win-01-lab"><rect key="frame" x="24" y="20" width="160" height="26"/></label>
+            </subviews>
+        </window>
+    </objects>`);
 	const batch = await renderBatch({ docs: [
 		{ key: 'custom', text, fileName: 'Freeform.storyboard' },
 		{ key: 'device', text: main, fileName: 'Main.storyboard' },
 		{ key: 'nib', text: cell, fileName: 'Cell.xib' },
-	], only: [HOME, 'xib'], root: join(work.dir, 'sizes'), simName: process.env.RSCODE_STORYBOARD_SIM_NAME });
+		{ key: 'multiple', text: multiple, fileName: 'Views.xib' },
+	], only: [HOME, 'xib', 'xib-Acc-01-vcl', 'xib-Win-01-res', 'xib-Xvw-01-abc'], root: join(work.dir, 'sizes'), simName: process.env.RSCODE_STORYBOARD_SIM_NAME });
 	try {
 		const { custom, device, nib } = batch.results;
 		expect(custom.error).toBeUndefined();
@@ -137,6 +157,14 @@ test.skipIf(!enabled)('UIKit uses the edited freeform bounds and rich text witho
 		expect(device.scenes[HOME].size).toEqual([393, 852]);
 		const frame = frameOf(openDocument(cell).objects.get('Xvw-01-abc').el)!;
 		expect(nib.scenes.xib.size).toEqual([frame.width, frame.height]);
+		const views = batch.results.multiple;
+		expect(views.error).toBeUndefined();
+		expect(views.scenes['xib-Xvw-01-abc'].size).toEqual([320, 120]);
+		expect(views.scenes['xib-Acc-01-vcl'].size).toEqual([320, 560]);
+		expect(views.scenes['xib-Acc-01-vcl'].frames['Acc-01-lab'].p.text).toBe('Account');
+		expect(views.scenes['xib-Win-01-res'].size).toEqual([320, 200]);
+		expect(views.scenes['xib-Win-01-res'].frames['Win-01-lab'].p.text).toBe('Result');
+		expect(views.scenes['xib-Xvw-01-abc'].frames['Acc-01-lab']).toBeUndefined();
 	} finally {
 		if (batch.udid) await simulator.shutdown(batch.udid);
 	}

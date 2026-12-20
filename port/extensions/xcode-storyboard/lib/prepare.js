@@ -16,7 +16,7 @@ function prepareForRender(text) {
 	const edits = [];
 	for (const entry of doc.objects.values()) {
 		const el = entry.el;
-		if (entry.kind === 'view') {
+		if (entry.kind === 'view' || (doc.kind === 'xib' && entry.kind === 'controller' && !entry.parent)) {
 			edits.push(...xml.setAttr(doc.xml, el, 'restorationIdentifier', `rsc_${entry.id}`));
 		}
 		if (entry.kind === 'controller' && entry.scene) {
