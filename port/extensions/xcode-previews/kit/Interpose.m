@@ -21,6 +21,11 @@ DYLD_INTERPOSE(rs_UIApplicationMain, UIApplicationMain)
 
 extern void RSPreviewKitStart(void);
 
+// dyld exposes symbols before the Objective-C runtime has registered the image.
+// A debugger interruption during dlopen can leave those symbols visible.
+__attribute__((visibility("default"))) int RSInspectorReady = -1;
+
 __attribute__((constructor)) static void rs_load(void) {
     RSPreviewKitStart();
+    RSInspectorReady = 1;
 }

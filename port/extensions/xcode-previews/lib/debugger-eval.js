@@ -14,7 +14,7 @@ function assertPath(value) {
 }
 
 // RTLD_DEFAULT is -2 on Darwin. Symbols without debug info need their types cast.
-const loadedExpression = () => lldb('-- (int)((void *)dlsym((void *)-2, "RSInspectorDump") != 0)');
+const loadedExpression = () => lldb('-- (int)({ const int *ready = (const int *)dlsym((void *)-2, "RSInspectorReady"); ready ? *ready : ((void *)dlsym((void *)-2, "RSInspectorDump") ? -1 : 0); })');
 const dlopenExpression = dylib => lldb(`-- (void *)dlopen("${assertPath(dylib)}", 2)`);
 const requestExpression = dir => lldb(`-- (int)RSInspectorRequest("${assertPath(dir)}")`);
 const dumpExpression = dir => lldb(`-- (const char *)RSInspectorDump("${assertPath(dir)}")`);
@@ -45,7 +45,14 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 	const topFrame = async () => {
 		signal?.throwIfAborted();
 		const { threads } = await session.customRequest('threads');
-		const frameFor = async threadId => (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })).stackFrames?.[0];
+		const frameFor = async threadId => {
+			const { stackFrames } = await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 32 });
+			if (!stackFrames?.length) return;
+			// A newly attached simulator can still be loading UIKit. Interrupting dyld
+			// with another image load can leave the inspector only partly initialized.
+			const loading = stackFrames.some(({ name }) => /\b(?:dyld\d*::|mach_o::|_?dlopen\b|_dyld_start\b)/.test(name));
+			return { id: stackFrames[0].id, loading };
+		};
 		const main = threads.find(thread => /^Thread 1\b/i.test(thread.name)) ?? threads.find(thread => /\bcom\.apple\.main-thread\b/i.test(thread.name));
 		if (main) {
 			threadId = main.id;
@@ -55,6 +62,7 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 		for (const task of threads.filter(thread => /\(Task \d+\)$/.test(thread.name)).slice(0, 8)) {
 			signal?.throwIfAborted();
 			const frame = await frameFor(task.id);
+			if (frame?.loading) return frame;
 			if (frame && resultNumber(await evaluate(session, frame.id, lldb('-- (int)pthread_main_np()'))) === 1) {
 				threadId = task.id;
 				return frame;
@@ -71,26 +79,48 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 	if (!frame && getStop()) {
 		throw new Error('The debugger has stopped but its call stack is not available yet.');
 	}
-	if (frame) {
+	const loadingError = () => new Error('The app is loading a library. Continue to the screen you want to inspect.');
+	const userStop = frame => {
+		if (frame.loading) throw loadingError();
+		const stop = getStop();
+		if (stop?.reason === 'exception' && stop.description !== 'signal SIGSTOP') throw new Error('The app stopped on an exception.');
 		return { frameId: frame.id, paused: false, resume: async () => {} };
-	}
-	signal?.throwIfAborted();
-	await session.customRequest('pause', { threadId });
-	const breakpoint = () => /breakpoint|entry|goto/.test(getStop()?.reason ?? '');
-	const resume = () => breakpoint() ? undefined : session.customRequest('continue', { threadId });
-	try {
-		for (const end = Date.now() + settleMs; Date.now() < end; ) {
-			await wait(50);
-			const top = await stopped();
-			if (top) {
-				return { frameId: top.id, paused: !breakpoint(), resume };
+	};
+	if (frame) return userStop(frame);
+	// lldb-dap can report a pause as SIGSTOP or a trace stop. A user breakpoint
+	// or a crash that won the race with our pause must stay stopped.
+	const ownsPause = stop => !stop || stop.reason === 'pause' ||
+		(stop.reason === 'exception' && stop.description === 'signal SIGSTOP') ||
+		(stop.reason === 'step' && stop.description === 'trace');
+	const resume = () => ownsPause(getStop()) ? session.customRequest('continue', { threadId }) : undefined;
+	for (const delay of [0, 1000, 1800, 2600]) {
+		if (delay) {
+			await wait(delay);
+			signal?.throwIfAborted();
+			if (getStop()) {
+				const next = await stopped();
+				if (next) return userStop(next);
+				throw new Error('The debugger has stopped but its call stack is not available yet.');
 			}
 		}
-		throw new Error('The app did not stop in time.');
-	} catch (error) {
+		signal?.throwIfAborted();
+		await session.customRequest('pause', { threadId });
+		try {
+			let top;
+			for (const end = Date.now() + settleMs; Date.now() < end && !top; ) {
+				await wait(50);
+				top = await stopped();
+			}
+			if (!top) throw new Error('The app did not stop in time.');
+			if (!ownsPause(getStop())) return userStop(top);
+			if (!top.loading) return { frameId: top.id, paused: true, resume };
+		} catch (error) {
+			await resume();
+			throw error;
+		}
 		await resume();
-		throw error;
 	}
+	throw new Error('The app is still loading. Try again when the screen is visible.');
 }
 
 async function evaluate(session, frameId, expression) {
@@ -107,7 +137,10 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 	let resumed = false;
 	try {
 		options.signal?.throwIfAborted();
-		if (resultNumber(await evaluate(session, frameId, loadedExpression())) !== 1) {
+		const state = async () => resultNumber(await evaluate(session, frameId, loadedExpression()));
+		let ready = await state();
+		if (ready === undefined) throw new Error('The debugger could not check the inspector. Wait until the app is ready and try again.');
+		if (ready === 0) {
 			options.signal?.throwIfAborted();
 			const dylib = await loadKit?.();
 			if (!dylib) {
@@ -115,9 +148,12 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 			}
 			options.signal?.throwIfAborted();
 			if (!resultNumber(await evaluate(session, frameId, dlopenExpression(dylib)))) {
-				throw new Error('The debugger could not load the inspector library into the app.');
+				throw new Error('The debugger could not load the inspector library. Restart the app before trying again.');
 			}
+			options.signal?.throwIfAborted();
+			ready = await state();
 		}
+		if (ready !== 1) throw new Error('The inspector did not finish initializing. Restart the app before trying again.');
 		options.signal?.throwIfAborted();
 		if (paused) {
 			// We stopped it at an arbitrary point: let the app read itself at a safe one.

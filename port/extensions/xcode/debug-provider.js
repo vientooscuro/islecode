@@ -45,7 +45,7 @@ function simulatorSessions(env) {
 				return {
 					onDidSendMessage(message) {
 						if (message.type !== 'event') return;
-						if (message.event === 'stopped') app.stop = { reason: message.body?.reason, threadId: message.body?.threadId };
+						if (message.event === 'stopped') app.stop = { reason: message.body?.reason, threadId: message.body?.threadId, description: message.body?.description };
 						if (message.event === 'continued' || message.event === 'terminated') app.stop = undefined;
 					},
 				};

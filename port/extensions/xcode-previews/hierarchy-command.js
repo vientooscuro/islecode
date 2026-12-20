@@ -53,8 +53,19 @@ async function inspect(context, api, signal, wait) {
 		signal.throwIfAborted();
 		let file;
 		if (session) {
+			// Restart reuses the session id. A pending prompt must not send a command
+			// (even continue) to the next process.
+			const pid = session.configuration?.pid;
+			const target = {
+				customRequest(command, args) {
+					if (session.configuration?.pid !== pid || !api.isSimulatorDebugSession(session)) {
+						throw new Error('The debug session has changed. Inspect the current app again.');
+					}
+					return session.customRequest(command, args);
+				},
+			};
 			const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Reading the view hierarchy...' }, () =>
-				dumpThroughDebugger(session, dir, {
+				dumpThroughDebugger(target, dir, {
 					signal,
 					getStop: () => api.simulatorStop?.(session),
 					loadKit: async () => {

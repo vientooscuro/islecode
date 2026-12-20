@@ -135,6 +135,31 @@ test('deactivation during the inspector prompt resumes the interrupted app witho
 	}
 });
 
+test('a simulator restart during the load prompt receives no commands from the previous inspection', async () => {
+	reset();
+	const debug: any = vscode.debug;
+	const calls: string[] = [];
+	const session = debug.activeDebugSession = {
+		type: 'lldb-dap', configuration: { pid: 123 },
+		async customRequest(command: string) {
+			calls.push(command);
+			if (command === 'threads' && !calls.includes('pause')) throw new Error('notStopped');
+			if (command === 'threads') return { threads: [{ id: 1, name: 'Thread 1' }] };
+			if (command === 'stackTrace') return { stackFrames: [{ id: 77 }] };
+			if (command === 'evaluate') return { result: '(int) $0 = 0' };
+		},
+	};
+	state.answer = () => { session.configuration.pid = 456; return Promise.resolve(undefined); };
+	try {
+		await hierarchy.run({}, { requireTrust: () => true, isSimulatorDebugSession: () => true });
+		expect(calls.filter(command => command === 'evaluate')).toHaveLength(1);
+		expect(calls).not.toContain('continue');
+	} finally {
+		state.answer = undefined;
+		delete debug.activeDebugSession;
+	}
+});
+
 test('deactivation closes hierarchy panels and waits for their private folders to go away', async () => {
 	reset();
 	const debug: any = vscode.debug;

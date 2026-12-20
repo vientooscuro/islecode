@@ -70,12 +70,79 @@ test('a paused app is evaluated on the main thread and left paused', async () =>
 });
 
 test('a running app is paused only to load the kit and ask; the dump runs after it continues', async () => {
-	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '(int) $2 = 1'], false);
+	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '(int) $2 = 1', '(int) $3 = 1'], false);
 	const waited: string[] = [];
 	const result = await dumpThroughDebugger(session, '/tmp/rsh-2', { loadKit: async () => '/s/kit.dylib', wait: async () => {}, waitForFile: async (file: string) => (waited.push(file), file) });
 	expect(result.file).toBe('/tmp/rsh-2/hierarchy.json');
 	expect(waited).toEqual(['/tmp/rsh-2/hierarchy.json']);
 	expect(session.calls.filter(call => call === 'pause' || call === 'continue')).toEqual(['pause', 'continue']);
+});
+
+test('a launch pause in dyld is resumed before evaluating anything in the app', async () => {
+	const fake = fakeSession(['(int) $0 = 1', '(int) $1 = 1'], false);
+	const request = fake.customRequest.bind(fake);
+	let starting = true;
+	fake.customRequest = async (command: string, args: any) => {
+		const reply = await request(command, args);
+		if (command === 'stackTrace') {
+			const stackFrames = (starting ? ['mach_o::Header::dylibInfo', 'dyld4::JustInTimeLoader::loadDependents'] :
+				['mach_msg2_trap', 'UIApplicationMain', 'start_sim', 'start']).map((name, id) => ({ name, id }));
+			starting = false;
+			return { stackFrames };
+		}
+		return reply;
+	};
+	const result = await dumpThroughDebugger(fake, '/tmp/rsh-ready', { wait: async () => {}, waitForFile: async (path: string) => path });
+	expect(result.file).toBe('/tmp/rsh-ready/hierarchy.json');
+	expect(fake.calls.filter(call => ['pause', 'continue', 'evaluate'].includes(call))).toEqual(['pause', 'continue', 'pause', 'evaluate', 'evaluate', 'continue']);
+});
+
+test('a manual simulator pause remains stopped after the inspector reads it', async () => {
+	const fake = fakeSession(['(int) $0 = 1', '(const char *) $1 = "/tmp/rsh-pause/hierarchy.json"'], true);
+	const getStop = () => ({ reason: 'exception', description: 'signal SIGSTOP' });
+	expect(await dumpThroughDebugger(fake, '/tmp/rsh-pause', { getStop })).toEqual({ file: '/tmp/rsh-pause/hierarchy.json' });
+	expect(fake.calls).not.toContain('continue');
+});
+
+test('a user breakpoint reached between loader checks becomes the paused inspection target', async () => {
+	const fake = fakeSession(['(int) $0 = 1', '(const char *) $1 = "/tmp/rsh-launch/hierarchy.json"'], false);
+	const request = fake.customRequest.bind(fake);
+	let breakpoint = false;
+	fake.customRequest = async (command: string, args: any) => {
+		if (command === 'continue') { fake.calls.push(command); breakpoint = true; return {}; }
+		const reply = await request(command, args);
+		if (command === 'stackTrace') return { stackFrames: [{ id: 77, name: breakpoint ? 'viewDidAppear' : 'dyld4::Loader::load' }] };
+		return reply;
+	};
+	const getStop = () => breakpoint ? { reason: 'breakpoint' } : undefined;
+	expect(await dumpThroughDebugger(fake, '/tmp/rsh-launch', { getStop, wait: async () => {} })).toEqual({ file: '/tmp/rsh-launch/hierarchy.json' });
+	expect(fake.calls.filter(call => call === 'pause' || call === 'continue')).toEqual(['pause', 'continue']);
+});
+
+test('a loader breakpoint and an unexpected signal are never resumed by hierarchy inspection', async () => {
+	const session = fakeSession([], true);
+	const request = session.customRequest.bind(session);
+	session.customRequest = async (command: string, args: any) => command === 'stackTrace'
+		? { stackFrames: [{ id: 1, name: 'dyld4::Loader::runInitializers' }] } : request(command, args);
+	await expect(dumpThroughDebugger(session, '/tmp/rsh-wait')).rejects.toThrow(/initializ|load/i);
+	expect(session.calls).not.toContain('continue');
+	expect(session.calls).not.toContain('evaluate');
+	const crashed = fakeSession([], false);
+	const getStop = () => crashed.calls.includes('pause') ? { reason: 'exception', description: 'signal SIGABRT' } : undefined;
+	await expect(dumpThroughDebugger(crashed, '/tmp/rsh-signal', { getStop, wait: async () => {} })).rejects.toThrow(/signal|exception/i);
+	expect(crashed.calls).not.toContain('continue');
+	expect(crashed.calls).not.toContain('evaluate');
+});
+
+test('an interrupted or partially loaded kit does not receive a request even when its symbols are visible', async () => {
+	for (const answers of [['(int) $0 = -1'], ['(int) $0 = 0', '(void *) $1 = 0x01020304', '(int) $2 = -1'], ['error: Expression execution was interrupted']]) {
+		const session = fakeSession([...answers], false);
+		const load: number[] = [];
+		await expect(dumpThroughDebugger(session, '/tmp/rsh-not-ready', { loadKit: async () => { load.push(1); return '/s/kit.dylib'; }, wait: async () => {} })).rejects.toThrow(/inspector|restart/i);
+		expect(load.length).toBe(answers.length === 3 ? 1 : 0);
+		expect(session.calls.filter(call => call === 'evaluate').length).toBe(answers.length);
+		expect(session.calls.at(-1)).toBe('continue');
+	}
 });
 
 test('declining the library leaves the app as it was', async () => {
