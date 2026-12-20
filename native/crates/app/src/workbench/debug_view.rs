@@ -699,6 +699,9 @@ impl Workbench {
             self.fetch_children(session, reference, window, cx);
         }
         self.index_variables();
+        if !expanded {
+            self.load_expanded_variables(window, cx);
+        }
         self.debug_view.selected = Some(key.to_owned());
         cx.notify();
     }
@@ -1466,11 +1469,23 @@ mod tests {
         click("isle-locals", cx);
         workbench.update(cx, |workbench, cx| {
             assert!(!workbench.debug_views().iter().any(|(id, _)| *id == VARIABLES_VIEW));
+            workbench.edit_variable_filter(|input| input.set_value("HELLO".into()), cx);
             workbench.close_debug_console(cx);
             assert!(workbench.debug_views().iter().any(|(id, _)| *id == VARIABLES_VIEW));
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let counter = cx.debug_bounds("scope/Locals/counter").expect("a hidden split filter must not hide sidebar variables");
+        assert!(counter.top() < cx.debug_bounds("scope/Locals/app").unwrap().top());
+        assert!(cx.debug_bounds("scope/Locals/app/message").is_some());
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_debug_console(false, window, cx));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("scope/Locals/counter").is_none(), "the split retains its filter");
+        workbench.update(cx, |workbench, cx| {
             workbench.move_view_to_container(super::super::debug_commands::REPL_VIEW_ID, DEBUG_CONTAINER, cx);
             assert!(!workbench.xcode_can_split(), "respect a custom placement of the console");
         });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("scope/Locals/counter").is_some());
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.

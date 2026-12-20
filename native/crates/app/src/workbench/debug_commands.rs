@@ -309,11 +309,11 @@ impl Workbench {
         if let Some(session) = self.debug.session_mut(session_id) {
             session.continue_threads(if all_threads { None } else { Some(thread) });
         }
-        self.debug.focus.frame = None;
-        self.debug.scopes.clear();
-        self.debug.children.clear();
-        self.debug_view.variables.clear_rows();
-        self.update_debug_inline_values(cx);
+        if self.debug.focus.session.as_deref() == Some(session_id) && (all_threads || self.debug.focus.thread == Some(thread)) {
+            self.debug.focus.frame = None;
+            self.clear_debug_variables();
+            self.update_debug_inline_values(cx);
+        }
         cx.notify();
         Outcome::Pending(reply)
     }

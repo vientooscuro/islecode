@@ -23,6 +23,8 @@ use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
 mod symbolic;
+#[cfg(test)]
+mod variable_refresh_tests;
 
 type Reply = oneshot::Receiver<Result<Value, Value>>;
 
@@ -238,6 +240,11 @@ pub(super) async fn evaluate_lazy(this: &WeakEntity<Workbench>, cx: &mut AsyncWi
     if let Some([resolved]) = body["variables"].as_array().map(Vec::as_slice) {
         variable.adopt_lazy(resolved);
     }
+}
+
+// A lazy value requires a second request. Do not dereference a handle returned for an older stop.
+pub(super) fn current_variables(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, revision: u64) -> bool {
+    on_workbench(this, cx, |wb, _, _| wb.debug_view.variables.revision == revision).unwrap_or(false)
 }
 
 /// An async step on the workbench; a closed window ends the flow.
@@ -616,7 +623,15 @@ impl Workbench {
                 }
                 cx.notify();
             }
-            "invalidated" => self.refresh_focus(window, cx),
+            "invalidated" => {
+                let focus = &self.debug.focus;
+                if focus.session.as_deref() == Some(session_id)
+                    && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))
+                    && body["stackFrameId"].as_i64().is_none_or(|frame| focus.frame == Some(frame))
+                {
+                    self.invalidate_debug_variables(window, cx);
+                }
+            }
             "memory" => self.debug_memory_session_changed(session_id, body["memoryReference"].as_str()),
             "exited" | "progressStart" | "progressUpdate" | "progressEnd" | "process" | "module" => {}
             _ => {
@@ -1019,9 +1034,7 @@ impl Workbench {
         if self.debug.focus.session.as_deref() == Some(session_id) && thread_id.is_none_or(|id| Some(id) == self.debug.focus.thread) {
             self.debug.focus.frame = None;
             self.close_exception_widget(cx);
-            self.debug.scopes.clear();
-            self.debug.children.clear();
-            self.debug_view.variables.clear_rows();
+            self.clear_debug_variables();
             self.send_stack_frame_focus();
             self.update_debug_inline_values(cx);
         }
@@ -1043,9 +1056,7 @@ impl Workbench {
             self.update_breakpoints_hint(cx);
         }
         self.send_stack_frame_focus();
-        self.debug.scopes.clear();
-        self.debug.children.clear();
-        self.debug_view.variables.clear_rows();
+        self.clear_debug_variables();
         // The Variables view draws the scopes it showed until the new frame's come back unless it draws again now.
         cx.notify();
         self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.xcode_session() || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
@@ -1102,6 +1113,27 @@ impl Workbench {
         }
     }
 
+    /// The adapter may reuse a variablesReference on the next stop, even in the same frame.
+    pub(super) fn clear_debug_variables(&mut self) {
+        use super::debug_view::Editing;
+        self.debug.scopes.clear();
+        self.debug.children.clear();
+        self.debug.watch_values.clear();
+        self.debug_view.variables.clear_rows();
+        self.debug_view.menu_variable = None;
+        if matches!(self.debug_view.editing, Some(Editing::WatchValue(_) | Editing::Variable { .. })) {
+            self.debug_view.editing = None;
+            self.debug_view.edit_error = None;
+        }
+    }
+
+    /// debugSession.ts onDidInvalidated and addReplExpression both invalidate the frame's handles.
+    pub(super) fn invalidate_debug_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_debug_variables();
+        self.refresh_focus(window, cx);
+        cx.notify();
+    }
+
     /// The focused frame's scopes and the watch expressions, evaluated again (variablesView.ts and
     /// watchExpressionsView.ts on focus change).
     pub(crate) fn refresh_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1112,48 +1144,46 @@ impl Workbench {
         };
         let revision = self.debug_view.variables.revision;
         let scopes = self.dap_request(&session_id, "scopes", json!({ "frameId": frame_id }));
-        let watches: Vec<(String, Reply)> = self
-            .debug
-            .model
-            .watch_expressions
-            .clone()
-            .into_iter()
-            .map(|expression| (expression.id, self.dap_request(&session_id, "evaluate", json!({ "expression": expression.name, "frameId": frame_id, "context": "watch" }))))
-            .collect();
         cx.spawn_in(window, async move |this, cx| {
             let scopes = answer(scopes).await.unwrap_or_default();
             let scopes: Vec<Variable> = scopes["scopes"].as_array().into_iter().flatten().map(Variable::from_dap).collect();
-            // variablesView.ts expands the first scope that is not expensive.
-            let first = scopes.iter().find(|scope| !scope.expensive).map(|scope| (format!("scope/{}", scope.name), scope.variables_reference));
             let _ = on_workbench(&this, cx, |workbench, window, cx| {
                 if revision != workbench.debug_view.variables.revision {
                     return;
                 }
                 workbench.debug.scopes = scopes;
-                if let Some((key, reference)) = first
-                    && workbench.row_expanded(&key, workbench.debug_view.expand_first_scope)
-                {
-                    workbench.fetch_children(&session_id, reference, window, cx);
-                }
+                workbench.load_expanded_variables(window, cx);
                 cx.notify();
             });
-            for (id, reply) in watches {
-                let mut value = evaluation_result(String::new(), answer(reply).await);
-                // debugModel.ts `evaluateExpression` without `keepLazyVars`.
-                if value.is_lazy() {
-                    evaluate_lazy(&this, cx, &session_id, &mut value).await;
-                }
-                let _ = on_workbench(&this, cx, |workbench, _, cx| {
-                    if revision != workbench.debug_view.variables.revision {
-                        return;
-                    }
-                    let Some(name) = workbench.debug.model.watch_expressions.iter().find(|expression| expression.id == id).map(|expression| expression.name.clone()) else { return };
-                    workbench.debug.watch_values.insert(id, Variable { name, ..value });
-                    cx.notify();
-                });
-            }
         })
         .detach();
+        let watches = self.debug.model.watch_expressions.clone();
+        self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
+        for watch in watches {
+            let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
+            let session_id = session_id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let mut value = evaluation_result(watch.name, answer(reply).await);
+                // debugModel.ts `evaluateExpression` without `keepLazyVars`.
+                if value.is_lazy() && current_variables(&this, cx, revision) {
+                    evaluate_lazy(&this, cx, &session_id, &mut value).await;
+                }
+                let _ = on_workbench(&this, cx, |workbench, window, cx| {
+                    if revision != workbench.debug_view.variables.revision
+                        || !workbench.debug.model.watch_expressions.iter().any(|expression| expression.id == watch.id && expression.name == value.name)
+                    {
+                        return;
+                    }
+                    let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
+                    workbench.debug.watch_values.insert(watch.id, value);
+                    if expanded {
+                        workbench.load_expanded_variables(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// `Variable.getChildren`: the `variables` request of a row, cached until the focus moves.
@@ -1168,6 +1198,7 @@ impl Workbench {
 
     /// debugViewModel.ts `updateViews`: the shown rows and watch values fetched again, each keeping its rows until the reply.
     pub(crate) fn update_debug_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.advance_revision();
         let shown: Vec<(String, i64)> = self.debug.children.keys().cloned().collect();
         for (session_id, reference) in shown {
             self.request_children(&session_id, reference, window, cx);
@@ -1186,6 +1217,9 @@ impl Workbench {
             let mut variables: Vec<Variable> = body["variables"].as_array().into_iter().flatten().map(Variable::from_dap).collect();
             if auto_expand_lazy {
                 for variable in variables.iter_mut().filter(|variable| variable.is_lazy()) {
+                    if !current_variables(&this, cx, revision) {
+                        return;
+                    }
                     evaluate_lazy(&this, cx, &session_id, variable).await;
                 }
             }
@@ -1196,6 +1230,7 @@ impl Workbench {
                 workbench.debug.children.insert(key, variables);
                 workbench.index_variables();
                 workbench.visualize_children(&session_id, reference, window, cx);
+                workbench.load_expanded_variables(window, cx);
                 cx.notify();
             });
         })
@@ -1219,6 +1254,9 @@ impl Workbench {
         let Some(mut variable) = self.debug.children.get(&children_key).and_then(|children| children.iter().find(|child| child.name == name)).cloned() else { return };
         let (session_id, key) = (session_id.to_owned(), key.to_owned());
         cx.spawn_in(window, async move |this, cx| {
+            if !current_variables(&this, cx, revision) {
+                return;
+            }
             evaluate_lazy(&this, cx, &session_id, &mut variable).await;
             let _ = on_workbench(&this, cx, |workbench, window, cx| {
                 if revision != workbench.debug_view.variables.revision {
@@ -1567,10 +1605,8 @@ impl Workbench {
         if self.debug.focus.session.as_deref() == Some(session_id) {
             self.debug.focus = self.debug.focus_target(None, None);
             self.close_exception_widget(cx);
-            self.debug.scopes.clear();
-            self.debug.children.clear();
-            self.debug_view.variables.clear_rows();
-            self.debug.watch_values.clear();
+            self.clear_debug_variables();
+            self.refresh_focus(window, cx);
             let dto = self.debug.focused_session().map(|session| self.debug.session_dto(session));
             self.host.send("ExtHostDebugService", "$acceptDebugSessionActiveChanged", vec![dto.unwrap_or(Value::Null)]);
             self.send_stack_frame_focus();
