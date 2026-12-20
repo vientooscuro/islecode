@@ -83,6 +83,7 @@ class Project {
 			throw new Error('The project has no root object');
 		}
 		this.root = root;
+		this.rootId = value.rootObject;
 		this.dir = root.projectDirPath ? projectPath(root.projectDirPath, path.dirname(xcodeprojPath)) : path.dirname(xcodeprojPath);
 		this.mainGroup = root.mainGroup;
 		this.paths = new Map();
@@ -239,6 +240,16 @@ class Project {
 			}
 			rest.push(posix.basename(current));
 		}
+	}
+
+	/** The build configurations of the project (`ownerId` omitted) or of a target: name, stored settings, and the path of its xcconfig. */
+	configurations(ownerId = this.rootId) {
+		const list = this.objects[this.objects[ownerId]?.buildConfigurationList];
+		return (list?.buildConfigurations ?? []).map(id => this.objects[id]).filter(Boolean).map(config => ({
+			name: config.name,
+			settings: config.buildSettings ?? {},
+			xcconfig: config.baseConfigurationReference ? this.paths.get(config.baseConfigurationReference) : undefined,
+		}));
 	}
 
 	get packages() {
