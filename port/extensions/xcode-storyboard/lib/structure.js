@@ -9,6 +9,7 @@ const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { buttonGroup } = require('./button-groups');
+const { memberships, structuralMask } = require('./variations');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -250,6 +251,47 @@ function removeMany(doc, elements) {
 	return edits;
 }
 
+function externalConstraints(doc, target, ids) {
+	return [...doc.constraints.values()].filter(c => !isInside(c.el, target) && (ids.has(c.first) || ids.has(c.second)));
+}
+
+// A constraint can be referenced both by its owner's Installed masks and by outlets elsewhere.
+// Batch removals so the last two references in one container remove that container just once.
+function removeReferences(doc, constraints, { gone = new Set(), target, moving } = {}) {
+	const doomed = [];
+	const owners = new Set();
+	for (const constraint of constraints) {
+		doomed.push(constraint.el);
+		owners.add(constraint.el.parent.parent);
+		gone.add(constraint.id);
+	}
+	for (const owner of owners) {
+		for (const { items } of memberships(owner, 'constraints', gone)) doomed.push(...items);
+	}
+	if (target?.parent?.name === 'subviews') {
+		for (const { items } of memberships(target.parent.parent, 'subviews', gone)) doomed.push(...items);
+	}
+	for (const connection of doc.connections.values()) {
+		if (target && isInside(connection.el, target)) continue;
+		if (gone.has(connection.destination)) {
+			if (moving && isInside(connection.el, moving)) throw new Error('Remove the outlet to the external constraint before moving this view.');
+			doomed.push(connection.el);
+		} else if (['popoverAnchorView', 'popoverAnchorBarButtonItem'].some(key => gone.has(attr(connection.el, key)))) {
+			throw new Error('Change the popover anchor in Connections before deleting this object.');
+		}
+	}
+	return removeMany(doc, doomed);
+}
+
+function removeConstraint(doc, id) {
+	const constraint = need(doc.constraints.get(id), 'The constraint is gone.');
+	if (doc.objects.has(id) || doc.connections.has(id) ||
+		[...doc.objects.values()].some(entry => entry.constraints.some(c => c.id === id && c !== constraint))) {
+		throw new Error('The constraint identifier is ambiguous.');
+	}
+	return removeReferences(doc, [constraint]);
+}
+
 /** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
@@ -260,37 +302,7 @@ function deleteObject(doc, id) {
 		throw new Error('This object cannot be deleted here.');
 	}
 	const gone = idsUnder(target);
-	const doomed = [target];
-	const owners = new Set(entry.parent ? [entry.parent.el] : []);
-	for (const constraint of doc.constraints.values()) {
-		if (isInside(constraint.el, target)) {
-			continue;
-		}
-		if (gone.has(constraint.first) || gone.has(constraint.second)) {
-			doomed.push(constraint.el);
-			owners.add(constraint.owner.el);
-			if (constraint.id) gone.add(constraint.id);
-		}
-	}
-	for (const parent of owners) {
-		for (const variation of xml.childrenNamed(parent, 'variation')) {
-			for (const mask of xml.childrenNamed(variation, 'mask')) {
-				if (!['subviews', 'constraints'].includes(attr(mask, 'key'))) continue;
-				for (const item of xml.elements(mask)) {
-					if (['include', 'exclude'].includes(item.name) && gone.has(attr(item, 'reference'))) doomed.push(item);
-				}
-			}
-		}
-	}
-	for (const connection of doc.connections.values()) {
-		if (isInside(connection.el, target)) continue;
-		if (gone.has(connection.destination)) {
-			doomed.push(connection.el);
-		} else if (['popoverAnchorView', 'popoverAnchorBarButtonItem'].some(key => gone.has(attr(connection.el, key)))) {
-			throw new Error('Change the popover anchor in Connections before deleting this object.');
-		}
-	}
-	const edits = removeMany(doc, doomed.filter(el => el !== target));
+	const edits = removeReferences(doc, externalConstraints(doc, target, gone), { gone, target });
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
 	if (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped) edits.push(...removeMany(doc, [target]));
@@ -305,7 +317,7 @@ function deleteObject(doc, id) {
 function cloneText(doc, el, offset) {
 	const slice = doc.text.slice(el.s, el.e);
 	const sub = openDocumentLike(slice);
-	const used = new Set(doc.ids);
+	const nextId = idFactory(doc);
 	const map = new Map();
 	const walk = [sub.root];
 	while (walk.length) {
@@ -313,7 +325,8 @@ function cloneText(doc, el, offset) {
 		if (current.name === 'containerView') throw new Error('A container view needs its own embedded scene. Add a new container view.');
 		const id = attr(current, 'id');
 		if (id !== undefined) {
-			map.set(id, newId(used));
+			if (map.has(id)) throw new Error('The view contains duplicate identifiers.');
+			map.set(id, nextId());
 		}
 		walk.push(...xml.elements(current));
 	}
@@ -339,13 +352,27 @@ function cloneText(doc, el, offset) {
 		edits.push({ start: frame.el.attrs.find(a => a.n === 'x').vs, end: frame.el.attrs.find(a => a.n === 'x').ve, text: ibNumber(frame.x + offset) });
 		edits.push({ start: frame.el.attrs.find(a => a.n === 'y').vs, end: frame.el.attrs.find(a => a.n === 'y').ve, text: ibNumber(frame.y + offset) });
 	}
-	return xml.applyEdits(slice, edits.filter((edit, index, list) => list.findIndex(other => other.start === edit.start && other.end === edit.end) === index));
+	const text = xml.applyEdits(slice, edits.filter((edit, index, list) => list.findIndex(other => other.start === edit.start && other.end === edit.end) === index));
+	return { id: map.get(attr(el, 'id')), text };
 }
 
 function openDocumentLike(slice) {
 	const parsed = xml.parse(slice);
 	return { text: slice, root: parsed.root, xml: parsed };
 }
+
+function subviewMasks(doc, holder, ids) {
+	const selected = new Set(ids);
+	if (selected.size !== ids.length || ids.some(id => doc.duplicates?.includes(id) || doc.constraints.has(id) || doc.connections.has(id))) {
+		throw new Error('The view identifier is ambiguous.');
+	}
+	return holder.name === 'subviews' ? memberships(holder.parent, 'subviews', selected) : [];
+}
+
+const maskItem = (item, id = attr(item, 'reference')) => ({ name: item.name, attrs: [['reference', id]] });
+const maskSpec = group => ({ name: 'mask', attrs: [['key', 'subviews']], kids: group.items.map(item => maskItem(item)) });
+const variationSpec = group => ({ name: 'variation', attrs: [['key', group.key]], kids: [maskSpec(group)] });
+const detachMasks = (doc, groups) => groups.flatMap(group => group.items.flatMap(item => xml.removeElement(doc.xml, item)));
 
 function duplicate(doc, id) {
 	const entry = viewEntry(doc, id);
@@ -355,8 +382,13 @@ function duplicate(doc, id) {
 	const siblings = xml.elements(entry.el.parent);
 	const index = siblings.indexOf(entry.el);
 	const indent = xml.indentOf(doc.text, entry.el) ?? '';
-	const text = indent + cloneText(doc, entry.el, 10);
-	return xml.insertChild(doc.xml, entry.el.parent, text, index + 1);
+	const groups = subviewMasks(doc, entry.el.parent, [id]);
+	const copy = cloneText(doc, entry.el, 10);
+	const edits = xml.insertChild(doc.xml, entry.el.parent, indent + copy.text, index + 1);
+	for (const { mask, items } of groups) {
+		edits.push(...insertSpec(doc, mask, maskItem(items[0], copy.id), xml.elements(mask).indexOf(items[0]) + 1));
+	}
+	return edits;
 }
 
 /** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
@@ -411,6 +443,7 @@ function embed(doc, ids, kind) {
 	if (holder.name !== 'subviews' || entries.some(entry => entry.el.parent !== holder)) {
 		throw new Error('The views must share one parent.');
 	}
+	const groups = subviewMasks(doc, holder, ids);
 	const siblings = xml.elements(holder);
 	entries.sort((a, b) => siblings.indexOf(a.el) - siblings.indexOf(b.el));
 	const box = boundsOf(doc, entries);
@@ -434,12 +467,36 @@ function embed(doc, ids, kind) {
 		return xml.applyEdits(text, edits);
 	});
 	const dedent = text => text.split('\n').map((line, index) => (index > 0 && line.startsWith(indent) ? line.slice(indent.length) : line)).join('\n');
-	const stack = xml.render({ name: spec.name, attrs: spec.attrs, kids: [...spec.kids, { name: 'subviews', kids: inner.map(dedent) }] }, indent, xml.eolOf(doc.text));
-	const edits = [{ start: entries[0].el.s - indent.length, end: entries[0].el.e, text: stack }];
+	const stack = xml.render({ name: spec.name, attrs: spec.attrs, kids: [...spec.kids, { name: 'subviews', kids: inner.map(dedent) }, ...groups.map(variationSpec)] }, indent, xml.eolOf(doc.text));
+	const edits = [{ start: entries[0].el.s - indent.length, end: entries[0].el.e, text: stack }, ...detachMasks(doc, groups)];
 	for (const entry of entries.slice(1)) {
 		edits.push(...xml.removeElement(doc.xml, entry.el));
 	}
 	return edits;
+}
+
+function insertMoved(doc, parent, entry, index, groups) {
+	if (memberships(parent.el, 'subviews', new Set([entry.id])).length) {
+		throw new Error('The destination already has an Installed mask for this view.');
+	}
+	const text = doc.text.slice(entry.el.s, entry.el.e);
+	const edits = [];
+	const fresh = [];
+	for (const group of groups) {
+		const { variation, mask } = structuralMask(parent.el, 'subviews', entry.id, group.key);
+		if (mask) edits.push(...insertSpec(doc, mask, maskItem(group.items[0])));
+		else if (variation) edits.push(...insertSpec(doc, variation, maskSpec(group)));
+		else fresh.push(variationSpec(group));
+	}
+	if (!fresh.length) return [...edits, ...insertSubview(doc, parent, text, index)];
+	const holder = child(parent.el, 'subviews');
+	const indent = (xml.indentOf(doc.text, parent.el) ?? '') + '    ';
+	const eol = xml.eolOf(doc.text);
+	// A self-closing destination needs one replacement for the subviews and all new variations.
+	if (!holder) fresh.unshift({ name: 'subviews', kids: [text] });
+	const rendered = fresh.map(spec => xml.render(spec, indent, eol)).join(eol);
+	if (!holder) return [...edits, ...before(doc, parent.el, rendered, BEFORE_SUBVIEWS)];
+	return [...edits, ...insertSubview(doc, parent, text, index), { start: holder.e, end: holder.e, text: eol + rendered }];
 }
 
 /** Moves a view into another view's subviews (at the end), dropping the constraints that tied it to its old place. */
@@ -451,19 +508,27 @@ function moveTo(doc, id, parentId, index) {
 	if (isInside(parent.el, entry.el)) {
 		throw new Error('A view cannot go inside itself.');
 	}
+	if (entry.scene !== parent.scene) throw new Error('Move views within the same scene.');
+	const holder = entry.el.parent;
+	if (holder.parent === parent.el) {
+		const siblings = xml.elements(holder);
+		const from = siblings.indexOf(entry.el);
+		const to = Math.min(index ?? siblings.length - 1, siblings.length - 1);
+		if (to === from) return [];
+		const text = (xml.indentOf(doc.text, entry.el) ?? '') + doc.text.slice(entry.el.s, entry.el.e);
+		return [...xml.removeElement(doc.xml, entry.el), ...insertSpec(doc, holder, text, to > from ? to + 1 : to)];
+	}
+	const groups = subviewMasks(doc, holder, [id]);
 	const gone = idsUnder(entry.el);
 	if (repeated(parent) && Array.from(gone).some(item => doc.objects.get(item)?.tag === 'containerView')) {
 		throw new Error('An embedded scene cannot be repeated inside a reusable cell.');
 	}
-	const doomed = [];
-	for (const constraint of doc.constraints.values()) {
-		if (!isInside(constraint.el, entry.el) && (gone.has(constraint.first) || gone.has(constraint.second))) {
-			doomed.push(constraint.el);
-		}
-	}
-	const indent = '';
-	const text = doc.text.slice(entry.el.s, entry.el.e);
-	return [...removeMany(doc, doomed), ...xml.removeElement(doc.xml, entry.el), ...insertSubview(doc, parent, text.replace(/^/, indent), index)];
+	const dropped = externalConstraints(doc, entry.el, gone);
+	return [
+		...removeReferences(doc, dropped, { moving: entry.el }),
+		...detachMasks(doc, groups), ...xml.removeElement(doc.xml, entry.el),
+		...insertMoved(doc, parent, entry, index, groups),
+	];
 }
 
 /** Wraps a scene's controller in a navigation controller: a new scene to its left with a root view controller segue. */
@@ -625,4 +690,4 @@ function addConstraint(doc, spec) {
 	return { edits };
 }
 
-module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };
+module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };

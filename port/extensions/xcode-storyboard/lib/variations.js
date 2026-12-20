@@ -67,8 +67,12 @@ function placement(target) {
 	const owner = target.owner ?? target.parent;
 	const collection = target.owner ? 'constraints' : 'subviews';
 	const container = target.el.parent;
-	if (!owner || !target.id || container?.name !== collection || container.parent !== owner.el) return;
-	return { owner: owner.el, collection, reference: target.id, base: target.isActive !== false };
+	if (!owner || !target.id || container?.name !== collection) return;
+	// An anonymous collection cell content view is flattened by the object index, but owns its XML masks.
+	const host = container.parent;
+	if (host !== owner.el && !(owner.tag === 'collectionViewCell' && host?.parent === owner.el &&
+		host.name === 'view' && attr(host, 'key') === 'contentView')) return;
+	return { owner: host, collection, reference: target.id, base: target.isActive !== false };
 }
 
 function maskFor(place, key, strict = false) {
@@ -76,6 +80,34 @@ function maskFor(place, key, strict = false) {
 	const mask = variation && indexed(variation, 'mask', place.collection, strict);
 	const item = mask && indexed(mask, 'reference', place.reference, strict);
 	return { variation, mask, item };
+}
+
+function structuralMask(owner, collection, reference, key) {
+	return maskFor({ owner, collection, reference }, storedKey(key), true);
+}
+
+// Structural edits must also preserve the default mask and traits not offered by the picker.
+// Group references per mask so embedding several siblings never produces duplicate variations.
+function memberships(owner, collection, ids) {
+	const result = [];
+	for (const variation of xml.childrenNamed(owner, 'variation')) {
+		const key = attr(variation, 'key');
+		for (const mask of xml.childrenNamed(variation, 'mask')) {
+			if (attr(mask, 'key') !== collection) continue;
+			const items = [];
+			for (const item of xml.elements(mask)) {
+				const reference = attr(item, 'reference');
+				if (!ids.has(reference)) continue;
+				if (!key || structuralMask(owner, collection, reference, key).item !== item ||
+					item.attrs.some(a => a.n !== 'reference') || item.kids.length) {
+					throw new Error('Check the Installed mask in the text editor before changing this object.');
+				}
+				items.push(item);
+			}
+			if (items.length) result.push({ key, mask, items });
+		}
+	}
+	return result;
 }
 
 function installed(place, keys) {
@@ -250,4 +282,4 @@ function removeVariation(doc, id, key, fieldId) {
 	return removeOverride(doc, editTarget(doc, id, key, fieldId));
 }
 
-module.exports = { variationKeys, isVariationKey, variationFields, setVariation, removeVariation, effectiveEntry, effectiveConstraint };
+module.exports = { variationKeys, isVariationKey, variationFields, setVariation, removeVariation, effectiveEntry, effectiveConstraint, memberships, structuralMask };
