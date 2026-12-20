@@ -5,6 +5,23 @@ const { pick, productIcon, stillCurrent } = require('./picker');
 const { insideWorkspace } = require('./safe');
 const { productTypeLabel } = require('./pbxproj');
 const xcscheme = require('./xcscheme');
+const { folders, allProjects } = require('../project-edit');
+
+async function localProjects(env, current, containers = env.containers) {
+	const roots = folders();
+	const cache = require('../tree').projects(env);
+	const local = [];
+	for (const container of containers) {
+		if (!current()) return [];
+		if (container.kind === 'project' || await insideWorkspace(path.join(container.path, 'contents.xcworkspacedata'), roots)) local.push(container);
+	}
+	return allProjects({ containers: local, projects: {
+		async get(file) {
+			if (current() && await insideWorkspace(path.join(file, 'project.pbxproj'), roots)) return cache.get(file);
+			return {};
+		},
+	} });
+}
 
 function primaryTarget(text) {
 	const xml = text.replace(/<!--[\s\S]*?-->/g, '');
@@ -19,9 +36,8 @@ function primaryTarget(text) {
 // A BlueprintIdentifier belongs to its project, not to the workspace.
 async function products(env, schemes, current) {
 	const { container } = env;
-	const { allProjects, folders } = require('../project-edit');
 	const { schemeFiles } = require('../targets');
-	const projects = await allProjects({ containers: [container], projects: require('../tree').projects(env) });
+	const projects = await localProjects(env, current, [container]);
 	const roots = folders();
 	const files = new Map();
 	const names = new Set(schemes);
@@ -32,15 +48,17 @@ async function products(env, schemes, current) {
 		for (const file of await schemeFiles(owner, names).catch(() => [])) {
 			const name = path.basename(file.path, '.xcscheme');
 			if (!file.text || files.get(name)?.owner === container) continue;
-			const id = primaryTarget(file.text);
-			files.set(name, { id, owner });
+			const prior = files.get(name);
+			// A user scheme supersedes a shared one in the same project. An
+			// ambiguous name across projects must not inherit the last one's icon.
+			files.set(name, prior && prior.owner !== owner ? { ambiguous: true } : { id: primaryTarget(file.text), owner });
 		}
 	}
 	const result = new Map();
 	const icons = new Map();
 	for (const name of schemes) {
 		const ref = files.get(name);
-		const owners = ref?.owner?.targets ? [ref.owner] : projects;
+		const owners = ref?.ambiguous ? [] : ref?.owner?.targets ? [ref.owner] : projects;
 		const matches = owners.flatMap(project => project.targets.filter(t => ref?.id ? t.id === ref.id : t.name === name).map(target => ({ project, target })));
 		const { project, target } = matches.length === 1 ? matches[0] : {};
 		const icon = productIcon(target?.productType);
@@ -76,4 +94,4 @@ async function choose(env, schemes, active, signal, commands = false) {
 	return choice.scheme;
 }
 
-module.exports = { choose, products };
+module.exports = { choose, products, localProjects };

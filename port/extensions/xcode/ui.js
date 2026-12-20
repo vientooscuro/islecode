@@ -78,14 +78,37 @@ async function saveChoices(env, choices) {
 	}));
 }
 
+// Restore only the selected product. Read project metadata asynchronously
+// and never run xcodebuild just to fill in the toolbar.
+async function restoreProduct(env, scheme) {
+	const current = stillCurrent(env);
+	const request = env.loadingProduct = { scheme, current };
+	try {
+		const products = await require('./lib/scheme-picker').products(env, [scheme], current);
+		if (!current() || env.loadingProduct !== request || currentSelection(env).scheme !== scheme) return;
+		if (env.productContainer === env.container.path && env.schemeProducts?.has(scheme)) return;
+		env.productContainer = env.container.path;
+		env.schemeProducts = products;
+		refreshToolbar(env);
+	} catch (error) {
+		if (current()) env.output.appendLine(error.message);
+	} finally {
+		if (env.loadingProduct === request) env.loadingProduct = undefined;
+	}
+}
+
 function refreshToolbar(env) {
 	let toolbar;
+	let pending;
 	if (env.container && vscode.workspace.isTrusted) {
 		const { scheme, destination } = currentSelection(env);
 		const saved = remembered(env, 'destination');
 		const matches = destination && selection.sameDestination(destination, saved);
 		const device = matches && !destination.name ? saved : destination;
 		const product = env.productContainer === env.container.path ? env.schemeProducts?.get(scheme) : undefined;
+		if (env.registered && scheme && !product && (env.loadingProduct?.scheme !== scheme || !env.loadingProduct.current())) {
+			pending = restoreProduct(env, scheme);
+		}
 		toolbar = {
 			scheme: scheme && !/[\/\x00-\x1f]/.test(scheme) ? scheme : 'Choose Scheme',
 			schemeIcon: product?.icon ?? 'app',
@@ -94,11 +117,15 @@ function refreshToolbar(env) {
 			destinationIcon: matches && saved.icon || deviceIcon(device),
 			simulator: !!device?.type.endsWith('Simulator'),
 		};
+	} else {
+		env.loadingProduct = undefined;
+		env.schemeProducts = undefined;
 	}
 	const key = JSON.stringify(toolbar);
-	if (Object.hasOwn(env, 'lastToolbar') && env.lastToolbar === key) return;
+	if (Object.hasOwn(env, 'lastToolbar') && env.lastToolbar === key) return pending;
 	env.lastToolbar = key;
 	vscode.commands.executeCommand('setContext', KEY('toolbar'), toolbar).then(undefined, error => env.output.appendLine(error.message));
+	return pending;
 }
 
 function selectionChanged(env) {

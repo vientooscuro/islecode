@@ -148,7 +148,7 @@ async function pickTarget(env, element) {
 	const { pick, productIcon, stillCurrent } = require('./lib/picker');
 	const { productTypeLabel } = require('./lib/pbxproj');
 	const current = stillCurrent(env);
-	const projects = await allProjects(env);
+	const projects = await require('./lib/scheme-picker').localProjects(env, current);
 	const items = [];
 	for (const project of projects) {
 		const targets = project.targets.filter(target => target.isa === 'PBXNativeTarget');

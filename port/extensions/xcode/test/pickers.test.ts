@@ -364,3 +364,43 @@ test('a restored SweetPad choice leaves Catalyst in effect until another destina
 	expect(ui.selectedMac(env)?.type).toBe('macOS');
 	expect((toolbar() as any).destination).toBe('My Mac');
 });
+
+test('restoring a selected scheme resolves its product without xcodebuild and ignores a late workspace reply', async () => {
+	env.registered = true;
+	const phase = Promise.withResolvers<any>();
+	const project = work.model();
+	const tools = exec.capture = mock(() => { throw new Error('No startup subprocess'); });
+	const container = env.container;
+	env.projects = { get: () => phase.promise };
+	saved.set('rscode.xcode.scheme', 'GroupsKit');
+	const stale = ui.refreshToolbar(env);
+	env.container = undefined;
+	await ui.refreshToolbar(env);
+	phase.resolve({ project });
+	await stale;
+	expect(toolbar()).toBeUndefined();
+	env.container = container;
+	await ui.refreshToolbar(env);
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsKit', schemeIcon: 'framework' });
+	expect(tools).not.toHaveBeenCalled();
+});
+
+test('a workspace picker resolves a workspace-level runnable from the selected project and skips external references', async () => {
+	const app = work.model().targets.find((target: any) => target.name === 'GroupsApp');
+	const tests = work.model().targets.find((target: any) => target.name === 'GroupsAppTests');
+	const workspace = work.dir + '/Multi.xcworkspace';
+	work.write('Multi.xcworkspace/contents.xcworkspacedata', '<Workspace><FileRef location="group:GroupsApp.xcodeproj"/><FileRef location="group:../Outside.xcodeproj"/></Workspace>');
+	work.write('Multi.xcworkspace/xcshareddata/xcschemes/Run.xcscheme', `
+<Scheme><BuildAction><BuildActionEntry><BuildableReference BlueprintIdentifier="${tests.id}" BlueprintName="${tests.name}"/></BuildActionEntry></BuildAction>
+<LaunchAction><BuildableProductRunnable><BuildableReference BlueprintIdentifier="${app.id}" BlueprintName="${app.name}"/></BuildableProductRunnable></LaunchAction></Scheme>`);
+	env.container = { kind: 'workspace', path: workspace };
+	const read: string[] = [];
+	env.projects = { get: async (file: string) => {
+		read.push(file);
+		return file === work.xcodeproj ? { project: work.model() } : {};
+	} };
+	exec.capture = async () => list('Run');
+	await command.chooseScheme(env);
+	expect(read).toEqual([work.xcodeproj]);
+	expect(picks[0].items[0]).toMatchObject({ label: 'Run', icon: 'app' });
+});
