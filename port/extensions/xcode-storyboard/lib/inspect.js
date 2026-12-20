@@ -17,6 +17,7 @@ function describeField(doc, entry, field) {
 			out[key] = field[key];
 		}
 	}
+	if (field.type === 'insets') out.directional = field.tag === 'directionalEdgeInsets';
 	if (field.required || field.configurationMode || field.viewSlot) out.required = true;
 	if (field.run || field.source?.name === 'segment' || field.additional) out.indexed = true;
 	out.value = readField(doc, entry, field);

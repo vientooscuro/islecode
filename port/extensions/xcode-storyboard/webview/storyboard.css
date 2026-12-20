@@ -104,7 +104,12 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #inspector :is([type="number"], .frame) { font-variant-numeric: tabular-nums; }
 #inspector input[type="number"]::-webkit-inner-spin-button { margin-left: 0; }
 .field.text, .field.insets { grid-template-columns: minmax(0, 1fr); padding: 5px 0; }
-.field.insets input.n { width: 100% !important; }
+.field.insets select { grid-column: 1 / -1; }
+.field.insets .value label { display: grid; gap: 3px; min-width: 0; font-size: var(--small); color: var(--muted); }
+.field.insets .value label[hidden] { display: none; }
+.field.insets .value span { overflow: hidden; text-overflow: ellipsis; }
+.field.insets input.n { width: 100%; min-width: 0; }
+.field.insets.overridden .reset { grid-column: 1; }
 .field.insets .value { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .field:is(.color,.font) .value > select:first-child { flex: 1 1 90px; }
 .field:is(.color,.font) .value > select:not(:first-child) { flex: 1 1 78px; }

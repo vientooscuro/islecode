@@ -3,6 +3,7 @@
 // corresponding subviews or constraints collection, as a mask with an include or exclude reference.
 const xml = require('./xml');
 const { varyingFields } = require('./schema');
+const { validInsets } = require('./insets');
 const { readField, coerce, unchanged, propertyElement, editsFor, addChild } = require('./props');
 
 const { attr } = xml;
@@ -126,15 +127,15 @@ function propertyNode(variation, field, strict = false) {
 	const name = field.key ?? field.attr;
 	if (strict && field.key && attr(variation, field.key) !== undefined) throw new Error('The property has an unexpected size-class representation.');
 	const node = indexed(variation, 'property', name, strict);
-	const legacy = field.legacyKey && indexed(variation, 'property', field.legacyKey, strict);
-	if (legacy) {
-		if (!node && legacy.name === 'inset' && !unsafeProperty(legacy) &&
-			legacy.attrs.every(a => ['key', 'minX', 'minY', 'maxX', 'maxY'].includes(a.n))) return legacy;
-		if (strict) throw new Error('These legacy margins are ambiguous or contain additional properties.');
+	const fixed = field.fixedKey && indexed(variation, 'property', field.fixedKey, strict);
+	if (field.type === 'insets' && (fixed || node)) {
+		if (!(node && fixed) && validInsets(field, fixed ?? node)) return fixed ?? node;
+		if (strict) throw new Error('These margins are ambiguous or contain additional properties.');
+		return;
 	}
 	if (!node) return;
 	const expected = field.type === 'font' ? ['fontDescription', 'nil'] : field.type === 'color' ? ['color', 'nil'] :
-		field.type === 'insets' ? [field.tag] : field.type === 'string' ? ['imageReference'] : [];
+		field.type === 'string' ? ['imageReference'] : [];
 	if (!expected.includes(node.name) || attr(variation, name) !== undefined || unsafeProperty(node)) {
 		if (strict) throw new Error('This size-class property is ambiguous or contains another object.');
 		return;
@@ -189,7 +190,7 @@ function effectiveEntry(entry, traits) {
 			if (!value && !node) continue;
 			const name = field.key ?? field.attr;
 			const attrs = el.attrs.filter(a => a.n !== name);
-			const kids = el.kids.filter(k => k.t !== 'e' || (attr(k, 'key') !== name && (!field.legacyKey || attr(k, 'key') !== field.legacyKey)));
+			const kids = el.kids.filter(k => k.t !== 'e' || (attr(k, 'key') !== name && (!field.fixedKey || attr(k, 'key') !== field.fixedKey)));
 			if (value) attrs.push(value);
 			if (node) kids.push(node);
 			el = { ...el, attrs, kids };

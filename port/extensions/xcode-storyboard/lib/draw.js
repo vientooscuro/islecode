@@ -298,7 +298,7 @@ function drawOf(entry) {
 	const margins = keyed(el, 'directionalLayoutMargins') ?? keyed(el, 'layoutMargins');
 	if (margins) d.margins = margins.name === 'inset'
 		? { left: num(margins, 'minX'), right: num(margins, 'maxX'), top: num(margins, 'minY'), bottom: num(margins, 'maxY') }
-		: { left: num(margins, 'leading'), right: num(margins, 'trailing'), top: num(margins, 'top'), bottom: num(margins, 'bottom') };
+		: { left: num(margins, 'leading') ?? num(margins, 'left'), right: num(margins, 'trailing') ?? num(margins, 'right'), top: num(margins, 'top'), bottom: num(margins, 'bottom') };
 	if (attr(el, 'fixedFrame') !== 'YES' && attr(el, 'translatesAutoresizingMaskIntoConstraints') === 'NO') {
 		d.al = 1;
 	}

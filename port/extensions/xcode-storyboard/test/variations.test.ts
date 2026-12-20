@@ -168,25 +168,48 @@ test('bar item variations expose only fields retained by Interface Builder', () 
 	expect(() => set(text, 'button', width, 'image', 'icon')).toThrow();
 });
 
-test('legacy layout margins have one editor and change to directional insets without duplicating overrides', () => {
+test('fixed margins stay physical across edits until a directional mode is explicitly selected', () => {
 	const legacy = '<inset key="layoutMargins" minX="17" minY="13" maxX="7" maxY="8"/>';
 	const regular = '<directionalEdgeInsets key="directionalLayoutMargins" top="1" leading="2" bottom="3" trailing="4"/>';
-	const original = fragment(`<view id="v">${legacy}<variation key="${width}">${legacy}</variation></view>`);
+	const fixed = '<edgeInsets key="layoutMargins" top="13" left="17" bottom="8" right="7"/>';
+	const original = fragment(`<view id="v">${fixed}<variation key="${width}">${fixed}</variation></view>`);
 	const base = openDocument(original);
 	const data = inspect(base, 'v')!;
-	const value = { top: 13, leading: 17, bottom: 8, trailing: 7 };
+	const value = { top: 13, leading: 17, bottom: 8, trailing: 7, mode: 'fixed' };
 	expect(data.sections.flatMap(s => s.fields).filter(f => /layout margins/i.test(f.label))).toHaveLength(0);
 	expect(data.size!.fields.find(f => f.id === 'layoutMargins')?.value).toEqual(value);
 	expect(data.variationFields.find(f => f.id === 'layoutMargins')?.overrides).toEqual([{ key: width, value }]);
 	expect(drawOf(object(original, 'v')).margins).toEqual({ left: 17, right: 7, top: 13, bottom: 8 });
 	const next = { top: 1, leading: 2, bottom: 3, trailing: 4 };
 	const edited = applyEdits(original, setField(base, base.objects.get('v'), 'layoutMargins', next));
-	expect(edited).toBe(original.replace(legacy, regular));
+	const physical = '<edgeInsets key="layoutMargins" top="1" left="2" bottom="3" right="4"/>';
+	expect(edited).toBe(original.replace(fixed, physical));
 	expect(drawOf(effectiveEntry(object(edited, 'v'), landscape)).margins?.left).toBe(17);
-	expect(set(edited, 'v', width, 'layoutMargins', next)).toBe(edited.replace(legacy, regular));
-	expect(remove(edited, 'v', width, 'layoutMargins')).toBe(fragment(`<view id="v">${regular}</view>`));
+	expect(set(edited, 'v', width, 'layoutMargins', next)).toBe(edited.replace(fixed, physical));
+	const directional = { ...next, mode: 'directional' };
+	expect(set(edited, 'v', width, 'layoutMargins', directional)).toBe(edited.replace(fixed, regular));
+	const changed = openDocument(edited);
+	expect(applyEdits(edited, setField(changed, changed.objects.get('v'), 'layoutMargins', directional))).toBe(edited.replace(physical, regular));
+	expect(remove(edited, 'v', width, 'layoutMargins')).toBe(fragment(`<view id="v">${physical}</view>`));
+	const old = openDocument(fragment(`<view id="v">${legacy}</view>`));
+	expect(applyEdits(old.text, setField(old, old.objects.get('v'), 'layoutMargins', next))).toContain(physical);
+	expect(applyEdits(edited, setField(changed, changed.objects.get('v'), 'layoutMargins', ''))).toBe(edited.replace(physical, ''));
+	expect(() => setField(base, base.objects.get('v'), 'layoutMargins', { ...next, mode: 'left' })).toThrow();
 	for (const data of [legacy + regular, legacy + legacy, legacy.replace('/>', ' reserved="yes"/>')]) {
 		const malformed = openDocument(fragment(`<view id="v">${data}</view>`));
 		expect(() => setField(malformed, malformed.objects.get('v'), 'layoutMargins', { ...next, top: 23 })).toThrow();
 	}
+});
+
+test('resetting button insets preserves unrelated content and refuses unknown metadata', () => {
+	const inset = '<directionalEdgeInsets key="contentInsets" top="1" leading="2" bottom="3" trailing="4"/>';
+	const text = fragment(`<button id="b"><buttonConfiguration key="configuration" style="plain" title="OK">${inset}</buttonConfiguration></button>`);
+	const reset = (source: string) => {
+		const doc = openDocument(source);
+		return applyEdits(source, setField(doc, doc.objects.get('b'), 'configurationContentInsets', ''));
+	};
+	expect(reset(text)).toBe(text.replace(inset, ''));
+	expect(reset(reset(text))).toBe(reset(text));
+	expect(() => reset(text.replace('top="1"', 'top="1" vendor="raw"'))).toThrow();
+	expect(() => reset(text.replace(inset, inset + inset))).toThrow();
 });

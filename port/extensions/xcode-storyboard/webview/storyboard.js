@@ -555,10 +555,39 @@
 			case 'color': return colorControl(field, id);
 			case 'font': return fontControl(field, id);
 			case 'insets': {
+				const margins = field.id === 'layoutMargins';
 				const sides = ['top', 'leading', 'bottom', 'trailing'];
-				const inputs = sides.map(side => h('input', { type: 'number', class: 'n', 'aria-label': side, placeholder: side[0].toUpperCase(), style: { width: '3.6em' }, onchange: commit }));
-				function commit() { send({ ...editFor(field, id), value: Object.fromEntries(sides.map((side, i) => [side, Number(inputs[i].value || 0)])) }); }
-				return { node: h('div', { class: 'value' }, ...inputs), set: value => sides.forEach((side, i) => { inputs[i].value = value ? String(value[side]) : ''; }), focusable: inputs[0] };
+				const inputs = sides.map(() => h('input', { type: 'number', step: 'any', class: 'n', onchange: commit }));
+				const labels = inputs.map(input => h('label', {}, h('span'), input));
+				const mode = h('select', { onchange: () => { display(); commit(); } },
+					h('option', { value: '', text: field.variation ? 'Inherit' : 'Default' }),
+					margins ? [h('option', { value: 'directional', text: 'Language Directional' }), h('option', { value: 'fixed', text: 'Fixed' })] :
+						h('option', { value: 'custom', text: 'Custom' }));
+				function display() {
+					const directional = margins ? mode.value === 'directional' : field.directional;
+					const names = ['Top', directional ? 'Leading' : 'Left', 'Bottom', directional ? 'Trailing' : 'Right'];
+					labels.forEach((label, i) => {
+						label.hidden = !mode.value;
+						label.firstChild.textContent = names[i];
+						inputs[i].setAttribute('aria-label', field.label + ' ' + names[i]);
+					});
+				}
+				function commit() {
+					if (!mode.value) {
+						if (field.variation) send({ type: 'removeVariation', key: field.variation, id, field: field.id, revision: field.revision });
+						else send({ ...editFor(field, id), value: '' });
+						return;
+					}
+					const value = Object.fromEntries(sides.map((side, i) => [side, Number(inputs[i].value || 0)]));
+					if (margins) value.mode = mode.value;
+					send({ ...editFor(field, id), value });
+				}
+				function set(value) {
+					mode.value = !value ? '' : margins ? value.mode ?? 'directional' : 'custom';
+					inputs.forEach((input, i) => { input.value = String(value?.[sides[i]] ?? 0); });
+					display();
+				}
+				return { node: h('div', { class: 'value' }, mode, ...labels), set, focusable: mode };
 			}
 			default: {
 				const input = h('input', { ...base, type: 'text', list: /image$/i.test(field.id) ? 'image-names' : undefined, maxlength: '10000', onchange: () => send({ ...editFor(field, id), value: input.value }) });

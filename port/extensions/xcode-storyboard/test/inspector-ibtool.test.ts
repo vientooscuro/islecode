@@ -793,3 +793,16 @@ test.skipIf(!hasIbtool)('ibtool reopens custom containment after wiring an exist
 	expect(doc.objects.get(split).connections.find(c => c.relationship === 'compactViewController').destination).toBe(nav);
 	expect(doc.objects.get(tabs).connections.map(c => c.destination).slice(-2)).toEqual([split, oldRoot]);
 }, 30000);
+
+test.skipIf(!hasIbtool)('ibtool preserves asymmetric physical and directional margins and the return to Default', async () => {
+	const source = newStoryboard();
+	const root = openDocument(source).scenes[0].controller.children.find(c => c.tag === 'view');
+	const physical = { mode: 'fixed', top: 1, leading: 7, bottom: 3, trailing: 21 };
+	const fixed = await roundTrip('storyboard', source, { [root.id]: { layoutMargins: physical } });
+	expect(fixed.text).toContain('left="7" bottom="3" right="21"');
+	const doc = openDocument(applyEdits(fixed.text, setField(fixed, fixed.objects.get(root.id), 'layoutMargins', { ...physical, mode: 'directional' })));
+	const relative = await roundTrip('storyboard', doc.text, { [root.id]: { layoutMargins: { top: 4, leading: 7, bottom: 3, trailing: 21 } } });
+	expect(relative.text).toContain('directionalLayoutMargins');
+	const reset = await roundTrip('storyboard', applyEdits(relative.text, setField(relative, relative.objects.get(root.id), 'layoutMargins', '')), {});
+	expect(reset.text).not.toMatch(/key="(directionalLayoutMargins|layoutMargins)"/);
+}, 30000);

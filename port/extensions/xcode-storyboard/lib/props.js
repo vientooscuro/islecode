@@ -29,8 +29,7 @@ const DEFAULT_COORDS = {
 	shadowOffset: { width: 0, height: -1 }, titleShadowOffset: { width: 0, height: -1 }, itemSize: { width: 50, height: 50 },
 };
 const REFERENCE_DATE = Date.UTC(2001, 0, 1);
-const INSETS = ['top', 'leading', 'bottom', 'trailing'];
-const insetKeys = field => field.tag === 'inset' ? { minX: 'leading', minY: 'top', maxX: 'trailing', maxY: 'bottom' } : { top: 'top', leading: 'leading', bottom: 'bottom', trailing: 'trailing' };
+const { readInsets, coerceInsets, insetNode, insetSpec } = require('./insets');
 const FONT_STYLES = ['UICTFontTextStyleTitle0', 'UICTFontTextStyleTitle1', 'UICTFontTextStyleTitle2', 'UICTFontTextStyleTitle3', 'UICTFontTextStyleHeadline', 'UICTFontTextStyleSubhead', 'UICTFontTextStyleBody', 'UICTFontTextStyleCallout', 'UICTFontTextStyleFootnote', 'UICTFontTextStyleCaption1', 'UICTFontTextStyleCaption2'];
 const MAX_TEXT = 100000;
 
@@ -254,8 +253,8 @@ function readField(doc, entry, field) {
 	if (string) return textValue(holder, doc.text, field.childText ?? field.attr) ?? xml.textOf(doc.xml, string);
 	if (field.childText) return holder ? attr(holder, field.childText) ?? '' : '';
 	if (field.type === 'insets') {
-		const insets = holder && (byKey(holder, field.key) ?? (field.legacyKey && byKey(holder, field.legacyKey)));
-		return insets && Object.fromEntries(Object.entries(insetKeys({ tag: insets.name })).map(([key, side]) => [side, Number(attr(insets, key) ?? 0)]));
+		const insets = holder && (byKey(holder, field.key) ?? (field.fixedKey && byKey(holder, field.fixedKey)));
+		return readInsets(field, insets);
 	}
 	if (field.imageEdit === 'source') return imageValue(holder, field.attr)?.symbol ? 'system' : 'asset';
 	if (field.imageEdit === 'symbol') return undefined;
@@ -315,10 +314,7 @@ function coerce(field, value) {
 		case 'color':
 			return coerceColor(value);
 		case 'insets':
-			if (!objectOf(value) || !INSETS.every(side => typeof value[side] === 'number' && Math.abs(value[side]) <= 1e6)) {
-				fail('Margins are four numbers.');
-			}
-			return { top: value.top, leading: value.leading, bottom: value.bottom, trailing: value.trailing };
+			return coerceInsets(field, value);
 		case 'font':
 			return coerceFont(value);
 		default:
@@ -441,7 +437,7 @@ function addChild(doc, parent, spec) {
 	return xml.insertChild(doc.xml, parent, spec, at === -1 ? undefined : at);
 }
 
-const NUMBER_KEYS = new Set(['pointSize', 'red', 'green', 'blue', 'white', 'alpha', 'minX', 'maxX', 'minY', 'maxY', ...INSETS]);
+const NUMBER_KEYS = new Set(['pointSize', 'red', 'green', 'blue', 'white', 'alpha', 'minX', 'maxX', 'minY', 'maxY', 'left', 'right', 'top', 'bottom', 'leading', 'trailing']);
 const shapeOf = attrs => ['type', 'name', 'style', 'systemColor', 'white', 'red'].find(name => attrs.has(name));
 
 /** Replaces or adds the child element `spec` (keyed), or removes it when spec is undefined. */
@@ -450,7 +446,7 @@ function setKeyed(doc, parent, key, spec) {
 	if (!found) {
 		return spec ? addChild(doc, parent, spec) : [];
 	}
-	if (attr(found, 'id') !== undefined || !['color', 'fontDescription', 'nil', 'inset', 'directionalEdgeInsets'].includes(found.name) || xml.elements(found).length) {
+	if (attr(found, 'id') !== undefined || !['color', 'fontDescription', 'nil', 'inset', 'edgeInsets', 'directionalEdgeInsets'].includes(found.name) || xml.elements(found).length) {
 		throw new Error('This property contains another object.');
 	}
 	if (!spec) {
@@ -559,8 +555,7 @@ function propertyElement(doc, field, coerced) {
 		return { spec: colorSpec(field.key, coerced), edits };
 	}
 	if (field.type === 'font') return { spec: fontSpec(field.key, coerced), edits: [] };
-	const sides = Object.entries(insetKeys(field)).map(([key, side]) => [key, ibNumber(coerced[side])]);
-	return { spec: { name: field.tag, attrs: [['key', field.key], ...sides] }, edits: [] };
+	return { spec: insetSpec(field, coerced), edits: [] };
 }
 
 const hasContent = (doc, node) => !node.self && doc.text.slice(node.oe, node.cs).trim() !== '';
@@ -640,18 +635,11 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.list) return editStrings(doc, el, field.list, coerced);
 	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color' || field.type === 'font' || field.type === 'insets') {
-		const { spec, edits } = propertyElement(doc, field, coerced);
-		if (holder && field.legacyKey) {
-			const matches = xml.elements(holder).filter(k => [field.key, field.legacyKey].includes(attr(k, 'key')));
-			if (matches.length > 1) throw new Error('There are conflicting layout margins.');
-			const legacy = matches[0];
-			if (legacy && attr(legacy, 'key') === field.legacyKey) {
-				if (legacy.name !== 'inset' || legacy.kids.length || legacy.attrs.some(a => !['key', 'minX', 'minY', 'maxX', 'maxY'].includes(a.n))) {
-					throw new Error('These legacy margins contain additional properties.');
-				}
-				return setKeyed(doc, holder, field.legacyKey, spec);
-			}
+		if (holder && field.type === 'insets') {
+			const previous = insetNode(holder, field);
+			return setKeyed(doc, holder, previous ? attr(previous, 'key') : field.key, insetSpec(field, coerced, previous));
 		}
+		const { spec, edits } = propertyElement(doc, field, coerced);
 		if (holder) return [...edits, ...setKeyed(doc, holder, field.key, spec)];
 		return spec ? [...edits, ...addHolder(doc, el, field, undefined, [spec])] : [];
 	}

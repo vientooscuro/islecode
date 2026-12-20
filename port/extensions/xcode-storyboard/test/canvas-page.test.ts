@@ -579,3 +579,33 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('margins distinguish physical and logical edges and expose a real reset', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-insets-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light', { pick: 'Button - Go', tab: 'size' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const mode = document.getElementById('f-layoutMargins');
+	const row = mode.closest('.field');
+	const change = (el, value) => { el.value = value; el.dispatchEvent(new Event('change')); };
+	const sides = () => [...row.querySelectorAll('label:not([hidden]) span')].map(el => el.textContent);
+	change(mode,'fixed');
+	const fixed = sides();
+	change(row.querySelector('input[aria-label="Layout Margins Left"]'), '22');
+	change(mode,'directional');
+	const logical = sides();
+	change(mode,'');
+	document.title = JSON.stringify([fixed,logical,sides(),row.scrollWidth <= row.clientWidth,window.__sent.filter(m => m.field === 'layoutMargins').map(m => m.value)]);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1090,830', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const fixed = { top: 0, leading: 0, bottom: 0, trailing: 0, mode: 'fixed' };
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([
+			['Top', 'Left', 'Bottom', 'Right'], ['Top', 'Leading', 'Bottom', 'Trailing'], [], true,
+			[fixed, { ...fixed, leading: 22 }, { ...fixed, leading: 22, mode: 'directional' }, ''],
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
