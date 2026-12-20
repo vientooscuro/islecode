@@ -4,7 +4,7 @@
 const { createHash } = require('node:crypto');
 const xml = require('./xml');
 const { isId } = require('./format');
-const { classOf, SIZE_FIELDS } = require('./schema');
+const { classOf, SIZE_FIELDS, barSelection } = require('./schema');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
@@ -157,7 +157,7 @@ const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(na
 const CONTAINERS = new Set([...Object.values(UNDER), 'state', 'imageReference', 'point', 'offsetWrapper', 'rect', 'real', 'integer', 'integerWrapper', 'double',
 	'navigationBarAppearance', 'toolbarAppearance', 'tabBarAppearance', 'textAttributes']);
 const VALUES = new Set(['string', 'color', 'fontDescription', 'inset', 'directionalEdgeInsets']);
-function additionalFields(doc, entry, declared) {
+function additionalFields(doc, entry, declared, appearanceKey) {
 	const fields = [];
 	const known = new Map();
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
@@ -191,6 +191,7 @@ function additionalFields(doc, entry, declared) {
 			if (node.t !== 'e' || hasReference(node)) continue;
 			const key = attr(node, 'key');
 			if (!key || counts.get(key) !== 1 || !forDisplay(doc, key, '')) continue;
+			if (appearanceKey && source === entry.el && node.name === entry.tag + 'Appearance' && key !== appearanceKey) continue;
 			const label = prefix + readable(key);
 			const next = [...path, node.name + ':' + key];
 			if (CONTAINERS.has(node.name)) {
@@ -220,11 +221,18 @@ function additionalFields(doc, entry, declared) {
 	return fields;
 }
 
-function fieldsOf(tag, doc, entry) {
+function fieldsOf(tag, doc, entry, selectedBar) {
 	const cls = classOf(tag);
 	let identity = cls?.identity ?? [];
 	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	const appearance = barSelection(tag, selectedBar);
+	const appearanceKey = selectedBar === undefined ? undefined : appearance?.key;
+	if (appearanceKey) sections = sections.filter(section => !section.bar || section.bar.mode === appearance.bar.mode);
+	if (appearance?.section) {
+		const index = sections.findIndex(section => section.bar?.mode === appearance.bar.mode);
+		sections.splice(index + 1, 0, appearance.section);
+	}
 	if (entry.kind === 'placeholder' && attr(entry.el, 'placeholderIdentifier') === 'IBFilesOwner') {
 		identity = classOf('view').identity.slice(0, 4);
 	}
@@ -283,13 +291,13 @@ function fieldsOf(tag, doc, entry) {
 		// Keep the excluded keys declared so an existing iOS attribute cannot reappear as an extra tvOS field.
 		if (doc.platform === 'tvos') sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.iosOnly) }));
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
-		const actual = additionalFields(doc, entry, declared);
+		const actual = additionalFields(doc, entry, declared, appearanceKey);
 		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });
 		if (tag === 'pageViewController' && attr(entry.el, 'transitionStyle') !== 'scroll') {
 			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => field.id !== 'pageSpacing') }));
 		}
 	}
-	return { identity, sections };
+	return { identity, sections, bar: appearance?.bar };
 }
 
 module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS };

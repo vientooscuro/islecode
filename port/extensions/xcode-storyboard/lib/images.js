@@ -10,7 +10,8 @@ const IMAGE_KEYS = new Map([
 	['navigationBar', ['shadowImage', 'backIndicatorImage', 'backIndicatorTransitionMaskImage']],
 	['tabBar', ['backgroundImage', 'selectionIndicatorImage', 'shadowImage']],
 	['navigationBarAppearance', ['backgroundImage', 'shadowImage']], ['toolbarAppearance', ['backgroundImage', 'shadowImage']],
-	['tabBarAppearance', ['backgroundImage', 'shadowImage']],
+	['tabBarAppearance', ['backgroundImage', 'shadowImage', 'selectionIndicatorImage']],
+	['barButtonItemStateAppearance', ['backgroundImage']],
 	['textField', ['background', 'disabledBackground']], ['slider', ['minimumValueImage', 'maximumValueImage']],
 	['progressView', ['trackImage', 'progressImage']], ['searchBar', ['backgroundImage', 'scopeBarBackgroundImage']],
 ]);

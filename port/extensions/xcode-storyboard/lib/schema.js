@@ -157,35 +157,115 @@ const bar = [
 	color('barTintColor', 'Bar Tint'),
 ];
 
-const titleAttributes = (prefix = '', parent = []) => {
-	const fields = [];
-	for (const [title, label] of [['title', 'Title'], ['largeTitle', 'Large Title']]) {
-		const id = prefix ? prefix + title[0].toUpperCase() + title.slice(1) : title;
-		const path = [...parent, ['textAttributes', title + 'TextAttributes']];
-		const offset = [...path, ['offsetWrapper', 'textShadowOffset']];
+function barOffset(id, label, parent, key) {
+	const path = [...parent, ['offsetWrapper', key]];
+	return [
+		f(id + 'Mode', label, 'enum', { path, required: true, positionMode: true, values: E('default', 'custom') }),
+		num(id + 'X', label + ' X', { path, attr: 'horizontal', def: 0 }),
+		num(id + 'Y', label + ' Y', { path, attr: 'vertical', def: 0 }),
+	];
+}
+
+const customAppearance = (id, label, path) => f(id + 'Custom', label, 'bool', { path, customAppearance: true });
+
+function barText(id, label, parent, key, custom = false) {
+	const path = [...parent, ['textAttributes', key]];
+	return [
+		...(custom ? [customAppearance(id, 'Custom ' + label + ' Attributes', path)] : []),
+		f(id + 'Font', label + ' Font', 'font', { path, key: 'fontDescription' }),
+		color(id + 'Color', label + ' Color', 'textColor', { path }),
+		color(id + 'ShadowColor', label + ' Shadow', 'textShadowColor', { path }),
+		...barOffset(id + 'Shadow', label + ' Shadow Offset', path, 'textShadowOffset'),
+	];
+}
+
+const titleAttributes = (prefix = '', parent = []) => [
+	...barText(prefix ? prefix + 'Title' : 'title', 'Title', parent, 'titleTextAttributes', Boolean(prefix)),
+	...barText(prefix ? prefix + 'LargeTitle' : 'largeTitle', 'Large Title', parent, 'largeTitleTextAttributes', Boolean(prefix)),
+];
+
+const MODE_KEYS = {
+	Standard: 'standardAppearance', 'Scroll Edge': 'scrollEdgeAppearance',
+	Compact: 'compactAppearance', 'Compact Scroll Edge': 'compactScrollEdgeAppearance',
+};
+const PART_KEYS = {
+	Button: 'buttonAppearance', Done: 'doneButtonAppearance', Back: 'backButtonAppearance',
+	Stacked: 'stackedLayoutAppearance', Inline: 'inlineLayoutAppearance', 'Compact Inline': 'compactInlineLayoutAppearance',
+};
+const BUTTON_STATES = ['Normal', 'Highlighted', 'Disabled', 'Focused'];
+const BAR_OPTIONS = new Map([
+	['navigationBar', { modes: Object.keys(MODE_KEYS), parts: ['Button', 'Done', 'Back'], states: BUTTON_STATES }],
+	['toolbar', { modes: Object.keys(MODE_KEYS), parts: ['Button', 'Done'], states: BUTTON_STATES }],
+	['tabBar', { modes: ['Standard', 'Scroll Edge'], parts: ['Stacked', 'Inline', 'Compact Inline'], states: ['Normal', 'Selected', 'Disabled', 'Focused'] }],
+]);
+
+// Only the selected combination goes to the inspector. A host edit identifies it by its stable field prefix.
+function barSelection(tag, selection) {
+	const options = BAR_OPTIONS.get(tag);
+	if (!options) return;
+	const fieldId = typeof selection === 'string' ? selection : undefined;
+	const pick = (group, key, prefix) => options[group].find(name => fieldId ?
+		fieldId.startsWith(prefix === undefined ? MODE_KEYS[name] : prefix + name.replace(' ', '')) :
+		selection?.[key] === name) ?? options[group][0];
+	const mode = pick('modes', 'mode');
+	const key = MODE_KEYS[mode];
+	const part = pick('parts', 'part', key);
+	const partId = key + part.replace(' ', '');
+	const state = pick('states', 'state', partId);
+	const id = partId + state;
+	const bar = { ...options, mode, part, state };
+	const selected = { bar, key: fieldId && !fieldId.startsWith(key) ? undefined : key };
+	if (fieldId && fieldId !== partId + 'Custom' && !fieldId.startsWith(id)) return selected;
+	const tab = tag === 'tabBar';
+	const item = tab ? 'tabBarItem' : 'barButtonItem';
+	const partPath = [[tag + 'Appearance', key], [item + 'Appearance', PART_KEYS[part]]];
+	const path = [...partPath, [item + 'StateAppearance', state[0].toLowerCase() + state.slice(1)]];
+	const fields = [
+		customAppearance(partId, 'Custom ' + part + ' (All States)', partPath),
+		...barText(id + 'Title', 'Title', path, 'titleTextAttributes'),
+		...barOffset(id + 'TitleOffset', 'Title Offset', path, 'titlePositionAdjustment'),
+	];
+	if (tab) {
 		fields.push(
-			f(id + 'Font', label + ' Font', 'font', { path, key: 'fontDescription' }),
-			color(id + 'Color', label + ' Color', 'textColor', { path }),
-			color(id + 'ShadowColor', label + ' Shadow', 'textShadowColor', { path }),
-			num(id + 'ShadowX', label + ' Shadow X', { path: offset, attr: 'horizontal', def: 0 }),
-			num(id + 'ShadowY', label + ' Shadow Y', { path: offset, attr: 'vertical', def: 0 }),
+			color(id + 'IconColor', 'Icon Color', 'iconColor', { path }),
+			...barOffset(id + 'BadgeOffset', 'Badge Offset', path, 'badgePositionAdjustment'),
+			color(id + 'BadgeBackgroundColor', 'Badge Background', 'badgeBackgroundColor', { path }),
+			...barText(id + 'Badge', 'Badge', path, 'badgeTextAttributes'),
+			...barOffset(id + 'BadgeTitleOffset', 'Badge Title Offset', path, 'badgeTitlePositionAdjustment'),
+		);
+	} else {
+		fields.push(
+			str(id + 'Image', 'Background Image', { path, attr: 'backgroundImage' }),
+			...barOffset(id + 'ImageOffset', 'Background Offset', path, 'backgroundImagePositionAdjustment'),
 		);
 	}
-	return fields;
-};
+	selected.section = { section: mode + ' ' + part + ' · ' + state, bar: { mode, part, state }, fields };
+	return selected;
+}
 
 const appearances = tag => {
-	const modes = [['standardAppearance', 'Standard'], ['scrollEdgeAppearance', 'Scroll Edge']];
-	if (tag !== 'tabBar') modes.push(['compactAppearance', 'Compact'], ['compactScrollEdgeAppearance', 'Compact Scroll Edge']);
-	return modes.map(([key, name]) => {
+	return BAR_OPTIONS.get(tag).modes.map(mode => {
+		const key = MODE_KEYS[mode];
 		const path = [[tag + 'Appearance', key]];
-		return { section: name + ' Appearance', fields: [
+		return { section: mode + ' Appearance', bar: { mode }, fields: [
+			customAppearance(key, 'Custom ' + mode + ' Appearance', path),
+			choice(key + 'BlurStyle', 'Blur Style', BLUR_STYLES, { path, attr: 'backgroundEffect' }),
 			color(key + 'BackgroundColor', 'Background Color', 'backgroundColor', { path }),
 			str(key + 'BackgroundImage', 'Background Image', { path, attr: 'backgroundImage' }),
 			choice(key + 'BackgroundImageMode', 'Background Image Mode', CONTENT_MODES, { path, attr: 'backgroundImageContentMode', def: 'scaleToFill' }),
 			color(key + 'ShadowColor', 'Shadow Color', 'shadowColor', { path }),
 			str(key + 'ShadowImage', 'Shadow Image', { path, attr: 'shadowImage' }),
-			...(tag === 'navigationBar' ? titleAttributes(key, path) : []),
+			...(tag === 'navigationBar' ? [
+				...barOffset(key + 'TitleOffset', 'Title Offset', path, 'titlePositionAdjustment'),
+				...titleAttributes(key, path),
+			] : []),
+			...(tag === 'tabBar' ? [
+				color(key + 'SelectionIndicatorTintColor', 'Indicator Tint', 'selectionIndicatorTintColor', { path }),
+				str(key + 'SelectionIndicatorImage', 'Selection Indicator Image', { path, attr: 'selectionIndicatorImage' }),
+				choice(key + 'StackedItemPositioning', 'Stacked Positioning', E('automatic', 'fill', 'centered'), { path, attr: 'stackedItemPositioning' }),
+				num(key + 'StackedItemWidth', 'Stacked Item Width', { path, attr: 'stackedItemWidth', min: 0 }),
+				num(key + 'StackedItemSpacing', 'Stacked Item Spacing', { path, attr: 'stackedItemSpacing', min: 0 }),
+			] : []),
 		] };
 	});
 };
@@ -893,4 +973,4 @@ function varyingFields(tag) {
 	return VARYING_BY_CLASS.get(cls);
 }
 
-module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, CELL_STYLES, varyingFields, ITEM_CONTROLLERS, SIMULATED_CONTROLLERS };
+module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, CELL_STYLES, varyingFields, ITEM_CONTROLLERS, SIMULATED_CONTROLLERS, barSelection };
