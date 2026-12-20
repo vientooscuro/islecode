@@ -111,6 +111,22 @@ fn pushed_note(pushed: &[String]) -> String {
     }
 }
 
+/// The files of a question, a line each.
+fn file_lines(files: &[String]) -> String {
+    let mut lines: Vec<String> = files.iter().take(COMMITS_NAMED).cloned().collect();
+    if files.len() > COMMITS_NAMED {
+        lines.push(format!("and {} more", files.len() - COMMITS_NAMED));
+    }
+    lines.join("\n")
+}
+
+/// A question whose Return and Escape both cancel: the first button has the focus, the cancel one Escape, and here they
+/// are the same. The others count from 1.
+fn cancel_by_default(message: String, detail: String, others: &[&str]) -> CustomDialog {
+    let buttons = ["Cancel"].iter().chain(others).map(|label| DialogButton { label: (*label).to_owned(), detail: None }).collect();
+    CustomDialog { icon: "warning", message, detail: Some(detail), details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons, cancel: Some(0) }
+}
+
 /// What a push would do, for its question.
 fn push_question(plan: &PushPlan) -> (String, String) {
     let message = format!("Push {} to {}/{}?", counted(plan.commits.len()), plan.remote, plan.target);
@@ -150,7 +166,12 @@ impl Workbench {
         done: impl FnOnce(&mut Workbench, T, &mut Window, &mut Context<Workbench>) + 'static,
     ) {
         let asked = self.git.asked.take();
-        let (Some(repository), true) = (self.git.repository.clone(), self.workspace_trust.is_trusted()) else { return };
+        if !self.workspace_trust.is_trusted() {
+            return self.notify_warning(format!("{label} is not available in Restricted Mode."));
+        }
+        let Some(repository) = self.git.repository.clone() else {
+            return self.notify_warning(format!("{label} needs an open Git repository. The Git window shows whether there is one."));
+        };
         if let Some(running) = self.git.busy {
             return self.notify_warning(format!("{label} did not run, as {running} is still running."));
         }
@@ -303,12 +324,38 @@ impl Workbench {
     // Branches.
 
     pub(super) fn check_out_git_reference(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(window, cx, "Checkout", move |repository| repository.check_out(&name), |workbench, name, _, _| workbench.inform_git(format!("Checked out {name}.")));
+        let Some(to) = self.git.refs.get(&name).map(|reference| reference.id) else { return };
+        self.leave_git_head("Checkout", to, None, window, cx, move |workbench, leaving, window, cx| {
+            workbench.run_git(window, cx, "Checkout", move |repository| repository.check_out(&name, &leaving), |workbench, name, _, _| workbench.inform_git(format!("Checked out {name}.")));
+        });
+    }
+
+    /// Runs `run` at once, or with a detached HEAD whose commits nothing else has, after the user agrees to leave them.
+    fn leave_git_head(&mut self, label: &'static str, to: Oid, proposed: Option<String>, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, Vec<Oid>, &mut Window, &mut Context<Workbench>) + 'static) {
+        if self.git.refs.branch.is_some() {
+            return run(self, Vec::new(), window, cx);
+        }
+        self.run_git(window, cx, label, move |repository| repository.abandoned(Some(to)), move |workbench, commits, window, cx| {
+            let Some(head) = commits.first().map(|commit| commit.id) else { return run(workbench, Vec::new(), window, cx) };
+            let leaving: Vec<Oid> = commits.iter().map(|commit| commit.id).collect();
+            let detail = format!("No branch or tag has {} of the detached HEAD:\n{}\n\nOnce HEAD moves away they are hard to find again, and git removes them in time.", counted(commits.len()), named(&commits));
+            let dialog = cancel_by_default("Leave these commits behind?".to_owned(), detail, &["New Branch...", "Leave Them"]);
+            workbench.ask_git_dialog(dialog, window, cx, move |workbench, answer, window, cx| match answer.button {
+                1 => workbench.ask_new_git_branch(head, "HEAD", proposed.as_deref().unwrap_or_default(), window, cx),
+                _ => run(workbench, leaving, window, cx),
+            });
+        });
     }
 
     pub(super) fn new_git_branch(&mut self, start: Oid, from: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_git(&format!("Name of the new branch from {from}"), "", window, cx, move |workbench, name, window, cx| {
-            workbench.run_git(window, cx, "New Branch", move |repository| repository.create_branch(&name, start, true), |_, (), _, _| {});
+        self.ask_new_git_branch(start, from, "", window, cx);
+    }
+
+    fn ask_new_git_branch(&mut self, start: Oid, from: &str, proposed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_git(&format!("Name of the new branch from {from}"), proposed, window, cx, move |workbench, name, window, cx| {
+            workbench.leave_git_head("New Branch", start, Some(name.clone()), window, cx, move |workbench, leaving, window, cx| {
+                workbench.run_git(window, cx, "New Branch", move |repository| repository.create_branch(&name, start, true, &leaving), |_, (), _, _| {});
+            });
         });
     }
 
@@ -441,15 +488,22 @@ impl Workbench {
 
     pub(super) fn proceed_git_operation(&mut self, operation: Operation, how: Continuation, window: &mut Window, cx: &mut Context<Self>) {
         let label = operation.label();
-        let run = move |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| workbench.change_git(label, window, cx, move |repository| repository.proceed(operation, how));
         if how == Continuation::Continue {
-            return run(self, window, cx);
+            return self.change_git(label, window, cx, move |repository| repository.proceed(operation, how));
         }
-        let (message, detail, button) = match how {
-            Continuation::Skip => (format!("Skip the commit the {} stopped at?", label.to_lowercase()), "Its changes and what you resolved of it are left out.", "Skip"),
-            _ => (format!("Abort the {}?", label.to_lowercase()), "The branch goes back to where it was. Conflicts resolved so far are lost.", "Abort"),
-        };
-        self.confirm_git(&message, detail, &[button], window, cx, move |workbench, _, window, cx| run(workbench, window, cx));
+        self.run_git(window, cx, label, move |repository| repository.losses(operation, how), move |workbench, losses, window, cx| {
+            let (message, mut detail, button) = match how {
+                Continuation::Skip => (format!("Skip the commit the {} stopped at?", label.to_lowercase()), "Its changes are left out.".to_owned(), "Skip"),
+                _ => (format!("Abort the {}?", label.to_lowercase()), "The branch goes back to where it was.".to_owned(), "Abort"),
+            };
+            if !losses.files.is_empty() {
+                detail.push_str(&format!("\n\nThe changes of these files are lost, what you resolved among them:\n{}", file_lines(&losses.files)));
+            }
+            if !losses.commits.is_empty() {
+                detail.push_str(&format!("\n\n{} made since it began go too:\n{}", counted(losses.commits.len()), named(&losses.commits)));
+            }
+            workbench.confirm_git(&message, &detail, &[button], window, cx, move |workbench, _, window, cx| workbench.change_git(label, window, cx, move |repository| repository.proceed_losing(operation, how, &losses)));
+        });
     }
 
     pub(super) fn cherry_pick_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -466,8 +520,10 @@ impl Workbench {
     }
 
     fn check_out_git_commit(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_git(window, cx, "Checkout Revision", move |repository| repository.check_out_commit(id), move |workbench, (), _, _| {
-            workbench.notify(Notification::new(Severity::Info, format!("Checked out {}. No branch is checked out now.", id.short())));
+        self.leave_git_head("Checkout Revision", id, None, window, cx, move |workbench, leaving, window, cx| {
+            workbench.run_git(window, cx, "Checkout Revision", move |repository| repository.check_out_commit(id, &leaving), move |workbench, (), _, _| {
+                workbench.inform_git(format!("Checked out {}. No branch is checked out now.", id.short()));
+            });
         });
     }
 
@@ -537,26 +593,11 @@ impl Workbench {
     /// A hard reset over uncommitted changes names the files that lose them. Return and Escape cancel.
     fn ask_to_discard(&mut self, id: Oid, branch: &str, leaving: &[Commit], files: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let count = if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) };
-        let mut detail = format!("The uncommitted changes of {count} will be lost:\n{}", files.iter().take(COMMITS_NAMED).map(String::as_str).collect::<Vec<_>>().join("\n"));
-        if files.len() > COMMITS_NAMED {
-            detail.push_str(&format!("\nand {} more", files.len() - COMMITS_NAMED));
-        }
+        let mut detail = format!("The uncommitted changes of {count} will be lost:\n{}", file_lines(&files));
         if !leaving.is_empty() {
             detail.push_str(&format!("\n\n{} leave the branch:\n{}", counted(leaving.len()), named(leaving)));
         }
-        let button = |label: &str| DialogButton { label: label.to_owned(), detail: None };
-        // The first button has the focus, the cancel one Escape: here they are the same.
-        let dialog = CustomDialog {
-            icon: "warning",
-            message: format!("Reset {branch} to {} and discard your changes?", id.short()),
-            detail: Some(detail),
-            details: Vec::new(),
-            inputs: Vec::new(),
-            checkbox: None,
-            checkbox_checked: false,
-            buttons: vec![button("Cancel"), button("Stash and Reset"), button("Discard and Reset")],
-            cancel: Some(0),
-        };
+        let dialog = cancel_by_default(format!("Reset {branch} to {} and discard your changes?", id.short()), detail, &["Stash and Reset", "Discard and Reset"]);
         self.ask_git_dialog(dialog, window, cx, move |workbench, answer, window, cx| workbench.change_git("Reset", window, cx, move |repository| repository.reset_discarding(id, &files, answer.button == 1)));
     }
 
@@ -734,15 +775,38 @@ impl Workbench {
                     return;
                 }
                 let (purpose, place) = (purpose.clone(), place.clone());
-                self.close_git_form(window, cx);
-                self.git.asked = Some(place);
-                match purpose {
-                    Purpose::Edit(id) => self.change_git("Edit Message", window, cx, move |repository| repository.edit_message(id, &message)),
-                    Purpose::Squash(ids) => self.change_git("Squash", window, cx, move |repository| repository.squash(&ids, Some(&message))),
-                }
+                let typed = message.clone();
+                let (label, work): (_, Box<dyn FnOnce(&Repository) -> Result<Outcome, GitError> + Send>) = match purpose {
+                    Purpose::Edit(id) => ("Edit Message", Box::new(move |repository| repository.edit_message(id, &message))),
+                    Purpose::Squash(ids) => ("Squash", Box::new(move |repository| repository.squash(&ids, Some(&message)))),
+                };
+                self.run_git_form(label, place, Some(typed), window, cx, work);
             }
             None => {}
         }
+    }
+
+    /// Closes the form and runs what it is for. When that is refused the form comes back as it was, with what was typed.
+    fn run_git_form(&mut self, label: &'static str, place: Place, typed: Option<String>, window: &mut Window, cx: &mut Context<Self>, work: impl FnOnce(&Repository) -> Result<Outcome, GitError> + Send + 'static) {
+        if self.git.busy.is_some() {
+            return self.notify_warning("Another git command is still running.");
+        }
+        let form = self.git.form.take();
+        self.close_git_form(window, cx);
+        self.git.asked = None;
+        let checked = move |repository: &Repository| Ok(repository.require_place(&place).and_then(|()| work(repository)));
+        self.run_git(window, cx, label, checked, move |workbench, result, window, cx| match result {
+            Ok(outcome) => workbench.report_git_outcome(label, outcome, cx),
+            Err(error) => {
+                workbench.notify_error(format!("{label}: {}", error.message));
+                if workbench.git.form.is_none() {
+                    workbench.git.form = form;
+                    if let Some(typed) = typed {
+                        workbench.focus_git_message(typed, window, cx);
+                    }
+                }
+            }
+        });
     }
 
     fn plan_git_rebase(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
@@ -800,9 +864,7 @@ impl Workbench {
             false => (format!("Rewrite {} and drop {}?", counted(all.len()), counted(dropped.len())), format!("Dropped, with their changes:\n{}", named(&dropped))),
         };
         self.confirm_git(&message, &detail, &["Start Rebasing"], window, cx, move |workbench, _, window, cx| {
-            workbench.close_git_form(window, cx);
-            workbench.git.asked = Some(place);
-            workbench.change_git("Rebase", window, cx, move |repository| repository.rebase_steps(&steps));
+            workbench.run_git_form("Rebase", place, None, window, cx, move |repository| repository.rebase_steps(&steps));
         });
     }
 
@@ -957,9 +1019,20 @@ impl Workbench {
     }
 
     pub(super) fn remove_git_worktree(&mut self, tree: Worktree, window: &mut Window, cx: &mut Context<Self>) {
-        let detail = format!("The folder {} is deleted. Its branch stays. Git refuses when the folder has changes or files that are not under version control.", tree.path.display());
-        self.confirm_git("Remove the worktree?", &detail, &["Remove"], window, cx, move |workbench, _, window, cx| {
-            workbench.run_git(window, cx, "Remove Worktree", move |repository| repository.remove_worktree(&tree.path), |_, (), _, _| {});
+        let path = tree.path.clone();
+        self.run_git(window, cx, "Remove Worktree", move |repository| repository.worktree_losses(&path), move |workbench, losses, window, cx| {
+            let branch = if tree.branch.is_some() { " Its branch stays." } else { "" };
+            let mut detail = format!("The folder {} is deleted.{branch} Git refuses when tracked files have changes.", tree.path.display());
+            if !losses.files.is_empty() {
+                detail.push_str(&format!("\n\nThese are not under version control and are deleted with it:\n{}", file_lines(&losses.files)));
+            }
+            if !losses.commits.is_empty() {
+                detail.push_str(&format!("\n\nNo branch or tag has {} of its detached HEAD:\n{}", counted(losses.commits.len()), named(&losses.commits)));
+            }
+            let dialog = cancel_by_default("Remove the worktree?".to_owned(), detail, &["Remove"]);
+            workbench.ask_git_dialog(dialog, window, cx, move |workbench, _, window, cx| {
+                workbench.run_git(window, cx, "Remove Worktree", move |repository| repository.remove_worktree(&tree.path, &losses), |_, (), _, _| {});
+            });
         });
     }
 

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::actions::*;
+use super::guards::Losses;
 use super::*;
 
 /// A repository in a folder of the test's own, removed with it. Commits are a minute apart, so their order is known.
@@ -105,7 +106,7 @@ fn load(repository: &Repository, filter: Filter) -> Vec<String> {
     commits.iter().map(|commit| commit.subject.to_string()).collect()
 }
 
-fn undo_of(outcome: Outcome) -> UndoPoint {
+pub fn undo_of(outcome: Outcome) -> UndoPoint {
     match outcome {
         Outcome::Done(Some(point)) => point,
         other => panic!("not undoable: {other:?}"),
@@ -173,17 +174,17 @@ fn an_action_counts_by_what_it_did() {
     std::fs::write(&program, "#!/bin/sh\ngit \"$@\" || exit $?\ncase \"$1\" in checkout|reset|commit|cherry-pick|push) kill -9 $$;; esac\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repository = Repository::open(GitRunner::new(program.to_string_lossy(), &test.root, Arc::default())).unwrap();
-    repository.create_branch("side", ids[1], true).unwrap();
+    repository.create_branch("side", ids[1], true, &[]).unwrap();
     assert_eq!(repository.cherry_pick(&[ids[3]]).unwrap(), Outcome::Done(None));
     undo_of(repository.edit_message(test.head(), "4").unwrap());
     undo_of(repository.reset(ids[0], ResetMode::Hard).unwrap());
-    repository.check_out("refs/heads/main").unwrap();
+    repository.check_out("refs/heads/main", &[]).unwrap();
     assert_eq!(test.subjects(), ["four", "three", "two", "one"]);
     test.add_remote();
     repository.push(&repository.push_plan("refs/heads/main", None).unwrap(), false).unwrap();
     // A real refusal keeps its exit code and stays a failure.
     test.write("four", "mine");
-    assert!(repository.check_out_commit(ids[0]).is_err());
+    assert!(repository.check_out_commit(ids[0], &[]).is_err());
 }
 
 #[test]
@@ -266,7 +267,7 @@ fn several_commits_show_their_joint_changes() {
 }
 
 /// Four commits that touch files of their own.
-fn line(name: &str) -> (TestRepository, Vec<Oid>) {
+pub fn line(name: &str) -> (TestRepository, Vec<Oid>) {
     let test = TestRepository::new(name);
     let ids = ["one", "two", "three", "four"].map(|file| test.commit(file, file, file)).to_vec();
     (test, ids)
@@ -388,7 +389,7 @@ fn a_hard_reset_keeps_untracked_files() {
 }
 
 /// `main` and `side` change the same line.
-fn conflicting(name: &str) -> (TestRepository, Oid, Oid) {
+pub fn conflicting(name: &str) -> (TestRepository, Oid, Oid) {
     let test = TestRepository::new(name);
     test.commit("file", "base\n", "base");
     test.git(&["checkout", "-q", "-b", "side"]);
@@ -396,6 +397,11 @@ fn conflicting(name: &str) -> (TestRepository, Oid, Oid) {
     test.git(&["checkout", "-q", "main"]);
     let main = test.commit("file", "main\n", "main");
     (test, main, side)
+}
+
+/// Goes on once the user has agreed to what is lost.
+fn agreed(repository: &Repository, operation: Operation, how: Continuation) -> Result<Outcome, GitError> {
+    repository.proceed_losing(operation, how, &repository.losses(operation, how)?)
 }
 
 #[test]
@@ -407,9 +413,9 @@ fn a_stopped_operation_continues_skips_and_aborts() {
 
     assert_eq!(repository.cherry_pick(&[side]).unwrap(), stopped(Operation::CherryPick));
     assert!(repository.revert(&[main]).unwrap_err().message.contains("in progress"));
-    assert_eq!(repository.proceed(Operation::CherryPick, Continuation::Abort).unwrap(), Outcome::Done(None));
+    assert_eq!(agreed(&repository, Operation::CherryPick, Continuation::Abort).unwrap(), Outcome::Done(None));
     assert_eq!(repository.cherry_pick(&[side]).unwrap(), stopped(Operation::CherryPick));
-    assert_eq!(repository.proceed(Operation::CherryPick, Continuation::Skip).unwrap(), Outcome::Done(None));
+    assert_eq!(agreed(&repository, Operation::CherryPick, Continuation::Skip).unwrap(), Outcome::Done(None));
     assert_eq!((test.head(), test.read("file").as_str()), (main, "main\n"));
 
     assert_eq!(repository.merge("refs/heads/side").unwrap(), stopped(Operation::Merge));
@@ -449,7 +455,7 @@ fn a_message_survives_a_rewrite_that_stopped() {
 
     let Outcome::Stopped(stopped) = repository.rebase_steps(&[Step { id: test.head(), action: StepAction::Edit }]).unwrap() else { panic!("an edit stops") };
     assert!(stopped.conflicts.is_empty());
-    repository.proceed(Operation::Rebase, Continuation::Abort).unwrap();
+    agreed(&repository, Operation::Rebase, Continuation::Abort).unwrap();
     assert_eq!(repository.stopped().unwrap(), None);
 }
 
@@ -472,10 +478,10 @@ fn branches_are_made_checked_out_renamed_and_deleted() {
     let (test, ids) = line("branches");
     let repository = test.open();
     for name in ["", "-d", "a b", "a..b", "a/.b", "a.lock/b", "@", "HEAD", "x~1"] {
-        assert!(repository.create_branch(name, ids[0], false).is_err(), "{name}");
+        assert!(repository.create_branch(name, ids[0], false, &[]).is_err(), "{name}");
     }
-    repository.create_branch("функция/один", ids[1], false).unwrap();
-    assert_eq!(repository.check_out("refs/heads/функция/один").unwrap(), "функция/один");
+    repository.create_branch("функция/один", ids[1], false, &[]).unwrap();
+    assert_eq!(repository.check_out("refs/heads/функция/один", &[]).unwrap(), "функция/один");
     assert_eq!(test.head(), ids[1]);
     let extra = test.commit("extra", "x", "extra");
     test.git(&["checkout", "-q", "main"]);
@@ -490,9 +496,9 @@ fn branches_are_made_checked_out_renamed_and_deleted() {
     repository.create_tag("v1", ids[0], "").unwrap();
     repository.create_tag("v2", ids[0], "with\na message").unwrap();
     assert_eq!(test.git(&["cat-file", "-t", "v1"]) + &test.git(&["cat-file", "-t", "v2"]), "committag");
-    repository.check_out("refs/tags/v2").unwrap();
+    repository.check_out("refs/tags/v2", &[]).unwrap();
     assert_eq!(Refs::load(&repository).unwrap().branch, None);
-    repository.check_out("refs/heads/main").unwrap();
+    repository.check_out("refs/heads/main", &[]).unwrap();
 
     let point = undo_of(repository.check_out_and_rebase("refs/heads/renamed").unwrap());
     assert_eq!((test.subjects(), point.old), (["extra", "four", "three", "two", "one"].map(str::to_owned).to_vec(), extra));
@@ -503,8 +509,8 @@ fn a_checkout_does_not_overwrite_local_changes() {
     let (test, main, _) = conflicting("checkout");
     let repository = test.open();
     test.write("file", "mine\n");
-    assert!(repository.check_out("refs/heads/side").is_err());
-    assert!(repository.check_out_commit(Oid::parse(&test.git(&["rev-parse", "main~1"])).unwrap()).is_err());
+    assert!(repository.check_out("refs/heads/side", &[]).is_err());
+    assert!(repository.check_out_commit(Oid::parse(&test.git(&["rev-parse", "main~1"])).unwrap(), &[]).is_err());
     assert_eq!((test.read("file").as_str(), test.head()), ("mine\n", main));
 }
 
@@ -577,7 +583,7 @@ fn worktrees_are_listed_added_and_removed() {
     assert_eq!(trees.iter().map(|tree| (tree.main, tree.branch.as_deref())).collect::<Vec<_>>(), [(true, Some("refs/heads/main")), (false, Some("refs/heads/second"))]);
     assert!(trees[1].path.ends_with("second tree"));
     std::fs::write(path.join("note"), "x").unwrap();
-    assert!(repository.remove_worktree(&path).is_err(), "it has an untracked file");
+    assert!(repository.remove_worktree(&path, &Losses::default()).is_err(), "it has an untracked file");
     assert!(path.join("note").exists());
     // A rewrite in a linked worktree keeps its messages in that worktree's git directory.
     let linked = Repository::open(GitRunner::new("git", &path, Arc::default())).unwrap();
@@ -586,7 +592,7 @@ fn worktrees_are_listed_added_and_removed() {
     undo_of(linked.edit_message(parent, "in the second tree").unwrap());
     assert_eq!(linked.query(["log", "-1", "--skip=1", "--format=%s"]).unwrap(), "in the second tree");
     std::fs::remove_file(path.join("note")).unwrap();
-    repository.remove_worktree(&path).unwrap();
+    repository.remove_worktree(&path, &Losses::default()).unwrap();
     assert_eq!(repository.worktrees().unwrap().len(), 1);
 }
 
@@ -610,9 +616,9 @@ fn ignored_local_files_are_never_overwritten() {
     test.write("local", "mine");
     let repository = test.open();
     let refused: [(&str, Result<(), GitError>); 11] = [
-        ("checkout", repository.check_out("refs/heads/side").map(drop)),
-        ("revision", repository.check_out_commit(side)),
-        ("branch", repository.create_branch("new", side, true)),
+        ("checkout", repository.check_out("refs/heads/side", &[]).map(drop)),
+        ("revision", repository.check_out_commit(side, &[])),
+        ("branch", repository.create_branch("new", side, true, &[])),
         ("merge", repository.merge("refs/heads/side").map(drop)),
         ("update", repository.update("refs/heads/work").map(drop)),
         ("hard", repository.reset(side, ResetMode::Hard).map(drop)),
@@ -660,8 +666,8 @@ fn a_hook_that_leaves_a_program_behind_does_not_fail_a_checkout() {
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let repository = test.open();
     assert_eq!(repository.git.run(&GitCommand::new(["checkout", "-q", "--detach", "--"])).unwrap_err().code, None);
-    repository.check_out_commit(ids[1]).unwrap();
-    repository.create_branch("side", ids[2], true).unwrap();
+    repository.check_out_commit(ids[1], &[]).unwrap();
+    repository.create_branch("side", ids[2], true, &[]).unwrap();
     assert_eq!(test.head(), ids[2]);
 }
 

@@ -487,7 +487,11 @@ impl Workbench {
             visible: |workbench| workbench.islands_design(),
             badge: |_| None,
         });
-        self.commands.register(REFRESH, |workbench, _, _, cx| {
+        self.commands.register(REFRESH, |workbench, _, window, cx| {
+            // Hidden it has nothing to refresh, and reads everything anew when it shows.
+            if !workbench.git_window_visible() && workbench.islands_design() {
+                return workbench.execute_command("rscode.git.log.focus", Vec::new(), window, cx);
+            }
             workbench.refresh_git_window(Reload::Log, cx);
             Outcome::done()
         });

@@ -89,6 +89,23 @@ fn matches_branch(pattern: &str, branch: &str) -> bool {
 }
 
 impl Workbench {
+    fn empty_push_message(&self) -> &'static str {
+        if !self.workspace_trust.is_trusted() {
+            return "Pushing is not available in Restricted Mode.";
+        }
+        self.commit.push.busy.unwrap_or("Open a folder with a Git repository to push.")
+    }
+
+    #[cfg(test)]
+    pub(in crate::workbench) fn push_dialog_states(&self) -> Vec<String> {
+        assert!(self.commit.push_window.is_some(), "the Push dialog is open");
+        if self.commit.push.repositories.is_empty() {
+            return vec![self.empty_push_message().to_owned()];
+        }
+        let state = |outgoing: &Outgoing| outgoing.target.as_ref().map_or_else(|| "no remote".to_owned(), |target| format!("{}/{}", target.remote, target.branch));
+        self.commit.push.repositories.iter().map(|repository| repository.outgoing.as_ref().map_or_else(Clone::clone, state)).collect()
+    }
+
     /// Cmd+Shift+K, and what follows Commit and Push.
     pub(in crate::workbench) fn open_push(&mut self, cx: &mut Context<Self>) {
         self.load_commit_state();
@@ -292,8 +309,7 @@ impl Workbench {
         let files = Rc::new(dialog.files());
         let message = |text: &str| div().flex_1().pt(px(60.)).text_center().text_color(muted).child(text.to_owned());
         let commits = match rows.is_empty() {
-            true if !self.workspace_trust.is_trusted() => message("Pushing is not available in Restricted Mode."),
-            true => message(dialog.busy.unwrap_or("Open a folder with a Git repository to push.")),
+            true => message(self.empty_push_message()),
             false => {
                 let list = uniform_list(
                     "push-commits",
