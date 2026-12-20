@@ -1555,7 +1555,7 @@ impl Workbench {
         let fetch = {
             let url = url.clone();
             cx.background_executor().spawn(async move {
-                let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30) })?;
+                let response = exthost::request::request(&exthost::request::Request { url: &url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(30), follow_redirects: true })?;
                 anyhow::ensure!(response.status == 200, "status {}", response.status);
                 Ok(response.body)
             })

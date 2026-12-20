@@ -21,7 +21,7 @@ Run commands from the checkout root. Open a script for its arguments and environ
 | --- | --- |
 | Compare both apps | [Still frames](ui/pixel-check), [replay input](ui/ui-pair), [accessibility](ui/a11y-check), [custom documents](ui/custom-document-pair), [product icons](ui/product-icons-pair), [rounded corners](ui/corner-lab) |
 | Inspect VS Code alone | [Screenshot](reference/ref-screenshot), [DOM](reference/ref-dom), [hover](reference/ref-hover), [context menu](reference/ref-contextmenu), [menu bar](reference/ref-menubar), [commands](reference/ref-commands) |
-| Generate port data | [Keybindings](generate/default-keybindings), [settings](generate/dump-settings), [icon registry](generate/gen-icon-registry.ts), [proxy IDs](generate/gen-proxy-ids.ts) |
+| Generate port data | [Keybindings](generate/default-keybindings), [IntelliJ IDEA keymap](generate/idea-keymap/generate.ts), [settings](generate/dump-settings), [icon registry](generate/gen-icon-registry.ts), [proxy IDs](generate/gen-proxy-ids.ts) |
 | Review language coverage | [Inventory and README](translation/readme-translation.ts), [review rules by area](translation/) |
 
 ## Maintain the repository

@@ -1,0 +1,82 @@
+{
+	"name": "islands",
+	"displayName": "Islands",
+	"description": "The Islands design: its color theme, window chrome, tool windows and semantic highlighting.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Themes"
+	],
+	"contributes": {
+		"themes": [
+			{
+				"id": "Islands Dark",
+				"label": "Islands Dark",
+				"uiTheme": "vs-dark",
+				"path": "./themes/islands-dark-color-theme.json"
+			}
+		],
+		"iconThemes": [
+			{
+				"id": "islands-icons",
+				"label": "Islands Icons",
+				"path": "./icons/islands-icon-theme.json"
+			}
+		],
+		"configuration": {
+			"title": "Islands",
+			"properties": {
+				"rscode.design": {
+					"type": "string",
+					"enum": ["islands", "classic"],
+					"enumDescriptions": [
+						"Separate rounded panels on a tinted window, with tool window stripes.",
+						"The look of Visual Studio Code."
+					],
+					"default": "islands",
+					"description": "Controls the design of the window."
+				},
+				"rscode.toolWindows.split": {
+					"type": "boolean",
+					"default": true,
+					"description": "Controls whether the side bar can show a second tool window below the first. Applies to the islands design."
+				},
+				"rscode.toolWindows.fullWidthPanel": {
+					"type": "boolean",
+					"default": true,
+					"description": "Controls whether the bottom panel spans the whole window, under the left tool windows. Applies to the islands design."
+				},
+				"rscode.runWidget.enabled": {
+					"type": "boolean",
+					"default": true,
+					"description": "Controls whether the title bar shows the run configuration with its Run and Debug buttons. Applies to the islands design."
+				},
+				"rscode.semanticHighlighting.enabled": {
+					"type": "boolean",
+					"default": true,
+					"scope": "language-overridable",
+					"description": "Controls whether each parameter and variable gets its own color."
+				},
+				"rscode.semanticHighlighting.colors": {
+					"type": "array",
+					"items": { "type": "string", "format": "color-hex" },
+					"minItems": 2,
+					"maxItems": 10,
+					"default": ["#529D52", "#BE7070", "#3D7676", "#BE9970", "#9D527C"],
+					"description": "The colors the spectrum for parameters and variables is built from."
+				}
+			}
+		},
+		"configurationDefaults": {
+			"workbench.colorTheme": "Islands Dark",
+			"workbench.preferredDarkColorTheme": "Islands Dark",
+			"workbench.iconTheme": "islands-icons",
+			"workbench.experimental.modernUIEditorTabStyle": "pill"
+		}
+	}
+}

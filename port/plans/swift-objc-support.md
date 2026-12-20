@@ -1,6 +1,6 @@
 # Swift and Objective-C: language support and debugging
 
-Status: accepted by the owner, 2026-12-20, on `main` at `2756d3302f6`. Nothing in this plan is measured yet: every "check" below is the check to run, not a result.
+Status: paused 2026-12-20, see [swift-objc-handoff.md](swift-objc-handoff.md) for the state and the next steps. Accepted by the owner, 2026-12-20, on `main` at `2756d3302f6`. Nothing in this plan is measured yet: every "check" below is the check to run, not a result.
 
 ## Goal
 
@@ -163,8 +163,8 @@ The previews and the view hierarchy share one piece: a small library of the port
 | V2 | L | A wrong layout can only be inspected in Xcode | V1's library | The hierarchy of the running fixture with frames, properties and an exploded view, from a running and from a paused app |
 | V3 | M | A test, widget, framework or extension target needs Xcode | W4 | Each template is added to a fixture, builds, and its tests run; a project not made by XcodeGen too |
 | V4 | M | A capability is written to the project, and the next device build fails for its profile | W7, V3 | The state of each profile against the entitlements is shown; creating one is an explicit action through xcodebuild; recorded arguments, and a run by the owner with a real account |
-| V5 | L | `.xcdatamodeld` opens as a folder of raw XML | W9 | A round trip keeps untouched content; an edited model compiles with `momc` and loads in Core Data |
-| V6 | XL | `.storyboard` and `.xib` open as raw XML | W9, V1's library | Outline, canvas and inspector; an edited file compiles with `ibtool`, opens unchanged in meaning, and renders as the simulator does |
+| V5, merged | L | `.xcdatamodeld` opens as a folder of raw XML | W9 | A round trip keeps untouched content; an edited model compiles with `momc` and loads in Core Data |
+| V6, merged | XL | `.storyboard` and `.xib` open as raw XML | W9, V1's library | Outline, canvas and inspector; an edited file compiles with `ibtool`, opens unchanged in meaning, and renders as the simulator does |
 
 ### G9: extensions in the product
 

@@ -980,3 +980,100 @@ fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut Test
     workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// editorActions.ts `OpenNextEditor`, `OpenPreviousEditor` and their InGroup actions: past a group's end the first two go
+/// to the next group with editors, the others wrap in the group.
+#[gpui::test]
+fn next_and_previous_editor_walk_the_tabs_and_the_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("next-editor", &["a.txt", "b.txt", "c.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.file_stem().unwrap().to_string_lossy().into_owned());
+    let mut walk = |commands: &[&str]| commands.iter().map(|command| { run(&workbench, &format!("workbench.action.{command}"), cx); shown(cx) }).collect::<String>();
+    assert_eq!(walk(&["nextEditor"]), "a", "the groups are [a b] [c]");
+    assert_eq!(walk(&["nextEditor", "nextEditor", "nextEditor"]), "bca");
+    assert_eq!(walk(&["previousEditor", "previousEditor", "previousEditor"]), "cba");
+    assert_eq!(walk(&["nextEditorInGroup", "nextEditorInGroup", "previousEditorInGroup"]), "bab");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// editorActions.ts `FocusActiveGroupAction`.
+#[gpui::test]
+fn focus_active_editor_group_leaves_the_side_bar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("focus-active", &["a.txt"], cx);
+    run(&workbench, "workbench.view.scm", cx);
+    assert!(!workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    run(&workbench, "workbench.action.focusActiveEditorGroup", cx);
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// layout.ts `resizePart` of the editor part: the active group first, the part when the group has no room that way.
+#[gpui::test]
+fn view_size_commands_resize_the_group_then_the_editor_and_the_focused_part(cx: &mut TestAppContext) {
+    use crate::workbench::layout::Part;
+    let (dir, workbench, cx) = workbench_with("view-size", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.view.scm", cx);
+    let part = |part: Part, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().size(part));
+    let side_bar = part(Part::SideBar, cx);
+    run(&workbench, "workbench.action.increaseViewSize", cx);
+    assert_eq!(part(Part::SideBar, cx), side_bar + 60.);
+    run(&workbench, "workbench.action.decreaseViewSize", cx);
+    // One group: the editor part takes the side bar's room.
+    run(&workbench, "workbench.action.increaseViewWidth", cx);
+    assert_eq!(part(Part::SideBar, cx), side_bar - 60.);
+    run(&workbench, "workbench.action.decreaseViewWidth", cx);
+    assert_eq!(part(Part::SideBar, cx), side_bar);
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    let widths = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editor_groups.grid.as_ref().unwrap().bounds().iter().map(|(_, rect)| rect.width).collect::<Vec<_>>());
+    let before = widths(cx);
+    run(&workbench, "workbench.action.decreaseViewWidth", cx);
+    assert_eq!(widths(cx), [before[0] + 60., before[1] - 60.]);
+    assert_eq!(part(Part::SideBar, cx), side_bar, "the group had the room");
+    // The panel grows away from the editor.
+    run(&workbench, "workbench.panel.markers.view.focus", cx);
+    let panel = part(Part::Panel, cx);
+    run(&workbench, "workbench.action.increaseViewSize", cx);
+    assert_eq!(part(Part::Panel, cx), panel + 60.);
+    run(&workbench, "workbench.action.increaseViewHeight", cx);
+    assert_eq!(part(Part::Panel, cx), panel);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// panelActions.ts `SwitchCompositeViewAction`: round the bar's containers, nothing while the panel is hidden.
+#[gpui::test]
+fn next_panel_view_goes_round_the_panel(cx: &mut TestAppContext) {
+    use crate::workbench::layout::Part;
+    let (dir, workbench, cx) = workbench_with("next-panel", &["a.txt"], cx);
+    let active = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.active_container_in(Part::Panel).unwrap());
+    run(&workbench, "workbench.action.nextPanelView", cx);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
+    run(&workbench, "workbench.panel.markers.view.focus", cx);
+    let first = active(cx);
+    run(&workbench, "workbench.action.nextPanelView", cx);
+    assert_ne!(active(cx), first);
+    run(&workbench, "workbench.action.previousPanelView", cx);
+    assert_eq!(active(cx), first);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// cursorMoveCommands.ts `viewportMove`: the first and last wholly visible lines, at their first character.
+#[gpui::test]
+fn cursor_move_goes_to_the_viewports_lines(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("cursor-move", &["a.txt"], cx);
+    let file = dir.join("long.txt");
+    std::fs::write(&file, "  line\n".repeat(300)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    cx.run_until_parked();
+    // The lines as they are before the move: revealing the cursor then scrolls for the sticky scroll's lines.
+    let go = |args: serde_json::Value, cx: &mut VisualTestContext| {
+        let lines = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().completely_visible_lines(workbench.editors.viewport));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("cursorMove", vec![args], window, cx)));
+        cx.run_until_parked();
+        (workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection()), lines)
+    };
+    let (bottom, lines) = go(json!({ "to": "viewPortBottom" }), cx);
+    assert_eq!((bottom.head, bottom.anchor), (Position::new(lines.end - 1, 2), Position::new(lines.end - 1, 2)));
+    let (top, lines) = go(json!({ "to": "viewPortTop", "select": true, "value": 2 }), cx);
+    assert_eq!((top.head, top.anchor), (Position::new(lines.start + 1, 2), bottom.head));
+    let _ = std::fs::remove_dir_all(dir);
+}

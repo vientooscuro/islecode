@@ -98,7 +98,7 @@ impl Workbench {
     pub(super) fn reload_policies(&mut self, cx: &mut Context<Self>) {
         let before = self.model_creation_options();
         let mut settings = self.settings.lock().unwrap();
-        let values = crate::policy::read_native_policies(&settings.registry, crate::policy::BUNDLE_IDENTIFIER);
+        let values = crate::policy::read_native_policies(&settings.registry, crate::policy::bundle_identifier());
         let change = settings.set_policy_values(values);
         drop(settings);
         if !change.is_empty() {
@@ -222,6 +222,7 @@ impl Workbench {
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        self.refresh_keymap();
         // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
         if let Some(tree) = &self.folder {
             tree.invalidate_rows();
@@ -302,6 +303,9 @@ impl Workbench {
         }
         if affects(change, "editor.semanticHighlighting.enabled") {
             self.semantic_tokens_settings_changed(false, cx);
+        }
+        if affects(change, super::rainbow::SETTING) {
+            self.rainbow_settings_changed(cx);
         }
         if affects(change, "editor.linkedEditing") || affects(change, "editor.renameOnType") {
             self.linked_editing_reinitialize(false, cx);

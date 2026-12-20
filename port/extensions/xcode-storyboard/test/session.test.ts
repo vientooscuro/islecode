@@ -1,0 +1,168 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createSession } from '../session.js';
+import { applyEdits } from '../lib/xml.js';
+
+const fixture = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+
+function setup(initial = fixture) {
+	let text = initial;
+	let version = 1;
+	const posted: any[] = [];
+	const errors: string[] = [];
+	let reveals: number[][] = [];
+	let rejectEdits = false;
+	const session = createSession({
+		getText: () => text,
+		getVersion: () => version,
+		post: (message: unknown) => void posted.push(JSON.parse(JSON.stringify(message))),
+		applyEdits: async (edits: any[], expected: number) => {
+			if (expected !== version || rejectEdits) return false;
+			text = applyEdits(text, edits);
+			version++;
+			session.documentChanged();
+			return true;
+		},
+		showError: (message: string) => void errors.push(message),
+		openText: () => {},
+		reveal: (a: number, b: number) => void reveals.push([a, b]),
+	});
+	return { session, posted, errors, reveals, text: () => text, setText: (next: string) => { text = next; version++; session.documentChanged(); }, reject: () => (rejectEdits = true) };
+}
+
+test('ready sends the header, then the scenes in chunks', async () => {
+	const { session, posted } = setup();
+	await session.onMessage({ type: 'ready' });
+	expect(posted.map(m => m.type)).toEqual(['init', 'scenes', 'inspect']);
+	expect(posted[0]).toMatchObject({ kind: 'storyboard', platform: 'ios', supported: true, count: 3, initial: 'Nv1-aB-c2d' });
+	expect(posted[0].colors.labelColor).toBeDefined();
+	expect(posted[1].scenes.map((s: any) => s.title)).toEqual(['Navigation Controller Scene', 'Home Scene', 'Detail Scene']);
+	expect(posted[2]).toEqual({ type: 'inspect', id: undefined, data: null });
+});
+
+test('selecting sends the inspector data of the object', async () => {
+	const { session, posted } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001' });
+	const inspect = posted.at(-1);
+	expect(inspect.id).toBe('Ttl-lb-001');
+	expect(inspect.data.name).toBe('Label - Hello, Storyboard');
+});
+
+test('an edit goes through applyEdits, and only the changed scene is sent again', async () => {
+	const { session, posted, text } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001' });
+	posted.length = 0;
+	await session.onMessage({ type: 'setField', id: 'Ttl-lb-001', field: 'text', value: 'Changed' });
+	expect(text()).toContain('text="Changed"');
+	const patch = posted.find(m => m.type === 'patch');
+	expect(patch.scenes.map((s: any) => s.id)).toEqual(['Hsc-02-def']);
+	expect(patch.remove).toEqual([]);
+	expect(patch.order).toBeUndefined();
+	expect(posted.at(-1).data.sections[0].fields[0].value).toBe('Changed');
+});
+
+test('another writer: a removed scene and a new order are patched', async () => {
+	const { session, posted, setText } = setup();
+	await session.onMessage({ type: 'ready' });
+	posted.length = 0;
+	const start = fixture.indexOf('        <!--Detail-->');
+	const end = fixture.indexOf('    </scenes>');
+	setText(fixture.slice(0, start) + fixture.slice(end));
+	const patch = posted.find(m => m.type === 'patch');
+	expect(patch.remove).toEqual(['Dsc-03-ghi']);
+	expect(patch.order).toEqual(['Nsc-01-abc', 'Hsc-02-def']);
+});
+
+test('a document that does not parse shows its error and is never written', async () => {
+	const { session, posted, errors, text } = setup('<document><scenes></document>');
+	await session.onMessage({ type: 'ready' });
+	expect(posted[0].type).toBe('error');
+	expect(posted[0].message).toMatch(/line 1/);
+	await session.onMessage({ type: 'setField', id: 'a-b-c', field: 'text', value: 'x' });
+	expect(errors[0]).toMatch(/left as it is/);
+	expect(text()).toBe('<document><scenes></document>');
+});
+
+test('a bad message, a gone object and a rejected edit report an error and write nothing', async () => {
+	const { session, errors, text, reject } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'evil' });
+	await session.onMessage({ type: 'setField', id: 'Zzz-zz-zzz', field: 'text', value: 'x' });
+	await session.onMessage({ type: 'setField', id: 'Ttl-lb-001', field: 'alpha', value: 5 });
+	expect(errors).toEqual(['Ignored a message the Storyboard editor does not understand.', 'The object is gone.', 'Alpha is not a valid number.']);
+	reject();
+	await session.onMessage({ type: 'setField', id: 'Ttl-lb-001', field: 'text', value: 'x' });
+	expect(errors.at(-1)).toMatch(/changed while it was edited/);
+	expect(text()).toBe(fixture);
+});
+
+test('reveal passes the element range to the host', async () => {
+	const { session, reveals } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'reveal', id: 'Ttl-lb-001' });
+	expect(fixture.slice(reveals[0][0], reveals[0][0] + 6)).toBe('<label');
+});
+
+test('a xib has one synthetic scene of its top-level objects', async () => {
+	const xib = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+	const { session, posted } = setup(xib);
+	await session.onMessage({ type: 'ready' });
+	expect(posted[1].scenes[0]).toMatchObject({ id: 'xib', title: 'Objects', xib: true });
+});
+
+test('render posts each scene, and Update Frames writes the simulator frames of that scene only', async () => {
+	const posted: any[] = [];
+	let text = fixture;
+	let version = 1;
+	let rendersRun = 0;
+	const png = Buffer.from('png');
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: (m: any) => void posted.push(m),
+		applyEdits: async (edits: any[]) => { text = applyEdits(text, edits); version++; session.documentChanged(); return true; },
+		showError: (m: string) => { throw new Error(m); }, showInfo: () => {}, openText: () => {}, reveal: () => {},
+		render: async () => {
+			rendersRun++;
+			return { scenes: {
+				'Hsc-02-def': { png, size: [393, 852], frames: { 'Ttl-lb-001': { f: [16, 75, 361, 28], a: [16, 75, 361, 28] }, 'Hvw-01-abc': { f: [0, 0, 393, 852], a: [0, 0, 393, 852] } } },
+				'Nsc-01-abc': { png, size: [393, 852], frames: { 'Ttl-lb-001': { f: [1, 1, 1, 1], a: [1, 1, 1, 1] } } },
+			} };
+		},
+	} as any);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'render', dark: true });
+	const rendered = posted.filter(m => m.type === 'rendered');
+	expect(rendered.map(m => m.scene)).toEqual(['Hsc-02-def', 'Nsc-01-abc']);
+	expect(rendered[0].png).toBe('data:image/png;base64,cG5n');
+	expect(rendered[0].frames['Ttl-lb-001']).toEqual({ a: [16, 75, 361, 28] });
+	await session.onMessage({ type: 'updateFrames' });
+	expect(rendersRun).toBe(1);
+	expect(text).toContain('<rect key="frame" x="16" y="75" width="361" height="28"/>');
+	expect(text).not.toContain('x="1" y="1"');
+});
+
+test('connect writes the class line and the document element together, and refuses without a class or a found class', async () => {
+	const swift = 'final class HomeViewController: UIViewController {\n    @IBOutlet weak var titleLabel: UILabel!\n}\n';
+	const calls: any[] = [];
+	let text = fixture;
+	let version = 1;
+	let found: any = { files: [{ path: '/w/HomeViewController.swift', text: swift }] };
+	const errors: string[] = [];
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: () => {}, applyEdits: async () => true, showError: (m: string) => void errors.push(m), openText: () => {}, reveal: () => {},
+		classSource: async () => found,
+		applyAll: async (docEdits: any[], code: any[]) => { calls.push({ docEdits, code }); text = applyEdits(text, docEdits); version++; return true; },
+	} as any);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'second' });
+	expect(calls[0].code).toEqual([{ path: '/w/HomeViewController.swift', start: swift.indexOf('UILabel!') + 8, end: swift.indexOf('UILabel!') + 8, text: '\n    @IBOutlet weak var second: UILabel!' }]);
+	expect(text).toContain('<outlet property="second" destination="Lb2-01-stu"');
+	await session.onMessage({ type: 'connect', kind: 'action', source: 'Btn-01-xyz', controller: 'Hom-e1-vc1', name: 'save' });
+	expect(calls[1].code[0].text).toContain('@IBAction func save(_ sender: Any) {');
+	found = { files: [] };
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Hom-e1-vc1', name: 'third' });
+	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Det-a1-vc2', name: 'third' });
+	expect(errors).toEqual(['The class HomeViewController was not found in the Swift or Objective-C files of the workspace.', 'Set the Class of the view controller in the Identity inspector first.']);
+});

@@ -1,0 +1,154 @@
+{
+	"name": "xcode-coredata",
+	"displayName": "Xcode Core Data",
+	"description": "An editor for Core Data models (.xcdatamodeld): a table and a graph view, model versions, subclass generation and validation with momc.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "A model opens and edits as text in any workspace. Validation, the migration check and subclass generation run Xcode's tools and write files, so they need a trusted workspace."
+		}
+	},
+	"activationEvents": [
+		"onCustomEditor:rscode.coredata",
+		"onCommand:rscode.xcodeCoreData.openModel",
+		"onCommand:rscode.xcodeCoreData.newModel"
+	],
+	"contributes": {
+		"customEditors": [
+			{
+				"viewType": "rscode.coredata",
+				"displayName": "Core Data Model",
+				"selector": [
+					{
+						"filenamePattern": "**/*.xcdatamodel/contents"
+					}
+				],
+				"priority": "default"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.xcodeCoreData.openModel",
+				"title": "Open Core Data Model",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.newModel",
+				"title": "New Core Data Model...",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.reopenAsText",
+				"title": "Reopen as Text",
+				"category": "Core Data",
+				"icon": "$(file-code)"
+			},
+			{
+				"command": "rscode.xcodeCoreData.switchVersion",
+				"title": "Switch Model Version...",
+				"category": "Core Data",
+				"icon": "$(versions)"
+			},
+			{
+				"command": "rscode.xcodeCoreData.addVersion",
+				"title": "Add Model Version...",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.setCurrentVersion",
+				"title": "Set Current Model Version",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.compareVersions",
+				"title": "Compare Model Versions...",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.generateSubclasses",
+				"title": "Create NSManagedObject Subclass...",
+				"category": "Core Data"
+			},
+			{
+				"command": "rscode.xcodeCoreData.validate",
+				"title": "Validate Model",
+				"category": "Core Data"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.xcodeCoreData.switchVersion",
+					"when": "activeCustomEditorId == rscode.coredata",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.xcodeCoreData.reopenAsText",
+					"when": "activeCustomEditorId == rscode.coredata",
+					"group": "navigation@2"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.xcodeCoreData.openModel",
+					"when": "false"
+				},
+				{
+					"command": "rscode.xcodeCoreData.newModel",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcodeCoreData.reopenAsText",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.switchVersion",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.addVersion",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.setCurrentVersion",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.compareVersions",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.generateSubclasses",
+					"when": "activeCustomEditorId == rscode.coredata"
+				},
+				{
+					"command": "rscode.xcodeCoreData.validate",
+					"when": "activeCustomEditorId == rscode.coredata"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.xcodeCoreData.openModel",
+					"when": "explorerResourceIsFolder && resourcePath =~ /\\.xcdatamodeld?$/",
+					"group": "navigation@50"
+				},
+				{
+					"command": "rscode.xcodeCoreData.newModel",
+					"when": "explorerResourceIsFolder && rscode.xcode.active && !(resourcePath =~ /\\.xcdatamodeld?$/)",
+					"group": "2_workspace@11"
+				}
+			]
+		}
+	}
+}

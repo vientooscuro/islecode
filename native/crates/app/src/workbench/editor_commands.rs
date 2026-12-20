@@ -83,6 +83,24 @@ const FOCUSED_EDITOR_COMMANDS: [(&str, EditorCommand); 3] = [
     ("editor.action.selectAll", |editor| { editor.select_all(); None }),
 ];
 
+/// cursorMoveCommands.ts `viewportMove`: to the first character of the `value`th wholly visible line from the top or the
+/// bottom, or of the middle one. A line whose start scrolled away does not count.
+fn move_in_viewport(editor: &mut OpenEditor, to: &str, value: usize, select: bool, viewport: crate::editor::Viewport) {
+    let lines = editor.completely_visible_lines(viewport);
+    let (mut first, last) = (editor.model_line(lines.start), editor.model_line(lines.end - 1));
+    if lines.start > 0 && editor.model_line(lines.start - 1) == first {
+        first += 1;
+    }
+    let line = match to {
+        "viewPortTop" => (first + value - 1).min(last),
+        "viewPortBottom" => (last + 1).saturating_sub(value).max(first),
+        _ => (first + last).div_ceil(2),
+    };
+    let line = line.min(editor.document().lines.len() - 1);
+    let column = editor.document().lines[line].chars().position(|character| !character.is_whitespace()).unwrap_or(0);
+    editor.move_to(crate::editor::Position::new(line, column), select);
+}
+
 impl Workbench {
     pub(super) fn register_editor_commands(&mut self) {
         for (id, command) in EDITOR_COMMANDS {
@@ -100,6 +118,17 @@ impl Workbench {
                 return Outcome::done();
             }
             workbench.run_with_auto_closing(OpenEditor::delete_left, cx)
+        });
+        self.commands.register("cursorMove", |workbench, args, _, cx| {
+            let args = args.into_iter().next().unwrap_or_default();
+            let to = args["to"].as_str().unwrap_or_default().to_owned();
+            // shortcut: the viewport moves IDEA's keymap needs; the other directions of cursorMoveCommands.ts are missing.
+            if !matches!(to.as_str(), "viewPortTop" | "viewPortCenter" | "viewPortBottom") {
+                return Outcome::error(format!("cursorMove to '{to}' is not supported"));
+            }
+            let (select, value) = (args["select"] == true, args["value"].as_u64().unwrap_or(1).max(1) as usize);
+            let viewport = workbench.editors.viewport;
+            workbench.run_on_active_editor(|editor| { move_in_viewport(editor, &to, value, select, viewport); None }, cx)
         });
         self.register_word_commands();
         for (id, command) in INDENTING_EDITOR_COMMANDS {

@@ -5,15 +5,21 @@ use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, Sh
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
+use super::commit_view::COMMIT_CONTAINER;
+use super::pull_requests_view::{PULL_REQUESTS_CONTAINER, PULL_REQUESTS_ICON};
 use super::search_view::SideBarView;
 use super::view_containers::{ContainerIcon, IconSvg};
 
 /// The view containers of the activity bar: icon in the activity bar, icon in the compact bar, title, command, view.
 /// Icons are registered icon ids, resolved through the product icon theme and their defaults.
-pub(super) const VIEW_CONTAINERS: [(&str, &str, &str, &str, Option<SideBarView>); 5] = [
+pub(super) const VIEW_CONTAINERS: [(&str, &str, &str, &str, Option<SideBarView>); 7] = [
     ("explorer-view-icon", "explorer-view-icon", "Explorer", "workbench.view.explorer", Some(SideBarView::Explorer)),
     ("search-view-icon", "search", "Search", "workbench.view.search", Some(SideBarView::Search)),
+    // In the islands design in place of Source Control, which its command still shows (`container_hidden_if_empty`).
+    ("git-commit", "git-commit", "Commit", COMMIT_CONTAINER, Some(SideBarView::Commit)),
     ("source-control-view-icon", "source-control-view-icon", "Source Control", "workbench.view.scm", Some(SideBarView::Scm)),
+    // Only in the islands design (`container_hidden_if_empty`).
+    (PULL_REQUESTS_ICON, PULL_REQUESTS_ICON, "Pull Requests", PULL_REQUESTS_CONTAINER, Some(SideBarView::PullRequests)),
     ("run-view-icon", "run-view-icon", "Run and Debug", "workbench.view.debug", Some(SideBarView::Debug)),
     ("extensions-view-icon", "extensions-view-icon", "Extensions", "workbench.view.extensions", Some(SideBarView::Extensions)),
 ];
@@ -36,6 +42,9 @@ impl Workbench {
         let activity_bar_visible = self.is_part_visible(super::layout::Part::ActivityBar);
         let left = self.arrangement().side_bar == super::layout::Position::Left;
         let compact = self.compact_activity_bar_location();
+        if self.islands_design() {
+            return self.tool_window_cards(window, cx);
+        }
         // floatingPanels.css (1.150.0): the part takes `surface.background`, its `.content` the side bar's color, so the
         // transparent 1px edge at the activity bar shows the surface (white in Light Modern).
         let part_background = self.theme.modern_side_bar_background().unwrap_or_else(|| self.color("surface.background"));
@@ -67,7 +76,7 @@ impl Workbench {
 
     /// The composite bar in the side bar's header or footer: 36x32 tabs with 16px icons on the tab strip's
     /// background, the checked one in the side bar's color and connected to its content.
-    fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         let containers = self.activity_bar_containers().into_iter().filter(|(command, _)| !unpinned.iter().any(|id| id == command));
@@ -165,7 +174,8 @@ impl Workbench {
             return;
         }
         let toggles = active && self.setting("workbench.activityBar.iconClickBehavior") != "focus";
-        let command = if toggles { "workbench.action.closeSidebar" } else { command };
+        let close = if self.islands_design() { super::tool_windows::HIDE_TOP_COMMAND } else { "workbench.action.closeSidebar" };
+        let command = if toggles { close } else { command };
         self.execute_command(command, Vec::new(), window, cx);
     }
 }

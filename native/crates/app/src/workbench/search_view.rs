@@ -30,6 +30,8 @@ pub enum SideBarView {
     Extensions,
     Debug,
     Testing,
+    PullRequests,
+    Commit,
     /// A container of `viewsContainers.activitybar`, by its `workbench.view.extension.<id>` id.
     Contributed(&'static str),
     /// A container generated for moved views (view_locations.rs), by its id.

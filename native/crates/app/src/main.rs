@@ -92,21 +92,28 @@ mod power;
 // The process explorer (milestone 19 handoff) is its first caller; until then only its tests build it.
 mod ps;
 mod product;
+mod pull_requests;
 mod update;
 mod profile_template;
 mod timer;
 mod walkthroughs;
 mod policy;
 mod quick_input;
+mod rainbow;
 mod recently_opened;
 mod references_model;
 mod search_editor;
 mod scm;
 mod scm_history;
 mod search_model;
+#[cfg(target_os = "macos")]
+mod rscode_data;
 mod semantic_tokens;
 mod default_document_colors;
 mod ghost_text;
+mod git_commit;
+mod git_command;
+mod git_log;
 mod language_detection;
 mod encoding_guess;
 mod settings_editor;
@@ -206,7 +213,7 @@ fn main() -> anyhow::Result<()> {
     let startup_args = &args[if cli_start { 2 } else { 1 }..];
     let user_data = match argv::user_data_dir(startup_args) {
         Some(dir) => PathBuf::from(dir),
-        None => default_user_data()?,
+        None => default_user_data(startup_args)?,
     };
     std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
@@ -294,7 +301,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder.
+    // Artur: user extensions live in `extensions` of the default user data dir.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     #[cfg(windows)]
     configure_unc_access(&user_data, &extensions_folder);
@@ -562,7 +569,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let load_settings = |extensions: &[ScannedExtension]| {
         let described: Vec<(&str, &serde_json::Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let mut settings = Settings::load_with_profile(Registry::with_extensions(&described), user_data.join("User"), user_data_profile::user_files(&profile.current, &default_profile), workspace.clone());
-        settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::BUNDLE_IDENTIFIER));
+        settings.set_policy_values(policy::read_native_policies(&settings.registry, policy::bundle_identifier()));
         settings
     };
     perf::mark("code/willInitWorkspaceService");
@@ -605,6 +612,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             settings = load_settings(&extensions);
         }
     }
+    // Parsing the rules of every extension needs nothing of the window, which opens meanwhile.
+    let default_keybindings = {
+        let extensions = extensions.clone();
+        std::thread::spawn(move || keybindings::default_keybindings(&extensions))
+    };
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,
@@ -664,7 +676,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.extension_host_debug = host_debug.clone();
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
-                let defaults = keybindings::default_keybindings(&extensions);
+                let defaults = default_keybindings.join().expect("the keybindings thread does not panic");
                 // QuickAccess already built the core menu. Complete it before binding the profile's keybindings URI.
                 command_palette::append_extensions(&mut workbench.quick_access.menu, &extensions);
                 workbench.load_keybindings(defaults, keybindings_file.clone());
@@ -1030,11 +1042,11 @@ fn a_folder_is_remembered_by_its_uri() {
 }
 
 /// The APPLICATION_SHARED storage, `sharedStorage/state.vscdb` in `--shared-data-dir`, else in
-/// `~/.vscode-gpui-shared` as the reference keeps it in `~/<sharedDataFolderName>`.
+/// `~/<sharedDataFolderName>`.
 fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::Storage> {
     let shared_data = match shared_data {
         Some(dir) => dir,
-        None => home_dir().context("HOME or USERPROFILE is not set")?.join(".vscode-gpui-shared"),
+        None => home_dir().context("HOME or USERPROFILE is not set")?.join(product::get("sharedDataFolderName").as_str().expect("port/product.json has sharedDataFolderName")),
     };
     let dir = shared_data.join("sharedStorage");
     std::fs::create_dir_all(&dir)?;
@@ -1122,16 +1134,27 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-fn default_user_data() -> anyhow::Result<PathBuf> {
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "only macOS copies data on its first start"))]
+fn default_user_data(args: &[String]) -> anyhow::Result<PathBuf> {
     let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
-    // Artur: all user data lives in ~/.rscode, product.json `dataFolderName`.
-    let dir = home.join(".rscode");
+    // Artur: all user data lives in one folder, product.json `dataFolderName`.
+    let dir = home.join(product::data_folder_name());
+    #[cfg(not(target_os = "macos"))]
     move_legacy_user_data(&home.join(".vsrustium"), &dir)?;
+    #[cfg(target_os = "macos")]
+    if argv::extensions_dir(args).is_none() {
+        let (rscode, own) = rscode_data::folders(&home);
+        // A failed copy must not keep the app from starting: it starts with the defaults.
+        if let Err(error) = rscode_data::copy_once(&rscode, &own) {
+            eprintln!("[first start] {error:#}");
+        }
+    }
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
 /// The data folder of VSRustium, the port's name before RSCode, becomes RSCode's on its first start.
+#[cfg(any(not(target_os = "macos"), test))]
 fn move_legacy_user_data(legacy: &Path, dir: &Path) -> anyhow::Result<()> {
     if dir.exists() || !legacy.is_dir() {
         return Ok(());

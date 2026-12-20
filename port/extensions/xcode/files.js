@@ -89,13 +89,13 @@ async function newFile(env, ...args) {
 	const base = template.pair || !template.extension || typed.endsWith(template.extension) ? typed : typed + template.extension;
 	const files = template.pair ? ['.h', '.m'].map(extension => ({ file: posix.join(dir, typed + extension), content: OBJC[extension](typed) })) : [{ file: posix.join(dir, base), content: template.content() }];
 	for (const { file, content } of files) {
-		if (await fs.stat(file).then(() => true, () => false)) {
+		if (await fs.lstat(file).then(() => true, () => false)) {
 			vscode.window.showErrorMessage(`${named(file)} already exists.`);
 			return;
 		}
 	}
 	for (const { file, content } of files) {
-		await fs.writeFile(file, content);
+		await fs.writeFile(file, content, { flag: 'wx' });
 	}
 	await vscode.window.showTextDocument(vscode.Uri.file(files[files.length - 1].file));
 	await offerToAdd(env, files.map(entry => entry.file));

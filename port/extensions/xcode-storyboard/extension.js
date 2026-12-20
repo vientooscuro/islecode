@@ -1,0 +1,87 @@
+'use strict';
+const vscode = require('vscode');
+
+const VIEW_TYPE = 'rscode.storyboard';
+
+exports.activate = context => {
+	const problems = require('./problems');
+	context.subscriptions.push(
+		problems.register(context),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.newStoryboard', uri => require('./new-document').create(uri, 'storyboard')),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.newXib', uri => require('./new-document').create(uri, 'xib')),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.validate', uri => problems.validate(context, uri)),
+		vscode.window.registerCustomEditorProvider(VIEW_TYPE, { resolveCustomTextEditor: (document, panel) => resolve(context, document, panel) }, { supportsMultipleEditorsPerDocument: false }),
+		vscode.commands.registerCommand('rscode.xcodeStoryboard.reopenAsText', () => vscode.commands.executeCommand('workbench.action.reopenTextEditor')),
+	);
+};
+
+function resolve(context, document, panel) {
+	// Loaded here, not at activation: nothing is parsed until a document opens.
+	const { createSession } = require('./session');
+	const { page, makeNonce } = require('./html');
+	const webview = panel.webview;
+	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
+	webview.options = { enableScripts: true, localResourceRoots: [folder] };
+	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
+	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
+	const session = createSession({
+		getText: () => document.getText(),
+		getVersion: () => document.version,
+		post: message => void webview.postMessage(message),
+		applyEdits: async (edits, version) => {
+			if (document.version !== version) {
+				return false;
+			}
+			const change = new vscode.WorkspaceEdit();
+			for (const item of edits) {
+				change.replace(document.uri, new vscode.Range(document.positionAt(item.start), document.positionAt(item.end)), item.text);
+			}
+			return vscode.workspace.applyEdit(change);
+		},
+		render: options => renderOn(context, document, options),
+		validate: text => validateText(context, document, text),
+		classSource: className => require('./code').classSource(className),
+		gotoCode: (className, member) => require('./code').gotoCode(className, member),
+		applyAll: async (docEdits, codeEdits, version) => {
+			if (document.version !== version) {
+				return false;
+			}
+			return require('./code').applyAll(document, docEdits, codeEdits);
+		},
+		showInfo: message => void vscode.window.showInformationMessage(message),
+		showError: message => void vscode.window.showErrorMessage(message),
+		openText: () => void vscode.commands.executeCommand('workbench.action.reopenTextEditor'),
+		reveal: (start, end) => void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default', { selection: new vscode.Range(document.positionAt(start), document.positionAt(end)), viewColumn: vscode.ViewColumn.Beside }),
+	});
+	const changes = vscode.workspace.onDidChangeTextDocument(event => {
+		if (event.document.uri.toString() === document.uri.toString()) {
+			session.documentChanged();
+		}
+	});
+	const messages = webview.onDidReceiveMessage(message => session.onMessage(message).catch(error => vscode.window.showErrorMessage(String(error?.message ?? error))));
+	panel.onDidDispose(() => {
+		changes.dispose();
+		messages.dispose();
+	});
+}
+
+let idleTimer;
+
+// Rendering runs Xcode's tools and a simulator, so it needs a trusted workspace; the simulator is shut down when idle.
+async function validateText(context, document, text) {
+	return require('./problems').compileIssues(context, document, text);
+}
+
+async function renderOn(context, document, options) {
+	if (!vscode.workspace.isTrusted) {
+		throw new Error('Rendering runs Xcode tools. Trust this workspace to use it.');
+	}
+	const path = require('node:path');
+	const { render } = require('./lib/renderhost');
+	const simulator = require('./lib/simulator');
+	clearTimeout(idleTimer);
+	const result = await render({ ...options, fileName: path.basename(document.uri.path), root: path.join(context.globalStorageUri.fsPath, 'render') });
+	idleTimer = setTimeout(() => void simulator.shutdown(result.udid), 5 * 60 * 1000);
+	idleTimer.unref?.();
+	return result;
+}

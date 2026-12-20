@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25533" systemVersion="25A354" minimumToolsVersion="Automatic" sourceLanguage="Objective-C" userDefinedModelVersionIdentifier="">
+    <entity name="Animal" representedClassName="Animal" isAbstract="YES" syncable="YES" codeGenerationType="class">
+        <attribute name="name" attributeType="String"/>
+        <attribute name="legs" optional="YES" attributeType="Integer 16" defaultValueString="4" usesScalarValueType="YES"/>
+        <uniquenessConstraints>
+            <uniquenessConstraint>
+                <constraint value="name"/>
+            </uniquenessConstraint>
+        </uniquenessConstraints>
+    </entity>
+    <entity name="Dog" representedClassName="Dog" parentEntity="Animal" syncable="YES" codeGenerationType="class">
+        <attribute name="breed" optional="YES" attributeType="String"/>
+        <relationship name="home" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Kennel" inverseName="dogs" inverseEntity="Kennel"/>
+        <fetchIndex name="byBreed">
+            <fetchIndexElement property="breed" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+    <entity name="Cat" representedClassName="Cat" parentEntity="Animal" syncable="YES" codeGenerationType="category">
+        <attribute name="indoor" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+    </entity>
+    <entity name="Kennel" representedClassName="Kennel" syncable="YES" codeGenerationType="class">
+        <attribute name="city" optional="YES" attributeType="String"/>
+        <relationship name="dogs" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Dog" inverseName="home" inverseEntity="Dog"/>
+    </entity>
+    <configuration name="Pets">
+        <memberEntity name="Animal"/>
+        <memberEntity name="Dog"/>
+        <memberEntity name="Cat"/>
+    </configuration>
+    <configuration name="Places">
+        <memberEntity name="Kennel"/>
+        <memberEntity name="Dog"/>
+    </configuration>
+    <elements>
+        <element name="Animal" positionX="-63" positionY="-18" width="128" height="88"/>
+        <element name="Dog" positionX="-198" positionY="153" width="128" height="88"/>
+        <element name="Cat" positionX="72" positionY="153" width="128" height="58"/>
+        <element name="Kennel" positionX="-387" positionY="153" width="128" height="73"/>
+    </elements>
+</model>

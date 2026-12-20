@@ -18,6 +18,8 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
+This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). You can use it for paid work. The [license](#license) restricts commercial distribution of the editor. The download and benchmark links below refer to upstream RSCode.
+
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
@@ -247,6 +249,10 @@ native/target/release/rscode
 
 ## License
 
-[Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
+Based on IsleCode by [vientooscuro](https://github.com/vientooscuro).
+
+The [IsleCode License 1.0](LICENSE.txt) allows professional use, internal builds and commercial work created with the editor. You may share noncommercial forks for free. Keep the credit and profile URL in all copies, the About screen, README and accompanying documentation. Selling the editor, bundling it in a commercial product or offering it as a paid service requires written permission.
+
+The underlying [RSCode](https://github.com/rokartur/rscode) port by Artur Rok and contributors remains Apache-2.0. VS Code remains MIT. See [NOTICE.txt](NOTICE.txt) and the bundled `ThirdPartyNotices.txt` for third-party terms. Earlier grants remain in force.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>

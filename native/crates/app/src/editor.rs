@@ -794,6 +794,8 @@ pub struct TextModel {
     /// The placeholder model of a custom document's webview editor: whether the document is dirty.
     pub custom_document_dirty: bool,
     pub semantic_tokens: crate::semantic_tokens::ModelSemanticTokens,
+    /// The colors of the variables, while `rscode.semanticHighlighting.enabled` is on for the model.
+    pub rainbow: Option<crate::rainbow::ModelRainbow>,
 }
 
 /// One model shared by the editors of its resource in every group.
@@ -902,7 +904,7 @@ impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, content_provided: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, content_provided: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default(), rainbow: None };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -981,9 +983,12 @@ pub const MODAL_GROUP: u32 = u32::MAX - 1;
 /// The Test Results view's code editors (testResultsOutput.ts content providers), in the panel like the Output view's.
 pub const TEST_RESULTS_GROUP: u32 = u32::MAX - 2;
 
+/// The Commit window's diff (workbench/commit_view), outside the editor part as a panel view's code editors are.
+pub const COMMIT_GROUP: u32 = u32::MAX - 3;
+
 /// Whether `id` is a group of a panel view's code editors.
 pub fn is_panel_group(id: u32) -> bool {
-    id == PANEL_GROUP || id == TEST_RESULTS_GROUP
+    matches!(id, PANEL_GROUP | TEST_RESULTS_GROUP | COMMIT_GROUP)
 }
 
 /// A peek widget's embedded code editor: referencesWidget.ts `_preview`, callHierarchyPeek.ts and typeHierarchyPeek.ts

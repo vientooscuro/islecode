@@ -27,6 +27,16 @@ The window is a title bar, a grid of parts, and a status bar.
 
 **Trap:** a size measured during a draw cannot call `Window::refresh` in that draw. Use `app/src/workbench/part_view.rs::redraw_after_frame`.
 
+## Islands design
+
+`rscode.design`, contributed by `port/extensions/islands`, chooses between the islands design and upstream's look. `app/src/workbench/islands.rs::islands_design` is its only reader, and a missing setting means classic, which is what tests get. `app/src/workbench/layout.rs::CardStyle` gives the grid its geometry: `island_margins` places the cards and `ISLANDS_GAP` is the shell between them. Compact density applies to the classic design only.
+
+- `islands_backdrop` draws the project's color behind the title bar, which has no background of its own. `islands_stripe` replaces the activity bar; every stripe item goes through `stripe_button`. GPUI clips to rectangles, so a card whose content reaches its bottom ends with `island_bottom_corners`.
+- The side bar part holds two cards (`app/src/workbench/tool_windows.rs`): the active container at the top and Structure, which is the Outline view, at the bottom. `top_tool_window_shown` says whether the container shows; `is_part_visible(Part::SideBar)` is true for either card. `rscode.toolWindows.split` turns Structure off.
+- `rscode.toolWindows.fullWidthPanel` chooses the alignment of a top or bottom panel (`app/src/workbench/part_grid.rs::stored_arrangement`): justify when on, center when off. Align Panel's Justify and Center write that setting; Left and Right are stored as upstream does and win over it.
+- `app/src/workbench/run_widget.rs` draws the title bar's run widget. It keeps no state: the selection and the commands are the Run and Debug view's.
+- `app/src/workbench/pull_requests_view.rs` is the Pull Requests container and `app/src/workbench/git_log_view.rs` the Git panel ([scm.md](scm.md)), both only in this design.
+
 ## Parts
 
 | Part | Code |
@@ -65,6 +75,7 @@ One path serves the keyboard, the mouse, menus and extensions:
 
 1. `app/src/workbench.rs` intercepts every keystroke of the window before the focused element gets it.
 2. `app/src/workbench/keyboard.rs::dispatch_key` asks `app/src/keybindings.rs::Resolver` for the command. The resolver holds the default table of the OS, extension keybindings and the user's `keybindings.json`, in upstream's order. Chords of two keys and their status messages are handled there.
+   `app/src/keybindings.rs::Weight` puts the port's built-in extensions (`rscode.*`) above installed extensions. With the IDEA keymap selected, `app/src/workbench/keymap_picker.rs::effective_defaults` keeps the priority bindings of the action widget and diff editor above that keymap. With the VS Code keymap it drops the IDEA rules and keeps upstream's weights. `configuration_changed` rebuilds the resolver when the setting changes. The user's `keybindings.json` takes precedence over both.
 3. Each keybinding has a `when` clause. `app/src/contextkey.rs::Expr` evaluates it against the context keys that `app/src/workbench/keyboard.rs::key_context` builds from the workbench state and the focus.
 4. `app/src/commands.rs::execute_command` runs the command. A feature registers its commands in `Workbench::new` through `app/src/commands.rs::register`, under upstream's command ids. A command of an extension is a handler in the same registry that calls the host, and `execute_command` first waits for the `onCommand` activation of the id, as upstream does.
 5. Menus are data. `app/src/menus.rs` holds upstream's menu ids with their items, groups, order and `when` clauses. A context menu (`app/src/workbench/context_menu.rs`), the menu bar and a view title read the same registry and call `execute_command`.

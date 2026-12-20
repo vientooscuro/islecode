@@ -294,11 +294,15 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         })
         .collect();
     // update.contribution.ts `ShowReleaseNotesAction` (f1), registered only with product.json `releaseNotesUrl`, which the reference has not.
-    if crate::product::get("releaseNotesUrl").is_string() {
+    if crate::product::release_notes_url().is_some() {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    for (id, title) in [(crate::workbench::pull_requests_view::SHOW_PULL_REQUESTS, "Show Pull Requests"), (crate::workbench::pull_requests_view::REFRESH, "Refresh Pull Requests"), (crate::workbench::TOGGLE_FULL_WIDTH_PANEL, "Toggle Full-Width Panel")] {
+        items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
+    }
+    items.push(MenuItem { id: crate::workbench::keymap_picker::SELECT_KEYMAP.into(), title: "Select Keymap".into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences").into_owned()), description: None, when: Expr::deserialize("config.rscode.keymap"), precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";

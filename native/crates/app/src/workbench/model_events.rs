@@ -107,6 +107,7 @@ impl Workbench {
         let search = self.search_model_changed(&scheme, &path);
         self.language_detection_content_changed(&scheme, &path, cx);
         self.semantic_tokens_content_changed(&uri_string(&scheme, &path), cx);
+        self.rainbow_content_changed(&change.model, cx);
         self.cell_status_bar_content_changed(&scheme, &path, cx);
         search
     }

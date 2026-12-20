@@ -1,0 +1,136 @@
+'use strict';
+// The document outline as Interface Builder shows it: scenes, then objects with the label Xcode gives them, constraints and
+// segues. Pure functions over the model; the page draws the result.
+const { attr } = require('./xml');
+const { labelOf: classLabel, uikitName } = require('./schema');
+const { frameOf, segues } = require('./model');
+const { drawOf } = require('./draw');
+
+const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
+const GUIDES = { safeArea: 'Safe Area', topLayoutGuide: 'Top Layout Guide', bottomLayoutGuide: 'Bottom Layout Guide', keyboard: 'Keyboard Layout Guide', readableContent: 'Readable Content Guide' };
+const ATTRIBUTES = { top: 'top', bottom: 'bottom', leading: 'leading', trailing: 'trailing', left: 'left', right: 'right', width: 'width', height: 'height', centerX: 'centerX', centerY: 'centerY', firstBaseline: 'firstBaseline', baseline: 'lastBaseline', lastBaseline: 'lastBaseline', leadingMargin: 'leadingMargin', trailingMargin: 'trailingMargin', topMargin: 'topMargin', bottomMargin: 'bottomMargin', centerXWithinMargins: 'centerXWithinMargins', centerYWithinMargins: 'centerYWithinMargins', notAnAttribute: '' };
+const RELATIONS = { equal: '=', lessThanOrEqual: '≤', greaterThanOrEqual: '≥' };
+
+/** The text a view shows, for its outline label: `Label - Hello`. */
+function contentText(el) {
+	const direct = attr(el, 'text') ?? attr(el, 'placeholder') ?? attr(el, 'title') ?? attr(el, 'image');
+	if (direct) {
+		return direct;
+	}
+	const state = el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === 'normal');
+	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
+	return (state && attr(state, 'title')) ?? (configuration && attr(configuration, 'title'));
+}
+
+function nameOf(entry) {
+	const el = entry.el;
+	const userLabel = attr(el, 'userLabel');
+	if (userLabel) {
+		return userLabel;
+	}
+	switch (entry.kind) {
+		case 'placeholder':
+			return PLACEHOLDERS[attr(el, 'placeholderIdentifier')] ?? 'Placeholder';
+		case 'guide':
+			return GUIDES[attr(el, 'key')] ?? 'Layout Guide';
+		case 'controller':
+			return attr(el, 'customClass') ?? classLabel(entry.tag);
+		default:
+	}
+	if (entry.tag === 'view' && attr(el, 'key') === 'view') {
+		return 'View';
+	}
+	const base = classLabel(entry.tag);
+	const text = contentText(el);
+	return text ? `${base} - ${text.length > 40 ? `${text.slice(0, 40)}…` : text}` : base;
+}
+
+/** What a constraint's item is called: a view by its outline name, the superview by its role. */
+function itemName(doc, constraint, id) {
+	if (id === undefined) {
+		return undefined;
+	}
+	const entry = doc.objects.get(id);
+	if (!entry) {
+		return '?';
+	}
+	if (entry === constraint.owner && entry.kind === 'view') {
+		return 'Superview';
+	}
+	return nameOf(entry);
+}
+
+function constraintLabel(doc, constraint) {
+	const first = `${itemName(doc, constraint, constraint.first) ?? '?'}.${ATTRIBUTES[constraint.firstAttribute] ?? constraint.firstAttribute}`;
+	const relation = RELATIONS[constraint.relation] ?? '=';
+	if (constraint.second === undefined) {
+		return `${first} ${relation} ${constraint.constant}`;
+	}
+	const multiplier = Number(constraint.multiplier);
+	const second = `${itemName(doc, constraint, constraint.second)}.${ATTRIBUTES[constraint.secondAttribute] ?? constraint.secondAttribute}`;
+	const times = multiplier === 1 || !Number.isFinite(multiplier) ? '' : ` × ${constraint.multiplier}`;
+	const plus = constraint.constant === 0 ? '' : constraint.constant < 0 ? ` - ${-constraint.constant}` : ` + ${constraint.constant}`;
+	return `${first} ${relation} ${second}${times}${plus}`;
+}
+
+function connectionLabel(doc, connection) {
+	const target = connection.destination === undefined ? undefined : doc.objects.get(connection.destination);
+	const to = target ? nameOf(target) : connection.destination === undefined ? '' : '?';
+	switch (connection.kind) {
+		case 'outlet':
+			return `${connection.property} → ${to}`;
+		case 'outletCollection':
+			return `${connection.property}[] → ${to}`;
+		case 'action':
+			return `${connection.selector ?? '?'} → ${to} (${connection.eventType ?? ''})`.replace(' ()', '');
+		case 'relationship':
+			return `${connection.relationship ?? 'relationship'} → ${to}`;
+		case 'segue':
+			return `${connection.segueKind ?? 'segue'}${connection.identifier ? ` "${connection.identifier}"` : ''} → ${to}`;
+		default:
+			return `${connection.kind} → ${to}`;
+	}
+}
+
+function sceneTitle(scene) {
+	const controller = scene.controller;
+	const label = controller ? nameOf(controller) : undefined;
+	return scene.xib ? 'Objects' : `${scene.comment ?? label ?? 'Scene'} Scene`;
+}
+
+/** The outline tree under one scene; every node carries only what the page needs. */
+function sceneOutline(doc, scene) {
+	const node = entry => {
+		const frame = entry.kind === 'view' || entry.kind === 'item' ? frameOf(entry.el) : undefined;
+		return {
+			id: entry.id,
+			tag: entry.tag,
+			parent: entry.parent?.id,
+			kind: entry.kind,
+			name: nameOf(entry),
+			cls: uikitName(entry.tag),
+			frame: frame && [frame.x, frame.y, frame.width, frame.height],
+			draw: frame ? drawOf(entry) : undefined,
+			constraints: entry.constraints.map(c => ({ id: c.id, label: constraintLabel(doc, c), broken: Boolean(c.first && !doc.objects.has(c.first)) })),
+			links: entry.connections.filter(c => c.kind === 'segue' || c.kind === 'relationship').map(c => ({ id: c.id, label: connectionLabel(doc, c), kind: c.segueKind, broken: c.destination !== undefined && !doc.objects.has(c.destination) })),
+			children: entry.children.map(node),
+		};
+	};
+	return { id: scene.id, title: sceneTitle(scene), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
+}
+
+/** The scenes of a storyboard; a xib has one synthetic scene holding its top-level objects. */
+function documentScenes(doc) {
+	if (doc.kind === 'storyboard') {
+		return doc.scenes;
+	}
+	const objects = doc.root.kids.find(kid => kid.t === 'e' && kid.name === 'objects');
+	return objects ? [{ el: objects, id: 'xib', objects: doc.topLevel, comment: 'Objects', canvas: { x: 0, y: 0 }, controller: undefined, xib: true }] : [];
+}
+
+/** Segue arrows between scenes for the canvas, with the kind and identifier to label them. */
+function segueArrows(doc) {
+	return segues(doc).filter(s => s.fromScene && s.toScene && s.fromScene !== s.toScene).map(s => ({ id: s.connection.id, kind: s.connection.segueKind ?? 'segue', identifier: s.connection.identifier, from: s.fromScene.id, to: s.toScene.id, fromObject: s.from.id, relationship: s.connection.kind === 'relationship' }));
+}
+
+module.exports = { documentScenes, nameOf, constraintLabel, connectionLabel, sceneOutline, sceneTitle, segueArrows };

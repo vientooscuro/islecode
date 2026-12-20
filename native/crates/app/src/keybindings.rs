@@ -39,7 +39,6 @@ pub const OS: Os = if cfg!(target_os = "macos") {
 };
 
 /// GPUI's `secondary`: cmd on macOS, ctrl elsewhere, as `KeyMod.CtrlCmd`.
-#[cfg(test)]
 pub fn primary_keys(keys: &str) -> String {
     keys.replace("secondary-", if OS == Os::Macintosh { "cmd-" } else { "ctrl-" })
 }
@@ -513,6 +512,14 @@ pub fn windows_virtual_key(key: usize) -> Option<u16> {
     })
 }
 
+/// Only a selected product keymap changes the registry order. User rules still come last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeymapPriority {
+    Normal,
+    Selected,
+    Widget,
+}
+
 /// `ResolvedKeybindingItem`. An empty `command` unbinds the key; a leading `-` removes a default keybinding.
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -527,6 +534,7 @@ pub struct Item {
     /// resolvedKeybindingItem.ts: only workbench defaults can register a repeat condition.
     pub repeat: Option<&'static Expr>,
     pub is_default: bool,
+    pub keymap_priority: KeymapPriority,
     /// The extension that contributed a default keybinding (`extensionId`).
     pub extension: Option<ExtensionSource>,
     /// `"systemWide": true` of a keybindings.json entry.
@@ -557,7 +565,7 @@ impl Item {
         let bubble = command.starts_with('^');
         let command = command.strip_prefix('^').unwrap_or(command).to_string();
         let chords = dispatchable(&keybinding);
-        Item { keybinding, chords, bubble, command, args, when, repeat: None, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
+        Item { keybinding, chords, bubble, command, args, when, repeat: None, is_default, keymap_priority: KeymapPriority::Normal, extension: None, system_wide: false, source_key: None, when_text: None }
     }
 
     /// keybindingResolver.ts `printSourceExplanation`.
@@ -646,7 +654,11 @@ impl Resolver {
                 }
                 match removals.get(rule.command.as_str()) {
                     Some(targeting) if rule.is_default && !rule.command.is_empty() => {
-                        !targeting.iter().any(|removal| Resolver::is_targeted_for_removal(rule, &dispatch_chords(&removal.chords), removal.when.as_ref()))
+                        !targeting.iter().any(|removal| {
+                            // An installed keymap can remove upstream defaults, but only the user can unbind the selected keymap.
+                            (rule.keymap_priority != KeymapPriority::Selected || removal.extension.is_none())
+                                && Resolver::is_targeted_for_removal(rule, &dispatch_chords(&removal.chords), removal.when.as_ref())
+                        })
                     }
                     _ => true,
                 }
@@ -928,9 +940,16 @@ fn default_table(os: Os) -> &'static str {
     }
 }
 
+/// An extension's index can grow past any fixed weight. Keep product keymaps above installed extensions.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Weight {
+    Regular(u64),
+    Product(usize),
+}
+
 #[derive(Clone)]
 struct Weighted {
-    weight: u64,
+    weight: Weight,
     order: usize,
     item: Item,
 }
@@ -955,10 +974,16 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
         if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
             continue;
         }
-        let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
+        let mut item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),
-            Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
+            Some(value) => {
+                // platform/actionWidget/browser/actionWidget.ts: KeybindingWeight.EditorContrib + 1000.
+                if value >= 1100 {
+                    item.keymap_priority = KeymapPriority::Widget;
+                }
+                weighted.push(Weighted { weight: Weight::Regular(value), order: weighted.len(), item });
+            }
         }
     }
     (items, weighted)
@@ -1011,8 +1036,9 @@ pub fn exported_default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item
 
 /// `WorkbenchKeybindingService._asCommandRule`: the key of `os` (`bindToCurrentPlatform`: `mac`, `win` or `linux`, else
 /// `key`), a weight of 300 (built-in) or 400 (external) plus the rule's 1-based index, and the command's `enablement`
-/// joined to its `when`.
-fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(u64, Item)> {
+/// joined to its `when`. RSCode's own built-in extensions (its keymap) weigh more than any installed one's, whatever its
+/// number of rules, and still less than keybindings.json, which is no default.
+fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(Weight, Item)> {
     let platform_key = match os {
         Os::Macintosh => "mac",
         Os::Windows => "win",
@@ -1023,8 +1049,9 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
         Some(Value::Array(rules)) => rules.iter().collect(),
         Some(rule) => vec![rule],
     };
-    let base = if extension.description["isBuiltin"] == true { 300 } else { 400 };
     let source = ExtensionSource::of(extension);
+    let product = source.is_builtin && source.id.to_ascii_lowercase().starts_with("rscode.");
+    let base = if source.is_builtin { 300 } else { 400 };
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {
         if let Some(reject) = contributed_keybinding_reject(rule) {
@@ -1040,7 +1067,8 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
             (when, enablement) => when.or(enablement),
         };
         let item = Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, true);
-        items.push((base + index as u64 + 1, Item { extension: Some(source.clone()), ..item }));
+        let weight = if product { Weight::Product(index) } else { Weight::Regular(base + index as u64 + 1) };
+        items.push((weight, Item { extension: Some(source.clone()), ..item }));
     }
     items
 }

@@ -22,6 +22,10 @@ export function Footer() {
         ))}
       </nav>
       <p className="mt-3.5 text-xs">
+        Based on IsleCode by <a href="https://github.com/vientooscuro">vientooscuro</a>.{" "}
+        <a href="/LICENSE.txt">IsleCode License 1.0</a>
+        {" "}allows paid work and restricts commercial redistribution of this fork.{" "}
+        <a href="/NOTICE.txt">Notices</a>.{" "}
         Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.
       </p>
     </footer>

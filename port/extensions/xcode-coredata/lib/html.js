@@ -1,0 +1,27 @@
+'use strict';
+// The page the editor loads: a policy that allows nonce-checked scripts, one style sheet and nothing else (test/html.test.ts).
+// The body is static: the scripts build the document with textContent, so file content is never parsed as HTML.
+const { randomBytes } = require('node:crypto');
+
+const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ESCAPES[char]);
+const makeNonce = () => randomBytes(16).toString('base64url');
+
+function page({ nonce, cspSource, scriptUris, styleUri, title }) {
+	const policy = `default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'`;
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${policy}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${styleUri}">
+<title>${escapeHtml(title)}</title>
+</head>
+<body>
+${scriptUris.map(uri => `<script nonce="${nonce}" src="${uri}"></script>`).join('\n')}
+</body>
+</html>`;
+}
+
+module.exports = { makeNonce, page, escapeHtml };

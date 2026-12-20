@@ -61,4 +61,6 @@ port/tools/build/fetch-ghostty-zig-packages
 
 ## License
 
-Contributions are licensed under the [Apache License 2.0](LICENSE.txt) of the project.
+Based on IsleCode by [vientooscuro](https://github.com/vientooscuro).
+
+By submitting original changes to this fork, you agree to license them under the [IsleCode License 1.0](LICENSE.txt) unless a component specifies different terms. Identify third-party code, preserve its license and notices, and mark modified upstream files. You retain copyright in your contributions.

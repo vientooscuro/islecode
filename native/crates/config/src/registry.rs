@@ -112,7 +112,7 @@ const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
 /// dumped with port/tools/generate/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
-/// RSCode's own settings, in the same shape.
+/// The port's own settings, in the same shape, `{product}` for the product's name.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
 
 static STABLE_QUALITY: AtomicBool = AtomicBool::new(false);
@@ -150,7 +150,7 @@ impl Registry {
                 };
             }
         }
-        let Value::Object(port) = serde_json::from_str(PORT_SETTINGS).expect("port-settings.json is JSON") else {
+        let Value::Object(port) = serde_json::from_str(&PORT_SETTINGS.replace("{product}", crate::product::name_long())).expect("port-settings.json is JSON") else {
             unreachable!("port-settings.json holds an object")
         };
         settings.extend(port);
@@ -187,7 +187,7 @@ impl Registry {
             "enum": ["latest", "pre-release"],
             "default": channel,
             "scope": 1,
-            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of RSCode.",
+            "description": format!("Configure which releases you receive updates from. The updates are fetched from the GitHub releases of {}.", crate::product::name_long()),
             "enumDescriptions": ["Receive only releases that are not marked as pre-release.", "Receive pre-releases too, and any newer release."],
             "tags": ["usesOnlineServices"],
             "section": { "id": "update", "title": "Update", "order": 15 },

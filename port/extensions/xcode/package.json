@@ -4,7 +4,8 @@
 	"description": "Run bar, simulator debugging and Instruments for Xcode projects. Builds and runs through SweetPad.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "MIT",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"
 	},
@@ -606,7 +607,7 @@
 				"rscode.xcode.tests": {
 					"type": "boolean",
 					"default": true,
-					"description": "Show the Xcode Tests controller: tests found by xcodebuild, with failures and coverage read from the result bundle. SweetPad registers its own test controller, which this setting does not turn off."
+					"description": "Show the Xcode Tests controller: tests found by xcodebuild, with failures and coverage read from the result bundle. Turned off, SweetPad shows its own tests instead."
 				},
 				"rscode.xcode.testPlan": {
 					"type": "string",

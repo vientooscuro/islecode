@@ -4,6 +4,8 @@ const vscode = require('vscode');
 const fs = require('node:fs');
 
 const scale = Number(process.env.JOURNEY_TIMEOUT_SCALE ?? 1);
+// JOURNEY_ONLY=<regular expression>: only the steps it matches, to repeat one of them.
+const only = process.env.JOURNEY_ONLY && new RegExp(process.env.JOURNEY_ONLY);
 const failures = [];
 
 const oneLine = value => String(value?.message ?? value).replace(/\s+/g, ' ').slice(0, 400);
@@ -16,6 +18,7 @@ function report(status, name, detail) {
 }
 
 async function step(name, fn, timeoutMs = 60000) {
+	if (only && !only.test(name)) return false;
 	let timer;
 	try {
 		const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timeout after ${timeoutMs * scale} ms`)), timeoutMs * scale); });
