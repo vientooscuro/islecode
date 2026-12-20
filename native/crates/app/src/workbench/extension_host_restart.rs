@@ -159,6 +159,7 @@ impl Workbench {
         self.urls.openers.clear();
         self.dispose_host_debug_service(window, cx);
         self.tasks.dispose_host_providers();
+        self.context_keys.remove(super::build_progress::KEY);
         self.dispose_host_testing(window, cx);
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());

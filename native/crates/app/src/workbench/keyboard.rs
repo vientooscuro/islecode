@@ -958,8 +958,15 @@ impl Workbench {
             };
             let value = stringify_uris(args.next().unwrap_or(Value::Null));
             // contextKeyService.ts `setValue` fires `onDidChangeContext` only for a value not `equals` the old one: menus and views with `when` clauses update.
-            if workbench.context_keys.insert(key, value.clone()).as_ref() != Some(&value) {
-                cx.notify();
+            let progress = key == super::build_progress::KEY;
+            let previous = workbench.context_keys.insert(key, value.clone());
+            if previous.as_ref() != Some(&value) {
+                // The private object's counters change frequently. Only the title reads them.
+                if progress && value.is_object() && previous.is_some_and(|old| old.is_object()) {
+                    workbench.notify_parts(&[super::part_view::CachedPart::TitleBar], cx);
+                } else {
+                    cx.notify();
+                }
             }
             Outcome::done()
         });

@@ -12,7 +12,7 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use crate::theme::color_mix;
 
-const KEY: &str = "rscode.xcode.buildProgress";
+pub(super) const KEY: &str = "rscode.xcode.buildProgress";
 const BUTTON: &str = "build-progress";
 const RING: f32 = 20.;
 const PAD: f32 = 7.;
