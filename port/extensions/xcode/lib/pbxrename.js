@@ -29,17 +29,17 @@ function renameReference(project, id, newName) {
 	const oldBase = posix.basename(object.path);
 	const nextPath = posix.join(posix.dirname(object.path), newName);
 	const [start, end] = span;
-	let body = project.text.slice(start, end).replace(new RegExp(String.raw`\bpath = (${VALUE})\s*;`), `path = ${quote(nextPath)};`);
+	let body = project.text.slice(start, end).replace(new RegExp(String.raw`\bpath = (${VALUE})\s*;`), () => `path = ${quote(nextPath)};`);
 	if (object.name === oldBase) {
-		body = body.replace(new RegExp(String.raw`\bname = (${VALUE})\s*;`), `name = ${quote(newName)};`);
+		body = body.replace(new RegExp(String.raw`\bname = (${VALUE})\s*;`), () => `name = ${quote(newName)};`);
 	}
 	let text = project.text.slice(0, start) + body + project.text.slice(end);
 	const oldLabel = object.name ?? oldBase;
 	const newLabel = object.name === undefined || object.name === oldBase ? newName : object.name;
-	text = text.replaceAll(`${id} /* ${oldLabel} */`, `${id} /* ${newLabel} */`);
+	text = text.replaceAll(`${id} /* ${oldLabel} */`, () => `${id} /* ${newLabel} */`);
 	for (const [buildId, file] of Object.entries(project.objects)) {
 		if (file.isa === 'PBXBuildFile' && file.fileRef === id) {
-			text = text.replaceAll(`${buildId} /* ${oldLabel} in `, `${buildId} /* ${newLabel} in `);
+			text = text.replaceAll(`${buildId} /* ${oldLabel} in `, () => `${buildId} /* ${newLabel} in `);
 		}
 	}
 	return text;

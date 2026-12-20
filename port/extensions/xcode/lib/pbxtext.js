@@ -143,6 +143,22 @@ function dictEntries(text, open) {
 	}
 }
 
+/** The value at `path` below object `id` (a dictionary or a list), as { start, end }. */
+function locateValue(text, spans, id, path) {
+	const span = spans.get(id);
+	if (!span) {
+		throw new Error(`${id} is not in the project`);
+	}
+	let found = { start: span[0], end: span[1] };
+	for (const key of path) {
+		if (text[found.start] !== '{') return undefined;
+		const match = dictEntries(text, found.start).entries.find(item => item.key === key);
+		if (!match) return undefined;
+		found = { start: match.start, end: match.end };
+	}
+	return found;
+}
+
 class Doc {
 	constructor(text) {
 		this.text = text;
@@ -175,24 +191,8 @@ class Doc {
 		this.set(this.text.slice(0, start) + replacement + this.text.slice(end));
 	}
 
-	// The value at `path` below object `id` (a dictionary or a list), as { start, end }.
 	locate(id, path) {
-		const span = this.parsed.spans.get(id);
-		if (!span) {
-			throw new Error(`${id} is not in the project`);
-		}
-		let found = { start: span[0], end: span[1] };
-		for (const key of path) {
-			if (this.text[found.start] !== '{') {
-				return undefined;
-			}
-			const match = dictEntries(this.text, found.start).entries.find(item => item.key === key);
-			if (!match) {
-				return undefined;
-			}
-			found = { start: match.start, end: match.end };
-		}
-		return found;
+		return locateValue(this.text, this.parsed.spans, id, path);
 	}
 
 	/** Adds an object under `objects` in the section of its isa, sorted by id; a missing section is made in isa order. */
@@ -312,4 +312,4 @@ class Doc {
 	}
 }
 
-module.exports = { Doc, newId, idsIn, entry, multi, inline, dictEntries };
+module.exports = { Doc, newId, idsIn, entry, multi, inline, dictEntries, locateValue };

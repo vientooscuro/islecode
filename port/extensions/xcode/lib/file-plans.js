@@ -6,6 +6,7 @@ const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 const { load } = require('./pbxproj');
 const { renameReference, renameExceptions } = require('./pbxrename');
+const { referenceId, destinations, moveToGroup } = require('./group-move');
 
 const posix = path.posix;
 
@@ -242,18 +243,46 @@ async function renameFile(ctx, from, to) {
 }
 
 async function moveFile(ctx, from, to) {
-	const { project } = ctx;
+	let { project } = ctx;
 	const loc = project.locate(from);
-	if (loc?.kind === 'classic') {
-		const names = loc.targets.map(target => target.name);
-		const destination = project.locate(to);
-		if (destination?.kind !== 'synced' && project.groupFor(posix.dirname(to))) {
-			await addFiles(ctx, [to], names);
+	if (!loc) throw new Error(`${posix.basename(from)} is no longer in the project.`);
+	const destination = project.locate(to);
+	if (loc.kind === 'synced' && loc.rel !== '') {
+		if (destination?.kind !== 'synced' || destination.root.id !== loc.root.id || !destination.rel) {
+			throw new Error('Moving out of a synchronized folder can change target membership. Update the project in Xcode.');
 		}
-		await removeFile(ctx, loc);
-	} else if (loc?.kind === 'synced') {
-		await forgetFile(ctx, from);
+		const root = project.synced.find(entry => entry.id === loc.root.id);
+		const next = renameExceptions(project, loc.root.id, loc.rel, destination.rel);
+		const after = load(next, project.path).synced.find(entry => entry.id === root.id);
+		for (const [target, entries] of root.exceptions) {
+			for (const item of entries) {
+				if (item === destination.rel || item.startsWith(`${destination.rel}/`)) {
+					throw new Error('The destination already has synchronized folder exceptions.');
+				}
+				const expected = item === loc.rel || item.startsWith(`${loc.rel}/`) ? destination.rel + item.slice(loc.rel.length) : item;
+				if (!after.exceptions.get(target)?.has(expected)) throw new Error('Could not move synchronized folder exceptions safely.');
+			}
+		}
+		if (next !== project.text) await ctx.editText(() => next);
+		return;
 	}
+	if (project.synced.some(root => root.dir === to || to.startsWith(`${root.dir}/`))) {
+		throw new Error('A synchronized folder manages its own files. Update the project in Xcode.');
+	}
+	if (destination || to.startsWith(`${from}/`)) {
+		throw new Error(`Cannot move ${posix.basename(from)} onto another project item or into itself.`);
+	}
+	const id = referenceId(project, loc);
+	if (!id) throw new Error('More than one project item uses this path. Select the reference in Xcode Project.');
+	const dir = posix.dirname(to);
+	const target = await ensureGroup(ctx, dir, new Map());
+	if (!project.paths.has(target)) {
+		project = load(await ctx.readText(), project.path);
+	}
+	if (project.paths.get(target) !== dir || referenceId(project, project.locate(dir)) !== target) {
+		throw new Error(`Cannot identify a unique destination group for ${dir}.`);
+	}
+	await moveToGroup({ ...ctx, project }, id, target, to);
 }
 
 /** A file or folder was deleted on disk: drop its reference, or the exceptions that named it. */
@@ -276,4 +305,4 @@ async function forgetFile(ctx, file) {
 	return undefined;
 }
 
-module.exports = { classify, suggestTargets, eligibleTargets, addFiles, setMembership, removeReference, renameFile, moveFile, forgetFile };
+module.exports = { classify, suggestTargets, eligibleTargets, addFiles, setMembership, removeReference, renameFile, moveFile, forgetFile, referenceId, destinations, moveToGroup };

@@ -68,11 +68,13 @@ function createEditor({ cliPath, capture, readFile, writeFile, isDirty, removeFi
 			}
 			return envelope?.data;
 		};
+		const readText = async () => {
+			await allowed(file);
+			return readFile(file);
+		};
 		// For the few changes the CLI has no command for: `change` maps the current text to the new text.
 		const editText = async change => {
-			await allowed(file);
-			const current = await readFile(file);
-			await writeFile(file, change(current));
+			await writeFile(file, change(await readText()));
 		};
 		// Other files an edit changes (an entitlements file): their old content is kept for rollback and Undo.
 		const extras = [];
@@ -104,7 +106,7 @@ function createEditor({ cliPath, capture, readFile, writeFile, isDirty, removeFi
 		};
 		const removeExtra = (target, options) => changeExtra(target, undefined, options);
 		try {
-			const value = await work({ cli, editText, writeExtra, removeExtra, before });
+			const value = await work({ cli, readText, editText, writeExtra, removeExtra, before });
 			const after = await readFile(file);
 			try {
 				parse(after);
