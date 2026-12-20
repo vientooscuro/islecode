@@ -127,6 +127,85 @@ fn the_list_loads_when_the_view_shows_and_pages(cx: &mut TestAppContext) {
     assert_eq!(fake.commands.lock().unwrap().iter().filter(|command| command.starts_with("gh ")).count(), 2, "a refresh reads the token again");
 }
 
+/// A list older than a minute loads again when the view comes back, all its pages, under the same rows.
+#[gpui::test]
+fn an_old_list_loads_again_in_place_when_the_view_comes_back(cx: &mut TestAppContext) {
+    let page = |from: u64, next: Option<&str>| graphql((0..30).map(|row| node(from - row, "Row")).collect(), 60, next);
+    let newest = Arc::new(std::sync::atomic::AtomicU64::new(100));
+    let state = newest.clone();
+    let fake = Arc::new(Fake::new(
+        |program, args, _| if program == "gh" { Ok(SECRET.into()) } else { git(args) },
+        move |_, body| {
+            let newest = state.load(Ordering::Relaxed);
+            match newest {
+                0 => (500, Value::Null),
+                _ if body.unwrap()["variables"]["after"] == "next" => (200, page(newest - 30, None)),
+                _ => (200, page(newest, Some("next"))),
+            }
+        },
+    ));
+    let (workbench, _host, cx) = window(fake.clone(), cx);
+    run(&workbench, PULL_REQUESTS_CONTAINER, cx);
+    run(&workbench, "workbench.view.explorer", cx);
+    run(&workbench, PULL_REQUESTS_CONTAINER, cx);
+    let loaded = fake.requests.lock().unwrap().len();
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.pull_requests.list_focus.clone(), cx);
+        drop(workbench.execute_command("list.focusLast", Vec::new(), window, cx));
+    });
+    settle(cx);
+    settle(cx);
+    let pages = fake.requests.lock().unwrap().len();
+    assert!(loaded <= 2 && pages == 2, "coming back at once asks nothing: {loaded} {pages}");
+    workbench.update(cx, |workbench, cx| {
+        workbench.pull_requests.focused = Some(72);
+        workbench.pull_requests.restore_place(Some((75, 10.)));
+        cx.notify();
+    });
+    settle(cx);
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.pull_requests.focused, workbench.pull_requests.place()));
+    let before = state(cx);
+    assert_eq!(before, (Some(72), Some((75, 10.))));
+
+    newest.store(102, Ordering::Relaxed);
+    let come_back = |cx: &mut VisualTestContext| {
+        run(&workbench, "workbench.view.explorer", cx);
+        cx.executor().advance_clock(STALE_AFTER + Duration::from_secs(1));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_pull_requests(window, cx);
+            workbench.update_pull_requests(cx);
+            assert!(workbench.pull_requests.list.loading && workbench.pull_requests.list.items.len() == 60, "the rows stay while it loads");
+        });
+        settle(cx);
+    };
+    come_back(cx);
+    assert_eq!(numbers(&workbench, cx)[0], 102);
+    assert_eq!((numbers(&workbench, cx).len(), fake.requests.lock().unwrap().len()), (60, 4));
+    // Two new rows came on top, and the rows in view are where they were.
+    assert_eq!(state(cx), before);
+
+    newest.store(0, Ordering::Relaxed);
+    come_back(cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!((workbench.pull_requests.list.items.len(), workbench.pull_requests.list.failed), (60, Some(Load::Again)), "a failure keeps the rows"));
+}
+
+#[gpui::test]
+fn the_command_palette_has_the_commands_in_the_islands_design(cx: &mut TestAppContext) {
+    let fake = signed_in();
+    let (workbench, _host, cx) = window(fake.clone(), cx);
+    let labels = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let picks = crate::command_palette::enabled_commands(&crate::command_palette::menu(&[]), &workbench.key_context(window), &workbench.commands);
+            picks.into_iter().map(|pick| pick.label).filter(|label| label.contains("Pull Requests")).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(labels(cx), ["View: Show Pull Requests", "View: Refresh Pull Requests"]);
+    run(&workbench, REFRESH, cx);
+    assert_eq!(numbers(&workbench, cx), [3, 2, 1], "Refresh shows the view first");
+    workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().update_value("rscode.design", Some(&json!("classic")), config::service::Target::User, None, &[]).unwrap()));
+    assert!(labels(cx).is_empty());
+}
+
 #[gpui::test]
 fn the_filters_change_the_query(cx: &mut TestAppContext) {
     let fake = signed_in();
@@ -294,10 +373,10 @@ fn another_repository_starts_over_and_the_side_bar_remembers_the_view(cx: &mut T
     let (workbench, _host, cx) = window(signed_in(), cx);
     run(&workbench, PULL_REQUESTS_CONTAINER, cx);
     workbench.update_in(cx, |workbench, window, cx| {
-        let (stale, _) = workbench.pull_requests.list.begin(true);
+        let (stale, _) = workbench.pull_requests.list.begin(Load::First);
         drop(workbench.handle_scm_request("$unregisterSourceControl", &[json!(0)], window, cx));
         workbench.update_pull_requests(cx);
-        assert!(!workbench.pull_requests.list.apply(stale, true, Ok(Default::default())));
+        assert!(!workbench.pull_requests.list.apply(stale, Load::First, Ok(Default::default())));
         assert_eq!((&workbench.pull_requests.git, &workbench.pull_requests.session), (&None, &None));
         workbench.store_active_side_bar_container();
         workbench.side_bar_view = SideBarView::Explorer;

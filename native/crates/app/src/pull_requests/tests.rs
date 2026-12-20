@@ -243,21 +243,28 @@ fn a_list_appends_pages_and_drops_stale_answers() {
     let page = |numbers: &[u64], next: Option<&str>| Page { items: numbers.iter().map(|number| item(*number)).collect(), total: 4, next: next.map(|next| Cursor::After(next.into())), meta: None };
     let numbers = |list: &List| list.items.iter().map(|item| item.number).collect::<Vec<_>>();
     let mut list = List::default();
-    let (stale, _) = list.begin(true);
-    let (first, _) = list.begin(true);
-    assert!(!list.apply(stale, true, Ok(page(&[9], None))) && list.loading && !list.answered);
-    assert!(list.apply(first, true, Ok(page(&[4, 3], Some("a")))) && list.has_more());
-    let (second, cursor) = list.begin(false);
+    let (stale, _) = list.begin(Load::First);
+    let (first, _) = list.begin(Load::First);
+    assert!(!list.apply(stale, Load::First, Ok(page(&[9], None))) && list.loading && !list.answered);
+    assert!(list.apply(first, Load::First, Ok(page(&[4, 3], Some("a")))) && list.has_more());
+    let (second, cursor) = list.begin(Load::Next);
     assert_eq!((cursor, list.has_more()), (Some(Cursor::After("a".into())), false));
-    list.apply(second, false, Err(Problem::SignIn));
+    list.apply(second, Load::Next, Err(Problem::SignIn));
     assert_eq!((numbers(&list), list.has_more()), (vec![4, 3], false), "a failed page keeps the rows and waits for a retry");
-    let (retry, cursor) = list.begin(false);
+    let (retry, cursor) = list.begin(Load::Next);
     assert_eq!(cursor, Some(Cursor::After("a".into())));
-    list.apply(retry, false, Ok(page(&[3, 2], None)));
+    list.apply(retry, Load::Next, Ok(page(&[3, 2], None)));
     assert_eq!((numbers(&list), list.has_more()), (vec![4, 3, 2], false));
-    let (late, _) = list.begin(true);
+    let (again, cursor) = list.begin(Load::Again);
+    assert_eq!(cursor, None);
+    list.apply(again, Load::Again, Err(Problem::SignIn));
+    assert_eq!((numbers(&list), list.failed), (vec![4, 3, 2], Some(Load::Again)), "a failed refresh keeps the rows");
+    let (again, _) = list.begin(Load::Again);
+    list.apply(again, Load::Again, Ok(page(&[5, 4, 4], None)));
+    assert_eq!((numbers(&list), &list.problem), (vec![5, 4], &None));
+    let (late, _) = list.begin(Load::First);
     list.clear();
-    assert!(!list.apply(late, true, Ok(page(&[1], None))) && list.items.is_empty());
+    assert!(!list.apply(late, Load::First, Ok(page(&[1], None))) && list.items.is_empty());
 }
 
 #[test]

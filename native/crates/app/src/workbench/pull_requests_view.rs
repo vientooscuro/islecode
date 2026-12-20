@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{AnyElement, Bounds, ClickEvent, ClipboardItem, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Role, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::input_box::InputBox;
 use crate::menus::MenuAction;
 use crate::notifications::{Notification, Severity};
-use crate::pull_requests::{self, Checks, Connection, Filters, Git, List, ME, Problem, PullRequest, Review, ReviewFilter, Session, Sort, State, StateFilter, System};
+use crate::pull_requests::{self, Checks, Connection, Filters, Git, List, Load, ME, Problem, PullRequest, Review, ReviewFilter, Session, Sort, State, StateFilter, System};
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
 #[cfg(test)]
@@ -27,12 +27,15 @@ mod tests;
 
 pub(super) const PULL_REQUESTS_CONTAINER: &str = "workbench.view.pullRequests";
 pub(super) const PULL_REQUESTS_ICON: &str = "git-pull-request";
-const REFRESH: &str = "pullRequests.refresh";
+pub(crate) const SHOW_PULL_REQUESTS: &str = PULL_REQUESTS_CONTAINER;
+pub(crate) const REFRESH: &str = "pullRequests.refresh";
 const CLEAR_FILTERS: &str = "pullRequests.clearFilters";
 const TITLE_BAR: &str = "pull-requests-title";
 const FILTER_BAR: &str = "pull-requests-filters";
 const LINK_BAR: &str = "pull-requests-links";
 const ROW_HEIGHT: f32 = 44.;
+/// A list older than this loads again when the view is shown again.
+const STALE_AFTER: Duration = Duration::from_secs(60);
 const SEARCH_DELAY: Duration = Duration::from_millis(500);
 
 /// A filter as its chip, in their order.
@@ -97,6 +100,9 @@ pub struct PullRequestsView {
     git: Option<Git>,
     /// Its remote and token, read again by a refresh.
     session: Option<Arc<Session>>,
+    /// When the list was last answered, on the executor's clock, and whether the window's last draw showed the view.
+    answered_at: Option<Instant>,
+    shown: bool,
     /// The focused and selected row, by number.
     focused: Option<u64>,
     /// The pull request being opened or checked out, one at a time, and what its row says meanwhile.
@@ -117,10 +123,26 @@ impl PullRequestsView {
             list: List::default(),
             git: None,
             session: None,
+            answered_at: None,
+            shown: false,
             focused: None,
             busy: None,
             connection: Arc::new(System),
         }
+    }
+
+    /// The topmost row in view and how far it is scrolled past the top; None at the top of the list.
+    fn place(&self) -> Option<(u64, f32)> {
+        let top = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let row = self.list.items.get((top / ROW_HEIGHT) as usize).filter(|_| top >= 1.)?;
+        Some((row.number, top % ROW_HEIGHT))
+    }
+
+    /// Scrolls the row of `place` back to where it was, when the list still has it.
+    fn restore_place(&self, place: Option<(u64, f32)>) {
+        let Some((number, past)) = place else { return };
+        let Some(row) = self.list.items.iter().position(|item| item.number == number) else { return };
+        self.scroll.0.borrow().base_handle.set_offset(gpui::point(px(0.), px(-(row as f32 * ROW_HEIGHT + past))));
     }
 
     fn focused_row(&self) -> Option<usize> {
@@ -139,7 +161,11 @@ impl Workbench {
             workbench.open_pull_requests(window, cx);
             Outcome::done()
         });
-        self.commands.register(REFRESH, |workbench, _, _, cx| {
+        self.commands.register(REFRESH, |workbench, _, window, cx| {
+            // Requests run for a visible list only.
+            if !workbench.pull_requests_visible() {
+                workbench.open_pull_requests(window, cx);
+            }
             workbench.refresh_pull_requests(cx);
             Outcome::done()
         });
@@ -179,42 +205,52 @@ impl Workbench {
         paths.iter().filter_map(Value::as_str).find(|path| Path::new(path).is_absolute() && Path::new(path).is_file()).unwrap_or("git").to_owned()
     }
 
-    /// Runs on each draw of the window: the first page loads once the view shows a repository it has not loaded.
+    fn pull_requests_visible(&self) -> bool {
+        self.side_bar_view == SideBarView::PullRequests && self.side_bar_visible() && self.pull_requests_shown()
+    }
+
+    /// Runs on each draw of the window: the first page loads once the view shows a repository it has not loaded, and an
+    /// old list again when the view comes back.
     pub(super) fn update_pull_requests(&mut self, cx: &mut Context<Self>) {
-        if self.side_bar_view != SideBarView::PullRequests {
-            return;
-        }
-        if !self.pull_requests_shown() {
-            self.side_bar_view = SideBarView::Explorer;
-            return;
-        }
-        if !self.side_bar_visible() {
+        let visible = self.pull_requests_visible();
+        let was_visible = std::mem::replace(&mut self.pull_requests.shown, visible);
+        if !visible {
+            if self.side_bar_view == SideBarView::PullRequests && !self.pull_requests_shown() {
+                self.side_bar_view = SideBarView::Explorer;
+            }
             return;
         }
         let git = self.pull_requests_git();
         if self.pull_requests.git == git {
+            let view = &self.pull_requests;
+            let stale = view.answered_at.is_some_and(|answered| cx.background_executor().now().duration_since(answered) > STALE_AFTER);
+            if !was_visible && stale && !view.list.loading {
+                self.load_pull_requests(Load::Again, cx);
+            }
             return;
         }
         let view = &mut self.pull_requests;
         view.list.clear();
         view.session = None;
+        view.answered_at = None;
         view.focused = None;
         view.busy = None;
         view.git = git;
-        self.load_pull_requests(true, cx);
+        self.load_pull_requests(Load::First, cx);
     }
 
     fn refresh_pull_requests(&mut self, cx: &mut Context<Self>) {
         self.pull_requests.session = None;
-        self.load_pull_requests(true, cx);
+        self.load_pull_requests(Load::First, cx);
     }
 
-    /// Asks for the first page, or the one after the rows; the rows stay until the answer comes.
-    fn load_pull_requests(&mut self, first: bool, cx: &mut Context<Self>) {
+    /// Asks for rows; those there are stay until the answer comes.
+    fn load_pull_requests(&mut self, load: Load, cx: &mut Context<Self>) {
         let trusted = self.workspace_trust.is_trusted();
         let view = &mut self.pull_requests;
         let Some(git) = view.git.clone().filter(|_| trusted) else { return };
-        let (id, cursor) = view.list.begin(first);
+        let (id, cursor) = view.list.begin(load);
+        let count = view.list.items.len();
         let (connection, filters, session) = (view.connection.clone(), view.filters.clone(), view.session.clone());
         let answer = cx.background_executor().spawn(async move {
             let session = match session {
@@ -224,18 +260,28 @@ impl Workbench {
                     Err(problem) => return (None, Err(problem)),
                 },
             };
-            let page = pull_requests::load(&*connection, &session, &filters, cursor.as_ref());
+            let page = match load {
+                Load::Again => pull_requests::reload(&*connection, &session, &filters, count),
+                _ => pull_requests::load(&*connection, &session, &filters, cursor.as_ref()),
+            };
             (Some(session), page)
         });
         cx.spawn(async move |workbench, cx| {
             let (session, page) = answer.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let view = &mut workbench.pull_requests;
-                if !view.list.apply(id, first, page) {
+                let place = view.place();
+                if !view.list.apply(id, load, page) {
                     return;
                 }
                 view.session = session;
-                if first {
+                if load != Load::Next {
+                    view.answered_at = Some(cx.background_executor().now());
+                }
+                if load == Load::Again {
+                    view.restore_place(place);
+                }
+                if load == Load::First {
                     view.scroll.scroll_to_item(view.focused_row().unwrap_or(0), ScrollStrategy::Top);
                     let status = match &view.list.problem {
                         Some(problem) => problem.to_string(),
@@ -258,7 +304,7 @@ impl Workbench {
         change(&mut view.filters);
         view.filters.text = view.search.value.trim().to_owned();
         if view.filters != before {
-            self.load_pull_requests(true, cx);
+            self.load_pull_requests(Load::First, cx);
         }
         cx.notify();
     }
@@ -664,7 +710,7 @@ impl Workbench {
                 let rows: Vec<AnyElement> = range.map(|row| workbench.pull_request_row(row, list_focused, now, cx)).collect();
                 let list = &workbench.pull_requests.list;
                 if list.has_more() && end + 5 >= list.items.len() {
-                    workbench.load_pull_requests(false, cx);
+                    workbench.load_pull_requests(Load::Next, cx);
                 }
                 rows
             }),
@@ -705,7 +751,10 @@ impl Workbench {
         let Some(item) = view.list.items.get(row).cloned() else {
             let content = match &view.list.problem {
                 Some(problem) => {
-                    let retry = div().id("pull-requests-retry").role(Role::Button).aria_label("Try Again").flex_none().cursor_pointer().text_color(self.color("textLink.foreground")).child("Try Again").on_click(cx.listener(|workbench, _: &ClickEvent, _, cx| workbench.load_pull_requests(false, cx)));
+                    let retry = div().id("pull-requests-retry").role(Role::Button).aria_label("Try Again").flex_none().cursor_pointer().text_color(self.color("textLink.foreground")).child("Try Again").on_click(cx.listener(|workbench, _: &ClickEvent, _, cx| {
+                        let failed = workbench.pull_requests.list.failed.unwrap_or(Load::Next);
+                        workbench.load_pull_requests(failed, cx)
+                    }));
                     div().flex().gap(px(6.)).child(div().min_w_0().truncate().child(problem.to_string())).child(retry)
                 }
                 None => div().child("Loading..."),

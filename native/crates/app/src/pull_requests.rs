@@ -669,6 +669,19 @@ fn token(connection: &dyn Connection, git: &Git, host: &str) -> Option<Token> {
     std::str::from_utf8(&output).ok()?.lines().find_map(|line| line.strip_prefix("password=")).and_then(Token::new)
 }
 
+/// The first page and the ones after it until `count` pull requests came: a list as long as before.
+pub fn reload(connection: &dyn Connection, session: &Session, filters: &Filters, count: usize) -> Result<Page, Problem> {
+    let mut page = load(connection, session, filters, None)?;
+    while page.items.len() < count
+        && let Some(cursor) = &page.next
+    {
+        let next = load(connection, session, filters, Some(cursor))?;
+        page.items.extend(next.items);
+        page.next = next.next;
+    }
+    Ok(page)
+}
+
 /// One page of the pull requests `filters` let through.
 pub fn load(connection: &dyn Connection, session: &Session, filters: &Filters, cursor: Option<&Cursor>) -> Result<Page, Problem> {
     let repository = &session.repository;
@@ -843,6 +856,17 @@ pub fn check_out(connection: &dyn Connection, session: &Session, git: &Git, numb
     Ok(branch)
 }
 
+/// What a request loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// The first page, in place of the rows.
+    First,
+    /// The rows there are, again. They stay when it fails.
+    Again,
+    /// The page after the rows.
+    Next,
+}
+
 /// The pull requests loaded so far and the one request whose answer still counts.
 #[derive(Debug, Default)]
 pub struct List {
@@ -850,8 +874,9 @@ pub struct List {
     pub total: u64,
     pub meta: Meta,
     pub loading: bool,
-    /// Why the last request failed; the pages before it stay.
+    /// Why the last request failed, and what it was.
     pub problem: Option<Problem>,
+    pub failed: Option<Load>,
     /// Whether an answer, or a failure, came since the last `clear`.
     pub answered: bool,
     next: Option<Cursor>,
@@ -864,12 +889,13 @@ impl List {
         *self = List { request: self.request + 1, ..List::default() };
     }
 
-    /// Starts the first page, or the next one: the request's id and where it starts.
-    pub fn begin(&mut self, first: bool) -> (u64, Option<Cursor>) {
+    /// Starts a request: its id and where it starts.
+    pub fn begin(&mut self, load: Load) -> (u64, Option<Cursor>) {
         self.request += 1;
         self.loading = true;
         self.problem = None;
-        (self.request, self.next.clone().filter(|_| !first))
+        self.failed = None;
+        (self.request, self.next.clone().filter(|_| load == Load::Next))
     }
 
     /// Whether scrolling on loads more; after a failure only a retry does.
@@ -878,13 +904,13 @@ impl List {
     }
 
     /// Takes the answer to request `id`, or drops it when a newer request started.
-    pub fn apply(&mut self, id: u64, first: bool, answer: Result<Page, Problem>) -> bool {
+    pub fn apply(&mut self, id: u64, load: Load, answer: Result<Page, Problem>) -> bool {
         if id != self.request {
             return false;
         }
         self.loading = false;
         self.answered = true;
-        if first {
+        if load == Load::First || load == Load::Again && answer.is_ok() {
             self.items.clear();
             self.next = None;
             self.total = 0;
@@ -892,15 +918,18 @@ impl List {
         match answer {
             Ok(page) => {
                 // A pull request opened meanwhile pushes the last row of a page onto the next one.
-                let seen: HashSet<u64> = self.items.iter().map(|item| item.number).collect();
-                self.items.extend(page.items.into_iter().filter(|item| !seen.contains(&item.number)).map(Arc::new));
+                let mut seen: HashSet<u64> = self.items.iter().map(|item| item.number).collect();
+                self.items.extend(page.items.into_iter().filter(|item| seen.insert(item.number)).map(Arc::new));
                 self.total = page.total;
                 self.next = page.next;
                 if let Some(meta) = page.meta {
                     self.meta = meta;
                 }
             }
-            Err(problem) => self.problem = Some(problem),
+            Err(problem) => {
+                self.problem = Some(problem);
+                self.failed = Some(load);
+            }
         }
         true
     }
