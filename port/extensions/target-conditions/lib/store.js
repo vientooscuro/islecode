@@ -64,7 +64,7 @@ class SettingsStore {
 		this.runs++;
 		const result = await this.run(this.xcodebuild, showBuildSettingsArgs(project, configuration, sdk), { timeoutMs: TIMEOUT_MS });
 		if (result.code !== 0) {
-			const reason = result.timedOut ? 'timed out' : `${result.stderr || result.stdout}`.split('\n').map(line => line.trim()).find(line => /error/i.test(line)) ?? `exit code ${result.code}`;
+			const reason = result.timedOut ? 'timed out' : `${result.stderr || result.stdout}`.split('\n').map(line => line.trim()).find(line => /\berror:/i.test(line)) ?? `exit code ${result.code}`;
 			return { stamp, targets: [], error: `xcodebuild -showBuildSettings failed: ${reason}` };
 		}
 		try {
@@ -95,12 +95,13 @@ class SettingsStore {
 		let found = this.compilers.get(key);
 		if (!found) {
 			const stored = this.memento?.get(`${STATE_KEY}.compiler.${key}`);
-			found = stored ? Promise.resolve(stored) : this.enqueue(async () => {
+			// Not queued behind xcodebuild: it takes a fraction of a second and the first decorations wait for it.
+			found = stored ? Promise.resolve(stored) : (async () => {
 				const result = await this.run(this.xcrun, ['swift', '--version'], { timeoutMs: 30000 });
 				const parsed = result.code === 0 ? parseSwiftVersion(`${result.stdout}\n${result.stderr}`) : undefined;
 				if (parsed && xcodeVersion) this.memento?.update(`${STATE_KEY}.compiler.${key}`, parsed);
 				return parsed;
-			});
+			})();
 			this.compilers.set(key, found);
 		}
 		return found;

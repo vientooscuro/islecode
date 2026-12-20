@@ -20,7 +20,7 @@ function harness({ stamp = 'a', memento = new Memento(), fail = false } = {}) {
 			calls.push([file, ...args]);
 			await Bun.sleep(5);
 			if (file === 'xcrun') return { code: 0, stdout: 'Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9)', stderr: '' };
-			if (fail) return { code: 65, stdout: '', stderr: 'xcodebuild: error: The project named "X" does not contain a scheme' };
+			if (fail) return { code: 65, stdout: '', stderr: '2026-12-20 12:00:00.000 xcodebuild[1:2] Writing error result bundle to /tmp/ResultBundle.xcresult\nxcodebuild: error: The project named "X" does not contain a scheme' };
 			const configuration = args[args.indexOf('-configuration') + 1];
 			const sdk = args.includes('-sdk') ? args[args.indexOf('-sdk') + 1] : 'iphoneos';
 			return { code: 0, stdout: recorded(`${configuration}-${sdk}`), stderr: '' };
@@ -87,7 +87,7 @@ describe('settings cache', () => {
 		expect(second.calls).toEqual([]);
 	});
 
-	test('a failed run is an entry with the error line, not kept across windows', async () => {
+	test('a failed run is an entry with its error: line, not kept across windows', async () => {
 		const { store, memento } = harness({ fail: true });
 		const entry = await store.get('/p/App.xcodeproj', 'Debug', 'iphoneos');
 		expect(entry.error).toBe('xcodebuild -showBuildSettings failed: xcodebuild: error: The project named "X" does not contain a scheme');
