@@ -568,6 +568,12 @@
 					renderInspector();
 				}
 				break;
+			case 'rendering':
+				canvas?.rendering?.(message);
+				break;
+			case 'rendered':
+				canvas?.rendered?.(message);
+				break;
 			case 'error':
 				showError(message.message);
 				break;

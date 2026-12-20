@@ -33,6 +33,8 @@ function resolve(context, document, panel) {
 			}
 			return vscode.workspace.applyEdit(change);
 		},
+		render: options => renderOn(context, document, options),
+		showInfo: message => void vscode.window.showInformationMessage(message),
 		showError: message => void vscode.window.showErrorMessage(message),
 		openText: () => void vscode.commands.executeCommand('workbench.action.reopenTextEditor'),
 		reveal: (start, end) => void vscode.commands.executeCommand('vscode.openWith', document.uri, 'default', { selection: new vscode.Range(document.positionAt(start), document.positionAt(end)), viewColumn: vscode.ViewColumn.Beside }),
@@ -47,4 +49,21 @@ function resolve(context, document, panel) {
 		changes.dispose();
 		messages.dispose();
 	});
+}
+
+let idleTimer;
+
+// Rendering runs Xcode's tools and a simulator, so it needs a trusted workspace; the simulator is shut down when idle.
+async function renderOn(context, document, options) {
+	if (!vscode.workspace.isTrusted) {
+		throw new Error('Rendering runs Xcode tools. Trust this workspace to use it.');
+	}
+	const path = require('node:path');
+	const { render } = require('./lib/renderhost');
+	const simulator = require('./lib/simulator');
+	clearTimeout(idleTimer);
+	const result = await render({ ...options, fileName: path.basename(document.uri.path), root: path.join(context.globalStorageUri.fsPath, 'render') });
+	idleTimer = setTimeout(() => void simulator.shutdown(result.udid), 5 * 60 * 1000);
+	idleTimer.unref?.();
+	return result;
 }

@@ -112,3 +112,33 @@ test('a xib has one synthetic scene of its top-level objects', async () => {
 	await session.onMessage({ type: 'ready' });
 	expect(posted[1].scenes[0]).toMatchObject({ id: 'xib', title: 'Objects', xib: true });
 });
+
+test('render posts each scene, and Update Frames writes the simulator frames of that scene only', async () => {
+	const posted: any[] = [];
+	let text = fixture;
+	let version = 1;
+	let rendersRun = 0;
+	const png = Buffer.from('png');
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: (m: any) => void posted.push(m),
+		applyEdits: async (edits: any[]) => { text = applyEdits(text, edits); version++; session.documentChanged(); return true; },
+		showError: (m: string) => { throw new Error(m); }, showInfo: () => {}, openText: () => {}, reveal: () => {},
+		render: async () => {
+			rendersRun++;
+			return { scenes: {
+				'Hsc-02-def': { png, size: [393, 852], frames: { 'Ttl-lb-001': { f: [16, 75, 361, 28], a: [16, 75, 361, 28] }, 'Hvw-01-abc': { f: [0, 0, 393, 852], a: [0, 0, 393, 852] } } },
+				'Nsc-01-abc': { png, size: [393, 852], frames: { 'Ttl-lb-001': { f: [1, 1, 1, 1], a: [1, 1, 1, 1] } } },
+			} };
+		},
+	} as any);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'render', dark: true });
+	const rendered = posted.filter(m => m.type === 'rendered');
+	expect(rendered.map(m => m.scene)).toEqual(['Hsc-02-def', 'Nsc-01-abc']);
+	expect(rendered[0].png).toBe('data:image/png;base64,cG5n');
+	expect(rendered[0].frames['Ttl-lb-001']).toEqual({ a: [16, 75, 361, 28] });
+	await session.onMessage({ type: 'updateFrames' });
+	expect(rendersRun).toBe(1);
+	expect(text).toContain('<rect key="frame" x="16" y="75" width="361" height="28"/>');
+	expect(text).not.toContain('x="1" y="1"');
+});

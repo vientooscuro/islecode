@@ -95,12 +95,12 @@ function itemsOf(doc, name, screen) {
  * simulator), dark, scale, orientation, signal, only (scene ids). Resolves with { scenes: { id: { png: Buffer, size,
  * frames, class, error } }, issues, screen }. A scene that could not be instantiated has `error`.
  */
-async function render({ text, fileName, root, simName = 'RSCode Storyboard', dark = false, scale = 2, orientation, signal, only }) {
+async function render({ text, fileName, root, simName = process.env.RSCODE_STORYBOARD_SIM_NAME ?? 'RSCode Storyboard', dark = false, scale = 2, orientation, deviceId, signal, only }) {
 	const { text: prepared, doc } = prepareForRender(text);
 	if (!doc.supported) {
 		throw new Error('Only UIKit documents can be rendered.');
 	}
-	const screen = screenOf(doc.device?.id, orientation ?? doc.device?.orientation);
+	const screen = screenOf(deviceId ?? doc.device?.id, orientation ?? doc.device?.orientation);
 	const name = path.basename(fileName).replace(/\.(storyboard|xib)$/, '').replace(/[^\w.-]/g, '_') || 'Document';
 	let items = itemsOf(doc, name, screen);
 	if (only) {
@@ -142,7 +142,7 @@ async function render({ text, fileName, root, simName = 'RSCode Storyboard', dar
 		for (const [id, scene] of Object.entries(result.scenes ?? {})) {
 			scenes[id] = scene.error ? { error: String(scene.error) } : { png: await fs.readFile(path.join(outDir, path.basename(String(scene.image)))), size: scene.size, frames: scene.frames, class: scene.class };
 		}
-		return { scenes, issues: compiled.issues, screen, scale: result.scale };
+		return { scenes, issues: compiled.issues, screen, scale: result.scale, udid };
 	} finally {
 		await fs.rm(work, { recursive: true, force: true });
 	}

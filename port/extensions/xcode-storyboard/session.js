@@ -115,6 +115,38 @@ function createSession(host) {
 		return entry;
 	};
 
+	let lastRender;
+	async function renderScenes(options) {
+		if (!host.render) {
+			throw new Error('Rendering is not available here.');
+		}
+		host.post({ type: 'rendering', text: 'Rendering...' });
+		const renderedVersion = version;
+		try {
+			const result = await host.render({ text: doc.text, ...options });
+			const frames = {};
+			for (const [id, scene] of Object.entries(result.scenes)) {
+				if (scene.error) {
+					host.showError(`${id}: ${scene.error}`);
+					continue;
+				}
+				const own = {};
+				for (const [objectId, report] of Object.entries(scene.frames ?? {})) {
+					if (doc.objects.get(objectId)?.scene?.id === id || id === 'xib') {
+						own[objectId] = report;
+						frames[objectId] = report;
+					}
+				}
+				host.post({ type: 'rendered', scene: id, png: `data:image/png;base64,${scene.png.toString('base64')}`, size: scene.size, frames: Object.fromEntries(Object.entries(scene.frames ?? {}).map(([k, v]) => [k, { a: v.a }])) });
+			}
+			lastRender = { version: renderedVersion, frames };
+			host.post({ type: 'rendering', text: '' });
+		} catch (caught) {
+			host.post({ type: 'rendering', text: '' });
+			throw caught;
+		}
+	}
+
 	const operations = {
 		setField: m => setField(doc, entryOf(m.id), m.field, m.value),
 		setFrame: m => edit.setFrame(doc, m.id, m),
@@ -157,6 +189,18 @@ function createSession(host) {
 			} else if (message.type === 'reveal') {
 				const entry = entryOf(message.id);
 				host.reveal(entry.el.s, entry.el.e);
+			} else if (message.type === 'render') {
+				await renderScenes({ dark: message.dark, deviceId: message.device, orientation: message.landscape ? 'landscape' : undefined });
+			} else if (message.type === 'updateFrames') {
+				if (!lastRender || lastRender.version !== version) {
+					await renderScenes({});
+				}
+				const { updateFrames } = require('./lib/frames');
+				const { edits, changed } = updateFrames(doc, lastRender?.frames);
+				if (changed.length === 0) {
+					host.showInfo?.('The frames already match the simulator.');
+				}
+				await apply(edits);
 			} else {
 				await apply(operations[message.type](message));
 			}

@@ -61,6 +61,8 @@ const SHAPES = {
 	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
 	removeRuntime: { id: isId, index: isIndex },
 	setInitial: { id: isId },
+	render: { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value)), landscape: optional(value => typeof value === 'boolean') },
+	updateFrames: {},
 };
 
 /** Fields of a runtime attribute spec, rebuilt. */
