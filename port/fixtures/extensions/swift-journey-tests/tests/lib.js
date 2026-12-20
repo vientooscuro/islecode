@@ -126,7 +126,7 @@ function recorder() {
 	return { dispose: () => disposables.forEach(d => d.dispose()) };
 }
 
-const newest = () => [...sessions.values()].at(-1);
+const newestSince = known => [...sessions.values()].filter(entry => !known.has(entry.session.id)).at(0);
 
 const events = (entry, name, from = 0) => entry.messages.slice(from).filter(m => m.type === 'event' && m.event === name);
 
@@ -142,9 +142,10 @@ async function debugJourney(prefix, { config, file, needle, variables, evaluate,
 	const request = (command, args) => context.session.customRequest(command, args);
 	try {
 		const stopped = await step(`${prefix} breakpoint stop`, async () => {
+			const known = new Set(sessions.keys());
 			const started = await vscode.debug.startDebugging(folder(), config);
 			check(started, 'startDebugging returned false');
-			const entry = context.entry = await waitFor(() => newest(), 30000, 'a debug session');
+			const entry = context.entry = await waitFor(() => newestSince(known), 30000, 'a debug session');
 			context.session = entry.session;
 			const event = await waitFor(() => events(entry, 'stopped')[0] ?? (entry.ended ? { ended: true } : undefined), 120000, 'the stopped event');
 			check(!event.ended, () => `session ended before a stop; output: ${events(entry, 'output').map(e => e.body.output).join('').slice(-300)}; errors: ${entry.errors}`);

@@ -30,6 +30,7 @@ sources=${JOURNEY_EXTENSIONS:-}
 # /tmp is a symlink: debug info records the real path, and a breakpoint must match it.
 work=$(mktemp -d "$(cd /tmp && pwd -P)/swift-journey.XXXXXX")
 simulator=
+folder=
 app_pid=
 
 descendants() { local child; for child in $(pgrep -P "$1" 2>/dev/null); do descendants "$child"; echo "$child"; done; }
@@ -44,7 +45,7 @@ cleanup() {
     xcrun simctl shutdown "$simulator" 2>/dev/null
     xcrun simctl delete "$simulator" 2>/dev/null
   fi
-  rm -rf "$work"
+  rm -rf "$work" "$folder"
   [[ -z ${port_gui_lock:-} ]] || rm -rf "$port_gui_lock"
 }
 source port/tools/infra/gui-lock.sh
@@ -52,11 +53,15 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 clone() { cp -cR "$1" "$2" 2>/dev/null || cp -R "$1" "$2"; }
-clone "port/fixtures/swift/$fixture" "$work/workspace"
+# The workspace and DerivedData sit where the real path has no alias (/tmp -> /private/tmp): Xcode records /tmp paths in
+# the debug info, and lldb does not match a breakpoint on a file in the aliased folder. A short path is only for sockets.
+mkdir -p native/target
+folder=$(mktemp -d "$root/native/target/journey.XXXXXX")
+clone "port/fixtures/swift/$fixture" "$folder/workspace"
 
 # Built-ins: every folder of upstream's extensions, then the four (unpacked as-is or from a .vsix).
 mkdir "$work/builtins" "$work/unpacked"
-for folder in "$VSCODE_SRC"/extensions/*/; do ln -s "${folder%/}" "$work/builtins/$(basename "$folder")"; done
+for dir in "$VSCODE_SRC"/extensions/*/; do ln -s "${dir%/}" "$work/builtins/$(basename "$dir")"; done
 for entry in "$sources"/*; do
   if [[ $entry == *.vsix ]]; then
     name=$(basename "$entry" .vsix)
@@ -67,7 +72,7 @@ for entry in "$sources"/*; do
   fi
 done
 
-[[ $suite != objc ]] || make -C "$work/workspace" >"$work/make.log" 2>&1 || { cat "$work/make.log"; exit 2; }
+[[ $suite != objc ]] || make -C "$folder/workspace" >"$work/make.log" 2>&1 || { cat "$work/make.log"; exit 2; }
 if [[ $suite == ios ]]; then
   # The newest iOS runtime and the highest plain "iPhone N" it supports.
   read -r runtime type < <(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and .platform == "iOS")] | sort_by(.version | split(".") | map(tonumber)) | last
@@ -75,11 +80,14 @@ if [[ $suite == ios ]]; then
   simulator=$(xcrun simctl create rscode-journey "$type" "$runtime") || { echo "cannot create a simulator ($type, $runtime)" >&2; exit 2; }
 fi
 
+if [[ -n ${SWEETPAD_CLI:-} ]]; then
+  mkdir "$work/bin" && ln -s "$SWEETPAD_CLI" "$work/bin/sweetpad" && export PATH=$work/bin:$PATH
+fi
 : >"$work/report.txt"
 export VSCODE_GPUI_EXTENSIONS=$work/builtins SHELL=${SHELL:-/bin/zsh}
-export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_DERIVED_DATA=$work/derived-data
+export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_DERIVED_DATA=$folder/derived-data JOURNEY_USER_DATA=$work/user-data
 tests=$root/port/fixtures/extensions/swift-journey-tests
-timeout "${JOURNEY_TIMEOUT:-1800}" "$app" "$work/workspace" --user-data-dir "$work/user-data" --extensions-dir "$work/extensions" \
+timeout "${JOURNEY_TIMEOUT:-1800}" "$app" "$folder/workspace" --user-data-dir "$work/user-data" --extensions-dir "$work/extensions" \
   --disable-workspace-trust --skip-welcome --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$work/log" 2>&1 &
 app_pid=$!
 wait "$app_pid"
