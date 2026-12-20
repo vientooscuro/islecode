@@ -131,7 +131,11 @@ const refresh = () => window.dispatchEvent(new MessageEvent('message', { data: {
 refresh();
 const choice = document.querySelector('input[type="radio"][value="1,2"]');
 const original = document.querySelectorAll('input[type="radio"]:checked').length;
+choice?.focus();
 choice?.click();
+Object.assign(state.fields[0], { mixed: false, value: '1,2' });
+refresh();
+const focused = document.activeElement.value;
 document.querySelector('#tab-capabilities').click();
 const input = document.querySelector('textarea');
 input.value = 'group.unapplied';
@@ -141,8 +145,8 @@ document.querySelector('#tab-capabilities').click();
 refresh();
 const draft = document.querySelector('textarea').value;
 document.querySelector('.cap-values button')?.click();
-document.body.textContent = JSON.stringify([original, draft, sent.slice(1)]);
-`)).toEqual([0, 'group.unapplied', [
+document.body.textContent = JSON.stringify([original, focused, draft, sent.slice(1)]);
+`)).toEqual([0, '1,2', 'group.unapplied', [
 		{ type: 'setField', id: 'devices', value: '1,2' },
 		{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.unapplied'] },
 	]]);

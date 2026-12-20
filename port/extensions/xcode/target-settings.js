@@ -65,7 +65,15 @@ function projectLabel(projectPath) {
 	const roots = folders();
 	const root = roots.find(folder => projectPath.startsWith(folder + path.sep));
 	if (!root) return path.basename(projectPath);
-	return path.relative(roots.length === 1 ? root : path.dirname(root), projectPath);
+	if (roots.length === 1) return path.relative(root, projectPath);
+	// Different workspace roots often end in the same "ios" or "App" folder.
+	let base = path.dirname(root);
+	while (base !== path.dirname(base)) {
+		const suffix = path.sep + path.relative(base, root);
+		if (!roots.some(other => other !== root && other.endsWith(suffix))) break;
+		base = path.dirname(base);
+	}
+	return path.relative(base, projectPath);
 }
 
 // The project and the destination come from the panel, never from a workspace-supplied path or command.

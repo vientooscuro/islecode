@@ -132,7 +132,7 @@
 		if (isGroup) {
 			control = h('div', { class: 'choices', id: cid, role: 'radiogroup', 'aria-label': field.label },
 				field.options.map(option => h('label', null,
-					h('input', { type: 'radio', name: cid, value: option.value, checked: !field.mixed && field.value === option.value,
+					h('input', { type: 'radio', name: cid, id: cid + '-' + option.value, value: option.value, checked: !field.mixed && field.value === option.value,
 						onchange: () => sendValue(option.value) }),
 					field.id === 'devices' ? icon(family[option.value]) : undefined, option.label)));
 		} else if (field.options) {
@@ -187,7 +187,7 @@
 			let values;
 			if (cap.enabled && !cap.flag) {
 				if (cap.options) {
-					const checks = cap.options.map(option => h('label', null, h('input', { type: 'checkbox', checked: cap.values.includes(option),
+					const checks = cap.options.map(option => h('label', null, h('input', { type: 'checkbox', id: 'mode-' + option, checked: cap.values.includes(option),
 						onchange: event => apply(true, cap.options.filter(name => name === option ? event.target.checked : cap.values.includes(name))) }), option));
 					values = h('div', { class: 'cap-values modes', role: 'group', 'aria-label': `${cap.label} modes` }, checks);
 				} else {

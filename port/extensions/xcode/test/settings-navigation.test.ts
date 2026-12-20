@@ -5,6 +5,19 @@ import { state, reset, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
 
+test('duplicate workspace folder names keep enough project path to distinguish the target', () => {
+	reset();
+	try {
+		const { projectLabel } = require('../target-settings');
+		state.folders = ['/workspace/First/ios', '/workspace/Second/ios', '/workspace/Sample'];
+		expect(projectLabel('/workspace/First/ios/App.xcodeproj')).toBe('First/ios/App.xcodeproj');
+		expect(projectLabel('/workspace/Second/ios/App.xcodeproj')).toBe('Second/ios/App.xcodeproj');
+		expect(projectLabel('/workspace/Sample/App.xcodeproj')).toBe('Sample/App.xcodeproj');
+	} finally {
+		reset();
+	}
+});
+
 test('settings and signing open targets only inside their own trusted project and preserve each panel', async () => {
 	reset();
 	const first = workCopy({ plain: true });
