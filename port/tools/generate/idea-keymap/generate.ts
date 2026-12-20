@@ -211,7 +211,7 @@ function readmeLists(shortcuts: Shortcuts): string {
 	const sections = [...list('unmapped')].map(([reason, names]) => `### ${reason}\n\n${names.map(action => `- \`${action}\`: ${keys(action)}`).join('\n')}`);
 	const waiting = Object.entries(pending).map(([action, { final }]) => `- \`${action}\`: ${keys(action)}. To come: ${final}.`);
 	const missing = Object.entries(absent).map(([action, commands]) => `- \`${action}\`: ${keys(action)}. Needs ${commands.map(command => `\`${command}\``).join(' and ')}.`);
-	return `## Actions Without a Counterpart\n\nThese keys keep what VS Code does with them, unless another action is mapped to the same key.\n\n${sections.join('\n\n')}\n\n## Waiting for a Command\n\nRSCode does not have these commands of VS Code yet.\n\n${missing.join('\n')}\n\n## Tool Windows in Work\n\n${waiting.join('\n')}`;
+	return `## Actions Without a Counterpart\n\nThese keys keep what VS Code does with them, unless another action is mapped to the same key.\n\n${sections.join('\n\n')}\n\n## Waiting for a Command\n\nRSCode does not have these commands of VS Code yet.\n\n${missing.join('\n')}\n\n## The Commit Window, in Work\n\n${waiting.join('\n')}`;
 }
 
 /** The text of both files as they should be. */

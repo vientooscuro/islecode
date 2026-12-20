@@ -58,7 +58,6 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	FileStructurePopup: { command: 'workbench.action.gotoSymbol' },
 	RecentFiles: { command: 'workbench.action.quickOpen' },
 	SwitcherIterateItems: { command: 'workbench.action.quickOpenNavigateNextInFilePicker', when: 'inFilesPicker && inQuickOpen' },
-	GotoFile: { command: 'workbench.action.quickOpen' },
 	Back: { command: 'workbench.action.navigateBack', when: '!inQuickInput' },
 	Forward: { command: 'workbench.action.navigateForward', when: '!inQuickInput' },
 	JumpToLastChange: { command: 'workbench.action.navigateToLastEditLocation', when: '!inSearchEditor' },
@@ -313,8 +312,15 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	PreviousDiff: { command: 'workbench.action.compareEditor.previousChange', when: DIFF },
 	'Diff.FocusOppositePane': { command: 'workbench.action.compareEditor.focusOtherSide', when: `${DIFF} && editorTextFocus`, keepDefault: true },
 	'Vcs.UpdateProject': { command: 'git.pull', when: `${GIT} && gitOpenRepositoryCount != 0` },
+	'Vcs.Push': [
+		{ command: 'git.push', when: `${GIT} && gitOpenRepositoryCount != 0` },
+		{ command: 'rscode.git.push', when: `${GIT} && gitOpenRepositoryCount != 0 && ${ISLANDS}` },
+	],
+	'Vcs.Log.Refresh': { command: 'rscode.git.refresh', when: 'rscode.gitWindowFocus' },
 	'Vcs.RollbackChangedLines': { command: 'git.revertSelectedRanges', when: `${GIT} && ${EDIT} && resourceScheme == file` },
 	'Vcs.QuickListPopupAction': { command: 'workbench.action.quickOpen', args: '>Git: ', when: `${GIT} && ${PALETTE}` },
+	// After every other rule of quickOpen, as a command's label shows its last key.
+	GotoFile: { command: 'workbench.action.quickOpen' },
 	'Git.Branches': { command: 'git.checkout', when: `${GIT} && gitOpenRepositoryCount != 0` },
 	'Git.CreateNewBranch': { command: 'git.branch', when: `${GIT} && ${SCM}` },
 	'Git.Add': { command: 'git.stage', when: `${GIT} && ${EDITOR} && resourceScheme == file` },
@@ -334,6 +340,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	ActivateDebugToolWindow: sideBar('workbench.view.debug', "activeViewlet == 'workbench.view.debug' && sideBarFocus"),
 	ActivateProblemsViewToolWindow: { command: 'workbench.actions.view.problems', when: ANYWHERE },
 	ActivateUnitTestsToolWindow: sideBar('workbench.view.extension.test', "focusedView == 'workbench.view.testing'"),
+	ActivateVersionControlToolWindow: { command: 'rscode.toolWindow.git', when: ANYWHERE },
 	ActivateStructureToolWindow: [
 		{ command: 'outline.focus', when: ANYWHERE },
 		{ command: 'rscode.toolWindow.structure', when: `${STRUCTURE} && ${ISLANDS}` },
@@ -376,15 +383,13 @@ export const mapping: Record<string, Rule | Rule[]> = {
 };
 
 /**
- * PENDING: tool windows still in work on other branches. Each command is the closest one there is today; `final` is what
+ * PENDING: the Commit window, still in work on another branch. Each command is the closest one there is today; `final` is what
  * the merge has to fill in. Once it exists, move the action to `mapping` and delete it here.
  */
 export const pending: Record<string, { rules: Rule[]; final: string }> = {
 	CheckinProject: { rules: [{ command: 'workbench.view.scm', when: ANYWHERE }], final: 'open the Commit window' },
 	ActivateCommitToolWindow: { rules: sideBar('workbench.view.scm', "focusedView == 'workbench.scm'"), final: 'toggle the Commit tool window' },
-	'Vcs.Push': { rules: [{ command: 'git.push', when: `${GIT} && gitOpenRepositoryCount != 0` }], final: 'open the Push window' },
 	'Git.Commit.And.Push.Executor': { rules: [], final: 'Commit and Push, while the Commit window has the focus' },
-	ActivateVersionControlToolWindow: { rules: [{ command: 'rscode.toolWindow.git', when: ANYWHERE }], final: 'toggle the Git tool window' },
 };
 
 /**
@@ -453,7 +458,7 @@ export const unmapped: Record<string, string[]> = {
 		'ZoomInIdeAction', 'ZoomOutIdeAction', 'ResetIdeScaleAction', 'Compare.SameVersion', 'DuplicatesForm.*', 'RemoteServers.*', 'UsageFiltering.*', 'UsageGrouping.*', 'TodoView*',
 	],
 	'Belongs to a tool window of IDEA that VS Code does not have': ['RunDashboard.*', 'ServiceView.*', 'ExternalSystem.*', 'WeighingNewGroup'],
-	'Left to the Commit, Git and Pull Requests tool windows': [
+	'Only in the menus of the Git and Pull Requests tool windows, or to come with the Commit window': [
 		'ChangesView.*', 'ShelveChanges.*', 'ShelvedChanges.*', 'Git.*', 'Vcs.*', 'VcsHistory.*', 'Github.*', 'Diff.*', 'CodeReview.*', 'Code.Review.*',
 	],
 };

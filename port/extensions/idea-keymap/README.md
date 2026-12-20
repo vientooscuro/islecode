@@ -140,7 +140,7 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 - `ZoomInIdeAction`: macOS `ctrl+alt+=`, Windows and Linux `shift+alt+=`
 - `ZoomOutIdeAction`: macOS `ctrl+alt+-`, Windows and Linux `shift+alt+-`
 
-### Left to the Commit, Git and Pull Requests tool windows
+### Only in the menus of the Git and Pull Requests tool windows, or to come with the Commit window
 
 - `ChangesView.AddUnversioned`: macOS `alt+cmd+a`, Windows and Linux `ctrl+alt+a`
 - `ChangesView.EditSource`: macOS `cmd+down`, Windows and Linux `f4`
@@ -189,7 +189,6 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 - `Vcs.Log.GoToChild`: macOS `left`, Windows and Linux `left`
 - `Vcs.Log.GoToParent`: macOS `right`, Windows and Linux `right`
 - `Vcs.Log.GoToRef`: macOS `cmd+f`, Windows and Linux `ctrl+f`
-- `Vcs.Log.Refresh`: macOS `cmd+r`, Windows and Linux `ctrl+f5`
 - `Vcs.Log.ShowAllAffected`: macOS `ctrl+cmd+a`, Windows and Linux `shift+alt+a`
 - `Vcs.Log.ShowTooltip`: macOS `f1`, Windows and Linux `ctrl+q`
 - `Vcs.MoveChangedLinesToChangelist`: macOS `shift+cmd+m`, Windows and Linux `shift+alt+m`
@@ -241,12 +240,10 @@ RSCode does not have these commands of VS Code yet.
 - `ResizeToolWindowUp`: macOS `ctrl+alt+up`, Windows and Linux `ctrl+shift+alt+up`. Needs `workbench.action.increaseViewHeight`.
 - `ResizeToolWindowDown`: macOS `ctrl+alt+down`, Windows and Linux `ctrl+shift+alt+down`. Needs `workbench.action.decreaseViewHeight`.
 
-## Tool Windows in Work
+## The Commit Window, in Work
 
 - `CheckinProject`: macOS `cmd+k`, Windows and Linux `ctrl+k`. To come: open the Commit window.
 - `ActivateCommitToolWindow`: macOS `cmd+0`, Windows and Linux `alt+0`. To come: toggle the Commit tool window.
-- `Vcs.Push`: macOS `shift+cmd+k`, Windows and Linux `ctrl+shift+k`. To come: open the Push window.
 - `Git.Commit.And.Push.Executor`: macOS `alt+cmd+k`, Windows and Linux `ctrl+alt+k`. To come: Commit and Push, while the Commit window has the focus.
-- `ActivateVersionControlToolWindow`: macOS `cmd+9`, Windows and Linux `alt+9`. To come: toggle the Git tool window.
 
 <!-- end of generated -->
