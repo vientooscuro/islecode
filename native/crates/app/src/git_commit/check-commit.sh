@@ -32,6 +32,10 @@ check_commit() {
         fi
         tree=$(git rev-parse --verify "$new^{tree}")
         if test "$tree" != "$RSCODE_CHECK_TREE"; then
+            if test "$RSCODE_EXACT_INDEX" = 1; then
+                echo "A Git hook changed the staged selection. Review the staged files and try again." >&2
+                exit 1
+            fi
             git diff-tree -r -z --raw --no-renames --no-abbrev --no-commit-id --ignore-submodules=none "$RSCODE_CHECK_BASE" "$tree" > "$RSCODE_CHECK_DIR/proposed"
             if test "$RSCODE_CHECK_TEST" = 1; then
                 cat "$RSCODE_CHECK_DIR/selection" "$RSCODE_CHECK_DIR/proposed" | "$RSCODE_CHECK_EDITOR" --exact git_commit::selection::verify_proposed_commit --nocapture

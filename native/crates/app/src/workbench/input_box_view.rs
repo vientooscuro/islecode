@@ -69,11 +69,11 @@ pub enum InputId {
 impl InputId {
     /// A commit message: a box of several lines that starts at its top.
     fn is_message(self) -> bool {
-        matches!(self, InputId::ScmInput | InputId::CommitMessage | InputId::Git(GitField::Message))
+        matches!(self, InputId::ScmInput | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
     }
 }
 
-const INPUTS: [InputId; 37] = [
+const INPUTS: [InputId; 39] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -110,6 +110,8 @@ const INPUTS: [InputId; 37] = [
     InputId::Git(GitField::Log),
     InputId::Git(GitField::Branches),
     InputId::Git(GitField::Message),
+    InputId::Git(GitField::Summary),
+    InputId::Git(GitField::Description),
     InputId::TrustedPath,
 ];
 
@@ -946,7 +948,7 @@ impl Workbench {
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
     /// override sets it, else `on`. No other input wraps.
     pub(super) fn input_word_wrap(&self, id: InputId) -> WordWrap {
-        if matches!(id, InputId::CommitMessage | InputId::Git(GitField::Message)) {
+        if matches!(id, InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
             return WordWrap::On;
         }
         if id != InputId::ScmInput {

@@ -121,6 +121,89 @@ fn the_tool_window_opens_on_the_log_and_closes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_working_copy_uses_the_real_index_and_keeps_the_draft_across_history(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("working copy");
+    test.write("src/one.rs", "staged");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    assert!(cx.debug_bounds("git-working-pane").is_some());
+    click("git-working-tree", cx);
+    click("git-working-file-1", cx);
+    assert!(cx.debug_bounds("git-Unstaged-0").is_none(), "collapsing the folder removes its leaf");
+    click("git-working-path", cx);
+    click("git-Unstaged-0", cx);
+    assert_eq!(test.git(&["show", ":src/one.rs"]), "staged");
+    click("git-Staged-0", cx);
+    assert_eq!(test.git(&["show", ":src/one.rs"]), "one");
+    click("git-stage-all", cx);
+    test.write("src/one.rs", "later");
+    act(&workbench, cx, |workbench, _, cx| workbench.commit_files_changed(cx));
+    for selector in ["git-Unstaged-0", "git-Staged-0"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.insert(None, "Use the staged version"), cx);
+        workbench.edit_git_field(GitField::Description, |input| input.insert(None, "Keep the worktree."), cx);
+    });
+    click("git-commit-1", cx);
+    assert!(cx.debug_bounds("git-files-diff").is_some());
+    click("git-working-row", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.selected.is_empty()));
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%B"]), "Use the staged version\n\nKeep the worktree.", "{:?}", messages(&workbench, cx));
+    assert_eq!(test.git(&["show", "HEAD:src/one.rs"]), "staged");
+    assert_eq!(test.read("src/one.rs"), "later");
+    assert_eq!(subjects(&workbench, cx)[0], "Use the staged version");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.is_empty()));
+}
+
+#[gpui::test]
+fn working_copy_amend_is_pinned_to_the_displayed_branch_and_head(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("amend head");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-working-row", cx);
+    click("git-working-amend", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.clone()), "four");
+    test.git(&["switch", "-q", "-c", "another"]);
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.set_value("A new title".into()), cx);
+        workbench.refresh_git_window(Reload::IfChanged, cx);
+    });
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
+    click("git-working-amend", cx);
+    click("git-working-amend", cx);
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "A new title", "{:?}", messages(&workbench, cx));
+    assert_eq!(test.git(&["rev-list", "--count", "HEAD"]), "4");
+    assert_eq!(test.git(&["log", "-1", "--format=%s", "main"]), "four");
+}
+
+#[gpui::test]
+fn working_copy_refuses_new_staged_files_and_keeps_the_summary(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("changed index");
+    test.write("src/new.rs", "pending");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-stage-all", cx);
+    click("git-unstage-all", cx);
+    assert_eq!(test.git(&["status", "--porcelain"]), "?? src/new.rs");
+    click("git-stage-all", cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Summary, |input| input.insert(None, "Reviewed"), cx));
+    test.write("unseen", "keep");
+    test.git(&["add", "unseen"]);
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
+    assert_eq!(test.git(&["show", ":unseen"]), "keep");
+    assert!(messages(&workbench, cx).iter().any(|message| message.contains("no longer match")));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.clone()), "Reviewed");
+}
+
+#[gpui::test]
 fn no_git_runs_in_an_untrusted_workspace(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("untrusted");

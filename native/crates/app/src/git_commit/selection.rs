@@ -64,6 +64,34 @@ fn paths(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     bytes.split(|byte| *byte == 0).filter(|path| !path.is_empty())
 }
 
+/// A hook or a file/directory replacement can update extra paths even when Git returned success.
+/// Compare both indexes as raw deltas from HEAD, keeping the cost proportional to the changed paths.
+pub(super) fn check_staging(before: &[u8], after: &[u8], unstaging: bool, selected: &[super::Change]) -> Result<(), GitError> {
+    let parse = |bytes| changes(bytes).ok_or_else(|| refused("Git returned an incomplete list of staged paths."));
+    let mut before = parse(before)?;
+    let mut after = parse(after)?;
+    for change in selected {
+        for path in change.paths() {
+            before.remove(path.0.as_slice());
+            let entry = after.remove(path.0.as_slice());
+            if unstaging && entry.is_some() {
+                return Err(refused(format!("{} is still staged. Check the index and Git hooks.", path.label())));
+            }
+            if !unstaging && path == &change.path && change.submodule && change.kind != super::Kind::Deleted {
+                let actual = entry.map(|(mode, blob, _)| (mode, blob))
+                    .or_else(|| Some((change.head_mode.as_deref()?.as_bytes(), change.head_blob.as_deref()?.as_bytes())));
+                if !actual.is_some_and(|(mode, blob)| mode == b"160000" && Some(blob) == change.worktree_link.as_deref().map(str::as_bytes)) {
+                    return Err(refused(format!("{} changed while staging.", change.path.label())));
+                }
+            }
+        }
+    }
+    if before != after {
+        return Err(refused("Updating these files would also change other index entries. Check the selection and Git hooks."));
+    }
+    Ok(())
+}
+
 pub(super) fn overlaps(known: &BTreeSet<&[u8]>, path: &[u8]) -> bool {
     if known.contains(path) || path.iter().enumerate().any(|(i, byte)| *byte == b'/' && known.contains(&path[..i])) {
         return true;
@@ -75,13 +103,8 @@ pub(super) fn overlaps(known: &BTreeSet<&[u8]>, path: &[u8]) -> bool {
 
 impl Repository {
     /// Preflight the paths in the alternate index, including implicit removals of a parent file or its children.
-    pub(super) fn guard_selection(&self, command: GitCommand, request: &CommitRequest, status: &Status, session: &Session, staging: &str) -> Result<GitCommand, GitError> {
-        let tree = self.text(&GitCommand::query(["write-tree"]).env("GIT_INDEX_FILE", staging))?;
-        let base = match &status.head {
-            Some(head) => head.clone(),
-            None => self.text(&GitCommand::query(["hash-object", "-w", "-t", "tree", "--stdin"]))?,
-        };
-        let planned = self.run(&GitCommand::query(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-commit-id", "--ignore-submodules=none", &base, &tree]))?;
+    fn save_selection(&self, request: &CommitRequest, status: &Status, session: &Session, base: &str, tree: &str) -> Result<(), GitError> {
+        let planned = self.run(&GitCommand::query(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-commit-id", "--ignore-submodules=none", base, tree]))?;
         let diff = changes(&planned).ok_or_else(|| refused("Git returned an incomplete list of committed paths."))?;
         let selected: HashSet<_> = request.files.iter().flat_map(|file| file.change.paths().map(|path| path.0.as_slice())).collect();
         if let Some(other) = diff.keys().find(|path| !selected.contains(**path)) {
@@ -114,6 +137,18 @@ impl Repository {
         for bytes in [&planned, &partial, &occupied] {
             file.write_all(&(bytes.len() as u64).to_le_bytes()).and_then(|()| file.write_all(bytes)).map_err(io_error("Cannot save the selection"))?;
         }
+        Ok(())
+    }
+
+    pub(super) fn guard_selection(&self, command: GitCommand, request: &CommitRequest, status: &Status, session: &Session, staging: &str, exact_index: bool) -> Result<GitCommand, GitError> {
+        let tree = self.text(&GitCommand::query(["write-tree"]).env("GIT_INDEX_FILE", staging))?;
+        let base = match &status.head {
+            Some(head) => head.clone(),
+            None => self.text(&GitCommand::query(["hash-object", "-w", "-t", "tree", "--stdin"]))?,
+        };
+        if !exact_index {
+            self.save_selection(request, status, session, &base, &tree)?;
+        }
         let guard = session.file("reference-transaction")?;
         let reference = status.branch.as_ref().map(|branch| format!("refs/heads/{branch}")).unwrap_or_else(|| "HEAD".to_owned());
         let executable = std::env::current_exe().map_err(io_error("Cannot locate the editor"))?.into_os_string().into_string().map_err(|_| refused("The editor path is not UTF-8."))?;
@@ -122,6 +157,7 @@ impl Repository {
             .env("RSCODE_CHECK_REF", reference)
             .env("RSCODE_CHECK_HEAD", status.head.clone().unwrap_or_else(|| "0".repeat(tree.len())))
             .env("RSCODE_CHECK_TREE", tree)
+            .env("RSCODE_EXACT_INDEX", if exact_index { "1" } else { "0" })
             .env("RSCODE_CHECK_BASE", base)
             .env("RSCODE_CHECK_EDITOR", executable)
             .env("RSCODE_CHECK_TEST", if cfg!(test) { "1" } else { "0" });

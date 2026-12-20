@@ -19,6 +19,8 @@ mod changelists;
 mod ignore;
 mod push;
 mod selection;
+mod working;
+pub use working::{ChangeSet, WorkingChanges};
 pub(crate) use selection::check_hook;
 #[cfg(test)]
 mod tests;
@@ -320,7 +322,7 @@ fn with_paths<'a>(command: GitCommand, paths: impl IntoIterator<Item = &'a RepoP
 }
 
 /// `git status --porcelain=v2 -z --branch`, staged and unstaged joined into one change per file.
-fn parse_status(output: &[u8], file_modes: bool) -> Status {
+fn parse_status(output: &[u8], file_modes: bool, separate: bool) -> Status {
     let mut status = Status::default();
     let mut records = output.split(|byte| *byte == 0).filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
@@ -351,7 +353,8 @@ fn parse_status(output: &[u8], file_modes: bool) -> Status {
                 let absent = |mode: &[u8]| mode.iter().all(|byte| *byte == b'0');
                 let is_submodule = submodule.first() == Some(&b'S');
                 // Only a submodule's own files changed: there is nothing to commit here.
-                if is_submodule && submodule.get(1) != Some(&b'C') && states.first() == Some(&b'.') {
+                let nested_only = is_submodule && submodule.get(1) != Some(&b'C') && (!separate || states.get(1) == Some(&b'M'));
+                if nested_only && states.first() == Some(&b'.') {
                     continue;
                 }
                 let mut change = Change::new(path, Kind::Modified);
@@ -362,10 +365,13 @@ fn parse_status(output: &[u8], file_modes: bool) -> Status {
                 change.staged_mode = (!file_modes && index_mode != head_mode && regular(index_mode) && regular(disk_mode)).then(|| text(index_mode));
                 change.index = (!absent(index_mode)).then(|| Entry { mode: text(index_mode), blob: text(index_blob) });
                 change.states = (*states).try_into().unwrap_or([b'.'; 2]);
+                if separate && nested_only {
+                    change.states[1] = b'.';
+                }
                 // A copy is a new file.
                 let source = original.filter(|_| fields.get(8).is_some_and(|score| score.first() == Some(&b'R')));
                 change.kind = match source {
-                    Some(original) if absent(disk_mode) => {
+                    Some(original) if !separate && absent(disk_mode) => {
                         status.index_only.push(RepoPath::new(*path));
                         change.path = RepoPath::new(original);
                         Kind::Deleted
@@ -376,7 +382,7 @@ fn parse_status(output: &[u8], file_modes: bool) -> Status {
                     }
                     None if renamed || absent(head_mode) => {
                         // Staged as new and gone from the disk: nothing differs from HEAD.
-                        if absent(disk_mode) {
+                        if !separate && absent(disk_mode) {
                             status.index_only.push(RepoPath::new(*path));
                             continue;
                         }
@@ -488,7 +494,11 @@ pub struct Repository {
 
 impl Repository {
     pub fn new(git: GitRunner) -> Self {
-        Repository { git, env: Vec::new() }
+        #[cfg(test)]
+        let env = vec![("GIT_CONFIG_GLOBAL".into(), if cfg!(windows) { "NUL" } else { "/dev/null" }.into()), ("GIT_CONFIG_NOSYSTEM".into(), "1".into())];
+        #[cfg(not(test))]
+        let env = Vec::new();
+        Repository { git, env }
     }
 
     /// The repository `folder` is in.
@@ -530,11 +540,16 @@ impl Repository {
     }
 
     pub fn status(&self, ignored: bool) -> Result<Status, GitError> {
+        self.read_status(ignored, false)
+    }
+
+    /// A file added to the index and deleted on disk has two changes in the log but no whole-file change in Cmd+K.
+    fn read_status(&self, ignored: bool, separate: bool) -> Result<Status, GitError> {
         let mut command = GitCommand::query(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"]);
         command.args.extend(ignored.then(|| "--ignored=matching".to_owned()));
         let output = self.run(&command)?;
         let file_modes = self.config(&["--type=bool", "core.fileMode"]).is_none_or(|value| value != "false");
-        let mut status = parse_status(&output, file_modes);
+        let mut status = parse_status(&output, file_modes, separate);
         for change in &mut status.changes {
             let path = change.path.on_disk(self.root());
             if !change.submodule {
@@ -594,14 +609,27 @@ impl Repository {
     /// Commits exactly `request.files`. When it fails, the index and the working tree are as before, but for what a
     /// hook itself wrote to the files.
     pub fn commit(&self, request: &CommitRequest) -> Result<Committed, GitError> {
+        self.record(request, None)
+    }
+
+    fn record(&self, request: &CommitRequest, staged: Option<&WorkingChanges>) -> Result<Committed, GitError> {
         let git_dir = self.git_dir()?;
         let index = git_dir.join("index");
         let lock = self.lock(&index)?;
-        let status = self.status(false)?;
+        let status = self.read_status(false, staged.is_some())?;
         self.check(request, &status)?;
         let session = selection::Session::start(&git_dir)?;
         let staging = Temporary(session.0.join("index"));
-        self.stage(request, &status, &index, &staging)?;
+        if let Some(shown) = staged {
+            let current = WorkingChanges::from_status(&status);
+            shown.check(&current)?;
+            if current.staged != shown.staged {
+                return Err(refused("The staged changes no longer match the list. Review them again."));
+            }
+            std::fs::copy(&index, &staging.0).map_err(io_error("Cannot copy the index"))?;
+        } else {
+            self.stage(request, &status, &index, &staging)?;
+        }
 
         let mut command = GitCommand::new(["commit"]).env("GIT_INDEX_FILE", staging.env()?);
         command.args.extend(request.amend.then(|| "--amend".to_owned()));
@@ -617,7 +645,7 @@ impl Repository {
                 command.input = request.message.clone().into_bytes();
             }
         }
-        let command = self.guard_selection(command, request, &status, &session, &staging.env()?)?;
+        let command = self.guard_selection(command, request, &status, &session, &staging.env()?, staged.is_some())?;
         let result = self.run(&command);
         let head = self.head();
         // The repository says whether the commit exists, not how the call ended: a hook's background program can hold
@@ -627,7 +655,7 @@ impl Repository {
         }
         let mut warning = result.err().and_then(|error| error.code.filter(|code| *code != 0).map(|_| error.message));
         let hash = head.ok_or_else(|| refused("git made no commit."))?;
-        if let Err(error) = self.follow_head(request, status.head.as_deref(), &hash, &index, &session.0) {
+        if staged.is_none() && let Err(error) = self.follow_head(request, status.head.as_deref(), &hash, &index, &session.0) {
             warning = Some(format!("The commit was made, but the index could not follow it: {error}"));
         }
         drop(lock);

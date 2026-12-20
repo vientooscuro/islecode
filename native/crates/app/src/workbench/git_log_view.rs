@@ -29,6 +29,7 @@ use crate::input_box::InputBox;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::theme::color_mix;
 
+mod working;
 #[cfg(test)]
 mod tests;
 
@@ -79,8 +80,10 @@ const BARS: [&str; 8] = [TABS_BAR, LOG_BAR, FILES_BAR, CONSOLE_BAR, WORKTREES_BA
 pub enum GitField {
     Log,
     Branches,
-    /// A commit message, the only one with several lines.
+    /// Reword and squash keep their own message.
     Message,
+    Summary,
+    Description,
 }
 
 pub(super) struct Field {
@@ -289,6 +292,7 @@ pub struct GitWindow {
     search_task: Option<Task<()>>,
     pub(super) branches_search: Field,
     pub(super) message: Field,
+    working: working::Pane,
     pub(super) branches: BranchesPane,
     details: Vec<Details>,
     containing: Option<Vec<String>>,
@@ -356,6 +360,7 @@ impl GitWindow {
             search_task: None,
             branches_search: Field::new(cx),
             message: Field::new(cx),
+            working: working::Pane::new(cx),
             branches: BranchesPane::new(cx),
             details: Vec::new(),
             containing: None,
@@ -386,6 +391,8 @@ impl GitWindow {
             GitField::Log => &self.search,
             GitField::Branches => &self.branches_search,
             GitField::Message => &self.message,
+            GitField::Summary => &self.working.summary,
+            GitField::Description => &self.working.description,
         }
     }
 
@@ -394,6 +401,8 @@ impl GitWindow {
             GitField::Log => &mut self.search,
             GitField::Branches => &mut self.branches_search,
             GitField::Message => &mut self.message,
+            GitField::Summary => &mut self.working.summary,
+            GitField::Description => &mut self.working.description,
         }
     }
 
@@ -543,6 +552,7 @@ impl Workbench {
         let root = self.git.root.clone().filter(|root| roots.contains(root)).or(self.git.shown_root.clone().filter(|root| roots.contains(root))).or(active).or_else(|| roots.first().cloned());
         if self.git.shown_root != root {
             let git = &mut self.git;
+            git.working.switch_root(git.shown_root.as_ref(), root.as_ref(), cx);
             git.shown_root = root;
             git.generation += 1;
             git.repository = None;
@@ -705,6 +715,7 @@ impl Workbench {
                 }
             }
         }
+        self.load_working_copy(false, cx);
         if moved {
             self.load_git_tracking(cx);
             if self.git.tab == Tab::Worktrees {
@@ -800,6 +811,7 @@ impl Workbench {
         cx.notify();
         match field {
             GitField::Branches if changed => self.git.build_branches(),
+            GitField::Summary | GitField::Description if changed => self.git.working.pinned = true,
             GitField::Log if changed => {
                 self.git.search_task = Some(cx.spawn(async move |workbench, cx| {
                     cx.background_executor().timer(SEARCH_DELAY).await;
@@ -898,12 +910,12 @@ impl Workbench {
 
     pub(super) fn git_window_focused(&self, bar: Option<&str>, window: &Window) -> bool {
         let git = &self.git;
-        bar.is_some_and(|bar| BARS.contains(&bar)) || [&git.list_focus, &git.files_focus, &git.branches.focus, &git.search.focus, &git.branches_search.focus, &git.message.focus].into_iter().any(|focus| focus.is_focused(window))
+        bar.is_some_and(|bar| BARS.contains(&bar)) || [&git.list_focus, &git.files_focus, &git.branches.focus, &git.search.focus, &git.branches_search.focus, &git.message.focus, &git.working.summary.focus, &git.working.description.focus].into_iter().any(|focus| focus.is_focused(window))
     }
 
     pub(super) fn git_window_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         let git = &self.git;
-        if [&git.search, &git.branches_search, &git.message].into_iter().any(|field| field.focus.is_focused(window)) {
+        if [&git.search, &git.branches_search, &git.message, &git.working.summary, &git.working.description].into_iter().any(|field| field.focus.is_focused(window)) {
             for key in ["inputFocus", "inputBoxFocus", "panelFocus"] {
                 context.insert(key.into(), json!(true));
             }
@@ -921,6 +933,9 @@ impl Workbench {
             return self.branches_list_command(id, window, cx);
         }
         let files = self.git.files_focus.is_focused(window);
+        if files && self.git.working_visible() {
+            return self.working_list_command(id, window, cx);
+        }
         if !files && !self.git.list_focus.is_focused(window) {
             return false;
         }
@@ -1103,7 +1118,10 @@ impl Workbench {
             None => self.git_log_pane(window, cx).into_any_element(),
         };
         let branches = options.branches.then(|| self.branches_pane(window, cx).w(px(branches_width)).flex_none());
-        let details = options.details.then(|| self.details_pane(window, cx).w(px(details_width)).flex_none());
+        let details = options.details.then(|| {
+            let view = if self.git.working_visible() { self.working_pane(window, details_width, cx) } else { self.details_pane(window, cx) };
+            view.w(px(details_width)).flex_none().overflow_hidden()
+        });
         body.children(self.branches_toolbar(cx))
             .children(branches)
             .children(options.branches.then(|| self.git_sash(Sash::Branches, cx)))
@@ -1252,7 +1270,7 @@ impl Workbench {
             .child(self.git_button(LOG_BAR, "git-log-cherry-pick", "git-pull-request-go-to-changes", "Cherry-Pick", (!git.selected.is_empty() && git.busy.is_none(), false), cx, |workbench, window, cx| workbench.cherry_pick_selection(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-options", "eye", "View Options", (true, false), cx, |workbench, window, cx| workbench.show_git_view_options(window, cx)))
             .child(self.git_button(LOG_BAR, "git-log-go-to", "search", "Go to Hash/Branch/Tag", (true, false), cx, |workbench, window, cx| workbench.go_to_git_reference(window, cx)));
-        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).child(self.git_log_rows(window, cx))
+        div().flex_1().min_w_0().h_full().flex().flex_col().child(bar).children(self.stopped_banner(cx)).children(self.working_log_row(window, cx)).child(self.git_log_rows(window, cx))
     }
 
     /// The bar of a rebase, merge, cherry-pick or revert that waits.

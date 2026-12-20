@@ -222,7 +222,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn inform_git(&mut self, message: String) {
+    pub(super) fn inform_git(&mut self, message: String) {
         self.notify(Notification::new(Severity::Info, message));
     }
 
@@ -247,7 +247,7 @@ impl Workbench {
     }
 
     /// Asks before a change that discards or rewrites something; `detail` says what. `run` gets the pressed button.
-    fn confirm_git(&mut self, message: &str, detail: &str, buttons: &[&str], window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static) {
+    pub(super) fn confirm_git(&mut self, message: &str, detail: &str, buttons: &[&str], window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static) {
         let cancel = buttons.len();
         let buttons: Vec<&str> = buttons.iter().copied().chain(["Cancel"]).collect();
         let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, message, Some(detail), &buttons, None, cx);

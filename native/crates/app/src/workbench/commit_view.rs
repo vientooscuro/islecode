@@ -706,6 +706,7 @@ impl Workbench {
 
     /// git, files or the window's activation say something may have changed.
     pub(super) fn commit_files_changed(&mut self, cx: &mut Context<Self>) {
+        self.load_working_copy(true, cx);
         if !self.commit_shown() {
             return;
         }

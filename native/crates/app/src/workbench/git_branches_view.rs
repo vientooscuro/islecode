@@ -1,15 +1,17 @@
 //! The branches pane of the Git tool window: HEAD, the local and remote branches and the tags as a tree by slashes, with
 //! its toolbar. What its menu does is in `git_actions.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollStrategy, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, Role, ScrollStrategy, StyledText, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list};
 
 use super::Workbench;
 use super::git_actions::MenuItem;
 use super::git_log_view::{BRANCHES_BAR, GitField, GitWindow, TOOLBAR_WIDTH, TREE_ROW, list_target};
-use crate::git_log::{RefKind, Revisions};
+use crate::filters::{Matches, matches_contiguous_sub_string, matches_sub_string};
+use crate::git_log::{Ref, RefKind, Revisions};
+use crate::theme::color_mix;
 
 const FAVORITES_KEY: &str = "rscode.git.favoriteBranches";
 
@@ -32,17 +34,18 @@ pub(super) enum TreeItem {
 /// folder as one. `key` begins the folders' keys.
 pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize, open: &dyn Fn(&str) -> bool) -> Vec<Tree> {
     let mut folders: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
+    let mut positions = HashMap::new();
     let mut leaves = Vec::new();
     for (index, name) in names {
         let Some((folder, rest)) = name.split_once('/') else {
             leaves.push(Tree { depth, label: (*name).to_owned(), item: TreeItem::Leaf(*index) });
             continue;
         };
-        // Sorted names keep a folder together, so the last one is nearly always it.
-        match folders.iter_mut().rev().find(|(known, _)| *known == folder) {
-            Some((_, inside)) => inside.push((*index, rest)),
-            None => folders.push((folder, vec![(*index, rest)])),
-        }
+        let position = positions.entry(folder).or_insert_with(|| {
+            folders.push((folder, Vec::new()));
+            folders.len() - 1
+        });
+        folders[*position].1.push((*index, rest));
     }
     let mut rows = Vec::new();
     for (folder, mut inside) in folders {
@@ -71,6 +74,52 @@ pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize,
 /// The leaf that stands for HEAD.
 const HEAD_LEAF: usize = usize::MAX;
 
+/// Filtering has its own collapse state. Clearing it brings back the folders the user had open.
+#[derive(Default)]
+struct BranchFilter {
+    query: String,
+    collapsed: HashSet<String>,
+    matched: usize,
+    /// Byte ranges in the rendered label, keyed by folder or full ref name.
+    highlights: HashMap<String, Matches>,
+}
+
+impl BranchFilter {
+    fn include(&mut self, group: &str, reference: &Ref, flat: bool) -> bool {
+        let name = reference.short();
+        let Some(mut hits) = matches_sub_string(&self.query, name) else { return false };
+        // Prefer a run in the leaf to scattered letters in earlier folders.
+        if hits.len() > 1 && let Some(run) = matches_contiguous_sub_string(&self.query, name) {
+            hits = run;
+        }
+        if !name.is_ascii() {
+            let byte = |chars| name.char_indices().nth(chars).map_or(name.len(), |(index, _)| index);
+            for range in &mut hits {
+                *range = byte(range.start)..byte(range.end);
+            }
+        }
+        self.matched += 1;
+        if flat || !name.contains('/') {
+            self.highlights.insert(reference.name.clone(), hits);
+            return true;
+        }
+        // A match can start in a folder and end in its child. Project it onto the same segments as tree().
+        let mut start = 0;
+        for end in name.match_indices('/').map(|(offset, _)| offset).chain([name.len()]) {
+            let part: Matches = hits.iter().filter_map(|hit| {
+                let (from, to) = (hit.start.max(start), hit.end.min(end));
+                (from < to).then(|| from - start..to - start)
+            }).collect();
+            if !part.is_empty() {
+                let key = if end == name.len() { reference.name.clone() } else { format!("{group}/{}", &name[..end]) };
+                self.highlights.entry(key).or_insert(part);
+            }
+            start = end + 1;
+        }
+        true
+    }
+}
+
 pub(super) struct BranchesPane {
     pub(super) focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -78,12 +127,19 @@ pub(super) struct BranchesPane {
     collapsed: HashSet<String>,
     /// The selected row's reference by its full name, or a folder's key.
     selected: Option<String>,
+    selected_row: Option<usize>,
+    current: Option<usize>,
+    filter: BranchFilter,
     favorites: HashSet<String>,
 }
 
 impl BranchesPane {
     pub(super) fn new(cx: &mut gpui::App) -> Self {
-        BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), collapsed: HashSet::new(), selected: None, favorites: HashSet::new() }
+        BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), collapsed: HashSet::new(), selected: None, selected_row: None, current: None, filter: BranchFilter::default(), favorites: HashSet::new() }
+    }
+
+    fn folded(&mut self) -> &mut HashSet<String> {
+        if self.filter.query.is_empty() { &mut self.collapsed } else { &mut self.filter.collapsed }
     }
 
     #[cfg(test)]
@@ -95,35 +151,52 @@ impl BranchesPane {
 impl GitWindow {
     /// Puts the rows together again, after the references, the search, the favorites or a folder changed.
     pub(super) fn build_branches(&mut self) {
-        let wanted = self.branches_search.input.value.trim().to_lowercase();
+        let wanted = self.branches_search.input.value.trim();
         let searching = !wanted.is_empty();
-        let pane = &self.branches;
-        let matches = |name: &str| !searching || name.to_lowercase().contains(&wanted);
-        let open = |key: &str| searching || !pane.collapsed.contains(key);
+        let pane = &mut self.branches;
+        let filter = &mut pane.filter;
+        if filter.query != wanted {
+            filter.query = wanted.to_owned();
+            filter.collapsed.clear();
+            pane.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+        filter.matched = 0;
+        filter.highlights.clear();
+        pane.current = self.refs.branch.as_ref().and_then(|name| self.refs.refs.iter().position(|reference| reference.name == *name));
         let mut rows = Vec::new();
-        if self.refs.head.is_some() && matches("head") {
+        if self.refs.head.is_some() && let Some(hits) = matches_sub_string(wanted, "HEAD") {
+            if searching {
+                filter.highlights.insert("HEAD".into(), hits);
+                filter.matched += 1;
+            }
             let label = if self.refs.branch.is_some() { "HEAD (Current Branch)" } else { "HEAD (Detached)" };
             rows.push(Tree { depth: 0, label: label.to_owned(), item: TreeItem::Leaf(HEAD_LEAF) });
         }
         for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote), ("Tags", RefKind::Tag)] {
-            let names: Vec<(usize, &str)> = self.refs.refs.iter().enumerate().filter(|(_, reference)| reference.kind == kind && matches(reference.short())).map(|(index, reference)| (index, reference.short())).collect();
-            if names.is_empty() {
+            let mut favorites = Vec::new();
+            let mut others = Vec::new();
+            for (index, reference) in self.refs.refs.iter().enumerate().filter(|(_, reference)| reference.kind == kind) {
+                let flat = pane.current == Some(index) || pane.favorites.contains(&reference.name);
+                if !searching || filter.include(title, reference, flat) {
+                    let group = if flat { &mut favorites } else { &mut others };
+                    group.push((index, reference.short()));
+                }
+            }
+            let count = favorites.len() + others.len();
+            if count == 0 {
                 continue;
             }
+            let collapsed = if searching { &filter.collapsed } else { &pane.collapsed };
+            let open = |key: &str| !collapsed.contains(key);
             let is_open = open(title);
-            rows.push(Tree { depth: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count: names.len() } });
-            if !is_open {
-                continue;
+            rows.push(Tree { depth: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count } });
+            if is_open {
+                rows.extend(favorites.into_iter().map(|(index, name)| Tree { depth: 1, label: name.to_owned(), item: TreeItem::Leaf(index) }));
+                rows.extend(tree(&others, false, title, 1, &open));
             }
-            let is_favorite = |index: usize| {
-                let name = &self.refs.refs[index].name;
-                pane.favorites.contains(name) || self.refs.branch.as_ref() == Some(name)
-            };
-            let (favorites, others): (Vec<_>, Vec<_>) = names.into_iter().partition(|(index, _)| is_favorite(*index));
-            rows.extend(favorites.into_iter().map(|(index, name)| Tree { depth: 1, label: name.to_owned(), item: TreeItem::Leaf(index) }));
-            rows.extend(tree(&others, false, title, 1, &open));
         }
-        self.branches.rows = rows;
+        pane.rows = rows;
+        self.branches.selected_row = self.branches.selected.as_deref().and_then(|key| (0..self.branches.rows.len()).find(|row| self.row_name(*row) == Some(key)));
     }
 
     fn row_name(&self, row: usize) -> Option<&str> {
@@ -134,17 +207,24 @@ impl GitWindow {
         }
     }
 
-    fn selected_row(&self) -> Option<usize> {
-        let selected = self.branches.selected.as_deref()?;
-        (0..self.branches.rows.len()).find(|row| self.row_name(*row) == Some(selected))
+    fn select_branch(&mut self, row: Option<usize>) {
+        self.branches.selected = row.and_then(|index| self.row_name(index).map(str::to_owned));
+        self.branches.selected_row = row;
     }
 
-    /// The selected branch or tag by its full name; HEAD is the current branch.
+    /// A filter can hide the selection. Keep its key for later without enabling actions on a hidden ref.
+    fn selected_branch(&self) -> Option<&Ref> {
+        let row = self.branches.rows.get(self.branches.selected_row?)?;
+        let index = match row.item {
+            TreeItem::Leaf(HEAD_LEAF) => self.branches.current?,
+            TreeItem::Leaf(index) => index,
+            TreeItem::Folder { .. } => return None,
+        };
+        self.refs.refs.get(index)
+    }
+
     pub(super) fn selected_reference(&self) -> Option<String> {
-        match self.branches.selected.as_deref()? {
-            "HEAD" => self.refs.branch.clone(),
-            name => self.refs.get(name).map(|reference| reference.name.clone()),
-        }
+        self.selected_branch().map(|reference| reference.name.clone())
     }
 }
 
@@ -175,12 +255,11 @@ impl Workbench {
             return Some(bar.child(toggle("chevron-right", "Show Branches", cx)));
         }
         let idle = self.git.busy.is_none() && self.git.repository.is_some();
-        let selected = self.git.selected_reference();
-        let reference = selected.as_deref().and_then(|name| self.git.refs.get(name));
-        let is_current = selected.is_some() && selected == self.git.refs.branch;
+        let reference = self.git.selected_branch();
+        let is_current = reference.is_some_and(|reference| self.git.refs.branch.as_ref() == Some(&reference.name));
         let has = reference.is_some();
         let can_update = reference.is_some_and(|reference| reference.upstream.is_some());
-        let favorite = selected.as_ref().is_some_and(|name| self.git.branches.favorites.contains(name));
+        let favorite = reference.is_some_and(|reference| self.git.branches.favorites.contains(&reference.name));
         let separator = || div().w(px(20.)).h(px(1.)).my(px(4.)).flex_none().bg(self.git_line());
         type Act = fn(&mut Workbench, String, &mut Window, &mut Context<Workbench>);
         let button = |id: &'static str, icon: &str, title: &'static str, state: (bool, bool), cx: &mut Context<Self>, act: Act| {
@@ -217,19 +296,39 @@ impl Workbench {
     }
 
     fn fold_branches(&mut self, collapse: bool, cx: &mut Context<Self>) {
-        self.git.branches.collapsed.clear();
+        self.git.branches.folded().clear();
         self.git.build_branches();
         if collapse {
             let folders = self.git.branches.rows.iter().filter_map(|row| if let TreeItem::Folder { key, .. } = &row.item { Some(key.clone()) } else { None });
-            self.git.branches.collapsed = folders.collect();
+            *self.git.branches.folded() = folders.collect();
             self.git.build_branches();
         }
         cx.notify();
     }
 
     pub(super) fn branches_pane(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let search = div().flex_none().p(px(4.)).pb(px(6.)).debug_selector(|| "git-branches-search".into()).child(self.git_search(GitField::Branches, "Branch or tag", Vec::new(), window, cx));
-        let pane = div().h_full().min_w_0().flex().flex_col().child(search);
+        let filter = &self.git.branches.filter;
+        let searching = !filter.query.is_empty();
+        let mut search = div().flex_none().p(px(4.)).pb(px(6.)).overflow_hidden().debug_selector(|| "git-branches-search".into());
+        if searching {
+            let background = self.color("button.background");
+            let foreground = self.color("button.foreground");
+            let background = if self.theme.kind.is_high_contrast() || self.theme.kind.is_light() { background } else { color_mix(background, 0.58, self.color("panel.background")) };
+            let total = self.git.refs.refs.len() + usize::from(self.git.refs.head.is_some());
+            let summary = format!("Filtering {}/{total}", filter.matched);
+            let header = self.action_bar(BRANCHES_BAR, true, div(), cx).h(px(24.)).px(px(4.)).flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(foreground);
+            let clear = self.git_link(BRANCHES_BAR, "git-branches-clear", "Clear Filter", cx, |workbench, window, cx| {
+                workbench.edit_git_field(GitField::Branches, |input| input.set_value(String::new()), cx);
+                window.focus(&workbench.git.branches_search.focus.clone(), cx);
+            }).text_color(foreground).px(px(3.));
+            search = search.bg(background).child(
+                header.child(self.icon("filter-filled", 14., 13., foreground))
+                    .child(div().flex_1().min_w_0().truncate().debug_selector(|| "git-branches-matched".into()).child(summary))
+                    .child(clear),
+            );
+        }
+        let search = search.child(self.git_search(GitField::Branches, "Branch or tag", Vec::new(), window, cx));
+        let pane = div().h_full().min_w_0().overflow_hidden().flex().flex_col().child(search);
         let rows = self.git.branches.rows.len();
         if rows == 0 {
             return pane.child(self.git_message(if self.git.branches_search.input.value.trim().is_empty() { "" } else { "No matching branches or tags" }));
@@ -247,7 +346,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "f10" && event.keystroke.modifiers.shift && let (Some(row), Some(name)) = (workbench.git.selected_row(), workbench.git.selected_reference()) {
+                if event.keystroke.key == "f10" && event.keystroke.modifiers.shift && let (Some(row), Some(name)) = (workbench.git.branches.selected_row, workbench.git.selected_reference()) {
                     cx.stop_propagation();
                     let list = workbench.git.branches.scroll.0.borrow().base_handle.clone();
                     let top = list.bounds().origin.y + list.offset().y + px(TREE_ROW * row as f32);
@@ -255,7 +354,7 @@ impl Workbench {
                 }
             }))
             .child(list)
-            .children(self.high_contrast_list_outline(focused, self.git.branches.selected.is_some()))
+            .children(self.high_contrast_list_outline(focused, self.git.branches.selected_row.is_some()))
             .child(self.scrollable_layer("git-branches", &handle, cx));
         pane.child(tree)
     }
@@ -263,19 +362,49 @@ impl Workbench {
     fn branch_row(&self, row: usize, list_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let git = &self.git;
         let (Some(entry), Some(name)) = (git.branches.rows.get(row), git.row_name(row)) else { return div().into_any_element() };
-        let foreground = self.color("foreground");
-        let selected = git.branches.selected.as_deref() == Some(name);
-        let frame = self.git_tree_row("git-branch", row, entry.depth, selected, list_focused).role(Role::TreeItem);
+        let selected = git.branches.selected_row == Some(row);
+        let foreground = match (selected, list_focused) {
+            (true, true) => self.foreground_or("list.activeSelectionForeground"),
+            (true, false) => self.foreground_or("list.inactiveSelectionForeground"),
+            _ => self.color("foreground"),
+        };
+        let frame = self.git_tree_row("git-branch", row, entry.depth, selected, list_focused).role(Role::TreeItem)
+            .pl(px(5. + 14. * entry.depth as f32)).text_color(foreground).overflow_hidden();
         let name = name.to_owned();
-        let label = div().ml(px(4.)).min_w_0().truncate().child(entry.label.clone());
+        let mut text = StyledText::new(entry.label.clone());
+        if let Some(highlights) = git.branches.filter.highlights.get(&name) {
+            let style = if self.theme.kind.is_high_contrast() {
+                HighlightStyle { color: Some(self.color("list.highlightForeground").into()), font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() }
+            } else {
+                let background = self.color("button.background");
+                let background = if self.theme.kind.is_light() { background } else { color_mix(background, 0.68, self.color("panel.background")) };
+                HighlightStyle { color: Some(self.color("button.foreground").into()), background_color: Some(background.into()), ..Default::default() }
+            };
+            text = text.with_highlights(highlights.iter().cloned().map(|hit| (hit, style)));
+        }
+        let label = div().ml(px(4.)).flex_1().min_w_0().truncate().child(text);
         let twistie = |icon: Option<&str>| match icon {
             Some(icon) => self.icon(icon, 18., 14., foreground),
             None => div().w(px(18.)).flex_none(),
         };
         let frame = match &entry.item {
-            TreeItem::Folder { open, .. } => {
-                let folder = (entry.depth > 0).then(|| self.icon("folder", 16., 16., foreground));
-                frame.aria_label(entry.label.clone()).aria_expanded(*open).child(twistie(Some(if *open { "chevron-down" } else { "chevron-right" }))).children(folder).child(label)
+            TreeItem::Folder { open, count, .. } => {
+                let icon = match (entry.depth, entry.label.as_str()) {
+                    (0, "Local") => "device-desktop",
+                    (0, "Remote") => "cloud",
+                    (0, "Tags") => "tag",
+                    _ if *open => "folder-opened",
+                    _ => "folder",
+                };
+                let heading = entry.depth == 0;
+                let muted = if selected { foreground } else { self.color("descriptionForeground") };
+                let count_color = if heading && !git.branches.filter.query.is_empty() && !selected { self.color("list.highlightForeground") } else { muted };
+                frame.aria_label(format!("{}, {count}", entry.label)).aria_expanded(*open)
+                    .when(heading, |row| row.border_t_1().border_color(self.git_line()).font_weight(gpui::FontWeight::SEMIBOLD))
+                    .child(twistie(Some(if *open { "chevron-down" } else { "chevron-right" })))
+                    .child(self.icon(icon, 16., 15., muted))
+                    .child(label)
+                    .child(div().ml(px(5.)).flex_none().text_size(px(12.)).text_color(count_color).child(count.to_string()))
             }
             TreeItem::Leaf(HEAD_LEAF) => frame.aria_label(entry.label.clone()).child(twistie(None)).child(label),
             TreeItem::Leaf(index) => {
@@ -288,7 +417,11 @@ impl Workbench {
                     _ => ("git-branch", foreground),
                 };
                 let tracking = git.tracking.get(&reference.name).copied().unwrap_or_default();
-                let count = |icon: &str, count: u32, color: &str| (count > 0).then(|| div().ml(px(8.)).flex_none().flex().items_center().text_size(px(12.)).text_color(self.color(color)).child(self.icon(icon, 14., 12., self.color(color))).child(count.to_string()));
+                let count = |icon: &str, count: u32, color: &str| (count > 0).then(|| {
+                    let color = if selected { foreground } else { self.color(color) };
+                    let value = if count > 99 { "99+".to_owned() } else { count.to_string() };
+                    div().ml(px(5.)).flex_none().flex().items_center().text_size(px(12.)).text_color(color).child(value).child(self.icon(icon, 14., 12., color))
+                });
                 let mut aria = reference.short().to_owned();
                 for (number, word) in [(tracking.incoming, "incoming"), (tracking.outgoing, "outgoing")].into_iter().filter(|(number, _)| *number > 0) {
                     aria.push_str(&format!(", {number} {word}"));
@@ -307,7 +440,8 @@ impl Workbench {
         let menu_name = name.clone();
         frame
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
-                workbench.git.branches.selected = Some(name.clone());
+                if workbench.git.row_name(row) != Some(name.as_str()) { return; }
+                workbench.git.select_branch(Some(row));
                 window.focus(&workbench.git.branches.focus.clone(), cx);
                 match (folder, event.click_count()) {
                     (true, _) => workbench.toggle_branch_folder(&name, cx),
@@ -318,7 +452,8 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.git.branches.selected = Some(menu_name.clone());
+                if workbench.git.row_name(row) != Some(menu_name.as_str()) { return; }
+                workbench.git.select_branch(Some(row));
                 window.focus(&workbench.git.branches.focus.clone(), cx);
                 if let Some(name) = workbench.git.selected_reference() {
                     workbench.show_branch_menu(name, Bounds::new(event.position, Default::default()), window, cx);
@@ -329,8 +464,9 @@ impl Workbench {
     }
 
     fn toggle_branch_folder(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.git.branches.collapsed.remove(key) {
-            self.git.branches.collapsed.insert(key.to_owned());
+        let folded = self.git.branches.folded();
+        if !folded.remove(key) {
+            folded.insert(key.to_owned());
         }
         self.git.build_branches();
         cx.notify();
@@ -347,10 +483,10 @@ impl Workbench {
     }
 
     pub(super) fn branches_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let row = self.git.selected_row();
+        let row = self.git.branches.selected_row;
         let page = (f32::from(self.git.branches.scroll.0.borrow().base_handle.bounds().size.height) / TREE_ROW).floor().max(1.) as usize;
         if let Some(target) = list_target(id, row, self.git.branches.rows.len(), page) {
-            self.git.branches.selected = self.git.row_name(target).map(str::to_owned);
+            self.git.select_branch(Some(target));
             self.git.branches.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
             cx.notify();
             return true;
@@ -367,11 +503,11 @@ impl Workbench {
                 // To the folder it is in.
                 let parent = row.and_then(|row| (0..row).rev().find(|above| self.git.branches.rows[*above].depth < entry.depth));
                 if let Some(parent) = parent {
-                    self.git.branches.selected = self.git.row_name(parent).map(str::to_owned);
+                    self.git.select_branch(Some(parent));
                     self.git.branches.scroll.scroll_to_item(parent, ScrollStrategy::Nearest);
                 }
             }
-            ("list.clear", _) => self.git.branches.selected = None,
+            ("list.clear", _) => self.git.select_branch(None),
             _ => {}
         }
         let _ = window;
@@ -429,5 +565,63 @@ impl Workbench {
         let favorite = self.git.branches.favorites.contains(&name);
         items.push(item(if favorite { "Unmark as Favorite" } else { "Mark as Favorite" }.into(), true, |workbench, name, _, cx| workbench.toggle_favorite_branch(&name, cx)));
         self.show_git_menu(items, anchor, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git_log::{Oid, Ref, Refs};
+
+    #[gpui::test]
+    fn branch_filter_finds_scattered_letters_in_each_namespace(cx: &mut gpui::TestAppContext) {
+        let mut git = cx.update(GitWindow::new);
+        let id = Oid::parse(&"a".repeat(40)).unwrap();
+        let refs = [
+            (RefKind::Local, "refs/heads/demo/saturn-tool-demo"),
+            (RefKind::Local, "refs/heads/demo/other"),
+            (RefKind::Remote, "refs/remotes/origin/team/auto-test"),
+            (RefKind::Tag, "refs/tags/audit-only"),
+        ].map(|(kind, name)| Ref { name: name.into(), kind, id, upstream: None }).to_vec();
+        git.refs = Refs { refs, ..Default::default() }.into();
+        git.branches.collapsed.insert("Local/demo".into());
+        git.branches_search.input.set_value(" AuTo- ".into());
+        git.build_branches();
+        assert_eq!(git.branches.labels(), ["Local", "demo", "saturn-tool-demo", "Remote", "origin", "team", "auto-test"]);
+        assert_eq!(git.branches.filter.matched, 2);
+        assert!(matches!(git.branches.rows[0].item, TreeItem::Folder { count: 1, .. }));
+        let hits = &git.branches.filter.highlights;
+        assert_eq!(hits["refs/heads/demo/saturn-tool-demo"], [1..2, 3..4, 7..9, 11..12]);
+        assert_eq!(hits["refs/remotes/origin/team/auto-test"].first(), Some(&(0..5)));
+        assert!(!hits.contains_key("Remote/origin/team"));
+        git.select_branch(Some(2));
+        git.branches.folded().insert("Local".into());
+        git.build_branches();
+        assert_eq!(git.branches.filter.matched, 2);
+        assert_eq!(git.selected_reference(), None);
+        git.branches.folded().clear();
+        git.build_branches();
+        assert_eq!(git.selected_reference().as_deref(), Some("refs/heads/demo/saturn-tool-demo"));
+        git.branches_search.input.set_value(String::new());
+        git.build_branches();
+        assert_eq!(git.branches.labels(), ["Local", "demo", "Remote", "origin", "team", "auto-test", "Tags", "audit-only"]);
+        std::sync::Arc::make_mut(&mut git.refs).head = Some(id);
+        git.branches_search.input.set_value("hd".into());
+        git.build_branches();
+        assert_eq!(git.branches.filter.highlights["HEAD"], [0..1, 3..4]);
+    }
+
+    #[test]
+    fn a_match_across_folders_highlights_whole_unicode_characters() {
+        let reference = Ref { name: "refs/heads/пример/ветка/дело🚀".into(), kind: RefKind::Local, id: Oid::parse(&"f".repeat(40)).unwrap(), upstream: None };
+        let mut filter = BranchFilter { query: "Вт/Д🚀".into(), ..Default::default() };
+        assert!(filter.include("Local", &reference, false));
+        let highlighted = |key: &str, label: &str| filter.highlights[key].iter().map(|hit| &label[hit.clone()]).collect::<String>();
+        assert_eq!(highlighted("Local/пример/ветка", "ветка"), "вт");
+        assert_eq!(highlighted(&reference.name, "дело🚀"), "д🚀");
+        let mut flat = BranchFilter { query: filter.query, ..Default::default() };
+        assert!(flat.include("Local", &reference, true));
+        let joined = flat.highlights[&reference.name].iter().map(|hit| &reference.short()[hit.clone()]).collect::<String>();
+        assert_eq!(joined, "вт/д🚀");
     }
 }

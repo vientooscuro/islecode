@@ -5,6 +5,8 @@ use std::path::Path;
 use super::changelists::DEFAULT_CHANGELIST;
 use super::*;
 
+mod working;
+
 struct Repo {
     folder: PathBuf,
     repository: Repository,
