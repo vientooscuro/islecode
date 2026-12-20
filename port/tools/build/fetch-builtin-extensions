@@ -24,15 +24,40 @@ download_file() {
   curl -sfL --proto =https --proto-redir =https -o "$1" "$2"
 }
 
-# Fails when <file> does not have the SHA-256 the product.json pins for <label>. macOS has shasum, Git Bash and Linux
-# sha256sum.
+# macOS has shasum, Git Bash and Linux sha256sum.
+file_sha256() {
+  if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi <"$1" | cut -d' ' -f1
+}
+
+# Fails when <file> does not have the SHA-256 the product.json pins for <label>.
 check_sha256() {
   local label=$1 file=$2 expected=$3 actual
-  actual=$(if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi <"$file" | cut -d' ' -f1)
+  actual=$(file_sha256 "$file")
   if [[ $actual != "$expected" ]]; then
     echo "$label: sha256 $actual, product.json has $expected" >&2
     rm "$file"
     exit 1
+  fi
+}
+
+# The release archive has only lzraven's license. The additional Rust notices travel with the CLI even on a cache hit.
+# Regenerate with sweetpad-notices.py after checking the new release's provenance. Packaging needs no registry access.
+install_cli_notice() {
+  local cli=$1 version=$2 archive=$3 source="$tools/sweetpad-cli-NOTICE.txt" temporary
+  local expected=e8e9a7180973a3d79b1b611d9f1ff62c75d585758a0fbae3d89e8ad42ea89ff9
+  if [[ ! -f "$source" || "$(head -n 2 "$source")" != "$(printf 'SweetPad CLI %s\nArchive SHA-256 %s' "$version" "$archive")" || "$(file_sha256 "$source")" != "$expected" ]]; then
+    echo "SweetPad CLI $version: missing or mismatched Rust notices. Check sweetpad-notices.py and the notice hash." >&2
+    exit 1
+  fi
+  if [[ ! -d "$cli" || -L "$cli" || -L "$cli/NOTICE.txt" || -d "$cli/NOTICE.txt" ]]; then
+    echo "SweetPad CLI $version: unexpected cached notice path" >&2
+    exit 1
+  fi
+  if [[ ! -f "$cli/NOTICE.txt" ]] || ! cmp -s "$source" "$cli/NOTICE.txt"; then
+    temporary=$(mktemp "$cli/.notice-XXXXXX")
+    cp "$source" "$temporary"
+    chmod 644 "$temporary"
+    mv "$temporary" "$cli/NOTICE.txt"
   fi
 }
 
@@ -233,9 +258,14 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
       share_tests "$folder/$name" "$name $version"
       ;;
   esac
-  if [[ $downloaded == true && $has_download == true ]]; then
+  if [[ $has_download == true ]]; then
     IFS='|' read -r into tool_version url files links < <(jq -r '.download | [.folder, .version, .url, (.files | join(" ")), (.links // {} | to_entries | map("\(.key)=\(.value)") | join(" "))] | join("|")' <<<"$patch" | tr -d '\r')
-    fetch_download "$name $into $tool_version" "$folder/$name/$into" "$download_sha256" "$url" "$files" "$links"
+    if [[ $downloaded == true ]]; then
+      fetch_download "$name $into $tool_version" "$folder/$name/$into" "$download_sha256" "$url" "$files" "$links"
+    fi
+    if [[ $name == sweetpad.sweetpad ]]; then
+      install_cli_notice "$folder/$name/$into" "$tool_version" "$download_sha256"
+    fi
   fi
   # port/product.json may replace an extension's activation events (tombi's `workspaceContains:**/*.toml` searched every
   # opened folder and started its server with no TOML file open) and add configuration defaults.

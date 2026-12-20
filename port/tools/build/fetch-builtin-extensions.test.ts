@@ -314,6 +314,48 @@ test("an extension's download is unpacked only with its pinned hash, for its pla
 	remove();
 });
 
+test('a cached SweetPad CLI gets its Rust notices offline and rejects another pin or a damaged notice', () => {
+	const product = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8'));
+	const { name, version, download } = product.portBuiltInExtensions.find((item: any) => item.name === 'sweetpad.sweetpad');
+	const { fetch, out, remove, tmp } = checkout([{ name, version }], { 'package.json': JSON.stringify({ version }), 'out/extension.js': dsn + lookup + rest });
+	try {
+		const resource = 'port/tools/build/sweetpad-cli-NOTICE.txt';
+		cpSync(join(root, resource), join(tmp, resource));
+		expect(fetch('darwin-arm64').exitCode).toBe(0);
+		const extensions = join(tmp, 'port/product.json');
+		const pin = (cli: typeof download) => {
+			writeFileSync(extensions, JSON.stringify({ portBuiltInExtensions: [{ name, version, sha256: vsix, download: cli }] }));
+			writeFileSync(join(out, `.${name}.sha256`), `${vsix} ${cli.sha256}\n`);
+		};
+		const cli = join(out, name, download.folder);
+		const notice = join(cli, 'NOTICE.txt');
+		mkdirSync(join(cli, 'licenses/lzraven'), { recursive: true });
+		writeFileSync(join(cli, 'licenses/lzraven/LICENSE'), 'original');
+		writeFileSync(join(cli, 'sweetpad'), 'binary');
+		const requests = () => readFileSync(join(tmp, 'curl.log'), 'utf8');
+		const before = requests();
+		pin(download);
+		expect(fetch('darwin-arm64').exitCode).toBe(0);
+		const text = readFileSync(join(root, resource), 'utf8');
+		expect(readFileSync(notice, 'utf8')).toBe(text);
+		expect(text).toStartWith(`SweetPad CLI ${download.version}\nArchive SHA-256 ${download.sha256}\n`);
+		writeFileSync(notice, 'stale');
+		expect(fetch('darwin-x64').exitCode).toBe(0);
+		expect(readFileSync(notice, 'utf8')).toBe(text);
+		expect(readFileSync(join(cli, 'licenses/lzraven/LICENSE'), 'utf8')).toBe('original');
+		for (const change of [{ version: '99' }, { sha256: '0'.repeat(64) }]) {
+			pin({ ...download, ...change });
+			expect(fetch('darwin-arm64').exitCode).not.toBe(0);
+		}
+		pin(download);
+		writeFileSync(join(tmp, resource), text.slice(0, 180));
+		expect(fetch('darwin-arm64').exitCode).not.toBe(0);
+		expect(requests()).toBe(before);
+	} finally {
+		remove();
+	}
+});
+
 test('an extension without a pinned hash for the target is refused', () => {
 	for (const sha256 of [null, { 'linux-x64': vsix }]) {
 		const { fetch, out, remove } = checkout([{ name: 'a.b', version: '1.0.0', sha256 }], { 'package.json': '{"version":"1.0.0"}' });
