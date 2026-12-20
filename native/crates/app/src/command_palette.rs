@@ -302,6 +302,7 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
     for (id, title) in [(crate::workbench::pull_requests_view::SHOW_PULL_REQUESTS, "Show Pull Requests"), (crate::workbench::pull_requests_view::REFRESH, "Refresh Pull Requests")] {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#view"), "View").into_owned()), description: None, when: Expr::deserialize("config.rscode.design == 'islands'"), precondition: None, source: None });
     }
+    items.push(MenuItem { id: crate::workbench::keymap_picker::SELECT_KEYMAP.into(), title: "Select Keymap".into(), category: Some(crate::nls::localize_key(Some("vs/platform/action/common/actionCommonCategories#preferences"), "Preferences").into_owned()), description: None, when: Expr::deserialize("config.rscode.keymap"), precondition: None, source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";

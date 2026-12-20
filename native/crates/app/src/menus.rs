@@ -497,6 +497,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarHelpMenu, None, "workbench.action.showAboutDialog", "&&About", "z_about", 1., Some("!isMacNative"), None),
     // preferences.contribution.ts
     (MenuId::MenubarPreferencesMenu, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
+    // RSCode's own, with the built-in extension that has the setting.
+    (MenuId::MenubarPreferencesMenu, None, crate::workbench::keymap_picker::SELECT_KEYMAP, "Keymap...", "2_configuration", 4.5, Some("config.rscode.keymap"), None),
     // configureSnippets.ts `ConfigureSnippetsAction`; the native menu shows the title, as the reference does.
     (MenuId::MenubarPreferencesMenu, None, "workbench.action.openSnippets", "Configure Snippets", "2_configuration", 5., None, None),
     // themes.contribution.ts
@@ -509,6 +511,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::GlobalActivity, None, "workbench.view.extensions", "Extensions", "2_configuration", 3., None, None),
     (MenuId::GlobalActivity, None, "workbench.action.tasks.openUserTasks", "Tasks", "2_configuration", 6., Some(TASK_EXECUTION_SUPPORTED), None),
     (MenuId::GlobalActivity, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
+    (MenuId::GlobalActivity, None, crate::workbench::keymap_picker::SELECT_KEYMAP, "Keymap...", "2_configuration", 4.5, Some("config.rscode.keymap"), None),
     (MenuId::GlobalActivity, None, "workbench.action.openSnippets", "Snippets", "2_configuration", 5., None, None),
     (MenuId::GlobalActivity, Some(MenuId::ThemesSubMenu), "", "Themes", "2_configuration", 7., None, None),
     // update.ts `appendUpdateMenuItems`; Installing Update... and Cancelling Update... are for states macOS does not

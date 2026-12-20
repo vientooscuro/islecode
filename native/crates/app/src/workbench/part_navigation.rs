@@ -74,6 +74,19 @@ impl Workbench {
         window.focused(cx).map(|_| FocusPart::Editor)
     }
 
+    /// contextkeys.ts `SideBarFocusContext`, `PanelFocusContext` and `AuxiliaryBarFocusContext`: the part of the view in
+    /// `focusedView`, which is empty while an editor has the focus.
+    pub(super) fn part_focus_context(&self, context: &mut crate::contextkey::KeyContext) {
+        let view = context.get("focusedView").and_then(|view| view.as_str()).filter(|view| !view.is_empty()).and_then(|view| self.movable_view(view));
+        let key = match view.map(|view| self.container_location(self.view_container(&view))) {
+            Some(Part::SideBar) => "sideBarFocus",
+            Some(Part::Panel) => "panelFocus",
+            Some(Part::AuxiliaryBar) => "auxiliaryBarFocus",
+            _ => return,
+        };
+        context.insert(key.into(), serde_json::json!(true));
+    }
+
     /// navigationActions.ts `findVisibleNeighbour`: the part after `part` in F6's order, skipping the hidden ones; an
     /// auxiliary window has only its editor and status bar.
     fn visible_neighbour(&self, part: FocusPart, next: bool, window: &Window) -> FocusPart {

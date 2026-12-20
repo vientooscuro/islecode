@@ -37,7 +37,9 @@ impl<F: FnOnce() -> crate::contextkey::KeyContext> crate::contextkey::Context fo
 pub struct Keybindings {
     pub(super) defaults: Vec<Item>,
     /// The rules of keybindings.json, kept to rebuild the resolver when the keyboard layout changes.
-    overrides: Vec<Item>,
+    pub(super) overrides: Vec<Item>,
+    /// The `rscode.keymap` the resolver is built for.
+    pub(super) keymap: Value,
     /// `<user data>/User/keybindings.json`.
     pub(super) user_file: Option<PathBuf>,
     watcher: Option<Watcher>,
@@ -76,7 +78,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -195,8 +197,9 @@ impl Workbench {
         self.rebuild_resolver();
     }
 
-    fn rebuild_resolver(&mut self) {
-        self.keybindings.resolver = Resolver::new(self.keybindings.defaults.clone(), self.keybindings.overrides.clone());
+    pub(super) fn rebuild_resolver(&mut self) {
+        let (defaults, overrides) = self.keymap_rules();
+        self.keybindings.resolver = Resolver::new(defaults, overrides);
         self.keybindings.generation += 1;
     }
 
@@ -872,6 +875,7 @@ impl Workbench {
         self.task_context(&mut context);
         self.timeline_context(window, &mut context);
         self.accessibility_context(&mut context);
+        self.part_focus_context(&mut context);
         context
     }
 

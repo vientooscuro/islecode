@@ -129,6 +129,7 @@ pub(crate) mod host_requests;
 mod input_box_view;
 mod keybindings_editor_view;
 mod keyboard;
+pub mod keymap_picker;
 mod markdown_document;
 mod markdown_view;
 mod text_selection;
@@ -1260,6 +1261,7 @@ impl Workbench {
         workbench.register_view_focus_commands();
         workbench.register_part_navigation_commands();
         workbench.register_islands_commands();
+        workbench.register_keymap_commands();
         workbench.register_move_view_actions();
         workbench.register_workspace_recommendations_commands();
         workbench.register_localization_commands();
