@@ -611,7 +611,7 @@ fn recommendation_pickers_list_file_folders_only(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
         cx.run_until_parked();
     }
-    let extensions_file = dir.join("other/.vscode/extensions.json");
+    let extensions_file = dir.join("other/.islecode/extensions.json");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &extensions_file).is_some()), "the picked folder's extensions.json");
     workbench.update_in(cx, |workbench, window, cx| workbench.toggle_workspace_recommendation("pub.new", window, cx));
     cx.run_until_parked();
@@ -635,6 +635,7 @@ fn accepting_a_recommendation_toggle_pick_writes_the_checked_folder(cx: &mut Tes
     }
     let recommended = |folder: &str| crate::extension_recommendations::read_folder_config(&dir.join(folder)).recommendations.unwrap_or_default();
     assert_eq!(recommended("other"), ["pub.other", "pub.new"]);
+    assert_eq!(crate::extension_recommendations::read_json(&dir.join("other/.vscode/extensions.json")).unwrap()["recommendations"], json!(["pub.other"]));
     assert_eq!(recommended("folder"), ["pub.folder"]);
     let workspace = crate::extension_recommendations::read_workspace_file_config(&dir.join("w.code-workspace")).and_then(|config| config.recommendations);
     assert_eq!(workspace, Some(vec!["pub.new".to_owned()]));

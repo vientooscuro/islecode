@@ -12,14 +12,15 @@ function runtimeName(identifier) {
 	return { platform, label: `${platform} ${match[2].replaceAll('-', '.')}` };
 }
 
-function parseDevices(text) {
+function parseDevices(text, { includeDeviceType = false } = {}) {
 	const json = JSON.parse(text);
 	const devices = [];
 	for (const [runtime, list] of Object.entries(json.devices ?? {})) {
 		const { platform, label } = runtimeName(runtime);
 		for (const device of list) {
 			if (device.isAvailable !== false) {
-				devices.push({ udid: device.udid, name: device.name, state: device.state, runtime: label, platform });
+				devices.push({ udid: device.udid, name: device.name, state: device.state, runtime: label, platform,
+					...(includeDeviceType && { deviceType: device.deviceTypeIdentifier }) });
 			}
 		}
 	}
@@ -39,7 +40,11 @@ function parseLaunch(text) {
 	return { bundleId: match[1], pid: Number(match[2]) };
 }
 
-const launchArgs = (udid, bundleId, appArgs = []) => ['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', udid, bundleId, ...appArgs];
+// `output` ({ stdout, stderr } host paths) redirects the app's streams to files; without it they are discarded.
+const launchArgs = (udid, bundleId, appArgs = [], output) => [
+	'simctl', 'launch', '--wait-for-debugger', '--terminate-running-process',
+	...(output ? [`--stdout=${output.stdout}`, `--stderr=${output.stderr}`] : []), udid, bundleId, ...appArgs,
+];
 const runArgs = (udid, bundleId, args) => ['simctl', 'launch', '--console', udid, bundleId, ...args];
 const installArgs = (udid, appPath) => ['simctl', 'install', udid, appPath];
 const bootArgs = udid => ['simctl', 'boot', udid];

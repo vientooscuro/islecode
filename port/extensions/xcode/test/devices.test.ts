@@ -39,6 +39,7 @@ test('a destination is the UDID xcodebuild takes, typed by platform', () => {
 	expect(d.toDestination(watch).type).toBe('watchOSDevice');
 	expect(d.toDestination({ id: 'CORE', platform: 'visionOS', name: 'V' }).type).toBe('visionOSDevice');
 	expect(d.toDestination({ id: 'CORE', platform: 'iOS', name: 'N' }).id).toBe('CORE');
+	expect(d.toDestination({ id: 'CORE', platform: '', name: 'Unknown' })).toBeUndefined();
 });
 
 test('what a device needs before it can run an app is named', () => {

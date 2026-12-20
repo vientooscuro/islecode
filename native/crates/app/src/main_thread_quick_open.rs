@@ -327,8 +327,11 @@ impl Workbench {
             },
             Event::TriggerButton(-1, _) => Some(json!("back")),
             Event::Hide => {
+                // A null command result crosses the extension host as undefined, which would
+                // reopen the standard fallback picker on Escape.
+                let cancelled = if self.quick_inputs.get(id).is_some_and(|input| input.xcode_picker.is_some()) { json!(-1) } else { Value::Null };
                 if let Some(Owner::Choose(reply)) = self.quick_inputs.owner_mut(id) {
-                    resolve(reply, Ok(Value::Null));
+                    resolve(reply, Ok(cancelled));
                 }
                 self.quick_inputs.remove(id);
                 return;

@@ -24,7 +24,7 @@ async function listDevices(runner, signal) {
 	}
 }
 
-// Quick pick items of the destination choice: ready devices first, the reason on those that are not.
+// Pair Device has its own list. Choosing a run destination never starts pairing.
 async function destinationItems(runner, signal) {
 	let listed;
 	try {
@@ -33,9 +33,11 @@ async function destinationItems(runner, signal) {
 		return [];
 	}
 	return (listed.devices ?? [])
-		.map(device => ({ device, state: devices.readiness(device) }))
-		.sort((a, b) => b.state.ready - a.state.ready || a.device.name.localeCompare(b.device.name))
-		.map(({ device, state }) => ({ label: `$(device-mobile) ${device.name}`, description: [device.model, `${device.platform} ${device.osVersion}`.trim()].filter(Boolean).join(', '), detail: state.note, destination: devices.toDestination(device) }));
+		.filter(device => device.udid && devices.readiness(device).ready)
+		.flatMap(device => {
+			const destination = devices.toDestination(device);
+			return destination ? [{ destination, model: device.model, runtime: `${device.platform} ${device.osVersion}`.trim() }] : [];
+		});
 }
 
 async function pair(env) {

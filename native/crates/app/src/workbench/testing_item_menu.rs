@@ -183,6 +183,7 @@ impl Workbench {
 
     /// The `excludedTestItems` workspace value.
     fn store_test_exclusions(&mut self, cx: &mut Context<Self>) {
+        self.testing_view.invalidate_test_navigator();
         self.workspace_storage.lock().unwrap().set(EXCLUDED_KEY, json!(self.testing.excluded).to_string());
         cx.notify();
     }

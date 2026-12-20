@@ -62,7 +62,7 @@ test('a Catalyst debug configuration launches the actual Mac executable with sch
 	expect(calls).toHaveLength(2);
 	for (const call of calls) {
 		expect(call[0]).toBe('xcodebuild');
-		expect(call).toContain('platform=macOS,variant=Mac Catalyst');
+		expect(call).toContain('platform=macOS,variant=Mac Catalyst,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64'));
 		expect(call).not.toContain('-derivedDataPath');
 	}
 	expect(calls[0]).toContain('-enableAddressSanitizer');

@@ -13,28 +13,38 @@ const ui = require('./ui');
 
 const KEEP_BUNDLES = 3;
 const SOURCE_LIMIT = 2000;
+const tags = { target: [{ id: 'target' }], class: [{ id: 'suite' }], test: [{ id: 'test' }], argument: [{ id: 'argument' }] };
 
 function enabled() {
 	return vscode.workspace.getConfiguration('rscode.xcode').get('tests') !== false;
 }
 
 function register(env) {
+	let project;
 	const apply = () => {
 		const visible = !!env.container && enabled();
-		if (visible === !!env.tests) return;
+		const name = visible ? path.parse(env.container.path).name.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 255) : undefined;
+		if (name !== project) {
+			project = name;
+			void vscode.commands.executeCommand('setContext', 'rscode.xcode.testProject', project);
+		}
+		if (visible === !!env.tests) return env.tests?.selectionChanged();
 		env.tests?.dispose();
 		env.tests = visible ? createController(env) : undefined;
 		env.testsChanged?.fire(visible);
 	};
 	env.updateTests = apply;
 	apply();
+	const destination = env.destinationChanged?.event(apply);
 	return [
-		vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()),
-		{ dispose() { env.updateTests = undefined; env.tests?.dispose(); } },
+		vscode.workspace.onDidChangeConfiguration(event => {
+			if (['rscode.xcode.tests', 'rscode.xcode.testPlan', 'sweetpad.build'].some(key => event.affectsConfiguration(key))) return apply();
+		}),
+		{ dispose() { destination?.dispose(); env.updateTests = undefined; env.tests?.dispose(); } },
 	];
 }
 
-async function chooseTestPlan(env, selection, runner, ask, acceptChoice = () => true) {
+async function chooseTestPlan(env, selection, runner, ask, signal, acceptChoice) {
 	const configured = vscode.workspace.getConfiguration('rscode.xcode').get('testPlan');
 	if (configured) {
 		return configured;
@@ -42,16 +52,24 @@ async function chooseTestPlan(env, selection, runner, ask, acceptChoice = () => 
 	const listed = await runner.capture('xcodebuild', tests.showTestPlansArgs({ container: env.container, ...selection }), { cwd: env.root });
 	const plans = listed.code === 0 ? tests.parseTestPlans(listed.stdout) : [];
 	const remembered = env.context.workspaceState.get('rscode.xcode.testPlan');
-	if (plans.length < 2) {
-		return undefined;
-	}
 	if (plans.includes(remembered)) {
 		return remembered;
 	}
-	const plan = ask ? await vscode.window.showQuickPick(plans, { title: 'Choose Test Plan' }) : undefined;
-	if (plan && acceptChoice({ plan })) {
-		await env.context.workspaceState.update('rscode.xcode.testPlan', plan);
+	if (!ask || plans.length < 2) return undefined;
+	if (signal.aborted) return null;
+	const cancelled = new vscode.EventEmitter();
+	const token = { get isCancellationRequested() { return signal.aborted; }, onCancellationRequested: cancelled.event };
+	const cancel = () => cancelled.fire();
+	signal.addEventListener('abort', cancel, { once: true });
+	let plan;
+	try {
+		plan = await vscode.window.showQuickPick(plans, { title: 'Choose Test Plan' }, token);
+	} finally {
+		signal.removeEventListener('abort', cancel);
+		cancelled.dispose();
 	}
+	if (!plan || !acceptChoice({ plan })) return null;
+	await env.context.workspaceState.update('rscode.xcode.testPlan', plan);
 	return plan;
 }
 
@@ -65,25 +83,64 @@ function matches(target, current, picked = {}) {
 	return Object.keys(target).every(key => target[key] === current[key] || (Object.hasOwn(picked, key) && picked[key] === current[key]));
 }
 
+// A picker can change its own request's selection. An unrelated settings change cannot redirect a pending build.
+function selectionRequest(env, target, signal, picked = {}) {
+	const current = () => !signal.aborted && matches(target, discoveryTarget(env), picked);
+	const acceptChoice = ({ scheme, configuration, destination, plan }) => {
+		if (!current()) return false;
+		if (scheme) picked.scheme = scheme;
+		if (configuration !== undefined) picked.configuration = configuration;
+		if (destination) Object.assign(picked, { id: destination.id, type: destination.type });
+		if (plan) picked.plan = plan;
+		return true;
+	};
+	return { current, acceptChoice };
+}
+
 function createController(env) {
 	const controller = vscode.tests.createTestController('rscode.xcode.tests', 'Xcode Tests');
-	const itemById = new Map();
+	const argumentsOf = new WeakMap();
 	const reportPaths = new WeakMap();
 	let bundleFolder;
 
 	const base = () => ({ container: env.container });
 	const lifetime = new AbortController();
+	const runs = new Set();
+	let observed = discoveryTarget(env);
 	let active, deferred, retry;
+	let selectionVersion = 0;
+
+	function selectionChanged() {
+		const next = discoveryTarget(env);
+		if (lifetime.signal.aborted || matches(observed, next)) return;
+		observed = next;
+		for (const run of runs) if (!run.current()) run.abort();
+		if (controller.items.size) {
+			controller.invalidateTestResults?.([...controller.items].map(([, item]) => item));
+			controller.items.replace([]);
+		}
+		if (active && !active.stale && matches(active.target, next, active.picked)) return;
+		selectionVersion++;
+		if (active) {
+			// A late picker can see its original destination again after a round trip.
+			active.stale = true;
+			active.cancellation.abort();
+		}
+		deferred = undefined;
+		return Promise.resolve(discover({ ask: false, build: false })).catch(error => env.output.appendLine('Test discovery: ' + error.message));
+	}
 
 	// Coalesce repeated root expansions and let a manual refresh upgrade a pending lookup.
 	// A root resolution must finish even if the user keeps a debug session open for hours.
 	function discover(options, token) {
 		if (!vscode.workspace.isTrusted || !env.container || lifetime.signal.aborted || token?.isCancellationRequested) return;
 		const target = discoveryTarget(env);
-		const current = () => matches(target, discoveryTarget(env));
+		const lookup = { target, build: options.build, picked: {} };
+		const current = () => !lookup.stale && matches(target, discoveryTarget(env));
 		if (active) {
-			if (!matches(active.target, target) || (options.build && !active.build)) {
-				return active.promise.then(() => current() ? discover(options, token) : undefined);
+			if (active.stale || !matches(active.target, target) || (options.build && !active.build)) {
+				const queuedAt = selectionVersion;
+				return active.promise.then(() => queuedAt === selectionVersion && current() ? discover(options, token) : undefined);
 			}
 			return active.promise;
 		}
@@ -98,18 +155,20 @@ function createController(env) {
 		};
 		if (simulatorUse.busy(env, preferred)) return defer(preferred);
 		const cancellation = new AbortController();
+		lookup.cancellation = cancellation;
 		const listener = token?.onCancellationRequested(() => cancellation.abort());
 		let signal;
 		const promise = ui.withProgress(env, 'Xcode: discovering tests', async progress => {
-			signal = AbortSignal.any([progress, lifetime.signal, cancellation.signal]);
-			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, current);
+			signal = ui.buildSignal(env, progress, lifetime.signal, cancellation.signal);
+			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, lookup.picked, current);
 		}).catch(error => {
 			if (!signal?.aborted && current()) throw error;
 		}).finally(() => {
 			listener?.dispose();
 			active = undefined;
 		});
-		active = { promise, target, build: options.build };
+		lookup.promise = promise;
+		active = lookup;
 		return promise;
 	}
 
@@ -128,16 +187,8 @@ function createController(env) {
 		}, 750).unref();
 	}
 
-	async function discoverTests({ ask, build }, signal, defer, request, current) {
-		// Only changes made by this request's own pickers can follow it into a build.
-		const picked = {};
-		const acceptChoice = ({ scheme, destination, plan }) => {
-			if (signal.aborted || !matches(request, discoveryTarget(env), picked)) return false;
-			if (scheme) picked.scheme = scheme;
-			if (destination) Object.assign(picked, { id: destination.id, type: destination.type });
-			if (plan) picked.plan = plan;
-			return true;
-		};
+	async function discoverTests({ ask, build }, signal, defer, request, picked, current) {
+		const { acceptChoice } = selectionRequest(env, request, signal, picked);
 		const selection = await ui.resolveSelection(env, { ask, signal, acceptChoice });
 		if (signal.aborted || !selection || selection.missing.length > 0) return;
 		const selected = discoveryTarget(env);
@@ -153,10 +204,11 @@ function createController(env) {
 			if (current()) return result;
 		};
 		const runner = ui.runner(env, signal, current);
-		const testPlan = await chooseTestPlan(env, selection, runner, ask, acceptChoice);
+		const testPlan = await chooseTestPlan(env, selection, runner, ask, signal, acceptChoice);
 		const planned = discoveryTarget(env);
-		if (signal.aborted || !matches(request, planned, picked)) return;
+		if (testPlan === null || signal.aborted || !matches(request, planned, picked)) return;
 		request.plan = planned.plan;
+		if (current()) observed = planned;
 		const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
 		try {
 			const output = path.join(folder, 'tests.json');
@@ -171,7 +223,10 @@ function createController(env) {
 			if (!found || !current()) return;
 			if (found.errors.length > 0 && build) {
 				env.output.show(true);
-				const built = await launch(() => runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
+				const built = await launch(() => runner.stream('xcodebuild', tests.buildForTestingArgs(target), {
+					cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line),
+					report: require('./lib/xcodebuild').report('build-for-testing', target),
+				}));
 				if (!built || built.aborted) return;
 				if (built.code === 0) {
 					found = await enumerate();
@@ -191,22 +246,32 @@ function createController(env) {
 		}
 	}
 
-	async function show(flat, signal, current) {
+	async function show(flat, signal, current, append = false) {
 		// TestItem.uri is immutable. Resolve locations before publishing a new test tree.
 		const locations = flat.length ? await locate(flat.map(entry => entry.id), signal) : {};
 		if (signal.aborted || !current()) return;
-		controller.items.replace([]);
-		itemById.clear();
+		const itemById = new Map();
+		const roots = [];
 		for (const entry of flat) {
+			const children = entry.parent ? itemById.get(entry.parent).children : controller.items;
+			const existing = append && children.get(entry.id);
+			if (existing) {
+				itemById.set(entry.id, existing);
+				continue;
+			}
 			const where = locations[entry.id];
 			const item = controller.createTestItem(entry.id, entry.label, where && vscode.Uri.file(where.path));
 			if (where) item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
 			if (entry.disabled) {
 				item.description = 'Skipped by the test plan';
 			}
+			item.tags = tags[entry.kind];
 			itemById.set(entry.id, item);
-			(entry.parent ? itemById.get(entry.parent).children : controller.items).add(item);
+			if (entry.parent || append) children.add(item);
+			else roots.push(item);
 		}
+		if (!append) controller.items.replace(roots);
+		return itemById;
 	}
 
 	// The enumeration carries no locations: find the declarations in the Swift sources, once per discovery.
@@ -235,34 +300,109 @@ function createController(env) {
 		return bundleFolder;
 	}
 
+	// Only collapse a complete subtree to its -only-testing selector. Argument rows are results of
+	// their function, and cannot be selected separately by xcodebuild.
+	function runItems(request) {
+		const include = request.include && new Set(request.include.map(item => argumentsOf.get(item) ?? item));
+		const exclude = new Set(request.exclude);
+		const only = [], leaves = [], unbuilt = [];
+		const visit = (item, selected) => {
+			if (exclude.has(item)) return false;
+			selected ||= include?.has(item);
+			if (item.tags[0]?.id === 'test') {
+				if (!selected) return false;
+				leaves.push(item);
+				only.push(item.id);
+				return true;
+			}
+			// Enumeration can publish a target before its first build. Keep its
+			// explicit selector even though no function IDs are available yet.
+			if (selected && !item.children.size) {
+				unbuilt.push(item);
+				only.push(item.id);
+				return true;
+			}
+			const start = only.length;
+			let complete = selected && item.children.size > 0;
+			item.children.forEach(child => {
+				if (!visit(child, selected)) complete = false;
+			});
+			if (complete) {
+				only.length = start;
+				only.push(item.id);
+			}
+			return complete;
+		};
+		controller.items.forEach(item => visit(item, !include));
+		const all = !include && !exclude.size;
+		return { only: all ? [] : only, leaves, unbuilt, all };
+	}
+
 	async function run(request, token, withCoverage, debugging = false) {
-		if (lifetime.signal.aborted || token.isCancellationRequested) return;
+		if (!env.container || lifetime.signal.aborted || token.isCancellationRequested) return;
+		if (!matches(observed, discoveryTarget(env))) {
+			await selectionChanged();
+			return;
+		}
+		let { leaves, only, all, unbuilt } = runItems(request);
+		if (!all && !only.length) return;
 		const testRun = controller.createTestRun(request);
 		const controllerAbort = new AbortController();
 		env.running.add(controllerAbort);
 		const abort = () => controllerAbort.abort();
+		const { signal } = controllerAbort;
+		const initial = discoveryTarget(env);
+		const { current, acceptChoice } = selectionRequest(env, initial, signal);
+		const pending = { current, abort };
+		runs.add(pending);
 		const cancel = token.onCancellationRequested(abort);
+		const cancelRun = testRun.token?.onCancellationRequested(abort);
 		lifetime.signal.addEventListener('abort', abort, { once: true });
-		const excluded = new Set((request.exclude ?? []).map(item => item.id));
-		const included = (request.include ?? []).map(item => item.id).filter(id => !excluded.has(id));
-		const leaves = [];
-		const collect = item => (item.children.size === 0 ? leaves.push(item) : item.children.forEach(collect));
-		(request.include ?? [...controller.items].map(([, item]) => item)).filter(item => !excluded.has(item.id)).forEach(collect);
-		leaves.forEach(item => testRun.enqueued(item));
 		let debugSession, use;
 		try {
+			if (testRun.token?.isCancellationRequested || !current()) return;
 			if (!(await ui.requireTrust())) {
 				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The workspace is not trusted.')));
 				return;
 			}
-			const selection = await ui.resolveSelection(env, { ask: true, signal: controllerAbort.signal });
+			if (!current()) return;
+			const selection = await ui.resolveSelection(env, { ask: true, signal, acceptChoice });
+			if (!current()) return;
 			if (!selection || selection.missing.length > 0) {
 				leaves.forEach(item => testRun.skipped(item));
 				return;
 			}
-			const runner = ui.runner(env, controllerAbort.signal);
-			const testPlan = await chooseTestPlan(env, selection, runner, true);
+			const runner = ui.runner(env, signal, current);
+			const testPlan = await chooseTestPlan(env, selection, runner, true, signal, acceptChoice);
+			if (!current() || testPlan === null) return;
+			const chosen = discoveryTarget(env);
+			if (!matches(initial, chosen)) {
+				// A plan picked for this request can have an entirely different tree.
+				// Rebind to its items before publishing any queued or running states.
+				Object.assign(initial, chosen);
+				if (!matches(observed, chosen)) await selectionChanged();
+				else if (active) await discover({ ask: false, build: false });
+				if (!current()) return;
+				const fresh = runItems({});
+				if (all) {
+					({ leaves, unbuilt } = fresh);
+				} else {
+					// A compressed suite selector from A must not include new tests in B.
+					const ids = new Set(leaves.map(item => item.id));
+					const groups = unbuilt.map(item => item.id);
+					const selected = item => ids.has(item.id) || groups.some(id => item.id === id || item.id.startsWith(id + '/'));
+					leaves = fresh.leaves.filter(selected);
+					unbuilt = fresh.unbuilt.filter(selected);
+					only = [...leaves, ...unbuilt].map(item => item.id);
+					if (!only.length) {
+						testRun.appendOutput('No selected tests were found in the chosen test plan.\r\n');
+						return;
+					}
+				}
+			}
+			leaves.forEach(item => testRun.enqueued(item));
 			const resultBundlePath = path.join(await resultFolder(), `${new Date().toISOString().replace(/[-:.]/g, '')}.xcresult`);
+			if (!current()) return;
 			leaves.forEach(item => testRun.started(item));
 			const scheme = require('./diagnostics-commands').current();
 			const invalid = diagnostics.validate(scheme);
@@ -270,24 +410,27 @@ function createController(env) {
 				throw new Error(invalid);
 			}
 			const environment = diagnostics.prefixed(diagnostics.launchEnvironment(scheme), 'TEST_RUNNER_');
-			let args = diagnostics.withFlags(tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), diagnostics.buildFlags(scheme));
+			const target = { ...base(), ...selection, testPlan };
+			let args = diagnostics.withFlags(tests.testArgs({ ...target, coverage: withCoverage, only, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), diagnostics.buildFlags(scheme));
 			if (debugging) {
-				debugSession = await require('./test-debug').prepare({ env, runner, selection, testPlan, args, signal: controllerAbort.signal, output: line => testRun.appendOutput(`${line}\r\n`) });
+				debugSession = await require('./test-debug').prepare({ env, runner, selection, testPlan, args, signal, output: line => testRun.appendOutput(`${line}\r\n`) });
 				args = debugSession.args;
 			} else {
 				use = simulatorUse.hold(env, simulatorUse.simulatorId(selection.destination));
-				await use.ready(controllerAbort.signal);
+				await use.ready(signal);
 			}
+			if (!current()) return;
 			// xcodebuild refuses to write over the result bundle of the attempt before.
 			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
-			const finished = await ui.waitForBuilds(env, options => exec.run(ui.tool('xcodebuild'), args, options), {
+			const finished = await ui.waitForBuilds(env, options => current() ? exec.run(ui.tool('xcodebuild'), args, options) : { aborted: true }, {
 				cwd: env.root,
 				...(Object.keys(environment).length > 0 ? { env: { ...process.env, ...environment } } : {}),
-				signal: controllerAbort.signal,
+				signal,
+				report: require('./lib/xcodebuild').report('test', target),
 				onStdout: line => testRun.appendOutput(`${line}\r\n`),
 				onStderr: line => testRun.appendOutput(`${line}\r\n`),
 			}, clear);
-			if (finished.aborted) {
+			if (finished.aborted || !current()) {
 				return;
 			}
 			debugSession?.check();
@@ -295,16 +438,31 @@ function createController(env) {
 				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The build failed before the tests ran. See the test output.')));
 				return;
 			}
-			const results = tests.parseResults((await runner.capture('xcrun', tests.resultArgs(resultBundlePath), {})).stdout);
+			const reportData = await runner.capture('xcrun', tests.resultArgs(resultBundlePath), {});
+			if (!current()) return;
+			const results = tests.parseResults(reportData.stdout);
+			if (all || unbuilt.length) {
+				// The actual bundle can be the first source of function IDs. Append
+				// them without discarding unrelated targets or marking them skipped.
+				const known = new Set(leaves.map(item => item.id));
+				const missing = results.filter(result => !known.has(result.id) && (all || unbuilt.some(item => result.id.startsWith(item.id + '/'))));
+				if (missing.length) {
+					const items = await show(tests.itemsFromResults(missing), signal, current, true);
+					if (!current()) return;
+					for (const item of items.values()) if (item.tags[0]?.id === 'test') leaves.push(item);
+				}
+			}
 			report(testRun, leaves, results);
 			if (withCoverage) {
 				await addCoverage(testRun, resultBundlePath, runner);
 			}
 		} catch (error) {
-			if (!controllerAbort.signal.aborted) leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
+			if (current()) leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
 		} finally {
 			use?.dispose();
 			cancel?.dispose();
+			cancelRun?.dispose();
+			runs.delete(pending);
 			lifetime.signal.removeEventListener('abort', abort);
 			env.running.delete(controllerAbort);
 			try {
@@ -342,12 +500,17 @@ function createController(env) {
 				default:
 					testRun.skipped(item);
 			}
-			// A parameterized test reports each argument as a child.
+			// A parameterized test reports each argument as a child. Discard any from an earlier run.
+			if (item.children.size) item.children.replace([]);
 			for (const argument of result?.arguments ?? []) {
 				const child = controller.createTestItem(`${item.id}#${argument.name}`, argument.name);
+				child.tags = tags.argument;
+				argumentsOf.set(child, item);
 				item.children.add(child);
-				const argMs = argument.duration * 1000;
-				argument.result === 'passed' ? testRun.passed(child, argMs) : argument.result === 'skipped' ? testRun.skipped(child) : testRun.failed(child, new vscode.TestMessage('The argument failed.'), argMs);
+				const argMs = argument.duration === undefined ? undefined : argument.duration * 1000;
+				if (argument.result === 'passed') testRun.passed(child, argMs);
+				else if (argument.result === 'skipped') testRun.skipped(child);
+				else testRun.failed(child, argument.messages?.map(message) ?? new vscode.TestMessage('The argument failed.'), argMs);
 			}
 		}
 	}
@@ -389,6 +552,7 @@ function createController(env) {
 			controller.dispose();
 		},
 		simulatorIdle,
+		selectionChanged,
 		// The Test command: every test through the Run profile.
 		runAll: () => run(new vscode.TestRunRequest(undefined, undefined, runProfile), new vscode.CancellationTokenSource().token, false),
 		discover,

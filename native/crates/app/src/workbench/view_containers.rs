@@ -473,6 +473,9 @@ impl Workbench {
         if container.is_some_and(|(current, default)| current != default || self.container_location(current) != Part::SideBar) {
             return self.is_view_visible(id);
         }
+        if view.container == "debug" && self.xcode_breakpoints_page() {
+            return false;
+        }
         if !self.is_part_visible(Part::SideBar) || !self.shown_views_of(&view.container).contains(&id) {
             return false;
         }
@@ -511,7 +514,7 @@ impl Workbench {
         let mut items = Vec::new();
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         for container in &self.tree_views.containers {
-            if self.container_location(container.id) != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
+            if self.xcode_owns_activity_item(container.id) || self.container_location(container.id) != Part::SideBar || self.shown_views_of(&container.key).is_empty() || unpinned.iter().any(|id| id == container.id) {
                 continue;
             }
             let id = container.id;

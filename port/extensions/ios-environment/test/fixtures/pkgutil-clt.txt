@@ -1,0 +1,5 @@
+package-id: com.apple.pkg.CLTools_Executables
+version: 26.2.0.0.1.1764812424
+volume: /
+location: /
+install-time: 1770833265

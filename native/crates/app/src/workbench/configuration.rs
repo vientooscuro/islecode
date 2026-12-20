@@ -3,7 +3,7 @@
 //! (modelService.ts `_updateModelOptions`).
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use config::indentation::{CreationOptions, creation_options};
 use config::model::Change;
@@ -22,6 +22,23 @@ pub(super) struct SettingsWatcher {
     watcher: Option<Watcher>,
     watched: HashMap<PathBuf, u64>,
     next_watch: u64,
+}
+
+/// Keep JSONC comments and array entries when configuring an inherited file for the first time.
+pub(super) fn editable_folder_file(folder: &Path, name: &Path) -> std::io::Result<PathBuf> {
+    let dir = config::service::folder_config_dir(folder);
+    let target = dir.join(name);
+    for source in config::service::FOLDER_CONFIG_DIRS.iter().rev().map(|dir| folder.join(dir).join(name)) {
+        if source.try_exists()? {
+            if source != target {
+                let content = std::fs::read(source)?;
+                std::fs::create_dir_all(&dir)?;
+                std::io::Write::write_all(&mut std::fs::File::create_new(&target)?, &content)?;
+            }
+            break;
+        }
+    }
+    Ok(target)
 }
 
 impl Workbench {
@@ -272,6 +289,9 @@ impl Workbench {
         }
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
+        }
+        if affects(change, "launch") {
+            self.select_default_dynamic(cx);
         }
         if affects(change, exthost::stores::SETTING) || affects(change, exthost::stores::SERVICE_URL_SETTING) {
             self.stores_changed(cx);

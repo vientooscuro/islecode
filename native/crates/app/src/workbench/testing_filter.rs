@@ -195,7 +195,7 @@ impl Workbench {
         let mut visible = HashSet::new();
         let mut included = Vec::new();
         for id in self.testing_top_level() {
-            self.filter_test(&id, &documents, &mut visible, &mut included);
+            self.filter_test(&id, self.in_xcode_test_navigator(&id), &documents, &mut visible, &mut included);
         }
         Some((visible, included))
     }
@@ -208,6 +208,9 @@ impl Workbench {
         let mut exclude = Vec::new();
         for root in within.unwrap_or(&self.testing.collection.roots) {
             if !self.testing.collection.items.contains_key(root) || include.contains(root) {
+                continue;
+            }
+            if visible.as_ref().is_some_and(|shown| !shown.contains(root)) && self.in_xcode_test_navigator(root) {
                 continue;
             }
             include.push(root.clone());
@@ -247,12 +250,12 @@ impl Workbench {
     pub(super) fn testing_top_level(&self) -> Vec<String> {
         let collection = &self.testing.collection;
         match collection.roots.as_slice() {
-            [only] => collection.children_of(only).to_vec(),
+            [only] if !self.xcode_test_navigator() => collection.children_of(only).to_vec(),
             roots => roots.to_vec(),
         }
     }
 
-    fn filter_test(&self, id: &str, documents: &[String], visible: &mut HashSet<String>, included: &mut Vec<String>) -> bool {
+    fn filter_test(&self, id: &str, xcode: bool, documents: &[String], visible: &mut HashSet<String>, included: &mut Vec<String>) -> bool {
         let Some(item) = self.testing.collection.items.get(id) else { return false };
         let state = &self.testing_view.filter.state;
         if !state.is_filtering_for(HIDDEN) && self.testing.excluded.iter().any(|excluded| excluded == id) {
@@ -266,7 +269,15 @@ impl Workbench {
                 false => FilterResult::Inherit,
             },
         };
-        let result_state = self.testing.state_of(id).unwrap_or_default();
+        let result_state = if !state.is_filtering_for(FAILED) && !state.is_filtering_for(EXECUTED) {
+            ResultState::Unset
+        } else if xcode {
+            // An Xcode plan may reuse IDs while retiring every child of the controller.
+            // Let visible descendants show their ancestors instead of using the old aggregate.
+            self.testing.results.iter().find_map(|result| result.items.get(id)).filter(|item| !item.retired).map(|item| item.own_state).unwrap_or_default()
+        } else {
+            self.testing.state_of(id).unwrap_or_default()
+        };
         let test_state = if state.is_filtering_for(FAILED) {
             if matches!(result_state, ResultState::Failed | ResultState::Errored) { FilterResult::Include } else { FilterResult::Inherit }
         } else if state.is_filtering_for(EXECUTED) {
@@ -291,7 +302,7 @@ impl Workbench {
         }
         let mut descendant_visible = false;
         for child in self.testing.collection.children_of(id) {
-            descendant_visible |= self.filter_test(child, documents, visible, included);
+            descendant_visible |= self.filter_test(child, xcode, documents, visible, included);
         }
         let shown = visibility == Visibility::Visible || descendant_visible;
         if shown {
@@ -344,7 +355,7 @@ impl Workbench {
     }
 
     /// The `file` paths `filterToDocumentUri` gets: every open editor's for `@openedFiles`, else the active one's.
-    fn testing_filter_documents(&self) -> Vec<String> {
+    pub(super) fn testing_filter_documents(&self) -> Vec<String> {
         let file_path = |editor: &crate::editor::OpenEditor| (editor.document().scheme == "file").then(|| editor.document().path.to_string_lossy().into_owned());
         if !self.testing_view.filter.state.is_filtering_for(OPENED_FILES) {
             return self.editors.active().and_then(file_path).into_iter().collect();
@@ -422,6 +433,10 @@ impl Workbench {
 
     /// testingExplorerView.ts on a filter change: with text, the tree expands to each test the filter includes.
     fn testing_filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.testing_view.invalidate_test_navigator();
+        if self.xcode_test_navigator() {
+            self.testing_view.scroll.set_offset(Default::default());
+        }
         cx.notify();
         if self.testing_view.filter.state.text.is_empty() {
             return;
@@ -446,6 +461,7 @@ impl Workbench {
 
     /// The history input's keys while the filter box has the focus.
     pub(super) fn testing_filter_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
+        self.xcode_test_list_context(window, context);
         if !self.testing_view.filter.focus.is_focused(window) {
             return;
         }

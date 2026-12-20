@@ -12,14 +12,46 @@ exports.create = env => ({
 		listener(!!env.tests);
 		return subscription;
 	},
-	/** Share only the effective Mac selection with the bundled SweetPad status item. */
+	syncBuildSelection(selection) {
+		return require('./ui').syncBuildSelection(env, selection);
+	},
+	/** The bundled Swift integration refreshes its own build server after a direct Build or Clean. */
+	observeBuildProducts(listener) {
+		env.syncProducts = listener;
+		return { dispose() { if (env.syncProducts === listener) delete env.syncProducts; } };
+	},
+	beginSweetPadBuild({ action, scheme, configuration, destination, cancel }) {
+		if (!env.container || !env.reports || !require('vscode').workspace.isTrusted) return;
+		const label = typeof destination?.type === 'string' ? require('./lib/xcodebuild').destinationLabel(destination) : undefined;
+		return env.reports.start({ action, scheme, configuration, destination: label, container: env.container, cancel });
+	},
+	/** Share the toolbar display name with the status item without exposing the device ID. */
 	observeDestination(listener) {
 		const vscode = require('vscode');
-		const update = () => listener(env.container ? { mac: require('./ui').selectedMac(env)?.type } : undefined);
+		const update = () => {
+			if (!env.container) return listener(undefined);
+			const { destination } = require('./ui').currentSelection(env);
+			if (require('./lib/selection').isMac(destination)) return listener({ mac: destination.type });
+			listener(destination ? { label: require('./lib/destination-picker').destinationName(destination) } : { mac: undefined });
+		};
 		env.destinationChanged ??= new vscode.EventEmitter();
 		const selection = env.destinationChanged.event(update);
 		update();
 		return selection;
+	},
+	/**
+	 * Lines a simulator Run or debug session prints, as { udid, bundleId, stream: 'stdout'|'stderr', text }, with
+	 * `source: 'debug'` for a debug session. A Run that
+	 * starts while no extension has ever observed passes its lines to the Xcode output alone (run.js::forward).
+	 * `captureRun()`, while true, makes a simulator Run launch through this extension instead of SweetPad's terminal,
+	 * so that its output reaches the listener.
+	 */
+	observeAppOutput(listener, { captureRun } = {}) {
+		const listeners = env.appOutput ??= new Set();
+		const capture = env.appOutputCapture ??= new Set();
+		listeners.add(listener);
+		if (captureRun) capture.add(captureRun);
+		return { dispose: () => void (listeners.delete(listener), capture.delete(captureRun)) };
 	},
 	/** Resolves true when the workspace is trusted (asks otherwise). */
 	requireTrust: () => require('./ui').requireTrust(),
@@ -52,6 +84,15 @@ exports.create = env => ({
 	/** { stream, capture, log } as the commands use them; `signal` stops every child. */
 	runner: signal => require('./ui').runner(env, signal),
 	installSimulatorApp: require('./lib/simctl').installApp,
+	/**
+	 * Builds, installs and launches the scheme on an iOS simulator through Run's own console launch, so its lines reach
+	 * observeAppOutput listeners and the Xcode output, and Xcode: Stop ends it. `environment` ({ NAME: 'value' }) goes to
+	 * the app (through simctl's SIMCTL_CHILD_ prefix) on top of the scheme's diagnostics; `args` go after the scheme's.
+	 * `selection` (from selection()) skips the picker. onLaunch({ udid, bundleId }) when the built app is launched. Resolves
+	 * { code } when the app exits, { aborted: true } when `signal` or Stop ends it, undefined when the picker is cancelled.
+	 * The `rscode-xcode` debug configuration takes the same variables as `launchEnvironment`.
+	 */
+	launchSimulatorApp: options => require('./run').launchSimulatorApp(env, options),
 	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
 	/** Defer automatic test discovery for this preview until its simulator work is done. */
 	holdSimulator: udid => require('./lib/simulator-use').hold(env, udid.toUpperCase()),

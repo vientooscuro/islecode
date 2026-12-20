@@ -88,7 +88,9 @@ async function manageSchemes(env, element) {
 		return;
 	}
 	const files = (await schemeFiles(project)).filter(item => item.text !== undefined);
-	const chosen = await vscode.window.showQuickPick(files.map(item => ({ label: path.basename(item.path, '.xcscheme'), description: item.path.includes('/xcshareddata/') ? 'Shared' : 'User', item })), { title: 'Manage Schemes', placeHolder: files.length === 0 ? 'No scheme files: use New Scheme' : 'Choose a scheme' });
+	const items = files.map(item => ({ label: path.basename(item.path, '.xcscheme'), description: item.path.includes('/xcshareddata/') ? 'Shared' : 'User', item }));
+	const matches = items.filter(item => item.label === element?.scheme);
+	const chosen = matches.length === 1 ? matches[0] : await vscode.window.showQuickPick(items, { title: 'Manage Schemes', placeHolder: files.length === 0 ? 'No scheme files: use New Scheme' : 'Choose a scheme' });
 	if (!chosen) {
 		return;
 	}

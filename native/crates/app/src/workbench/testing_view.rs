@@ -15,6 +15,8 @@ use crate::menus::{MenuAction, MenuId, menu_group_actions};
 use crate::references_model::{Location, Range};
 use crate::testing::{ExpandState, GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, ResultState};
 
+mod xcode;
+
 /// `GoToRelatedTestAction`: the test's range, else the start of its file.
 fn test_location(test: &crate::testing::TestItem) -> Option<Location> {
     let start = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
@@ -62,6 +64,7 @@ pub struct TestingView {
     /// The chevron whose menu showed, with that menu's `context_menus_shown` count.
     pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
+    navigator: xcode::Navigator,
     /// The tree's selected (and focused) row, its focus and scroll, and a reveal waiting for the tree's next paint.
     pub selected: Option<String>,
     pub tree_focus: gpui::FocusHandle,
@@ -91,6 +94,7 @@ impl TestingView {
             coverage_dropdown_bounds: Default::default(),
             open_dropdown: None,
             filter: TestingFilter::new(cx),
+            navigator: xcode::Navigator::default(),
             selected: None,
             tree_focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
@@ -154,6 +158,7 @@ impl Workbench {
         self.register_testing_results_commands();
         self.register_testing_coverage_commands();
         self.register_testing_filter_commands();
+        self.register_test_navigator_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
         for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG), ("testing.coverageAll", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -228,6 +233,7 @@ impl Workbench {
         });
         self.commands.register("testing.clearTestResults", |workbench, _, _, cx| {
             workbench.testing.results.retain(|result| result.completed_at.is_none());
+            workbench.testing_view.invalidate_test_navigator();
             cx.notify();
             Outcome::done()
         });
@@ -237,7 +243,12 @@ impl Workbench {
         });
         self.commands.register("testing.searchForTestExtension", |workbench, _, window, cx| workbench.execute_command("workbench.extensions.search", vec![json!("@category:\"testing\"")], window, cx));
         self.commands.register("testing.collapseAll", |workbench, _, _, cx| {
-            workbench.testing_view.expanded.clear();
+            if workbench.xcode_test_navigator() {
+                workbench.collapse_xcode_tests();
+            } else {
+                workbench.testing_view.expanded.clear();
+                workbench.testing_view.invalidate_test_navigator();
+            }
             cx.notify();
             Outcome::done()
         });
@@ -380,6 +391,9 @@ impl Workbench {
         } else if self.testing_view.filter.focus.is_focused(window) {
             self.testing_view.last_focus_tree.set(false);
         }
+        if self.xcode_test_navigator() {
+            return self.test_navigator_pane(window, cx);
+        }
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
             // testExplorerActions.ts `refreshMenus`: Refresh Tests, or Cancel Test Refresh while refreshing.
@@ -427,6 +441,9 @@ impl Workbench {
             }
             // `ShowMostRecentOutputAction`, navigation order `Collapse`, enabled by `testing.hasAnyResults`.
             actions = actions.child(self.search_action("terminal", "testing.showMostRecentOutput", !self.testing.results.is_empty(), cx));
+            if self.has_xcode_tests() {
+                actions = actions.child(self.test_navigator_switch(cx));
+            }
             actions = actions.child(self.testing_more_actions(cx));
         }
         let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).track_focus(&self.testing_view.tree_focus).flex().flex_col();
@@ -440,7 +457,7 @@ impl Workbench {
             for id in self.explorer_children(None) {
                 self.test_rows(&id, 0, visible.as_ref(), &mut rows, window, cx);
             }
-            self.reveal_selected_test_row(rows.iter().position(|(id, _)| self.testing_view.selected.as_ref() == Some(id)), rows.len(), window);
+            self.reveal_selected_test_row(rows.iter().position(|(id, _)| self.testing_view.selected.as_ref() == Some(id)), rows.len(), ROW_HEIGHT, window);
             body = body.children(rows.into_iter().map(|(_, row)| row));
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
@@ -704,7 +721,7 @@ impl Workbench {
     }
 
     /// testingExplorerView.ts `revealById`: `reveal(focusTarget, 0.5)` once the tree has painted with the row.
-    fn reveal_selected_test_row(&self, index: Option<usize>, count: usize, window: &Window) {
+    fn reveal_selected_test_row(&self, index: Option<usize>, count: usize, row_height: f32, window: &Window) {
         if !self.testing_view.reveal_pending.get() {
             return;
         }
@@ -716,7 +733,7 @@ impl Workbench {
         }
         self.testing_view.reveal_pending.set(false);
         let Some(index) = index else { return };
-        let list = crate::list_tree::ListScroll { count, row_height: ROW_HEIGHT, viewport, scroll_top: -f32::from(scroll.offset().y) };
+        let list = crate::list_tree::ListScroll { count, row_height, viewport, scroll_top: -f32::from(scroll.offset().y) };
         if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, true) {
             scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         }
@@ -800,6 +817,7 @@ impl Workbench {
 
     /// Expands the rows above the test, as the explorer does to show it.
     pub(super) fn expand_test_ancestors(&mut self, id: &str) {
+        self.testing_view.invalidate_test_navigator();
         let mut parent = crate::testing::parent_id(id);
         while let Some(ancestor) = parent {
             self.testing_view.collapsed.remove(ancestor);

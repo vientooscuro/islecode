@@ -549,7 +549,10 @@ impl Workbench {
     }
 
     /// The run widget's place in the title bar, before the search icon.
-    pub(super) fn islands_title_bar_widget(&self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn islands_title_bar_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.xcode_title_enabled() {
+            return Some(self.xcode_toolbar(window, cx).into_any_element());
+        }
         self.run_widget(cx).map(IntoElement::into_any_element)
     }
 

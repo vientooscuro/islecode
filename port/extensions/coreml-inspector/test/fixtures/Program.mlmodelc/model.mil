@@ -1,0 +1,7 @@
+program(1.0)
+[buildInfo = dict<tensor<string, []>, tensor<string, []>>({{"coremlc-component-MIL", "3605.1.1"}, {"coremlc-version", "3600.25.1"}})]
+{
+    func main<ios15>(tensor<fp32, [1, 4]> x) {
+            tensor<fp32, [1, 4]> y = relu(x = x);
+        } -> (y);
+}

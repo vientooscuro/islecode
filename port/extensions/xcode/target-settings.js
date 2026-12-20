@@ -145,9 +145,27 @@ async function pickTarget(env, element) {
 	if (element?.type === 'target') {
 		return { project: element.project, name: element.target.name };
 	}
-	const projects = await allProjects(env);
-	const items = projects.flatMap(project => project.targets.filter(target => target.isa === 'PBXNativeTarget').map(target => ({ label: target.name, description: projects.length > 1 ? project.name : undefined, project, name: target.name })));
-	return vscode.window.showQuickPick(items, { title: 'Target Settings', placeHolder: 'Choose a target' });
+	const { pick, productIcon, stillCurrent } = require('./lib/picker');
+	const { productTypeLabel } = require('./lib/pbxproj');
+	const current = stillCurrent(env);
+	const projects = await require('./lib/scheme-picker').localProjects(env, current);
+	const items = [];
+	for (const project of projects) {
+		const targets = project.targets.filter(target => target.isa === 'PBXNativeTarget');
+		if (!targets.length) continue;
+		if (projects.length > 1) items.push({ label: projectLabel(project.path), separator: true });
+		for (const target of targets) {
+			const { name, productType } = target;
+			const active = open.get(JSON.stringify([project.path, name]))?.active;
+			const icon = productIcon(productType);
+			const appIcon = icon === 'app' ? await require('./lib/app-icon-picker').appIcon(project, target, current).catch(() => undefined) : undefined;
+			items.push({ label: name, description: productTypeLabel(productType), icon, appIcon, active, project, name });
+		}
+	}
+	if (!current()) return;
+	if (!items.length) return vscode.window.showInformationMessage('No native targets were found in this workspace.');
+	const choice = await pick('target', 'Target Settings', items);
+	if (choice && await insideWorkspace(path.join(choice.project.path, 'project.pbxproj'), folders()) && current()) return choice;
 }
 
 async function targetSettings(env, element) {

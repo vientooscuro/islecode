@@ -21,6 +21,8 @@ use crate::markdown::MarkdownString;
 use crate::menus::MenuId;
 use crate::notifications::{Node, Severity, parse_linked_text};
 
+mod xcode;
+
 #[cfg(test)]
 mod tests;
 
@@ -304,7 +306,10 @@ impl Workbench {
                 if tree.show_collapse_all && self.commands.get(&collapse_all).is_none() {
                     let view = id.clone();
                     self.commands.register(collapse_all, move |workbench, _, _, cx| {
-                        workbench.update_tree(&view, |tree| tree.expanded.clear(), cx);
+                        workbench.update_tree(&view, |tree| {
+                            tree.row_index.take();
+                            tree.expanded.clear();
+                        }, cx);
                         Outcome::done()
                     });
                 }
@@ -437,6 +442,7 @@ impl Workbench {
         for handle in handles {
             let Some(item) = tree.items.get(handle).filter(|item| item.collapsible != Collapsible::None) else { continue };
             if tree.expanded.insert(item.handle.clone()) {
+                tree.row_index.take();
                 self.host.send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(true)]);
             }
             if !tree.children.contains_key(handle) {
@@ -522,7 +528,10 @@ impl Workbench {
                     children[index] = group;
                 }
                 let mut checked = Vec::new();
-                for (key, items) in keys.iter().zip(children) {
+                for (key, mut items) in keys.iter().zip(children) {
+                    if key.is_none() && xcode::is_history(&id) {
+                        xcode::preserve_collapsed(tree, &mut items);
+                    }
                     checked.extend(tree.set_children(key.as_deref(), items));
                 }
                 for message in errors {
@@ -551,6 +560,7 @@ impl Workbench {
     /// content while it refreshes.
     fn invalidate_tree_children(&mut self, id: &str, parents: Vec<Option<String>>) {
         let Some(tree) = self.tree_views.trees.get_mut(id) else { return };
+        tree.row_index.take();
         for parent in parents {
             tree.fetch_failed.remove(&parent);
             match parent {
@@ -644,6 +654,10 @@ impl Workbench {
         let no_provider = (set_message.is_none() && !tree.has_provider).then(|| Value::String(crate::nls::localize_key(Some("vs/workbench/browser/parts/views/treeView#no-dataprovider"), "There is no data provider registered that can provide view data.").into_owned()));
         let message = set_message.or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
+        if xcode::is_history(id) && self.xcode_active() && message.is_none() {
+            let body = self.xcode_history(id, tree, &focus, window, cx);
+            return super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: true, body };
+        }
         let controller = tree.drag_and_drop.clone();
         let tree_rows = tree.rows();
         let depths: Vec<usize> = tree_rows.iter().map(|(_, depth)| depth + 1).collect();
@@ -867,7 +881,11 @@ impl Workbench {
                 let language = self.languages.language_of(&path, "").to_string();
                 self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., 22., foreground))
             }
-            Some(icon) => Some(self.icon(icon, 16., 16., foreground)),
+            Some(icon) => {
+                // extHostTreeViews.ts::_getThemeIcon also supplies the extension's ThemeColor.
+                let tint = item.dto["themeIcon"]["color"]["id"].as_str().and_then(|key| self.theme.color(key)).unwrap_or(foreground);
+                Some(self.icon(icon, 16., 16., tint))
+            }
             None => {
                 let key = if self.theme.kind == crate::theme::ThemeKind::Light || item.dto["iconDark"].is_null() { "icon" } else { "iconDark" };
                 let path = icon_file_path(&item.dto[key])?;
@@ -1085,6 +1103,7 @@ impl Workbench {
 
     fn toggle_tree_item(&mut self, id: &'static str, handle: &str, cx: &mut Context<Self>) {
         let tree = self.tree_views.trees.get_mut(id).expect("a drawn row's tree");
+        tree.row_index.take();
         let expanded = !tree.expanded.remove(handle);
         if expanded {
             tree.expanded.insert(handle.to_owned());

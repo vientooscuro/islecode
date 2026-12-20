@@ -118,6 +118,8 @@ pub struct CustomTree {
     /// for the whole tree. They are fetched again when the tree shows, which no other event does: a tree whose roots
     /// came back empty keeps `has_roots` false, and with it the view's welcome content, until a refresh lands.
     pub to_refresh: Vec<Option<String>>,
+    /// Only virtual lists request a flat index. Selection, focus and hover do not invalidate it.
+    pub row_index: std::cell::OnceCell<Vec<(String, usize)>>,
 }
 
 impl CustomTree {
@@ -125,6 +127,7 @@ impl CustomTree {
     /// new ones; an item the host sent as Expanded starts expanded.
     /// treeView.ts `findCheckboxesUpdated`: unchecked children of a checked parent become checked; those are returned.
     pub fn set_children(&mut self, parent: Option<&str>, dtos: Vec<Value>) -> Vec<String> {
+        self.row_index.take();
         let parent_checked = parent.and_then(|parent| self.items.get(parent)).and_then(TreeItem::checked) == Some(true);
         let mut checked = Vec::new();
         if parent.is_none() {
@@ -157,6 +160,7 @@ impl CustomTree {
     /// `getItemsToRefresh` and `updateTreeItem`: known items take the new properties; the parents whose children
     /// changed (an item's handle changed, or the whole tree for `None`) are returned to fetch again.
     pub fn refresh(&mut self, items: &serde_json::Map<String, Value>) -> Vec<Option<String>> {
+        self.row_index.take();
         let mut refetch = Vec::new();
         let mut checkboxes = Vec::new();
         for (old_handle, dto) in items {
@@ -216,6 +220,10 @@ impl CustomTree {
         self.items.get_mut(&parent).unwrap().dto["checkbox"]["isChecked"] = Value::Bool(all_checked);
         changed.push(parent.clone());
         self.check_parents(&parent, changed);
+    }
+
+    pub fn indexed_rows(&self) -> &[(String, usize)] {
+        self.row_index.get_or_init(|| self.rows().into_iter().map(|(item, depth)| (item.handle.clone(), depth)).collect())
     }
 
     /// The rows the tree draws: each visible item with its depth, children under an expanded parent once fetched.

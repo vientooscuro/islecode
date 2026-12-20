@@ -15,6 +15,7 @@ const destination = (id: string) => ({ type: 'iOSSimulator', id });
 const events = new EventEmitter();
 const calls: string[] = [];
 const destinations: string[] = [];
+const catalystDestination = 'platform=macOS,variant=Mac Catalyst,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64');
 let env: any;
 let api: any;
 let tests: any;
@@ -98,7 +99,7 @@ test('a new choice of Catalyst runs discovery immediately without consulting the
 	ui.resolveSelection = (env: any, opts: any) => resolve(env, { ...opts, pickDestination: async () => ({ type: 'macCatalyst' }) });
 	try {
 		await tests.refreshHandler();
-		expect(destinations).toEqual(['platform=macOS,variant=Mac Catalyst']);
+		expect(destinations).toEqual([catalystDestination]);
 		expect(store.get('rscode.xcode.macDestination').scheme).toBe('Probe');
 	} finally {
 		ui.resolveSelection = resolve;
@@ -133,7 +134,7 @@ test('a deferred simulator refresh cannot start a Catalyst build when the debug 
 	await resumed.promise;
 	await tests.resolveHandler();
 	expect(calls).toEqual(['enumerate']);
-	expect(destinations).toEqual(['platform=macOS,variant=Mac Catalyst']);
+	expect(destinations).toEqual([catalystDestination]);
 });
 
 test('a locked test build is not retried after switching to another destination', async () => {
@@ -187,7 +188,7 @@ test('a busy simulator does not block Catalyst test discovery or transfer its pe
 	enumerate = async () => false;
 	await tests.resolveHandler();
 	expect(calls).toEqual(['enumerate']);
-	expect(destinations).toEqual(['platform=macOS,variant=Mac Catalyst']);
+	expect(destinations).toEqual([catalystDestination]);
 });
 
 test('a refresh after switching to Catalyst discards the old enumeration before build-for-testing', async () => {
@@ -202,7 +203,7 @@ test('a refresh after switching to Catalyst discards the old enumeration before 
 	done.resolve(false);
 	await Promise.all([first, next]);
 	expect(calls).toEqual(['enumerate', 'enumerate']);
-	expect(destinations.at(-1)).toBe('platform=macOS,variant=Mac Catalyst');
+	expect(destinations.at(-1)).toBe(catalystDestination);
 	expect(tests.items.size).toBeGreaterThan(0);
 });
 

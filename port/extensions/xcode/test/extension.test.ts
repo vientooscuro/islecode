@@ -163,3 +163,57 @@ test('xcode keymap only through the setting', () => {
 	expect(keybindings.map((k: any) => k.key)).toEqual(['cmd+r', 'cmd+b', 'cmd+u', 'cmd+.', 'cmd+shift+k']);
 	for (const k of keybindings) expect(k.when).toContain('config.rscode.xcode.keymap == xcode');
 });
+
+test('an absent pinned workspace cannot redirect Build or Clean to the first project', async () => {
+	setPlatform('darwin');
+	state.config['sweetpad.build.xcodeWorkspacePath'] = 'Missing.xcworkspace';
+	state.config['rscode.xcode.tests'] = false;
+	const ctx = context();
+	const exec = require('../lib/exec');
+	const original = exec.capture;
+	const calls: string[] = [];
+	exec.capture = async (command: string) => { calls.push(command); throw new Error('unexpected command'); };
+	try {
+		await require('../extension').activate(ctx);
+		await registered.get('rscode.xcode.clean')!();
+		await registered.get('rscode.xcode.build')!();
+		expect(calls).toEqual([]);
+		expect(state.messages.filter(m => m.includes('xcodeWorkspacePath'))).toHaveLength(2);
+	} finally {
+		exec.capture = original;
+		for (const item of ctx.subscriptions) item?.dispose();
+	}
+});
+
+test('a folder switch disowns old report IDs even while project discovery is blocked', async () => {
+	setPlatform('darwin');
+	state.folders = [{ uri: vscode.Uri.file('/w') }];
+	state.config['rscode.xcode.tests'] = false;
+	const ctx = context();
+	const workspace = vscode.workspace as any;
+	const { findFiles, onDidChangeWorkspaceFolders } = workspace;
+	let change!: () => Promise<void>;
+	workspace.onDidChangeWorkspaceFolders = (callback: typeof change) => {
+		change = callback;
+		return { dispose() {} };
+	};
+	try {
+		const api = await require('../extension').activate(ctx);
+		api.beginSweetPadBuild({ action: 'build', scheme: 'App' }).finish({ code: 0 });
+		const provider = state.treeViews.get('rscode.xcode.reports').treeDataProvider;
+		const entry = provider.getChildren()[0].children[0].item;
+		expect(entry.contextValue).toBe('xcodeReport.succeeded');
+		const next = Promise.withResolvers<any[]>();
+		workspace.findFiles = () => next.promise;
+		state.folders = [{ uri: vscode.Uri.file('/other') }];
+		const pending = change();
+		await registered.get('rscode.xcode.openReport')!(...entry.command.arguments);
+		expect(state.panels).toHaveLength(0);
+		next.reject(new Error('Search interrupted'));
+		await pending;
+		expect(provider.getChildren()[0].children?.length ?? 0).toBe(0);
+	} finally {
+		Object.assign(workspace, { findFiles, onDidChangeWorkspaceFolders });
+		for (const item of ctx.subscriptions) item?.dispose();
+	}
+});

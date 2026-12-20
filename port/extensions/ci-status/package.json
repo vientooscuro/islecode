@@ -1,0 +1,303 @@
+{
+	"name": "ci-status",
+	"displayName": "CI Status",
+	"description": "GitHub Actions runs of the workspace's repository: a status bar item, the runs with their jobs and steps, logs, re-run and cancel, through the GitHub CLI.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:.git"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "CI Status runs git and the GitHub CLI in the workspace folder."
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.ciStatus.refresh",
+				"title": "Refresh",
+				"category": "CI Status",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.ciStatus.showView",
+				"title": "Show Runs",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.showCurrentBranch",
+				"title": "Show Current Branch",
+				"category": "CI Status",
+				"icon": "$(git-branch)"
+			},
+			{
+				"command": "rscode.ciStatus.showWholeRepository",
+				"title": "Show Whole Repository",
+				"category": "CI Status",
+				"icon": "$(repo)"
+			},
+			{
+				"command": "rscode.ciStatus.selectScope",
+				"title": "Select Scope...",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.selectRepository",
+				"title": "Select Repository...",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.signIn",
+				"title": "Sign In with GitHub CLI",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.installGh",
+				"title": "Install GitHub CLI",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.viewLog",
+				"title": "View Log",
+				"category": "CI Status",
+				"icon": "$(output)"
+			},
+			{
+				"command": "rscode.ciStatus.viewFailedLog",
+				"title": "View Failed Steps Log",
+				"category": "CI Status"
+			},
+			{
+				"command": "rscode.ciStatus.openInBrowser",
+				"title": "Open in Browser",
+				"category": "CI Status",
+				"icon": "$(globe)"
+			},
+			{
+				"command": "rscode.ciStatus.rerunFailed",
+				"title": "Re-run Failed Jobs",
+				"category": "CI Status",
+				"icon": "$(debug-rerun)"
+			},
+			{
+				"command": "rscode.ciStatus.cancel",
+				"title": "Cancel Run",
+				"category": "CI Status",
+				"icon": "$(debug-stop)"
+			}
+		],
+		"views": {
+			"scm": [
+				{
+					"id": "rscode.ciStatus.runs",
+					"name": "CI Runs",
+					"when": "rscode.ciStatus.active"
+				}
+			]
+		},
+		"viewsWelcome": [
+			{
+				"view": "rscode.ciStatus.runs",
+				"contents": "GitHub CLI (gh) was not found. CI Status reads workflow runs through it.\n[Install GitHub CLI](command:rscode.ciStatus.installGh)\n[Refresh](command:rscode.ciStatus.refresh)",
+				"when": "rscode.ciStatus.problem == missing"
+			},
+			{
+				"view": "rscode.ciStatus.runs",
+				"contents": "GitHub CLI is not signed in.\n[Sign In](command:rscode.ciStatus.signIn)\n[Refresh](command:rscode.ciStatus.refresh)",
+				"when": "rscode.ciStatus.problem == signedOut"
+			},
+			{
+				"view": "rscode.ciStatus.runs",
+				"contents": "Several remotes of this folder are on GitHub.\n[Select Repository](command:rscode.ciStatus.selectRepository)",
+				"when": "rscode.ciStatus.problem == selectRepository"
+			},
+			{
+				"view": "rscode.ciStatus.runs",
+				"contents": "[Refresh](command:rscode.ciStatus.refresh)",
+				"when": "rscode.ciStatus.problem =~ /^(failed|rateLimited|notFound)$/"
+			}
+		],
+		"menus": {
+			"view/title": [
+				{
+					"command": "rscode.ciStatus.showWholeRepository",
+					"when": "view == rscode.ciStatus.runs && rscode.ciStatus.scope == branch",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.ciStatus.showCurrentBranch",
+					"when": "view == rscode.ciStatus.runs && rscode.ciStatus.scope == repository",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.ciStatus.refresh",
+					"when": "view == rscode.ciStatus.runs",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.ciStatus.selectRepository",
+					"when": "view == rscode.ciStatus.runs",
+					"group": "1_repository"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "rscode.ciStatus.openInBrowser",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run|job)-/",
+					"group": "inline@2"
+				},
+				{
+					"command": "rscode.ciStatus.viewLog",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run|job)-(success|failure|cancelled)$/",
+					"group": "inline@1"
+				},
+				{
+					"command": "rscode.ciStatus.viewLog",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run|job|step)-(success|failure|cancelled)$/",
+					"group": "1_log@1"
+				},
+				{
+					"command": "rscode.ciStatus.viewFailedLog",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run|job)-failure$/",
+					"group": "1_log@2"
+				},
+				{
+					"command": "rscode.ciStatus.openInBrowser",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^(run|job|step)-/",
+					"group": "2_open@1"
+				},
+				{
+					"command": "rscode.ciStatus.rerunFailed",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^run-(failure|cancelled)$/",
+					"group": "3_run@1"
+				},
+				{
+					"command": "rscode.ciStatus.cancel",
+					"when": "view == rscode.ciStatus.runs && viewItem =~ /^run-(inProgress|queued)$/",
+					"group": "3_run@2"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.ciStatus.refresh",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.showView",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.showCurrentBranch",
+					"when": "rscode.ciStatus.active && rscode.ciStatus.scope == repository"
+				},
+				{
+					"command": "rscode.ciStatus.showWholeRepository",
+					"when": "rscode.ciStatus.active && rscode.ciStatus.scope == branch"
+				},
+				{
+					"command": "rscode.ciStatus.selectScope",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.selectRepository",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.signIn",
+					"when": "rscode.ciStatus.active"
+				},
+				{
+					"command": "rscode.ciStatus.installGh",
+					"when": "rscode.ciStatus.problem == missing"
+				},
+				{
+					"command": "rscode.ciStatus.viewLog",
+					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.viewFailedLog",
+					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.openInBrowser",
+					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.rerunFailed",
+					"when": "false"
+				},
+				{
+					"command": "rscode.ciStatus.cancel",
+					"when": "false"
+				}
+			]
+		},
+		"configuration": {
+			"title": "CI Status",
+			"properties": {
+				"rscode.ciStatus.statusBar": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the CI state of the chosen scope in the status bar."
+				},
+				"rscode.ciStatus.pollIntervalInProgress": {
+					"type": "number",
+					"default": 30,
+					"minimum": 10,
+					"description": "Seconds between refreshes while a run is queued or in progress. Refreshes happen only while the window is focused and the CI Runs view or the status bar item shows."
+				},
+				"rscode.ciStatus.pollIntervalIdle": {
+					"type": "number",
+					"default": 120,
+					"minimum": 30,
+					"description": "Seconds between refreshes while no run is queued or in progress."
+				},
+				"rscode.ciStatus.maxRuns": {
+					"type": "number",
+					"default": 20,
+					"minimum": 1,
+					"maximum": 100,
+					"description": "How many of the latest workflow runs the CI Runs view lists."
+				},
+				"rscode.ciStatus.logMaxSizeMB": {
+					"type": "number",
+					"default": 10,
+					"minimum": 1,
+					"maximum": 500,
+					"description": "The most of a log, in MB, a log document shows; a longer one is cut with a note."
+				},
+				"rscode.ciStatus.notifyOnFailure": {
+					"type": "boolean",
+					"default": true,
+					"description": "Notify when a run of the current branch that was in progress fails."
+				},
+				"rscode.ciStatus.enterpriseHosts": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "GitHub Enterprise Server hosts whose remotes CI Status reads, besides github.com. gh must be signed in to each."
+				},
+				"rscode.ciStatus.ghPath": {
+					"type": "string",
+					"default": "",
+					"scope": "machine",
+					"description": "The GitHub CLI program. Empty runs gh from the PATH."
+				}
+			}
+		}
+	}
+}

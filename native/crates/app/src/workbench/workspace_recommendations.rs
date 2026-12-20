@@ -184,9 +184,16 @@ impl Workbench {
         let path = config::service::folder_config_dir(folder).join("extensions.json");
         let created = !path.exists();
         if created {
-            let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long())));
+            let inherited = recommendations::read_folder_config(folder);
+            let mut content = EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long());
+            for (key, ids) in [("recommendations", inherited.recommendations), ("unwantedRecommendations", inherited.unwanted_recommendations)] {
+                if let Some(ids) = ids {
+                    content = replace_ids(&content, key, &ids);
+                }
+            }
+            let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, content));
             if let Err(error) = written {
-                return Outcome::error(crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionsActions#OpenExtensionsFile.failed", "Unable to create 'extensions.json' file inside the '.vscode' folder ({0}).", &[&error.to_string()]));
+                return Outcome::error(format!("writing {}: {error}", path.display()));
             }
         }
         self.open_at_recommendations(path, &[Segment::Key("recommendations".into())], created, window, cx);
@@ -226,7 +233,7 @@ impl Workbench {
             true => (local_folders, workspace.file.clone(), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for add"), "Add extension recommendation to")),
             false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for remove"), "Remove extension recommendation from")),
         };
-        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|(_, path)| (folder_extensions_file(path), &[][..])).collect();
+        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|(_, path)| (config::service::folder_config_dir(path).join("extensions.json"), &[][..])).collect();
         targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
         if targets.is_empty() {
             return;
@@ -284,19 +291,31 @@ impl Workbench {
     }
 }
 
-/// The folder's extensions.json whose `recommendations` count (`.rscode/` wins per key), else where a new one goes.
-fn folder_extensions_file(folder: &Path) -> PathBuf {
-    let has_recommendations = |file: &PathBuf| recommendations::read_json(file).is_some_and(|value| value.get("recommendations").is_some());
-    let mut files = config::service::FOLDER_CONFIG_DIRS.iter().rev().map(|dir| folder.join(dir).join("extensions.json"));
-    files.find(has_recommendations).unwrap_or_else(|| config::service::folder_config_dir(folder).join("extensions.json"))
+fn replace_ids(text: &str, key: &str, ids: &[String]) -> String {
+    let options = FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
+    apply_edits(text, &set_property(text, &[Segment::Key(key.into())], Some(&json!(ids)), &options))
 }
 
 /// `addOrRemoveWorkspaceFolderRecommendation` and `addOrRemoveWorkspaceRecommendation` (`prefix` `extensions`):
 /// adding appends to `recommendations` and drops it from `unwantedRecommendations`; JSONEditingService creates a
 /// missing file.
 fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> std::io::Result<()> {
-    let mut text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
-    let value = recommendations::read_json(file).unwrap_or_default();
+    let mut text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".into(),
+        Err(error) => return Err(error),
+    };
+    let mut value = recommendations::read_json(file).unwrap_or_default();
+    if prefix.is_empty() {
+        let folder = file.parent().and_then(Path::parent).expect("folder config");
+        let inherited = recommendations::read_folder_config(folder);
+        for (key, ids) in [("recommendations", inherited.recommendations), ("unwantedRecommendations", inherited.unwanted_recommendations)] {
+            if let Some(ids) = ids.filter(|_| value.get(key).is_none()) {
+                text = replace_ids(&text, key, &ids);
+                value[key] = json!(ids);
+            }
+        }
+    }
     let config = prefix.iter().fold(&value, |value, key| &value[*key]);
     let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
     let index_in = |key: &str| config[key].as_array().and_then(|ids| ids.iter().position(|entry| entry.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))));

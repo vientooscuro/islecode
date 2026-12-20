@@ -1,0 +1,3 @@
+/Users/dev/src/App/.git
+/Users/dev/src/App/.git
+/Users/dev/src/App

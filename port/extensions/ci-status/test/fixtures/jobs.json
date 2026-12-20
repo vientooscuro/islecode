@@ -1,0 +1,49 @@
+[
+	{
+		"id": 7001,
+		"run_id": 9001,
+		"name": "build (macos)",
+		"status": "completed",
+		"conclusion": "failure",
+		"html_url": "https://github.com/example-org/widgets/actions/runs/9001/job/7001",
+		"started_at": "2026-03-01T16:00:10Z",
+		"completed_at": "2026-03-01T16:07:30Z",
+		"steps": [
+			{
+				"number": 1,
+				"name": "Set up job",
+				"status": "completed",
+				"conclusion": "success",
+				"started_at": "2026-03-01T16:00:10Z",
+				"completed_at": "2026-03-01T16:00:12Z"
+			},
+			{
+				"number": 2,
+				"name": "Run tests",
+				"status": "completed",
+				"conclusion": "failure",
+				"started_at": "2026-03-01T16:00:12Z",
+				"completed_at": "2026-03-01T16:07:28Z"
+			},
+			{
+				"number": 3,
+				"name": "Upload results",
+				"status": "completed",
+				"conclusion": "skipped",
+				"started_at": null,
+				"completed_at": null
+			}
+		]
+	},
+	{
+		"id": 7002,
+		"run_id": 9001,
+		"name": "lint",
+		"status": "completed",
+		"conclusion": "success",
+		"html_url": "https://github.com/example-org/widgets/actions/runs/9001/job/7002",
+		"started_at": "2026-03-01T16:00:10Z",
+		"completed_at": "2026-03-01T16:01:00Z",
+		"steps": []
+	}
+]

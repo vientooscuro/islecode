@@ -32,6 +32,36 @@ function release(sessions, app) {
 	clearTimeout(app.timeout);
 	sessions.delete(app);
 	app.use.dispose();
+	void app.output?.stop();
+}
+
+// activeDebugConsole follows focus, which can move before the final asynchronous read completes.
+async function followOutput(env, app) {
+	const { simulatorTemp, createFiles, OutputTail, notify } = require('./lib/app-output');
+	let files;
+	try {
+		const tmp = await simulatorTemp(app.udid);
+		if (!tmp) return undefined;
+		files = await createFiles(tmp);
+	} catch {
+		return undefined;
+	}
+	let launched;
+	const tail = new OutputTail(files, (stream, lines) => {
+		notify(env.appOutput, { ...launched, stream, source: 'debug' }, lines);
+		if (app.sessionId) {
+			void vscode.commands.executeCommand('_debug.appendSimulatorOutput', app.sessionId, lines.join('\n') + '\n')
+				.then(undefined, error => env.output.appendLine(String(error)));
+		}
+	});
+	return app.output = {
+		files,
+		launched({ udid, bundleId }) {
+			launched = { udid, bundleId };
+		},
+		start: () => tail.start(),
+		stop: () => tail.stop(),
+	};
 }
 
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
@@ -58,6 +88,7 @@ function simulatorSessions(env) {
 				if (app) {
 					clearTimeout(app.timeout);
 					app.sessionId = session.id;
+					app.output?.start();
 					if (app.inspectable && vscode.window.registerWebviewViewProvider) {
 						processSessions.controller(env).started(session);
 					}
@@ -83,7 +114,7 @@ function simulatorSessions(env) {
 	return env.simulators;
 }
 
-async function resolveSimulator(env, folder, chosen, signal, use) {
+async function resolveSimulator(env, folder, chosen, signal, use, launchEnvironment) {
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		vscode.window.showErrorMessage('Debugging a simulator needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 		return undefined;
@@ -98,7 +129,7 @@ async function resolveSimulator(env, folder, chosen, signal, use) {
 		use.select(app.udid.toUpperCase());
 		await use.ready(signal);
 		if (!sessions.has(app)) throw new Error('Cancelled');
-		app.attach = await prepareAttach(env, folder, chosen, signal, app);
+		app.attach = await prepareAttach(env, folder, chosen, signal, app, launchEnvironment);
 		if (signal.aborted || !sessions.has(app)) throw new Error('Cancelled');
 		// A cancelled attach has no termination event.
 		app.timeout = setTimeout(() => release(sessions, app), 60_000).unref();
@@ -109,12 +140,15 @@ async function resolveSimulator(env, folder, chosen, signal, use) {
 	}
 }
 
-async function prepareAttach(env, folder, chosen, signal, app) {
+async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment) {
 	const runner = ui.runner(env, signal);
 	const lines = [];
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
 	env.output.show(true);
+	const output = await followOutput(env, app);
 	return prepareSimulatorSession({
+		output: output?.files,
+		onLaunch: started => output?.launched(started),
 		runner,
 		container: env.container,
 		selection: chosen,
@@ -122,6 +156,7 @@ async function prepareAttach(env, folder, chosen, signal, app) {
 		cwd: folder?.uri.fsPath ?? env.root,
 		derivedDataPath: ui.derivedDataPath(env),
 		diagnostics: require('./diagnostics-commands').current(),
+		launchEnvironment,
 		sourceMap: aliasSourceMap({ roots: sourceRoots(env) }),
 		signal,
 		// Only the tail of the build log is kept: the first error is all the message needs.
@@ -170,7 +205,8 @@ async function resolveDevice(env, folder, chosen, signal) {
 }
 
 // Builds and launches on the chosen simulator, then answers an lldb-dap attach configuration for the paused process;
-// Mac products launch through lldb-dap, and devices hand over to SweetPad.
+// Mac products launch through lldb-dap, and devices hand over to SweetPad. A configuration's `launchEnvironment`
+// (another extension's variables for the app, api.js) applies to a simulator only.
 async function resolve(env, folder, config, token) {
 	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
@@ -182,7 +218,7 @@ async function resolve(env, folder, config, token) {
 	let signal = cancelled.signal;
 	try {
 		return await ui.withProgress(env, 'Xcode: preparing the debug session', async progress => {
-			signal = AbortSignal.any([progress, cancelled.signal]);
+			signal = ui.buildSignal(env, progress, cancelled.signal);
 			const chosen = await ui.resolveSelection(env, { ask: true, overrides: { scheme: config.scheme, configuration: config.configuration, destination: config.destination }, signal });
 			signal.throwIfAborted();
 			if (!chosen || chosen.missing.length > 0) {
@@ -192,9 +228,14 @@ async function resolve(env, folder, config, token) {
 			if (invalid) {
 				throw new Error(invalid);
 			}
-			switch (chooseDebugRoute({ destination: chosen.destination })) {
+			const launchEnvironment = diagnostics.checkLaunchEnvironment(config.launchEnvironment);
+			const route = chooseDebugRoute({ destination: chosen.destination });
+			if (launchEnvironment && route !== 'lldb-dap-simulator') {
+				throw new Error('This debug configuration sets launchEnvironment, which applies to an iOS simulator only. Choose an iOS simulator.');
+			}
+			switch (route) {
 				case 'lldb-dap-simulator': {
-					const result = await resolveSimulator(env, folder, chosen, signal, use);
+					const result = await resolveSimulator(env, folder, chosen, signal, use, launchEnvironment);
 					attached = Boolean(result);
 					return result;
 				}

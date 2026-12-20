@@ -2,6 +2,12 @@
 
 The Testing view, test runs and test coverage: the tests extensions publish, the runs of them, and how the results and coverage reach the views and the editor. This file goes one level under [ARCHITECTURE.md](../ARCHITECTURE.md), section "Extension host bridge", and under [extension-host.md](extension-host.md). Upstream is `src/vs/workbench/contrib/testing` and `src/vs/workbench/api/browser/mainThreadTesting.ts`. The port's own tests are a different subject: [testing.md](testing.md). The decisions per feature are in `port/notes.md`, "Milestone 16: debug and testing".
 
+## Xcode tests
+
+In Islands, open Testing in a trusted local Xcode project and select a scheme and a compatible destination. The Xcode navigator shows the project, test targets, suites and methods from XCTest and Swift Testing. Automatic discovery uses existing build products. Refresh permits a build for testing if enumeration needs it. When Xcode offers multiple test plans, choose the plan for the current selection.
+
+Open a test to reveal its declaration. Use the run action on a row for a single method or subtree. The header action runs visible tests, including the current filter. Rerun Failed Xcode Tests narrows the request to failed methods. Parameterized results belong to their parent method, which is the smallest selectable unit for a rerun. Cancelling a discovery and stopping a running test use separate actions. Use the test explorer switch to see other providers in the same workspace.
+
 ## What is where
 
 Data without a window:

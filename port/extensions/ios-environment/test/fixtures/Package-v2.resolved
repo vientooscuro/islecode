@@ -1,0 +1,33 @@
+{
+  "originHash" : "6ad7eab2f99a2a8707d61c5a1d72aeb7d0a0f41a470263d0d50c3fc3780aac30",
+  "pins" : [
+    {
+      "identity" : "rxswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ReactiveX/RxSwift.git",
+      "state" : {
+        "revision" : "5dd1907d64f0d36f158f61a466bab75067224893",
+        "version" : "6.9.0"
+      }
+    },
+    {
+      "identity" : "swift-log",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-log.git",
+      "state" : {
+        "revision" : "96a2f8a0fa41e9e09af4585e2724c4e825410b91",
+        "version" : "1.6.2"
+      }
+    },
+    {
+      "identity" : "tocropviewcontroller",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/TimOliver/TOCropViewController",
+      "state" : {
+        "branch" : "main",
+        "revision" : "d4ac2a1e0e8d4b1d0e6c6b6d0e5f7a3c8b9d0e1f"
+      }
+    }
+  ],
+  "version" : 3
+}

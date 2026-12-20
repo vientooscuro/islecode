@@ -1,0 +1,280 @@
+{
+	"name": "frame-budget",
+	"displayName": "Frame Budget",
+	"description": "The stage times of each frame of a running app against a per-frame budget, live in the panel, with baselines to compare a change against and a Markdown report.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Debuggers",
+		"Visualization",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:**/project.pbxproj",
+		"workspaceContains:**/contents.xcworkspacedata",
+		"workspaceContains:Package.swift",
+		"onDebugResolve:lldb-dap",
+		"onDebugResolve:sweetpad-lldb",
+		"onDebugResolve:swift",
+		"onDebugResolve:swift-lldb",
+		"onDebugResolve:lldb",
+		"onView:rscode.frameBudget.view"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "Patterns and launch arguments from an untrusted workspace's settings are ignored.",
+			"restrictedConfigurations": [
+				"rscode.frameBudget.patterns",
+				"rscode.frameBudget.launchArguments"
+			]
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.frameBudget.attachSimulator",
+				"title": "Attach to Simulator Signposts...",
+				"category": "Frame Budget",
+				"icon": "$(plug)"
+			},
+			{
+				"command": "rscode.frameBudget.launchOnDevice",
+				"title": "Launch on Device with Console...",
+				"category": "Frame Budget",
+				"icon": "$(device-mobile)"
+			},
+			{
+				"command": "rscode.frameBudget.recordDevice",
+				"title": "Record Device Signposts...",
+				"category": "Frame Budget",
+				"icon": "$(record)"
+			},
+			{
+				"command": "rscode.frameBudget.stop",
+				"title": "Stop",
+				"category": "Frame Budget",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "rscode.frameBudget.importFile",
+				"title": "Import Trace or Log...",
+				"category": "Frame Budget",
+				"icon": "$(folder-opened)"
+			},
+			{
+				"command": "rscode.frameBudget.clear",
+				"title": "Clear",
+				"category": "Frame Budget",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "rscode.frameBudget.saveBaseline",
+				"title": "Save Baseline...",
+				"category": "Frame Budget"
+			},
+			{
+				"command": "rscode.frameBudget.compare",
+				"title": "Compare with Baseline...",
+				"category": "Frame Budget"
+			},
+			{
+				"command": "rscode.frameBudget.clearComparison",
+				"title": "Clear Comparison",
+				"category": "Frame Budget"
+			},
+			{
+				"command": "rscode.frameBudget.exportReport",
+				"title": "Export Report...",
+				"category": "Frame Budget"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.frameBudget.attachSimulator",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.frameBudget.launchOnDevice",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.frameBudget.recordDevice",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.frameBudget.stop",
+					"when": "rscode.frameBudget.running"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.frameBudget.attachSimulator",
+					"when": "view == rscode.frameBudget.view && isMac && !remoteName && !rscode.frameBudget.running",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.frameBudget.launchOnDevice",
+					"when": "view == rscode.frameBudget.view && isMac && !remoteName && !rscode.frameBudget.running",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.frameBudget.recordDevice",
+					"when": "view == rscode.frameBudget.view && isMac && !remoteName && !rscode.frameBudget.running",
+					"group": "navigation@3"
+				},
+				{
+					"command": "rscode.frameBudget.stop",
+					"when": "view == rscode.frameBudget.view && rscode.frameBudget.running",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.frameBudget.importFile",
+					"when": "view == rscode.frameBudget.view",
+					"group": "navigation@4"
+				},
+				{
+					"command": "rscode.frameBudget.clear",
+					"when": "view == rscode.frameBudget.view",
+					"group": "navigation@5"
+				}
+			]
+		},
+		"viewsContainers": {
+			"panel": [
+				{
+					"id": "rscode-frameBudget",
+					"title": "Frame Budget",
+					"icon": "$(pulse)"
+				}
+			]
+		},
+		"views": {
+			"rscode-frameBudget": [
+				{
+					"id": "rscode.frameBudget.view",
+					"name": "Frame Budget",
+					"type": "webview"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Frame Budget",
+			"properties": {
+				"rscode.frameBudget.budgetMs": {
+					"type": "number",
+					"scope": "window",
+					"default": 33.3,
+					"minimum": 1,
+					"maximum": 1000,
+					"markdownDescription": "The time one frame may take, in milliseconds: 33.3 for 30 fps, 16.7 for 60 fps. A frame over it is marked in the chart and counted as over budget."
+				},
+				"rscode.frameBudget.frameStage": {
+					"type": "string",
+					"scope": "window",
+					"default": "",
+					"markdownDescription": "The name of a stage that is the time of the whole frame rather than a part of it. When a frame has it, that is the frame's time, and the other stages are drawn inside it; otherwise the frame's time is the sum of its stages."
+				},
+				"rscode.frameBudget.windowFrames": {
+					"type": "number",
+					"scope": "window",
+					"default": 300,
+					"minimum": 30,
+					"maximum": 10000,
+					"markdownDescription": "The number of frames the chart shows and the statistics, baselines and reports cover. The oldest frame leaves when a new one arrives."
+				},
+				"rscode.frameBudget.patterns": {
+					"type": "array",
+					"scope": "window",
+					"markdownDescription": "How Frame Budget finds stage times in the app's output (a Run, a debug session, a device console, log messages of a simulator and imported logs). Each entry is a JavaScript regular expression `pattern` with named groups: either `stage` (the stage's name) and `ms` (its time), or the groups listed in `stages`, each holding the time of the stage it is named after. A group named `frame`, or the group named by `frame`, holds a frame id that joins the samples of one frame. The first pattern that matches a line gives its samples. Patterns see at most the first 4096 characters of a line.",
+					"items": {
+						"type": "object",
+						"required": [
+							"pattern"
+						],
+						"properties": {
+							"pattern": {
+								"type": "string",
+								"description": "A JavaScript regular expression with the named groups `stage` and `ms`, or with the groups listed in `stages`."
+							},
+							"stages": {
+								"type": "array",
+								"items": {
+									"type": "string"
+								},
+								"description": "Names of named groups that each hold one stage's time, for a line that carries several stages."
+							},
+							"frame": {
+								"type": "string",
+								"description": "The named group that holds a frame id. Without it, a group named `frame` is used when the pattern has one."
+							},
+							"unit": {
+								"type": "string",
+								"enum": [
+									"ms",
+									"us",
+									"s",
+									"ns"
+								],
+								"default": "ms",
+								"description": "The unit of the times the pattern captures."
+							},
+							"flags": {
+								"type": "string",
+								"description": "Regular expression flags, such as `i`. `g` and `y` are ignored."
+							},
+							"label": {
+								"type": "string",
+								"description": "A name for the pattern, shown when it does not compile."
+							}
+						}
+					},
+					"default": [
+						{
+							"label": "Tagged stage time",
+							"pattern": "\\[(?:perf|timing|frame ?budget)\\]\\s*(?:frame[\\s#:=]*(?<frame>\\d+)[\\s,;]*)?(?<stage>[A-Za-z_][\\w.\\-/]*)\\s*[:=]\\s*(?<ms>\\d+(?:[.,]\\d+)?)\\s*ms\\b",
+							"flags": "i"
+						}
+					]
+				},
+				"rscode.frameBudget.signpostSubsystem": {
+					"type": "string",
+					"scope": "window",
+					"default": "",
+					"markdownDescription": "Only os_signpost intervals and log messages of this subsystem, for a simulator stream and an import. Empty: any subsystem."
+				},
+				"rscode.frameBudget.signpostCategory": {
+					"type": "string",
+					"scope": "window",
+					"default": "",
+					"markdownDescription": "Only os_signpost intervals and log messages of this category (`PointsOfInterest` for `.pointsOfInterest`). Empty: any category."
+				},
+				"rscode.frameBudget.signpostNames": {
+					"type": "array",
+					"scope": "window",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"markdownDescription": "The signpost interval names that are stages. Empty: every interval that passes the subsystem and category is a stage, named after its signpost."
+				},
+				"rscode.frameBudget.launchArguments": {
+					"type": "array",
+					"scope": "window",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"markdownDescription": "Arguments Launch on Device with Console passes to the app, such as the switch that turns on its timing output."
+				}
+			}
+		}
+	}
+}

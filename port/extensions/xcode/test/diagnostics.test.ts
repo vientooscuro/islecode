@@ -50,3 +50,15 @@ test('flags go in front of the action', () => {
 	const args = ['a', 'test'];
 	expect(d.withFlags(args, [])).toBe(args);
 });
+
+test('a launch environment from another extension is names to strings, and only one library is inserted', () => {
+	expect(d.checkLaunchEnvironment(undefined)).toBeUndefined();
+	expect(d.checkLaunchEnvironment({ RS_SIMCAM_VIDEO: '/v.mov', _X1: '' })).toEqual({ RS_SIMCAM_VIDEO: '/v.mov', _X1: '' });
+	for (const bad of [null, 'A=1', ['A'], 3]) expect(() => d.checkLaunchEnvironment(bad)).toThrow('must be an object');
+	for (const name of ['lower', '1ST', 'A-B', 'A B', '']) expect(() => d.checkLaunchEnvironment({ [name]: 'x' })).toThrow('is not a variable name');
+	expect(() => d.checkLaunchEnvironment({ A: 1 })).toThrow('value of A must be a string');
+	expect(d.withLaunchEnvironment({ A: '1' }, undefined)).toEqual({ A: '1' });
+	expect(d.withLaunchEnvironment({ A: '1', B: '2' }, { B: '3', DYLD_INSERT_LIBRARIES: '/k.dylib' })).toEqual({ A: '1', B: '3', DYLD_INSERT_LIBRARIES: '/k.dylib' });
+	const checker = d.launchEnvironment({ ...d.fromSettings(read({ mainThreadChecker: true })) });
+	expect(() => d.withLaunchEnvironment(checker, { DYLD_INSERT_LIBRARIES: '/k.dylib' })).toThrow('Main Thread Checker');
+});

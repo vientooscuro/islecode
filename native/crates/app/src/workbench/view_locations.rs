@@ -429,6 +429,9 @@ impl Workbench {
         let Some(view) = self.movable_view(id) else { return false };
         let container = self.view_container(&view);
         match self.container_location(container) {
+            Part::SideBar if container == DEBUG_CONTAINER && self.xcode_breakpoints_page() => {
+                self.top_tool_window_shown() && id == super::debug_view::BREAKPOINTS_VIEW
+            }
             Part::SideBar => self.side_bar_visible_container() == Some(container) && self.view_pane_expanded(pane_container(container), id),
             part => self.is_part_visible(part) && self.active_container_in(part) == Some(container) && (self.views_in(container).len() == 1 || self.view_pane_expanded(pane_container(container), id)),
         }

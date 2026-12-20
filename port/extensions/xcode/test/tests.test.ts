@@ -117,3 +117,83 @@ test('test plans of a scheme', () => {
 	expect(t.parseTestPlans('not json')).toEqual([]);
 	expect(t.showTestPlansArgs(selection)).toEqual(['-project', '/p/Probe.xcodeproj', '-scheme', 'Probe', '-showTestPlans', '-json']);
 });
+
+test('the test navigator keeps nested Swift suites, global tests and their declarations', () => {
+	const global = { kind: 'test', name: 'noSuite()' };
+	const inner = { kind: 'class', name: 'Inner', children: [{ kind: 'test', name: 'check(value:)' }] };
+	const target = { name: 'Tests', children: [{ kind: 'class', name: 'Outer', disabled: true, children: [inner] }, global] };
+	const items = t.flatten(t.parseEnumeration(JSON.stringify({ values: [{ children: [target] }] })));
+	expect(items.map((item: any) => [item.id, item.kind, item.disabled])).toEqual([
+		['Tests', 'target', false],
+		['Tests/Outer', 'class', true],
+		['Tests/Outer/Inner', 'class', true],
+		['Tests/Outer/Inner/check(value:)', 'test', true],
+		['Tests/noSuite()', 'test', false],
+	]);
+	const text = 'import Testing\n@Suite struct Outer {\n  @Suite struct Inner {\n    @Test func check(value: String) {}\n  }\n}\n@Test func noSuite() {}\n';
+	const found = t.locate([{ path: '/p/Tests.swift', text }], items.map((item: any) => item.id));
+	expect(found['Tests/Outer/Inner'].line).toBe(3);
+	expect(found['Tests/Outer/Inner/check(value:)'].line).toBe(4);
+	expect(found['Tests/noSuite()'].line).toBe(7);
+});
+
+test('the test navigator surfaces a failed parameter’s source in the test and argument', () => {
+	const fixtureResult = JSON.parse(fixture('xcresult-tests.json'));
+	const test = fixtureResult.testNodes[0].children[0].children[1].children[1];
+	test.result = test.children[0].result = 'Failed';
+	test.children[0].children = [{ nodeType: 'Failure Message', name: 'Check failed', sourceLocation: { filePath: '/p/Test.swift', lineNumber: 11 } }];
+	const result = t.parseResults(JSON.stringify(fixtureResult)).at(-1);
+	const failure = { text: 'Check failed', file: '/p/Test.swift', line: 11 };
+	expect(result.messages).toEqual([failure]);
+	expect(result.arguments[0].messages).toEqual([failure]);
+});
+
+test('the test navigator opens a repeated test name in the correct suite or Swift extension', () => {
+	const text = [
+		'import Testing',
+		'// @Test func check() {}',
+		'@Suite struct Left {',
+		'  @Suite struct Nested {',
+		'    @Test func check() {}',
+		'  }',
+		'}',
+		'@Suite struct Right {',
+		'  @Suite struct Nested { let title = "}" }',
+		'}',
+		'extension Right.Nested {',
+		'  @Test func check() {}',
+		'}',
+		'@Test func check() {}',
+	].join('\n');
+	const ids = ['Tests/Left/Nested/check()', 'Tests/Right/Nested', 'Tests/Right/Nested/check()', 'Tests/check()'];
+	const locations = t.locate([{ path: '/p/Tests.swift', text }], ids);
+	expect(ids.map(id => locations[id]?.line)).toEqual([5, 9, 12, 14]);
+});
+
+test('the test navigator distinguishes a suite from its namesake target in xcresult', () => {
+	const data = JSON.parse(fixture('xcresult-tests.json'));
+	const bundle = data.testNodes[0].children[0];
+	bundle.name = 'GreeterTests';
+	const failed = bundle.children[0].children[1];
+	const expected = 'GreeterTests/GreeterTests/testFailing()';
+	for (const identifier of ['GreeterTests/testFailing()', expected]) {
+		failed.nodeIdentifier = identifier;
+		const result = t.parseResults(JSON.stringify(data)).find((entry: any) => entry.result === 'failed');
+		expect(result.id).toBe(expected);
+		expect(result.messages[0].line).toBe(15);
+	}
+});
+
+test('the test navigator locates Swift overloads by argument labels', () => {
+	const text = [
+		'import Testing',
+		'@Suite struct Tests {',
+		'  @Test func check(name: String) {}',
+		'  @Test func check(value: Int) {}',
+		'  @Test func check(_ value: Int, named name: String) {}',
+		'}',
+	].join('\n');
+	const ids = ['App/Tests/check(value:)', 'App/Tests/check(name:)', 'App/Tests/check(_:named:)'];
+	const locations = t.locate([{ path: '/p/Tests.swift', text }], ids);
+	expect(ids.map(id => locations[id]?.line)).toEqual([4, 3, 5]);
+});

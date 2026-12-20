@@ -179,12 +179,22 @@ own_index_folder() {
     '\1await require(`./sweetpad-build.js`)(\2,\3,require(`vscode`).workspace.isTrusted);\4'
 }
 
-# Reuse SweetPad's current destination item for Mac and Mac Catalyst selections.
+# Keep the status bar and title bar on the same selection. The build manager also owns the
+# lifecycle of builds initiated in SweetPad, including the build phase of a device launch.
 share_destination() {
-  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  local name='[A-Za-z_$][A-Za-z0-9_$]*' bundle="$1/out/extension.js"
+  local device="($name)\.window\.createStatusBarItem\(\`sweetpad\.destinations\.statusBar\`,$name\.StatusBarAlignment\.Left,0\)"
+  # A cached extension may have just the older two-argument wrapper.
+  if grep -qF '`./sweetpad-destination.js`' "$bundle" && ! grep -qF ',this.destinationsManager)' "$bundle"; then
+    LC_ALL=C sed -E "s#this.item=require\(\`./sweetpad-destination.js\`\)\($name,($device)\)#this.item=\1#" "$bundle" >"$bundle.tmp"
+    mv "$bundle.tmp" "$bundle"
+  fi
   patch_sweetpad "$1" "$2" sweetpad-destination.js \
-    "this\.item=(($name)\.window\.createStatusBarItem\(\`sweetpad\.destinations\.statusBar\`,$name\.StatusBarAlignment\.Left,0\))" \
-    'this.item=require(`./sweetpad-destination.js`)(\2,\1)'
+    "this\.item=($device)" \
+    'this.item=require(`./sweetpad-destination.js`)(\2,\1,this.destinationsManager)'
+  patch_sweetpad "$1" "$2" sweetpad-reports.js \
+    "this\.item=(($name)\.window\.createStatusBarItem\(\`sweetpad\.build\.statusBar\`,$name\.StatusBarAlignment\.Left,0\))" \
+    'this.item=require(`./sweetpad-destination.js`).scheme(\2,\1,this.buildManager,require(`./sweetpad-reports.js`))'
 }
 
 # SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests. Its

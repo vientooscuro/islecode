@@ -29,6 +29,7 @@ function scheme(text: string) {
 
 beforeEach(() => {
 	reset();
+	state.pick = (items: any[]) => items.find(item => item.kind !== vscode.QuickPickItemKind.Separator);
 	const root = mkdtempSync(join(import.meta.dir, '.run-'));
 	const store = new Map<string, unknown>();
 	env = {
@@ -112,7 +113,14 @@ test('Run finds the workspace project scheme after picking and gives explicit se
 	delete state.config['sweetpad.build.scheme'];
 	delete state.config['sweetpad.build.destination'];
 	diagnose({ environment: { TEST: 'override' }, launchArguments: ['-Setting'] });
-	await commands.run(env);
+	const getCommands = vscode.commands.getCommands;
+	vscode.commands.getCommands = async () => ['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select'];
+	try {
+		await commands.run(env);
+	} finally {
+		vscode.commands.getCommands = getCommands;
+	}
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual(['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select']);
 	expect(state.messages).toEqual([]);
 	expect(built()?.args).toContain('-workspace');
 	expect(built()?.args).toContain('-enableUndefinedBehaviorSanitizer');
@@ -225,6 +233,62 @@ test('a failed console reports an error and leaves no reservation or SweetPad fa
 	expect(env.running.size).toBe(0);
 });
 
+test('another extension launches through the Run console with its environment and arguments, and observers see the lines', async () => {
+	const api = require('../api').create(env);
+	const lines: any[] = [];
+	const subscription = api.observeAppOutput((line: any) => lines.push(line));
+	stream = async (args, options) => {
+		if (args[1] !== 'launch') return capture();
+		options.onStdout('dev.example.Probe: 77');
+		options.onStdout('frame 1');
+		return capture();
+	};
+	const started: any[] = [];
+	const result = await api.launchSimulatorApp({ environment: { DYLD_INSERT_LIBRARIES: '/k.dylib', RS_X: 'y' }, args: ['-Extra'], onLaunch: (launch: any) => started.push(launch) });
+	subscription.dispose();
+	expect(result).toEqual({ code: 0 });
+	expect(state.executed).toEqual([]);
+	const launch = launched()!;
+	expect(launch.args).toEqual(['simctl', 'launch', '--console', udid, 'dev.example.Probe', '-Extra']);
+	expect(launch.options.env).toMatchObject({ SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: '/k.dylib', SIMCTL_CHILD_RS_X: 'y', SIMCTL_CHILD_NSUnbufferedIO: 'YES' });
+	expect(started).toEqual([{ udid, bundleId: 'dev.example.Probe' }]);
+	expect(lines.map(line => line.text)).toEqual(['dev.example.Probe: 77', 'frame 1']);
+	expect(log).toContain('frame 1');
+	expect(log.join('\n')).not.toContain('/k.dylib');
+	expect(env.running.size).toBe(0);
+	expect(env.runSimulators.size).toBe(0);
+	expect(env.runSignals.size).toBe(0);
+});
+
+test('a launch for another extension takes its selection, refuses other destinations and a second library, and Stop ends it', async () => {
+	const api = require('../api').create(env);
+	const selection = { scheme: 'Probe', configuration: 'Debug', destination: { type: 'iOSSimulator', id: 'iossimulator-' + udid, name: 'Phone' } };
+	await expect(api.launchSimulatorApp({ selection: { ...selection, destination: { type: 'iOSDevice', id: 'D' } }, environment: {} })).rejects.toThrow('An iOS simulator is needed');
+	await expect(api.launchSimulatorApp({ selection, environment: { 'bad name': 'x' } })).rejects.toThrow('is not a variable name');
+	diagnose({ mainThreadChecker: true });
+	await expect(api.launchSimulatorApp({ selection, environment: { DYLD_INSERT_LIBRARIES: '/k.dylib' } })).rejects.toThrow('Main Thread Checker');
+	expect(built()).toBeUndefined();
+	diagnose({ mainThreadChecker: false });
+	stream = async (args, options) => {
+		if (args[1] !== 'launch') return capture();
+		expect(args.slice(3, 5)).toEqual([udid, 'dev.example.Probe']);
+		await commands.stop(env);
+		expect(options.signal.aborted).toBe(true);
+		return { aborted: true, code: null };
+	};
+	expect(await api.launchSimulatorApp({ selection, environment: { RS_X: 'y' } })).toEqual({ aborted: true });
+	expect(state.messages).toEqual([]);
+	expect(env.runSimulators.size).toBe(0);
+	const caller = new AbortController();
+	stream = async (args, options) => {
+		if (args[1] !== 'launch') return capture();
+		caller.abort();
+		expect(options.signal.aborted).toBe(true);
+		return { aborted: true, code: null };
+	};
+	expect(await api.launchSimulatorApp({ selection, environment: {}, signal: caller.signal })).toEqual({ aborted: true });
+});
+
 test('Choose Destination skips mobile discovery when only the Mac can run the scheme', async () => {
 	const previous = exec.capture;
 	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
@@ -268,11 +332,13 @@ test('cancelling a device choice keeps Catalyst and a confirmed simulator goes t
 		vscode.window.showQuickPick = async () => undefined;
 		await commands.chooseDestination(env);
 		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
-		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.destination?.type === 'iOSSimulator');
+		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.label.endsWith('rscode-xcode-dev'));
 		await commands.chooseDestination(env);
 		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
 		vscode.commands.getCommands = async () => ['sweetpad.destinations.select'];
-		vscode.commands.executeCommand = async (_: string, arg: any) => { selected = arg.destination; };
+		vscode.commands.executeCommand = async (id: string, arg: any) => {
+			if (id === 'sweetpad.destinations.select') selected = arg.destination;
+		};
 		await commands.chooseDestination(env);
 		expect(selected.type).toBe('iOSSimulator');
 		expect(selected.id).toMatch(/^iossimulator-/);
@@ -295,7 +361,7 @@ test('Run on Mac passes arguments directly to the executable, keeps private opti
 	exec.run = async (file: string, args: string[], options: any) => {
 		ran.push(file);
 		if (args.includes('build')) {
-			expect(args).toContain('platform=macOS');
+			expect(args).toContain('platform=macOS,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64'));
 			return capture();
 		}
 		expect(args).toEqual(['--region', 'Private Region']);
@@ -317,7 +383,8 @@ test('a Catalyst build and clean select the variant without handing it to SweetP
 	await commands.build(env);
 	await commands.clean(env);
 	expect(state.messages).toEqual([]);
-	expect(calls.filter(c => c.args.includes('platform=macOS,variant=Mac Catalyst')).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
+	const destination = 'platform=macOS,variant=Mac Catalyst,arch=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64');
+	expect(calls.filter(c => c.args.includes(destination)).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
 	expect(state.executed).toEqual([]);
 });
 

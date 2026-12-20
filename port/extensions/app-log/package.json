@@ -1,0 +1,212 @@
+{
+	"name": "app-log",
+	"displayName": "App Log",
+	"description": "The console of the app you run or debug, with analytics and other events grouped, counted and filtered by name.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Debuggers",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:**/project.pbxproj",
+		"workspaceContains:**/contents.xcworkspacedata",
+		"workspaceContains:Package.swift",
+		"onDebugResolve:lldb-dap",
+		"onDebugResolve:sweetpad-lldb",
+		"onDebugResolve:swift",
+		"onDebugResolve:swift-lldb",
+		"onDebugResolve:lldb",
+		"onView:rscode.appLog.view",
+		"onCommand:rscode.appLog.attachSimulator"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "Event patterns from an untrusted workspace's settings are ignored.",
+			"restrictedConfigurations": [
+				"rscode.appLog.eventPatterns"
+			]
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.appLog.attachSimulator",
+				"title": "Attach to Simulator Log Stream...",
+				"category": "App Log",
+				"icon": "$(plug)"
+			},
+			{
+				"command": "rscode.appLog.stopStream",
+				"title": "Stop Simulator Log Stream",
+				"category": "App Log",
+				"icon": "$(debug-disconnect)"
+			},
+			{
+				"command": "rscode.appLog.clear",
+				"title": "Clear",
+				"category": "App Log",
+				"icon": "$(clear-all)"
+			},
+			{
+				"command": "rscode.appLog.captureRun",
+				"title": "Capture Run Output",
+				"category": "App Log",
+				"icon": "$(record)"
+			},
+			{
+				"command": "rscode.appLog.stopCaptureRun",
+				"title": "Leave Run Output to SweetPad",
+				"category": "App Log",
+				"icon": "$(terminal)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.appLog.attachSimulator",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.appLog.stopStream",
+					"when": "rscode.appLog.streaming"
+				},
+				{
+					"command": "rscode.appLog.captureRun",
+					"when": "isMac && !rscode.appLog.capturingRun"
+				},
+				{
+					"command": "rscode.appLog.stopCaptureRun",
+					"when": "isMac && rscode.appLog.capturingRun"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.appLog.attachSimulator",
+					"when": "view == rscode.appLog.view && isMac && !remoteName && !rscode.appLog.streaming",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.appLog.stopStream",
+					"when": "view == rscode.appLog.view && rscode.appLog.streaming",
+					"group": "navigation@1"
+				},
+				{
+					"command": "rscode.appLog.clear",
+					"when": "view == rscode.appLog.view",
+					"group": "navigation@2"
+				},
+				{
+					"command": "rscode.appLog.captureRun",
+					"when": "view == rscode.appLog.view && isMac && !rscode.appLog.capturingRun",
+					"group": "navigation@0"
+				},
+				{
+					"command": "rscode.appLog.stopCaptureRun",
+					"when": "view == rscode.appLog.view && isMac && rscode.appLog.capturingRun",
+					"group": "navigation@0"
+				}
+			]
+		},
+		"viewsContainers": {
+			"panel": [
+				{
+					"id": "rscode-appLog",
+					"title": "App Log",
+					"icon": "$(list-filter)"
+				}
+			]
+		},
+		"views": {
+			"rscode-appLog": [
+				{
+					"id": "rscode.appLog.view",
+					"name": "App Log",
+					"type": "webview"
+				}
+			]
+		},
+		"configuration": {
+			"title": "App Log",
+			"properties": {
+				"rscode.appLog.eventPatterns": {
+					"type": "array",
+					"scope": "window",
+					"markdownDescription": "How App Log recognizes an event line. Each entry is a JavaScript regular expression `pattern` with a named group `event` (the event name) and an optional named group `params`. The first pattern that matches a line names its event; a line no pattern matches is one of the Other Lines. An optional `continuation` takes the lines that follow an event line from the same source, while they match it, into that event (its parameters printed on their own lines, for example), so they are counted, filtered, copied and saved with it.",
+					"items": {
+						"type": "object",
+						"required": [
+							"pattern"
+						],
+						"properties": {
+							"pattern": {
+								"type": "string",
+								"description": "A JavaScript regular expression with a named group `event`, and optionally `params`."
+							},
+							"flags": {
+								"type": "string",
+								"description": "Regular expression flags, such as `i` or `s`. `g` and `y` are ignored."
+							},
+							"label": {
+								"type": "string",
+								"description": "A name for the pattern, shown when it does not compile."
+							},
+							"continuation": {
+								"type": "string",
+								"description": "A JavaScript regular expression for the lines after an event line that belong to it, such as its JSON parameters. Matching lines from the same source join the event until a line does not match. It uses the pattern's flags."
+							}
+						}
+					},
+					"default": [
+						{
+							"label": "Bracketed tag",
+							"pattern": "\\[(?:analytics|events?|track(?:ing)?)\\]\\s*:?\\s*(?<event>[A-Za-z0-9_.:/-]+)\\s*:?\\s*(?<params>.*)$",
+							"flags": "is"
+						},
+						{
+							"label": "Event prefix",
+							"pattern": "\\b(?:analytics|tracking|tracked)\\s+event\\s*[:=]\\s*\"?(?<event>[A-Za-z0-9_.:/-]+)\"?\\s*(?<params>.*)$",
+							"flags": "is"
+						},
+						{
+							"label": "Firebase Analytics debug log",
+							"pattern": "Logging event: origin, name, params: [^,]*, (?<event>[^,\\s]+), (?<params>.*)$",
+							"flags": "s"
+						},
+						{
+							"label": "JSON with an event key",
+							"pattern": "(?<params>\\{(?=.*?\"(?:event|eventName|event_name)\"\\s*:\\s*\"(?<event>[^\"\\\\\\n\\r]{1,200})\").*\\})\\s*$",
+							"flags": "s"
+						},
+						{
+							"label": "JSON with a name key",
+							"pattern": "(?<params>\\{(?=.*?\"name\"\\s*:\\s*\"(?<event>[^\"\\\\\\n\\r]{1,200})\").*\\})\\s*$",
+							"flags": "s"
+						}
+					]
+				},
+				"rscode.appLog.maxLines": {
+					"type": "number",
+					"scope": "window",
+					"default": 20000,
+					"minimum": 1000,
+					"maximum": 500000,
+					"description": "The number of lines App Log keeps. The oldest line goes when a new one arrives."
+				},
+				"rscode.appLog.captureRun": {
+					"type": "boolean",
+					"scope": "window",
+					"default": false,
+					"markdownDescription": "Run an app on an iOS simulator through the Xcode extension's own launch (`simctl launch --console`) instead of SweetPad's terminal, so that what it prints reaches App Log and the Xcode output. Debugging always captures the output; a device and a destination not chosen yet always stay with SweetPad."
+				}
+			}
+		}
+	}
+}

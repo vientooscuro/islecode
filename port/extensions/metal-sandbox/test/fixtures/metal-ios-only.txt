@@ -1,0 +1,15 @@
+In module 'metal_stdlib' imported from /var/folders/xy/T//sandbox/i.metal:1:
+In module 'metal_imageblocks' imported from /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.XaqiaA/Metal.xctoolchain/usr/metal/32023/lib/clang/32023/include/metal/metal_stdlib:80:
+/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.XaqiaA/Metal.xctoolchain/usr/metal/32023/lib/clang/32023/include/metal/metal_imageblocks:60:1: error: implicit instantiation of undefined template 'metal::imageblock_layout<int>'
+using imageblock_layout_t = typename imageblock_layout<T>::type;
+^
+/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.XaqiaA/Metal.xctoolchain/usr/metal/32023/lib/clang/32023/include/metal/metal_imageblocks:176:34: note: in instantiation of template type alias 'imageblock_layout_t' requested here
+template <typename T, typename = imageblock_layout_t<T>, typename = void>
+                                 ^
+/var/folders/xy/T//sandbox/i.metal:6:40: note: in instantiation of default argument for 'imageblock<int>' required here
+fragment half4 f(half4 c [[color(0)]], imageblock<int> ib) { return c; }
+                                       ^~~~~~~~~~~~~~~
+/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-v27.2.47.0.XaqiaA/Metal.xctoolchain/usr/metal/32023/lib/clang/32023/include/metal/metal_imageblocks:47:8: note: template is declared here
+struct imageblock_layout;
+       ^
+1 error generated.

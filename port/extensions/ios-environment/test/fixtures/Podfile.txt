@@ -1,0 +1,7 @@
+platform :ios, '15.0'
+use_frameworks!
+
+target 'App' do
+  pod 'Alamofire', '~> 5.9'
+  pod 'SnapKit'
+end

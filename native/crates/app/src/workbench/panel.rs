@@ -249,6 +249,7 @@ impl Workbench {
             self.restore_git_grid(cx);
         }
         if part == Part::SideBar {
+            self.xcode_navigation.breakpoints = false;
             self.side_bar_view = super::view_locations::side_bar_view_of(id);
             self.set_part_hidden(Part::SideBar, false, cx);
             return self.editors_changed(cx);

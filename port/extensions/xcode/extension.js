@@ -20,11 +20,26 @@ function createEnvironment(context) {
 			return output;
 		},
 		get root() {
-			return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			const folders = vscode.workspace.workspaceFolders;
+			const file = this.container?.path;
+			let best;
+			for (const { uri } of folders ?? []) {
+				if (file?.startsWith(uri.fsPath + '/') && (!best || best.length < uri.fsPath.length)) best = uri.fsPath;
+			}
+			return best ?? folders?.[0]?.uri.fsPath;
 		},
 		get container() {
 			const configured = vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath');
-			return preferred(this.containers, typeof configured === 'string' ? configured : undefined, this.root ?? '/');
+			if (typeof configured === 'string' && configured) {
+				for (const { uri } of vscode.workspace.workspaceFolders ?? []) {
+					const path = require('node:path').resolve(uri.fsPath, configured);
+					const container = this.containers.find(item => item.path === path);
+					if (container) return container;
+				}
+				// An explicit workspace must not fall through to an unrelated project.
+				return undefined;
+			}
+			return preferred(this.containers, this.sweetpadWorkspace, '/');
 		},
 	};
 }
@@ -50,6 +65,8 @@ async function refresh(env) {
 		env.refreshTree();
 	}
 	env.destinationChanged?.fire();
+	if (env.registered) require('./ui').refreshToolbar(env);
+	env.refreshReports?.();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
 }
 
@@ -94,7 +111,12 @@ exports.activate = async context => {
 	// SweetPad and the debugger can activate us before the first project exists.
 	context.subscriptions.push(
 		watchProjects(env),
-		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			// A failed or pending search must never leave the previous workspace's reports actionable.
+			env.containers = [];
+			env.refreshReports?.();
+			return refresh(env).catch(error => env.output.appendLine(error.message));
+		}),
 		{ dispose: () => stopAll(env) },
 	);
 	await refresh(env);
@@ -103,6 +125,8 @@ exports.activate = async context => {
 
 function registerProject(env) {
 	const { context } = env;
+	env.destinationChanged ??= new vscode.EventEmitter();
+	context.subscriptions.push(env.destinationChanged);
 	for (const name of COMMANDS) {
 		// The modules load on first use.
 		context.subscriptions.push(vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => require('./commands')[name](env, ...args)));
@@ -115,6 +139,7 @@ function registerProject(env) {
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
 		require('./ui').watchDestination(env),
 		...require('./testing').register(env),
+		...require('./reports').register(env),
 		...require('./diagnostics-commands').register(env),
 		...require('./distribution').register(env),
 		...require('./tree').register(env),

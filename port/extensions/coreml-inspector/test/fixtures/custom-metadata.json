@@ -1,0 +1,73 @@
+[
+  {
+    "metadataOutputVersion" : "3.0",
+    "userDefinedMetadata" : {
+      "origin" : "generated"
+    },
+    "availability" : {
+      "macOS" : "10.15",
+      "tvOS" : "13.0",
+      "visionOS" : "1.0",
+      "watchOS" : "6.0",
+      "iOS" : "13.0",
+      "macCatalyst" : "13.0"
+    },
+    "inputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 4)",
+        "shortDescription" : "",
+        "shape" : "[4]",
+        "name" : "x",
+        "type" : "MultiArray"
+      }
+    ],
+    "outputSchema" : [
+      {
+        "hasShapeFlexibility" : "0",
+        "isOptional" : "0",
+        "dataType" : "Float32",
+        "formattedType" : "MultiArray (Float32 4)",
+        "shortDescription" : "",
+        "shape" : "[4]",
+        "name" : "y",
+        "type" : "MultiArray"
+      }
+    ],
+    "modelParameters" : [
+
+    ],
+    "dependencies" : [
+      {
+        "className" : "MyCustomLayer",
+        "layerDescription" : ""
+      }
+    ],
+    "neuralNetworkLayerTypeHistogram" : {
+      "Custom" : 1
+    },
+    "method" : "predict",
+    "version" : "1.0",
+    "isUpdatable" : "0",
+    "customLayers" : [
+      {
+        "className" : "MyCustomLayer",
+        "description" : ""
+      }
+    ],
+    "specificationVersion" : 4,
+    "stateSchema" : [
+
+    ],
+    "computePrecision" : "Float16",
+    "shortDescription" : "ReLU",
+    "license" : "MIT",
+    "generatedClassName" : "Custom",
+    "author" : "Tests",
+    "modelType" : {
+      "name" : "MLModelType_neuralNetwork"
+    }
+  }
+]

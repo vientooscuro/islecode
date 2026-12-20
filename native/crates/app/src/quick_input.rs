@@ -15,6 +15,13 @@ use crate::input_box::InputBox;
 use crate::keybindings::Chord;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum XcodePicker {
+    Scheme,
+    Destination,
+    Target,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     QuickPick,
     InputBox,
@@ -200,6 +207,7 @@ type ItemId = (u64, usize);
 pub struct QuickInput {
     pub id: i64,
     pub kind: Kind,
+    pub xcode_picker: Option<XcodePicker>,
     pub visible: bool,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -271,6 +279,7 @@ impl QuickInput {
         QuickInput {
             id,
             kind,
+            xcode_picker: None,
             visible: false,
             title: None,
             description: None,
