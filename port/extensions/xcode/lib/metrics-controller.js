@@ -127,7 +127,10 @@ function register(env) {
 		const entry = { session, info: { id: ++nextId, pid, name }, samples: [], status: 'waiting' };
 		sessions.set(session.id, entry);
 		if (sessions.size === 1) void vscode.commands.executeCommand('setContext', CONTEXT, true);
-		select(entry);
+		// A second attach can start while the first session is still focused on a breakpoint.
+		const focused = sessions.get(vscode.debug.activeDebugSession?.id);
+		if (focused && focused !== entry && selected) update();
+		else select(entry);
 	}
 
 	function ended(sessionId) {

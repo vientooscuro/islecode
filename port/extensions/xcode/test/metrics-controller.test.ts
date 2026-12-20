@@ -240,3 +240,19 @@ test('remote and untrusted attaches stay out of the process list, revoked trust 
 	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
 	expect(pane.posted.at(-1).sessions).toHaveLength(0);
 });
+
+test('a second simulator keeps reporting the focused process until debug focus changes', async () => {
+	const first = await launch('one');
+	replace(vscode.debug, 'activeDebugSession', first);
+	const pane = attach();
+	const selected = pane.posted.at(-1).selected;
+	const next = await launch('two');
+	expect(pane.posted.at(-1).sessions).toHaveLength(2);
+	expect(pane.posted.at(-1).selected).toBe(selected);
+	expect(monitors).toHaveLength(1);
+	expect(monitors[0].dispose).not.toHaveBeenCalled();
+	active.emit(next);
+	expect(monitors.at(-1).pid).toBe(42);
+	end.emit(next);
+	expect(monitors.at(-1).pid).toBe(41);
+});
