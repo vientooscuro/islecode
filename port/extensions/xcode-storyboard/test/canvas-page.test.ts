@@ -746,3 +746,36 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('XIB library puts the window at the top level and keeps existing roots separate', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-nib-'));
+	try {
+		const doc = join(folder, 'Views.xib');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+		writeFileSync(doc, source.replace('</objects>', `<viewController keyboardType="on" id="vc" userLabel="Account">
+			<view key="view" id="profile"><rect key="frame" width="320" height="540"/>
+				<subviews><label text="Profile" id="title"><rect key="frame" x="14" y="10" width="100" height="32"/></label></subviews>
+			</view></viewController></objects>`));
+		const file = await build(doc, folder, 'light', { pick: 'Account' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	document.querySelector('.add-object').click();
+	const tabs = document.querySelectorAll('.library-scope button');
+	const nested = tabs[0].getAttribute('aria-selected');
+	tabs[1].click();
+	const search = document.querySelector('[aria-label="Search Library"]');
+	search.value = 'UIWindow';
+	search.dispatchEvent(new Event('input'));
+	search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	const screens = [...document.querySelectorAll('.cv-screen')];
+	const [a, b] = screens.map(s => s.getBoundingClientRect());
+	const shown = screens[1].textContent.includes('Profile') && Boolean(screens[1].querySelector('.cv-keyboard'));
+	document.title = JSON.stringify([nested, a.right < b.left, shown, window.__sent.find(m => m.type.startsWith('add'))]);
+}, 730));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1290,862', '--virtual-time-budget=1600', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['true', true, true, { type: 'addTopLevel', kind: 'window' }]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

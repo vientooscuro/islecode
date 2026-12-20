@@ -81,6 +81,10 @@ function createSession(host) {
 	}
 
 	const meta = () => ({ kind: doc.kind, platform: doc.platform, launchScreen: doc.launchScreen,
+		rootTypes: doc.supported && doc.kind === 'xib' ? structure.topLevelKinds(doc).map(kind => ({
+			kind, group: /[Cc]ontroller$/.test(kind) ? 'Controllers' : kind === 'customObject' ? 'Objects' : 'Views',
+			label: labelOf(kind), cls: uikitName(kind), topLevel: true,
+		})) : undefined,
 		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.sceneKinds(doc).map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],
 		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: [...new Set(doc.resources.images.filter(i => attr(i.el, 'catalog') !== 'system').map(i => i.name))], colors: doc.resources.colors.map(c => c.name) } });
 
@@ -331,6 +335,7 @@ function createSession(host) {
 	const made = {
 		changeTableMode: m => structure.changeTableMode(doc, m.id, m.mode),
 		addScene: m => structure.addScene(doc, m.kind),
+		addTopLevel: m => structure.addTopLevel(doc, m.kind),
 		addObject: m => structure.addObject(doc, m.parent, m.kind, { x: m.x, y: m.y }),
 		embedInNavigation: m => structure.embedInNavigation(doc, m.id),
 	};

@@ -3,9 +3,21 @@
 globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h }, pane) {
 	const button = h('button', { class: 'add-object', 'aria-label': 'Add Object', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', text: '+  Add Object' });
 	const search = h('input', { type: 'search', placeholder: 'Search objects and scenes', 'aria-label': 'Search Library' });
-	const list = h('div', { class: 'library-items' });
+	let topLevel = false;
+	const scope = h('div', { class: 'library-scope', role: 'tablist', 'aria-label': 'Add To' });
+	const list = h('div', { class: 'library-items', role: 'tabpanel', id: 'library-items' });
+	for (const [index, title] of ['Selection', 'Top Level'].entries()) {
+		const change = () => { topLevel = index === 1; fill(); search.focus(); };
+		scope.append(h('button', { id: 'library-scope-' + index, role: 'tab', text: title, 'aria-controls': 'library-items', onclick: change, onkeydown: event => {
+			if (['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+				event.preventDefault();
+				scope.children[1 - index].click();
+				scope.children[1 - index].focus();
+			}
+		} }));
+	}
 	const hint = h('div', { class: 'library-hint' });
-	const panel = document.body.appendChild(h('div', { class: 'library', hidden: true, role: 'dialog', 'aria-label': 'Object Library' }, search, list, hint));
+	const panel = document.body.appendChild(h('div', { class: 'library', hidden: true, role: 'dialog', 'aria-label': 'Object Library' }, scope, search, list, hint));
 	const ghost = document.body.appendChild(h('div', { class: 'drag-object', hidden: true }));
 	let drag;
 
@@ -16,16 +28,31 @@ globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h },
 	}
 	function add(item, point) {
 		close();
+		if (item.topLevel) return send({ type: 'addTopLevel', kind: item.kind });
 		send(item.group === 'Scenes' ? { type: 'addScene', kind: item.kind } : { type: 'addObject', parent: item.parent, kind: item.kind, ...point });
 	}
 	function fill() {
 		const term = search.value.toLowerCase().replace(/\s/g, '');
 		const groups = new Map();
-		for (const item of [...(state.inspect?.library ?? []), ...(state.meta?.sceneTypes ?? [])]) {
+		const roots = state.meta?.rootTypes;
+		const selection = state.inspect?.library ?? [];
+		scope.hidden = !roots?.length;
+		topLevel = !scope.hidden && (!selection.length || topLevel);
+		scope.firstElementChild.disabled = !selection.length;
+		for (const [index, tab] of Array.from(scope.children).entries()) {
+			const active = topLevel === (index === 1);
+			tab.setAttribute('aria-selected', String(active));
+			tab.tabIndex = active ? 0 : -1;
+		}
+		search.placeholder = roots ? 'Search objects' : 'Search objects and scenes';
+		list.setAttribute('role', roots?.length ? 'tabpanel' : 'group');
+		if (roots?.length) list.setAttribute('aria-labelledby', 'library-scope-' + Number(topLevel));
+		else list.removeAttribute('aria-labelledby');
+		for (const item of topLevel ? roots : [...selection, ...(state.meta?.sceneTypes ?? [])]) {
 			if (![item.cls, item.label, item.group].some(label => label.toLowerCase().replace(/\s/g, '').includes(term))) continue;
 			const group = item.group;
 			if (!groups.has(group)) groups.set(group, []);
-			const kind = group === 'Scenes' ? 'controller' : group === 'Views' ? 'view' : 'item';
+			const kind = group === 'Scenes' || group === 'Controllers' ? 'controller' : group === 'Views' ? 'view' : 'item';
 			const row = h('button', { class: 'quiet', 'data-kind': item.kind, onclick: () => add(item) },
 				badge({ node: { kind, tag: item.kind } }), h('span', { text: item.label }), h('small', { text: item.cls, title: item.cls }));
 			if (item.container) row.addEventListener('pointerdown', event => {
@@ -36,10 +63,10 @@ globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h },
 			groups.get(group).push(row);
 		}
 		list.replaceChildren();
-		for (const group of ['Items', 'Views', 'Gestures', 'Scenes']) {
+		for (const group of ['Items', 'Views', 'Gestures', 'Scenes', 'Objects', 'Controllers']) {
 			if (groups.has(group)) list.append(h('h3', { text: group }), ...groups.get(group));
 		}
-		hint.textContent = !groups.size ? 'No matching objects for this selection.' : groups.has('Views') ? 'Click to add or drag a view onto the canvas.' : 'Choose an item to add it.';
+		hint.textContent = !groups.size ? 'No matching objects for this selection.' : topLevel ? 'Add an independent object to this XIB.' : groups.has('Views') ? 'Click to add or drag a view onto the canvas.' : 'Choose an item to add it.';
 	}
 	function position() {
 		if (panel.hidden) return;
@@ -51,6 +78,7 @@ globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h },
 	button.onclick = () => {
 		if (!panel.hidden) return close();
 		search.value = '';
+		topLevel = false;
 		fill();
 		panel.hidden = false;
 		button.setAttribute('aria-expanded', 'true');
@@ -106,7 +134,7 @@ globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h },
 	document.addEventListener('keydown', event => { if (event.key === 'Escape') finish(); });
 	window.addEventListener('blur', finish);
 	return { button, refresh() {
-		button.disabled = !state.inspect?.library?.length && !state.meta?.sceneTypes?.length;
+		button.disabled = !state.inspect?.library?.length && !state.meta?.sceneTypes?.length && !state.meta?.rootTypes?.length;
 		if (!panel.hidden) fill();
 	} };
 };

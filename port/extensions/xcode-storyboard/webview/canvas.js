@@ -911,6 +911,7 @@
 				landscape = device?.orientation === 'landscape';
 				dark = ['light', 'dark'].includes(device?.appearance) ? device.appearance === 'dark' : document.body.classList.contains('vscode-dark');
 				appearance.textContent = dark ? 'Dark' : 'Light';
+				library.refresh();
 				deviceTraits();
 			},
 			update() {

@@ -658,3 +658,24 @@ test('XIB roots keep their own canvas centers and expose shared nonvisual object
 	expect(scenes[0]).toMatchObject({ initial: false, canvas: { x: -30, y: 70 }, title: 'Account' });
 	expect(scenes[1]).toMatchObject({ title: 'Result', bars: { top: { mode: 'navigationBar' } } });
 });
+
+test('add a new window without a selection and edit its launch behavior in the same XIB', async () => {
+	const { session, posted, text, errors } = setup(`<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" targetRuntime="iOS.CocoaTouch"><objects>
+		<placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+	</objects></document>`);
+	await session.onMessage({ type: 'ready' });
+	expect(posted[0].rootTypes).toContainEqual(expect.objectContaining({ kind: 'window', cls: 'UIWindow' }));
+	await session.onMessage({ type: 'addTopLevel', kind: 'window' });
+	const id = posted.find(message => message.type === 'focus')?.id;
+	expect(id).toBeTruthy();
+	await session.onMessage({ type: 'setField', id, field: 'visibleAtLaunch', value: true });
+	expect(text()).toContain('visibleAtLaunch="YES"');
+	await session.onMessage({ type: 'addTopLevel', kind: 'customObject' });
+	expect(posted.filter(m => m.type === 'focus').at(-1).id).not.toBe(id);
+	expect(text()).toContain('<customObject');
+	expect(errors).toEqual([]);
+	const story = setup();
+	await story.session.onMessage({ type: 'ready' });
+	await story.session.onMessage({ type: 'addTopLevel', kind: 'window' });
+	expect(story.text()).toBe(fixture);
+});

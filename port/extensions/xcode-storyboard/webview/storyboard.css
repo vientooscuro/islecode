@@ -238,7 +238,9 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 	box-shadow: 0 6px 28px #0002, 0 2px 6px #0001;
 }
 .library { display: flex; flex-direction: column; gap: 7px; width: min(362px, calc(100vw - 16px)); height: 448px; padding: 10px; }
-.library input { flex: none; }
+.library input, .library-scope { flex: none; }
+.library-scope[hidden] { display: none; }
+.library-scope button { flex: 1; }
 .library-items { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .library-items h3 { color: var(--muted); font-weight: 600; font-size: var(--small); margin: 8px 6px 3px; }
 .library-items button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; padding: 5px; min-height: 30px; }

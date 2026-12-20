@@ -8,6 +8,7 @@ const FIELD = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
 const MAX_TEXT = 100000;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isLibraryKind = value => typeof value === 'string' && /^[A-Za-z]{1,40}$/.test(value);
 const isId = value => typeof value === 'string' && ID.test(value);
 const isIndex = value => Number.isInteger(value) && value >= 0 && value < 100000;
 function isBarSelection(value, clean) {
@@ -81,7 +82,8 @@ const SHAPES = {
 	setInitial: { id: isId, initial: optional(value => typeof value === 'boolean') },
 	changeTableMode: { id: isId, mode: value => value === 'static' || value === 'prototypes' },
 	addScene: { kind: value => SCENE_KINDS.includes(value) },
-	addObject: { parent: isId, kind: value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value), x: optional(isNumber), y: optional(isNumber) },
+	addTopLevel: { kind: isLibraryKind },
+	addObject: { parent: isId, kind: isLibraryKind, x: optional(isNumber), y: optional(isNumber) },
 	deleteObject: { id: isId },
 	duplicate: { id: isId },
 	reorder: { id: isId, direction: value => ['forward', 'backward', 'front', 'back'].includes(value) },
