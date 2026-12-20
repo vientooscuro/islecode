@@ -391,6 +391,8 @@ test('a device PID is looked up on its paired iPhone only and stays distinct fro
 	expect(monitors.length).toBe(0);
 	phone.mock.calls[0][0].onSample({ time: 110, powerScore: 28, cpuPercent: 16, started: 'private clock', device });
 	expect(pane.posted.at(-1).value).toMatchObject({ powerScore: 28, cpuPercent: 16, powerMilliwatts: null });
+	phone.mock.calls[0][0].onSample({ time: 2110, restart: true, cpuPercent: 4 });
+	expect(pane.posted.at(-1).value).toMatchObject({ cpuPercent: 4, restart: true, diskReadBps: null });
 	expect(JSON.stringify(pane.posted)).not.toContain(device);
 	expect(JSON.stringify(pane.posted)).not.toContain('private');
 	hook.onExit();

@@ -93,7 +93,7 @@ function register(env) {
 				// On resume the first point has no preceding interval. Do not bridge a hidden gap.
 				const reset = sample.time <= entry.samples.at(-1)?.time;
 				if (reset) entry.samples.length = 0;
-				if (entry.status !== 'live' || reset) value.restart = true;
+				if (entry.status !== 'live' || reset || (phone && sample.restart === true)) value.restart = true;
 				entry.status = 'live';
 				entry.samples.push(value);
 				while (entry.samples.length > 61 || entry.samples[0].time < value.time - 60000) entry.samples.shift();

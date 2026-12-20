@@ -50,6 +50,8 @@ pub(super) struct Snapshot {
     free: Option<u64>,
     cores: Option<u64>,
     busy: Option<f64>,
+    missed: u8,
+    resumed: bool,
 }
 
 impl Snapshot {
@@ -67,9 +69,11 @@ impl Snapshot {
     }
 
     // Sysmontap can deliver CPU, VM and process rows together or in separate messages.
-    // Only the selected process survives this call. A missing PID ends this stream.
+    // A batch may split the process table, and a live process can disappear from a tick.
+    // Count only complete process updates. An explicit identity change still stops immediately.
     fn take(&mut self, data: Value, key: &str) -> Option<Option<Row>> {
-        let mut result = None;
+        let mut selected = None;
+        let mut saw_processes = false;
         let rows = match data {
             Value::Array(rows) => rows,
             item => vec![item],
@@ -95,10 +99,23 @@ impl Snapshot {
                     .map(|(sum, n)| sum / n as f64);
             }
             if let Some(mut processes) = d.remove("Processes").and_then(Value::into_dictionary) {
-                result = Some(processes.remove(key).and_then(Value::into_array).map(Row));
+                saw_processes = true;
+                if let Some(row) = processes.remove(key).and_then(Value::into_array) {
+                    selected = Some(Row(row));
+                }
             }
         }
-        result
+        if let Some(row) = selected {
+            self.resumed = std::mem::take(&mut self.missed) > 0;
+            return Some(Some(row));
+        }
+        if saw_processes {
+            self.missed = self.missed.saturating_add(1);
+            if self.missed >= 3 {
+                return Some(None);
+            }
+        }
+        None
     }
 }
 
@@ -131,7 +148,7 @@ impl Counters {
         started: Option<u64>,
     ) -> Json {
         let rate = |counter: fn(&Self) -> Option<u64>| {
-            let last = previous?;
+            let last = previous.filter(|_| !system.resumed)?;
             let seconds = self.time.checked_sub(last.time)?.as_secs_f64();
             if !(0.25..=3.).contains(&seconds) {
                 return None;
@@ -146,6 +163,7 @@ impl Counters {
             .and_then(|((total, free), process)| total.checked_sub(free)?.checked_sub(process));
         json!({
             "started": started.map(|time|time.to_string()),
+            "restart": system.resumed,
             "cpuPercent": row.field("cpuUsage").and_then(number),
             "systemCpuPercent": system.busy,
             "logicalCores": system.cores,
@@ -191,12 +209,46 @@ mod tests {
         assert!(!first.to_string().contains("Other"));
         let reused = Row(vec![33.into(), 42.into(), "Route".into()]);
         assert!(!reused.matches(33, "Route", &mut started));
+        let missing = to_value(&json!({"Processes":{}})).unwrap();
+        assert!(system.take(missing.clone(), "33").is_none());
+        assert!(system.take(missing.clone(), "33").is_none());
+        assert!(system.take(missing, "33").unwrap().is_none());
+    }
+
+    #[test]
+    fn iphone_samples_resume_after_sparse_updates_without_bridging_the_gap() {
+        let mut system = Snapshot::default();
+        let mut started = None;
+        let packet = to_value(&json!([
+            {"Processes":{"33":[33,12,"Route",9.0,8192,10,4,1,2,17.5]}},
+            {"Processes":{"19":[19,1024,"Other"]}}
+        ]))
+        .unwrap();
+        let row = system.take(packet.clone(), "33").unwrap().unwrap();
+        assert!(row.matches(33, "Route", &mut started));
+        let previous = Counters::new(&row, Duration::ZERO, Some((30, 60)));
         assert!(
             system
                 .take(to_value(&json!({"Processes":{}})).unwrap(), "33")
-                .unwrap()
                 .is_none()
         );
+        assert!(
+            system
+                .take(to_value(&json!({"System":[1000,100]})).unwrap(), "33")
+                .is_none()
+        );
+        let resumed = system.take(packet.clone(), "33").unwrap().unwrap();
+        assert!(resumed.matches(33, "Route", &mut started));
+        let now = Counters::new(&resumed, Duration::from_secs(2), Some((50, 90)));
+        let sample = now.report(Some(&previous), &resumed, &system, started);
+        assert_eq!(sample["restart"], true);
+        assert!(sample["networkInBps"].is_null());
+        assert!(sample["diskReadBps"].is_null());
+        let next = system.take(packet, "33").unwrap().unwrap();
+        let current = Counters::new(&next, Duration::from_secs(3), Some((60, 130)));
+        let sample = current.report(Some(&now), &next, &system, started);
+        assert_eq!(sample["restart"], false);
+        assert_eq!(sample["networkInBps"], 10.0);
     }
 
     #[test]
