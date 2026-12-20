@@ -70,7 +70,7 @@ class PreviewPanel {
 
 	create() {
 		const folder = vscode.Uri.joinPath(this.context.extensionUri, 'webview');
-		this.panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'Preview', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, localResourceRoots: [folder], retainContextWhenHidden: true });
+		this.panel = vscode.window.createWebviewPanel(VIEW_TYPE, 'Preview', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')], retainContextWhenHidden: true });
 		const { webview } = this.panel;
 		const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 		webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('preview.js'), styleUri: uri('preview.css'), title: 'Preview' });

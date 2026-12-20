@@ -119,7 +119,7 @@ async function open(context, source, signal) {
 
 function showPanel(context, model, source, dir) {
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
-	const panel = vscode.window.createWebviewPanel('rscode.xcodePreviews.hierarchy', `View Hierarchy: ${model.app || 'App'}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.file(dir)], retainContextWhenHidden: false });
+	const panel = vscode.window.createWebviewPanel('rscode.xcodePreviews.hierarchy', `View Hierarchy: ${model.app || 'App'}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui'), vscode.Uri.file(dir)], retainContextWhenHidden: false });
 	const { webview } = panel;
 	const uri = name => webview.asWebviewUri(vscode.Uri.joinPath(folder, name)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('hierarchy.js'), styleUri: uri('hierarchy.css'), title: 'View Hierarchy' });

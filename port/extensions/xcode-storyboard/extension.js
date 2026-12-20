@@ -21,7 +21,7 @@ function resolve(context, document, panel) {
 	const { page, makeNonce } = require('./html');
 	const webview = panel.webview;
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
-	webview.options = { enableScripts: true, localResourceRoots: [folder] };
+	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
 	const session = createSession({

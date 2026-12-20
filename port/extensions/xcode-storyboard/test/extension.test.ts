@@ -42,7 +42,7 @@ test('a document opens in a locked down webview and edits go through a Workspace
 	const webview: any = { cspSource: 'csp:', options: undefined, html: '', asWebviewUri: (uri: { toString(): string }) => uri, postMessage: async (m: unknown) => posted.push(m), onDidReceiveMessage: (fn: any) => ((receive = fn), { dispose() {} }) };
 	registered['rscode.storyboard'].resolveCustomTextEditor(document, { webview, onDidDispose() {} });
 	expect(webview.options.enableScripts).toBe(true);
-	expect(webview.options.localResourceRoots).toHaveLength(1);
+	expect(webview.options.localResourceRoots.map((root: any) => root.path)).toEqual(['/ext/webview', '/ext/webview/../../xcode/webview/ui']);
 	expect(webview.html).toContain("default-src 'none'");
 	expect(webview.html).toMatch(/script-src 'nonce-[\w-]+'/);
 	expect(webview.html).not.toContain('unsafe-inline');

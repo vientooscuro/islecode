@@ -1,0 +1,117 @@
+/* Match the native Islands pane, selection and control radii. Keep the theme's own text and contrast pairs. */
+:root {
+	--surface: var(--vscode-editor-background, Canvas);
+	--ink: var(--vscode-foreground, CanvasText);
+	--muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--ink) 75%, var(--surface)));
+	--panel: color-mix(in srgb, var(--ink) 3.5%, var(--surface));
+	--inset: color-mix(in srgb, var(--ink) 6%, var(--surface));
+	--edge: var(--vscode-contrastBorder, color-mix(in srgb, var(--ink) 13%, var(--surface)));
+	--control-edge: var(--vscode-contrastBorder, color-mix(in srgb, var(--ink) 20%, var(--surface)));
+	--hover: var(--vscode-list-hoverBackground, var(--inset));
+	--accent: var(--vscode-textLink-foreground, #2479d4);
+	--focus: var(--vscode-focusBorder, var(--accent));
+	--tint: color-mix(in srgb, var(--accent) 14%, var(--surface));
+	--error: var(--vscode-errorForeground, #d04040);
+	--ok: var(--vscode-testing-iconPassed, #23845a);
+	--warning: var(--vscode-editorWarning-foreground, #b7780b);
+	--mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+	--gutter: clamp(12px, 3vw, 32px);
+	--radius: 10px;
+	--control-radius: 6px;
+	--row-radius: 4px;
+	--small: max(11px, .92em);
+	color-scheme: light dark;
+}
+body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
+body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+	margin: 0;
+	padding: 0;
+	font: var(--vscode-font-size, 13px)/1.45 var(--vscode-font-family, -apple-system, system-ui, sans-serif);
+	background: var(--surface);
+	color: var(--ink);
+	-webkit-font-smoothing: antialiased;
+}
+h1, h2, h3 { font-weight: 600; margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: 1.46em; letter-spacing: -.025em; line-height: 1.25; }
+h2 { font-size: 1.08em; letter-spacing: -.01em; }
+h3 { font-size: 1em; }
+p { margin: .5em 0; }
+.muted, .dim, .hint { color: var(--muted); }
+a { color: var(--accent); cursor: pointer; text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, textarea, select {
+	font: inherit;
+	color: inherit;
+	margin: 0;
+	min-width: 0;
+	max-width: 100%;
+	border-radius: var(--control-radius);
+	accent-color: var(--vscode-checkbox-selectBackground, var(--focus));
+}
+input:not([type="checkbox"], [type="radio"], [type="range"]), textarea, select {
+	background-color: var(--surface);
+	color: var(--ink);
+	border: 1px solid var(--control-edge);
+	padding: 4px 8px;
+	min-height: 28px;
+}
+select { cursor: pointer; padding-block: 3px; text-overflow: ellipsis; }
+input[type="checkbox"], input[type="radio"] { width: 14px; height: 14px; flex: none; cursor: pointer; vertical-align: middle; }
+textarea { resize: vertical; }
+::placeholder { color: var(--vscode-input-placeholderForeground, var(--muted)); }
+button {
+	border: 1px solid var(--vscode-button-border, transparent);
+	background: var(--vscode-button-background, #196ac3);
+	color: var(--vscode-button-foreground, white);
+	cursor: pointer;
+	padding: 4px 11px;
+	font-weight: 500;
+	line-height: 1.35;
+	min-height: 28px;
+	overflow-wrap: anywhere;
+}
+button:hover:enabled { background-color: var(--vscode-button-hoverBackground, #125dac); }
+button.secondary { border-color: var(--edge); background: var(--inset); color: var(--ink); }
+button.quiet, button.danger { background: transparent; color: var(--accent); padding-inline: 7px; }
+button.danger { color: var(--error); }
+button:is(.secondary, .quiet, .danger):hover:enabled { background: color-mix(in srgb, currentColor 10%, var(--surface)); }
+:disabled { opacity: .55; cursor: default; }
+:focus-visible, input:focus, textarea:focus, select:focus { outline: 2px solid var(--focus); outline-offset: 1px; }
+[aria-invalid="true"] { outline: 1px solid var(--error); }
+[role="tablist"] {
+	display: flex;
+	align-items: stretch;
+	background: var(--inset);
+	border: 1px solid var(--edge);
+	border-radius: 8px;
+	padding: 2px;
+	gap: 2px;
+	width: fit-content;
+	max-width: 100%;
+	overflow-x: auto;
+	scrollbar-width: thin;
+}
+[role="tablist"] [role="tab"] {
+	flex: none;
+	min-height: 26px;
+	background: transparent;
+	color: var(--ink);
+	padding: 3px 13px;
+	border: 1px solid transparent;
+	white-space: nowrap;
+}
+[role="tablist"] [role="tab"]:hover:enabled { background: var(--hover); }
+[role="tablist"] [role="tab"][aria-selected="true"] {
+	color: var(--ink);
+	background: var(--surface);
+	border-color: var(--edge);
+	box-shadow: 0 1px 2px #0001;
+}
+[role="tab"]:focus-visible { outline-offset: -2px; }
+@media (forced-colors: active) {
+	:root { --edge: CanvasText; --control-edge: CanvasText; }
+	[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}

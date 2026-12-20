@@ -29,47 +29,74 @@
 	const send = message => vscode.postMessage(message);
 	const persist = () => vscode.setState({ text: view.filter.text, state: view.filter.state, hidden: [...view.hidden] });
 	const shownLanguages = () => view.languages.filter(lang => !view.hidden.has(lang));
-	const columns = () => `minmax(220px, 1.2fr) minmax(140px, 0.8fr) 130px ${shownLanguages().map(() => 'minmax(180px, 1fr)').join(' ')}`;
+	function updateColumns() {
+		const languages = shownLanguages();
+		// Absolute rows and the sticky header need the same containing block even when a catalog is wider than the viewport.
+		els.scroller.style.setProperty('--columns', `minmax(174px, 1.2fr) minmax(132px, .8fr) 124px ${languages.map(() => 'minmax(158px, 1fr)').join(' ')}`);
+		els.scroller.style.setProperty('--table-width', `${430 + 158 * languages.length}px`);
+	}
+
+	function menu(label, input, submit) {
+		const popover = h('details', { class: 'menu' },
+			h('summary', { text: label }), h('div', { class: 'menu-list' }, input, h('button', { text: label, onclick: submit })));
+		popover.addEventListener('toggle', () => { if (popover.open) input.focus(); });
+		return popover;
+	}
 
 	function build() {
 		document.body.textContent = '';
 		els.error = h('div', { class: 'error', role: 'alert', hidden: true });
-		els.text = h('input', { type: 'search', 'aria-label': 'Filter Keys and Values', placeholder: 'Filter Keys and Values', value: view.filter.text, oninput: () => { view.filter.text = els.text.value; persist(); refilter(); } });
+		els.text = h('input', { type: 'search', 'aria-label': 'Filter Keys and Values', placeholder: 'Filter keys and translations', value: view.filter.text, oninput: () => { view.filter.text = els.text.value; persist(); refilter(); } });
 		els.state = h('select', { 'aria-label': 'Filter by State', onchange: () => { view.filter.state = els.state.value; persist(); refilter(); } }, ...STATES.map(([value, label]) => h('option', { value, text: label, selected: value === view.filter.state })));
 		els.langs = h('details', { class: 'menu' }, h('summary', { text: 'Languages' }), (els.langList = h('div', { class: 'menu-list', role: 'group', 'aria-label': 'Visible Languages' })));
-		els.newKey = h('input', { type: 'text', 'aria-label': 'New Key', placeholder: 'New Key', onkeydown: event => { if (event.key === 'Enter') addKey(); } });
-		els.newLang = h('input', { type: 'text', 'aria-label': 'New Language Code', placeholder: 'Language (de, pt-BR)', size: 12, onkeydown: event => { if (event.key === 'Enter') addLanguage(); } });
-		const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'String Catalog' },
-			els.text, els.state, els.langs,
-			h('span', { class: 'group' }, els.newKey, h('button', { text: 'Add Key', onclick: addKey })),
-			h('span', { class: 'group' }, els.newLang, h('button', { text: 'Add Language', onclick: addLanguage })),
-			h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) }),
-			(els.count = h('span', { class: 'count', 'aria-live': 'polite' })));
+		els.newKey = h('input', { type: 'text', 'aria-label': 'New Key', placeholder: 'New Key', onkeydown: event => { if (event.key === 'Enter' && !event.isComposing) addKey(); } });
+		els.newLang = h('input', { type: 'text', 'aria-label': 'New Language Code', placeholder: 'Language (de, pt-BR)', size: 12, onkeydown: event => { if (event.key === 'Enter' && !event.isComposing) addLanguage(); } });
+		const heading = h('header', {}, h('h1', { text: 'String Catalog' }),
+			(els.count = h('span', { class: 'count', 'aria-live': 'polite' })),
+			h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) }));
+		const toolbar = h('div', { class: 'toolbar', role: 'group', 'aria-label': 'String Catalog' },
+			els.text, els.state, els.langs, menu('Add Language', els.newLang, addLanguage), menu('Add Key', els.newKey, addKey));
+		document.addEventListener('click', event => {
+			for (const item of toolbar.querySelectorAll('details[open]')) {
+				if (!item.contains(event.target)) item.open = false;
+			}
+		});
+		toolbar.addEventListener('keydown', event => {
+			const item = event.target.closest('details[open]');
+			if (event.key === 'Escape' && item) {
+				item.open = false;
+				item.querySelector('summary').focus();
+				event.preventDefault();
+			}
+		});
 		els.header = h('div', { class: 'row head', role: 'row' });
 		els.spacer = h('div', { class: 'spacer' });
 		els.body = h('div', { class: 'body', role: 'rowgroup' });
-		els.scroller = h('div', { class: 'scroller', role: 'grid', 'aria-label': 'Strings', 'aria-rowcount': 0, tabindex: -1, onscroll: schedule, onkeydown: gridKey }, els.header, els.spacer);
+		els.scroller = h('div', { class: 'scroller', role: 'grid', 'aria-label': 'Strings', 'aria-rowcount': 0, tabindex: 0, onscroll: schedule, onkeydown: gridKey }, els.header, els.spacer);
 		els.spacer.append(els.body);
 		els.detail = h('section', { class: 'detail', 'aria-label': 'Selected String', hidden: true });
-		document.body.append(toolbar, els.error, els.scroller, els.detail);
+		els.empty = h('p', { class: 'empty', role: 'status', hidden: true });
+		els.scroller.append(els.empty);
+		document.body.append(heading, toolbar, els.error, els.scroller, els.detail);
 		new ResizeObserver(schedule).observe(els.scroller);
 	}
 
 	function addKey() {
 		const key = els.newKey.value;
-		if (key) { send({ type: 'addKey', key }); els.newKey.value = ''; view.pendingSelect = key; }
+		if (key) { send({ type: 'addKey', key }); els.newKey.value = ''; view.pendingSelect = key; els.newKey.closest('details').open = false; }
 	}
 	function addLanguage() {
 		const lang = els.newLang.value.trim();
-		if (lang) { send({ type: 'addLanguage', lang }); els.newLang.value = ''; }
+		if (lang) { send({ type: 'addLanguage', lang }); els.newLang.value = ''; els.newLang.closest('details').open = false; }
 	}
 
 	function renderHeader() {
 		els.header.textContent = '';
-		els.header.style.gridTemplateColumns = columns();
+		updateColumns();
+		const rows = [...view.rows.values()];
 		els.header.append(h('div', { class: 'cell', role: 'columnheader', text: 'Key' }), h('div', { class: 'cell', role: 'columnheader', text: 'Comment' }), h('div', { class: 'cell', role: 'columnheader', text: 'State' }));
 		for (const lang of shownLanguages()) {
-			const { done, total } = progressOf([...view.rows.values()], lang, view.source);
+			const { done, total } = progressOf(rows, lang, view.source);
 			const percent = total ? Math.round((done / total) * 100) : 100;
 			const bar = h('div', { class: 'bar', role: 'progressbar', 'aria-label': `${lang} translated`, 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': percent });
 			bar.append(h('div', { class: 'fill' }));
@@ -78,25 +105,29 @@
 		}
 		els.langList.textContent = '';
 		for (const lang of view.languages) {
-			els.langList.append(h('label', {}, h('input', { type: 'checkbox', checked: !view.hidden.has(lang), onchange: event => { if (event.target.checked) view.hidden.delete(lang); else view.hidden.add(lang); persist(); renderHeader(); resetRows(); } }), h('span', { text: ` ${lang}` })));
+			els.langList.append(h('label', {}, h('input', { type: 'checkbox', checked: !view.hidden.has(lang), onchange: event => { if (event.target.checked) view.hidden.delete(lang); else view.hidden.add(lang); persist(); renderHeader(); resetRows(); renderDetail(); } }), h('span', { text: ` ${lang}` })));
 		}
 	}
 
 	function refilter() {
-		const all = [...view.rows.values()];
-		const byKey = new Map(all.map(row => [row.k, row]));
-		const list = filterRows(view.keys.map(key => byKey.get(key)).filter(Boolean), view.filter, view.languages, view.source);
+		const list = filterRows(view.keys.map(key => view.rows.get(key)).filter(Boolean), view.filter, view.languages, view.source);
 		view.shown = list;
 		els.spacer.style.height = `${list.length * ROW}px`;
 		els.scroller.setAttribute('aria-rowcount', String(list.length + 1));
-		els.count.textContent = `${list.length} of ${view.rows.size} Keys`;
+		els.count.textContent = list.length === view.rows.size ? `${list.length} ${list.length === 1 ? 'key' : 'keys'}` : `${list.length} of ${view.rows.size} keys`;
+		els.empty.hidden = list.length > 0;
+		els.empty.textContent = view.rows.size ? 'No matching strings.' : 'Use Add Key to start translating.';
+		if (view.selected !== undefined && !list.some(row => row.k === view.selected)) {
+			view.selected = undefined;
+			els.detail.hidden = true;
+		}
 		resetRows();
 	}
 
 	function resetRows() {
 		for (const el of pool.values()) el.remove();
 		pool.clear();
-		els.header.style.gridTemplateColumns = columns();
+		updateColumns();
 		schedule();
 	}
 
@@ -114,8 +145,7 @@
 
 	function makeRow(row, index) {
 		const state = rowState(row, view.languages, view.source);
-		const el = h('div', { class: `row${view.selected === row.k ? ' selected' : ''}`, role: 'row', 'aria-rowindex': index + 2, 'aria-selected': view.selected === row.k, tabindex: view.selected === row.k ? 0 : -1, 'data-key': row.k, onclick: () => select(row.k) });
-		el.style.gridTemplateColumns = columns();
+		const el = h('div', { class: `row${view.selected === row.k ? ' selected' : ''}`, role: 'row', 'aria-rowindex': index + 2, 'aria-selected': String(view.selected === row.k), tabindex: -1, 'data-key': row.k, onclick: event => { if (!event.target.closest('textarea')) { select(row.k); el.focus({ preventScroll: true }); } } });
 		el.style.transform = `translateY(${index * ROW}px)`;
 		el.append(h('div', { class: 'cell key', role: 'gridcell', title: row.k, text: row.k }), h('div', { class: 'cell dim', role: 'gridcell', title: row.c ?? '', text: row.c ?? '' }), h('div', { class: `cell st ${state}`, role: 'gridcell' }, h('span', { class: 'dot', 'aria-hidden': 'true' }), h('span', { text: STATE_LABEL[state] })));
 		for (const lang of shownLanguages()) {
@@ -163,6 +193,7 @@
 		input.addEventListener('blur', () => done(true));
 		cell.hidden = true;
 		cell.after(input);
+		input.addEventListener('click', event => event.stopPropagation());
 		input.focus();
 	}
 
@@ -172,7 +203,7 @@
 			const on = el.dataset.key === key;
 			el.classList.toggle('selected', on);
 			el.setAttribute('aria-selected', String(on));
-			el.tabIndex = on ? 0 : -1;
+			el.tabIndex = -1;
 		}
 		renderDetail();
 	}
@@ -183,7 +214,7 @@
 		const move = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10, Home: -1e9, End: 1e9 }[event.key];
 		if (move !== undefined) {
 			event.preventDefault();
-			const next = Math.min(view.shown.length - 1, Math.max(0, (index < 0 ? 0 : index) + move));
+			const next = Math.min(view.shown.length - 1, Math.max(0, index < 0 && Math.abs(move) === 1 ? 0 : Math.max(index, 0) + move));
 			if (view.shown[next]) {
 				select(view.shown[next].k);
 				const top = next * ROW;
@@ -293,7 +324,10 @@
 			view.rows = new Map();
 			view.keys = [];
 			view.loaded = true;
+			view.selected = undefined;
+			els.detail.hidden = true;
 			renderHeader();
+			refilter();
 		} else if (data.type === 'rows') {
 			applyRows(data.rows);
 			view.keys.push(...data.rows.map(row => row.k));

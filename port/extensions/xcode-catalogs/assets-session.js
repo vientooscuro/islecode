@@ -29,6 +29,7 @@ function createAssetsSession(host) {
 			return;
 		}
 		const view = viewOf(doc);
+		if (host.displayName) view.name = host.displayName;
 		for (const slot of view.images ?? []) {
 			const name = safeFileName(slot.filename);
 			if (name) {

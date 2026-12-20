@@ -32,7 +32,9 @@
 	const tagLabel = ap => (ap.length ? ap.map(tag => LABEL[tag] ?? tag).join(' + ') : 'Any Appearance');
 
 	function toolbar() {
-		return h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'Asset Catalog' }, h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) }));
+		const type = { colorset: 'Color Set', imageset: 'Image Set', appiconset: 'App Icon' }[model?.kind] ?? 'Asset Catalog';
+		return h('header', { class: 'toolbar' },
+			h('div', {}, h('h1', { text: model?.name || type }), model?.name ? h('span', { class: 'dim', text: type }) : ''), h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) }));
 	}
 
 	function readFile(file, index) {
@@ -52,7 +54,7 @@
 		} else {
 			preview.append(h('span', { class: 'dim', text: slot.filename ? slot.filename : 'Drop an Image Here' }));
 		}
-		const card = h('div', { class: 'card', role: 'group', 'aria-label': title, tabindex: 0 }, preview, h('div', { class: 'title', text: title }), h('div', { class: 'file dim', title: slot.filename ?? '', text: slot.filename ?? 'No File' }),
+		const card = h('div', { class: 'card', 'data-slot': slot.i, role: 'group', 'aria-label': title, tabindex: 0 }, preview, h('div', { class: 'title', text: title }), h('div', { class: 'file dim', title: slot.filename ?? '', text: slot.filename ?? 'No File' }),
 			h('div', { class: 'actions' },
 				h('button', { text: 'Choose File...', onclick: () => send({ type: 'pickFile', index: slot.i }) }),
 				slot.filename ? h('button', { class: 'secondary', text: 'Remove File', onclick: () => send({ type: 'clearFile', index: slot.i }) }) : '',
@@ -90,7 +92,7 @@
 		render.addEventListener('change', () => send({ type: 'setProp', name: 'template-rendering-intent', value: render.value }));
 		const vector = h('input', { type: 'checkbox', checked: model.vector, 'aria-label': 'Preserve Vector Data', onchange: event => send({ type: 'setProp', name: 'preserves-vector-representation', value: event.target.checked }) });
 		return [h('section', { 'aria-label': 'Images' }, h('h2', { text: 'Images' }), h('div', { class: 'grid' }, ...slots), addSlotRow('imageset')),
-			h('section', { 'aria-label': 'Attributes' }, h('h2', { text: 'Attributes' }), h('label', { class: 'field' }, h('span', { text: 'Render As' }), render), h('label', { class: 'field' }, vector, h('span', { text: ' Preserve Vector Data' })))];
+			h('section', { 'aria-label': 'Attributes' }, h('h2', { text: 'Attributes' }), h('label', { class: 'field' }, h('span', { text: 'Render As' }), render), h('label', { class: 'field checkbox' }, vector, h('span', { text: ' Preserve Vector Data' })))];
 	}
 
 	function renderAppIcon() {
@@ -123,7 +125,7 @@
 	function colorCard(color, count) {
 		const title = tagLabel(color.ap);
 		const swatch = h('div', { class: 'swatch', role: 'img', 'aria-label': `${title}: ${color.hex ?? 'no color'}` }, h('div', { class: 'fill' }));
-		const card = h('div', { class: 'card color', role: 'group', 'aria-label': title }, swatch, h('div', { class: 'title', text: title }));
+		const card = h('div', { class: 'card color', 'data-slot': color.i, role: 'group', 'aria-label': title }, h('div', { class: 'title', text: title }), swatch);
 		if (color.ref) {
 			card.append(h('p', { class: 'dim', text: `System Color: ${color.ref} (read only)` }), h('button', { text: 'Set Custom Color', onclick: () => send({ type: 'setColor', index: color.i, space: 'srgb', comps: { red: 0, green: 0, blue: 0, alpha: 1 } }) }));
 		} else if (!color.comps) {
@@ -140,7 +142,7 @@
 				const input = h('input', { type: 'number', min: 0, max: alpha ? 100 : 255, step: 1, 'aria-label': `${name[0].toUpperCase()}${name.slice(1)}${alpha ? ' (%)' : ' (0-255)'}` });
 				input.value = String(alpha ? Math.round(color.comps.alpha * 100) : byte(color.comps[name]));
 				inputs[name] = input;
-				row.append(h('label', {}, h('span', { text: name === 'alpha' ? 'A' : name[0].toUpperCase() }), input));
+				row.append(h('label', {}, h('span', { text: name === 'alpha' ? 'A %' : name[0].toUpperCase() }), input));
 			}
 			const hex = h('input', { type: 'text', 'aria-label': 'Hex', size: 10, spellcheck: 'false' });
 			hex.value = color.hex ?? '';
@@ -171,9 +173,9 @@
 			};
 			hex.addEventListener('change', () => fromHex(hex.value));
 			picker.addEventListener('change', () => { const parsed = parseHex(picker.value); if (parsed) commit(gray ? { white: parsed.r, alpha: color.comps.alpha } : { red: parsed.r, green: parsed.g, blue: parsed.b, alpha: color.comps.alpha }); });
-			card.append(h('label', { class: 'field' }, h('span', { text: 'Color Space' }), space), row, h('div', { class: 'hexrow' }, h('label', {}, h('span', { text: 'Hex ' }), hex), picker));
+			card.append(h('label', { class: 'field' }, h('span', { text: 'Color Space' }), space), row, h('div', { class: 'hexrow' }, h('label', {}, h('span', { text: 'Hex' }), hex), picker));
 		}
-		if (count > 1) card.append(h('button', { class: 'secondary', text: 'Remove Color', onclick: () => send({ type: 'removeColor', index: color.i }) }));
+		if (count > 1) card.append(h('button', { class: 'danger', text: 'Remove Color', onclick: () => send({ type: 'removeColor', index: color.i }) }));
 		return card;
 	}
 
@@ -184,11 +186,17 @@
 	}
 
 	function render() {
-		const focus = document.activeElement?.getAttribute?.('aria-label');
+		const focus = document.activeElement?.getAttribute('aria-label');
+		const slot = document.activeElement?.closest('[data-slot]')?.dataset.slot;
+		const scroll = window.scrollY;
 		root.textContent = '';
 		const body = model.kind === 'colorset' ? renderColorSet() : model.kind === 'appiconset' ? renderAppIcon() : renderImageSet();
 		root.append(toolbar(), ...body);
-		if (focus) root.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus();
+		if (focus) {
+			const scope = slot === undefined ? root : root.querySelector(`[data-slot="${CSS.escape(slot)}"]`);
+			scope?.querySelector(`[aria-label="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+		}
+		window.scrollTo(0, scroll);
 	}
 
 	window.addEventListener('message', ({ data }) => {

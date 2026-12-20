@@ -1,17 +1,26 @@
-body { margin: 0; padding: 16px 24px; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); background: var(--vscode-editor-background); }
-h1 { font-size: 1.4em; margin: 0 0 4px; font-weight: 600; }
-h2 { font-size: 1.1em; margin: 20px 0 6px; font-weight: 600; }
-.muted { color: var(--vscode-descriptionForeground); }
-.bar { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
-button { font: inherit; padding: 4px 12px; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 1px solid var(--vscode-button-border, transparent); border-radius: 2px; cursor: pointer; }
-button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
-button:hover { background: var(--vscode-button-hoverBackground); }
-button:focus-visible, a:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-table { border-collapse: collapse; width: 100%; margin: 4px 0; }
-th, td { text-align: left; padding: 3px 12px 3px 0; border-bottom: 1px solid var(--vscode-panel-border); vertical-align: top; }
-th { font-weight: 600; width: 200px; }
-.ok { color: var(--vscode-testing-iconPassed, var(--vscode-foreground)); }
-.bad { color: var(--vscode-errorForeground); }
-.warn { color: var(--vscode-editorWarning-foreground); }
-pre { background: var(--vscode-textCodeBlock-background); padding: 8px; overflow: auto; margin: 4px 0; }
-a { color: var(--vscode-textLink-foreground); cursor: pointer; }
+@import url("./ui/islands.css");
+
+#app { width: min(100%, 1100px); margin-inline: auto; padding: var(--gutter); }
+header { border-bottom: 1px solid var(--edge); padding-bottom: 18px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+.bar .secondary:last-child { margin-left: auto; }
+.configurations { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 16px; align-items: start; }
+section, pre { background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); margin-top: 20px; }
+h1 .muted { font-weight: 400; }
+#app > h2 { margin-top: 18px; }
+h2, h3 { font-size: 1.08em; }
+section h2, section h3 { padding: 12px 16px; }
+h3 { font-size: 1em; }
+table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+td, th { border-top: 1px solid var(--edge); padding: 10px 16px; vertical-align: top; overflow-wrap: anywhere; text-align: left; }
+th { width: 42%; color: var(--muted); font-weight: 400; }
+td { font-weight: 500; }
+section p { padding: 10px 16px; margin: 0; border-top: 1px solid var(--edge); font-size: var(--small); overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 14px; margin-top: 9px; }
+.ok { color: var(--ok); }
+.warn { color: var(--warning); }
+.bad { color: var(--error); }
+@media (max-width: 740px) {
+	.bar .secondary:last-child { margin: 0; }
+	.configurations { gap: 0; }
+}

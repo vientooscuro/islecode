@@ -34,15 +34,14 @@
 
 	function configuration(config, extra) {
 		const section = el('section', { 'aria-label': `${config.name} configuration` }, el('h2', { text: config.name }));
-		const table = el('table', {}, row('Team', config.team), row('Signing style', config.style), row('Bundle identifier', config.bundleId));
+		const table = el('table', {}, row('Team', config.team), row('Signing Style', config.style), row('Bundle Identifier', config.bundleId));
 		if (config.style === 'Manual') {
-			table.append(row('Profile specifier', config.specifier));
+			table.append(row('Profile Specifier', config.specifier));
 		}
-		table.append(row('Signing identity', config.identity), row('Entitlements file', config.entitlementsFile));
+		table.append(row('Signing Identity', config.identity), row('Entitlements File', config.entitlementsFile));
 		section.append(table);
 		if (config.entitlementsError) section.append(el('p', { class: 'warn', text: config.entitlementsError }));
 		if (!extra) {
-			section.append(el('p', { class: 'muted', text: 'Read the profiles to see which one a build would use.' }));
 			return section;
 		}
 		const profile = extra.profile;
@@ -82,19 +81,18 @@
 			return;
 		}
 		app.append(
-			el('h1', { text: `${state.target}: Signing` }),
-			el('p', { class: 'muted', text: 'Profiles are read from this Mac only when you ask. Nothing from them is logged.' }),
+			el('header', {}, el('h1', {}, state.target, el('span', { class: 'muted', text: ' / Signing' })),
+			el('p', { class: 'muted', text: 'Read local profiles to check which profile each configuration will use.' }),
 			el('div', { class: 'bar', role: 'toolbar', 'aria-label': 'Signing actions' },
 				el('button', { text: 'Read Profiles', onclick: () => send({ type: 'readProfiles' }) }),
 				el('button', { class: 'secondary', text: 'List Signing Identities', onclick: () => send({ type: 'listIdentities' }) }),
-				el('button', { class: 'secondary', text: 'Create or Update Provisioning Profile...', onclick: () => send({ type: 'update' }) })),
+				el('button', { class: 'secondary', text: 'Create or Update Provisioning Profile…', onclick: () => send({ type: 'update' }) }))),
 		);
 		if (identities) {
-			app.append(el('h2', { text: 'Signing identities' }), el('pre', { text: identities.join('\n') || 'No valid identities found.' }));
+			app.append(el('h2', { text: 'Signing Identities' }), el('pre', { text: identities.join('\n') || 'No valid identities found.' }));
 		}
-		for (const config of state.configurations) {
-			app.append(configuration(config, state.profiles?.[config.name]));
-		}
+		app.append(el('div', { class: 'configurations' },
+			state.configurations.map(config => configuration(config, state.profiles?.[config.name]))));
 	}
 
 	window.addEventListener('message', event => {

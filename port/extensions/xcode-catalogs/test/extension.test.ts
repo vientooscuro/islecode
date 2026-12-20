@@ -48,7 +48,7 @@ test('a catalog opens in a locked down webview and edits go through a WorkspaceE
 	const webview: any = { cspSource: 'csp:', options: undefined, html: '', asWebviewUri: (uri: { toString(): string }) => uri, postMessage: async (m: unknown) => posted.push(m), onDidReceiveMessage: (fn: any) => ((receive = fn), { dispose() {} }) };
 	registered['rscode.xcstrings'].resolveCustomTextEditor(document, { webview, onDidDispose() {} });
 	expect(webview.options.enableScripts).toBe(true);
-	expect(webview.options.localResourceRoots.length).toBe(1);
+	expect(webview.options.localResourceRoots.map((root: any) => root.path)).toEqual(['/ext/webview', '/ext/webview/../../xcode/webview/ui']);
 	expect(webview.html).toContain("default-src 'none'");
 	expect(posted.length).toBe(0);
 	await receive({ type: 'ready' });
@@ -71,11 +71,11 @@ test('the manifest contributes what the provider registers, as default editors',
 	expect(manifest.dependencies).toBeUndefined();
 });
 
-test('an asset editor locks resources to its set folder and the page folder', () => {
+test('an asset editor locks resources to its set folder, page and shared styles', () => {
 	const document = { uri: { path: '/p/A.xcassets/Logo.imageset/Contents.json', toString: () => 'file:///c' }, version: 1, getText: () => '{}', positionAt: (o: number) => new Position(o) };
 	const webview: any = { cspSource: 'csp:', html: '', asWebviewUri: (uri: any) => uri, postMessage: async () => {}, onDidReceiveMessage: () => ({ dispose() {} }) };
 	registered['rscode.xcassets'].resolveCustomTextEditor(document, { webview, onDidDispose() {} });
-	expect(webview.options.localResourceRoots.map((root: any) => root.path)).toEqual(['/ext/webview', '/p/A.xcassets/Logo.imageset/Contents.json/..']);
+	expect(webview.options.localResourceRoots.map((root: any) => root.path)).toEqual(['/ext/webview', '/ext/webview/../../xcode/webview/ui', '/p/A.xcassets/Logo.imageset/Contents.json/..']);
 	expect(webview.html).toContain("default-src 'none'");
 });
 

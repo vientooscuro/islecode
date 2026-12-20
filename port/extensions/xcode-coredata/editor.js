@@ -10,7 +10,7 @@ const editors = new Map();
 function resolve(context, document, panel) {
 	const webview = panel.webview;
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
-	webview.options = { enableScripts: true, localResourceRoots: [folder] };
+	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: ['common.js', 'table.js', 'graph.js', 'main.js'].map(uri), styleUri: uri('editor.css'), title: 'Core Data Model' });
 	const key = document.uri.toString();

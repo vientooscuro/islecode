@@ -18,7 +18,7 @@ function resolveStrings(context, document, panel) {
 	const { page, makeNonce } = require('./html');
 	const webview = panel.webview;
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
-	webview.options = { enableScripts: true, localResourceRoots: [folder] };
+	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('model.js'), uri('xcstrings.js')], styleUri: uri('xcstrings.css'), title: 'String Catalog', body: '' });
 	const session = createStringsSession({
@@ -63,11 +63,12 @@ function resolveAssets(context, document, panel) {
 	const webview = panel.webview;
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const setFolder = vscode.Uri.joinPath(document.uri, '..');
-	webview.options = { enableScripts: true, localResourceRoots: [folder, setFolder] };
+	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui'), setFolder] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('assets.js')], styleUri: uri('assets.css'), title: 'Asset Catalog', body: '' });
 	const session = createAssetsSession({
 		kind,
+		displayName: document.uri.path.split('/').at(-2)?.replace(/\.[^.]+$/, ''),
 		getText: () => document.getText(),
 		getVersion: () => document.version,
 		post: message => void webview.postMessage(message),
