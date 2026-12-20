@@ -242,3 +242,44 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('inspectable fields use the typed values shared with Identity and reset just the override', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-class-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'dark', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+const data = window.__SB.inspectors['Ttl-lb-001'];
+data.customClass = 'UI.RoundedLabel';
+data.inspectables = [{ name: 'cornerRadius', type: 'number' }, { name: 'highlight', type: 'color' }, { name: 'bounds', type: 'rect' }, { name: 'enabled', type: 'boolean' }];
+data.runtime.push({ keyPath: 'cornerRadius', type: 'number', value: 2.5, index: 1 });
+data.revision = 17;
+window.addEventListener('load', () => setTimeout(() => {
+	const change = (el, value) => { el.value = value; el.dispatchEvent(new Event('change')); };
+	const radius = document.getElementById('runtime-cornerRadius');
+	const value = radius.value;
+	change(radius, '7');
+	change(document.querySelector('[aria-label="Bounds height"]'), '22');
+	change(document.querySelector('[aria-label="Highlight kind"]'), 'rgb');
+	change(document.getElementById('runtime-enabled'), 'no');
+	document.querySelector('[aria-label="Reset cornerRadius"]').click();
+	document.getElementById('tab-identity').click();
+	change(document.getElementById('runtime-1'), '8.5');
+	document.title = JSON.stringify([value, window.__sent.filter(item => item.type.endsWith('Runtime'))]);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1120,820', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const [value, commands] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(value).toBe('2.5');
+		const base = { id: 'Ttl-lb-001', revision: 17 };
+		expect(commands).toEqual([
+			{ ...base, type: 'setRuntime', index: 1, spec: { type: 'number', keyPath: 'cornerRadius', value: 7 } },
+			{ ...base, type: 'addRuntime', spec: { type: 'rect', keyPath: 'bounds', value: { x: 0, y: 0, width: 0, height: 22 } } },
+			{ ...base, type: 'addRuntime', spec: { type: 'color', keyPath: 'highlight', value: { kind: 'rgb', r: 0, g: 0, b: 0, a: 1 } } },
+			{ ...base, type: 'addRuntime', spec: { type: 'boolean', keyPath: 'enabled', value: false } },
+			{ ...base, type: 'removeRuntime', index: 1 },
+			{ ...base, type: 'setRuntime', index: 1, spec: { type: 'number', keyPath: 'cornerRadius', value: 8.5 } },
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

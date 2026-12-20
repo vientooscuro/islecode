@@ -120,8 +120,18 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .constraint .line label { display: flex; gap: 5px; align-items: center; }
 .constraint .line input[type="number"], .constraint .line input[type="text"] { width: 5.5em; }
 .hint { padding-block: 5px; color: var(--muted); font-size: var(--small); overflow-wrap: anywhere; }
-.runtime-add { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 0; }
-.runtime-add input { flex: 1 1 100px; }
+.runtime-field { grid-template-columns: minmax(0, 36%) minmax(0, 1fr) 21px; gap: 5px; padding: 5px 0; }
+.runtime-field small { display: block; color: var(--muted); font-size: 10px; }
+.runtime-remove { padding: 0; width: 21px; color: var(--muted); font-size: 15px; line-height: 1; }
+.field .value.coordinates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.coordinates label { display: flex; align-items: center; gap: 3px; font-size: 10px; color: var(--muted); }
+.coordinates input { min-width: 0; width: 100%; }
+.runtime-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 8px 0 2px; }
+.runtime-field + .runtime-add { margin-top: 6px; border-top: 1px solid var(--edge); }
+.runtime-add input { min-width: 0; }
+.runtime-add select { min-width: 78px; }
+.runtime-new { display: block; min-width: 0; min-height: 0; }
+.runtime-add button { grid-column: 2; }
 #issues { max-height: 30%; overflow: auto; border-top: 1px solid var(--edge); }
 
 /* Scene canvas */

@@ -305,3 +305,42 @@ test('the inspector changes a table in one edit and offers sections or reusable 
 	expect(text()).toContain('dataMode="prototypes"');
 	expect(errors).toEqual(['Ignored a message the Storyboard editor does not understand.']);
 });
+
+test('custom properties respect selection, cache classes and reject a stale runtime edit', async () => {
+	let text = fixture;
+	let version = 1;
+	const posted: any[] = [];
+	const errors: string[] = [];
+	const requests: any[] = [];
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: (message: any) => posted.push(message),
+		inspectables: (name: string, signal: AbortSignal) => new Promise(done => requests.push({ name, signal, done })),
+		applyEdits: async (edits: any[]) => { text = applyEdits(text, edits); version++; session.documentChanged(); return true; },
+		showError: (error: string) => errors.push(error),
+	});
+	const id = 'Hom-e1-vc1';
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id });
+	expect(requests[0].name).toBe('HomeViewController');
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001' });
+	expect(requests[0].signal.aborted).toBe(true);
+	const fields = [{ name: 'cornerRadius', type: 'number' }];
+	requests[0].done(fields);
+	await Promise.resolve();
+	expect(posted.at(-1).data.inspectables).toBeUndefined();
+	await session.onMessage({ type: 'select', id });
+	requests[1].done(fields);
+	await Promise.resolve();
+	expect(posted.at(-1).data.inspectables).toEqual(fields);
+	const spec = { keyPath: 'cornerRadius', type: 'number', value: 7.5 };
+	await session.onMessage({ type: 'addRuntime', id, spec, revision: 1 });
+	expect(posted.at(-1).data.runtime).toEqual([{ index: 0, ...spec }]);
+	await session.onMessage({ type: 'removeRuntime', id, index: 0, revision: 1 });
+	expect(errors).toHaveLength(1);
+	expect(text).toContain('value="7.5"');
+	expect(requests).toHaveLength(2);
+	session.refreshClasses();
+	expect(requests).toHaveLength(3);
+	session.dispose();
+	expect(requests.at(-1).signal.aborted).toBe(true);
+});

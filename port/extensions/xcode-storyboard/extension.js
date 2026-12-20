@@ -23,7 +23,7 @@ function resolve(context, document, panel) {
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
-	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('layout.js'), uri('library.js'), uri('controls.js'), uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
+	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('layout.js'), uri('library.js'), uri('controls.js'), uri('runtime.js'), uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
 	const assets = require('./lib/assets').createAssetLoader({
 		root: vscode.workspace.getWorkspaceFolder?.(document.uri)?.uri, document: document.uri,
 		isTrusted: () => vscode.workspace.isTrusted,
@@ -49,13 +49,14 @@ function resolve(context, document, panel) {
 		},
 		render: options => renderOn(context, document, options),
 		validate: text => validateText(context, document, text),
+		inspectables: async (name, signal) => vscode.workspace.isTrusted ? require('./code').inspectables(name, document.uri, signal) : [],
 		classSource: className => require('./code').classSource(className),
 		gotoCode: (className, member) => require('./code').gotoCode(className, member),
-		applyAll: async (docEdits, codeEdits, version) => {
+		applyAll: async (docEdits, codeEdits, version, sources) => {
 			if (document.version !== version) {
 				return false;
 			}
-			return require('./code').applyAll(document, docEdits, codeEdits);
+			return require('./code').applyAll(document, docEdits, codeEdits, sources);
 		},
 		showInfo: message => void vscode.window.showInformationMessage(message),
 		showError: message => void vscode.window.showErrorMessage(message),
@@ -71,8 +72,9 @@ function resolve(context, document, panel) {
 		assets.invalidate();
 		session.refreshAssets();
 	};
-	const trusted = vscode.workspace.onDidGrantWorkspaceTrust?.(invalidate);
+	const trusted = vscode.workspace.onDidGrantWorkspaceTrust?.(() => { invalidate(); session.refreshClasses(); });
 	const saved = vscode.workspace.onDidSaveTextDocument?.(file => {
+		if (/\.(swift|h|m|mm)$/i.test(file.uri.path)) session.refreshClasses();
 		if (/\.xcassets\/.*\/Contents\.json$/i.test(file.uri.path)) invalidate();
 	});
 	const messages = webview.onDidReceiveMessage(message => session.onMessage(message).catch(error => vscode.window.showErrorMessage(String(error?.message ?? error))));

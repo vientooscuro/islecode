@@ -10,6 +10,7 @@ const MAX_TEXT = 100000;
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isId = value => typeof value === 'string' && ID.test(value);
 const isIndex = value => Number.isInteger(value) && value >= 0 && value < 100000;
+const isRevision = value => Number.isSafeInteger(value) && value >= 0;
 const isNumber = value => typeof value === 'number' && Number.isFinite(value);
 const optional = check => value => value === undefined || check(value);
 
@@ -65,9 +66,9 @@ const SHAPES = {
 	setConstraint: { id: isId, field: value => ['constant', 'multiplier', 'priority', 'relation', 'isActive'].includes(value), value: isValue },
 	removeConstraint: { id: isId },
 	removeConnection: { id: isId },
-	addRuntime: { id: isId, spec: value => isObject(value) },
-	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
-	removeRuntime: { id: isId, index: isIndex },
+	addRuntime: { id: isId, revision: optional(isRevision), spec: value => isObject(value) },
+	setRuntime: { id: isId, revision: optional(isRevision), index: isIndex, spec: value => isObject(value) },
+	removeRuntime: { id: isId, revision: optional(isRevision), index: isIndex },
 	setInitial: { id: isId, initial: optional(value => typeof value === 'boolean') },
 	changeTableMode: { id: isId, mode: value => value === 'static' || value === 'prototypes' },
 	addScene: { kind: value => SCENE_KINDS.includes(value) },

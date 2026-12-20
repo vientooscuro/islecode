@@ -405,7 +405,7 @@
 		return `#${part(color.r)}${part(color.g)}${part(color.b)}`;
 	}
 
-	function colorControl(field, id) {
+	function colorControl(field, id, onChange) {
 		const systems = globalThis.StoryboardColors?.names ?? [];
 		const kind = h('select', { 'aria-label': `${field.label} kind` }, ...[['default', 'Default'], ['system', 'System'], ['named', 'Named'], ['rgb', 'Custom'], ['gray', 'Gray']].map(([value, label]) => h('option', { value, text: label })));
 		const name = h('select', { 'aria-label': `${field.label} system color` }, ...systems.map(item => h('option', { value: item, text: item.replace(/Color$/, '') })));
@@ -425,7 +425,8 @@
 				const m = /^#(..)/.exec(picker.value);
 				value = { kind: 'gray', w: parseInt(m[1], 16) / 255, a: Number(alpha.value || 1) };
 			} else value = { kind: 'default' };
-			send({ ...editFor(field, id), value });
+			if (onChange) onChange(value);
+			else send({ ...editFor(field, id), value });
 		};
 		const show = () => {
 			name.hidden = kind.value !== 'system';
@@ -529,6 +530,10 @@
 		if (!field.variation) fieldSetters.set(field.id, control);
 		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
 		element.id = field.variation ? `variant-${id}-${field.id}` : `f-${field.id}`;
+		if (['leftBarButtonCount', 'rightBarButtonCount', 'toolbarButtonCount'].includes(field.id)) {
+			control.node.append(h('button', { class: 'quiet', text: '+', title: 'Add a Button', 'aria-label': `Add to ${field.label}`,
+				disabled: field.value >= field.max, onclick: () => send({ ...editFor(field, id), value: Number(element.value) + 1 }) }));
+		}
 		const row = h('div', { class: `field ${field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
 		row.dataset.field = field.id;
 		return row;
@@ -610,21 +615,7 @@
 			incoming ? undefined : h('button', { class: 'icon', text: 'Remove', 'aria-label': `Remove ${item.label}`, onclick: () => send({ type: 'removeConnection', id: item.id }) }))));
 	}
 
-	function runtimeEditor(data) {
-		const list = data.runtime.length === 0 ? h('div', { class: 'hint', text: 'No user defined runtime attributes.' }) : h('ul', { class: 'list' }, ...data.runtime.map(item => h('li', {}, h('span', { class: 'text', title: `${item.keyPath} (${item.type})`, text: `${item.keyPath} = ${item.value}  (${item.type})` }), h('button', { class: 'icon', text: 'Remove', 'aria-label': `Remove ${item.keyPath}`, onclick: () => send({ type: 'removeRuntime', id: data.id, index: item.index }) }))));
-		const key = h('input', { type: 'text', placeholder: 'Key Path', 'aria-label': 'Key path', maxlength: '200' });
-		const type = h('select', { 'aria-label': 'Type' }, ...['string', 'number', 'boolean', 'nil'].map(value => h('option', { value, text: value })));
-		const value = h('input', { type: 'text', placeholder: 'Value', 'aria-label': 'Value' });
-		const add = h('button', { text: 'Add', onclick: () => {
-			const spec = { type: type.value, keyPath: key.value.trim() };
-			if (type.value === 'string') spec.value = value.value;
-			else if (type.value === 'number') spec.value = Number(value.value);
-			else if (type.value === 'boolean') spec.value = /^(1|yes|true|on)$/i.test(value.value.trim());
-			send({ type: 'addRuntime', id: data.id, spec });
-			key.value = value.value = '';
-		} });
-		return [h('div', { class: 'section' }, h('h3', { text: 'User Defined Runtime Attributes' }), list, h('div', { class: 'runtime-add' }, key, type, value, add))];
-	}
+	const runtime = globalThis.StoryboardRuntime({ h, send, colorControl });
 
 	const className = (key, axis) => key.includes(axis + 'Class=compact') ? 'compact' : key.includes(axis + 'Class=regular') ? 'regular' : 'any';
 	const classLabel = key => ['width', 'height'].map(axis => {
@@ -692,8 +683,9 @@
 				}), ' Is Initial View Controller'));
 			}
 			out.push(h('div', { class: 'section' }, h('div', { class: 'field' }, h('span'), h('div', { class: 'value' }, ...actions))));
-			if (data.canHaveRuntime) out.push(...runtimeEditor(data));
+			if (data.canHaveRuntime) out.push(runtime.identity(data));
 		} else if (state.tab === 'attributes') {
+			if (data.inspectables?.length) out.push(runtime.custom(data));
 			if (data.table) {
 				const { current, modes, reason } = data.table;
 				const select = h('select', { id: 'f-dataMode', disabled: modes.length < 2, onchange: () => {
@@ -705,7 +697,7 @@
 					h('div', { class: 'field', 'data-field': 'dataMode' }, h('label', { for: select.id, text: 'Content' }), h('div', { class: 'value' }, select)),
 					h('div', { class: 'hint', text: reason ?? (current === 'static' ? 'Add sections to the table and cells to a section.' : 'Add reusable cells from the Object Library.') })));
 			}
-			if (data.generic) out.push(h('div', { class: 'hint', text: `${data.cls} has no editable attributes here. Edit it in the text editor.` }));
+			if (data.generic && !data.inspectables?.length) out.push(h('div', { class: 'hint', text: `${data.cls} has no editable attributes here. Edit it in the text editor.` }));
 			for (const section of data.sections) out.push(h('div', { class: 'section' }, h('h3', { text: section.name }), ...section.fields.map(field => fieldRow(field, data.id))));
 		} else if (state.tab === 'traits') {
 			out.push(...traitSections(data));
@@ -727,7 +719,8 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+			(state.tab === 'identity' || data.inspectables?.length) && data.revision, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
 	}
 
 	function applyValues(data) {
@@ -773,7 +766,10 @@
 			inspectorPane.querySelector(`#tab-${state.tab}`)?.focus();
 		});
 		const scope = `${data.id}:${state.tab}`;
-		const scroll = scope === currentPanel ? inspectorPane.querySelector('[role="tabpanel"]')?.scrollTop ?? 0 : 0;
+		const samePanel = scope === currentPanel;
+		const filter = samePanel ? inspectorPane.querySelector('.property-search')?.value : '';
+		const active = samePanel && inspectorPane.contains(document.activeElement) ? document.activeElement : undefined;
+		const scroll = samePanel ? inspectorPane.querySelector('[role="tabpanel"]')?.scrollTop ?? 0 : 0;
 		currentPanel = scope;
 		const panel = h('div', { id: 'inspector-panel', role: 'tabpanel', 'aria-labelledby': `tab-${state.tab}` }, ...renderTab(data));
 		for (const section of panel.querySelectorAll(':scope > .section')) {
@@ -810,8 +806,22 @@
 		panel.append(noResults);
 		const head = h('div', { class: 'head' }, h('strong', { title: data.name, text: data.name }), h('span', { class: 'cls', text: data.cls }));
 		inspectorPane.replaceChildren(head, tabs);
-		if (state.tab === 'attributes' && !data.generic) inspectorPane.append(search);
+		if (state.tab === 'attributes' && (!data.generic || data.inspectables?.length)) inspectorPane.append(search);
 		inspectorPane.append(panel);
+		if (filter && search.isConnected) {
+			search.value = filter;
+			search.dispatchEvent(new Event('input'));
+		}
+		if (active && !state.focus) {
+			const next = active.classList.contains('property-search') ? search : active.id && document.getElementById(active.id);
+			if (next && next.tagName === active.tagName) {
+				if (next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
+					next.value = active.value;
+					if (active.selectionStart !== null) next.setSelectionRange(active.selectionStart, active.selectionEnd);
+				}
+				next.focus({ preventScroll: true });
+			}
+		}
 		panel.scrollTop = scroll;
 		if (state.focus) {
 			const target = panel.querySelector(`[data-id="${CSS.escape(state.focus)}"]`);

@@ -77,8 +77,43 @@ function createSession(host) {
 		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.SCENE_KINDS.map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],
 		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: doc.resources.images.map(i => i.name), colors: doc.resources.colors.map(c => c.name) } });
 
+	const classes = new Map();
+	let loading;
 	function sendInspect() {
-		host.post({ type: 'inspect', id: selected, data: selected && doc ? inspect(doc, selected) ?? null : null });
+		const data = selected && doc ? inspect(doc, selected) ?? null : null;
+		const name = data?.canHaveRuntime && !doc.launchScreen && attr(doc.objects.get(selected).el, 'customClass');
+		if (data) data.revision = version;
+		if (loading && loading.name !== name) {
+			loading.abort.abort();
+			loading = undefined;
+		}
+		if (host.inspectables && name && codeconn.validClass(name)) {
+			if (classes.has(name)) {
+				if (classes.get(name).length) {
+					data.inspectables = classes.get(name);
+					data.customClass = name;
+				}
+			} else if (!loading) {
+				const request = { name, abort: new AbortController() };
+				loading = request;
+				const done = fields => {
+					if (loading !== request || disposed) return;
+					loading = undefined;
+					if (classes.size >= 32) classes.delete(classes.keys().next().value);
+					classes.set(name, fields);
+					if (fields.length) sendInspect();
+				};
+				void host.inspectables(name, request.abort.signal).then(done, () => done([]));
+			}
+		}
+		host.post({ type: 'inspect', id: selected, data });
+	}
+
+	function refreshClasses() {
+		classes.clear();
+		loading?.abort.abort();
+		loading = undefined;
+		if (selected && doc && !disposed) sendInspect();
 	}
 
 	const keyOf = (scene, index) => scene.id ?? `#${index}`;
@@ -171,7 +206,12 @@ function createSession(host) {
 		if (controller.kind !== 'controller' || !className) {
 			throw new Error('Set the Class of the view controller in the Identity inspector first.');
 		}
+		const before = version;
 		const found = await host.classSource?.(className);
+		if (disposed || version !== before || host.getVersion() !== before) {
+			if (!disposed) host.showError('The document changed during class lookup. Try again.');
+			return false;
+		}
 		if (!found || found.files.length === 0) {
 			throw new Error(`The class ${className} was not found in the Swift or Objective-C files of the workspace.`);
 		}
@@ -197,7 +237,7 @@ function createSession(host) {
 		}
 		const { owner, spec: element } = codeconn.connectionElement(doc, m.kind, { source: m.source, controller: m.controller, name: m.name, event: m.event, collection: m.collection });
 		const docEdits = codeconn.addConnectionEdits(doc, owner, element);
-		if (!(await host.applyAll(docEdits, code, version))) {
+		if (!(await host.applyAll(docEdits, code, version, found.files))) {
 			host.showError('The file changed while it was edited. Try again.');
 			return false;
 		}
@@ -313,6 +353,10 @@ function createSession(host) {
 			return;
 		}
 		try {
+			if (message.revision !== undefined && message.revision !== version) {
+				sendInspect();
+				throw new Error('The attributes have changed. Review the current values and try again.');
+			}
 			if (message.type === 'select') {
 				selected = message.id;
 				sendInspect();
@@ -363,7 +407,16 @@ function createSession(host) {
 		}
 	}
 
-	return { onMessage, documentChanged, refreshAssets: () => refreshAssets(true), dispose: () => { disposed = true; lastAssets = pending = lastRender = undefined; }, get doc() { return doc; } };
+	return {
+		onMessage, documentChanged, refreshClasses, refreshAssets: () => refreshAssets(true),
+		dispose() {
+			disposed = true;
+			loading?.abort.abort();
+			classes.clear();
+			loading = lastAssets = pending = lastRender = undefined;
+		},
+		get doc() { return doc; },
+	};
 }
 
 module.exports = { createSession };
