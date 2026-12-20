@@ -12,6 +12,7 @@ const CODEGEN = [['class', 'Class Definition'], ['category', 'Category/Extension
 const LANGUAGES = ['Swift', 'Objective-C'];
 
 const yes = value => value === 'YES';
+const NUMERIC_TYPES = ['Integer 16', 'Integer 32', 'Integer 64', 'Decimal', 'Double', 'Float'];
 
 // Field kinds: text, bool (YES/NO, `explicit` writes NO too), enum, int, tri (default, YES, NO).
 const ATTRIBUTE_FIELDS = [
@@ -19,19 +20,19 @@ const ATTRIBUTE_FIELDS = [
 	{ key: 'attributeType', label: 'Type', type: 'enum', values: ATTRIBUTE_TYPES, def: 'Undefined' },
 	{ key: 'optional', label: 'Optional', type: 'bool' },
 	{ key: 'transient', label: 'Transient', type: 'bool' },
-	{ key: 'defaultValueString', label: 'Default', type: 'text', applies: a => !['Binary', 'Transformable', 'Composite', 'Object ID', 'URI', 'UUID'].includes(a.attributeType) },
-	{ key: 'minValueString', label: 'Min', type: 'text', applies: a => NUMERIC.has(a.attributeType) || a.attributeType === 'String' || a.attributeType === 'Date' },
-	{ key: 'maxValueString', label: 'Max', type: 'text', applies: a => NUMERIC.has(a.attributeType) || a.attributeType === 'String' || a.attributeType === 'Date' },
-	{ key: 'regularExpressionString', label: 'Regular Expression', type: 'text', applies: a => a.attributeType === 'String' },
-	{ key: 'usesScalarValueType', label: 'Use Scalar Type', type: 'bool', def: 'YES', explicit: true, applies: a => SCALAR.has(a.attributeType) || a.attributeType === 'Date' || a.attributeType === 'UUID' },
-	{ key: 'allowsExternalBinaryDataStorage', label: 'External Storage', type: 'bool', applies: a => a.attributeType === 'Binary' },
+	{ key: 'defaultValueString', label: 'Default', type: 'text', onTypes: ['Undefined', ...NUMERIC_TYPES, 'String', 'Boolean', 'Date'] },
+	{ key: 'minValueString', label: 'Min', type: 'text', onTypes: [...NUMERIC_TYPES, 'String', 'Date'] },
+	{ key: 'maxValueString', label: 'Max', type: 'text', onTypes: [...NUMERIC_TYPES, 'String', 'Date'] },
+	{ key: 'regularExpressionString', label: 'Regular Expression', type: 'text', onTypes: ['String'] },
+	{ key: 'usesScalarValueType', label: 'Use Scalar Type', type: 'bool', def: 'YES', explicit: true, onTypes: [...SCALAR, 'Date', 'UUID'] },
+	{ key: 'allowsExternalBinaryDataStorage', label: 'External Storage', type: 'bool', onTypes: ['Binary'] },
 	{ key: 'spotlightIndexingEnabled', label: 'Spotlight', type: 'bool' },
 	{ key: 'preserveAfterDeletion', label: 'Store in History', type: 'bool' },
 	{ key: 'derived', label: 'Derived', type: 'bool' },
-	{ key: 'derivationExpression', label: 'Derivation', type: 'text', applies: a => yes(a.derived) },
-	{ key: 'valueTransformerName', label: 'Transformer', type: 'text', applies: a => a.attributeType === 'Transformable' },
-	{ key: 'customClassName', label: 'Custom Class', type: 'text', applies: a => a.attributeType === 'Transformable' || a.attributeType === 'Composite' },
-	{ key: 'composite', label: 'Composite', type: 'text', applies: a => a.attributeType === 'Composite' },
+	{ key: 'derivationExpression', label: 'Derivation', type: 'text', when: ['derived', 'YES'] },
+	{ key: 'valueTransformerName', label: 'Transformer', type: 'text', onTypes: ['Transformable'] },
+	{ key: 'customClassName', label: 'Custom Class', type: 'text', onTypes: ['Transformable', 'Composite'] },
+	{ key: 'composite', label: 'Composite', type: 'text', onTypes: ['Composite'] },
 	{ key: 'allowsCloudEncryption', label: 'Allows Encryption', type: 'bool' },
 	{ key: 'elementID', label: 'Renaming ID', type: 'text' },
 	{ key: 'versionHashModifier', label: 'Hash Modifier', type: 'text' },
@@ -47,10 +48,10 @@ const RELATIONSHIP_FIELDS = [
 	{ key: 'destinationEntity', label: 'Destination', type: 'entity' },
 	{ key: 'inverse', label: 'Inverse', type: 'inverse' },
 	{ key: 'toMany', label: 'Type', type: 'cardinality' },
-	{ key: 'minCount', label: 'Min', type: 'int', applies: a => yes(a.toMany) },
-	{ key: 'maxCount', label: 'Max', type: 'int', applies: a => yes(a.toMany) },
+	{ key: 'minCount', label: 'Min', type: 'int', when: ['toMany', 'YES'] },
+	{ key: 'maxCount', label: 'Max', type: 'int', when: ['toMany', 'YES'] },
 	{ key: 'optional', label: 'Optional', type: 'bool' },
-	{ key: 'ordered', label: 'Ordered', type: 'bool', applies: a => yes(a.toMany) },
+	{ key: 'ordered', label: 'Ordered', type: 'bool', when: ['toMany', 'YES'] },
 	{ key: 'deletionRule', label: 'Delete Rule', type: 'enum', values: DELETE_RULES, def: 'Nullify', explicit: true },
 	{ key: 'transient', label: 'Transient', type: 'bool' },
 	{ key: 'elementID', label: 'Renaming ID', type: 'text' },
@@ -107,6 +108,18 @@ const MODEL_FIELDS = [
 	{ key: 'systemVersion', label: 'System Version', type: 'text', readOnly: true },
 ];
 const MODEL_ORDER = ['type', 'documentVersion', 'lastSavedToolsVersion', 'systemVersion', 'minimumToolsVersion', 'sourceLanguage', 'usedWithCloudKit', 'usedWithSwiftData', 'userDefinedModelVersionIdentifier'];
+
+// A field applies by the attribute's type (`onTypes`) or by another field's value (`when`); the page repeats the rule from the data.
+for (const list of [ATTRIBUTE_FIELDS, RELATIONSHIP_FIELDS]) {
+	for (const entry of list) {
+		if (entry.onTypes) {
+			const types = new Set(entry.onTypes);
+			entry.applies = attrs => types.has(attrs.attributeType);
+		} else if (entry.when) {
+			entry.applies = attrs => attrs[entry.when[0]] === entry.when[1];
+		}
+	}
+}
 
 const KINDS = {
 	model: { element: 'model', fields: MODEL_FIELDS, order: MODEL_ORDER },
@@ -280,9 +293,10 @@ function encodeField(kind, key, value, attrs) {
 
 const publicSchema = () => ({
 	attributeTypes: ATTRIBUTE_TYPES,
+	dateKeys: DATE_KEYS,
 	deleteRules: DELETE_RULES,
 	codegen: CODEGEN,
-	kinds: Object.fromEntries(Object.entries(KINDS).map(([kind, { fields }]) => [kind, fields.map(({ applies, ...rest }) => ({ ...rest, conditional: Boolean(applies) }))])),
+	kinds: Object.fromEntries(Object.entries(KINDS).map(([kind, { fields }]) => [kind, fields.map(({ applies, ...rest }) => rest)])),
 });
 
 module.exports = { ATTRIBUTE_TYPES, DELETE_RULES, CODEGEN, LANGUAGES, KINDS, SCALAR, NUMERIC, INTEGER, field, appliesTo, storageKey, readField, checkField, encodeField, validValue, childRank, attributeOrder, publicSchema };
