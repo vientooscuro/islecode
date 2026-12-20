@@ -1,9 +1,10 @@
 //! The Debug Console tree's find widget: repl.ts `FindReplAction` opens abstractTree.ts `FindController` over the
 //! REPL elements, matched by `getKeyboardNavigationLabel` (`IReplElement.toString(true)`).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
-use gpui::{Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseButton, StyledText, Window};
+use gpui::{Context, Div, FontWeight, HighlightStyle, InteractiveElement, Keystroke, MouseButton, StyledText, Window};
 use serde_json::json;
 
 use super::Workbench;
@@ -16,6 +17,16 @@ use crate::input_box::InputBox;
 /// abstractTree.ts `AbstractFindController.open`: `paddingTop: 30` over the rows while the widget shows.
 pub(super) const FIND_PADDING: f32 = 30.;
 
+/// Match the same visible text as ansi_output, including malformed sequences and the per-line limit.
+/// Copy All reads the raw model directly.
+fn visible_label(value: &str) -> Cow<'_, str> {
+    use crate::debug::ansi::{MAX_LINE_RENDER_LENGTH, parse, truncate_long_lines};
+    if !value.contains('\x1b') {
+        return truncate_long_lines(value, MAX_LINE_RENDER_LENGTH);
+    }
+    Cow::Owned(parse(value, Some(MAX_LINE_RENDER_LENGTH)).into_iter().map(|(text, _)| text).collect())
+}
+
 /// The labels a REPL element is found by: `ReplEvaluationInput` and `ReplEvaluationResult` are two tree rows the
 /// port draws as one element.
 pub(super) fn repl_element_labels(element: &ReplElement) -> Vec<String> {
@@ -23,7 +34,7 @@ pub(super) fn repl_element_labels(element: &ReplElement) -> Vec<String> {
         ReplElement::Output { value, source, count, .. } => vec![repl_output_label(value, source.as_ref().map(|(path, _)| path.as_str()), *count)],
         ReplElement::Variable { variable, .. } => vec![expression_label(variable)],
         ReplElement::Evaluation { input, result, .. } => {
-            let mut labels = vec![input.clone()];
+            let mut labels = vec![visible_label(input).into_owned()];
             labels.extend(result.iter().map(expression_label));
             labels
         }
@@ -32,12 +43,13 @@ pub(super) fn repl_element_labels(element: &ReplElement) -> Vec<String> {
 
 /// replModel.ts `ReplOutputElement.toString(true)`: the value once per repeat, then the source's file name.
 pub(super) fn repl_output_label(value: &str, source_path: Option<&str>, count: u32) -> String {
-    let mut text = value.to_owned();
+    let value = visible_label(value);
+    let mut text = value.to_string();
     for _ in 1..count {
         if !text.ends_with('\n') {
             text.push('\n');
         }
-        text.push_str(value);
+        text.push_str(&value);
     }
     if let Some(path) = source_path {
         text.push(' ');
@@ -48,7 +60,7 @@ pub(super) fn repl_output_label(value: &str, source_path: Option<&str>, count: u
 
 /// debugModel.ts `ExpressionContainer.toString`.
 fn expression_label(variable: &Variable) -> String {
-    format!("{}\n{}", variable.name, variable.value)
+    format!("{}\n{}", variable.name, visible_label(&variable.value))
 }
 
 /// Find returns ascending character offsets. Merge touching spans before advancing one UTF-8
@@ -108,6 +120,18 @@ impl Workbench {
 
     pub(super) fn repl_find_bytes(&self, label: &str) -> Vec<Range<usize>> {
         match_bytes(label, self.repl_find_highlights(label))
+    }
+
+    pub(super) fn repl_output_highlights(&self, text: &str, styles: Vec<(Range<usize>, HighlightStyle)>) -> Vec<(Range<usize>, HighlightStyle)> {
+        if !self.debug_console.find.open {
+            return styles;
+        }
+        let matches = self.repl_find_bytes(text);
+        if matches.is_empty() {
+            return styles;
+        }
+        let style = HighlightStyle { background_color: Some(self.color("editor.findMatchHighlightBackground").into()), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        gpui::combine_highlights(styles, matches.into_iter().map(|range| (range, style))).collect()
     }
 
     /// replViewer.ts `renderExpression`: the matches of `name\nvalue` that fall in the name.

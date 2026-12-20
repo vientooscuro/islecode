@@ -285,7 +285,7 @@ impl Workbench {
         text: &SharedString,
         ansi: Vec<(Range<usize>, HighlightStyle)>,
     ) -> StyledText {
-        let mut styles = if view.visible.contains(&row) || index >= view.tail {
+        let styles = if view.visible.contains(&row) || index >= view.tail {
             let colors = view.colors(self.debug.repl[index].id(), source, text);
             let syntax = colors.iter().filter_map(|(range, color)| {
                 // Do not let a token override the foreground explicitly chosen by the debuggee.
@@ -297,14 +297,7 @@ impl Workbench {
         } else {
             ansi
         };
-        if self.debug_console.find.open {
-            let matches = self.repl_find_bytes(text);
-            if !matches.is_empty() {
-                let style = HighlightStyle { background_color: Some(self.color("editor.findMatchHighlightBackground").into()), font_weight: Some(FontWeight::BOLD), ..Default::default() };
-                styles = gpui::combine_highlights(styles, matches.into_iter().map(|range| (range, style))).collect();
-            }
-        }
-        StyledText::new(text.clone()).with_highlights(styles)
+        StyledText::new(text.clone()).with_highlights(self.repl_output_highlights(text, styles))
     }
 
     pub(super) fn lldb_output_label(&self, view: &View, index: usize, row: usize, text: &SharedString, ansi: Vec<(Range<usize>, HighlightStyle)>) -> StyledText {

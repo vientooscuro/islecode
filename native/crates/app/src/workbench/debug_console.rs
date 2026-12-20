@@ -690,7 +690,7 @@ impl Workbench {
                         color = self.foreground_or("foreground");
                         self.lldb_output_label(view, index, position, &text, highlights)
                     }
-                    _ => StyledText::new(text.clone()).with_highlights(highlights),
+                    _ => StyledText::new(text.clone()).with_highlights(self.repl_output_highlights(&text, highlights)),
                 };
                 let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
                 row = row.child(div().relative().flex_1().min_w_0().text_color(color).whitespace_normal().child(selection).child(styled));
@@ -1320,6 +1320,34 @@ mod tests {
             assert_eq!(wb.debug_console.input.value, "p count");
             assert_eq!(wb.debug.repl.len(), 1);
             assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("saved"));
+        });
+    }
+
+    #[gpui::test]
+    fn repl_ansi_filter_and_find_use_visible_text_but_copy_all_retains_escapes(cx: &mut TestAppContext) {
+        let (workbench, _, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            let colored = "ca\x1b[31mfé\x1b[0m";
+            let mut stderr = output("a", colored);
+            if let ReplElement::Output { severity, .. } = &mut stderr {
+                *severity = Severity::Error;
+            }
+            wb.debug.repl.push(stderr);
+            wb.open_repl_find(window, cx);
+            wb.debug_console.find.filter_mode = Some(true);
+            wb.debug_console.find.fuzzy = Some(false);
+            for (query, matches) in [("café", true), ("31m", false)] {
+                wb.debug_console.filter_query = query.into();
+                wb.edit_repl_find_input(|input| input.set_value(query.into()), cx);
+                assert_eq!(wb.repl_element_visible(&wb.debug.repl[0]), matches);
+                assert_eq!(wb.repl_find_keeps(&wb.debug.repl[0]), matches);
+                assert_eq!(wb.repl_visible_content(), if matches { format!("{colored}\n") } else { String::new() });
+                let (text, ansi) = wb.ansi_output(colored);
+                let styles = wb.repl_output_highlights(&text, ansi);
+                let highlighted: String = styles.iter().filter(|(_, style)| style.background_color.is_some()).map(|(range, _)| &text[range.clone()]).collect();
+                assert_eq!(highlighted, if matches { "café" } else { "" });
+                assert!(styles.iter().any(|(range, style)| &text[range.clone()] == "fé" && style.color.is_some()));
+            }
         });
     }
 
