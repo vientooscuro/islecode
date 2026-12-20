@@ -1,9 +1,12 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const root = join(import.meta.dir, '../../..');
+
+// A test runs the script up to eight times, over the default 5 s on a loaded machine.
+setDefaultTimeout(60_000);
 
 /** The hash of the VSIX the `curl` of `checkout` serves. */
 const vsix = new Bun.CryptoHasher('sha256').update('vsix\n').digest('hex');
@@ -15,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -80,6 +83,61 @@ test("SweetPad's error reporting endpoint is removed, and a bundle without it is
 		expect(existsSync(join(moved.out, 'sweetpad.sweetpad'))).toBe(false);
 	}
 	moved.remove();
+});
+
+test("lldb-dap registers no URI handler, the rest of the statement stays, and a bundle with another text is refused", () => {
+	const extension = { name: 'llvm-vs-code-extensions.lldb-dap', version: '1.0.0' };
+	const bundle = (handler: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/lldb-dap.vsix': 'the stock extension', 'out/extension.js': `class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g),${handler}),t(e)}}` });
+	const known = checkout([extension], bundle('v.window.registerUriHandler(new $e)'));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+		const patched = readFileSync(join(known.out, extension.name, 'out/extension.js'), 'utf8');
+		expect(patched).toBe('class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g)),t(e)}}');
+		// Parses without running.
+		new Bun.Transpiler({ loader: 'js' }).transformSync(patched);
+	}
+	// The package holds its own stock copy, with the handler.
+	expect(existsSync(join(known.out, extension.name, 'out/lldb-dap.vsix'))).toBe(false);
+	known.remove();
+
+	for (const handler of ['v.window.registerUriHandler(makeHandler())', 'v.window.registerUriHandler(new a),w.registerUriHandler(b)', 'nothing()']) {
+		const moved = checkout([extension], bundle(handler));
+		for (const _ of [1, 2]) {
+			expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+			expect(existsSync(join(moved.out, extension.name))).toBe(false);
+		}
+		moved.remove();
+	}
+});
+
+test('swift-vscode and vscode-clangd take their vscode from the shared owner of C files, and a bundle with another text is refused', () => {
+	const cases = [
+		{ name: 'swiftlang.swift-vscode', file: 'dist/src/extension.js', side: 'sourcekit', rest: '', patched: '' },
+		{
+			name: 'llvm-vs-code-extensions.vscode-clangd', file: 'out/bundle.js', side: 'clangd',
+			rest: 'async function f(t){let i=!1;if(W.workspace.getConfiguration("clangd").get("enable")&&(r=await _l.create(t.globalStoragePath,e),r&&t.subscriptions.push(r),i=g()),i){}}',
+			patched: 'async function f(t){let i=!1;if(require("./c-family-owner.js").start(),W.workspace.getConfiguration("clangd").get("enable")&&(i=g()),i){}}',
+		},
+	];
+	for (const { name, file, side, rest, patched } of cases) {
+		const extension = { name, version: '1.0.0' };
+		const known = checkout([extension], { 'package.json': '{"version":"1.0.0"}', [file]: `var a=require("vscode"),b=m(require("vscode"));${rest}` });
+		for (const _ of [1, 2]) {
+			expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+			const bundle = readFileSync(join(known.out, name, file), 'utf8');
+			const vscode = `require("./c-family-owner.js").vscodeFor("${side}")`;
+			expect(bundle).toBe(`var a=${vscode},b=m(${vscode});${patched}`);
+			new Bun.Transpiler({ loader: 'js' }).transformSync(bundle);
+			expect(readFileSync(join(known.out, name, dirname(file), 'c-family-owner.js'), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build/c-family-owner.js'), 'utf8'));
+		}
+		known.remove();
+		const moved = checkout([extension], { 'package.json': '{"version":"1.0.0"}', [file]: rest ? 'var a=require("vscode");start()' : "var a=require('vscode')" });
+		for (const _ of [1, 2]) {
+			expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+			expect(existsSync(join(moved.out, name))).toBe(false);
+		}
+		moved.remove();
+	}
 });
 
 test('the CLI lookup of SweetPad asks for the configured and the bundled CLI before PATH, and a bundle where it moved is refused', async () => {

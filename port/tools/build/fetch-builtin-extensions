@@ -10,6 +10,7 @@
 # Usage: port/tools/build/fetch-builtin-extensions [<folder> <target>]
 set -euo pipefail
 source "$(dirname "$0")/../lib/vscode-src.sh"
+tools=$(cd "$(dirname "$0")" && pwd)
 port_product=$(cd "$(dirname "$0")/../../.." && pwd)/port/product.json
 folder=${1:-$VSCODE_SRC/.build/builtInExtensions}
 mkdir -p "$folder"
@@ -17,7 +18,6 @@ folder=$(cd "$folder" && pwd)
 case "$(uname -s)" in Darwin) os=darwin ;; Linux) os=linux ;; *) os=win32 ;; esac
 case "$(uname -m)" in arm64 | aarch64) arch=arm64 ;; *) arch=x64 ;; esac
 target=${2:-$os-$arch}
-tools=$(cd "$(dirname "$0")" && pwd)
 
 # Downloads <url> to <file>. GitHub and Open VSX redirect to their storage: never out of HTTPS.
 download_file() {
@@ -48,6 +48,41 @@ strip_endpoint() {
     rm -rf "${folder:?}/$name"
     exit 1
   fi
+}
+
+# Removes lldb-dap's URI handler: a link to /start starts a debug session from the configuration in the link, whose
+# `debugAdapterExecutable` and `initCommands` run any command (port/notes.md). Any handler left fails the fetch. The
+# package also holds a VSIX of itself, with the handler.
+remove_uri_handler() {
+  local bundle=$1 id='[A-Za-z_$][A-Za-z0-9_$]*' found=false
+  if LC_ALL=C grep -q registerUriHandler "$bundle"; then
+    found=true
+    LC_ALL=C sed -E "s#,$id\.window\.registerUriHandler\(new $id\)##" "$bundle" >"$bundle.tmp"
+    mv "$bundle.tmp" "$bundle"
+  fi
+  if [[ $downloaded == true && $found == false ]] || LC_ALL=C grep -q registerUriHandler "$bundle"; then
+    echo "$name $version: the URI handler's registration in $bundle has another text" >&2
+    rm -rf "${folder:?}/$name"
+    exit 1
+  fi
+  rm -f "$(dirname "$bundle")/lldb-dap.vsix"
+}
+
+# Makes a bundle take its `vscode` from c-family-owner.js, which gives each C-family file one server: <side> is `clangd`
+# or `sourcekit`. clangd's server also starts there, with its first file, not in `activate`.
+own_c_family() {
+  local bundle=$1 side=$2 id='[A-Za-z_$][A-Za-z0-9_$]*' owner='require("./c-family-owner.js")' patched
+  LC_ALL=C sed -E -e "s#require\(\"vscode\"\)#$owner.vscodeFor(\"$side\")#g" \
+    -e "s#($id\.workspace\.getConfiguration\(\"clangd\"\)\.get\(\"enable\"\)&&\()$id=await $id\.create\($id\.globalStoragePath,$id\),$id&&$id\.subscriptions\.push\($id\),#$owner.start(),\1#" \
+    "$bundle" >"$bundle.tmp"
+  mv "$bundle.tmp" "$bundle"
+  patched=$({ LC_ALL=C grep -oF -e "$owner.vscodeFor(\"$side\")" -e "$owner.start()" "$bundle" || true; } | sort -u | wc -l)
+  if ((patched != ($(if [[ $side == clangd ]]; then echo 2; else echo 1; fi)))); then
+    echo "$name $version: the text to patch in $bundle moved" >&2
+    rm -rf "${folder:?}/$name"
+    exit 1
+  fi
+  cp "$tools/c-family-owner.js" "$(dirname "$bundle")/"
 }
 
 # SweetPad finds the `sweetpad` CLI in one function, which the build server's setup and the debugger share
@@ -136,6 +171,9 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
     # js-debug bundles the experimentation client (vscode-tas-client), which the host cannot serve as an inert module. It
     # stays off while `env.isTelemetryEnabled` is false.
     ms-vscode.js-debug) strip_endpoint "$folder/$name/src/extension.js" 'https://default\.exp-tas\.com/vscode/ab' ;;
+    llvm-vs-code-extensions.lldb-dap) remove_uri_handler "$folder/$name/out/extension.js" ;;
+    swiftlang.swift-vscode) own_c_family "$folder/$name/dist/src/extension.js" sourcekit ;;
+    llvm-vs-code-extensions.vscode-clangd) own_c_family "$folder/$name/out/bundle.js" clangd ;;
     # SweetPad reports errors to Sentry when `sweetpad.system.enableSentry` is on; without an address its client sends nothing.
     sweetpad.sweetpad)
       strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+'
