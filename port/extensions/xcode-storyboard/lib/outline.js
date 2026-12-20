@@ -113,6 +113,7 @@ function sceneOutline(doc, scene, traits) {
 			kind: entry.kind,
 			name: nameOf(entry),
 			cls: uikitName(entry.tag),
+			title: entry.tag === 'navigationItem' ? attr(entry.el, 'title') : undefined,
 			frame: frame && [frame.x, frame.y, frame.width, frame.height],
 			draw: frame ? drawOf(entry) : undefined,
 			constraints: entry.constraints.map(original => {

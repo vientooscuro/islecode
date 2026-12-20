@@ -61,7 +61,7 @@ window.addEventListener('load', () => setTimeout(() => {
 	else setTimeout(() => document.title = 'ready', 350);
 }, 150));`;
 		fs.writeFileSync(path.join(outDir, 'stub.js'), stub);
-		fs.writeFileSync(path.join(outDir, 'index.html'), `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="style-src file: 'nonce-test'"><style nonce="test">:root{${vars}}</style><link rel="stylesheet" href="file://${webview}/storyboard.css"><title>harness</title></head><body class="vscode-${theme}"><script src="data.js"></script><script src="stub.js"></script>${(options.scripts ?? ['library.js', 'canvas.js', 'storyboard.js']).map(file => `<script src="file://${webview}/${file}"></script>`).join('')}</body></html>`);
+		fs.writeFileSync(path.join(outDir, 'index.html'), `<!DOCTYPE html><html><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="style-src file: 'nonce-test'"><style nonce="test">:root{${vars}}</style><link rel="stylesheet" href="file://${webview}/storyboard.css"><title>harness</title></head><body class="vscode-${theme}"><script src="data.js"></script><script src="stub.js"></script>${(options.scripts ?? ['layout.js', 'library.js', 'canvas.js', 'storyboard.js']).map(file => `<script src="file://${webview}/${file}"></script>`).join('')}</body></html>`);
 		return path.join(outDir, 'index.html');
 	});
 }

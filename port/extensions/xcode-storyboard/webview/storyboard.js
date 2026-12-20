@@ -5,7 +5,11 @@
 	const vscode = acquireVsCodeApi();
 	const ROW = 25;
 	const state = { scenes: new Map(), order: [], meta: undefined, selected: undefined, inspect: undefined, expanded: new Set(), collapsed: new Set(), filter: '', error: undefined, tab: 'attributes' };
-	const send = message => vscode.postMessage(message);
+	const send = message => {
+		if (message.type === 'setFrame') canvas?.showFrames();
+		if (['addConstraint', 'setConstraint', 'removeConstraint', 'setVariation', 'removeVariation'].includes(message.type)) canvas?.showLayout();
+		vscode.postMessage(message);
+	};
 
 	function h(tag, props, ...kids) {
 		const node = document.createElement(tag);
@@ -803,7 +807,7 @@
 	let canvas;
 	function showError(message) {
 		state.error = message;
-		main.replaceChildren(h('div', { class: 'message error', role: 'alert' }, h('div', { text: `This file cannot be opened as a storyboard: ${message}` }), h('div', { text: 'The file was left as it is.' }), h('button', { class: 'primary', class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) })));
+		main.replaceChildren(h('div', { class: 'message error', role: 'alert' }, h('div', { text: `This file cannot be opened as a storyboard: ${message}` }), h('div', { text: 'The file was left as it is.' }), h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) })));
 	}
 
 	function setTitle() {
@@ -913,6 +917,7 @@
 			state.deviceKey = key;
 			refreshTraits();
 		},
+		revealConstraint: id => activate({ kind: 'constraint', id, constraint: {} }),
 		secondary: id => { state.second = id; renderInspector(true); },
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 	};

@@ -211,3 +211,6 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .library-hint { border-top: 1px solid var(--edge); padding: 8px 4px 0; font-size: var(--small); color: var(--muted); }
 .drag-object { display: flex; top: 0; left: 0; align-items: center; gap: 6px; padding: 6px 10px; pointer-events: none; }
 .cv-v.drop-container { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+.cv-navbar { position: absolute; inset-inline: 0; display: grid; place-items: center; font: 600 17px -apple-system, system-ui, sans-serif; pointer-events: none; }
+.cv-bar .layout-warning { color: var(--warning); }

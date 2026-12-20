@@ -221,10 +221,10 @@
 			return [x, y, w, hh];
 		}
 
-		function buildNode(node, parentSize, parentOrig, depth) {
-			let [x, y, w, hgt] = node.frame;
+		function buildNode(node, frame, frames, parentOrig, parentSize) {
+			let [x, y, w, hgt] = frame;
 			const d = node.draw ?? {};
-			if (parentOrig && (parentOrig[0] !== parentSize[0] || parentOrig[1] !== parentSize[1]) && d.ar && !d.al) [x, y, w, hgt] = reflow(node.frame, d.ar, parentOrig, parentSize);
+			if (!frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
 			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
 			if (d.hidden || node.excluded) div.style.display = 'none';
 			if (d.alpha !== undefined) div.style.opacity = String(d.alpha);
@@ -233,7 +233,9 @@
 			if (node.tag === 'tableView') div.style.background ||= dark ? '#000' : '#fff';
 			if (d.cell) div.style.background ||= dark ? '#1c1c1e' : '#fff';
 			paintContent(div, node, d, w, hgt);
-			for (const child of node.children) if (child.frame) div.append(buildNode(child, [w, hgt], node.frame.slice(2), depth + 1));
+			for (const child of node.children) {
+				if (child.frame && !child.excluded) div.append(buildNode(child, frames?.get(child.id) ?? child.frame, frames, node.frame.slice(2), [w, hgt]));
+			}
 			return div;
 		}
 
@@ -257,7 +259,33 @@
 			return { x: index * (w + GAP), y: 0, w, h: hgt };
 		}
 
+		const parents = new Map();
+		// Safe areas are a design-time estimate. Only the simulator knows actual device and controller bar geometry.
+		function safeInsets(scene, width, height) {
+			if (scene.xib || state().meta.platform !== 'ios') return {};
+			const tablet = Math.min(width, height) >= 600;
+			const sideways = width > height;
+			const long = Math.max(width, height);
+			const inset = tablet ? 24 : long < 812 ? 20 : long >= 852 && long !== 896 ? 59 : long === 844 ? 47 : 44;
+			let top = !tablet && sideways ? 0 : inset;
+			const left = !tablet && sideways && long >= 812 ? inset : 0;
+			let bottom = tablet ? 20 : long < 812 ? 0 : sideways ? 21 : 34;
+			let nav;
+			let parent = parents.get(scene.id);
+			for (let i = 0; parent && i < 8; i++) {
+				const controller = parent.objects.find(item => item.kind === 'controller');
+				if (controller?.tag === 'navigationController') {
+					nav = !tablet && sideways ? 32 : 44;
+					top += nav;
+				}
+				if (controller?.tag === 'tabBarController') bottom += !tablet && sideways ? 32 : 49;
+				parent = parents.get(parent.id);
+			}
+			return { top, bottom, left, right: left, nav };
+		}
+
 		function buildScene(scene, box) {
+			box.issues = [];
 			const screen = box.screen;
 			screen.replaceChildren();
 			screen.className = `cv-screen${dark ? ' dark' : ''}`;
@@ -269,20 +297,23 @@
 			} else {
 				const body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
 				const roots = scene.xib ? scene.objects.filter(o => o.frame) : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
-				const orig = (c) => c.frame ? [c.frame[2], c.frame[3]] : undefined;
+				const insets = safeInsets(scene, w, hgt);
+				const guides = body?.children.filter(c => c.kind === 'guide') ?? [];
 				for (const top of roots) {
-					if (!top.frame) continue;
-					const rootNode = { ...top, frame: scene.xib ? top.frame : [0, 0, w, hgt] };
-					const div = buildNode(rootNode, [w, hgt], undefined, 0);
+					if (!top.frame || top.excluded) continue;
+					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
+					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
+					if (projection) box.issues.push(...projection.issues);
+					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined);
 					div.dataset.root = 'true';
 					screen.append(div);
-					// The root view fills the screen; its children follow their masks from the saved size.
-					if (!scene.xib && orig(top) && (orig(top)[0] !== w || orig(top)[1] !== hgt)) {
-						div.replaceChildren();
-						for (const child of top.children) if (child.frame) div.append(buildNode(child, [w, hgt], orig(top), 1));
-						paintContent(div, top, top.draw ?? {}, w, hgt);
-					}
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);
+				}
+				if (mode === 'approx' && insets.nav) {
+					const item = body?.children.find(node => node.tag === 'navigationItem');
+					screen.append(h('div', { class: 'cv-navbar', text: item?.title, style: {
+						height: `${insets.nav}px`, top: `${insets.top - insets.nav}px`, color: LABEL(),
+					} }));
 				}
 				const nav = scene.objects.find(o => o.kind === 'controller' && /navigationController|tabBarController|splitViewController/.test(o.tag));
 				if (nav) screen.append(h('div', { class: 'cv-v cv-ph', style: { inset: '0' } }, h('span', { text: nav.name })));
@@ -365,7 +396,7 @@
 			}
 			if (current && !current.classList.contains('sel')) {
 				current.classList.add('sel');
-				if (!current.dataset.root && mode === 'approx') {
+				if (!current.dataset.root && mode !== 'rendered') {
 					current.append(h('span', { class: 'cv-handle', 'aria-hidden': 'true', title: 'Resize' }));
 				}
 			}
@@ -373,11 +404,23 @@
 				box.title.classList.toggle('sel', id === selectedSceneId);
 				box.screen.classList.toggle('sel', id === selectedSceneId && !current);
 			}
-			library.refresh();
+			const issues = boxes.get(selectedSceneId)?.issues ?? [];
+			layoutStatus.hidden = !issues.length;
+			if (issues.length) {
+				layoutStatus.textContent = issues.length === 1 ? '1 Layout Issue' : `${issues.length} Layout Issues`;
+				layoutStatus.title = issues.map(issue => issue.reason === 'budget' ? 'Large layout. Showing saved frames.' :
+					issue.reason === 'unsupported' ? 'Cannot estimate this constraint. Render on a simulator.' : 'Conflicting required constraints. Select to inspect.').join('\\n');
+				const first = issues.find(issue => issue.id);
+				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
+			}
 			arrange.disabled = !selected;
 		}
 
 		function relayout() {
+			parents.clear();
+			for (const arrow of state().meta?.arrows ?? []) {
+				if (arrow.relationship) parents.set(arrow.to, state().scenes.get(arrow.from));
+			}
 			scenes = state().order.map(id => state().scenes.get(id)).filter(Boolean);
 			scenes.forEach((scene, index) => placeScene(scene, index));
 			for (const [id, box] of boxes) if (!state().scenes.has(id)) { box.node.remove(); boxes.delete(id); }
@@ -394,7 +437,7 @@
 			const handle = event.target.classList?.contains('cv-handle');
 			const id = handle ? selected : target?.dataset.id;
 			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
-			const edit = Boolean(id) && id === selected && mode === 'approx' && target && !target.dataset.root && event.altKey !== true;
+			const edit = Boolean(id) && id === selected && mode !== 'rendered' && target && !target.dataset.root && event.altKey !== true;
 			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: target, shift: event.shiftKey };
 			if (drag.edit) {
 				const node = root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
@@ -518,7 +561,8 @@
 		const device = h('select', { 'aria-label': 'Device', onchange: () => { deviceId = device.value; refreshDevice(); } }, h('option', { value: '', text: 'Document Device' }), ...Object.keys(SIZES).map(id => h('option', { value: id, text: `${id.replace('retina', 'iPhone ').replace('ipad', 'iPad ').replace('_', '.')} (${SIZES[id][0]}×${SIZES[id][1]})` })));
 		const orientation = h('button', { text: 'Rotate', title: 'Portrait or landscape', onclick: () => { landscape = !landscape; refreshDevice(); } });
 		const appearance = h('button', { text: dark ? 'Dark' : 'Light', title: 'Light or dark appearance', onclick: () => { dark = !dark; appearance.textContent = dark ? 'Dark' : 'Light'; refreshDevice(); } });
-		const modeSelect = h('select', { 'aria-label': 'Drawing', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'rendered', text: 'Simulator' }));
+		const layoutStatus = h('button', { class: 'quiet layout-warning', hidden: true });
+		const modeSelect = h('select', { 'aria-label': 'Drawing', title: 'Design estimates Auto Layout. Frames shows saved coordinates. Simulator renders UIKit.', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'frames', text: 'Frames' }), h('option', { value: 'rendered', text: 'Simulator' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
 		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
 		const library = globalThis.StoryboardLibrary(api, root);
@@ -538,12 +582,24 @@
 		const viewBar = h('div', { class: 'cv-device', role: 'group', 'aria-label': 'Device and Appearance' }, scenePicker, device, orientation, appearance);
 		pane.prepend(viewBar);
 		api.tools.append(library.button, arrange, renderButton, framesButton);
-		bar.append(modeSelect, h('span', { class: 'spacer' }),
+		bar.append(modeSelect, layoutStatus, h('span', { class: 'spacer' }),
 			button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)),
 			status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)),
 			button('Fit', 'Fit selected scene', () => fit(selectedSceneId ?? firstScene()?.id)), button('All', 'Fit all scenes', () => fit()));
 
 		return {
+			showFrames() {
+				if (mode !== 'frames') {
+					modeSelect.value = mode = 'frames';
+					relayout();
+				}
+			},
+			showLayout() {
+				if (mode !== 'approx') {
+					modeSelect.value = mode = 'approx';
+					relayout();
+				}
+			},
 			refreshLibrary: library.refresh,
 			setAssets(message) {
 				images.clear();
@@ -565,11 +621,12 @@
 			},
 			update() {
 				stale = rendered.size > 0;
-				if (stale) modeSelect.value = mode = 'approx';
+				if (stale && mode === 'rendered') modeSelect.value = mode = 'approx';
 				relayout();
 				scenePicker.replaceChildren(...scenes.map(scene => h('option', { value: scene.id, text: scene.title })));
 				scenePicker.hidden = scenes.length < 2;
 				device.disabled = orientation.disabled = Boolean(scenes[0]?.xib);
+				library.refresh();
 				if (!this.fitted && scenes.length && scenes.length >= (state().meta?.count ?? 0)) {
 					this.fitted = true;
 					selectScene(firstScene());
@@ -577,6 +634,7 @@
 			},
 			select(id, sceneId) {
 				selected = id;
+				library.refresh();
 				if (sceneId && selectedSceneId !== sceneId) {
 					scenePicker.value = sceneId;
 					selectedSceneId = sceneId;

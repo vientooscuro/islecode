@@ -1,0 +1,221 @@
+'use strict';
+
+// A bounded projection for the design canvas. UIKit remains authoritative for Render and Update Frames.
+(function () {
+	const EPS = 1e-7;
+	const BUDGET = Symbol('budget');
+	const scalar = (offset = 0) => ({ offset, terms: new Map() });
+	const variable = id => ({ offset: 0, terms: new Map([[id, 1]]) });
+	function combine(a, b, scale = 1) {
+		const out = { offset: a.offset + b.offset * scale, terms: new Map(a.terms) };
+		for (const [id, slope] of b.terms) {
+			const value = (out.terms.get(id) ?? 0) + slope * scale;
+			if (Math.abs(value) < EPS) out.terms.delete(id);
+			else out.terms.set(id, value);
+		}
+		return out;
+	}
+	function residual(row, values) {
+		let value = row.offset;
+		for (const [key, coefficient] of row.terms) value += values[key] * coefficient;
+		return row.relation === 'greaterThanOrEqual' ? -value : row.relation === 'lessThanOrEqual' ? value : Math.abs(value);
+	}
+
+	// Stronger independent equations enter the basis first. Saved sizes then origins resolve free dimensions.
+	// Each row references only later pivots, so a single backward pass recovers every frame.
+	function solve(rows, count) {
+		rows.sort((a, b) => b.priority - a.priority);
+		const bounds = rows.filter(row => row.relation !== 'equal');
+		const active = new Set();
+		let values;
+		let remaining = 500000;
+		for (let pass = 0; pass < 9; pass++) {
+			const pivots = new Map(), basis = [];
+			for (const row of rows) {
+				if (row.relation !== 'equal' && !active.has(row)) continue;
+				let current = row;
+				while (current.terms.size) {
+					if ((remaining -= current.terms.size) < 0 || current.terms.size > 256) throw BUDGET;
+					let first, pivot, largest = 0;
+					for (const [key, coeff] of current.terms) {
+						const found = pivots.get(key);
+						if (found && (!first || first.index > found.index)) first = found;
+						if (Math.abs(coeff) > largest) {
+							largest = Math.abs(coeff);
+							pivot = key;
+						}
+					}
+					if (first) {
+						current = combine(current, first.row, -current.terms.get(first.pivot));
+						continue;
+					}
+					if (!Number.isFinite(largest) || largest < EPS) throw BUDGET;
+					const unit = combine(scalar(), current, 1 / current.terms.get(pivot));
+					const item = { row: unit, pivot, index: basis.length };
+					pivots.set(pivot, item);
+					basis.push(item);
+					break;
+				}
+			}
+			values = new Float64Array(count);
+			for (let i = basis.length - 1; i >= 0; i--) {
+				const { row, pivot } = basis[i];
+				let value = -row.offset;
+				for (const [key, slope] of row.terms) if (key !== pivot) value -= slope * values[key];
+				if (!Number.isFinite(value) || Math.abs(value) > 1e7) throw BUDGET;
+				values[pivot] = Math.abs(value) < EPS ? 0 : value;
+			}
+			const violated = bounds.filter(row => !active.has(row) && residual(row, values) > EPS);
+			if (!violated.length) break;
+			const highest = violated[0].priority;
+			for (const row of violated) if (row.priority === highest) active.add(row);
+			// For coincident bounds use the tightest violated bound first.
+			const distance = new Map(violated.map(row => [row, residual(row, values)]));
+			rows.sort((a, b) => b.priority - a.priority || (distance.get(b) ?? 0) - (distance.get(a) ?? 0));
+		}
+		return values;
+	}
+
+	function anchor(view, attribute) {
+		if (!view || !attribute) return;
+		const { x, y, w, h, node, insets = {} } = view;
+		const margin = /Margin/.test(attribute);
+		const margins = node.draw?.margins ?? {};
+		const side = key => (insets[key] ?? 0) + (margin ? margins[key] ?? 8 : 0);
+		const left = side('left'), right = side('right'), top = side('top'), bottom = side('bottom');
+		const offset = (pos, n) => n ? combine(pos, scalar(n)) : pos;
+		switch (attribute.replace(/(?:WithinMargins|Margin)$/, '')) {
+			case 'leading': case 'left': return offset(x, left);
+			case 'trailing': case 'right': return offset(combine(x, w), -right);
+			case 'top': return offset(y, top);
+			case 'bottom': return offset(combine(y, h), -bottom);
+			case 'width': return offset(w, -left - right);
+			case 'height': return offset(h, -top - bottom);
+			case 'centerX': return offset(combine(x, w, .5), (left - right) / 2);
+			case 'centerY': return offset(combine(y, h, .5), (top - bottom) / 2);
+			case 'firstBaseline': return offset(y, node.draw?.font?.size ?? 17);
+			case 'baseline': case 'lastBaseline': return offset(combine(y, h), -(node.draw?.font?.size ?? 17) * .23);
+		}
+	}
+	function multiplier(raw) {
+		const [a, b = 1, ...extra] = String(raw ?? 1).split(':').map(Number);
+		return !extra.length && a > 0 && b > 0 ? a / b : NaN;
+	}
+
+	function stackRules(stack, members, add) {
+		if (!members.length) return;
+		const { axis, alignment = 'fill', distribution = 'fill', spacing = 0 } = stack.node.draw ?? {};
+		const vertical = axis === 'vertical';
+		const [start, end, length, center, crossStart, crossEnd, crossCenter] = vertical ?
+			['top', 'bottom', 'height', 'centerY', 'left', 'right', 'centerX'] : ['left', 'right', 'width', 'centerX', 'top', 'bottom', 'centerY'];
+		const gap = (a, b) => combine(anchor(b, start), anchor(a, end), -1);
+		const distance = (a, b) => combine(anchor(b, center), anchor(a, center), -1);
+		const align = (a, b, attribute) => add(anchor(a, attribute), anchor(b, attribute), 0, 999);
+		align(members[0], stack, start);
+		align(members.at(-1), stack, end);
+		for (const [index, member] of members.entries()) {
+			if (alignment === 'center') align(member, stack, crossCenter);
+			else {
+				if (!['bottom', 'trailing', 'right'].includes(alignment)) align(member, stack, crossStart);
+				if (['fill', 'bottom', 'trailing', 'right'].includes(alignment)) align(member, stack, crossEnd);
+			}
+			if (!index) continue;
+			const previous = members[index - 1];
+			if (distribution === 'equalSpacing' || distribution === 'equalCentering') {
+				const delta = distribution === 'equalSpacing' ? gap : distance;
+				if (index > 1) add(delta(previous, member), delta(members[0], members[1]), 0, 999);
+				add(gap(previous, member), scalar(), spacing, 998, 'greaterThanOrEqual');
+			} else add(anchor(member, start), anchor(previous, end), spacing, 999);
+			if (distribution === 'fillEqually') align(member, members[0], length);
+			if (distribution === 'fillProportionally') {
+				const dim = vertical ? 3 : 2;
+				const ratio = member.node.frame[dim] / members[0].node.frame[dim];
+				if (Number.isFinite(ratio) && ratio > 0) add(anchor(member, length), anchor(members[0], length), 0, 749, 'equal', ratio);
+			}
+		}
+	}
+
+	function layout(root, width, height, insets = {}, guides = []) {
+		const views = new Map(), rows = [], issues = [], constraints = [], excluded = new Set();
+		let count = 0;
+		function add(lhs, rhs, constant, priority, relation = 'equal', scale = 1, constraint) {
+			if (rows.length > 6000) throw BUDGET;
+			if (!lhs || !rhs || !Number.isFinite(constant) || !Number.isFinite(scale) || !Number.isFinite(priority)) {
+				if (constraint) issues.push({ id: constraint.id, reason: 'unsupported' });
+				return;
+			}
+			const row = combine(lhs, rhs, -scale);
+			row.offset -= constant;
+			rows.push({ ...row, priority, relation, constraint });
+		}
+		function visit(node, parent, depth) {
+			if (depth > 64 || count >= 2048 || constraints.length + (node.constraints?.length ?? 0) > 2000) throw BUDGET;
+			if (node.excluded) { excluded.add(node.id); return; }
+			if (!node.frame) return;
+			const index = count;
+			const x = parent ? variable(count++) : scalar();
+			const y = parent ? variable(count++) : scalar();
+			const w = parent ? variable(count++) : scalar(width);
+			const h = parent ? variable(count++) : scalar(height);
+			const view = { node, index, x: parent ? combine(x, parent.x) : x, y: parent ? combine(y, parent.y) : y, w, h };
+			views.set(node.id, view);
+			const members = [];
+			for (const child of node.children ?? []) {
+				if (child.kind === 'guide') {
+					if (child.guide === 'safeArea') views.set(child.id, { ...view, guide: true, insets: parent ? {} : insets });
+					continue;
+				}
+				const subview = visit(child, view, depth + 1);
+				if (subview && !child.draw?.hidden) members.push(subview);
+			}
+			for (const c of node.constraints ?? []) constraints.push(c);
+			if (node.tag === 'stackView') stackRules(view, members, add);
+			if (parent) {
+				// A flexible edge or dimension shares available space with the other flexible parts of its axis.
+				const mask = !node.draw?.al && node.draw?.ar?.split('').map(Number);
+				const stay = (field, dim, axis, at, priority) => {
+					const total = mask && (mask[axis] + mask[axis + 1] + mask[axis + 2]);
+					const share = total ? mask[axis + at] / total : 0;
+					const parentDim = axis ? 3 : 2;
+					add(field, axis ? parent.h : parent.w, node.frame[dim] - share * parent.node.frame[parentDim], priority, 'equal', share);
+				};
+				stay(w, 2, 0, 1, .2);
+				stay(h, 3, 3, 1, .2);
+				// Keep the ancestor still when a descendant is aligned to an item outside its container.
+				stay(x, 0, 0, 0, .1 / depth);
+				stay(y, 1, 3, 0, .1 / depth);
+				add(w, scalar(), 0, 1001, 'greaterThanOrEqual');
+				add(h, scalar(), 0, 1001, 'greaterThanOrEqual');
+			}
+			return view;
+		}
+		try {
+			const top = visit(root, undefined, 0);
+			for (const guide of guides) {
+				if (guide.guide === 'topLayoutGuide') views.set(guide.id, { ...top, guide: true, h: scalar(insets.top) });
+				if (guide.guide === 'bottomLayoutGuide') views.set(guide.id, { ...top, guide: true, y: scalar(height - (insets.bottom ?? 0)), h: scalar(insets.bottom) });
+			}
+			for (const c of constraints) {
+				if (c.isActive === false || excluded.has(c.first) || excluded.has(c.second)) continue;
+				const lhs = anchor(views.get(c.first), c.firstAttribute);
+				const rhs = c.second ? anchor(views.get(c.second), c.secondAttribute) : scalar();
+				add(lhs, rhs, c.constant ?? 0, c.priority ?? 1000, c.relation, multiplier(c.multiplier), c);
+			}
+			const values = solve(rows, count);
+			for (const row of rows) {
+				if (row.constraint && row.priority >= 1000 && residual(row, values) > .01) issues.push({ id: row.constraint.id, reason: 'conflict' });
+			}
+			const frames = new Map();
+			for (const [key, view] of views) {
+				if (view.guide || view === top) continue;
+				frames.set(key, Array.from(values.slice(view.index, view.index + 4)));
+			}
+			return { frames, issues };
+		} catch (error) {
+			if (error !== BUDGET) throw error;
+			return { frames: new Map(), issues: [{ reason: 'budget' }] };
+		}
+	}
+	if (typeof module !== 'undefined') module.exports = { layout };
+	else globalThis.StoryboardLayout = { layout };
+})();

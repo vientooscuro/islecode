@@ -144,7 +144,9 @@ function drawOf(entry) {
 	if (mask) {
 		d.ar = ['flexibleMinX', 'widthSizable', 'flexibleMaxX', 'flexibleMinY', 'heightSizable', 'flexibleMaxY'].map(name => (attr(mask, name) === 'YES' ? 1 : 0)).join('');
 	}
-	if (attr(el, 'translatesAutoresizingMaskIntoConstraints') === 'NO') {
+	const margins = keyed(el, 'directionalLayoutMargins');
+	if (margins) d.margins = { left: num(margins, 'leading'), right: num(margins, 'trailing'), top: num(margins, 'top'), bottom: num(margins, 'bottom') };
+	if (attr(el, 'fixedFrame') !== 'YES' && attr(el, 'translatesAutoresizingMaskIntoConstraints') === 'NO') {
 		d.al = 1;
 	}
 	return d;

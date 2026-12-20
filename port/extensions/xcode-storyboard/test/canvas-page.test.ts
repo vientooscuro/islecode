@@ -41,21 +41,33 @@ window.addEventListener('load', () => setTimeout(() => {
 	input.dispatchEvent(new Event('change'));
 	const canvas = document.querySelector('.cv-root');
 	canvas.setPointerCapture = () => {};
-	const label = document.querySelector('.cv-v[data-id="Ttl-lb-001"]');
-	for (const node of [label, label.querySelector('.cv-handle')]) {
+	for (const selector of ['.cv-v[data-id="Ttl-lb-001"]', '.cv-v[data-id="Ttl-lb-001"] .cv-handle']) {
+		const node = document.querySelector(selector);
 		node.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true,button:0,clientX:10,clientY:10}));
 		canvas.dispatchEvent(new PointerEvent('pointermove', {clientX:25,clientY:25}));
 		canvas.dispatchEvent(new PointerEvent('pointerup'));
 	}
+	const drawing = () => document.querySelector('[aria-label="Drawing"]').value;
+	const modes = [drawing()];
 	document.getElementById('tab-size').click();
 	const constant = document.querySelector('[data-id="Cn1-01-yza"] [aria-label="Constant"]');
 	constant.value = '30';
 	constant.dispatchEvent(new Event('change'));
-	document.title = JSON.stringify(window.__sent.filter(item => item.type.startsWith('set')));
+	modes.push(drawing());
+	const scene = window.__SB.messages.find(m => m.type === 'scenes').scenes[1];
+	const view = scene.objects[0].children.find(v => v.id === 'Hvw-01-abc');
+	view.constraints[0].constant = 30;
+	window.dispatchEvent(new MessageEvent('message', { data: { type: 'patch', scenes: [scene], remove: [] } }));
+	const label = () => document.querySelector('.cv-v[data-id="Ttl-lb-001"]');
+	const portrait = label().style.top;
+	document.querySelector('[title="Portrait or landscape"]').click();
+	document.title = JSON.stringify([modes, portrait, label().style.width, label().style.top, window.__sent.filter(item => item.type.startsWith('set'))]);
 }, 800));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1200,860', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		const commands = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		const [modes, portrait, width, top, commands] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(modes).toEqual(['frames', 'approx']);
+		expect([portrait, width, top]).toEqual(['133px', '702px', '62px']);
 		expect(commands).toEqual([
 			{ type: 'setField', id: 'Ttl-lb-001', field: 'text', value: 'Hello' },
 			{ type: 'setFrame', id: 'Ttl-lb-001', x: expect.any(Number), y: expect.any(Number) },
