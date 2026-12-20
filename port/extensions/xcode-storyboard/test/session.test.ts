@@ -280,6 +280,88 @@ test('the palette adds a sibling, a gesture to the actual view, and an independe
 	expect(errors[0]).toContain('changed');
 });
 
+// Follow the page protocol: select the new ID on focus, then send the revision of the visible field.
+async function paletteSession(initial = fixture) {
+	const { session, posted, errors, text } = setup(initial);
+	const send = async (message: object) => {
+		await session.onMessage(message);
+		expect(errors).toEqual([]);
+	};
+	await send({ type: 'ready' });
+	const current = () => posted.at(-1).data;
+	const select = async (id: string) => {
+		await send({ type: 'select', id });
+		expect(current()?.id).toBe(id);
+		return current();
+	};
+	const add = async (kind: string, position?: { x: number; y: number }) => {
+		const row = [...(current()?.library ?? []), ...posted[0].sceneTypes].find(item => item.kind === kind);
+		expect(row, kind).toBeDefined();
+		await send(row.group === 'Scenes' ? { type: 'addScene', kind } : { type: 'addObject', kind, parent: row.parent, ...position });
+		expect(posted.at(-1).type).toBe('focus');
+		return (await select(posted.at(-1).id)).id as string;
+	};
+	const field = (key: string) => current().sections.flatMap(s => s.fields).find(f => f.id === key);
+	const edit = async (key: string, value: unknown) => {
+		const { id, revision } = current();
+		const before = posted.length;
+		await send({ type: 'setField', id, revision, field: field(key).id, value });
+		return posted.slice(before).find(m => m.type === 'patch')?.scenes[0];
+	};
+	return { session, send, select, add, edit, field, text };
+}
+
+test('collection sizing edits update the canvas even when the original frame stays unchanged', async () => {
+	const { session, select, add, edit, field, text } = await paletteSession();
+	const controller = await add('collectionViewController');
+	const grid = session.doc.objects.get(controller).children.find(item => item.tag === 'collectionView');
+	const flow = grid.children.find(item => item.tag === 'collectionViewFlowLayout');
+	const cell = await add('collectionViewCell');
+	await edit('customSizeMode', 'custom');
+	const patch = await edit('customSizeWidth', 127);
+	const collection = scene => scene?.objects.find(item => item.id === controller)?.children.find(item => item.id === grid.id);
+	const row = scene => collection(scene)?.children.find(item => item.id === cell);
+	expect(row(patch)?.draw).toMatchObject({ customSize: [127, 80], automatic: false });
+	expect(row(patch).frame.slice(2)).toEqual([80, 80]);
+	await select(grid.id);
+	const automatic = collection(await edit('estimatedItemSizeMode', 'automatic'))?.draw.flow;
+	expect(automatic?.automatic).toBe(true);
+	expect(automatic?.estimated).toBeUndefined();
+	await select(flow.id);
+	expect(field('estimatedItemSizeMode').value).toBe('automatic');
+	const estimated = collection(await edit('estimatedItemSizeHeight', 63))?.draw.flow;
+	expect(estimated?.estimated).toEqual([80, 63]);
+	expect(estimated?.automatic).toBeFalsy();
+	await select(cell);
+	const modern = row(await edit('customSizeMode', 'automatic'));
+	expect(modern.draw.automatic).toBe(true);
+	expect(modern.draw.customSize).toBeUndefined();
+	const reopened = await paletteSession(text());
+	await reopened.select(grid.id);
+	expect(reopened.field('estimatedItemSizeHeight').value).toBe(63);
+	await reopened.select(cell);
+	expect(reopened.field('customSizeMode').value).toBe('automatic');
+});
+
+test('a collection cell uses the actual content view for drag coordinates after changing size mode', async () => {
+	const { session, send, select, add, edit } = await paletteSession();
+	await add('collectionViewController');
+	const cell = await add('collectionViewCell');
+	const labelRow = async () => (await select(cell)).library.find(item => item.kind === 'label');
+	expect(await labelRow()).toMatchObject({ parent: cell, container: cell });
+	await edit('customSizeMode', 'automatic');
+	const content = session.doc.objects.get(cell).children.find(child => child.tag === 'collectionViewCellContentView');
+	await send({ type: 'setFrame', id: content.id, x: 8, y: 12, width: 60, height: 52 });
+	expect(await labelRow()).toMatchObject({ parent: cell, container: content.id });
+	const label = await add('label', { x: 3, y: 6 });
+	expect(session.doc.objects.get(label).parent.id).toBe(content.id);
+	expect((await select(label)).size.frame).toMatchObject({ x: 3, y: 6 });
+	await select(cell);
+	await edit('customSizeMode', 'default');
+	expect(await labelRow()).toMatchObject({ parent: cell, container: cell });
+	expect(session.doc.objects.get(label).parent.id).toBe(cell);
+});
+
 test('a late simulator answer cannot overwrite newer frames or the active device', async () => {
 	let version = 1;
 	const posted: string[] = [], responses: any[] = [], requests: any[] = [], errors: string[] = [];
