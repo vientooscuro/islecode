@@ -98,15 +98,34 @@
 			return { size, css: `${weight}${size}px/1.2${font.kind === 'custom' ? ` "${String(font.name).replace(/[^\w .-]/g, '')}", ` : ' '}` };
 		}
 
+		const fontStyle = (font, size) => fontCss(font, size).css + ' -apple-system, system-ui, sans-serif';
+
+		function putText(element, text, runs) {
+			if (!runs?.length) { element.textContent = text ?? ''; return; }
+			for (const run of runs) {
+				const style = {};
+				if (run.font) style.font = fontStyle(run.font, 17);
+				if (run.color) style.color = colorOf(run.color, 'inherit');
+				element.append(h('span', { style, text: run.text }));
+			}
+		}
+
 		function paintContent(div, node, d, w, hgt) {
 			const text = h('div', { class: 'cv-t' });
-			const set = (value, f, size, color, align) => {
-				const font = fontCss(f, size);
-				text.style.font = font.css + (font.css.endsWith(', ') ? '-apple-system, sans-serif' : ' -apple-system, system-ui, sans-serif');
+			const set = (value, f, size, color, align, runs = d.runs) => {
+				text.style.font = fontStyle(f, size);
 				text.style.color = color;
 				text.style.textAlign = align === 'center' ? 'center' : align === 'right' ? 'right' : 'left';
-				text.textContent = value;
+				putText(text, value, runs);
 			};
+			if (d.backgroundImage) {
+				const background = asset(d.backgroundImage, false);
+				if (background) {
+					Object.assign(background.style, { position: 'absolute', inset: '0', borderRadius: 'inherit' });
+					div.append(background);
+					text.style.position = 'relative';
+				}
+			}
 			switch (node.tag) {
 				case 'label':
 					set(d.text ?? '', d.font, 17, colorOf(d.color, LABEL()), d.align);
@@ -116,7 +135,8 @@
 					break;
 				case 'textField': {
 					const placeholder = !d.text && d.placeholder;
-					set(placeholder ? d.placeholder : d.text ?? '', d.font, 14, placeholder ? '#8e8e93' : colorOf(d.color, LABEL()), d.align);
+					const value = d.secure && d.text ? '•'.repeat([...d.text].length) : d.text;
+					set(placeholder ? d.placeholder : value, d.font, 14, placeholder ? '#8e8e93' : colorOf(d.color, LABEL()), d.align, placeholder ? d.placeholderRuns ?? [] : d.secure ? [] : d.runs);
 					text.style.whiteSpace = 'nowrap';
 					text.style.lineHeight = `${hgt}px`;
 					text.style.padding = '0 5px';
@@ -127,7 +147,7 @@
 					break;
 				}
 				case 'textView':
-					set(d.text ?? '', d.font, 14, colorOf(d.color, LABEL()));
+					set(d.text ?? '', d.font, 14, colorOf(d.color, LABEL()), d.align);
 					text.style.padding = '4px';
 					div.append(text);
 					break;
@@ -139,14 +159,22 @@
 					text.style.alignItems = 'center';
 					text.style.justifyContent = 'center';
 					set(d.text ?? '', d.font, style ? 17 : 15, colorOf(d.color, filled ? '#fff' : tint));
-					if (d.subtitle) {
+					if (d.subtitle || d.runs) {
 						const align = d.titleAlign === 'leading' ? 'left' : d.titleAlign === 'trailing' ? 'right' : 'center';
-						const second = h('span', { text: d.subtitle, style: { font: fontCss(d.subtitleFont, 12).css + ' -apple-system, system-ui, sans-serif' } });
-						text.replaceChildren(h('span', { style: { display: 'grid', textAlign: align, rowGap: `${d.titlePadding ?? 0}px` } }, h('span', { text: d.text ?? '' }), second));
+						const first = h('span', {}, ...text.childNodes);
+						const labels = h('span', { style: { display: 'grid', textAlign: align, rowGap: `${d.titlePadding ?? 0}px` } }, first);
+						if (d.subtitle) {
+							const second = h('span', { style: { font: fontStyle(d.subtitleFont, 12) } });
+							putText(second, d.subtitle, d.subtitleRuns);
+							labels.append(second);
+						}
+						text.replaceChildren(labels);
 					}
 					const image = asset(d, true);
 					if (image) {
-						text.prepend(image);
+						if (d.imagePlacement === 'bottom' || d.imagePlacement === 'trailing') text.append(image);
+						else text.prepend(image);
+						if (d.imagePlacement === 'top' || d.imagePlacement === 'bottom') text.style.flexDirection = 'column';
 						text.style.gap = `${d.imagePadding ?? 6}px`;
 					}
 					if (filled) div.style.background = tint;
@@ -185,9 +213,15 @@
 					div.style.background = dark ? '#1c1c1e' : '#7676801f';
 					div.style.borderRadius = '8px';
 					div.style.display = 'flex';
-					(d.segments?.length ? d.segments : ['First', 'Second']).forEach((title, index) => div.append(h('div', {
-						class: 'cv-segment' + (index === (d.selected ?? 0) ? ' active' : ''), style: { color: LABEL() }, text: title,
-					})));
+					for (const [index, item] of (d.segments ?? []).entries()) {
+						const active = index === d.selected;
+						const style = { color: LABEL() };
+						if (item.width > 0) style.flex = `0 0 ${item.width}px`;
+						if (item.disabled) style.opacity = '0.4';
+						if (active && d.selectedTint) style.backgroundColor = colorOf(d.selectedTint);
+						const image = asset(item, true);
+						div.append(h('div', { class: 'cv-segment' + (active ? ' active' : ''), style }, image ?? item.title));
+					}
 					break;
 				}
 				case 'tableCaption': {
@@ -250,7 +284,7 @@
 			if (!frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
 			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
 			if (d.hidden || node.excluded) div.style.display = 'none';
-			if (d.alpha !== undefined) div.style.opacity = String(d.alpha);
+			if (d.disabled || d.alpha !== undefined) div.style.opacity = String((d.alpha ?? 1) * (d.disabled ? 0.45 : 1));
 			if (d.bg) div.style.background = colorOf(d.bg);
 			if (d.radius) div.style.borderRadius = `${d.radius}px`;
 			if (node.tag === 'tableView') div.style.background ||= dark ? '#000' : '#fff';
@@ -270,6 +304,10 @@
 				const top = scene.objects.find(o => o.frame);
 				return top ? [top.frame[2], top.frame[3]] : [320, 120];
 			}
+			if (!deviceId && scene.freeform) {
+				const { width, height } = scene.freeform;
+				return landscape !== (state().meta?.device?.orientation === 'landscape') ? [height, width] : [width, height];
+			}
 			const device = deviceId || state().meta?.device?.id || 'retina6_12';
 			const base = SIZES[device] ?? SIZES.retina6_12;
 			const orientation = landscape;
@@ -288,7 +326,7 @@
 		const parents = new Map();
 		// Safe areas are a design-time estimate. Only the simulator knows actual device and controller bar geometry.
 		function safeInsets(scene, width, height) {
-			if (scene.xib || state().meta.platform !== 'ios') return {};
+			if (scene.xib || (scene.freeform && !deviceId) || state().meta.platform !== 'ios') return {};
 			const tablet = Math.min(width, height) >= 600;
 			const sideways = width > height;
 			const long = Math.max(width, height);

@@ -2,7 +2,7 @@
 // What the canvas needs to draw a view as Interface Builder would show it: the text, font, colors, images and the few
 // attributes that change the picture. Small plain objects; the page turns them into HTML (webview/canvas.js).
 const xml = require('./xml');
-const { readColor, readFont } = require('./props');
+const { readColor, readFont, imageValue, textValue, textRuns } = require('./props');
 
 const { attr, child } = xml;
 const yes = (el, name, fallback) => (attr(el, name) === undefined ? fallback : attr(el, name) === 'YES');
@@ -25,17 +25,23 @@ function fontOf(el) {
 	return font.kind === 'default' ? undefined : font;
 }
 
-/** The label of a state of a button: `<state key="normal" title=...>` or the configuration's. */
-function buttonParts(el) {
-	const normal = el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === 'normal');
-	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
-	const source = configuration && (attr(configuration, 'image') || child(configuration, 'imageReference')) ? configuration : normal;
-	const image = source && child(source, 'imageReference');
+// Prefer each field of a modern configuration, then the current control state, then Normal.
+function buttonParts(el, source) {
+	const state = !yes(el, 'enabled', true) ? 'disabled' : yes(el, 'highlighted') ? 'highlighted' : yes(el, 'selected') ? 'selected' : 'normal';
+	const byState = key => el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === key);
+	const configuration = child(el, 'buttonConfiguration');
+	const states = [byState(state), state !== 'normal' && byState('normal')].filter(Boolean);
+	const sources = [configuration, ...states].filter(Boolean);
+	const title = sources.find(item => textValue(item, source, 'title') !== undefined);
 	const background = configuration && keyed(configuration, 'background');
 	return {
-		title: (configuration && attr(configuration, 'title')) ?? (normal && attr(normal, 'title')),
-		titleColor: (configuration && keep(color(configuration, 'baseForegroundColor'))) ?? (normal && keep(color(normal, 'titleColor'))),
-		subtitle: configuration && attr(configuration, 'subtitle'),
+		title: textValue(title, source, 'title'),
+		runs: textRuns(title, source, 'title'),
+		titleColor: (configuration && keep(color(configuration, 'baseForegroundColor'))) ?? states.map(item => keep(color(item, 'titleColor'))).find(Boolean),
+		subtitle: textValue(configuration, source, 'subtitle'),
+		subtitleRuns: textRuns(configuration, source, 'subtitle'),
+		imagePlacement: configuration && attr(configuration, 'imagePlacement'),
+		backgroundImage: imageValue(background) ?? states.map(item => imageValue(item, 'backgroundImage')).find(Boolean),
 		titleFont: configuration && keep(readFont(keyed(configuration, 'titleFontDescription'))),
 		subtitleFont: configuration && keep(readFont(keyed(configuration, 'subtitleFontDescription'))),
 		titlePadding: configuration && num(configuration, 'titlePadding'),
@@ -47,14 +53,18 @@ function buttonParts(el) {
 		radius: background && num(background, 'cornerRadius'),
 		style: configuration && attr(configuration, 'style'),
 		corner: configuration && attr(configuration, 'cornerStyle'),
-		image: (source && attr(source, 'image')) ?? (image && attr(image, 'image')),
-		symbol: Boolean(image && attr(image, 'catalog') === 'system'),
+		...sources.map(item => imageValue(item)).find(Boolean),
 	};
 }
 
 function segments(el) {
 	const holder = child(el, 'segments');
-	return holder ? xml.childrenNamed(holder, 'segment').map(segment => attr(segment, 'title') ?? '') : [];
+	return holder ? xml.childrenNamed(holder, 'segment').map(segment => ({
+		title: attr(segment, 'title') ?? '',
+		...imageValue(segment),
+		disabled: !yes(segment, 'enabled', true) || undefined,
+		width: num(segment, 'width'),
+	})) : [];
 }
 
 /** Draw properties of a view element; the tag decides which are present. */
@@ -68,6 +78,7 @@ function drawOf(entry) {
 	};
 	set('bg', keep(color(el, 'backgroundColor')));
 	set('tint', keep(color(el, 'tintColor')));
+	if (!yes(el, 'enabled', true)) d.disabled = true;
 	set('alpha', num(el, 'alpha'));
 	if (attr(el, 'hidden') === 'YES') {
 		d.hidden = true;
@@ -78,44 +89,42 @@ function drawOf(entry) {
 	set('radius', runtimeValue(el, 'layer.cornerRadius') === undefined ? undefined : Number(runtimeValue(el, 'layer.cornerRadius')));
 	switch (entry.tag) {
 		case 'label':
-			set('text', attr(el, 'text') ?? '');
+		case 'textField':
+		case 'textView':
+			set('text', textValue(el, entry.source) ?? (entry.tag === 'label' ? '' : undefined));
+			set('runs', textRuns(el, entry.source));
 			set('font', fontOf(el));
-			set('color', keep(color(el, 'textColor')));
+			set('color', (yes(el, 'highlighted') ? keep(color(el, 'highlightedColor')) : undefined) ?? keep(color(el, 'textColor')));
 			set('align', attr(el, 'textAlignment'));
 			set('lines', num(el, 'numberOfLines'));
+			if (entry.tag === 'textField') {
+				set('placeholder', textValue(el, entry.source, 'placeholder'));
+				set('placeholderRuns', textRuns(el, entry.source, 'placeholder'));
+				set('border', attr(el, 'borderStyle') ?? 'none');
+				set('secure', yes(child(el, 'textInputTraits') ?? el, 'secureTextEntry') || undefined);
+				set('backgroundImage', (d.disabled ? imageValue(el, 'disabledBackground') : undefined) ?? imageValue(el, 'background'));
+			}
 			break;
-		case 'textField':
-			set('text', attr(el, 'text'));
-			set('placeholder', attr(el, 'placeholder'));
-			set('font', fontOf(el));
-			set('color', keep(color(el, 'textColor')));
-			set('align', attr(el, 'textAlignment'));
-			set('border', attr(el, 'borderStyle') ?? 'none');
-			break;
-		case 'textView': {
-			const text = el.kids.find(kid => kid.t === 'e' && kid.name === 'string' && attr(kid, 'key') === 'text');
-			set('text', text && !text.self ? xml.decode(entry.source.slice(text.oe, text.cs)) : attr(el, 'text'));
-			set('font', fontOf(el));
-			set('color', keep(color(el, 'textColor')));
-			break;
-		}
 		case 'button': {
-			const parts = buttonParts(el);
+			const parts = buttonParts(el, entry.source);
 			set('text', parts.title);
 			set('color', parts.titleColor);
 			set('font', parts.titleFont ?? fontOf(el));
-			for (const key of ['subtitle', 'subtitleFont', 'titlePadding', 'imagePadding', 'titleAlign', 'fill', 'stroke', 'strokeWidth', 'radius']) set(key, parts[key]);
+			for (const key of ['runs', 'subtitle', 'subtitleRuns', 'backgroundImage', 'imagePlacement', 'symbolScale', 'subtitleFont', 'titlePadding', 'imagePadding', 'titleAlign', 'fill', 'stroke', 'strokeWidth', 'radius']) set(key, parts[key]);
 			set('style', parts.style);
 			set('corner', parts.corner);
 			set('image', parts.image);
 			set('symbol', parts.symbol || undefined);
 			break;
 		}
-		case 'imageView':
-			set('image', attr(el, 'image') ?? (child(el, 'imageReference') && attr(child(el, 'imageReference'), 'image')));
-			set('symbol', attr(el, 'catalog') === 'system' || (child(el, 'imageReference') && attr(child(el, 'imageReference'), 'catalog') === 'system') || undefined);
+		case 'imageView': {
+			const image = (yes(el, 'highlighted') ? imageValue(el, 'highlightedImage') : undefined) ?? imageValue(el);
+			set('image', image?.image);
+			set('symbol', image?.symbol || attr(el, 'catalog') === 'system' || undefined);
+			set('symbolScale', image?.symbolScale);
 			set('mode', attr(el, 'contentMode'));
 			break;
+		}
 		case 'switch':
 			d.on = yes(el, 'on', false);
 			break;
@@ -129,6 +138,7 @@ function drawOf(entry) {
 			break;
 		case 'segmentedControl':
 			d.segments = segments(el);
+			set('selectedTint', keep(color(el, 'selectedSegmentTintColor')));
 			set('selected', num(el, 'selectedSegmentIndex') ?? -1);
 			break;
 		case 'pageControl':

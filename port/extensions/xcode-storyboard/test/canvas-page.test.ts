@@ -176,3 +176,35 @@ window.addEventListener('load', () => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('a freeform controller paints rich runs and the active state, then respects a device override', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-runs-'));
+	try {
+		const document = join(folder, 'test.storyboard');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(document, source
+			.replace('<view key="view"', '<freeformSimulatedSizeMetrics key="simulatedDestinationMetrics"/><size key="freeformSize" width="354" height="680"/><view key="view"')
+			.replace('text="Hello, Storyboard"', 'usesAttributedText="YES"')
+			.replace('id="Ttl-lb-001">', 'id="Ttl-lb-001"><attributedString key="attributedText"><fragment content="One"><attributes><font key="NSFont" name=".AppleSystemUIFont" size="19"/><color key="NSColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/></attributes></fragment><fragment><string key="content"> &amp; &lt;div&gt;</string></fragment></attributedString>')
+			.replace('id="Btn-01-xyz">', 'id="Btn-01-xyz" selected="YES">')
+			.replace('<buttonConfiguration key="configuration" style="filled" title="Go"/>', '<state key="selected"><attributedString key="attributedTitle"><fragment content="Done"/></attributedString></state>'));
+		const file = await build(document, folder, 'light');
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const root = () => document.querySelector('[data-id="Hvw-01-abc"]');
+	const label = document.querySelector('[data-id="Ttl-lb-001"].cv-v .cv-t');
+	const first = label.querySelector('span');
+	const values = [root().style.width, root().style.height, label.textContent.includes('<div>'), label.querySelector('div') === null,
+		first && getComputedStyle(first).color, first && getComputedStyle(first).fontSize, document.querySelector('[data-id="Btn-01-xyz"].cv-v').textContent];
+	const device = document.querySelector('[aria-label="Device"]');
+	device.value = 'retina6_0';
+	device.dispatchEvent(new Event('change'));
+	document.title = JSON.stringify([...values, root().style.width, root().style.height]);
+}, 800));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1420,880', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['354px', '680px', true, true, 'rgb(255, 0, 0)', '19px', 'Done', '390px', '844px']);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

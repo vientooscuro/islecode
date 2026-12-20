@@ -6,6 +6,8 @@ const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
 const { effectiveEntry, effectiveConstraint } = require('./variations');
 const { drawOf } = require('./draw');
+const { simulatedSize } = require('./simulated-size');
+const { textValue, imageValue } = require('./props');
 
 const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
 const GUIDES = { safeArea: 'Safe Area', topLayoutGuide: 'Top Layout Guide', bottomLayoutGuide: 'Bottom Layout Guide', keyboard: 'Keyboard Layout Guide', readableContent: 'Readable Content Guide' };
@@ -13,14 +15,14 @@ const ATTRIBUTES = { top: 'top', bottom: 'bottom', leading: 'leading', trailing:
 const RELATIONS = { equal: '=', lessThanOrEqual: '≤', greaterThanOrEqual: '≥' };
 
 /** The text a view shows, for its outline label: `Label - Hello`. */
-function contentText(el) {
-	const direct = attr(el, 'text') ?? attr(el, 'placeholder') ?? attr(el, 'title') ?? attr(el, 'image');
+function contentText(el, source) {
+	const direct = textValue(el, source) ?? textValue(el, source, 'placeholder') ?? textValue(el, source, 'title') ?? imageValue(el)?.image;
 	if (direct) {
 		return direct;
 	}
 	const state = el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === 'normal');
 	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
-	return (configuration && attr(configuration, 'title')) ?? (state && attr(state, 'title'));
+	return textValue(configuration, source, 'title') ?? textValue(state, source, 'title');
 }
 
 function nameOf(entry) {
@@ -42,7 +44,7 @@ function nameOf(entry) {
 		return 'View';
 	}
 	const base = classLabel(entry.tag);
-	const text = contentText(el);
+	const text = contentText(el, entry.source);
 	return text ? `${base} - ${text.length > 40 ? `${text.slice(0, 40)}…` : text}` : base;
 }
 
@@ -128,7 +130,7 @@ function sceneOutline(doc, scene, traits) {
 			children: entry.children.map(node),
 		};
 	};
-	return { id: scene.id, title: sceneTitle(scene), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
+	return { id: scene.id, title: sceneTitle(scene), freeform: simulatedSize(scene.controller?.el), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
 }
 
 /** The scenes of a storyboard; a xib has one synthetic scene holding its top-level objects. */
