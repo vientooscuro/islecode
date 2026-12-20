@@ -2,11 +2,14 @@
 // Package both built-ins, including a self-contained Ozma VSIX for editors without Databases.
 // Run with @vscode/vsce on PATH. Dependency installation is shared with build-exthost.
 const { execFileSync } = require('node:child_process');
-const { cpSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
+const { existsSync, cpSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 
 const root = resolve(__dirname, '../../..');
+if (!existsSync(join(root, 'port/extensions/ozma/renderer/app.js'))) {
+	execFileSync('bash', [join(root, 'port/tools/build/ozma-renderer')], { stdio: 'inherit' });
+}
 const temp = mkdtempSync(join(tmpdir(), 'isle-databases-'));
 const output = resolve(process.argv[2] || '.');
 const common = ['extension.js', 'worker.js', 'drivers.js', 'panel.js', 'panel.html', 'panel.css'];

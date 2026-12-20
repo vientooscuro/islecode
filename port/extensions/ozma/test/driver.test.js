@@ -93,7 +93,7 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		const body = JSON.parse(options.body);
 		if (url.endsWith('/transaction/')) {
 			updates.push(body.operations);
-			return Response.json({ results: [{}] });
+			return Response.json({ results: [{ id: 9 }] });
 		}
 		if (body.query) return entries(['schema', 'name', 'query'], [current]);
 		return Response.json({
@@ -110,5 +110,54 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		await assert.rejects(db.publish(item, 'select 1', 'select 2'), /moved/);
 		assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: 'user_views' },
 			id: 9, fields: { query: 'select 2' } }]]);
+	});
+});
+
+test('publishes only the selected JavaScript field and verifies its identity', async () => {
+	for (const [kind, table, identity, field] of [
+		['Action', 'actions', 'name', 'function'],
+		['Trigger', 'triggers', 'full_name', 'procedure'],
+		['Module', 'modules', 'path', 'source'],
+	]) {
+		const item = { kind, schema: 'crm', name: 'sample', id: 1 };
+		const updates = [];
+		await fixture(async (url, opts) => {
+			const body = JSON.parse(opts.body);
+			if (body.query) {
+				assert.ok(body.query.includes(`"${identity}", "${field}" from public.${table} where id = 1`));
+				return entries(['schema_name', identity, field], [['crm', 'sample', 'before']]);
+			}
+			updates.push(body.operations);
+			return Response.json({ results: [{ id: 1 }] });
+		}, async () => {
+			const db = await connect({ host: 'sample' });
+			await assert.rejects(db.publish(item, undefined, 'after'), /Load/);
+			await assert.rejects(db.publish(item, 'stale', 'after'), /changed/);
+			await db.publish(item, 'before', 'after');
+			assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: table },
+				id: 1, fields: { [field]: 'after' } }]]);
+		});
+	}
+});
+
+test('CRM preview substitutes only its own draft, retains metadata and denies writes', async () => {
+	const calls = [];
+	const result = { attributes: { type: 'board' }, rows: [] };
+	await fixture(async (url, options) => {
+		calls.push([url, JSON.parse(options.body)]);
+		return Response.json(result);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const draft = { item: { schema: 'crm', name: 'deals' }, text: 'select 1', method: 'POST', body: { args: { id: 8 } } };
+		for (const path of ['/transaction/', '/actions/crm/save/run', '/layouts', '/introspection/sql']) {
+			assert.equal((await db.render({ ...draft, path })).status, 403);
+		}
+		const view = await db.render({ ...draft, path: '/views/by_name/crm/deals/entries' });
+		assert.deepEqual(view.body, result);
+		await db.render({ ...draft, path: '/views/by_name/crm/details/entries' });
+		assert.deepEqual(calls, [
+			['https://sample.api.ozma.org/views/anonymous/entries', { args: { id: 8 }, query: 'select 1' }],
+			['https://sample.api.ozma.org/views/by_name/crm/details/entries', { args: { id: 8 } }],
+		]);
 	});
 });

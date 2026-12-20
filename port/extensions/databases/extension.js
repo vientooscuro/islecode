@@ -52,7 +52,7 @@ function activate(context, standalone = false) {
 	const tokenPath = existsSync(bundled) ? bundled : path.join(ozma || path.join(__dirname, '../ozma'), 'tokens.js');
 	const updateCatalog = ozma ? require(tokenPath).register(vscode, context) : () => {};
 	const documents = new WeakMap();
-	let catalog = [];
+	let catalog = [], preview;
 	const state = context.workspaceState;
 	let panel, worker, pending, active, timer, requested, asking;
 	const profiles = () => state.get('connections', []);
@@ -62,6 +62,8 @@ function activate(context, standalone = false) {
 
 	function stop() {
 		clearTimeout(timer);
+		preview?.dispose();
+		preview = undefined;
 		worker?.terminate();
 		worker = pending = active = undefined;
 		catalog = [];
@@ -95,6 +97,7 @@ function activate(context, standalone = false) {
 			catalog = data.items;
 			if (engine === 'ozma') updateCatalog(catalog);
 			send({ type: 'catalog', items: data.items, engine, name, initial: task.connecting,
+				crm: engine === 'ozma' && existsSync(path.join(ozma, 'renderer/app.js')),
 				draft: engine === 'ozma' ? requested?.draft : undefined });
 			requested = undefined;
 		} else if (data.published) {
@@ -130,7 +133,7 @@ function activate(context, standalone = false) {
 				home('Database session ended. Reconnect to continue.');
 			};
 			current.on('error', fail).on('exit', fail).on('message', data => {
-				if (worker === current) receive(data).catch(fail);
+				if (worker === current && !data.session) receive(data).catch(fail);
 			});
 			request({ type: 'catalog', connecting: true, save: !message.id && message.save === true });
 		} finally {
@@ -155,7 +158,14 @@ function activate(context, standalone = false) {
 			} else if (type === 'connect') await connect(message);
 			return;
 		}
-		if (type === 'copy' && typeof text === 'string') {
+		if (type === 'crm' && active.engine === 'ozma' && catalog[index]?.kind === 'View') {
+			const next = require(path.join(ozma, 'preview.js')).open({
+				worker, item: catalog[index], text: mode === 'funql' ? text : undefined, args: message.argumentsText,
+				settings: catalog.some(entry => entry.kind === 'View' && entry.schema === 'funapp' && entry.name === 'settings')
+			});
+			preview?.dispose();
+			preview = next;
+		} else if (type === 'copy' && typeof text === 'string') {
 			await vscode.env.clipboard.writeText(text);
 			send({ type: 'copied' });
 		} else if (type === 'editor' && typeof text === 'string') {
@@ -163,13 +173,13 @@ function activate(context, standalone = false) {
 			const document = await vscode.workspace.openTextDocument({ language, content: text });
 			if (active?.engine === 'ozma' && catalog[index]) documents.set(document, { profile: active, item: catalog[index] });
 			await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside);
-		} else if (type === 'publish' && active.engine === 'ozma' && catalog[index]?.kind === 'View') {
+		} else if (type === 'publish' && active.engine === 'ozma' && ['View','Action','Trigger','Module'].includes(catalog[index]?.kind)) {
 			const item = catalog[index], session = worker;
 			asking = true;
 			try {
 				const answer = await vscode.window.showWarningMessage(
-					'Replace UserView ' + item.schema + '.' + item.name + ' on ' + active.host + '?',
-					{ modal: true, detail: 'This changes the FunQL source for everyone using this view.' }, 'Publish');
+					'Publish ' + (item.kind === 'View' ? 'UserView' : item.kind) + ' ' + (item.kind === 'Trigger' ? '' : item.schema + '.') + item.name + ' on ' + active.host + '?',
+					{ modal: true, detail: item.kind === 'View' ? 'This replaces the shared FunQL source.' : 'This replaces server-side JavaScript for everyone on this instance.' }, 'Publish');
 				if (session !== worker) return;
 				if (answer === 'Publish' && vscode.workspace.isTrusted) request({ type, index, text });
 				else send({ type: 'cancelled' });

@@ -7,7 +7,7 @@ const ports = { postgres: 5432, mysql: 3306, mariadb: 3306, mongodb: 27017 };
 const loaded = new Set();
 const replaced = new Map();
 const narrow = matchMedia('(max-width:540px)');
-let draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
+let crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
 
 function node(tag, text, parent) {
 	const el = document.createElement(tag);
@@ -142,7 +142,7 @@ function renderTree() {
 				const code = ['Action', 'Trigger', 'Module'].includes(item.kind);
 				if (engine === 'ozma') changeMode(code ? 'javascript' : item.kind === 'View' ? 'view' : 'funql');
 				else changeMode(selectedMode);
-				if (code && drafts.has(draftKey)) return;
+				if (code && loaded.has(draftKey)) return;
 				request(code ? 'source' : 'preview', { index });
 			});
 			el.title = item.name;
@@ -169,8 +169,12 @@ function changeMode(mode, text) {
 	$('run').textContent = (mode === 'javascript' ? 'Check' : '▶ Run') + (/Mac/.test(navigator.platform) ? '  ⌘↵' : '  Ctrl+↵');
 	$('validate').hidden = mode !== 'funql';
 	const view = engine === 'ozma' && items[index]?.kind === 'View';
-	$('source').hidden = !view || (mode === 'funql' && loaded.has(draftKey));
-	$('publish').hidden = !view || mode !== 'funql' || !loaded.has(draftKey);
+	$('crm').hidden = !crm || !view || !['view','funql'].includes(mode);
+	const script = engine === 'ozma' && ['Action','Trigger','Module'].includes(items[index]?.kind);
+	const editing = view && mode === 'funql' || script && mode === 'javascript';
+	$('source').hidden = !view && !editing;
+	$('source').textContent = editing && loaded.has(draftKey) ? 'Reload Source' : 'Edit Source';
+	$('publish').hidden = !loaded.has(draftKey) || !editing;
 	paint();
 	$('context').textContent = items[index] ? [items[index].schema, items[index].name].filter(Boolean).join('.') :
 		mode === 'filter' ? 'Choose a collection' : 'Up to 250 rows';
@@ -271,6 +275,7 @@ window.addEventListener('message', ({ data }) => {
 	if (data.type === 'home') showHome(data);
 	if (data.type === 'catalog') {
 		engine = data.engine;
+		crm = data.crm;
 		items = data.items;
 		index = undefined;
 		$('home').hidden = true;
@@ -292,11 +297,12 @@ window.addEventListener('message', ({ data }) => {
 		applyDraft(data.draft);
 	}
 	if (data.type === 'published') {
-		changeMode('view');
-		clearGrid('Published. Run to see the updated UserView.');
+		if (items[index].kind === 'View') changeMode('view');
+		clearGrid('Published ' + items[index].name + '.');
 	}
 	if (data.type === 'source') {
-		if (items[data.index].kind === 'View') loaded.add(objectKey('funql'));
+		if (loaded.has(draftKey) && $('query').value !== data.text) replaced.set(draftKey, $('query').value);
+		loaded.add(objectKey(items[data.index].kind === 'View' ? 'funql' : 'javascript'));
 		changeMode(items[data.index].kind === 'View' ? 'funql' : 'javascript', data.text);
 		clearGrid('Source loaded. Changes stay local.');
 	}
@@ -319,6 +325,10 @@ $('toggle').onclick = () => $('layout').classList.toggle('fold');
 $('disconnect').onclick = () => api.postMessage({ type: 'disconnect' });
 $('refresh').onclick = () => request('catalog');
 $('editor').onclick = () => api.postMessage({ type: 'editor', index, mode: selectedMode, text: $('query').value });
+$('crm').onclick = () => api.postMessage({
+	type: 'crm', index, mode: selectedMode, text: $('query').value,
+	argumentsText: selectedMode === 'view' ? $('query').value : drafts.get(objectKey('view'))
+});
 $('source').onclick = () => {
 	if (items[index].kind === 'View' && selectedMode !== 'funql') {
 		changeMode('funql');

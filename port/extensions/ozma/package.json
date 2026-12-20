@@ -1,9 +1,9 @@
 {
   "name": "ozma",
   "publisher": "rscode",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "OzmaCRM and OzmaDB",
-  "description": "Browse Ozma entities, views and source, run FunQL and inspect JavaScript and SQL.",
+  "description": "Preview UserViews in OzmaCRM, edit and publish FunQL and server-side JavaScript, and inspect SQL.",
   "license": "LicenseRef-IsleCode-1.0",
   "engines": {
     "vscode": "^1.151.0"

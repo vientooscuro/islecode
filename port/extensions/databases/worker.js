@@ -37,14 +37,15 @@ async function handle({ type, index, text, mode, argumentsText }) {
 		return { items };
 	}
 	const item = items[index];
+	const key = item && JSON.stringify([item.kind, item.id, item.schema, item.name]);
 	if (type === 'source') {
 		const source = await db.source(item);
-		if (item.kind === 'View') originals.set(item.id, source);
+		originals.set(key, source);
 		return { source };
 	}
 	if (type === 'publish') {
-		await db.publish(item, originals.get(item.id), text);
-		originals.set(item.id, text);
+		await db.publish(item, originals.get(key), text);
+		originals.set(key, text);
 		return { published: true };
 	}
 	if (type === 'preview') text = db.preview ? db.preview(item) : preview(item, profile.engine);
@@ -57,6 +58,15 @@ async function handle({ type, index, text, mode, argumentsText }) {
 }
 
 parentPort.on('message', async message => {
+	if (message.type === 'crm') {
+		const { session, id } = message;
+		try {
+			parentPort.postMessage({ session, id, ...await db.render(message) });
+		} catch {
+			parentPort.postMessage({ session, id, status: 502, body: { error: 'request', message: 'CRM request failed.' } });
+		}
+		return;
+	}
 	try {
 		parentPort.postMessage(await handle(message));
 	} catch (error) {

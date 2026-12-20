@@ -40,17 +40,19 @@ async function connect({ host, user, database }, password = '') {
 	let token = user ? null : password;
 	let expires = 0;
 
-	async function post(url, body, auth) {
+	async function post(url, body, auth, method = 'POST', raw = false, theme) {
 		const headers = {};
+		if (typeof theme === 'string' && /^[\w.-]{1,256}$/.test(theme)) headers['X-OzmaDB-Theme'] = theme;
 		if (auth) headers.authorization = 'Bearer ' + auth;
 		if (!(body instanceof URLSearchParams)) {
 			headers['content-type'] = 'application/json';
 			body = JSON.stringify(body);
 		}
 		const response = await fetch(url, {
-			method: 'POST', body, headers, redirect: 'error',
+			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
 		}).catch(() => { throw new Error('Ozma request failed. Check the endpoint, TLS and connection.'); });
+		if (raw) return { status: response.status, body: await response.json() };
 		if (!response.ok) {
 			await response.body?.cancel();
 			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
@@ -62,7 +64,7 @@ async function connect({ host, user, database }, password = '') {
 		try { return await response.json(); } catch { throw new Error('Expected an Ozma JSON response.'); }
 	}
 
-	async function request(path, data) {
+	async function request(path, data, method, raw, theme) {
 		if (user && Date.now() >= expires) {
 			const result = await post(tokenUrl, new URLSearchParams({
 				grant_type: 'client_credentials', client_id: user, client_secret: password,
@@ -71,7 +73,7 @@ async function connect({ host, user, database }, password = '') {
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
 		}
-		return post(base + path, data, token);
+		return post(base + path, data, token, method, raw, theme);
 	}
 
 	async function entries({ limit, offset, render, ...body }, item) {
@@ -172,20 +174,40 @@ async function connect({ host, user, database }, password = '') {
 	}
 
 	async function publish(item, original, text) {
-		if (item.kind !== 'View' || typeof original !== 'string' || !text.trim()) throw Error('Load the UserView source before publishing.');
+		const [table, identity, field] = metadata.get(item?.kind) ?? [];
+		if (!field || !Number.isSafeInteger(item.id) || typeof original !== 'string') throw Error('Load the source before publishing.');
+		if (typeof text !== 'string' || !text.trim()) throw Error('Cannot publish empty source.');
 		if (text === original) throw Error('No changes to publish.');
 		const { rows } = await entries({
-			query: `select schema_id=>name as schema_name, name, query from public.user_views where id = ${item.id}`, limit: 1
+			query: `select schema_id=>name as schema_name, "${identity}", "${field}" from public.${table} where id = ${item.id}`, limit: 1
 		});
 		const [schema, name, current] = rows[0] || [];
-		if (schema !== item.schema || name !== item.name) throw Error('UserView moved or was deleted. Refresh the catalog.');
-		if (current !== original) throw Error('The server version changed. Reopen the UserView and merge your edits.');
-		const operation = { type: 'update', entity: { schema: 'public', name: 'user_views' }, id: item.id, fields: { query: text } };
+		if (schema !== item.schema || name !== item.name) throw Error('Object moved or was deleted. Refresh the catalog.');
+		if (current !== original) throw Error('The server version changed. Reload the source and merge your edits.');
+		const operation = { type: 'update', entity: { schema: 'public', name: table }, id: item.id, fields: { [field]: text } };
 		const response = await request('/transaction/', { operations: [operation] });
-		if (response.results?.length !== 1) throw Error('Unconfirmed update. Check the server before retrying.');
+		if (response.results?.length !== 1 || response.results[0]?.id !== item.id) throw Error('Unconfirmed update. Check the server before retrying.');
 	}
 
-	return { catalog, source, preview, query, publish, close: () => controller.abort() };
+	async function render({ path, method, body, item, text, theme }) {
+		// Never forward arbitrary URLs, mutations, actions or caller-supplied headers.
+		const part = '[a-zA-Z_][a-zA-Z_0-9]*';
+		const get = new RegExp('^/(permissions|entities/' + part + '/' + part + '/info)$');
+		const read = new RegExp('^/(views/by_name/' + part + '/' + part + '/(entries|info)|domains/' + part + '/' + part + '/' + part + '/entries)$');
+		if (method === 'GET' && get.test(path)) return request(path, undefined, method, true, theme);
+		if (method !== 'POST' || (!read.test(path) && path !== '/views/anonymous/entries')) return { status: 403, body: { error: 'forbidden', message: 'Read-only CRM preview' } };
+		if (text && path === '/views/by_name/' + item.schema + '/' + item.name + '/entries') {
+			return request('/views/anonymous/entries', { ...body, query: text }, method, true, theme);
+		}
+		const response = await request(path, body, method, true, theme);
+		// A standalone OzmaDB can have no CRM translation catalog.
+		if (response.status === 404 && path === '/views/by_name/funapp/translations_by_language/entries') {
+			return { status: 200, body: { info: { columns: [] }, result: { rows: [] } } };
+		}
+		return response;
+	}
+
+	return { catalog, source, preview, query, publish, render, close: () => controller.abort() };
 }
 
 module.exports = { connect };
