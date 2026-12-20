@@ -354,6 +354,7 @@
 		}
 
 		function sceneSize(scene) {
+			if (scene.objects?.some(node => node.reference)) return [290, 146];
 			if (scene.xib) {
 				const top = scene.objects.find(o => o.frame);
 				return top ? [top.frame[2], top.frame[3]] : [320, 120];
@@ -447,6 +448,15 @@
 			const [w, hgt] = [box.rect.w, box.rect.h];
 			const body = box.body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
 			const insets = box.insets = safeInsets(scene, w, hgt, body);
+			if (body?.reference) {
+				const { storyboard, identifier, bundle } = body.reference;
+				screen.append(h('div', { class: 'cv-v cv-reference', 'data-id': body.id, 'data-managed': 'true', style: rect(0, 0, w, hgt) },
+					api.badge({ node: body }),
+					h('strong', { text: storyboard || 'Storyboard Reference' }),
+					h('span', { text: identifier || 'Initial View Controller' }),
+					bundle && h('small', { text: bundle })));
+				return;
+			}
 			if (mode === 'rendered' && shot) {
 				screen.append(h('img', { class: `cv-img${stale ? ' stale' : ''}`, src: shot.png, alt: `${scene.title} rendered on the simulator`, draggable: 'false' }));
 				for (const [id, frame] of Object.entries(shot.frames)) screen.append(h('div', { class: 'cv-v hit', 'data-id': id, style: rect(...frame.a) }));
@@ -565,6 +575,8 @@
 				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
 			}
 			arrange.disabled = !selected;
+			const reference = boxes.get(selectedSceneId)?.body?.reference;
+			for (const option of arrange.options) option.disabled = Boolean(reference && option.value && !actions[Number(option.value)][2]);
 			highlightConstraint();
 		}
 
@@ -605,7 +617,9 @@
 			root.focus();
 			const target = event.target.closest?.('.cv-v');
 			const handle = event.target.classList?.contains('cv-handle');
-			const id = handle ? selected : target?.dataset.id;
+			const title = event.ctrlKey && event.target.closest?.('.cv-title');
+			const controller = title && boxes.get(title.parentElement.dataset.scene)?.body;
+			const id = handle ? selected : target?.dataset.id ?? (controller?.kind === 'controller' ? controller.id : undefined);
 			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
 			const edit = Boolean(id) && id === selected && mode !== 'rendered' && target && !target.dataset.root && !target.dataset.managed && event.altKey !== true;
 			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: target, shift: event.shiftKey };
@@ -776,7 +790,7 @@
 			['Send Backward', id => ({ type: 'reorder', id, direction: 'backward' })],
 			['Embed in Stack View', id => ({ type: 'embed', ids: [id], kind: 'stackView' })],
 			['Embed in Navigation Controller', id => ({ type: 'embedInNavigation', id: api.controllerOf?.(id) ?? id })],
-			['Delete', id => ({ type: 'deleteObject', id })],
+			['Delete', id => ({ type: 'deleteObject', id }), true],
 		];
 		const arrange = h('select', { 'aria-label': 'Edit Object', onchange: () => {
 			if (arrange.value && selected) api.send(actions[Number(arrange.value)][1](selected));

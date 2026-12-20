@@ -128,6 +128,9 @@
 	const ICONS = {
 		scene: 'M2 2h12v12H2z M2 5h12 M5 5v9',
 		controller: 'M4 2h8v12H4z M7 11.5h2',
+		viewControllerPlaceholder: 'M8 2H2v12h12V8M7 9l7-7M10 2h4v4',
+		clLocationButton: 'M2 8L14 2 8 14 7 9Z',
+		pasteControl: 'M5 3H3v11h10V3h-2M5 2h6v3H5z M6 8h4M6 11h3',
 		view: 'M2 3h12v10H2z',
 		label: 'M3 5V3h10v2M8 3v10m-3 0h6',
 		button: 'M5 4h6a4 4 0 0 1 0 8H5a4 4 0 0 1 0-8Z M6 8h4',
@@ -631,8 +634,10 @@
 	function pair(id, other) {
 		const source = sceneOfId(id);
 		const target = other && sceneOfId(other);
-		if (!source || source.node.kind !== 'view' || !source.node.frame || id === other) return;
+		if (!source || id === other || source.node.reference) return;
 		const across = target && source.scene !== target.scene;
+		const controller = across && source.node.kind === 'controller';
+		if (!controller && (source.node.kind !== 'view' || !source.node.frame)) return;
 		const targetController = across && target.scene.objects.find(o => o.kind === 'controller');
 		if (across && (!targetController || state.meta.launchScreen)) return;
 		if (other && !across && (target?.node.kind !== 'view' || !target.node.frame)) return;

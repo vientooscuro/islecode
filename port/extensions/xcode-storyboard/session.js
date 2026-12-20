@@ -200,6 +200,7 @@ function createSession(host) {
 	async function connect(m) {
 		const controller = entryOf(m.controller);
 		const source = entryOf(m.source);
+		if (controller.reference || source.reference) throw new Error('A storyboard reference cannot connect to code.');
 		const className = attr(controller.el, 'customClass');
 		if (className && !codeconn.validClass(className)) {
 			throw new Error('The class name of the view controller is not a valid name.');
@@ -389,6 +390,7 @@ function createSession(host) {
 			} else if (message.type === 'gotoCode') {
 				const entry = entryOf(message.id);
 				const owner = entry.scene?.controller ?? doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner');
+				if (owner?.reference || entry.reference) throw new Error('A storyboard reference has no local controller.');
 				const className = attr((owner || entry).el, 'customClass');
 				if (!className || !codeconn.validClass(className)) {
 					throw new Error('This object has no valid custom class.');

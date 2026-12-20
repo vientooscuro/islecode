@@ -3,6 +3,7 @@
 // outlet or an action to it, whether a property still exists, and the connection element that goes in the document.
 // Text scanning only (comments and strings are skipped when matching braces); the extension finds the files.
 const xml = require('./xml');
+const { editableReference } = require('./model');
 const { newId } = require('./format');
 const { uikitName } = require('./schema');
 const { need } = require('./edit');
@@ -321,7 +322,7 @@ function addConnectionEdits(doc, owner, spec) {
 function addSegue(doc, { from, to, kind, identifier, relationship }) {
 	const source = need(doc.objects.get(from), 'The object is gone.');
 	const target = need(doc.objects.get(to), 'The object is gone.');
-	if (target.kind !== 'controller') {
+	if (target.kind !== 'controller' || (target.reference && !editableReference(doc, target))) {
 		throw new Error('A segue goes to a view controller.');
 	}
 	if (source.reference) throw new Error('A storyboard reference can only be a destination.');

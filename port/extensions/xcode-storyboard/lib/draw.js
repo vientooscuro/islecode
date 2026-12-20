@@ -215,6 +215,21 @@ function drawOf(entry) {
 		case 'mtkView':
 			set('clear', keep(color(el, 'clearColor')));
 			break;
+		case 'clLocationButton':
+			set('icon', attr(el, 'icon'));
+			set('label', attr(el, 'label'));
+			set('fontSize', num(el, 'fontSize'));
+			set('cornerRadius', num(el, 'cornerRadius'));
+			break;
+		case 'pasteControl':
+			set('displayMode', attr(el, 'displayMode'));
+			set('cornerStyle', attr(el, 'cornerStyle'));
+			set('cornerRadius', num(el, 'cornerRadius'));
+			set('baseColor', keep(color(el, 'baseForegroundColor')));
+			set('baseBackground', keep(color(el, 'baseBackgroundColor')));
+			break;
+		case 'arscnView':
+		case 'arskView':
 		case 'sceneKitView':
 		case 'skView':
 			set('scene', attr(el, 'sceneName'));

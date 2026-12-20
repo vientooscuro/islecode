@@ -609,3 +609,37 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('references use a compact nonresizable scene and specialized button previews reflect label and icon choices', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-reference-'));
+	try {
+		const original = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		const file = join(folder, 'References.storyboard');
+		const button = (tag: string, attrs: string, id: string) => `<${tag} ${attrs} id="${id}"><rect key="frame" x="20" y="380" width="240" height="44"/></${tag}>`;
+		const buttons = button('clLocationButton', 'label="shareMyCurrentLocation" icon="arrowOutline" fontSize="14" cornerRadius="18"', 'Loc-01-abc')
+			+ button('pasteControl', 'displayMode="iconOnly" cornerStyle="capsule"', 'Pst-02-abc');
+		writeFileSync(file, original.replace('<subviews>', '<subviews>' + buttons).replace('</scenes>', `<scene sceneID="Ref-01-abc"><objects>
+			<viewControllerPlaceholder id="Ref-02-def" storyboardName="Shop" referencedIdentifier="Order" bundleIdentifier="org.example.shop" sceneMemberID="viewController"/>
+		</objects><point key="canvasLocation" x="760" y="200"/></scene></scenes>`));
+		const page = await build(file, folder);
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const controls = [...document.querySelectorAll('.cv-system-button')].map(el => [el.textContent, !!el.querySelector('svg'), el.style.borderRadius]);
+	const picker = document.querySelector('[aria-label="Scene"]');
+	picker.value = 'Ref-01-abc';
+	picker.dispatchEvent(new Event('change'));
+	setTimeout(() => {
+		const card = document.querySelector('.cv-reference');
+		document.title = JSON.stringify([controls, card.textContent, card.offsetWidth, !!card.querySelector('.cv-handle'),
+			[...document.querySelectorAll('select[aria-label="Edit Object"] option:enabled')].map(el => el.textContent)]);
+	}, 100);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1120,830', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(page).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([
+			[['Share My Current Location', true, '18px'], ['', true, '1000px']], 'ShopOrderorg.example.shop', 290, false, ['Arrange', 'Delete'],
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

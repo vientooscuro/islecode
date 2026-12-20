@@ -2,6 +2,7 @@
 // Inspector fields and lossless edits for existing Interface Builder connections. The webview sends a field id;
 // valid destinations, XML attribute names and value domains always come from the current parsed document.
 const xml = require('./xml');
+const { editableReference } = require('./model');
 const { nameOf, constraintLabel } = require('./outline');
 
 const TOUCH = ['touchUpInside', 'touchDown', 'touchDownRepeat', 'touchDragInside', 'touchDragOutside', 'touchDragEnter', 'touchDragExit', 'touchUpOutside', 'touchCancel'];
@@ -62,7 +63,8 @@ function references(doc) {
 		if (placeholder && !['IBFilesOwner', 'IBFirstResponder'].includes(placeholder)) continue;
 		const item = choice(entry.id, nameOf(entry));
 		const targets = sceneOf(entry.scene);
-		if (entry.kind === 'controller' && entry.scene && !entry.parent) controllers.push(item);
+		if (entry.kind === 'controller' && entry.scene && !entry.parent && (!entry.reference || editableReference(doc, entry))) controllers.push(item);
+		if (entry.reference) continue;
 		if (entry.kind === 'view' || entry.tag === 'barButtonItem') targets.anchors.push(item);
 		if (entry.kind !== 'guide') targets.actions.push(item);
 		if (placeholder !== 'IBFirstResponder') targets.outlets.push(item);

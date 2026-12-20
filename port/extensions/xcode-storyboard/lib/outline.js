@@ -39,6 +39,7 @@ function nameOf(entry) {
 		case 'guide':
 			return GUIDES[attr(el, 'key')] ?? 'Layout Guide';
 		case 'controller':
+			if (entry.reference) return entry.reference.identifier || entry.reference.storyboard || 'Storyboard Reference';
 			return attr(el, 'customClass') ?? classLabel(entry.tag);
 		default:
 	}
@@ -109,6 +110,7 @@ function connectionLabel(doc, connection) {
 function sceneTitle(scene) {
 	const controller = scene.controller;
 	const label = controller ? nameOf(controller) : undefined;
+	if (controller?.reference) return label;
 	return scene.xib ? 'Objects' : `${scene.comment ?? label ?? 'Scene'} Scene`;
 }
 
@@ -126,6 +128,7 @@ function sceneOutline(doc, scene, traits) {
 			guide: entry.kind === 'guide' ? attr(entry.el, 'key') : undefined,
 			kind: entry.kind,
 			name: nameOf(entry),
+			reference: entry.reference,
 			cls: uikitName(entry.tag),
 			title: entry.tag === 'navigationItem' || entry.kind === 'controller' ? attr(entry.el, 'title') : undefined,
 			chrome: entry.kind === 'controller' ? {

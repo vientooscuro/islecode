@@ -152,6 +152,12 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-title.sel { font-weight: 600; }
 .cv-screen { position: relative; overflow: hidden; background: #fff; box-shadow: 0 0 0 1px var(--vscode-panel-border,#8886),0 4px 16px #0004; border-radius: 10px; }
 .cv-screen.dark { background: #000; }
+.cv-v.cv-reference { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+	background: var(--panel); color: var(--ink); border: 1px solid var(--edge); border-radius: 10px; font-size: 14px; }
+.cv-reference .badge { width: 24px; height: 24px; color: var(--accent); margin: 0 0 6px; }
+.cv-reference :is(strong,span,small) { max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-reference strong { font-weight: 600; font-size: 17px; }
+.cv-reference small { color: var(--muted); }
 .cv-screen.sel { box-shadow: 0 0 0 2px var(--vscode-focusBorder),0 4px 16px #0004; }
 .cv-v { position: absolute; box-sizing: border-box; font-family: -apple-system,system-ui,sans-serif; white-space: pre-wrap; overflow: visible; }
 .cv-v.clip { overflow: hidden; }
@@ -175,6 +181,9 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-color-well { width: min(100cqw, 100cqh); aspect-ratio: 1; padding: 10%; border-radius: 50%; background: conic-gradient(#f33, #fc0, #4d3, #0ce, #44f, #e2e, #f33); }
 .cv-color-well i { display: block; height: 100%; border-radius: 50%; border: 2px solid white; }
 .cv-screen.dark .cv-color-well i { border-color: black; }
+.cv-v.cv-system-button { display: flex; align-items: center; justify-content: center; gap: .32em; padding: 0 8px; font-size: 17px; font-weight: 500; }
+.cv-system-button svg { width: 1.1em; height: 1.1em; flex: none; stroke: currentColor; stroke-linejoin: round; stroke-linecap: round; stroke-width: 1.5; }
+.cv-system-button span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-graphics { background: #35373a; overflow: hidden; }
 .cv-graphics span { background: #101114a0; border-radius: 6px; color: #fffe; font-size: 12px; padding: 4px 8px; }
 .cv-ph { display: flex; align-items: center; justify-content: center; background: #8883; color: #888; font-size: 11px; border: 1px dashed #8886; }

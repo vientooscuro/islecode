@@ -139,6 +139,33 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 		}
 	}
 
+	function systemControl(div, tag, d, tint) {
+		const paste = tag === 'pasteControl';
+		const titles = {
+			currentLocation: 'Current Location', sendCurrentLocation: 'Send Current Location', sendMyCurrentLocation: 'Send My Current Location',
+			shareCurrentLocation: 'Share Current Location', shareMyCurrentLocation: 'Share My Current Location',
+		};
+		const text = paste ? (d.displayMode !== 'iconOnly' && 'Paste') : (Object.hasOwn(titles, d.label) && titles[d.label]);
+		const icon = paste ? d.displayMode !== 'labelOnly' : ['arrowFilled', 'arrowOutline'].includes(d.icon);
+		const radii = { small: 4, medium: 8, large: 14, capsule: 1000, fixed: d.cornerRadius ?? 0 };
+		const radius = paste && Object.hasOwn(radii, d.cornerStyle) ? radii[d.cornerStyle] : d.cornerRadius ?? 8;
+		div.classList.add('cv-system-button');
+		div.style.borderRadius = Math.max(0, Math.min(radius, 1000)) + 'px';
+		div.style.backgroundColor ||= colorOf(d.baseBackground, tint);
+		div.style.color = colorOf(d.baseColor, '#fff');
+		if (d.fontSize > 0) div.style.fontSize = Math.min(256, d.fontSize) + 'px';
+		if (icon) {
+			const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+			svg.setAttribute('viewBox', '0 0 20 20');
+			const path = document.createElementNS(svg.namespaceURI, 'path');
+			path.setAttribute('d', paste ? 'M7 4H4Q3 4 3 5V17Q3 18 4 18H16Q17 18 17 17V5Q17 4 16 4H13M7 2H13V6H7ZM7 10H13M7 14H11' : 'M2 9L18 2 11 18 9 11Z');
+			path.setAttribute('fill', d.icon === 'arrowFilled' ? 'currentColor' : 'none');
+			svg.append(path);
+			div.append(svg);
+		}
+		if (text) div.append(h('span', { text }));
+	}
+
 	function paint(div, node, d) {
 		const tint = colorOf(d.tint, accent());
 		div.style.color = label();
@@ -190,6 +217,11 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				div.append(well);
 				break;
 			}
+			case 'clLocationButton':
+			case 'pasteControl':
+				systemControl(div, node.tag, d, tint);
+				break;
+			case 'arskView':
 			case 'mtkView':
 			case 'glkView':
 			case 'skView':
@@ -200,6 +232,9 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 			case 'wkWebView':
 			case 'webView':
 			case 'mapView':
+			case 'roomCaptureView':
+			case 'arView':
+			case 'arscnView':
 			case 'sceneKitView':
 				div.classList.add('cv-ph');
 				div.append(h('span', { text: d.scene || node.cls }));

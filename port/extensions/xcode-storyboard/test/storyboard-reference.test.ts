@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { validate } from '../messages.js';
-import { addSegue } from '../lib/codeconn.js';
+import { addSegue, connectionElement } from '../lib/codeconn.js';
 import { connectionFields, setConnection } from '../lib/connection-fields.js';
 import { addRuntime, removeRuntime, setFrame, setInitial, setRuntime } from '../lib/edit.js';
 import { inspect } from '../lib/inspect.js';
@@ -145,4 +145,15 @@ test('reference edits validate names, keep external IDs independent and refuse c
 	const single = keyed.replace(' storyboardName="Shop"', '');
 	expect(openDocument(single).objects.get(id)!.reference.storyboard).toBe('Old & New');
 	expect(edit(single, 'storyboardName', 'Other')).toBe(single.replace('Old &amp; New', 'Other'));
+});
+
+test('a reference is a named destination only and never connects to local code', () => {
+	const doc = openDocument(source);
+	const other = doc.initialViewController;
+	expect(inspect(doc, id).connections.owner).toBeUndefined();
+	expect(() => addSegue(doc, { from: id, to: other, kind: 'show' })).toThrow(/destination/);
+	expect(() => connectionElement(doc, 'outlet', { controller: id, source: 'Ref-03-abc', name: 'item' })).toThrow(/reference/);
+	expect(() => connectionElement(doc, 'action', { source: id, controller: id, name: 'item' })).toThrow(/reference/);
+	const broken = openDocument(source.replace('id="Ref-03-abc"', 'id="Ref-01-abc"'));
+	expect(() => addSegue(broken, { from: other, to: id, kind: 'show' })).toThrow(/controller/);
 });
