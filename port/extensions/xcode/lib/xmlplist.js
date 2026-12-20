@@ -8,6 +8,9 @@ const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').repl
 
 const HEAD = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n`;
 
+const MALFORMED = 'The property list is malformed.';
+const MAX_DEPTH = 64;
+
 function parse(text) {
 	if (text.startsWith('bplist')) {
 		throw new Error('This is a binary property list. Convert it to XML (plutil -convert xml1) to edit it here.');
@@ -16,57 +19,86 @@ function parse(text) {
 	if (start === -1) {
 		throw new Error('This is not a property list.');
 	}
-	const body = text.slice(text.indexOf('>', start) + 1, text.lastIndexOf('</plist>'));
+	const open = text.indexOf('>', start);
+	const close = text.lastIndexOf('</plist>');
+	if (open === -1 || close === -1 || close < open) {
+		throw new Error(MALFORMED);
+	}
+	const body = text.slice(open + 1, close);
 	let at = 0;
+	// Every scan of the text goes through here: a missing terminator is an error, never a position before `at`.
+	const find = (needle, from) => {
+		const found = body.indexOf(needle, from);
+		if (found === -1 || found < from) {
+			throw new Error(MALFORMED);
+		}
+		return found;
+	};
 	const next = () => {
-		const skip = /\s*(?:<!--[\s\S]*?-->\s*)*/y;
-		skip.lastIndex = at;
-		skip.exec(body);
-		at = skip.lastIndex;
+		for (;;) {
+			while (at < body.length && /\s/.test(body[at])) {
+				at++;
+			}
+			if (!body.startsWith('<!--', at)) {
+				return;
+			}
+			at = find('-->', at + 4) + 3;
+		}
 	};
 	const readText = name => {
-		const end = body.indexOf(`</${name}>`, at);
+		const end = find(`</${name}>`, at);
 		const value = body.slice(at, end);
 		at = end + name.length + 3;
 		return value;
 	};
-	const node = () => {
+	const node = depth => {
+		if (depth > MAX_DEPTH) {
+			throw new Error(MALFORMED);
+		}
 		next();
 		const match = /<([A-Za-z]+)\s*(\/?)>/y;
 		match.lastIndex = at;
 		const found = match.exec(body);
 		if (!found) {
-			throw new Error('The property list is malformed.');
+			throw new Error(MALFORMED);
 		}
 		at = match.lastIndex;
 		const [, name, selfClosing] = found;
 		switch (name) {
 			case 'dict': {
 				const entries = [];
-				for (; !selfClosing; ) {
+				while (!selfClosing) {
+					const before = at;
 					next();
 					if (body.startsWith('</dict>', at)) {
 						at += 7;
 						break;
 					}
 					if (!body.startsWith('<key>', at)) {
-						throw new Error('Expected a key in a dictionary.');
+						throw new Error(MALFORMED);
 					}
 					at += 5;
 					const key = unescapeXml(readText('key'));
-					entries.push([key, node()]);
+					entries.push([key, node(depth + 1)]);
+					if (at <= before) {
+						throw new Error(MALFORMED);
+					}
 				}
 				return { t: 'dict', entries };
 			}
 			case 'array': {
 				const items = [];
-				for (; !selfClosing; ) {
+				while (!selfClosing) {
+					const before = at;
 					next();
 					if (body.startsWith('</array>', at)) {
 						at += 8;
 						break;
 					}
-					items.push(node());
+					items.push(node(depth + 1));
+					if (at <= before) {
+						throw new Error(MALFORMED);
+					}
 				}
 				return { t: 'array', items };
 			}
@@ -83,7 +115,12 @@ function parse(text) {
 				return { t: 'raw', xml: selfClosing ? `<${name}/>` : `<${name}>${readText(name)}</${name}>` };
 		}
 	};
-	return { root: node() };
+	const root = node(0);
+	next();
+	if (at !== body.length) {
+		throw new Error(MALFORMED);
+	}
+	return { root };
 }
 
 function write(value, depth) {

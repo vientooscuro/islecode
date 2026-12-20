@@ -9,6 +9,7 @@ class PlistError extends Error {
 	}
 }
 
+const MAX_DEPTH = 200;
 const CONFLICT = /^(<{7}|={7}|>{7})( |$)/m;
 // Bare strings are Xcode's own set; anything else (a dash, a space, an angle bracket) is quoted.
 const BARE = /^[A-Za-z0-9_$/.]+$/;
@@ -25,6 +26,7 @@ class Reader {
 		this.text = text;
 		this.at = 0;
 		this.spans = new Map();
+		this.depth = 0;
 	}
 
 	fail(message) {
@@ -95,6 +97,17 @@ class Reader {
 	}
 
 	value(path) {
+		if (++this.depth > MAX_DEPTH) {
+			this.fail('Nested too deeply');
+		}
+		try {
+			return this.read(path);
+		} finally {
+			this.depth--;
+		}
+	}
+
+	read(path) {
 		this.skip();
 		const code = this.text.charCodeAt(this.at);
 		if (code === 0x7b) {

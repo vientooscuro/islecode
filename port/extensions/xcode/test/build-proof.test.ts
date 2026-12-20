@@ -74,4 +74,32 @@ describe.skipIf(!run)('xcodebuild sees what the file commands did', () => {
 		await w.apply((ctx: any) => plans.setMembership({ ...ctx, project: w.model() }, file, ['GroupsKit']));
 		expect((await build(w, 'GroupsKit')).tail).toContain('BUILD SUCCEEDED');
 	}, 240000);
+
+	test('target settings: what the page wrote is what xcodebuild reads, and the project builds', async () => {
+		const w = workCopy();
+		const { createSession } = require('../lib/settings-session');
+		const posted: any[] = [];
+		const session = createSession({
+			targetName: 'GroupsApp',
+			deps: {
+				project: async () => w.model(), xcconfigs: async () => ({}), readText: async (file: string) => (existsSync(file) ? require('node:fs').readFileSync(file, 'utf8') : undefined),
+				edit: async (work: any) => ({ value: await w.apply((ctx: any) => work({ ...ctx, project: w.model() })) }), resolve: async () => ({}), identities: async () => [],
+				ensureDir: async (dir: string) => require('node:fs').mkdirSync(dir, { recursive: true }), checkPath: async (file: string) => file.startsWith(w.dir), post: (m: any) => posted.push(m), warn: (m: string) => posted.push({ warn: m }),
+			},
+		});
+		for (const message of [
+			{ type: 'setField', id: 'bundleId', value: 'dev.rscode.groups.settings' },
+			{ type: 'setField', id: 'version', value: '3.4' },
+			{ type: 'setField', id: 'build', value: '99' },
+			{ type: 'setField', id: 'deployment', value: '18.0' },
+			{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.dev.rscode.groups'] },
+		]) {
+			await session.onMessage(message);
+		}
+		expect(posted.filter((m: any) => m.warn)).toEqual([]);
+		const shown = await exec.capture('/usr/bin/xcodebuild', ['-showBuildSettings', '-project', w.xcodeproj, '-target', 'GroupsApp', '-configuration', 'Debug', '-sdk', 'iphonesimulator'], {});
+		const value = (key: string) => new RegExp(`^\\s+${key} = (.*)$`, 'm').exec(shown.stdout)?.[1];
+		expect([value('PRODUCT_BUNDLE_IDENTIFIER'), value('MARKETING_VERSION'), value('CURRENT_PROJECT_VERSION'), value('IPHONEOS_DEPLOYMENT_TARGET')]).toEqual(['dev.rscode.groups.settings', '3.4', '99', '18.0']);
+		expect((await build(w, 'GroupsApp')).tail).toContain('BUILD SUCCEEDED');
+	}, 240000);
 });

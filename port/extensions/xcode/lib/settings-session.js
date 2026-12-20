@@ -25,7 +25,14 @@ function settingPath(project, target, value) {
 	return text.includes('$(') || text.includes('${') ? undefined : projectPath(text, project.dir);
 }
 
+// A name from the project becomes one path segment only if it is plain; anything else gets a fixed name.
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9 _+.-]{0,100}$/;
+const segment = name => (SEGMENT.test(name) && !name.includes('..') ? name : 'Target');
+
 function createSession({ targetName, deps }) {
+	if (typeof deps.checkPath !== 'function') {
+		throw new Error('deps.checkPath is required: every path is checked against the workspace folders');
+	}
 	const resolved = new Map();
 	const post = message => deps.post(message);
 	const warn = message => deps.warn(message);
@@ -34,6 +41,15 @@ function createSession({ targetName, deps }) {
 		const project = await deps.project();
 		const target = project?.targets.find(candidate => candidate.name === targetName);
 		return { project, target };
+	}
+
+	// The one gate for every file this session reads or writes: absolute, symlinks resolved, inside the workspace folders.
+	const allowed = async file => Boolean(file) && (await deps.checkPath(file)) === true;
+	const reading = async file => ((await allowed(file)) ? deps.readText(file) : undefined);
+	async function writing(file) {
+		if (!(await allowed(file))) {
+			throw new Error(`${posix.basename(String(file))} is outside the workspace folders, so it is not edited.`);
+		}
 	}
 
 	async function xcconfigs(project, target) {
@@ -46,7 +62,7 @@ function createSession({ targetName, deps }) {
 		const info = settingPath(project, target, values.get('INFOPLIST_FILE')?.value);
 		for (const [name, file] of [['entitlements', entitlements], ['info', info]]) {
 			result.files[name] = file;
-			const content = file ? await deps.readText(file) : undefined;
+			const content = file ? await reading(file) : undefined;
 			if (content !== undefined) {
 				try {
 					result[name] = xml.parse(content);
@@ -101,10 +117,6 @@ function createSession({ targetName, deps }) {
 		return result;
 	}
 
-	async function writable(file) {
-		await deps.writable?.(file);
-	}
-
 	async function setCapability(message) {
 		const { project, target } = await context();
 		const external = await xcconfigs(project, target);
@@ -118,18 +130,20 @@ function createSession({ targetName, deps }) {
 		let entitlementsFile = found.files.entitlements;
 		const created = spec?.file === 'entitlements' && !entitlementsFile;
 		if (created) {
-			entitlementsFile = posix.join(project.dir, target.name, `${target.name}.entitlements`);
+			const name = segment(target.name);
+			entitlementsFile = posix.join(project.dir, name, `${name}.entitlements`);
 		}
 		const document = { entitlements: found.entitlements ?? (spec?.file === 'entitlements' ? emptyDoc() : undefined), info: found.info };
 		caps.apply(document, message.id, message.enabled, message.values ?? []);
 		await edit(async ctx => {
 			if (spec.file === 'info') {
-				await writable(found.files.info);
+				await writing(found.files.info);
 				await ctx.writeExtra(found.files.info, xml.serialize(document.info));
 				return;
 			}
-			await writable(entitlementsFile);
+			await writing(entitlementsFile);
 			if (created) {
+				await writing(posix.dirname(entitlementsFile));
 				await deps.ensureDir(posix.dirname(entitlementsFile));
 			}
 			await ctx.writeExtra(entitlementsFile, xml.serialize(document.entitlements));
@@ -165,7 +179,7 @@ function createSession({ targetName, deps }) {
 			xml.dictSet(document.root, message.key, old?.t === 'true' || old?.t === 'false' ? { t: /^(true|yes|1)$/i.test(value) ? 'true' : 'false' } : old?.t === 'integer' && /^-?\d+$/.test(value) ? { t: 'integer', v: Number(value) } : { t: 'string', v: value });
 		}
 		await edit(async ctx => {
-			await writable(found.files.info);
+			await writing(found.files.info);
 			await ctx.writeExtra(found.files.info, xml.serialize(document));
 		}, `Updated ${message.key} of ${target.name}.`);
 	}

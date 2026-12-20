@@ -148,6 +148,26 @@
 				"command": "rscode.xcode.undoProjectEdit",
 				"title": "Undo Last Project Edit",
 				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.targetSettings",
+				"title": "Target Settings...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.addPackageDependency",
+				"title": "Add Package Dependency...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.updatePackageDependency",
+				"title": "Update Package Dependency...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.removePackageDependency",
+				"title": "Remove Package Dependency...",
+				"category": "Xcode Project"
 			}
 		],
 		"submenus": [
@@ -306,6 +326,22 @@
 				{
 					"command": "rscode.xcode.undoProjectEdit",
 					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.targetSettings",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.addPackageDependency",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.updatePackageDependency",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.removePackageDependency",
+					"when": "rscode.xcode.active"
 				}
 			],
 			"view/title": [
@@ -355,6 +391,26 @@
 					"command": "rscode.xcode.moveToTrash",
 					"group": "1_files@6",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.targetSettings",
+					"group": "1_settings@1",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.addPackageDependency",
+					"group": "1_settings@2",
+					"when": "view == rscode.xcode.project && viewItem == packages"
+				},
+				{
+					"command": "rscode.xcode.updatePackageDependency",
+					"group": "1_settings@3",
+					"when": "view == rscode.xcode.project && viewItem == package"
+				},
+				{
+					"command": "rscode.xcode.removePackageDependency",
+					"group": "1_settings@4",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(package|product)$/"
 				}
 			],
 			"explorer/context": [

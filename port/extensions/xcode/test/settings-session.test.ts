@@ -10,6 +10,7 @@ function harness(overrides: any = {}) {
 	const posted: any[] = [];
 	const cli: any[] = [];
 	const written = new Map<string, string>();
+	const ensured: string[] = [];
 	const files = new Map<string, string>(Object.entries(overrides.files ?? {}));
 	let project = load(overrides.text ?? text, PROJECT);
 	const session = createSession({
@@ -29,12 +30,13 @@ function harness(overrides: any = {}) {
 			},
 			resolve: async () => ({ ARCHS_STANDARD: 'arm64', PRODUCT_NAME: 'GroupsApp' }),
 			identities: async () => ['1) ABCDEF "Apple Development: Someone (XYZ)"'],
-			ensureDir: async () => {},
+			ensureDir: async (dir: string) => { ensured.push(dir); },
+			...('checkPath' in overrides ? { checkPath: overrides.checkPath } : { checkPath: async (file: string) => file.startsWith('/w/') }),
 			post: (message: any) => posted.push(message),
 			warn: (message: string) => posted.push({ type: 'warn', message }),
 		},
 	});
-	return { session, posted, cli, written, files, setProject: (p: any) => { project = p; } };
+	return { session, posted, cli, written, files, ensured, setProject: (p: any) => { project = p; } };
 }
 
 test('load posts the state of the target: fields, configurations, settings per configuration, packages', async () => {
@@ -129,4 +131,41 @@ test('signing identities only on request', async () => {
 	expect(posted.some((m: any) => m.type === 'identities')).toBe(false);
 	await session.onMessage({ type: 'listIdentities' });
 	expect(posted.at(-1)).toEqual({ type: 'identities', lines: ['1) ABCDEF "Apple Development: Someone (XYZ)"'] });
+});
+
+const hostile = (name: string) => text.replaceAll('/* GroupsApp */ = {\n\t\t\tisa = PBXNativeTarget', '/* x */ = {\n\t\t\tisa = PBXNativeTarget').replace(/name = GroupsApp;/, `name = "${name.replace('\0', '\\U0000')}";`);
+
+test('a hostile target name never leaves the project folder: a checked single segment is used', async () => {
+	for (const name of ['../../evil', 'a/b', '..', '-rf', '.hidden', 'x\0y']) {
+		const { session, written, cli, ensured } = harness({ text: hostile(name), target: name });
+		await session.onMessage({ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.dev.rscode.app'] });
+		const files = [...written.keys()];
+		expect(files.length).toBe(1);
+		expect(files[0]).toBe('/w/Target/Target.entitlements');
+		expect(ensured).toEqual(['/w/Target']);
+		expect(cli[0].positionals).toEqual(['CODE_SIGN_ENTITLEMENTS=Target/Target.entitlements']);
+	}
+});
+
+test('a path outside the workspace is neither read, nor created, nor written', async () => {
+	const outside = text.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;', 'PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = ../../outside/App.entitlements;');
+	const h = harness({ text: outside, files: { '/outside/App.entitlements': '<plist><dict><key>aps-environment</key><string>development</string></dict></plist>' } });
+	await h.session.load();
+	expect(h.posted.at(-1).capabilities.find((c: any) => c.id === 'push').enabled).toBe(false);
+	await h.session.onMessage({ type: 'setCapability', id: 'push', enabled: true, values: [] });
+	expect(h.written.size).toBe(0);
+	expect(h.ensured).toEqual([]);
+	expect(h.posted.some((m: any) => m.type === 'warn' && /outside the workspace/.test(m.message))).toBe(true);
+});
+
+test('without a path check the session does not start', () => {
+	expect(() => harness({ checkPath: undefined })).toThrow(/checkPath/);
+});
+
+test('a malformed entitlements file shows a message and stays untouched', async () => {
+	const withEnt = text.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;', 'PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = App/App.entitlements;');
+	const h = harness({ text: withEnt, files: { '/w/App/App.entitlements': '<plist version="1.0"><dict><key>a</key><string>x</plist>' } });
+	await h.session.onMessage({ type: 'setCapability', id: 'push', enabled: true, values: [] });
+	expect(h.written.size).toBe(0);
+	expect(h.posted.some((m: any) => m.type === 'warn' && /malformed/.test(m.message))).toBe(true);
 });

@@ -54,3 +54,31 @@ test('a new empty document', () => {
 	const doc = parse(serialize({ root: { t: 'dict', entries: [] } }));
 	expect(toJs(doc.root)).toEqual({});
 });
+
+const quick = (text: string) => {
+	const started = performance.now();
+	try { parse(text); } catch (error: any) { expect(error).toBeInstanceOf(Error); }
+	expect(performance.now() - started).toBeLessThan(200);
+};
+
+test('fuzz: every truncation of a valid file returns or throws quickly', () => {
+	for (let end = 0; end < SAMPLE.length; end++) quick(SAMPLE.slice(0, end));
+	expect(() => parse(SAMPLE.slice(0, SAMPLE.indexOf('</string>')))).toThrow(/malformed/);
+});
+
+test('fuzz: random byte changes return or throw quickly', () => {
+	let seed = 12345;
+	const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+	const alphabet = '<>/&;"\'!-[]?a ';
+	for (let i = 0; i < 3000; i++) {
+		const chars = SAMPLE.split('');
+		for (let k = 0; k < 1 + Math.floor(random() * 4); k++) chars[Math.floor(random() * chars.length)] = alphabet[Math.floor(random() * alphabet.length)];
+		quick(chars.join(''));
+	}
+});
+
+test('unclosed tags, comments and deep nesting are malformed, not endless', () => {
+	for (const bad of ['<plist><dict><key>a</key><string>x</plist>', '<plist><dict><key>a', '<plist><!-- never closed <dict/></plist>', '<plist><array>' + '<array>'.repeat(5000) + '</plist>', '<plist><dict><key>a</key><data>AA</plist>']) {
+		expect(() => parse(bad)).toThrow(/malformed|plist/i);
+	}
+});

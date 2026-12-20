@@ -30,6 +30,7 @@ function editorOf(env) {
 		capture: exec.capture,
 		readFile: file => fs.readFile(file, 'utf8'),
 		writeFile: writeAtomic,
+		removeFile: file => fs.rm(file, { force: true }),
 		isDirty: file => vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.fsPath === file),
 	});
 	return env.editor;

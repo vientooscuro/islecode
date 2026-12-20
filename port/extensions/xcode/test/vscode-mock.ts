@@ -17,6 +17,7 @@ export const state = {
 	pick: undefined as any,
 	input: undefined as any,
 	opened: [] as string[],
+	panels: [] as any[],
 	deleted: [] as string[],
 	treeViews: new Map<string, any>(),
 	fileEvents: { create: [] as any[], delete: [] as any[], rename: [] as any[] },
@@ -36,7 +37,7 @@ export function reset() {
 	state.files.clear();
 	state.watchers.length = 0;
 	state.folders = state.answer = state.pick = state.input = undefined;
-	state.opened.length = state.deleted.length = 0;
+	state.opened.length = state.deleted.length = state.panels.length = 0;
 	state.treeViews.clear();
 	state.fileEvents.create.length = state.fileEvents.delete.length = state.fileEvents.rename.length = 0;
 }

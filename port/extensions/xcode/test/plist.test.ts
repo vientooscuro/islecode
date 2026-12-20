@@ -45,3 +45,14 @@ test('quote leaves safe strings bare and quotes the rest', () => {
 	expect(quote('a"b')).toBe('"a\\"b"');
 	expect(quote('')).toBe('""');
 });
+
+test('deep nesting and every truncation fail quickly with a PlistError, never a hang or a stack overflow', () => {
+	expect(() => parse('{ a = ' + '('.repeat(100000))).toThrow(PlistError);
+	expect(() => parse('{ a = ' + '{ b = '.repeat(100000))).toThrow(PlistError);
+	const text = '// !$*UTF8*$!\n{ objects = { A /* x */ = {isa = PBXGroup; children = ( B, "c d", ); }; }; rootObject = A; }';
+	const started = performance.now();
+	for (let end = 0; end < text.length; end++) {
+		try { parse(text.slice(0, end)); } catch (error) { expect(error).toBeInstanceOf(PlistError); }
+	}
+	expect(performance.now() - started).toBeLessThan(500);
+});

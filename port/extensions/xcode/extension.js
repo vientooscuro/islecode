@@ -66,6 +66,7 @@ exports.activate = async context => {
 		...require('./testing').register(env),
 		...require('./tree').register(env),
 		...require('./files').register(env),
+		...require('./target-settings').register(env),
 		{ dispose: () => stopAll(env) },
 	);
 };
