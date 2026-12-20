@@ -1,6 +1,8 @@
 use std::sync::Mutex;
+use std::time::Instant;
 
 use super::*;
+use crate::git_command::without_credentials;
 
 type Run = dyn Fn(&str, &[&str], &str) -> Result<String, String> + Send + Sync;
 type Answer = dyn Fn(&str, Option<Value>) -> (u16, Value) + Send + Sync;
@@ -23,7 +25,7 @@ impl Fake {
 
 impl Connection for Fake {
     fn run(&self, tool: &Tool) -> Result<Vec<u8>, String> {
-        let args = tool.args.strip_prefix(&["-c", "credential.interactive=never"]).unwrap_or(tool.args);
+        let args = tool.args.strip_prefix(&GIT_CONFIG).unwrap_or(tool.args);
         self.commands.lock().unwrap().push(format!("{} {}", tool.program, args.join(" ")));
         (self.run)(tool.program, args, tool.input).map(String::into_bytes)
     }
@@ -93,8 +95,9 @@ fn remote_urls_name_the_host_owner_and_repository() {
     ] {
         assert_eq!(parsed(url).as_deref(), Some("github.com acme app"), "{url}");
     }
+    assert_eq!(parsed("git@tenant.ghe.com:acme/app").as_deref(), Some("tenant.ghe.com acme app"));
     assert_eq!(parsed("git@ghe.corp.example:team/tools.js.git").as_deref(), Some("ghe.corp.example team tools.js"));
-    for url in ["../app.git", "/srv/git/app.git", "file:///srv/app.git", "https://github.com/acme", "https://github.com/acme/app/tree", "https://github.com/acme/..", "https://host.example:8443/acme/app", "git@-oProxyCommand=x.y:acme/app", "https://github.com/acme/app?x=1", "C:\\work\\app"] {
+    for url in ["../app.git", "/srv/git/app.git", "file:///srv/app.git", "https://github.com/acme", "https://github.com/acme/app/tree", "https://github.com/acme/..", "https://host.example:8443/acme/app", "git@-oProxyCommand=x.y:acme/app", "https://github.com/acme/app?x=1", "C:\\work\\app", "git@evil.github.com:acme/app", "https://ssh.github.com/acme/app", "https://github.com./acme/app", "https://a.tenant.ghe.com/acme/app", "https://.ghe.com/acme/app"] {
         assert_eq!(parsed(url), None, "{url}");
     }
 }
@@ -323,13 +326,44 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        run_git(&System, &self.git, args, GIT_TIMEOUT).unwrap_or_else(|error| panic!("{args:?}: {error}")).trim().to_owned()
+        run_git(&System, &self.git, args, None).unwrap_or_else(|error| panic!("{args:?}: {error}")).trim().to_owned()
     }
 
     fn commit(&self, file: &str, text: &str) {
         std::fs::write(self.git.root.join(file), text).unwrap();
         self.git(&["add", file]);
         self.git(&["commit", "--quiet", "-m", file]);
+    }
+
+    /// Adds a commit with `files`, forced past the ignore rules, to the pull request.
+    fn push_to_pull_request(&self, files: &[(&str, &str)]) {
+        self.git(&["fetch", "--quiet", "origin", "refs/pull/5/head"]);
+        self.git(&["switch", "--quiet", "--detach", "FETCH_HEAD"]);
+        for (file, text) in files {
+            let path = self.git.root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            self.git(&["add", "--force", file]);
+        }
+        self.git(&["commit", "--quiet", "-m", "more"]);
+        self.git(&["push", "--quiet", "origin", "HEAD:refs/pull/5/head"]);
+        self.git(&["switch", "--quiet", "main"]);
+    }
+
+    /// `.env` is ignored and has the user's text.
+    fn write_ignored_env(&self) {
+        std::fs::write(self.git.root.join(".git/info/exclude"), ".env\n").unwrap();
+        std::fs::write(self.git.root.join(".env"), "mine\n").unwrap();
+    }
+
+    /// The check out refuses and names `.env`, which still has the user's text.
+    fn assert_env_is_kept(&self) {
+        let problem = self.check_out();
+        assert_eq!(std::fs::read_to_string(self.git.root.join(".env")).unwrap(), "mine\n");
+        assert_eq!(problem, Err(Problem::Overwrites(vec![".env".into()])));
+        assert_eq!(problem.unwrap_err().to_string(), "The check out would overwrite files that git does not track: .env. Move or delete them, then try again.");
     }
 
     fn check_out(&self) -> Result<String, Problem> {
@@ -372,7 +406,7 @@ fn an_anonymous_pull_request_is_asked_for_its_base() {
     assert_eq!(fake.requests.lock().unwrap()[0].0, "https://api.github.com/repos/acme/app/pulls/1205");
     let commands = fake.commands.lock().unwrap();
     assert_eq!(commands[0], "git ls-remote -- origin refs/pull/1205/head refs/heads/main");
-    assert_eq!(commands[1], format!("git fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules -- origin {} {}", commit("d"), commit("b")), "a merged one keeps the base it had");
+    assert_eq!(commands[1], format!("git {} origin {} {}", FETCH.join(" "), commit("d"), commit("b")), "a merged one keeps the base it had");
 }
 
 #[test]
@@ -401,7 +435,7 @@ fn check_out_refuses_a_dirty_tree_and_a_diverged_branch() {
 
     // An untracked file the pull request would overwrite: git itself refuses.
     std::fs::write(fixture.git.root.join("b.txt"), "mine\n").unwrap();
-    assert!(matches!(fixture.check_out(), Err(Problem::Other(_))));
+    assert_eq!(fixture.check_out(), Err(Problem::Overwrites(vec!["b.txt".into()])));
     assert_eq!(std::fs::read_to_string(fixture.git.root.join("b.txt")).unwrap(), "mine\n");
     std::fs::remove_file(fixture.git.root.join("b.txt")).unwrap();
 
@@ -410,11 +444,83 @@ fn check_out_refuses_a_dirty_tree_and_a_diverged_branch() {
     assert_eq!(fixture.git(&["branch", "--show-current"]), "main");
 }
 
+#[test]
+fn creating_the_branch_keeps_an_ignored_file() {
+    let fixture = Fixture::new("ignored-create");
+    fixture.push_to_pull_request(&[(".env", "theirs\n")]);
+    fixture.write_ignored_env();
+    fixture.assert_env_is_kept();
+    assert_eq!((fixture.git(&["branch", "--show-current"]), fixture.git(&["branch", "--list", "pr/*"])), ("main".into(), "".into()));
+}
+
+#[test]
+fn switching_to_the_branch_keeps_an_ignored_file() {
+    let fixture = Fixture::new("ignored-switch");
+    fixture.push_to_pull_request(&[(".env", "theirs\n")]);
+    fixture.check_out().unwrap();
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.write_ignored_env();
+    fixture.assert_env_is_kept();
+    assert_eq!(fixture.git(&["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn updating_the_branch_keeps_an_ignored_file() {
+    let fixture = Fixture::new("ignored-update");
+    fixture.check_out().unwrap();
+    fixture.git(&["switch", "--quiet", "main"]);
+    fixture.push_to_pull_request(&[(".env", "theirs\n")]);
+    fixture.write_ignored_env();
+    fixture.assert_env_is_kept();
+    assert_eq!(fixture.git(&["rev-parse", "pr/5"]), fixture.head);
+}
+
+/// Checks the pull request, with hooks in its tree, out three times: creating the branch, switching to it and updating
+/// it. `config` is the repository's only then. What the hooks that ran wrote.
+#[cfg(unix)]
+fn hooks_that_ran(name: &str, config: &str) -> String {
+    let fixture = Fixture::new(name);
+    let ran = fixture.folder.join("ran");
+    let script = format!("#!/bin/sh\necho \"$0 $1\" >> '{}'\n", ran.display());
+    let hooks = ["post-checkout", "post-merge", "reference-transaction", "post-index-change"].map(|hook| format!("hooks/{hook}"));
+    let files: Vec<(&str, &str)> = hooks.iter().map(|file| (file.as_str(), script.as_str())).collect();
+    fixture.push_to_pull_request(&files);
+    let included = fixture.git.root.join(".git/hooks.config");
+    fixture.git(&["config", "include.path", "hooks.config"]);
+    let check_out = || {
+        std::fs::write(&included, config).unwrap();
+        fixture.check_out().unwrap();
+        std::fs::remove_file(&included).unwrap();
+    };
+    check_out();
+    fixture.git(&["switch", "--quiet", "main"]);
+    check_out();
+    let newer = fixture.git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "newer"]);
+    fixture.git(&["push", "--quiet", "origin", &format!("{newer}:refs/pull/5/head")]);
+    check_out();
+    assert_eq!(fixture.git(&["rev-parse", "HEAD"]), newer);
+    std::fs::read_to_string(ran).unwrap_or_default()
+}
+
+#[cfg(unix)]
+#[test]
+fn check_out_runs_no_hook_of_the_pull_request() {
+    assert_eq!(hooks_that_ran("hooks-path", "[core]\nhooksPath = hooks\n"), "");
+}
+
+/// git 2.54's hooks of the config; an older git knows none and passes.
+#[cfg(unix)]
+#[test]
+fn check_out_runs_no_hook_of_the_config() {
+    let hook = |name: &str| format!("[hook \"{name}\"]\ncommand = ./hooks/post-checkout\nevent = post-checkout\nevent = post-merge\n");
+    assert_eq!(hooks_that_ran("hooks-config", &(hook("tree") + &hook("a=b.c"))), "");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_program_that_hangs_is_stopped() {
     let started = Instant::now();
-    let answer = System.run(&Tool { program: "sleep", args: &["30"], directory: None, input: "", timeout: Duration::from_millis(50) });
+    let answer = System.run(&Tool { program: "sleep", args: &["30"], directory: None, env: &[], input: "", timeout: Some(Duration::from_millis(50)) });
     assert_eq!(answer, Err("sleep took too long.".into()));
     assert!(started.elapsed() < Duration::from_secs(10));
 }
