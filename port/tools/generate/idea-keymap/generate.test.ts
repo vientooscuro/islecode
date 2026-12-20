@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { IDEA, type Keybinding, outputs, status } from './generate.ts';
-import { absent, mapping, pending } from './mapping.ts';
+import { mapping, pending } from './mapping.ts';
 import { chord, Keymaps, macFromParent, type Shortcuts } from './source.ts';
 
 const extension = join(import.meta.dir, '../../../extensions/idea-keymap');
@@ -17,7 +17,7 @@ test('the extension is what the generator writes', () => {
 
 test('every IDEA action with a key is mapped or has a reason', () => {
 	expect(Object.keys(shortcuts).filter(action => status(action).status === 'unknown')).toEqual([]);
-	expect([...Object.keys(mapping), ...Object.keys(pending), ...Object.keys(absent)].filter(action => !(action in shortcuts))).toEqual([]);
+	expect([...Object.keys(mapping), ...Object.keys(pending)].filter(action => !(action in shortcuts))).toEqual([]);
 });
 
 test('every rule waits for the setting', () => {

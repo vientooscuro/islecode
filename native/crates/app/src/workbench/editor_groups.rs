@@ -114,7 +114,7 @@ pub(super) struct EditorGroups {
     /// The other parts' layouts by part id.
     pub(super) parked: Vec<(u32, PartLayout)>,
     /// Made at the first split, with the part's size the last frame measured.
-    grid: Option<EditorGrid>,
+    pub(super) grid: Option<EditorGrid>,
     /// The editor part's content box, measured each frame.
     part_bounds: Rc<Cell<Bounds<f32>>>,
     hovered_sash: Option<SashId>,
@@ -240,6 +240,28 @@ impl Workbench {
                 workbench.leave_panel_group();
                 if let Some(target) = workbench.group_by_location(next, true) {
                     workbench.focus_group(target, window, cx);
+                }
+                Outcome::done()
+            });
+        }
+        self.commands.register("workbench.action.focusActiveEditorGroup", |workbench, _, window, cx| {
+            workbench.leave_panel_group();
+            workbench.focus_group(workbench.editors.id, window, cx);
+            Outcome::done()
+        });
+        let editors = [
+            ("workbench.action.nextEditor", true, false),
+            ("workbench.action.previousEditor", false, false),
+            ("workbench.action.nextEditorInGroup", true, true),
+            ("workbench.action.previousEditorInGroup", false, true),
+        ];
+        for (id, next, in_group) in editors {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                workbench.leave_panel_group();
+                if let Some((group, index)) = workbench.adjacent_editor(next, in_group) {
+                    workbench.activate_group(group);
+                    workbench.editors.activate(index);
+                    workbench.focus_group(group, window, cx);
                 }
                 Outcome::done()
             });
@@ -693,6 +715,32 @@ impl Workbench {
             true => wrap.then(|| groups[0]).filter(|group| *group != self.editors.id),
             false => wrap.then(|| groups[groups.len() - 1]).filter(|group| *group != self.editors.id),
         }
+    }
+
+    /// editorActions.ts `AbstractNavigateEditorAction.navigate`: the editor beside the active one, wrapping in its group,
+    /// or else going on to the nearest group with editors, the last of which is the active one again.
+    fn adjacent_editor(&self, next: bool, in_group: bool) -> Option<(u32, usize)> {
+        let group = self.editors.id;
+        let (editors, active) = self.editors.group_tabs(group);
+        let edge = |count: usize| if next { 0 } else { count - 1 };
+        let beside = match (active, next) {
+            (Some(index), true) => Some(index + 1).filter(|index| *index < editors.len()),
+            (None, true) => (!editors.is_empty()).then_some(0),
+            (active, false) => active.and_then(|index| index.checked_sub(1)),
+        };
+        if let Some(index) = beside {
+            return Some((group, index));
+        }
+        if in_group {
+            return (!editors.is_empty()).then(|| (group, edge(editors.len())));
+        }
+        let groups = self.groups_in_grid_order();
+        let position = groups.iter().position(|other| *other == group)?;
+        (1..=groups.len()).find_map(|step| {
+            let other = groups[(position + if next { step } else { groups.len() - step }) % groups.len()];
+            let count = self.editors.group_tabs(other).0.len();
+            (count > 0).then(|| (other, edge(count)))
+        })
     }
 
     /// `findGroup({ direction }, active)`.

@@ -344,6 +344,12 @@ impl Grid {
     }
 
     /// The visible parts with their bounds (x, y, width, height) within the middle section.
+    /// gridview.ts `resizeView` by a change: the part along its branch, and its branch along the one above.
+    pub fn resize_by(&mut self, part: Part, width: f32, height: f32) {
+        self.root.resize_by(part, true, [width, height]);
+        self.refresh();
+    }
+
     pub fn bounds(&self) -> Vec<(Part, [f32; 4])> {
         let mut bounds = Vec::new();
         self.root.bounds(true, [0., 0., self.width, self.height], &mut bounds);
@@ -467,6 +473,19 @@ impl Branch {
             }
         }
         None
+    }
+
+    /// Returns how many branches up from the part this one is.
+    fn resize_by(&mut self, part: Part, horizontal: bool, change: [f32; 2]) -> Option<usize> {
+        let (index, above) = self.children.iter_mut().enumerate().find_map(|(index, child)| match child {
+            Node::Leaf(leaf) => (*leaf == part).then_some((index, 0)),
+            Node::Branch(branch) => branch.resize_by(part, !horizontal, change).map(|above| (index, above)),
+        })?;
+        let change = change[usize::from(!horizontal)];
+        if above < 2 && change != 0. {
+            self.split.resize_view(index, self.split.visible_size(index) + change);
+        }
+        Some(above + 1)
     }
 
     fn find_mut(&mut self, part: Part) -> Option<(&mut Branch, usize)> {

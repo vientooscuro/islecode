@@ -218,28 +218,6 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 - `ServiceView.ShowServices`: macOS `shift+cmd+t`, Windows and Linux `ctrl+shift+t`
 - `WeighingNewGroup`: macOS `cmd+n`, Windows and Linux `alt+insert`
 
-## Waiting for a Command
-
-RSCode does not have these commands of VS Code yet.
-
-- `NextTab`: macOS `shift+cmd+]`, Windows and Linux `alt+right`. Needs `workbench.action.nextEditor`.
-- `PreviousTab`: macOS `shift+cmd+[`, Windows and Linux `alt+left`. Needs `workbench.action.previousEditor`.
-- `NextEditorTab`: macOS `ctrl+shift+right`, Windows and Linux `shift+alt+right`. Needs `workbench.action.nextEditorInGroup`.
-- `PreviousEditorTab`: macOS `ctrl+shift+left`, Windows and Linux `shift+alt+left`. Needs `workbench.action.previousEditorInGroup`.
-- `FocusEditor`: macOS `escape`, Windows and Linux `escape`. Needs `workbench.action.focusActiveEditorGroup`.
-- `GotoTest`: macOS `shift+cmd+t`, Windows and Linux `ctrl+shift+t`. Needs `testing.goToRelatedTest` and `testing.goToRelatedCode`.
-- `GotoNextElementUnderCaretUsage`: macOS `ctrl+alt+down`. Needs `editor.action.wordHighlight.next`.
-- `GotoPrevElementUnderCaretUsage`: macOS `ctrl+alt+up`. Needs `editor.action.wordHighlight.prev`.
-- `EditorMoveToPageTop`: macOS `cmd+pageup`, Windows and Linux `ctrl+pageup`. Needs `cursorMove`.
-- `EditorMoveToPageBottom`: macOS `cmd+pagedown`, Windows and Linux `ctrl+pagedown`. Needs `cursorMove`.
-- `EditorMoveToPageTopWithSelection`: macOS `shift+cmd+pageup`, Windows and Linux `ctrl+shift+pageup`. Needs `cursorMove`.
-- `EditorMoveToPageBottomWithSelection`: macOS `shift+cmd+pagedown`, Windows and Linux `ctrl+shift+pagedown`. Needs `cursorMove`.
-- `ShowExecutionPoint`: macOS `alt+f10`, Windows and Linux `alt+f10`. Needs `workbench.action.debug.callStackTop`.
-- `ResizeToolWindowLeft`: macOS `ctrl+alt+left`, Windows and Linux `ctrl+shift+alt+left`. Needs `workbench.action.decreaseViewWidth`.
-- `ResizeToolWindowRight`: macOS `ctrl+alt+right`, Windows and Linux `ctrl+shift+alt+right`. Needs `workbench.action.increaseViewWidth`.
-- `ResizeToolWindowUp`: macOS `ctrl+alt+up`, Windows and Linux `ctrl+shift+alt+up`. Needs `workbench.action.increaseViewHeight`.
-- `ResizeToolWindowDown`: macOS `ctrl+alt+down`, Windows and Linux `ctrl+shift+alt+down`. Needs `workbench.action.decreaseViewHeight`.
-
 ## The Commit Window, in Work
 
 - `CheckinProject`: macOS `cmd+k`, Windows and Linux `ctrl+k`. To come: open the Commit window.

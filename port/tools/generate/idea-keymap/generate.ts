@@ -6,7 +6,7 @@
 //     with platform/, plugins/git4idea, plugins/github and plugins/terminal, at the commit of cgmanifest.json
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { absent, mapping, native, pending, unmapped, type Rule } from './mapping.ts';
+import { mapping, native, pending, unmapped, type Rule } from './mapping.ts';
 import { type Platform, readShortcuts, type Shortcuts } from './source.ts';
 
 const root = join(import.meta.dir, '../../../..');
@@ -180,11 +180,10 @@ export function keybindings(shortcuts: Shortcuts): Keybinding[] {
 
 const matches = (pattern: string, action: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.$+-]/g, '\\$&')).join('.*')}$`).test(action);
 
-export type Status = 'mapped' | 'pending' | 'absent' | 'native' | 'unmapped' | 'unknown';
+export type Status = 'mapped' | 'pending' | 'native' | 'unmapped' | 'unknown';
 export function status(action: string): { status: Status; reason?: string } {
 	if (action in mapping) return { status: 'mapped' };
 	if (action in pending) return { status: 'pending', reason: pending[action].final };
-	if (action in absent) return { status: 'absent', reason: absent[action].join(', ') };
 	for (const [reason, patterns] of Object.entries(unmapped)) if (patterns.includes(action)) return { status: 'unmapped', reason };
 	if (action in native) return { status: 'native', reason: native[action] };
 	for (const [reason, patterns] of Object.entries(unmapped)) if (patterns.some(pattern => matches(pattern, action))) return { status: 'unmapped', reason };
@@ -210,8 +209,7 @@ function readmeLists(shortcuts: Shortcuts): string {
 	};
 	const sections = [...list('unmapped')].map(([reason, names]) => `### ${reason}\n\n${names.map(action => `- \`${action}\`: ${keys(action)}`).join('\n')}`);
 	const waiting = Object.entries(pending).map(([action, { final }]) => `- \`${action}\`: ${keys(action)}. To come: ${final}.`);
-	const missing = Object.entries(absent).map(([action, commands]) => `- \`${action}\`: ${keys(action)}. Needs ${commands.map(command => `\`${command}\``).join(' and ')}.`);
-	return `## Actions Without a Counterpart\n\nThese keys keep what VS Code does with them, unless another action is mapped to the same key.\n\n${sections.join('\n\n')}\n\n## Waiting for a Command\n\nRSCode does not have these commands of VS Code yet.\n\n${missing.join('\n')}\n\n## The Commit Window, in Work\n\n${waiting.join('\n')}`;
+	return `## Actions Without a Counterpart\n\nThese keys keep what VS Code does with them, unless another action is mapped to the same key.\n\n${sections.join('\n\n')}\n\n## The Commit Window, in Work\n\n${waiting.join('\n')}`;
 }
 
 /** The text of both files as they should be. */

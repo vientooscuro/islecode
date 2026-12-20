@@ -35,9 +35,22 @@ const DIFF = 'textCompareEditorActive';
 const ISLANDS = "config.rscode.design == 'islands'";
 const STRUCTURE = "focusedView == 'outline'";
 const PALETTE = '!inQuickOpen';
+const AT_LEFT = "sideBarFocus && config.workbench.sideBar.location != 'right' || auxiliaryBarFocus && config.workbench.sideBar.location == 'right'";
+const AT_RIGHT = "auxiliaryBarFocus && config.workbench.sideBar.location != 'right' || sideBarFocus && config.workbench.sideBar.location == 'right'";
+/**
+ * Escape in a tool window goes to the editor once nothing there wants it. keymap_picker.rs `escape_to_editor` lets the
+ * focused element have the key first; here are the widgets that take it through a keybinding. A commit message stays.
+ */
+const ESCAPE = [
+	'(sideBarFocus || panelFocus || auxiliaryBarFocus)', '!terminalFocusInAny', '!inQuickOpen', '!treeFindOpen', '!replaceInputBoxFocus', '!explorerResourceCut', '!searchState', '!suggestWidgetVisible',
+	'!inlineSuggestionVisible', '!scmInputHasValidationMessage', '!notificationToastsVisible', '!notificationCenterVisible', '!editorPartModal',
+	'(!rscode.inputHasText || !problemsFilterFocus && !commentsFilterFocus && !outputFilterFocus)',
+].join(' && ');
 
 const refactor = (kind: string): Rule => ({ command: 'editor.action.refactor', args: { kind }, when: CODE_ACTIONS });
 const run = (...commands: string[]) => ({ command: 'runCommands', args: { commands } });
+const grow = (when: string): Rule => ({ command: 'workbench.action.increaseViewSize', when, keepDefault: true });
+const shrink = (when: string): Rule => ({ command: 'workbench.action.decreaseViewSize', when, keepDefault: true });
 /** A click on the stripe in IDEA: the key opens the tool window, and hides it while it has the focus. */
 const sideBar = (view: string, focused: string): Rule[] => [
 	{ command: view, when: ANYWHERE },
@@ -65,6 +78,12 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	GotoTypeDeclaration: { command: 'editor.action.goToTypeDefinition', when: 'editorHasTypeDefinitionProvider && editorTextFocus' },
 	ShowSettingsAndFindUsages: { command: 'references-view.findReferences', when: 'editorHasReferenceProvider && editorTextFocus' },
 	FindUsages: { command: 'references-view.findReferences', when: 'editorHasReferenceProvider && editorTextFocus' },
+	GotoTest: [
+		{ command: 'testing.goToRelatedTest', when: `${EDITOR} && testing.canGoToRelatedTest && !testing.activeEditorHasTests` },
+		{ command: 'testing.goToRelatedCode', when: `${EDITOR} && testing.canGoToRelatedCode && testing.activeEditorHasTests` },
+	],
+	GotoNextElementUnderCaretUsage: { command: 'editor.action.wordHighlight.next' },
+	GotoPrevElementUnderCaretUsage: { command: 'editor.action.wordHighlight.prev' },
 	ShowUsages: { command: 'editor.action.goToReferences', when: 'editorHasReferenceProvider && editorTextFocus && !inReferenceSearchEditor' },
 	FindUsagesInFile: { command: 'editor.action.wordHighlight.trigger', when: EDITOR },
 	HighlightUsagesInFile: { command: 'editor.action.wordHighlight.trigger', when: EDITOR },
@@ -90,7 +109,10 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	],
 	GotoDeclaration: { command: 'editor.action.revealDefinition', when: 'editorHasDefinitionProvider && editorTextFocus' },
 	EditSourceInNewWindow: { command: 'workbench.action.copyEditorToNewWindow', when: EDITOR },
-	OpenInRightSplit: { command: 'explorer.openToSide' },
+	OpenInRightSplit: [
+		{ command: 'explorer.openToSide' },
+		{ command: 'search.action.openResultToSide' },
+	],
 	NextOccurence: [
 		{ command: 'references-view.next', when: 'reference-list.hasResult && !inQuickInput' },
 		{ command: 'search.action.focusNextSearchResult', when: '(hasSearchResult && searchViewletVisible || inSearchEditor) && !inQuickInput' },
@@ -151,6 +173,10 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	EditorTextEnd: { command: 'cursorBottom', when: EDITOR },
 	EditorTextStartWithSelection: { command: 'cursorTopSelect', when: EDITOR },
 	EditorTextEndWithSelection: { command: 'cursorBottomSelect', when: EDITOR },
+	EditorMoveToPageTop: { command: 'cursorMove', args: { to: 'viewPortTop' }, when: 'editorTextFocus && !suggestWidgetVisible' },
+	EditorMoveToPageBottom: { command: 'cursorMove', args: { to: 'viewPortBottom' }, when: 'editorTextFocus && !suggestWidgetVisible' },
+	EditorMoveToPageTopWithSelection: { command: 'cursorMove', args: { to: 'viewPortTop', select: true }, when: EDITOR },
+	EditorMoveToPageBottomWithSelection: { command: 'cursorMove', args: { to: 'viewPortBottom', select: true }, when: EDITOR },
 	EditorDeleteToWordStart: { command: 'deleteWordLeft' },
 	EditorDeleteToWordEnd: { command: 'deleteWordRight' },
 	EditorCutLineEnd: { command: 'deleteAllRight' },
@@ -292,6 +318,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	Resume: { command: 'workbench.action.debug.continue' },
 	ForceRunToCursor: { command: 'editor.debug.action.runToCursor', when: `debuggersAvailable && ${STOPPED} && ${EDITOR}` },
 	RunToCursor: { command: 'editor.debug.action.runToCursor', when: `debuggersAvailable && ${STOPPED} && ${EDITOR}` },
+	ShowExecutionPoint: { command: 'workbench.action.debug.callStackTop', when: STOPPED },
 	EvaluateExpression: [
 		{ command: 'workbench.panel.repl.view.focus', when: 'inDebugMode' },
 		{ command: 'editor.debug.action.selectionToRepl', when: `inDebugMode && ${EDITOR} && editorHasSelection` },
@@ -306,9 +333,11 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	// Changes
 	VcsShowNextChangeMarker: { command: 'workbench.action.editor.nextChange' },
 	VcsShowPrevChangeMarker: { command: 'workbench.action.editor.previousChange' },
-	'Diff.NextChange': { command: 'workbench.action.compareEditor.nextChange', when: DIFF, keepDefault: true },
+	NextEditorTab: { command: 'workbench.action.nextEditorInGroup', when: ANYWHERE },
+	PreviousEditorTab: { command: 'workbench.action.previousEditorInGroup', when: ANYWHERE },
+	'Diff.NextChange': { command: 'workbench.action.compareEditor.nextChange', when: DIFF },
 	NextDiff: { command: 'workbench.action.compareEditor.nextChange', when: DIFF },
-	'Diff.PrevChange': { command: 'workbench.action.compareEditor.previousChange', when: DIFF, keepDefault: true },
+	'Diff.PrevChange': { command: 'workbench.action.compareEditor.previousChange', when: DIFF },
 	PreviousDiff: { command: 'workbench.action.compareEditor.previousChange', when: DIFF },
 	'Diff.FocusOppositePane': { command: 'workbench.action.compareEditor.focusOtherSide', when: `${DIFF} && editorTextFocus`, keepDefault: true },
 	'Vcs.UpdateProject': { command: 'git.pull', when: `${GIT} && gitOpenRepositoryCount != 0` },
@@ -360,11 +389,25 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'workbench.action.toggleSidebarVisibility', when: ANYWHERE },
 		{ ...run('workbench.action.closeSidebar', 'workbench.action.closePanel', 'workbench.action.closeAuxiliaryBar'), when: 'sideBarVisible || panelVisible || auxiliaryBarVisible' },
 	],
+	// The focused tool window grows away from its edge of the window.
+	ResizeToolWindowRight: [grow(AT_LEFT), shrink(AT_RIGHT)],
+	ResizeToolWindowLeft: [grow(AT_RIGHT), shrink(AT_LEFT)],
+	ResizeToolWindowUp: grow('panelFocus'),
+	ResizeToolWindowDown: shrink('panelFocus'),
+	FocusEditor: { command: 'workbench.action.focusActiveEditorGroup', when: ESCAPE, keepDefault: true },
 	MaximizeToolWindow: { command: 'workbench.action.toggleMaximizedPanel', when: 'panelFocus' },
 
 	// Tabs, splits and windows
-	NextTab: { command: 'workbench.action.terminal.focusNext', when: 'terminalFocus && !terminalEditorFocus', keepDefault: true },
-	PreviousTab: { command: 'workbench.action.terminal.focusPrevious', when: 'terminalFocus && !terminalEditorFocus', keepDefault: true },
+	NextTab: [
+		{ command: 'workbench.action.nextEditor', when: PALETTE },
+		{ command: 'workbench.action.nextPanelView', when: 'panelFocus && !terminalFocus && !inQuickOpen' },
+		{ command: 'workbench.action.terminal.focusNext', when: 'terminalFocus && !terminalEditorFocus' },
+	],
+	PreviousTab: [
+		{ command: 'workbench.action.previousEditor', when: PALETTE },
+		{ command: 'workbench.action.previousPanelView', when: 'panelFocus && !terminalFocus && !inQuickOpen' },
+		{ command: 'workbench.action.terminal.focusPrevious', when: 'terminalFocus && !terminalEditorFocus' },
+	],
 	NextSplitter: { command: 'workbench.action.focusNextGroup', when: 'editorFocus' },
 	PrevSplitter: { command: 'workbench.action.focusPreviousGroup', when: 'editorFocus' },
 	'TW.MoveToNextSplitter': { command: 'workbench.action.terminal.focusNextPane', when: 'terminalFocus' },
@@ -390,30 +433,6 @@ export const pending: Record<string, { rules: Rule[]; final: string }> = {
 	CheckinProject: { rules: [{ command: 'workbench.view.scm', when: ANYWHERE }], final: 'open the Commit window' },
 	ActivateCommitToolWindow: { rules: sideBar('workbench.view.scm', "focusedView == 'workbench.scm'"), final: 'toggle the Commit tool window' },
 	'Git.Commit.And.Push.Executor': { rules: [], final: 'Commit and Push, while the Commit window has the focus' },
-};
-
-/**
- * Commands of VS Code these actions need and the port does not register yet. No rule is written for them; the test
- * `absent_commands_are_absent` fails once one exists, which is when its action moves to `mapping`.
- */
-export const absent: Record<string, string[]> = {
-	NextTab: ['workbench.action.nextEditor'],
-	PreviousTab: ['workbench.action.previousEditor'],
-	NextEditorTab: ['workbench.action.nextEditorInGroup'],
-	PreviousEditorTab: ['workbench.action.previousEditorInGroup'],
-	FocusEditor: ['workbench.action.focusActiveEditorGroup'],
-	GotoTest: ['testing.goToRelatedTest', 'testing.goToRelatedCode'],
-	GotoNextElementUnderCaretUsage: ['editor.action.wordHighlight.next'],
-	GotoPrevElementUnderCaretUsage: ['editor.action.wordHighlight.prev'],
-	EditorMoveToPageTop: ['cursorMove'],
-	EditorMoveToPageBottom: ['cursorMove'],
-	EditorMoveToPageTopWithSelection: ['cursorMove'],
-	EditorMoveToPageBottomWithSelection: ['cursorMove'],
-	ShowExecutionPoint: ['workbench.action.debug.callStackTop'],
-	ResizeToolWindowLeft: ['workbench.action.decreaseViewWidth'],
-	ResizeToolWindowRight: ['workbench.action.increaseViewWidth'],
-	ResizeToolWindowUp: ['workbench.action.increaseViewHeight'],
-	ResizeToolWindowDown: ['workbench.action.decreaseViewHeight'],
 };
 
 /** Actions whose key VS Code's own widgets already answer, by name or by a prefix that ends in `*`. */

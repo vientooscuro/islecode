@@ -49,7 +49,7 @@ fn context(keymap: &str, pressed: &[&str]) -> HashMap<String, Value> {
 fn resolver(os: Os, keymap_name: &str, others: &[ScannedExtension], user: Vec<Item>) -> Resolver {
     let selected = json!(keymap_name);
     let extensions = [&[keymap()], others].concat();
-    Resolver::new(effective_defaults(default_keybindings_in(os, &extensions), &selected), effective_overrides(user, &selected))
+    Resolver::new(effective_defaults(&default_keybindings_in(os, &extensions), &selected), effective_overrides(user, &selected))
 }
 
 const EDITOR: &[&str] = &[
@@ -200,7 +200,19 @@ fn inputs_lists_and_widgets_keep_their_keys() {
         // IDEA has no action there, and VS Code's would hide the side bar or start a chord.
         ("cmd+b", "nothing"),
         ("cmd+j", "nothing"),
+        ("escape", "workbench.action.focusActiveEditorGroup"),
+        ("ctrl+alt+right", "workbench.action.increaseViewSize"),
+        ("ctrl+alt+left", "workbench.action.decreaseViewSize"),
     ]);
+    // What a widget does with Escape through a keybinding comes first, and the terminal's is the shell's.
+    for (state, command) in [("treeFindOpen", "list.closeFind"), ("explorerResourceCut", "filesExplorer.cancelCut")] {
+        assert_keys(Os::Macintosh, "idea", &[EXPLORER, &[state]].concat(), &[("escape", command)]);
+    }
+    assert_keys(Os::Macintosh, "idea", &["panelFocus", "inputFocus", "problemsFilterFocus", "rscode.inputHasText"], &[("escape", "problems.action.clearFilterText")]);
+    assert_keys(Os::Macintosh, "idea", &["panelFocus", "inputFocus", "problemsFilterFocus"], &[("escape", "workbench.action.focusActiveEditorGroup")]);
+    assert_keys(Os::Macintosh, "idea", TERMINAL, &[("escape", "nothing")]);
+    assert_keys(Os::Macintosh, "idea", EDITOR, &[("cmd+shift+]", "workbench.action.nextEditor"), ("cmd+pageup", "cursorMove"), ("ctrl+shift+right", "workbench.action.nextEditorInGroup")]);
+    assert_keys(Os::Macintosh, "idea", &["listFocus", "panelFocus"], &[("cmd+shift+]", "workbench.action.nextPanelView"), ("ctrl+alt+up", "workbench.action.increaseViewSize")]);
     let suggest = [EDITOR, &["suggestWidgetVisible", "suggestWidgetHasFocusedSuggestion", "suggestWidgetMultipleSuggestions"]].concat();
     assert_keys(Os::Macintosh, "idea", &suggest, &[("shift+enter", "acceptAlternativeSelectedSuggestion"), ("tab", "acceptSelectedSuggestion"), ("cmd+down", "selectNextSuggestion"), ("shift+cmd+enter", "acceptSelectedSuggestion")]);
     let hints = [EDITOR, &["parameterHintsVisible", "parameterHintsMultipleSignatures"]].concat();
@@ -337,7 +349,7 @@ fn the_selected_keymap_wins_over_an_installed_one() {
     };
     assert_eq!(pressed("idea"), ["editor.action.revealDefinition", "workbench.view.scm", "rscode.toolWindow.git", "workbench.view.explorer", "editor.action.copyLinesDownAction"]);
     assert_eq!(pressed("vscode"), ["installed"; 5]);
-    let items = effective_defaults(default_keybindings_in(Os::Macintosh, &[keymap(), installed_keymap()]), &json!("idea"));
+    let items = effective_defaults(&default_keybindings_in(Os::Macintosh, &[keymap(), installed_keymap()]), &json!("idea"));
     let source = |item: &Item| item.extension.as_ref().map(|source| source.id.clone());
     let first = items.iter().position(|item| source(item).as_deref() == Some(KEYMAP_EXTENSION)).unwrap();
     assert!(items[first..].iter().all(|item| source(item).as_deref() != Some("someone.idea-keys")));
@@ -428,14 +440,6 @@ fn every_command_exists(cx: &mut TestAppContext) {
         missing.extend(steps.chain([item.command.clone()]).filter(|command| !known.contains(command) && !pending.contains(command.as_str())));
     }
     assert!(missing.is_empty(), "{missing:?}");
-}
-
-/// mapping.ts `absent` lists what to bind once the port has it.
-#[gpui::test]
-fn absent_commands_are_absent(cx: &mut TestAppContext) {
-    let (_folder, workbench, cx) = window("absent", cx);
-    let exist: Vec<_> = section("absent").into_iter().filter(|command| workbench.read_with(cx, |workbench, _| workbench.commands.get(command).is_some())).collect();
-    assert!(exist.is_empty(), "move their actions to `mapping`: {exist:?}");
 }
 
 /// A new profile, no extension host running: the first key is IDEA's, and the pick of VS Code's applies at once.
@@ -530,4 +534,92 @@ fn the_setting_guards_every_rule() {
         let open: Vec<String> = rules(os).into_iter().filter(|item| !guarded(&item.when)).map(|item| item.command).collect();
         assert!(open.is_empty(), "{os:?} {open:?}");
     }
+}
+
+/// debugCommands.ts `goToTopOfCallStack`: the focused thread's first frame with a source that is not dimmed.
+#[gpui::test]
+fn show_execution_point_focuses_the_top_frame(cx: &mut TestAppContext) {
+    use crate::debug::session::{Session, StackFrame, Thread};
+    use crate::workbench::debug_service::DebugFocus;
+    let (folder, workbench, cx) = window("top-frame", cx);
+    let frame = |id: i64, line: u32, hint: Option<&str>| StackFrame { id, line, column: 1, end_line: line, end_column: 1, source: json!({ "path": folder.0.join("a.txt") }), presentation_hint: hint.map(str::to_owned), ..Default::default() };
+    workbench.update(cx, |workbench, _| {
+        let mut session = Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+        session.threads = vec![Thread { id: 1, stopped: true, frames: vec![frame(10, 1, Some("subtle")), frame(11, 2, None), frame(12, 1, None)], ..Default::default() }];
+        workbench.debug.sessions.push(session);
+        workbench.debug.focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(12) };
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.callStackTop", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.debug.focus.frame, Some(11));
+        assert_eq!(workbench.editors.active().unwrap().selection().head.line, 1);
+    });
+}
+
+/// Escape in a tool window: the focused widget first, then the editor.
+#[gpui::test]
+fn escape_leaves_a_tool_window_once_its_widget_is_done(cx: &mut TestAppContext) {
+    let (folder, workbench, cx) = window("escape", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.open_file(folder.0.join("a.txt"), true, window, cx);
+        window.focus(&workbench.editor_focus.clone(), cx);
+    });
+    let run = |command: &str, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    let in_editor = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window));
+    // A list has no use for it.
+    run("workbench.view.scm", cx);
+    assert!(!in_editor(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(in_editor(cx), "from Source Control");
+    // A filter with text is cleared, then left.
+    run("workbench.panel.markers.view.focus", cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.problems.filter_focus.clone(), cx));
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    let filter = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.input_box(super::super::input_box_view::InputId::ProblemsFilter).unwrap().value.clone());
+    assert_eq!(filter(cx), "x");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!((filter(cx).as_str(), in_editor(cx)), ("", false));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(in_editor(cx), "from the empty filter");
+    // An idle search box is left at once.
+    run("workbench.view.search.focus", cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.search.input(super::super::search_view::SearchField::Query).focus.clone(), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(in_editor(cx), "from the search box");
+}
+
+/// The Explorer's name box takes Escape itself, also while it is empty; its own handler runs after the keybindings.
+#[gpui::test]
+fn escape_cancels_a_new_file_before_it_leaves_the_explorer(cx: &mut TestAppContext) {
+    let folder = Folder(std::env::temp_dir().join(format!("rscode-keymap-new-file-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(folder.0.join("User")).unwrap();
+    std::fs::create_dir_all(folder.0.join("project")).unwrap();
+    std::fs::write(folder.0.join("project/a.txt"), "one").unwrap();
+    let (workbench, cx) = open(Some(folder.0.join("project")), &stores(), cx);
+    load(&folder, &workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
+        drop(workbench.execute_command("explorer.newFile", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let editing = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.explorer.edit.is_some());
+    assert!(editing(cx));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!editing(cx));
+    assert!(!workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)), "the first Escape stays in the Explorer");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
 }

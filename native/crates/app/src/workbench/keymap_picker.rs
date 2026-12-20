@@ -2,13 +2,15 @@
 //! built-in extension `port/extensions/idea-keymap`, each under `config.rscode.keymap == 'idea'`. `effective_defaults`
 //! settles that condition when the resolver is built, so labels looked up without the settings show the right keys too.
 
+use std::collections::HashMap;
+
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::keybindings::Item as Rule;
+use crate::keybindings::{Chord, Item as Rule};
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
@@ -19,6 +21,7 @@ const KEYMAP_SETTING: &str = "rscode.keymap";
 const KEYMAP_CONTEXT: &str = "config.rscode.keymap";
 pub const SELECT_KEYMAP: &str = "rscode.keymap.select";
 const KEYMAP_EXTENSION: &str = "rscode.idea-keymap";
+const FOCUS_EDITOR: &str = "workbench.action.focusActiveEditorGroup";
 
 /// The setting's values with their names.
 const KEYMAPS: [(&str, &str, &str); 2] = [
@@ -28,31 +31,45 @@ const KEYMAPS: [(&str, &str, &str); 2] = [
 
 /// The default rules under the selected keymap. The keymap's rules lose the condition on the setting, or go when it fails
 /// (also without the setting, as a disabled extension leaves it), and follow every other extension's, whose keys they win.
-pub(super) fn effective_defaults(mut defaults: Vec<Rule>, keymap: &Value) -> Vec<Rule> {
+/// Their `-command` rules are applied here and not left to the resolver, which compares each with every rule's keys as the
+/// layout types them, on the way to the first window.
+pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule> {
     let ours = |rule: &Rule| rule.extension.as_ref().is_some_and(|source| source.id == KEYMAP_EXTENSION);
-    if !defaults.iter().any(ours) {
-        return defaults;
-    }
     // The rows after the extensions' have the weights above theirs, such as the action widget's.
     let end = defaults.iter().rposition(|rule| rule.extension.is_some()).map_or(0, |last| last + 1);
-    let before = defaults.len();
-    let selected: Vec<Rule> = defaults
-        .extract_if(.., |rule| ours(rule))
-        .filter_map(|rule| match rule.when.as_ref().and_then(|when| settle(when, keymap)) {
-            Some(Expr::False) => None,
-            Some(Expr::True) | None => Some(Rule { when: None, ..rule }),
-            when => Some(Rule { when, ..rule }),
-        })
-        .collect();
-    let end = end - (before - defaults.len());
-    defaults.splice(end..end, selected);
-    defaults
+    let mut selected = Vec::new();
+    let mut removed: HashMap<&str, Vec<(&[Chord], Option<Expr>)>> = HashMap::new();
+    for rule in defaults[..end].iter().filter(|rule| ours(rule)) {
+        let when = match rule.when.as_ref().map(|when| settle(when, keymap)) {
+            Some(Expr::False) => continue,
+            Some(Expr::True) | None => None,
+            when => when,
+        };
+        match rule.command.strip_prefix('-') {
+            Some(command) => removed.entry(command).or_default().push((&rule.keybinding, when)),
+            None => selected.push(Rule { when, ..rule.clone() }),
+        }
+    }
+    // generate.ts writes a removal with the whole `when` of the rule it is for, or with none for every chord of its key.
+    let stays = |rule: &&Rule| {
+        let removals = removed.get(rule.command.as_str()).filter(|_| rule.extension.is_none());
+        !removals.is_some_and(|removals| removals.iter().any(|(keys, when)| rule.keybinding.starts_with(keys) && (when.is_none() || *when == rule.when)))
+    };
+    let mut rules: Vec<Rule> = defaults[..end].iter().filter(|rule| !ours(rule)).filter(stays).cloned().collect();
+    rules.append(&mut selected);
+    rules.extend(defaults[end..].iter().filter(stays).cloned());
+    rules
+}
+
+/// The keymap's Escape rule, which waits for the focused widget: a rule runs before any element sees the key.
+pub(super) fn is_escape_to_editor(keystroke: &gpui::Keystroke, rule: Option<&Rule>) -> bool {
+    keystroke.key == "escape" && rule.is_some_and(|rule| rule.command == FOCUS_EDITOR && rule.extension.as_ref().is_some_and(|source| source.id == KEYMAP_EXTENSION))
 }
 
 /// The user's `-command` rules may copy a keymap rule's `when` as the extension writes it, with the setting.
 pub(super) fn effective_overrides(mut overrides: Vec<Rule>, keymap: &Value) -> Vec<Rule> {
     for rule in overrides.iter_mut().filter(|rule| rule.command.starts_with('-')) {
-        match rule.when.as_ref().and_then(|when| settle(when, keymap)) {
+        match rule.when.as_ref().map(|when| settle(when, keymap)) {
             Some(Expr::False) | None => {}
             when => rule.when = when,
         }
@@ -61,12 +78,22 @@ pub(super) fn effective_overrides(mut overrides: Vec<Rule>, keymap: &Value) -> V
 }
 
 /// `when` with the setting's value put in.
-fn settle(when: &Expr, keymap: &Value) -> Option<Expr> {
+fn settle(when: &Expr, keymap: &Value) -> Expr {
+    let guard = |term: &Expr| matches!(term, Expr::Equals(key, _) if key == KEYMAP_CONTEXT);
+    let holds = |term: &Expr| matches!(term, Expr::Equals(_, value) if value == keymap);
     match when {
-        Expr::Equals(key, value) if key == KEYMAP_CONTEXT => Some(if value == keymap { Expr::True } else { Expr::False }),
-        Expr::And(terms, _) => Expr::and(terms.iter().map(|term| settle(term, keymap)).collect()),
-        Expr::Or(terms, _) => Expr::or(terms.iter().map(|term| settle(term, keymap)).collect()),
-        other => Some(other.clone()),
+        term if guard(term) => if holds(term) { Expr::True } else { Expr::False },
+        Expr::And(terms, _) => match terms.iter().find(|term| guard(term)) {
+            Some(term) if !holds(term) => Expr::False,
+            // The terms stay sorted, so no need to normalize them again.
+            Some(_) => {
+                let mut rest: Vec<Expr> = terms.iter().filter(|term| !guard(term)).cloned().collect();
+                if rest.len() == 1 { rest.remove(0) } else { Expr::And(rest, None) }
+            }
+            None => when.clone(),
+        },
+        Expr::Or(terms, _) => Expr::or(terms.iter().map(|term| Some(settle(term, keymap))).collect()).unwrap_or(Expr::False),
+        other => other.clone(),
     }
 }
 
@@ -76,6 +103,14 @@ impl Workbench {
             workbench.show_keymap_picker(window, cx);
             Outcome::done()
         });
+    }
+
+    /// Escape that no element stopped: the focused widget, such as a name box or a filter, had no use for it.
+    pub(super) fn escape_to_editor(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+        // Only the window the key went to has it set.
+        if std::mem::take(&mut self.keybindings.escape_to_editor) && keystroke.key == "escape" {
+            drop(self.execute_command(FOCUS_EDITOR, Vec::new(), window, cx));
+        }
     }
 
     /// Rebuilds the resolver when the setting is not the one it was built with.
@@ -89,7 +124,7 @@ impl Workbench {
     pub(super) fn keymap_rules(&mut self) -> (Vec<Rule>, Vec<Rule>) {
         self.keybindings.keymap = self.setting(KEYMAP_SETTING);
         let keymap = &self.keybindings.keymap;
-        (effective_defaults(self.keybindings.defaults.clone(), keymap), effective_overrides(self.keybindings.overrides.clone(), keymap))
+        (effective_defaults(&self.keybindings.defaults, keymap), effective_overrides(self.keybindings.overrides.clone(), keymap))
     }
 
     fn show_keymap_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {

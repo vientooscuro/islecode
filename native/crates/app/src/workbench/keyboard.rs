@@ -40,6 +40,8 @@ pub struct Keybindings {
     pub(super) overrides: Vec<Item>,
     /// The `rscode.keymap` the resolver is built for.
     pub(super) keymap: Value,
+    /// Escape goes to the editor unless the focused widget uses it (`escape_to_editor`).
+    pub(super) escape_to_editor: bool,
     /// `<user data>/User/keybindings.json`.
     pub(super) user_file: Option<PathBuf>,
     watcher: Option<Watcher>,
@@ -78,7 +80,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), keymap: Value::Null, escape_to_editor: false, user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, repeat: None, system_wide: Rc::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -342,6 +344,7 @@ impl Workbench {
         let mut log = Vec::new();
         let (resolution, winner) = self.resolve_key(chord, window, cx, &mut log);
         let repeats = can_repeat && winner.is_some_and(|item| item.repeat.is_some() && item.chords.len() > 1) && matches!(resolution, Resolution::KbFound { .. });
+        let escape_to_editor = super::keymap_picker::is_escape_to_editor(keystroke, winner);
         let previous = self.keybindings.repeat.take();
         for line in &log {
             self.log_keybinding(line);
@@ -378,6 +381,10 @@ impl Workbench {
         }
         if self.content_hover_stop_key_down(keystroke, window, cx) || self.workbench_hover_key_down(keystroke, window, cx) {
             cx.stop_propagation();
+            return;
+        }
+        self.keybindings.escape_to_editor = escape_to_editor;
+        if escape_to_editor {
             return;
         }
         // Start before execute_command, which may await extension activation. A click meanwhile must end it.
@@ -782,6 +789,8 @@ impl Workbench {
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
             self.suggest_context(&mut context);
+            // wordHighlighter.ts `ctxHasWordHighlights`.
+            context.insert("hasWordHighlights".into(), json!(!editor.highlights.is_empty()));
             self.snippet_context(&mut context);
             self.tab_completion_context(&mut context);
             self.parameter_hints_context(&mut context);
@@ -876,7 +885,7 @@ impl Workbench {
         self.task_context(&mut context);
         self.timeline_context(window, &mut context);
         self.accessibility_context(&mut context);
-        self.part_focus_context(&mut context);
+        self.part_focus_context(window, &mut context);
         context
     }
 

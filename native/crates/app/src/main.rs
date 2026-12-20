@@ -611,6 +611,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             settings = load_settings(&extensions);
         }
     }
+    // Parsing the rules of every extension needs nothing of the window, which opens meanwhile.
+    let default_keybindings = {
+        let extensions = extensions.clone();
+        std::thread::spawn(move || keybindings::default_keybindings(&extensions))
+    };
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,
@@ -670,7 +675,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.extension_host_debug = host_debug.clone();
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
-                let defaults = keybindings::default_keybindings(&extensions);
+                let defaults = default_keybindings.join().expect("the keybindings thread does not panic");
                 // QuickAccess already built the core menu. Complete it before binding the profile's keybindings URI.
                 command_palette::append_extensions(&mut workbench.quick_access.menu, &extensions);
                 workbench.load_keybindings(defaults, keybindings_file.clone());

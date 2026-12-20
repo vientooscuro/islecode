@@ -159,6 +159,13 @@ impl Workbench {
             }
             Outcome::done()
         });
+        self.commands.register("search.action.openResultToSide", |workbench, _, window, cx| {
+            if let Some(key) = workbench.search.focused.clone().filter(|key| !matches!(key, RowKey::Folder(_))) {
+                workbench.activate_column(&json!(super::webview_panels::SIDE_GROUP), None);
+                workbench.open_search_row(&key, false, true, window, cx);
+            }
+            Outcome::done()
+        });
         self.commands.register("search.action.remove", |workbench, _, window, cx| {
             if let Some(key) = workbench.search.focused.clone() {
                 workbench.search_row_action(&key, RowAction::Dismiss, window, cx);
@@ -686,6 +693,8 @@ impl Workbench {
                 self.edit_input_box(InputId::Search(field), window, cx, |input| input.insert(None, "\n"));
             }
             "enter" if plain => self.trigger_search(true, None, window, cx),
+            // searchView.ts `cancelSearch` takes the key only while a search runs.
+            "escape" if self.search.state == SearchUiState::Idle => return false,
             "escape" if plain && matches!(field, SearchField::Include | SearchField::Exclude) => self.cancel_search(false, window, cx),
             "escape" if plain && field == SearchField::Query => self.cancel_search(true, window, cx),
             "tab" if !modifiers.control && !modifiers.platform && !modifiers.alt => self.focus_next_search_input(!modifiers.shift, window, cx),

@@ -1290,6 +1290,8 @@ impl Workbench {
         workbench.register_git_window();
         workbench.register_testing_peek_commands();
         workbench.register_menubar_commands();
+        // After every element, and only when none of them stopped the key.
+        cx.observe_keystrokes(|workbench, event, window, cx| workbench.escape_to_editor(&event.keystroke, window, cx)).detach();
         // Keybindings resolve before the focused element sees the key, and with nothing focused too.
         let entity = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
