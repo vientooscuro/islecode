@@ -255,41 +255,95 @@ impl Document {
         Self::new(visible)
     }
 
-    /// Map between the two selections only when the user changes mode. Markers before
-    /// the first and after the last selected glyph stay outside the selection.
+    /// Only the lines containing the anchor and caret need a source map. A link
+    /// destination can contain the same text as the next visible word.
     pub fn project(&self, selection: (usize, usize), to_visual: bool) -> (usize, usize) {
-        let mut source = 0;
-        let mut visual = 0;
-        let mut spans = Vec::new();
+        let mut result = [None, None];
+        let (mut source, mut visual) = (0, 0);
         for (i, line) in self.lines.iter().enumerate() {
             source += line.before.chars().count();
             let width = line.markdown.chars().count();
-            let mut original = line.markdown.chars().enumerate();
-            for run in &line.runs {
-                for ch in run.text.chars() {
-                    let found = original.find(|(_, c)| *c == ch || (ch == '\t' && *c == '|'));
-                    let pos = found.map_or(width, |(index, _)| index);
-                    spans.push((source + pos, visual));
-                    visual += 1;
+            let next_source = source + width + line.after.chars().count() + line.eol.chars().count();
+            let next_visual = visual + line.len + 1;
+            let next = if to_visual { next_source } else { next_visual };
+            let mut columns = None;
+            for (slot, index) in [selection.0, selection.1].into_iter().enumerate() {
+                if result[slot].is_some() || (index >= next && i + 1 < self.lines.len()) {
+                    continue;
                 }
+                let end = index > selection.0.min(selection.1);
+                let local = index.saturating_sub(if to_visual { source } else { visual });
+                let column = if width == line.len || (to_visual && local == 0) {
+                    local.min(if to_visual { line.len } else { width })
+                } else {
+                    let map = columns.get_or_insert_with(|| line.source_columns(width));
+                    if to_visual {
+                        map.partition_point(|span| span.start < local)
+                    } else if end && local > 0 {
+                        map.get(local - 1).map_or(width, |span| span.end)
+                    } else {
+                        map.get(local).map_or(width, |span| span.start)
+                    }
+                };
+                result[slot] = Some(if to_visual { visual } else { source } + column);
             }
-            source += line.markdown.chars().count() + line.after.chars().count();
-            if i + 1 < self.lines.len() {
-                spans.push((source, visual));
-                visual += 1;
+            if let [Some(anchor), Some(caret)] = result {
+                return (anchor, caret);
             }
-            source += line.eol.chars().count();
+            source = next_source;
+            visual = next_visual;
         }
-        let convert = |index: usize, end: bool| {
-            if to_visual {
-                spans.partition_point(|&(raw, _)| raw < index)
-            } else if end && index > 0 {
-                spans.get(index - 1).map_or(source, |&(raw, _)| (raw + 1).min(source))
-            } else {
-                spans.get(index).map_or(source, |&(raw, _)| raw)
+        (0, 0)
+    }
+}
+
+impl Line {
+    fn source_columns(&self, width: usize) -> Vec<Range<usize>> {
+        let mut map = Vec::with_capacity(self.len);
+        let (mut byte, mut column) = (0, 0);
+        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+        for (event, mut span) in Parser::new_ext(&self.markdown, options).into_offset_iter() {
+            let text = match event {
+                Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) => text,
+                Event::Code(text) => {
+                    let raw = &self.markdown[span.clone()];
+                    let fence = raw.bytes().take_while(|&c| c == b'`').count();
+                    span.start += fence + usize::from(raw.len() > 2 * fence + text.len());
+                    span.end = (span.start + text.len()).min(span.end);
+                    text
+                }
+                _ => continue,
+            };
+            if span.start < byte || !self.markdown.is_char_boundary(span.start) || !self.markdown.is_char_boundary(span.end) {
+                break;
             }
-        };
-        (convert(selection.0, selection.0 > selection.1), convert(selection.1, selection.1 > selection.0))
+            column += self.markdown[byte..span.start].chars().count();
+            let raw = &self.markdown[span.clone()];
+            let end = column + raw.chars().count();
+            if raw == text.as_ref() {
+                map.extend((column..end).map(|x| x..x + 1));
+            } else if text.chars().count() == 1 {
+                map.push(column..end);
+            } else {
+                break;
+            }
+            column = end;
+            byte = span.end;
+        }
+        if map.len() == self.len {
+            return map;
+        }
+
+        // Table rows and continued spans need surrounding lines to parse in isolation.
+        let mut original = self.markdown.chars().enumerate();
+        self.runs
+            .iter()
+            .flat_map(|run| run.text.chars())
+            .map(|ch| {
+                let index = original.find(|(_, c)| *c == ch || (ch == '\t' && *c == '|')).map_or(width, |(i, _)| i);
+                index..(index + 1).min(width)
+            })
+            .collect()
     }
 }
 
