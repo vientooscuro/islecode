@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { workCopy } from './helpers';
 import { reset, state, vscode } from './vscode-mock';
 
@@ -193,4 +193,85 @@ test('scheme picker Edit opens only an unambiguous scheme and keeps the current 
 	work.write('GroupsApp.xcodeproj/xcuserdata/other.xcuserdatad/xcschemes/GroupsApp.xcscheme', '<Scheme/>');
 	await command.chooseScheme(env);
 	expect(titles[1]).toBe('Manage Schemes');
+});
+
+function destinations() {
+	const calls: string[] = [];
+	const physical = JSON.parse(readFileSync(import.meta.dir + '/fixtures/devicectl-list.json', 'utf8'));
+	const phone = physical.result.devices[0];
+	const pad = structuredClone(phone);
+	Object.assign(pad.hardwareProperties, { deviceType: 'iPad', marketingName: 'iPad Pro', udid: 'Pad' });
+	pad.deviceProperties.name = 'Lab Tablet';
+	physical.result.devices.push(pad);
+	const sims = { devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-27-3': [
+		{ udid: 'Sim', name: 'Lab Sim', deviceTypeIdentifier: 'com.apple.CoreSimulator.SimDeviceType.iPad-Pro' },
+		{ udid: 'Old', name: 'Ineligible Simulator' },
+	] } };
+	exec.capture = async (_: string, args: string[]) => {
+		calls.push(args[0]);
+		if (args.includes('-list')) return list('GroupsApp', 'GroupsKit');
+		if (args.includes('-showdestinations')) return ok(`
+ Available destinations:
+   { platform:iOS, id:phone:placeholder, name:Any iOS Device }
+   { platform:iOS, id:${phone.hardwareProperties.udid}, name:Test Phone }
+   { platform:iOS, id:Pad, name:Lab Tablet }
+   { platform:iOS Simulator, id:Sim, name:Lab Sim }
+ Ineligible destinations:
+   { platform:iOS Simulator, id:Old, name:Ineligible Simulator }
+`);
+		if (args[0] === 'simctl') return ok(JSON.stringify(sims));
+		if (args[0] === 'devicectl' && args[1] === 'list') {
+			writeFileSync(args[args.indexOf('--json-output') + 1], JSON.stringify(physical));
+			return ok();
+		}
+		throw new Error('Unexpected tool: ' + args[0]);
+	};
+	return calls;
+}
+
+test('destination picker covers iOS-only projects, custom iPad names, filtered simulators and stable recent entries', async () => {
+	sweetpad();
+	const calls = destinations();
+	state.config['sweetpad.build.scheme'] = 'GroupsApp';
+	state.config['sweetpad.build.destination'] = { id: 'iossimulator-sim', type: 'iOSSimulator' };
+	const sent: any[] = [];
+	const run = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = async (id, ...args) => {
+		if (id === 'sweetpad.destinations.select') {
+			sent.push(args[0]);
+			state.config['sweetpad.build.destination'] = args[0]?.destination;
+		}
+		return run(id, ...args);
+	};
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'Lab Tablet');
+	await command.chooseDestination(env);
+	expect(picks[0]?.kind).toBe('destination');
+	expect(picks[0].items.map((item: any) => item.label)).toEqual(['Devices', 'Lab Tablet', 'Test Phone', 'Simulators', 'Lab Sim']);
+	expect(picks[0].items[1]).toMatchObject({ icon: 'ipad', description: 'iPadOS 27.3' });
+	expect(picks[0].items.at(-1)).toMatchObject({ icon: 'ipad', simulator: true, active: true, description: 'iPadOS 27.3' });
+	expect(sent).toEqual([{ destination: { type: 'iOSDevice', id: 'iosdevice-Pad', name: 'Lab Tablet' } }]);
+	expect(calls.filter(call => call === '-list')).toHaveLength(0);
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsApp', destination: 'Lab Tablet', destinationIcon: 'ipad', simulator: false });
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'Lab Sim');
+	await command.chooseDestination(env);
+	expect(picks[1].items.slice(0, 2)).toMatchObject([{ label: 'Recent', separator: true }, { label: 'Lab Tablet', active: true }]);
+	expect(picks[1].items.filter((item: any) => item.label === 'Lab Tablet')).toHaveLength(1);
+	expect(sent.at(-1).destination.id).toBe('iossimulator-Sim');
+	expect(toolbar()).toMatchObject({ destination: 'Lab Sim', destinationIcon: 'ipad', simulator: true });
+	expect(JSON.stringify(picks)).not.toContain('iossimulator-');
+});
+
+test('destination picker keeps the existing choice on cancel and discards stale and nonselectable rows', async () => {
+	sweetpad();
+	destinations();
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	for (const result of [null, 0, 50, -1]) {
+		choose = () => result;
+		await command.chooseDestination(env);
+	}
+	choose = () => { state.config['sweetpad.build.scheme'] = 'GroupsKit'; return 1; };
+	await command.chooseDestination(env);
+	expect(picks).toHaveLength(5);
+	expect(saved.has('rscode.xcode.destination')).toBe(false);
+	expect(state.executed).not.toContain('sweetpad.destinations.select');
 });

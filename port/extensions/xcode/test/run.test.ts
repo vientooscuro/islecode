@@ -29,6 +29,7 @@ function scheme(text: string) {
 
 beforeEach(() => {
 	reset();
+	state.pick = (items: any[]) => items.find(item => item.kind !== vscode.QuickPickItemKind.Separator);
 	const root = mkdtempSync(join(import.meta.dir, '.run-'));
 	const store = new Map<string, unknown>();
 	env = {
@@ -268,11 +269,13 @@ test('cancelling a device choice keeps Catalyst and a confirmed simulator goes t
 		vscode.window.showQuickPick = async () => undefined;
 		await commands.chooseDestination(env);
 		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
-		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.destination?.type === 'iOSSimulator');
+		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.label.endsWith('rscode-xcode-dev'));
 		await commands.chooseDestination(env);
 		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
 		vscode.commands.getCommands = async () => ['sweetpad.destinations.select'];
-		vscode.commands.executeCommand = async (_: string, arg: any) => { selected = arg.destination; };
+		vscode.commands.executeCommand = async (id: string, arg: any) => {
+			if (id === 'sweetpad.destinations.select') selected = arg.destination;
+		};
 		await commands.chooseDestination(env);
 		expect(selected.type).toBe('iOSSimulator');
 		expect(selected.id).toMatch(/^iossimulator-/);

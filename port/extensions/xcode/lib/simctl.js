@@ -12,14 +12,15 @@ function runtimeName(identifier) {
 	return { platform, label: `${platform} ${match[2].replaceAll('-', '.')}` };
 }
 
-function parseDevices(text) {
+function parseDevices(text, { includeDeviceType = false } = {}) {
 	const json = JSON.parse(text);
 	const devices = [];
 	for (const [runtime, list] of Object.entries(json.devices ?? {})) {
 		const { platform, label } = runtimeName(runtime);
 		for (const device of list) {
 			if (device.isAvailable !== false) {
-				devices.push({ udid: device.udid, name: device.name, state: device.state, runtime: label, platform });
+				devices.push({ udid: device.udid, name: device.name, state: device.state, runtime: label, platform,
+					...(includeDeviceType && { deviceType: device.deviceTypeIdentifier }) });
 			}
 		}
 	}

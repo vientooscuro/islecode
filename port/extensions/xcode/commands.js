@@ -77,9 +77,11 @@ async function chooseScheme(env) {
 async function chooseDestination(env) {
 	if (!(await ui.requireTrust())) return;
 	try {
-		return await ui.selectDestination(env, destination => delegate('chooseDestination', { trusted: false, destination }));
+		return await ui.selectDestination(env,
+			(destination, current) => delegate('chooseDestination', { trusted: false, destination, current }),
+			(scheme, current) => delegate('chooseScheme', { trusted: false, scheme, current }));
 	} catch (error) {
-		vscode.window.showErrorMessage('Xcode: ' + error.message);
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
 	}
 }
 

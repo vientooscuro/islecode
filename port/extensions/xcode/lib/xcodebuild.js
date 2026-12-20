@@ -27,6 +27,7 @@ function schemeDestinations(text) {
 	const hosts = new Map();
 	const simulators = new Set();
 	const devices = new Set();
+	const physical = new Map();
 	for (const line of text.split('\n')) {
 		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) break;
 		const platform = /^\s*\{\s*platform:\s*([^,}]+)/.exec(line)?.[1].trim();
@@ -37,8 +38,12 @@ function schemeDestinations(text) {
 			continue;
 		}
 		if (platform !== 'macOS') {
-			// Generic device placeholders still allow the picker to explain how to pair a phone.
-			devices.add((platform === 'xrOS' ? 'visionOS' : platform) + 'Device');
+			const type = (platform === 'xrOS' ? 'visionOS' : platform) + 'Device';
+			devices.add(type);
+			if (!id.endsWith(':placeholder')) {
+				if (!physical.has(type)) physical.set(type, new Set());
+				physical.get(type).add(id.toLowerCase());
+			}
 			continue;
 		}
 		const variant = /,\s*variant:\s*([^,}]+)/.exec(line)?.[1].trim();
@@ -46,7 +51,7 @@ function schemeDestinations(text) {
 		const type = variant ? 'macCatalyst' : 'macOS';
 		hosts.set(type, mac(type));
 	}
-	return { macs: [...hosts.values()], simulators, devices };
+	return { macs: [...hosts.values()], simulators, devices, physical };
 }
 
 function macProduct(text, selection) {
