@@ -196,6 +196,8 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 		if (!acceptChoice({ scheme: chosen.scheme, destination })) return;
 		if (selection.isMac(destination)) {
 			await state.update(KEY('scheme'), chosen.scheme);
+			const afterSave = choose();
+			if (signal?.aborted || afterSave.destination || afterSave.scheme !== chosen.scheme || afterSave.configuration !== chosen.configuration) return;
 			await rememberMac(env, chosen.scheme, destination);
 		} else {
 			await state.update(KEY('destination'), destination);

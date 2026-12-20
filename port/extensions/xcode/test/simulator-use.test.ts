@@ -105,6 +105,23 @@ test('a new choice of Catalyst runs discovery immediately without consulting the
 	}
 });
 
+test('a simulator selected while saving the scheme takes precedence over a pending Catalyst choice', async () => {
+	delete state.config['sweetpad.build.destination'];
+	const store = new Map();
+	env.context.workspaceState = {
+		get: (key: string) => store.get(key),
+		async update(key: string, value: any) {
+			store.set(key, value);
+			if (key === 'rscode.xcode.scheme') state.config['sweetpad.build.destination'] = destination('iossimulator-b');
+		},
+	};
+	const ui = require('../ui');
+	const resolved = await ui.resolveSelection(env, { ask: true, pickDestination: async () => ({ type: 'macCatalyst' }) });
+	expect(resolved).toBeUndefined();
+	expect(store.has('rscode.xcode.macDestination')).toBe(false);
+	expect(ui.currentSelection(env).destination).toEqual(destination('b'));
+});
+
 test('a deferred simulator refresh cannot start a Catalyst build when the debug session ends', async () => {
 	env.simulators = new Set([{ udid: 'A' }]);
 	await tests.refreshHandler();
