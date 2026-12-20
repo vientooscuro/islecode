@@ -53,7 +53,7 @@ function setConstraint(doc, id, field, value) {
 		}
 		case 'multiplier': {
 			const text = typeof value === 'number' ? String(value) : value;
-			const ok = typeof text === 'string' && /^(?:\d+(?:\.\d+)?)(?::\d+(?:\.\d+)?)?$/.test(text) && text.split(':').every(part => Number(part) > 0);
+			const ok = typeof text === 'string' && text.length <= 80 && /^(?:\d+(?:\.\d+)?)(?::\d+(?:\.\d+)?)?$/.test(text) && text.split(':').every(part => Number(part) > 0);
 			if (!ok) {
 				throw new Error('The multiplier is a positive number or a ratio such as 16:9.');
 			}
@@ -77,7 +77,7 @@ function setConstraint(doc, id, field, value) {
 			}
 			return value ? xml.removeAttr(doc.xml, el, 'isActive') : xml.setAttr(doc.xml, el, 'isActive', 'NO');
 		default:
-			throw new Error('Unknown constraint property.');
+			return require('./constraint-fields').setConstraintField(doc, id, field, value);
 	}
 }
 

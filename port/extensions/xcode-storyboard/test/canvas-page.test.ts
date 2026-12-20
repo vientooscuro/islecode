@@ -418,3 +418,40 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('expanding a constraint exposes its compatible choices and default installation mask', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-equation-'));
+	try {
+		const document = join(folder, 'Equation.storyboard');
+		const base = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(document, base.replace('<mask key="constraints"/>', '<mask key="constraints"><exclude reference="Cn1-01-yza"/></mask>'));
+		const file = await build(document, folder, 'dark', { pick: 'Hello, Storyboard', tab: 'size', constraint: 'Cn1-01-yza' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.__SB.links['Ttl-lb-001'].revision = 4;
+window.addEventListener('load', () => setTimeout(() => {
+	const scope = '.equation[data-id="Cn1-01-yza"] ';
+	document.querySelector(scope + '.link-summary').click();
+	setTimeout(() => {
+		const pick = document.querySelector(scope + '[aria-label="First Attribute"]');
+		const installed = document.querySelector(scope + '[aria-label="Installed"]');
+		const before = [installed.checked, pick.value, [...pick.options].some(o => o.value === 'width')];
+		pick.value = 'bottom'; pick.dispatchEvent(new Event('change'));
+		installed.click();
+		[...document.querySelectorAll(scope + 'button')].find(b => b.textContent === 'Swap Items').click();
+		document.title = JSON.stringify([before, window.__sent.filter(m => m.type.startsWith('set'))]);
+	}, 150);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1300,950', '--virtual-time-budget=1600', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const [values, sent] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(values).toEqual([false, 'top', false]);
+		const equation = { revision: 4, id: 'Cn1-01-yza' };
+		expect(sent).toEqual([
+			{ ...equation, type: 'setConstraint', field: 'firstAttribute', value: 'bottom' },
+			{ ...equation, type: 'setVariation', field: 'installed', key: 'default', value: true },
+			{ ...equation, type: 'setConstraint', field: 'swapItems', value: true },
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

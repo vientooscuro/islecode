@@ -114,11 +114,12 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .list { margin: 0; padding: 0; list-style: none; }
 .list li { display: flex; gap: 5px; align-items: center; padding: 4px 0; }
 .list li .text { flex: 1; overflow-wrap: anywhere; font-size: var(--small); }
-.constraint { padding: 8px 0; border-top: 1px solid var(--edge); overflow-wrap: anywhere; font-size: var(--small); }
-.constraint.focused { background: var(--tint); border-radius: 6px; }
-.constraint .line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
-.constraint .line label { display: flex; gap: 5px; align-items: center; }
-.constraint .line input[type="number"], .constraint .line input[type="text"] { width: 5.5em; }
+.equation-heading { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.equation-heading > input[type="number"] { flex: 0 0 5.5em; width: 5.5em; font-variant-numeric: tabular-nums; }
+.equation-heading .link-label { font-size: var(--small); line-height: 1.43; }
+.equation.inactive .equation-heading { opacity: .66; }
+.equation-check { display: flex; gap: 8px; align-items: center; min-height: 28px; cursor: pointer; }
+.equation .link-end { flex-wrap: wrap; }
 .hint { padding-block: 5px; color: var(--muted); font-size: var(--small); overflow-wrap: anywhere; }
 .runtime-field { grid-template-columns: minmax(0, 36%) minmax(0, 1fr) 21px; gap: 5px; padding: 5px 0; }
 .runtime-field small { display: block; color: var(--muted); font-size: 10px; }

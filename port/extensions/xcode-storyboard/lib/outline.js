@@ -65,12 +65,13 @@ function itemName(doc, constraint, id) {
 }
 
 function constraintLabel(doc, constraint) {
-	const first = `${itemName(doc, constraint, constraint.first) ?? '?'}.${ATTRIBUTES[constraint.firstAttribute] ?? constraint.firstAttribute}`;
+	const first = `${itemName(doc, constraint, constraint.first ?? constraint.owner?.id) ?? '?'}.${ATTRIBUTES[constraint.firstAttribute] ?? constraint.firstAttribute}`;
 	const relation = RELATIONS[constraint.relation] ?? '=';
 	if (constraint.second === undefined) {
 		return `${first} ${relation} ${constraint.constant}`;
 	}
-	const multiplier = Number(constraint.multiplier);
+	const [left, right = '1'] = String(constraint.multiplier).split(':');
+	const multiplier = Number(left) / Number(right);
 	const second = `${itemName(doc, constraint, constraint.second)}.${ATTRIBUTES[constraint.secondAttribute] ?? constraint.secondAttribute}`;
 	const times = multiplier === 1 || !Number.isFinite(multiplier) ? '' : ` × ${constraint.multiplier}`;
 	const plus = constraint.constant === 0 ? '' : constraint.constant < 0 ? ` - ${-constraint.constant}` : ` + ${constraint.constant}`;

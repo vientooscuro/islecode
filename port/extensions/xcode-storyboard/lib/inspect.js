@@ -34,11 +34,14 @@ function autoresizing(entry) {
 	return flags;
 }
 
-function describeConstraint(doc, c) {
+function describeConstraint(doc, c, selected) {
+	const fields = variationFields(doc, c);
+	const installed = fields.find(field => field.id === 'installed');
 	return {
 		id: c.id, label: constraintLabel(doc, c), relation: c.relation, constant: c.constant, multiplier: c.multiplier,
 		priority: c.priority, isActive: c.isActive, firstAttribute: c.firstAttribute, secondAttribute: c.secondAttribute,
-		hasSecond: c.second !== undefined, variations: c.variations.map(v => v.key), variationFields: variationFields(doc, c),
+		hasSecond: c.second !== undefined, installed: installed?.value, variations: c.variations.map(v => v.key), variationFields: fields,
+		fields: selected && selected === c.id ? require('./constraint-fields').constraintFields(doc, c.id) : undefined,
 	};
 }
 
@@ -70,7 +73,7 @@ function runtimeAttribute({ keyPath, type, value, element }, index) {
 	return { index, type, keyPath, value };
 }
 
-function inspect(doc, id, selectedConnection) {
+function inspect(doc, id, selectedConnection, selectedConstraint) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
 		return undefined;
@@ -98,8 +101,8 @@ function inspect(doc, id, selectedConnection) {
 			fixedFrame: attr(el, 'fixedFrame') === 'YES',
 			autoresizing: autoresizing(entry),
 			fields: entry.kind === 'view' ? SIZE_FIELDS.map(field => ({ id: field.id, label: field.label, type: field.type, min: field.min, max: field.max, value: readField(doc, entry, field), def: field.def })) : [],
-			constraints: entry.constraints.map(c => describeConstraint(doc, c)),
-			referencing: referencingConstraints(doc, entry),
+			constraints: entry.constraints.map(c => describeConstraint(doc, c, selectedConstraint)),
+			referencing: referencingConstraints(doc, entry, selectedConstraint),
 		};
 	}
 	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
@@ -123,11 +126,11 @@ function inspect(doc, id, selectedConnection) {
 }
 
 /** Constraints held by other views that mention this one, so that a deleted or edited view shows what depends on it. */
-function referencingConstraints(doc, entry) {
+function referencingConstraints(doc, entry, selectedConstraint) {
 	const out = [];
 	for (const c of doc.constraints.values()) {
 		if ((c.first === entry.id || c.second === entry.id) && c.owner !== entry) {
-			out.push(describeConstraint(doc, c));
+			out.push(describeConstraint(doc, c, selectedConstraint));
 		}
 	}
 	return out;

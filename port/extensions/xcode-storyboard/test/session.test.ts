@@ -396,3 +396,27 @@ test('a late segment title cannot update a different segment that inherited its 
 	await session.onMessage({ type: 'setField', id: 'tabs', field: 'segment1Title', value: 'Edited C', revision: revision + 1 });
 	expect(text()).toContain('<segment title="Edited C"/>');
 });
+
+test('the Size inspector loads one equation on demand and applies its edits against that revision', async () => {
+	const id = 'Cn1-01-yza';
+	const initial = fixture.replace('<mask key="constraints"/>', '<mask key="constraints"><exclude reference="Cn1-01-yza"/></mask>');
+	const { session, posted, errors, text } = setup(initial);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001' });
+	const references = () => posted.at(-1).data.size.referencing;
+	expect(references().every((c: any) => !c.fields)).toBe(true);
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001', constraint: id });
+	const selected = () => references().find((c: any) => c.id === id);
+	expect(references().filter((c: any) => c.fields)).toHaveLength(1);
+	expect(selected().installed).toBe(false);
+	expect(selected().fields.find((f: any) => f.id === 'firstItem').value).toBe('Ttl-lb-001');
+	await session.onMessage({ type: 'setVariation', revision: 1, key: 'default', field: 'installed', id, value: true });
+	expect(selected().installed).toBe(true);
+	expect(text()).not.toContain('exclude reference="Cn1-01-yza"');
+	await session.onMessage({ type: 'setConstraint', revision: 2, id, field: 'swapItems', value: true });
+	expect(selected().fields.find((f: any) => f.id === 'firstItem').value).toBe('Saf-01-vwx');
+	expect(selected().constant).toBe(-16);
+	await session.onMessage({ type: 'setConstraint', revision: 2, id, field: 'constant', value: 32 });
+	expect(errors[0]).toMatch(/changed/);
+	expect(selected().constant).toBe(-16);
+});

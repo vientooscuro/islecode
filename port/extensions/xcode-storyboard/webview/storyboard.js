@@ -312,7 +312,7 @@
 		state.selected = id;
 		state.focus = focus;
 		state.inspect = !focus && state.inspect?.id === id ? state.inspect : undefined;
-		send({ type: 'select', id, connection: state.tab === 'connections' ? focus : undefined });
+		send({ type: 'select', id, connection: state.tab === 'connections' ? focus : undefined, constraint: state.tab === 'size' ? focus : undefined });
 		revealInTree(id);
 		paint();
 		renderInspector();
@@ -559,16 +559,7 @@
 		return h('div', {}, h('div', { class: 'frame' }, ...inputs), h('div', { class: 'hint', text: data.size.fixedFrame ? 'Fixed frame with autoresizing.' : 'Auto Layout uses constraints at runtime. These values are the saved frame.' }));
 	}
 
-	function constraintEditor(c) {
-		const constant = h('input', { type: 'number', step: 'any', value: String(c.constant), 'aria-label': 'Constant', onchange: () => { if (constant.value !== '') send({ type: 'setConstraint', id: c.id, field: 'constant', value: Number(constant.value) }); } });
-		const multiplier = h('input', { type: 'text', value: String(c.multiplier), 'aria-label': 'Multiplier', disabled: !c.hasSecond, onchange: () => send({ type: 'setConstraint', id: c.id, field: 'multiplier', value: multiplier.value.trim() }) });
-		const priority = h('input', { type: 'number', min: '1', max: '1000', step: '1', value: String(c.priority), 'aria-label': 'Priority', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'priority', value: Number(priority.value) }) });
-		const relation = h('select', { 'aria-label': 'Relation', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'relation', value: relation.value }) }, ...[['equal', '='], ['lessThanOrEqual', '≤'], ['greaterThanOrEqual', '≥']].map(([value, text]) => h('option', { value, text, selected: value === c.relation })));
-		const active = h('input', { type: 'checkbox', checked: c.isActive, 'aria-label': 'Installed', onchange: () => send({ type: 'setConstraint', id: c.id, field: 'isActive', value: active.checked }) });
-		return h('div', { class: 'constraint', 'data-id': c.id },
-			h('div', { text: c.label }),
-			h('div', { class: 'line' }, relation, h('label', {}, 'Constant ', constant), h('label', {}, '× ', multiplier), h('label', {}, 'Priority ', priority), h('label', {}, active, ' On'), h('button', { class: 'icon', text: 'Delete', 'aria-label': `Delete constraint ${c.label}`, onclick: () => send({ type: 'removeConstraint', id: c.id }) })));
-	}
+	const constraintEditor = globalThis.StoryboardConstraints({ h, send, state, choose });
 
 	function constraintAdder(data) {
 		const kind = h('select', { 'aria-label': 'Kind' }, ...[['pin', 'Pin to Safe Area'], ['pinSuper', 'Pin to Superview'], ['pinMargin', 'Pin to Superview Margin'], ['width', 'Width'], ['height', 'Height'], ['center', 'Center in Superview'], ['ratio', 'Aspect Ratio'], ['equalWidth', 'Equal Widths (with Shift-clicked)'], ['equalHeight', 'Equal Heights (with Shift-clicked)'], ['alignX', 'Align Center X (with Shift-clicked)'], ['alignY', 'Align Center Y (with Shift-clicked)']].map(([value, text]) => h('option', { value, text })));
@@ -693,7 +684,7 @@
 
 	function signature(data) {
 		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
-			(state.tab === 'identity' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
+			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
 	function applyValues(data) {
