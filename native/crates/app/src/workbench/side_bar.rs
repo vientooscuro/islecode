@@ -43,12 +43,7 @@ impl Workbench {
         let left = self.arrangement().side_bar == super::layout::Position::Left;
         let compact = self.compact_activity_bar_location();
         if self.islands_design() {
-            return self
-                .island_card("sideBar.background")
-                .when(compact == Some(false), |card| card.child(self.compact_activity_bar(false, cx)))
-                .child(self.side_bar_view(window, cx))
-                .when(compact == Some(true), |card| card.child(self.compact_activity_bar(true, cx)))
-                .child(self.island_bottom_corners(window));
+            return self.tool_window_cards(window, cx);
         }
         // floatingPanels.css (1.150.0): the part takes `surface.background`, its `.content` the side bar's color, so the
         // transparent 1px edge at the activity bar shows the surface (white in Light Modern).
@@ -81,7 +76,7 @@ impl Workbench {
 
     /// The composite bar in the side bar's header or footer: 36x32 tabs with 16px icons on the tab strip's
     /// background, the checked one in the side bar's color and connected to its content.
-    fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         let containers = self.activity_bar_containers().into_iter().filter(|(command, _)| !unpinned.iter().any(|id| id == command));
@@ -179,7 +174,8 @@ impl Workbench {
             return;
         }
         let toggles = active && self.setting("workbench.activityBar.iconClickBehavior") != "focus";
-        let command = if toggles { "workbench.action.closeSidebar" } else { command };
+        let close = if self.islands_design() { super::tool_windows::HIDE_TOP_COMMAND } else { "workbench.action.closeSidebar" };
+        let command = if toggles { close } else { command };
         self.execute_command(command, Vec::new(), window, cx);
     }
 }

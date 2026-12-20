@@ -98,7 +98,18 @@ Reference: the owner's screenshot of IntelliJ's Git window. Files: new `native/c
 
 Done when: model tests on real temporary repositories cover paging, filters, the graph, and each action with its refusal; workbench tests cover the three tabs; scrolling a log of 100,000 commits stays in the frame budget.
 
-## Task 8: integration
+## Task 8: IntelliJ IDEA keymap
+
+Files: new built-in extension `port/extensions/idea-keymap`, a picker in `native/crates/app/src/workbench/keymap_picker.rs`.
+
+- The setting `rscode.keymap` is `idea` (the default, by the owner) or `vscode`, apart from the design; a missing setting means `vscode`. Preferences: Select Keymap and the Manage menu change it, at once and without a restart.
+- The bindings come from IntelliJ Community's default keymaps (Apache 2.0, named in `NOTICE.txt`) for macOS and for Linux and Windows, mapped to VS Code's commands and the port's own tool windows, each under `config.rscode.keymap == 'idea'`.
+- Where a key means something else in VS Code, the IDEA meaning wins in the same context, chords included. The user's `keybindings.json` wins over both. Terminal, inputs, lists, suggest, find and debug contexts keep working.
+- Keyboard Shortcuts shows the effective bindings; actions with no counterpart are listed in the extension's README.
+
+Done when: tests resolve the common keys on each platform in both keymaps, find no two rules that shadow each other by accident, and every command in the table exists.
+
+## Task 9: integration
 
 - Merge the branches, resolve, run the crate tests, clippy with `-D warnings`, `ledger-check.ts` and `docs-check.ts`.
 - Build the release app and compare it with the screenshots in OzmaBot-like Python code; measure typing and scroll gates against the base.

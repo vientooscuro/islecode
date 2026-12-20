@@ -20,6 +20,13 @@
 				"path": "./themes/islands-dark-color-theme.json"
 			}
 		],
+		"iconThemes": [
+			{
+				"id": "islands-icons",
+				"label": "Islands Icons",
+				"path": "./icons/islands-icon-theme.json"
+			}
+		],
 		"configuration": {
 			"title": "Islands",
 			"properties": {
@@ -62,6 +69,7 @@
 		"configurationDefaults": {
 			"workbench.colorTheme": "Islands Dark",
 			"workbench.preferredDarkColorTheme": "Islands Dark",
+			"workbench.iconTheme": "islands-icons",
 			"workbench.experimental.modernUIEditorTabStyle": "pill"
 		}
 	}

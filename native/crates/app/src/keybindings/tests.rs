@@ -671,3 +671,23 @@ fn unsupported_window_zoom_has_no_default_shortcuts() {
         }
     }
 }
+
+/// RSCode's own keymap wins over an installed extension with any number of rules, and loses to keybindings.json.
+#[test]
+fn the_products_extensions_sort_after_the_installed_ones() {
+    let extension = |id: &str, builtin: bool, rules: Vec<serde_json::Value>| exthost::scan::ScannedExtension {
+        id: id.into(),
+        location: "/x".into(),
+        description: serde_json::json!({ "isBuiltin": builtin, "contributes": { "keybindings": rules } }).into(),
+    };
+    let rule = |command: &str| serde_json::json!({ "key": "ctrl+alt+j", "command": command });
+    let extensions = [
+        extension("rscode.idea-keymap", true, vec![rule("product")]),
+        extension("git", true, vec![rule("builtin")]),
+        // Not built in: the name alone gives nothing.
+        extension("rscode.pretender", false, vec![rule("pretender")]),
+        extension("other.keymap", false, (0..700).map(|_| rule("installed")).collect()),
+    ];
+    let order: Vec<String> = super::default_keybindings_in(Os::Macintosh, &extensions).into_iter().map(|item| item.command).filter(|command| ["product", "builtin", "pretender", "installed"].contains(&command.as_str())).collect();
+    assert_eq!((order[0].as_str(), order.last().unwrap().as_str(), order.len()), ("builtin", "product", 703));
+}

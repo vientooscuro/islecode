@@ -423,6 +423,9 @@ impl Workbench {
 
     /// `viewsService.isViewVisible` of a movable view: its container shows and the view's pane is expanded.
     pub(super) fn is_view_visible(&self, id: &str) -> bool {
+        if id == OUTLINE_VIEW && self.splits_tool_windows() {
+            return self.structure_shown();
+        }
         let Some(view) = self.movable_view(id) else { return false };
         let container = self.view_container(&view);
         match self.container_location(container) {
@@ -432,7 +435,7 @@ impl Workbench {
     }
 
     fn side_bar_visible_container(&self) -> Option<&'static str> {
-        self.side_bar_container().filter(|_| self.is_part_visible(Part::SideBar))
+        self.side_bar_container().filter(|_| self.top_tool_window_shown())
     }
 
     /// `viewsService.openView(id)`: shows the view's container and expands its pane; `true` if the view moved, so the
@@ -470,7 +473,7 @@ impl Workbench {
         let unpinned = self.unpinned_containers(Part::SideBar);
         for id in self.generated_containers_in(Part::SideBar).into_iter().filter(|id| !unpinned.iter().any(|other| other == id)) {
             let view = self.generated_container_view(id).expect("a container with a view");
-            let active = self.side_bar_view == SideBarView::Generated(id) && self.is_part_visible(Part::SideBar);
+            let active = self.side_bar_view == SideBarView::Generated(id) && self.top_tool_window_shown();
             let icon = if active { self.active_view_icon(view.icon, window, cx) } else { self.inactive_view_icon(view.icon, self.activity_item_foreground("activity", id, window, cx)) };
             items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, view.name, self.container_drag_icon(view.icon), active, cx).relative().cursor_pointer().child(self.action_hover(view.name, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, _, cx| workbench.generated_activity_item_clicked(active, id, event, cx)))));
         }
@@ -484,7 +487,7 @@ impl Workbench {
         }
         let toggles = active && self.setting("workbench.activityBar.iconClickBehavior") != "focus";
         match toggles {
-            true => self.set_part_hidden(Part::SideBar, true, cx),
+            true => self.close_top_tool_window(cx),
             false => {
                 let view = self.generated_container_view(id).expect("a container with a view");
                 self.open_view_container_of(id, view.id, cx);

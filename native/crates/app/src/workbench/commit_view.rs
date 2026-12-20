@@ -463,7 +463,7 @@ impl Workbench {
                 window.remove_window();
             }
             Some(handle) => self.remove_commit_window(is_push, handle, cx),
-            None if self.side_bar_view == SideBarView::Commit => drop(self.execute_command("workbench.action.closeSidebar", Vec::new(), window, cx)),
+            None if self.side_bar_view == SideBarView::Commit => drop(self.execute_command(super::tool_windows::HIDE_TOP_COMMAND, Vec::new(), window, cx)),
             None => {}
         }
     }
@@ -531,7 +531,7 @@ impl Workbench {
 
     /// Whether the view shows: nothing runs for it otherwise.
     fn commit_shown(&self) -> bool {
-        self.islands_design() && (self.commit.window.is_some() || self.commit.docked && self.side_bar_view == SideBarView::Commit && self.side_bar_visible())
+        self.islands_design() && (self.commit.window.is_some() || self.commit.docked && self.side_bar_view == SideBarView::Commit && self.top_tool_window_shown())
     }
 
     /// Runs on each draw of the workbench's window.

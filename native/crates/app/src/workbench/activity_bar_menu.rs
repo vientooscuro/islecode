@@ -302,7 +302,7 @@ impl Workbench {
 
     /// compositeBar.ts `getContextMenuActions` with the part's `fillExtraContextMenuActions`, and the commands whose
     /// keybindings the container items show.
-    fn bar_menu_actions(&mut self, part: Part, context: &crate::contextkey::KeyContext) -> (Vec<MenuAction>, HashMap<String, String>) {
+    pub(super) fn bar_menu_actions(&mut self, part: Part, context: &crate::contextkey::KeyContext) -> (Vec<MenuAction>, HashMap<String, String>) {
         let (mut actions, keybinding_commands) = self.bar_pin_actions(part);
         match part {
             Part::SideBar => self.fill_activity_bar_menu(&mut actions, context),
@@ -747,7 +747,7 @@ impl Workbench {
     }
 
     /// `openComposite`: an activity item runs its open command, a tab opens its container.
-    fn open_bar_composite(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_bar_composite(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         if part == Part::SideBar {
             self.execute_command(id, Vec::new(), window, cx);
             return;
