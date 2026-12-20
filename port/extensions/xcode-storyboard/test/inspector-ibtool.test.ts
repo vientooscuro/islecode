@@ -889,12 +889,16 @@ test.skipIf(!hasIbtool)('ibtool keeps center item groups with editable collapsed
 	});
 });
 
-test.skipIf(!hasIbtool)('ibtool preserves the image picker editing option and its existing navigation bar', async () => {
+test.skipIf(!hasIbtool)('ibtool preserves image picker editing, inherited navigation and simulated metrics', async () => {
 	const source = newStoryboard();
-	const picker = openDocument(source).scenes[0].controller!;
-	const el = picker.el;
-	const text = source.slice(0, el.s) + `<imagePickerController id="${picker.id}" sceneMemberID="viewController">
-		<navigationBar key="navigationBar" id="Bar-id-abc"/></imagePickerController>` + source.slice(el.e);
-	const doc = await roundTrip('storyboard', text, { [picker.id]: { allowsImageEditing: true, title: 'Choose' } });
-	expect(doc.objects.get('Bar-id-abc').parent.id).toBe(picker.id);
+	const picker = addScene(openDocument(source), 'imagePickerController');
+	const text = applyEdits(source, picker.edits);
+	const bar = openDocument(text).objects.get(picker.id)!.children.find(item => item.tag === 'navigationBar');
+	const doc = await roundTrip('storyboard', text, { [picker.id]: {
+		allowsImageEditing: true, title: 'Choose', navigationBarHidden: true, toolbarHidden: false,
+		hidesBarsOnSwipe: true, hidesBarsWhenKeyboardAppears: true, hidesBarsOnTap: true, hidesBarsWhenVerticallyCompact: true,
+		simulatedSizeMode: 'freeform', freeformSizeWidth: 350, freeformSizeHeight: 520,
+	} });
+	expect(doc.objects.get(bar.id).parent.id).toBe(picker.id);
+	expect(doc.initialViewController).toBe(openDocument(source).initialViewController);
 });

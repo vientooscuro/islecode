@@ -181,6 +181,16 @@ test('specialized scenes use their own content and support a navigation item wit
 	expect(SCENE_KINDS).not.toContain('hostingController');
 });
 
+test('the image picker is an iOS navigation controller without a relationship root', () => {
+	const source = newStoryboard();
+	const picker = addScene(openDocument(source), 'imagePickerController');
+	const doc = openDocument(applyEdits(source, picker.edits));
+	expect(inspect(doc, picker.id)?.cls).toBe('UIImagePickerController');
+	expect(doc.objects.get(picker.id)?.connections).toEqual([]);
+	expect(kindsFor(doc, picker.id)).not.toContain('navigationItem');
+	expect(() => addScene(openDocument(source.replace('iOS.CocoaTouch', 'AppleTV')), 'imagePickerController')).toThrow();
+});
+
 test('split widths stay ordered and the inspector rejects attributes ignored by Interface Builder', () => {
 	const source = newStoryboard();
 	const scene = addScene(openDocument(source), 'splitViewController');

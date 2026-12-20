@@ -11,9 +11,9 @@ const { labelOf } = require('./schema');
 const { attr, child, elements } = xml;
 const SCENE_KINDS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController',
-	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController', 'lookAroundViewController', 'viewControllerPlaceholder',
+	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController', 'lookAroundViewController', 'imagePickerController', 'viewControllerPlaceholder',
 ]);
-const TV_SCENES = SCENE_KINDS.filter(kind => kind !== 'lookAroundViewController');
+const TV_SCENES = SCENE_KINDS.filter(kind => kind !== 'lookAroundViewController' && kind !== 'imagePickerController');
 const sceneKinds = doc => doc.platform === 'tvos' ? TV_SCENES : SCENE_KINDS;
 const DEFAULTS = {
 	pageViewController: [['transitionStyle', 'scroll'], ['navigationOrientation', 'horizontal'], ['spineLocation', 'none']],
@@ -78,7 +78,7 @@ function rootView(doc, kind, controller, nextId, size) {
 // A XIB stores the same owned view or bar, without scenes, child controllers or relationship segues.
 function controllerSpec(doc, kind, id, nextId, size) {
 	const kids = [];
-	if (kind === 'navigationController' || kind === 'tabBarController') {
+	if (kind === 'navigationController' || kind === 'imagePickerController' || kind === 'tabBarController') {
 		const tabs = kind === 'tabBarController';
 		const bar = tabs ? 'tabBar' : 'navigationBar';
 		kids.push({ name: bar, attrs: [['key', bar], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [

@@ -988,6 +988,7 @@ const CLASSES = {
 	] },
 };
 
+CLASSES.imagePickerController.sections.push(CLASSES.navigationController.sections[0]);
 for (const [tag, cls] of Object.entries(CLASSES)) {
 	if (tag !== 'viewController' && cls.identity === IDENTITY_CONTROLLER) {
 		cls.sections.push(...CLASSES.viewController.sections);
@@ -1012,7 +1013,7 @@ const ITEM_CONTROLLERS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'splitViewController',
 	'pageViewController', 'avPlayerViewController', 'glkViewController', 'hostingController', 'lookAroundViewController',
 ]);
-const SIMULATED_CONTROLLERS = Object.freeze([...ITEM_CONTROLLERS, 'navigationController', 'tabBarController']);
+const SIMULATED_CONTROLLERS = Object.freeze([...ITEM_CONTROLLERS, 'navigationController', 'tabBarController', 'imagePickerController']);
 for (const tag of SIMULATED_CONTROLLERS) {
 	CLASSES[tag].sections.push({ section: 'Simulated Metrics', fields: [
 		SIZE_MODE,
