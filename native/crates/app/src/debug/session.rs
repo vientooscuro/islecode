@@ -3,6 +3,7 @@
 //! the protocol in `workbench/debug_service.rs`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::oneshot;
 use serde_json::{Value, json};
@@ -168,11 +169,25 @@ pub enum Severity {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ReplElement {
     /// `ReplOutputElement`: text of an output event, with the source it came from; a repeat counts up.
-    Output { session_id: String, value: String, severity: Severity, source: Option<(String, u32)>, count: u32 },
+    Output { id: u64, session_id: String, value: String, severity: Severity, source: Option<(String, u32)>, count: u32 },
     /// `ReplVariableElement`: an output event with `variablesReference`.
-    Variable { session_id: String, variable: Variable, severity: Severity },
+    Variable { id: u64, session_id: String, variable: Variable, severity: Severity },
     /// `ReplEvaluationInput` and `ReplEvaluationResult`.
-    Evaluation { session_id: String, input: String, result: Option<Variable> },
+    Evaluation { id: u64, session_id: String, input: String, result: Option<Variable> },
+}
+
+/// replModel.ts gives each entry its own identity. Clearing one session compacts the shared vector.
+pub fn next_repl_id() -> u64 {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+impl ReplElement {
+    pub fn id(&self) -> u64 {
+        match self {
+            Self::Output { id, .. } | Self::Variable { id, .. } | Self::Evaluation { id, .. } => *id,
+        }
+    }
 }
 
 /// A pending DAP request: what answers it.
@@ -471,7 +486,7 @@ pub fn append_output(repl: &mut Vec<ReplElement>, session_id: &str, text: &str, 
     if text.is_empty() {
         return;
     }
-    if let Some(ReplElement::Output { value, severity: last_severity, source: last_source, count, session_id: last_session }) = repl.last_mut()
+    if let Some(ReplElement::Output { value, severity: last_severity, source: last_source, count, session_id: last_session, .. }) = repl.last_mut()
         && *last_severity == severity
         && *last_source == source
         && last_session == session_id
@@ -485,7 +500,7 @@ pub fn append_output(repl: &mut Vec<ReplElement>, session_id: &str, text: &str, 
             return;
         }
     }
-    repl.push(ReplElement::Output { session_id: session_id.to_owned(), value: text.to_owned(), severity, source, count: 1 });
+    repl.push(ReplElement::Output { id: next_repl_id(), session_id: session_id.to_owned(), value: text.to_owned(), severity, source, count: 1 });
 }
 
 /// debugUtils.ts `convertToDAPaths(message, true)`: the source paths of requests become `UriComponents`.
