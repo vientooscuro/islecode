@@ -538,7 +538,7 @@ fn swift_styled_scroll_frame_time() {
 #[ignore]
 fn lldb_console_scroll_frame_time() {
     use super::debug_service::DebugFocus;
-    use crate::debug::session::{ReplElement, Session, Severity, Variable};
+    use crate::debug::session::{ReplElement, Session, Severity, Variable, next_repl_id};
 
     let mut fixture = fixture("lldb-console", r#"{ "rscode.design": "islands" }"#);
     fixture.window.update(&mut fixture.cx, |wb, window, cx| {
@@ -550,12 +550,13 @@ fn lldb_console_scroll_frame_time() {
         wb.debug.repl = (0..1000).map(|i| {
             if i % 20 == 0 {
                 ReplElement::Evaluation {
+                    id: next_repl_id(),
                     session_id: "swift".into(),
                     input: format!("po stops[{i}].name"),
                     result: Some(Variable { value: format!("(String) $R{i} = \"Tórshavn\""), ..Default::default() }),
                 }
             } else {
-                ReplElement::Output { session_id: "swift".into(), value: format!("[Route] stop[{i}] = 0x{i:08x}\n"), severity: Severity::Ignore, source: None, count: 1 }
+                ReplElement::Output { id: next_repl_id(), session_id: "swift".into(), value: format!("[Route] stop[{i}] = 0x{i:08x}\n"), severity: Severity::Ignore, source: None, count: 1 }
             }
         }).collect();
         wb.open_debug_console(true, window, cx);

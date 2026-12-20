@@ -22,6 +22,7 @@ use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
 mod lldb;
+pub(super) use lldb::TOOLBAR as LLDB_TOOLBAR;
 mod repl_suggest;
 
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
@@ -581,7 +582,7 @@ impl Workbench {
         let console = div().flex_1().min_w_0().min_h_0().flex().flex_col().track_focus(&self.debug_console.focus);
         let console = if let Some(lldb) = &lldb {
             let code = div().flex_1().min_w_0().min_h_0().flex().flex_col()
-                .font_family(self.global_editor_font(window).family).text_size(px(font_size)).line_height(px(19.))
+                .font_family(self.global_editor_font(window).family).font_features(self.global_editor_font_features()).text_size(px(font_size)).line_height(px(19.))
                 .child(tree).child(self.lldb_input(lldb, window, cx));
             console.child(self.lldb_header(lldb, cx)).child(code)
         } else {

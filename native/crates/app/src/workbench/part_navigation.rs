@@ -110,7 +110,7 @@ impl Workbench {
             });
         }
         // The other bars are views' title actions, named by their view.
-        if let Some(view) = bar.or_else(|| self.focused_movable_view(window)) {
+        if let Some(view) = bar.filter(|id| *id != super::debug_console::LLDB_TOOLBAR).or_else(|| self.focused_movable_view(window)) {
             return Some(match self.container_location(self.view_container(&self.movable_view(view)?)) {
                 Part::SideBar => FocusPart::SideBar,
                 Part::AuxiliaryBar => FocusPart::AuxiliaryBar,

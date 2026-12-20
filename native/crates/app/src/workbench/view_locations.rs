@@ -576,7 +576,10 @@ impl Workbench {
             Some(super::output_view::OUTPUT_VIEW_ID)
         } else if self.terminal_view.focus.is_focused(window) {
             Some(super::terminal_view::TERMINAL_VIEW_ID)
-        } else if self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window) {
+        } else if self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window)
+            || self.debug_console.find.focus.is_focused(window) || self.debug_console.filter_focus.is_focused(window)
+            || self.focused_action_bar(window) == Some(super::debug_console::LLDB_TOOLBAR)
+        {
             Some(super::debug_console::DEBUG_PANEL_ID)
         } else {
             None

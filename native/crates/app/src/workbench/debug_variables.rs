@@ -72,9 +72,8 @@ fn matches(variable: &Variable, query: &str) -> bool {
 impl Workbench {
     pub(super) fn xcode_session(&self) -> bool {
         let Some(session) = self.debug.focused_session() else { return false };
-        matches!(session.configuration["type"].as_str(), Some("lldb-dap" | "sweetpad-lldb" | "rscode-xcode"))
+        self.lldb_session(session)
             && (session.unresolved_configuration["type"] == "rscode-xcode" || self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true)))
-            && self.islands_design()
     }
 
     pub(super) fn xcode_split(&self) -> bool {
@@ -311,6 +310,7 @@ impl Viewport {
 
 pub(super) struct VariableStyle {
     pub family: &'static str,
+    pub features: gpui::FontFeatures,
     selection: Option<Rgba>,
     foreground: Rgba,
     muted: Rgba,
@@ -320,7 +320,7 @@ pub(super) struct VariableStyle {
 
 // LLDB's Swift and Objective-C formatters often render the same type with and without its
 // module, or return an untyped expression. Never try to parse an entire large string as a number.
-fn variable_symbol(variable: &Variable) -> &'static str {
+pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     let value = variable.value.as_str();
     if variable.error {
         return "error";
@@ -402,8 +402,9 @@ fn variable_summary(variable: &Variable) -> String {
 
 impl Workbench {
     pub(super) fn variable_style(&self, window: &Window, focused: bool) -> Option<VariableStyle> {
-        self.xcode_session().then(|| VariableStyle {
+        self.debug.focused_session().is_some_and(|session| self.lldb_session(session)).then(|| VariableStyle {
             family: self.global_editor_font(window).family,
+            features: self.global_editor_font_features(),
             selection: self.theme.color(if focused { "list.activeSelectionForeground" } else { "list.inactiveSelectionForeground" }),
             foreground: self.foreground_or("foreground"),
             muted: self.foreground_or("descriptionForeground"),
@@ -481,7 +482,7 @@ impl Workbench {
             .when(self.debug_view.hovered_row.as_deref() == Some(key), |label| {
                 label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable)), HoverOptions::mouse()))
             });
-        div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).text_size(px(12.))
+        div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.))
             .child(self.icon(symbol, 15., 14., icon)).child(result).children(lazy_button)
     }
 

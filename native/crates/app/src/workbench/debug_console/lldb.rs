@@ -14,7 +14,7 @@ use syntax::{Kind, Source};
 
 mod syntax;
 
-const TOOLBAR: &str = "lldb-toolbar";
+pub(in crate::workbench) const TOOLBAR: &str = "lldb-toolbar";
 const INSERTIONS: &[(&str, &str)] = &[
     ("po ", "Print Object Description"),
     ("p ", "Print Expression"),

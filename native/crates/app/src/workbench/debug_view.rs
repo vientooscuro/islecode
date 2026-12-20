@@ -1154,7 +1154,7 @@ impl Workbench {
                     .mr(px(4.))
                     .px(px(4.))
                     .flex()
-                    .when_some(style, |field, style| field.rounded(px(6.)).px(px(6.)).font_family(style.family).text_size(px(12.)))
+                    .when_some(style, |field, style| field.rounded(px(6.)).px(px(6.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.)))
                     .bg(self.color("input.background"))
                     .border_1()
                     .border_color(border)
