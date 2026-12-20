@@ -215,6 +215,7 @@ function addObject(doc, parentId, kind, at = {}) {
 		edits.push(...embedded.edits);
 	}
 	const spec = make(kind, id, position, nextId, options);
+	if (kind === 'textView' && doc.platform === 'tvos') spec.attrs.unshift(['editable', 'NO']);
 	if (parent.tag === 'stackView') spec.attrs = spec.attrs.filter(([name]) => name !== 'fixedFrame');
 	return { edits: [...edits, ...insertSubview(doc, parent, spec)], id };
 }

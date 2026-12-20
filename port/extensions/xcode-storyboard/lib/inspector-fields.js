@@ -308,7 +308,12 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
 		if (tag === 'label') sections[0] = { ...sections[0], fields: labelFields(entry.el, sections[0].fields, doc.platform === 'tvos') };
 		// Keep the excluded keys declared so an existing iOS attribute cannot reappear as an extra tvOS field.
-		if (doc.platform === 'tvos') sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.iosOnly) }));
+		if (doc.platform === 'tvos') {
+			// IB interprets a missing editable flag as YES even on tvOS. Keep the field until it can be turned off.
+			const readOnly = tag === 'textView' && attr(entry.el, 'editable') === 'NO';
+			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field =>
+				!field.iosOnly && !(readOnly && field.id === 'editable')) }));
+		}
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 		const actual = additionalFields(doc, entry, declared, appearanceKey);
 		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });

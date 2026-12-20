@@ -824,6 +824,9 @@ function setField(doc, entry, fieldId, value) {
 	}
 	if (field.id === 'autoshrink' || field.limitMode) return editAutoshrink(doc, entry.el, field, coerce(field, value));
 	if (field.id === 'passwordRules') return editPasswordRules(doc, holderOf(entry.el, field), coerce(field, value), addChild);
+	if (doc.platform === 'tvos' && entry.tag === 'textView' && field.id === 'editable' && value === true) {
+		throw new Error('Text views must be read-only on tvOS.');
+	}
 	if (unchanged(value, readField(doc, entry, field))) return [];
 	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
 	checkRelated(doc, entry, field, value, coerced);
