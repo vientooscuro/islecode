@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
 import { brokenConnections, openDocument, segues } from '../lib/model.js';
+import { setField } from '../lib/props.js';
 import { applyEdits, attr } from '../lib/xml.js';
-import { addObject, addScene, kindsFor, KINDS, SCENE_KINDS, GESTURE_KINDS } from '../lib/structure.js';
+import { addObject, addScene, changeTableMode, kindsFor, KINDS, SCENE_KINDS, GESTURE_KINDS } from '../lib/structure.js';
 import { newStoryboard, newXib } from '../lib/templates.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
 
@@ -45,6 +46,15 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	}
 	for (const kind of kindsFor(openDocument(text), home)) add(home, kind);
 	add(scenes.get('tableViewController')!, 'refreshControl');
+	const rootTable = openDocument(text).objects.get(scenes.get('tableViewController')!).children.find(kid => kid.tag === 'tableView').id;
+	text = applyEdits(text, changeTableMode(openDocument(text), rootTable, 'static').edits);
+	const section = add(rootTable, 'tableViewSection');
+	const staticRow = add(section, 'tableViewCell');
+	const rowLabel = add(staticRow, 'label');
+	for (const [field, title] of [['headerTitle', 'Tasks'], ['footerTitle', 'All Tasks']]) {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(section), field, title));
+	}
 	add(add(ids.get('tableView')!, 'tableViewCell'), 'label');
 	const gridCell = add(ids.get('collectionView')!, 'collectionViewCell');
 	const cellLabel = add(gridCell, 'label');
@@ -62,6 +72,11 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	expect(doc.initialViewController).toBe(home);
 	for (const [tag, id] of [...ids, ...scenes]) expect(doc.objects.get(id)?.tag, tag).toBe(tag);
 	expect(doc.objects.get(cellLabel)?.parent.id).toBe(gridCell);
+	expect(attr(doc.objects.get(rootTable).el, 'dataMode')).toBe('static');
+	expect(attr(doc.objects.get(section).el, 'headerTitle')).toBe('Tasks');
+	expect(attr(doc.objects.get(section).el, 'footerTitle')).toBe('All Tasks');
+	expect(doc.objects.get(staticRow).parent.id).toBe(section);
+	expect(doc.objects.get(rowLabel).parent.parent.id).toBe(staticRow);
 	expect(doc.objects.get(command)?.parent.tag).toBe('menu');
 	expect(segues(doc).filter(link => link.connection.kind === 'relationship')).toHaveLength(3);
 	expect(segues(doc).filter(link => link.connection.segueKind === 'embed')).toHaveLength(1);
@@ -72,6 +87,25 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 		const list = controller!.children.find(view => attr(view.el, 'key') === 'view')!;
 		expect(list.connections.map(link => link.property).sort()).toEqual(['dataSource', 'delegate']);
 	}
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool can rewrite a static table and reopen its original rows as reusable prototypes', async () => {
+	const table = 'Tbl-01-jkl';
+	const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	let text = applyEdits(source, changeTableMode(openDocument(source), table, 'static').edits);
+	const section = addObject(openDocument(text), table, 'tableViewSection');
+	text = applyEdits(text, section.edits);
+	const row = addObject(openDocument(text), section.id, 'tableViewCell');
+	text = applyEdits(text, row.edits);
+	const staticDoc = await roundTrip('storyboard', text);
+	expect(staticDoc.objects.get(row.id).parent.id).toBe(section.id);
+	const back = applyEdits(staticDoc.text, changeTableMode(staticDoc, table, 'prototypes').edits);
+	const prototypes = await roundTrip('storyboard', back);
+	expect(attr(prototypes.objects.get(table).el, 'dataMode')).toBe('prototypes');
+	expect(prototypes.objects.get(table).children.map(entry => entry.id)).toEqual(['Cel-01-pqr', row.id]);
+	expect(attr(prototypes.objects.get(row.id).el, 'reuseIdentifier')).toBe('Cell2');
+	expect(prototypes.objects.get('Cl1-01-mno').parent.parent.id).toBe('Cel-01-pqr');
+	expect(prototypes.objects.get(table).connections.map(link => link.destination)).toEqual(['Det-a1-vc2', 'Det-a1-vc2']);
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool reopens XIB library controls without storyboard-only prototypes and scenes', async () => {

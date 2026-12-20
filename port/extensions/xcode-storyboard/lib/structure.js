@@ -6,6 +6,7 @@ const { newId, ibNumber, rectAttrs } = require('./format');
 const { frameOf, openDocument } = require('./model');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
+const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -91,12 +92,14 @@ function kindsFor(doc, id) {
 	if (doc.launchScreen) return result;
 	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...GESTURE_KINDS);
 	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
-		if (doc.kind === 'storyboard' && (attr(entry.el, 'dataMode') ?? 'prototypes') === 'prototypes') {
+		if (prototypeHost(doc, entry)) {
 			result.push(entry.tag === 'tableView' ? 'tableViewCell' : 'collectionViewCell');
 		}
+		if (staticHost(doc, entry)) result.push('tableViewSection');
 		const controller = tableController(entry);
 		if (controller && !child(controller.el, 'refreshControl')) result.push('refreshControl');
 	}
+	if (entry.tag === 'tableViewSection' && staticHost(doc, entry)) result.push('tableViewCell');
 	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');
 	if (entry.tag === 'toolbar') result.push('barButtonItem');
 	// Controller-owned bars get their items from the child controllers instead of an <items> list.
@@ -118,13 +121,19 @@ function insertGesture(doc, entry, kind, id, nextId) {
 }
 
 function insertCell(doc, entry, kind, id, nextId) {
+	if (entry.tag === 'tableViewSection') {
+		const spec = cellSpec(kind, id, nextId, undefined, frameOf(entry.parent.el)?.width || 320);
+		return insertIn(doc, entry.el, 'cells', spec);
+	}
 	const table = kind === 'tableViewCell';
 	const prefix = table ? 'Cell' : 'Item';
 	const used = new Set(entry.children.map(kid => attr(kid.el, 'reuseIdentifier')));
 	let identifier = prefix;
 	for (let n = 2; used.has(identifier); n++) identifier = prefix + n;
 	const spec = cellSpec(kind, id, nextId, identifier, frameOf(entry.el)?.width || 320);
-	return insertIn(doc, entry.el, table ? 'prototypes' : 'cells', spec);
+	const edits = insertIn(doc, entry.el, table ? 'prototypes' : 'cells', spec);
+	if (attr(entry.el, 'dataMode') === undefined) edits.push(...xml.setAttr(doc.xml, entry.el, 'dataMode', 'prototypes'));
+	return edits;
 }
 
 function insertAccessory(doc, entry, kind, id, nextId) {
@@ -156,6 +165,7 @@ function addObject(doc, parentId, kind, at = {}) {
 	const id = nextId();
 	if (GESTURE_KINDS.includes(kind)) return { edits: insertGesture(doc, entry, kind, id, nextId), id };
 	if (ACCESSORIES.includes(kind)) return { edits: insertAccessory(doc, entry, kind, id, nextId), id };
+	if (kind === 'tableViewSection') return { edits: insertIn(doc, entry.el, 'sections', { name: kind, attrs: [['id', id]] }), id };
 	if (kind === 'tableViewCell' || kind === 'collectionViewCell') return { edits: insertCell(doc, entry, kind, id, nextId), id };
 	if (kind === 'refreshControl') {
 		const frame = { x: 0, y: -60, width: frameOf(entry.el)?.width || 320, height: 60 };
@@ -231,7 +241,8 @@ function removeMany(doc, elements) {
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
-	if (entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag)) {
+	if (entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
+		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
 		throw new Error('This object cannot be deleted here.');
 	}
 	const gone = idsUnder(target);
@@ -329,15 +340,17 @@ function duplicate(doc, id) {
 
 /** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
 function reorder(doc, id, direction) {
-	const entry = viewEntry(doc, id);
+	const selected = doc.objects.get(id);
+	const tableItem = canReorderTableItem(doc, selected);
+	const entry = tableItem ? selected : viewEntry(doc, id);
 	const holder = entry.el.parent;
-	if (holder.name !== 'subviews') {
-		throw new Error('Only a subview can change its order.');
+	if (!tableItem && holder.name !== 'subviews') {
+		throw new Error('Only sibling views, rows or sections can change order.');
 	}
 	const siblings = xml.elements(holder);
 	const index = siblings.indexOf(entry.el);
 	const target = { forward: index + 1, backward: index - 1, front: siblings.length - 1, back: 0 }[direction];
-	if (target === undefined) {
+	if (!Number.isInteger(target)) {
 		throw new Error('Unknown order.');
 	}
 	if (target < 0 || target >= siblings.length || target === index) {
@@ -588,4 +601,4 @@ function addConstraint(doc, spec) {
 	return { edits };
 }
 
-module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };
+module.exports = { addObject, deleteObject, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };

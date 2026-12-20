@@ -127,6 +127,8 @@ const KIND_OF = (el, parent) => {
 		return 'guide';
 	}
 	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command'].includes(el.name)) return 'item';
+	if (el.name === 'tableViewSection') return 'object';
+	if (el.name === 'tableViewCell' && parent?.tag === 'tableViewSection') return 'view';
 	if (['navigationBar', 'tabBar', 'toolbar'].includes(el.name)) return 'view';
 	if (el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
 	return frameOf(el) || attr(el, 'key') === 'view' || parent?.kind === 'view' ? 'view' : 'object';
@@ -160,7 +162,7 @@ function register(doc, el, parent, scene) {
 					}
 					current.connections.push(item);
 				}
-			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children')) {
+			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children') || (current.tag === 'tableView' && kid.name === 'sections')) {
 				for (const sub of elements(kid)) {
 					const made = makeEntry(doc, sub, current, scene);
 					current.children.push(made);

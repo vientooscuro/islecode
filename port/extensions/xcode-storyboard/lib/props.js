@@ -537,7 +537,7 @@ function editsFor(doc, entry, field, coerced) {
 
 function checkRelated(doc, entry, field, value, coerced) {
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
-	if (field.id === 'reuseIdentifier' && ['prototypes', 'cells'].includes(entry.el.parent?.name)) {
+	if (field.id === 'reuseIdentifier' && (entry.el.parent?.name === 'prototypes' || (entry.el.parent?.name === 'cells' && entry.parent?.tag === 'collectionView'))) {
 		if (!value.trim()) throw new Error('A prototype must have a reuse identifier.');
 		if (entry.parent?.children.some(sibling => sibling !== entry && sibling.tag === entry.tag && attr(sibling.el, 'reuseIdentifier') === value)) {
 			throw new Error('Another prototype already has this reuse identifier.');

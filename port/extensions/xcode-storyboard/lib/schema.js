@@ -384,6 +384,9 @@ const CLASSES = {
 			f('sectionInset', 'Section Insets', 'insets', { key: 'sectionInset', tag: 'inset' }),
 		] },
 	] },
+	tableViewSection: { label: 'Table View Section', uikit: 'Table View Section', identity: [str('userLabel', 'Label')], sections: [
+		{ section: 'Section', fields: [str('headerTitle', 'Header'), str('footerTitle', 'Footer')] },
+	] },
 	tableViewCell: { label: 'Table View Cell', uikit: 'UITableViewCell', identity: [...IDENTITY_VIEW], sections: [
 		{ section: 'Table View Cell', fields: [
 			str('reuseIdentifier', 'Identifier'),
