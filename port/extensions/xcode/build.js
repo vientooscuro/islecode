@@ -1,7 +1,6 @@
 'use strict';
 const vscode = require('vscode');
 const ui = require('./ui');
-const exec = require('./lib/exec');
 const diagnostics = require('./lib/diagnostics');
 const { selectionArgs, report, destinationLabel, destinationSDK } = require('./lib/xcodebuild');
 const { isMac } = require('./lib/selection');
@@ -64,7 +63,7 @@ async function perform(env, action) {
 		const args = [...selectionArgs(target, extra), ...extra, ...flags, action];
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);
-		const result = await ui.waitForBuilds(env, options => current() ? exec.run(ui.tool('xcodebuild'), args, options) : { code: null, aborted: true }, {
+		const result = await ui.waitForBuilds(env, options => ui.runBuild(env, args, options, current), {
 			cwd: root, signal, env: environment, onStdout: log, onStderr: log, report: report(action, target),
 		});
 		if (result.aborted || signal.aborted || !current()) return;

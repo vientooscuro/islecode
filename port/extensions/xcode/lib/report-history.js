@@ -1,10 +1,11 @@
 'use strict';
 const path = require('node:path');
 const { createLog, text } = require('./report-log');
+const { initial, measurement, stepPhase } = require('./build-progress');
 
 const ACTIONS = new Map([
 	['build', 'Build'], ['run', 'Run'], ['test', 'Test'], ['clean', 'Clean'],
-	['resolve', 'Resolve Packages'], ['build-for-testing', 'Build for Testing'],
+	['resolve', 'Resolve Packages'], ['build-for-testing', 'Build for Testing'], ['archive', 'Archive'],
 ]);
 const LIMIT = 20;
 const inactive = { line() {}, diagnostic() {}, finish() {} };
@@ -28,23 +29,56 @@ function createHistory({ workspace, changed, cancelFor }) {
 			id: ++nextId, action, project, scheme: text(meta.scheme, 96), configuration: text(meta.configuration, 64),
 			destination: text(meta.destination, 80), started: Date.now(), status: 'running', delegated: !options,
 		};
-		const log = createLog({ roots: scope.roots, cwd: options?.cwd ?? scope.root ?? scope.roots[0], project });
-		const entry = { info, log, cancel: meta.cancel ?? cancelFor?.(options?.signal) };
+		const log = createLog({ roots: scope.roots, cwd: options?.cwd ?? scope.root ?? scope.roots[0], project, onStep });
+		const entry = { info, log, progress: initial(action), cancel: meta.cancel ?? cancelFor?.(options?.signal) };
 		entries.unshift(entry);
 		if (entries.length > LIMIT) entries.pop();
 		changed(entry, 'started');
 		const active = () => info.status === 'running' && entries.includes(entry);
+		function onStep(event) {
+			const phase = stepPhase(event);
+			if (!entry.progress || !phase || phase === entry.progress.phase || action === 'Clean') return;
+			entry.progress = phase === 'Running Tests' ? { phase } : { ...entry.progress, phase };
+			changed(entry, 'progress');
+		}
+		function progress(value) {
+			if (!active() || !entry.progress || entry.progress.phase === 'Running Tests') return;
+			const amount = measurement(value);
+			if (!amount) return;
+			entry.progress = { phase: entry.progress.phase, ...amount };
+			changed(entry, 'progress');
+		}
 		const receive = append => value => {
 			if (!active()) return;
 			const row = append(value);
 			if (row) changed(entry, row.severity ? 'issue' : 'step');
 		};
+		const appendLine = receive(log.append);
 		return {
-			line: receive(log.append),
+			line(value) {
+				if (typeof value === 'string' && value.startsWith('Building ')) {
+					const match = /^Building (\d{1,9}) of (\d{1,9}) tasks$/.exec(value);
+					if (match) return progress({ completed: Number(match[1]), total: Number(match[2]) });
+				}
+				appendLine(value);
+			},
+			progress,
+			// A delegated launch can keep its terminal open for the lifetime of the app.
+			buildEnded() {
+				if (!active()) return;
+				entry.progress = undefined;
+				changed(entry, 'built');
+			},
 			diagnostic: receive(log.diagnostic),
+			waiting() {
+				if (!active()) return;
+				entry.progress = { phase: 'Waiting for Build Lock' };
+				changed(entry, 'progress');
+			},
 			retry() {
 				if (!active()) return;
 				log.retry();
+				entry.progress = initial(action);
 				changed(entry, 'retry');
 			},
 			finish({ code, aborted } = {}) {
@@ -66,8 +100,8 @@ function createHistory({ workspace, changed, cancelFor }) {
 		};
 		try {
 			const result = await execute({
-				...options, onStdout: listen(options.onStdout), onStderr: listen(options.onStderr),
-			}, session.retry);
+				...options, onStdout: listen(options.onStdout), onStderr: listen(options.onStderr), onBuildProgress: session.progress,
+			}, session.retry, session.waiting);
 			session.finish({ code: result?.code, aborted: result?.aborted || options.signal?.aborted });
 			return result;
 		} catch (error) {

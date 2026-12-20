@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/build/sweetpad-destination.js', 'port/tools/build/sweetpad-reports.js', 'port/tools/build/sweetpad-progress.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -68,7 +68,7 @@ const lookup = [
 // What it writes to bsp.json for the build server, and its test controller.
 const config = 'function jd(e){return{workspacePath:e.workspacePath,projectPath:Md(e.workspacePath,e.xcworkspace),developerDir:e.developerDir,scheme:e.scheme,configuration:e.configuration,destinationPlatform:e.destinationPlatform,derivedDataPath:e.derivedDataPath,logPath:Id(e.workspacePath),buildArgs:e.buildArgs}}\n';
 const manager = 'var Tw=class{controller;constructor(e){this.controller=f.tests.createTestController(`sweetpad`,`SweetPad`)}};\n';
-const build = 'var Build=class{async buildApp(e,t){let n=0,r=0,i=wp({workspaceRoot:t.workspaceRoot}),a=V(`build.arch`);let m=e;try{await e.execute()}finally{m.flush()}await Jp()}async cleanCommand(){}};\n';
+const build = 'var Build=class{async buildApp(e,t){let n=0,r=0,i=wp({workspaceRoot:t.workspaceRoot}),a=V(`build.arch`);let m=this.diagnostics.beginBuild({});try{await e.execute({command:`xcodebuild`,args:[`-scheme`,t.scheme]})}finally{m.flush()}await Jp()}async cleanCommand(){}};\n';
 const destination = 'var Status=class{constructor(f){this.item=f.window.createStatusBarItem(`sweetpad.destinations.statusBar`,f.StatusBarAlignment.Left,0)}};\n';
 const scheme = 'var Scheme=class{constructor(f,m){this.buildManager=m,this.item=f.window.createStatusBarItem(`sweetpad.build.statusBar`,f.StatusBarAlignment.Left,0)}};\n';
 const rest = config + manager + build + destination + scheme;
@@ -218,7 +218,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
 	}
 	const out = join(known.out, 'sweetpad.sweetpad/out');
-	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js']) {
+	for (const helper of ['sweetpad-index.js', 'sweetpad-build.js', 'sweetpad-tests.js', 'sweetpad-destination.js', 'sweetpad-reports.js', 'sweetpad-progress.js']) {
 		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 	}
 	const helpers: Record<string, unknown> = {
@@ -244,6 +244,7 @@ test("SweetPad's build server gets its own derived data folder and its test cont
 		['sweetpad-build.js', config + manager + build.replace('flush', 'finish')],
 		['sweetpad-destination.js', rest.replace('sweetpad.destinations.statusBar', 'other')],
 		['sweetpad-destination.js', rest + destination.replace('Status=', 'Other=')],
+		['sweetpad-progress.js', rest.replace('e.execute(', 'e.executeOther(')],
 		['sweetpad-reports.js', rest.replace('sweetpad.build.statusBar', 'elsewhere')],
 		['sweetpad-tests.js', config + build + destination + scheme + manager.replace('`SweetPad`', '`Tests`')],
 		['sweetpad-tests.js', rest + manager.replace('Tw', 'Tx')],
@@ -277,11 +278,16 @@ test('SweetPad syncs the index before the restart only on build success', async 
 	try {
 		expect(fetch('darwin-arm64').exitCode).toBe(0);
 		const events: unknown[] = [];
-		const load = (name: string) => name === 'vscode' ? { workspace: { isTrusted: true } } : (...args: unknown[]) => events.push([name, ...args]);
+		const load = (name: string) => {
+			if (name === 'vscode') return { workspace: { isTrusted: true } };
+			if (name === './sweetpad-progress.js') return require(name);
+			return (...args: unknown[]) => events.push([name, ...args]);
+		};
 		const code = readFileSync(join(out, 'sweetpad.sweetpad/out/extension.js'), 'utf8');
 		const Build = new Function('require', 'wp', 'V', 'Jp', `${code};return Build`).call({}, load, () => '/dd', () => undefined, () => events.push('restart'));
 		const instance = new Build();
-		const task = { execute() {}, flush: () => events.push('flush') };
+		instance.diagnostics = { beginBuild: () => ({ flush: () => events.push('flush') }) };
+		const task = { execute() {} };
 		const options = { workspaceRoot: '/project', shouldClean: true };
 		await instance.buildApp(task, options);
 		expect(events.splice(0)).toEqual(['flush', ['./sweetpad-build.js', options, '/dd', true], 'restart']);

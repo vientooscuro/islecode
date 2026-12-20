@@ -21,7 +21,7 @@ const wait = (ms, signal) => new Promise(resolve => {
  * Runs `run(options)` (exec.run's shape) again while it fails on a locked build database. `onWait` is told once,
  * `beforeRetry` clears what the failed attempt left behind.
  */
-async function runWhenUnlocked(run, options = {}, { delayMs = 2000, limitMs = 10 * 60_000, onWait, beforeRetry } = {}) {
+async function runWhenUnlocked(run, options = {}, { delayMs = 2000, limitMs = 10 * 60_000, onWait, onBlocked, beforeRetry } = {}) {
 	const end = Date.now() + limitMs;
 	for (let first = true; ; first = false) {
 		let locked = false;
@@ -36,6 +36,7 @@ async function runWhenUnlocked(run, options = {}, { delayMs = 2000, limitMs = 10
 		if (first) {
 			onWait?.();
 		}
+		onBlocked?.();
 		await wait(delayMs, options.signal);
 		if (options.signal?.aborted) {
 			return { ...result, aborted: true };

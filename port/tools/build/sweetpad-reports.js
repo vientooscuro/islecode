@@ -7,7 +7,7 @@ const actions = new Map([['build', 'build'], ['clean', 'clean'], ['test', 'test'
 module.exports = (vscode, manager) => {
 	const extension = vscode.extensions.getExtension('rscode.xcode');
 	if (!extension || !vscode.workspace.isTrusted) return;
-	let api, disposed = false, subscription;
+	let api, disposed = false, subscription, stopProgress;
 	const pending = [];
 	const start = ({ command, scheme, configuration }) => {
 		const action = actions.get(command);
@@ -53,6 +53,13 @@ module.exports = (vscode, manager) => {
 				await vscode.commands.executeCommand('swift.restartLSPServer');
 			}
 		});
+		stopProgress = require('./sweetpad-progress.js').observe(manager, scheme => {
+			if (!vscode.workspace.isTrusted || disposed) return;
+			const jobs = pending.filter(job => job.scheme === scheme);
+			if (jobs.length !== 1) return;
+			const [job] = jobs;
+			return { trace: job.trace, current: () => !disposed && vscode.workspace.isTrusted && pending.includes(job) };
+		});
 		manager.on('buildSessionStarted', start);
 		manager.on('buildLogLine', line);
 		manager.on('buildSessionEnded', end);
@@ -61,6 +68,7 @@ module.exports = (vscode, manager) => {
 		dispose() {
 			disposed = true;
 			subscription?.dispose();
+			stopProgress?.();
 			manager.off('buildSessionStarted', start);
 			manager.off('buildLogLine', line);
 			manager.off('buildSessionEnded', end);

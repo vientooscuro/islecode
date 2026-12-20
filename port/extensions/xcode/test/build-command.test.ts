@@ -112,6 +112,24 @@ test('an untrusted project or a project replaced during selection never starts a
 	expect(journal).toEqual([]);
 });
 
+test('the selected project and trust are checked again after build progress setup', async () => {
+	const initial = env.container;
+	const start = () => ui.runBuild(env, ['build'], { onBuildProgress() {} });
+	try {
+		const replaced = start();
+		env.container = { ...initial, path: '/w/Other.xcodeproj' };
+		expect(await replaced).toMatchObject({ aborted: true });
+		env.container = initial;
+		const untrusted = start();
+		state.trusted = false;
+		expect(await untrusted).toMatchObject({ aborted: true });
+		expect(calls).toEqual([]);
+	} finally {
+		env.container = initial;
+		state.trusted = true;
+	}
+});
+
 test('archive exports and external runner streams cannot accidentally appear as builds', async () => {
 	await ui.runner(env).stream('xcodebuild', ['-exportArchive', '-archivePath', '/w/App.xcarchive'], { cwd: '/w' });
 	await require('../api').create(env).runner().stream('xcodebuild', ['build'], { cwd: '/w' });

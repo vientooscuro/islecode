@@ -192,6 +192,9 @@ share_destination() {
   patch_sweetpad "$1" "$2" sweetpad-destination.js \
     "this\.item=($device)" \
     'this.item=require(`./sweetpad-destination.js`)(\2,\1,this.destinationsManager)'
+  patch_sweetpad "$1" "$2" sweetpad-progress.js \
+    "(this\.diagnostics\.beginBuild\([^;]*\);try\{await )($name)\.execute\(\{command:" \
+    '\1require(`./sweetpad-progress.js`)(this,\2,{command:'
   patch_sweetpad "$1" "$2" sweetpad-reports.js \
     "this\.item=(($name)\.window\.createStatusBarItem\(\`sweetpad\.build\.statusBar\`,$name\.StatusBarAlignment\.Left,0\))" \
     'this.item=require(`./sweetpad-destination.js`).scheme(\2,\1,this.buildManager,require(`./sweetpad-reports.js`))'

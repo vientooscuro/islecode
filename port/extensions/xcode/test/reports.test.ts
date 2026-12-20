@@ -54,6 +54,108 @@ function open() {
 	return panel;
 }
 
+const buildTitle = () => state.contextKeys.get('rscode.xcode.buildProgress');
+
+test('build title follows real counters, preserves the current phase and drops pending updates on cancellation', async () => {
+	const done = Promise.withResolvers<any>();
+	let launch: any;
+	const job = require('../ui').waitForBuilds(env, (options: any) => {
+		launch = options;
+		return done.promise;
+	}, { report: { action: 'build', scheme: 'Signal', configuration: 'Debug' } });
+	expect(buildTitle()).toEqual({ id: 1, action: 'Build', scheme: 'Signal', phase: 'Pre-planning' });
+	launch.onStdout("CompileC /out/Station.o /src/Station.m normal arm64 objective-c (in target 'Library' from project 'Demo')");
+	for (let i = 1; i <= 34; i++) launch.onBuildProgress({ completed: i, total: 48, percent: 69.8 });
+	expect(buildTitle().completed).toBeUndefined();
+	await Bun.sleep(150);
+	expect(buildTitle()).toEqual({ id: 1, action: 'Build', scheme: 'Signal', phase: 'Compiling Objective-C', completed: 34, total: 48, percent: 69.8 });
+	launch.onStdout('SwiftCompile normal arm64 Compiling /src/Private.swift');
+	launch.onStdout('SwiftDriverJobDiscovery normal arm64 Compiling Private.swift');
+	launch.onBuildProgress({ completed: 45, total: 80, percent: 56, ignored: 'private' });
+	launch.onStderr('warning: output must stay out of the title');
+	await Bun.sleep(150);
+	expect(buildTitle()).toEqual({ id: 1, action: 'Build', scheme: 'Signal', phase: 'Compiling Swift', completed: 45, total: 80, percent: 56 });
+	launch.onStdout('Ld /out/Signal');
+	done.resolve({ aborted: true });
+	await job;
+	expect(buildTitle()).toBeUndefined();
+	launch.onBuildProgress({ completed: 80, total: 80 });
+	await Bun.sleep(150);
+	expect(buildTitle()).toBeUndefined();
+});
+
+test('build title restores an overlapping build, resets on retry and ignores obsolete workspace events', async () => {
+	const trace = env.reports.start({ action: 'run', scheme: 'App' });
+	trace.line('Building 12 of 2182 tasks');
+	trace.line('Compiling View.swift');
+	const newer = env.reports.start({ action: 'archive', scheme: 'Store' });
+	expect(buildTitle()).toEqual({ id: 2, action: 'Archive', scheme: 'Store', phase: 'Pre-planning' });
+	newer.finish({ code: 1 });
+	expect(buildTitle()).toEqual({ id: 1, action: 'Run', scheme: 'App', phase: 'Compiling Swift', completed: 12, total: 2182 });
+	trace.retry();
+	expect(buildTitle()).toEqual({ id: 1, action: 'Run', scheme: 'App', phase: 'Pre-planning' });
+	trace.line('CodeSign /tmp/Product.app');
+	env.container = undefined;
+	env.refreshReports();
+	trace.line('Compiling View.swift');
+	trace.finish({ code: 0 });
+	await Bun.sleep(150);
+	expect(buildTitle()).toBeUndefined();
+});
+
+test('build title still changes phase past the report limit and releases the build count during tests', async () => {
+	const trace = env.reports.start({ action: 'test', scheme: 'Mobile' });
+	for (let i = 0; i < 2020; i++) trace.line('CompileC /a.o /a.mm');
+	trace.line('Building 54 of 56 tasks');
+	trace.line('Ld /out/Mobile');
+	await Bun.sleep(150);
+	expect(buildTitle()).toMatchObject({ phase: 'Linking', completed: 54, total: 56 });
+	trace.line('Testing started');
+	await Bun.sleep(150);
+	expect(buildTitle()).toEqual({ id: 1, action: 'Test', scheme: 'Mobile', phase: 'Running Tests' });
+	trace.finish({ code: 0 });
+	expect(buildTitle()).toBeUndefined();
+});
+
+test('a locked database clears stale task counts while waiting and cancellation clears the title', async () => {
+	const controller = new AbortController();
+	const started = Promise.withResolvers<void>();
+	env.output = { appendLine() { started.resolve(); } };
+	const job = require('../ui').waitForBuilds(env, async (options: any) => {
+		options.onBuildProgress({ completed: 8, total: 42 });
+		options.onStderr('error: build database failed: database is locked');
+		return { code: 1 };
+	}, { report: { action: 'build', scheme: 'Signal' }, signal: controller.signal });
+	try {
+		await started.promise;
+		await Bun.sleep(150);
+		expect(buildTitle()).toEqual({ id: 1, action: 'Build', scheme: 'Signal', phase: 'Waiting for Build Lock' });
+	} finally {
+		controller.abort();
+	}
+	expect(await job).toMatchObject({ aborted: true });
+	expect(buildTitle()).toBeUndefined();
+});
+
+test('the delegated build title ends when the build finishes even if the launched app still owns its terminal', async () => {
+	const api = require('../api').create(env);
+	const job = api.beginSweetPadBuild({ action: 'run', scheme: 'App' });
+	expect(buildTitle()).toMatchObject({ action: 'Run', phase: 'Pre-planning' });
+	const custom = { SWBBUILDSERVICE_PATH: '/tools/service' };
+	await job.withBuildProgress('xcodebuild', (name: keyof typeof custom) => custom[name], (extra: any) => {
+		expect(extra).toEqual({});
+		job.line('Compiling Detail.swift');
+		job.progress({ completed: 12, total: 24, percent: 45.25 });
+	});
+	expect(buildTitle()).toBeUndefined();
+	job.line('Linking App');
+	job.progress({ completed: 24, total: 24 });
+	await Bun.sleep(140);
+	expect(buildTitle()).toBeUndefined();
+	job.finish({ code: 0 });
+	expect(roots()[0].children[0].item.contextValue).toBe('xcodeReport.succeeded');
+});
+
 test('local history groups the newest runs first and only accepts IDs from the current workspace', async () => {
 	expect(roots().map((row: any) => row.item.command?.command)).toEqual([undefined, 'rscode.xcode.build', 'rscode.xcode.test']);
 	for (const [action, scheme] of [['build', 'App'], ['test', 'Tests'], ['resolve', 'App']]) {

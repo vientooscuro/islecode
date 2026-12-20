@@ -51,6 +51,79 @@ test('only SweetPad build lines reach their own task, including a real terminal 
 	expect(manager.listenerCount('buildLogLine')).toBe(0);
 });
 
+test('only the matching SweetPad build gets its counters with the original command and formatting pipeline', async () => {
+	const execute = require('./sweetpad-progress.js');
+	const manager = new EventEmitter();
+	const traces: string[] = [];
+	const activate = async () => ({
+		beginSweetPadBuild({ scheme }: any) {
+			return {
+				async withBuildProgress(file: string, read: any, run: any) {
+					expect(file).toBe('xcodebuild');
+					traces.push(scheme);
+					expect(read('DEVELOPER_DIR')).toBe('/Applications/Tools.app/Contents/Developer');
+					return run({ channel: scheme });
+				},
+				finish() {},
+			};
+		},
+	});
+	const workspace = { isTrusted: true };
+	const observer = observe({ extensions: { getExtension: () => ({ activate }) }, workspace, tasks: { taskExecutions: [] } }, manager);
+	await Promise.resolve();
+	const start = (scheme: string) => manager.emit('buildSessionStarted', { command: 'launch', scheme });
+	const original = { command: 'xcodebuild', args: ['-scheme', 'Signal', 'build'], env: { MODE: 'QA' }, pipes: [{ command: 'xcbeautify', args: [] }] };
+	const run = () => execute(manager, {
+		buildExecuteEnv: async () => ({ DEVELOPER_DIR: '/Applications/Tools.app/Contents/Developer', SHELL_ONLY: 'value' }),
+		execute: (options: any) => options,
+	}, original);
+	start('Beacon');
+	expect(await run()).toBe(original);
+	start('Signal');
+	expect(await run()).toEqual({ ...original, env: { MODE: 'QA', channel: 'Signal' } });
+	expect(original.env).toEqual({ MODE: 'QA' });
+	workspace.isTrusted = false;
+	expect(await run()).toBe(original);
+	workspace.isTrusted = true;
+	start('Signal');
+	expect(await run()).toBe(original);
+	observer.dispose();
+	expect(await run()).toBe(original);
+	expect(traces).toEqual(['Signal']);
+});
+
+test('cancelling while preparing progress cannot start a late terminal even after a replacement', async () => {
+	const execute = require('./sweetpad-progress.js');
+	const manager = new EventEmitter();
+	let calls = 0;
+	const terminal = { execute() { calls++; } };
+	const ready = Promise.withResolvers<void>();
+	const activate = async () => ({
+		beginSweetPadBuild: () => ({
+			finish() {},
+			async withBuildProgress(_file: string, _read: any, run: any) {
+				await ready.promise;
+				return run({});
+			},
+		}),
+	});
+	const monitor = observe({ extensions: { getExtension: () => ({ activate }) }, workspace: { isTrusted: true }, tasks: { taskExecutions: [] } }, manager);
+	await Promise.resolve();
+	const start = () => manager.emit('buildSessionStarted', { command: 'build', scheme: 'App' });
+	const spec = { command: 'xcodebuild', args: ['-scheme', 'App', 'build'] };
+	start();
+	const cancelled = execute(manager, terminal, spec);
+	manager.emit('buildSessionEnded', { scheme: 'App', status: 'cancelled' });
+	start();
+	const disposed = execute(manager, terminal, spec);
+	monitor.dispose();
+	ready.resolve();
+	for (const result of await Promise.allSettled([cancelled, disposed])) {
+		expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+	}
+	expect(calls).toBe(0);
+});
+
 test('an early SweetPad build cancellation cannot stop a replacement of the same scheme', async () => {
 	const stopped: string[] = [];
 	const manager = Object.assign(new EventEmitter(), { isSchemeRunning: () => true, stopScheme: (name: string) => stopped.push(name) });

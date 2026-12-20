@@ -58,13 +58,30 @@ function waitForBuilds(env, run, { report, ...options }, beforeRetry) {
 	if (!report || !env.reports) return runWhenUnlocked(run, options, { onWait, beforeRetry });
 	// Resolve relative diagnostics at the invocation site. Never forward process arguments or the environment.
 	const { signal, cwd, onStdout, onStderr } = options;
-	return env.reports.run(report, { signal, cwd, onStdout, onStderr }, (streams, retry) => runWhenUnlocked(run, { ...options, ...streams }, {
-		onWait,
+	return env.reports.run(report, { signal, cwd, onStdout, onStderr }, (streams, retry, waiting) => runWhenUnlocked(run, { ...options, ...streams }, {
+		onWait, onBlocked: waiting,
 		async beforeRetry() {
 			retry();
 			await beforeRetry?.();
 		},
 	}));
+}
+
+// Only a reported build opts into Swift Build counters. Discovery, settings,
+// export and upload use the ordinary runner. Revalidate after locating Xcode.
+function runBuild(env, args, options, isCurrent) {
+	const { root, container } = env;
+	const file = tool('xcodebuild');
+	const start = ready => {
+		if (ready.signal?.aborted || !vscode.workspace.isTrusted || vscode.env?.remoteName || env.root !== root
+			|| env.container?.path !== container?.path || (isCurrent && !isCurrent()) || tool('xcodebuild') !== file) {
+			return { code: null, aborted: true };
+		}
+		return exec.run(file, args, ready);
+	};
+	return options.onBuildProgress && !options.signal?.aborted
+		? require('./lib/build-service').withProgress(file, options, start)
+		: start(options);
 }
 
 /** Spawns through the shared output channel; `signal` stops the whole process tree. */
@@ -73,7 +90,9 @@ function runner(env, signal, isCurrent) {
 	return {
 		stream: (file, args, options) => {
 			log(`$ ${file} ${args.join(' ')}`);
-			const start = all => isCurrent && !isCurrent() ? { code: null, aborted: true } : exec.run(tool(file), args, all);
+			const start = file === 'xcodebuild' && options.report
+				? all => runBuild(env, args, all, isCurrent)
+				: all => isCurrent && !isCurrent() ? { code: null, aborted: true } : exec.run(tool(file), args, all);
 			return waitForBuilds(env, start, { ...options, signal });
 		},
 		capture: (file, args, options) => exec.capture(tool(file), args, { ...options, signal }),
@@ -667,4 +686,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, buildSignal, extraBuildArgs, expandBuildSetting, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
+module.exports = { TOOLS, buildSignal, extraBuildArgs, expandBuildSetting, requireTrust, runner, runBuild, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };

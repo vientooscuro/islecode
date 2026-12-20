@@ -168,7 +168,7 @@ function diagnostic(line, cwd) {
 	}
 }
 
-function createLog({ roots, cwd, project }) {
+function createLog({ roots, cwd, project, onStep }) {
 	const rows = [], groups = [], issues = new Map(), sources = new Map();
 	const log = { rows, groups, issues, sources, append, diagnostic: addIssue, retry, truncated: false };
 	const ids = new Map();
@@ -224,6 +224,7 @@ function createLog({ roots, cwd, project }) {
 		const pretty = /^\[([^\]]+)\] (.+)$/.exec(body);
 		const event = step(pretty?.[2] ?? body);
 		if (!event) return;
+		onStep?.(event);
 		if (pretty) current = { project, target: text(pretty[1], 96) };
 		if (event.status === 'failed') return addIssue({ severity: 'error', message: event.text + ' failed' }, event);
 		return add(event);

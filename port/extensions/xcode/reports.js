@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const { absolutePath } = require('./lib/safe');
 const { location } = require('./lib/report-log');
 const { createHistory } = require('./lib/report-history');
+const { createTitle } = require('./lib/build-progress');
 const { createEditor } = require('./lib/report-editor');
 const { checkedFile, createPublisher, diagnostics, merge, range } = require('./lib/issues');
 
@@ -122,6 +123,9 @@ function register(env) {
 		},
 	});
 	const { entries } = history;
+	const title = createTitle(entries, value => {
+		void vscode.commands.executeCommand('setContext', 'rscode.xcode.buildProgress', value);
+	});
 	const editor = createEditor(env, entries, workspace, openSource);
 
 	function setCounts(value) {
@@ -167,11 +171,14 @@ function register(env) {
 	}
 
 	function changed(entry, event) {
+		if (event === 'built') return title.flush();
+		if (event === 'progress') return title.schedule();
 		if (event === 'step' || event === 'issue') {
 			if (entry === entries[0] && event === 'issue') dirtyIssues = true;
 			if (dirtyIssues || editor.selected === entry) schedule();
 			return;
 		}
+		title.flush();
 		if (entry === entries[0]) {
 			if (event !== 'finished') {
 				for (const [key, issue] of editorIssues) {
@@ -193,6 +200,7 @@ function register(env) {
 		if (JSON.stringify(scope?.roots) !== JSON.stringify(roots)) {
 			editor.close();
 			history.clear();
+			title.flush();
 			issueIds.clear();
 			publisher.reset();
 			staleSweetPad.clear();
@@ -253,6 +261,7 @@ function register(env) {
 			editor.close();
 			publisher.dispose();
 			history.clear();
+			title.flush();
 			setCounts(undefined);
 			env.reports = env.refreshReports = undefined;
 		} },
