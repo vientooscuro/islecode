@@ -13,6 +13,7 @@ use crate::git_command::GitRunner;
 use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, Target, one_line};
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
+use crate::workbench::hover::HoverOptions;
 
 pub(super) const RUN: &str = "rscode.push.push";
 pub(super) const FORCE: &str = "rscode.push.forceWithLease";
@@ -405,7 +406,7 @@ impl Workbench {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(div().flex_1().min_w_0().flex().flex_col().py(px(6.)).child(commits))
+                    .child(div().w(gpui::relative(0.6)).flex_none().min_w_0().flex().flex_col().py(px(6.)).child(commits))
                     .child(div().flex_1().min_w_0().relative().border_l_1().border_color(border).py(px(6.)).child(file_rows).child(self.scrollable_layer("push-files", &files_handle, cx))),
             )
             .children(error)
@@ -425,23 +426,29 @@ impl Workbench {
                 div().min_w_0().flex_1().pl(px(22.)).flex().items_center().gap(px(8.)).child(div().min_w_0().truncate().child(commit.subject.clone())).child(div().flex_none().text_color(muted).child(commit.author.clone()))
             }
             (Ok(outgoing), None) => {
-                let name = repository.repository.git.root.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let name = (dialog.repositories.len() > 1).then(|| div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name));
+                let index = row.0;
+                // Reserve room for the target and its status even with a repository name at the minimum width.
+                let label = |id: &'static str, text: gpui::SharedString, minimum: f32| {
+                    div().relative().min_w(px(minimum)).truncate().child(text.clone()).child(self.cut_off_text_hover((id, index), text, HoverOptions::element()))
+                };
+                let name = (dialog.repositories.len() > 1).then(|| {
+                    let name = repository.repository.git.root.file_name().unwrap_or_default().to_string_lossy();
+                    label("push-repository-hover", one_line(&name).into_owned().into(), 28.).max_w(gpui::relative(0.2)).text_ellipsis_middle().font_weight(FontWeight::SEMIBOLD)
+                });
                 let target = match &outgoing.target {
                     Some(target) => format!("{} : {}", target.remote, target.branch),
                     None => "Define Remote".to_owned(),
                 };
-                let index = row.0;
-                let link = div()
+                let aria = format!("Target: {target}");
+                let link = label("push-target-hover", target.into(), 84.)
+                    .text_ellipsis_middle()
                     .id(("push-target", index))
                     .debug_selector(move || format!("push-target-{index}"))
                     .role(Role::Link)
-                    .aria_label(format!("Target: {target}"))
-                    .min_w_0()
-                    .truncate()
+                    .aria_label(aria)
                     .cursor_pointer()
                     .text_color(self.color("textLink.foreground"))
-                    .child(target)
+                    .hover(|link| link.underline())
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         workbench.choose_push_target(index, window, cx);
@@ -453,20 +460,20 @@ impl Workbench {
                     (count, false) => format!("{count} commits"),
                     (count, true) => format!("more than {count} commits"),
                 };
-                let missing = (outgoing.missing > 0).then(|| div().flex_none().text_color(self.color("list.warningForeground")).child(format!("{} behind", outgoing.missing)));
+                let missing = (outgoing.missing > 0).then(|| label("push-behind-hover", format!("{} behind", outgoing.missing).into(), 0.).flex_none().max_w(px(72.)).text_ellipsis_start().text_color(self.color("list.warningForeground")));
                 div()
                     .min_w_0()
                     .flex_1()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(5.))
                     .child(self.icon("git-branch", 16., 14., self.foreground_or("icon.foreground")))
                     .children(name)
-                    .child(div().flex_none().child(outgoing.branch.clone()))
+                    .child(label("push-source-hover", outgoing.branch.clone().into(), 32.).max_w(gpui::relative(0.32)).text_ellipsis_middle())
                     .child(self.icon("arrow-right", 16., 12., muted))
                     .child(link)
                     .children(is_new.then(|| div().flex_none().text_color(self.color("gitDecoration.addedResourceForeground")).child("New")))
-                    .child(div().flex_none().text_color(muted).child(count))
+                    .child(label("push-count-hover", count.into(), if outgoing.missing > 0 { 28. } else { 66. }).text_color(muted))
                     .children(missing)
             }
         };
