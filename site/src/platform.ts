@@ -38,25 +38,37 @@ export async function architectureOf(browser: Browser): Promise<Architecture | u
 export const repo = "https://github.com/rokartur/rscode";
 export const latest = `${repo}/releases/latest`;
 
+export type Download = { arch: Architecture; url: string };
+
 export async function downloadFor(os: Platform, arch: Architecture) {
+  const downloads = await downloadsFor(os);
+  return downloads.find((item) => item.arch === arch)?.url ?? latest;
+}
+
+export async function downloadsFor(os: Platform): Promise<Download[]> {
   try {
     const response = await fetch("https://api.github.com/repos/rokartur/rscode/releases/latest", {
       signal: AbortSignal.timeout(6000),
     });
-    if (!response.ok) return latest;
+    if (!response.ok) return [];
     const { tag_name: tag, assets } = await response.json();
-    if (!/^v\d+\.\d+\.\d+\.\d+$/.test(tag)) return latest;
+    if (!/^v\d+\.\d+\.\d+\.\d+$/.test(tag)) return [];
     const version = tag.slice(1);
-    const name = {
-      windows: `RSCodeUserSetup-${arch}-${version}.exe`,
-      macos: `RSCode-${version}-darwin-${arch}.zip`,
-      linux: `RSCode-${version}-linux-${arch}.AppImage`,
-    }[os];
-    if (assets.some((asset: { name: string }) => asset.name === name)) {
-      return `${repo}/releases/download/${tag}/${name}`;
+    const names = new Set(assets.map((asset: { name: string }) => asset.name));
+    const downloads: Download[] = [];
+    for (const arch of ["arm64", "x64"] as const) {
+      const name = {
+        windows: `RSCodeUserSetup-${arch}-${version}.exe`,
+        macos: `RSCode-${version}-darwin-${arch}.zip`,
+        linux: `RSCode-${version}-linux-${arch}.AppImage`,
+      }[os];
+      if (names.has(name)) {
+        downloads.push({ arch, url: `${repo}/releases/download/${tag}/${name}` });
+      }
     }
+    return downloads;
   } catch {
     // The release page also works when GitHub's API is blocked or rate limited.
+    return [];
   }
-  return latest;
 }

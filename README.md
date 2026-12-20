@@ -3,7 +3,9 @@
 </h1>
 
 <p align="center">
-  <a href="#download"><b>Download</b></a>
+  <a href="#islecode"><b>IsleCode</b></a>
+  &nbsp;·&nbsp;
+  <a href="#download">Download RSCode</a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -18,7 +20,38 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
-This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). You can use it for paid work. The [license](#license) restricts commercial distribution of the editor. The download and benchmark links below refer to upstream RSCode.
+This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). You can use it for paid work. The [license](#license) restricts commercial distribution of the editor.
+
+## IsleCode
+
+This fork of RSCode starts with the Islands layout, Islands Dark theme, Islands Icons and IntelliJ IDEA shortcuts. On macOS the app is called IsleCode. Linux and Windows keep the RSCode name. The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
+
+On the first macOS launch with the default data and extension directories, if `~/.islecode` does not exist, IsleCode copies settings, keybindings, tasks, snippets, profiles and extensions from `~/.rscode`. The source stays unchanged. Secrets, machine state, `argv.json` and `mcp.json` stay out of the copy. The macOS build uses its own data directory, Keychain services and `islecode://` URLs. Automatic updates are off until IsleCode has a release feed.
+
+### Work with Islands
+
+Use the buttons on the left or the default macOS shortcuts. **Project** (Cmd+1) and **Structure** (Cmd+7) can share the side bar. Structure uses document symbols from the language provider. For Python, install a provider such as Pyright. The title bar runs or debugs a launch configuration. **Pull Requests** uses GitHub search and picks up review and check status when the GitHub CLI is signed in.
+
+- **Git** (Cmd+9) opens Log, Console and Worktrees. Filter local branches, remotes and tags independently of the history search. Maximize the bottom panel for a larger graph, then restore the previous layout.
+- Select **Working Tree** in Log to review files by path or tree. Stage or unstage changes and commit the staged contents. A file with more edits on disk can appear in both lists. Select a commit to inspect its files and diff.
+- **Commit** (Cmd+K or Cmd+0) opens a separate view where checkboxes select files and hunks. Dock it in the side bar to review the diff in an editor. **Push** (Cmd+Shift+K) opens a preview. Source Control remains available from the Command Palette.
+- In Islands, Cmd+K outside the terminal opens Commit even with the VS Code keymap. Use the Command Palette for commands that share this chord prefix, or bind them in `keybindings.json`. With the IDEA keymap, Escape in the Source Control message box returns to the editor and keeps the draft.
+
+### Settings
+
+Run **Preferences: Select Keymap** to switch shortcuts. Your own `keybindings.json` takes precedence. Layout, themes, keys and variable colors have separate settings.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `rscode.design` | `"islands"` | Set `"classic"` for the VS Code layout. |
+| `rscode.keymap` | `"idea"` | Set `"vscode"` for VS Code shortcuts. |
+| `rscode.toolWindows.split` | `true` | Show Structure below another side tool. |
+| `rscode.toolWindows.fullWidthPanel` | `true` | Extend the bottom panel under the side bar. |
+| `rscode.runWidget.enabled` | `true` | Show Run and Debug controls in the title bar. |
+| `rscode.semanticHighlighting.enabled` | `true` | Color variables and parameters by scope in Python, JS, TS, TSX and Rust. You can override it per language. |
+| `rscode.semanticHighlighting.colors` | `["#529D52", "#BE7070", "#3D7676", "#BE9970", "#9D527C"]` | Supply two to ten hex colors for the spectrum. |
+
+To restore a VS Code appearance as well, choose a color theme and a file icon theme in Preferences. The [coverage](#coverage) figures describe parity with upstream in the classic configuration. [Fork decisions](port/ledger.md#work) list the intentional differences.
 
 ## Benchmark
 
@@ -131,7 +164,7 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ## Download
 
-**[Download the latest release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
+**[Download the latest upstream RSCode release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
 
 > [!WARNING]
 > Only download RSCode from [GitHub Releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). Avoid `rscode.dev` and `rscode.org`. Neither domain is affiliated with this project.
@@ -220,7 +253,7 @@ Linux webviews require X11. The preview has no built-in updater. See [Flatpak an
 <details>
 <summary><b>Windows and macOS</b> · Updates and signature checks</summary>
 
-The macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
+The upstream RSCode macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
 
 The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
 
@@ -238,12 +271,19 @@ Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https:
 git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
 cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build/build-exthost
-(cd native && cargo gc build --release -p app)
+port/tools/build/build-exthost
+port/tools/infra/build-slot bash -c 'cd native && cargo gc build --release -p app --locked'
 native/target/release/rscode
 ```
 
-[CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.
+For a local macOS bundle, run the following from the repository root after the release build. It writes `native/target/IsleCode.app` with an ad hoc signature. The packaging script exits with status 3 when Gatekeeper rejects that signature. Verify the bundle with `codesign`.
+
+```sh
+VSCODE_GPUI_EXTENSIONS="$PWD/upstream/extensions" IDENTITY=- NOTARIZE=0 port/tools/macos/package-app
+codesign --verify --deep --strict native/target/IsleCode.app
+```
+
+The [CI workflow](.github/workflows/ci.yml) defines checks for macOS and Linux. The [Windows workflow](.github/workflows/windows.yml) runs manually.
 
 `port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 

@@ -8,10 +8,11 @@ import { Icon, RustMark } from "../icon";
 import {
   architectureOf,
   downloadFor,
+  downloadsFor,
   latest,
   platformOf,
   repo,
-  type Architecture,
+  type Download,
   type Platform,
 } from "../platform";
 import { pageHead } from "../seo";
@@ -50,23 +51,26 @@ const platforms = [
 const rise = "motion-safe:animate-rise motion-reduce:animate-fade";
 
 function Page() {
-  const [choice, setChoice] = useState<Platform>();
+  const [choice, setChoice] = useState<{ os: Platform; downloads: Download[] }>();
   const [busy, setBusy] = useState(false);
 
-  async function download(event: MouseEvent<HTMLAnchorElement>, os: Platform, arch?: Architecture) {
+  async function download(event: MouseEvent<HTMLAnchorElement>, os: Platform) {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     try {
-      if (!arch && os === platformOf(navigator.userAgent, navigator.maxTouchPoints)) {
-        arch = await architectureOf(navigator);
-      }
-      if (!arch) {
-        setChoice(os);
+      const arch =
+        os === platformOf(navigator.userAgent, navigator.maxTouchPoints)
+          ? await architectureOf(navigator)
+          : undefined;
+      if (arch) {
+        window.location.assign(await downloadFor(os, arch));
         return;
       }
-      window.location.assign(await downloadFor(os, arch));
+      const downloads = await downloadsFor(os);
+      if (downloads.length) setChoice({ os, downloads });
+      else window.location.assign(latest);
     } finally {
       setBusy(false);
     }
@@ -98,9 +102,12 @@ function Page() {
           <p
             className={`${rise} mt-2 max-w-[460px] text-lg/[1.4] tracking-[-0.014em] text-muted [animation-delay:120ms]`}
           >
-            Your VS Code extensions, settings and shortcuts, in a native app that opens in{" "}
-            <b className="font-medium text-fg">under a second</b> and uses{" "}
-            <b className="font-medium text-fg">a fifth of the peak memory</b>.
+            Keep your VS Code extensions, settings and shortcuts. In the{" "}
+            <a href={`${repo}/releases/tag/v1.151.0.4`} className="underline underline-offset-3">
+              RSCode 1.151.0.4 benchmark
+            </a>
+            , the editor was ready in <b className="font-medium text-fg">1.79 seconds</b> and used{" "}
+            <b className="font-medium text-fg">about a fifth of VS Code's peak memory</b>.
           </p>
           <p className={`${rise} mt-8 flex flex-wrap gap-2.5 [animation-delay:180ms]`}>
             {platforms.map((platform) => (
@@ -117,15 +124,10 @@ function Page() {
             ) : (
               choice && (
                 <p className="mt-3 flex flex-wrap items-center gap-3">
-                  {platforms.find(({ os }) => os === choice)?.name}
-                  {(["arm64", "x64"] as const).map((arch) => (
-                    <a
-                      key={arch}
-                      href={latest}
-                      className="text-fg underline underline-offset-3"
-                      onClick={(event) => download(event, choice, arch)}
-                    >
-                      {choice === "macos"
+                  {platforms.find(({ os }) => os === choice.os)?.name}
+                  {choice.downloads.map(({ arch, url }) => (
+                    <a key={arch} href={url} className="text-fg underline underline-offset-3">
+                      {choice.os === "macos"
                         ? arch === "arm64"
                           ? "Apple Silicon"
                           : "Intel"
@@ -159,17 +161,23 @@ function Page() {
 
         <section className="mt-[38px] ml-(--indent) max-w-[620px] space-y-[19px] tracking-[-0.012em]">
           <p>
-            RSCode is VS Code 1.151.0 as a native app in Rust on GPUI. The workbench, editor and
-            services are Rust; extensions run unchanged in VS Code's own extension host, on Bun.
+            RSCode rebuilds VS Code 1.151.0 in Rust on GPUI. Extensions run unchanged in VS Code's
+            own extension host on Bun.
           </p>
           <p>
-            Same look, keyboard, mouse, settings and extension API, checked part by part against the
-            upstream source: 416 of 442 covered parts match VS Code 1:1. AI features, Microsoft
-            services, telemetry and remote are left out on purpose.
+            In the classic layout, 416 of 442 covered parts match VS Code 1:1. The port leaves out
+            AI features, Microsoft services, telemetry and remote connections.
           </p>
           <p>
-            Not a fork: the repository holds the port only, and VS Code is a plain checkout of its
-            release tag that the build reads and never edits.
+            The downloads and benchmarks on this page are for upstream RSCode. This fork defaults to
+            the Islands layout and IntelliJ IDEA shortcuts. On macOS it builds as{" "}
+            <a
+              href="https://github.com/vientooscuro/rscode#islecode"
+              className="underline underline-offset-3"
+            >
+              IsleCode
+            </a>
+            .
           </p>
         </section>
       </main>
