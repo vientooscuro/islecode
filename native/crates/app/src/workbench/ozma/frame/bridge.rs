@@ -39,7 +39,6 @@ pub(super) fn interactive_url(url: &Url) -> bool {
 pub(super) struct Document {
     pub html: String,
     pub title: String,
-    pub interactive: bool,
 }
 
 pub(super) fn document(source: Source, session: &str) -> Result<Document, &'static str> {
@@ -49,23 +48,22 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
                 return Err("Embedded markup is empty or exceeds 1 MiB.");
             }
             // srcdoc inherits the wrapper's CSP. It can use self-contained HTML/JS/CSS only.
-            let client = if markup.contains("ozma-embedded") || markup.contains("Ozma.") { CLIENT } else { "" };
+            let client = if markup.contains("ozma-embedded") || markup.contains("Ozma") { CLIENT } else { "" };
             let page = format!(
                 r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"><style>:root {{color-scheme:light dark}} body {{font:14px system-ui}}</style>{client}{markup}"#
             );
-            ("Embedded Control".to_owned(), Some("null".to_owned()), "about:".to_owned(), "allow-scripts", "srcdoc", page)
+            ("Embedded Control".to_owned(), "null".to_owned(), "about:".to_owned(), "allow-scripts", "srcdoc", page)
         }
         Source::Url(raw) => {
             let url = page_url(&raw)?;
             let origin = url.origin().ascii_serialization();
-            let interactive = interactive_url(&url);
-            // Only a cross-origin network page needs a real origin, so postMessage can pin the
-            // destination even after a redirect. Plain HTTP outside loopback remains a preview.
-            let sandbox = if interactive { "allow-scripts allow-same-origin" } else { "allow-scripts" };
-            (origin.clone(), interactive.then(|| origin.clone()), origin, sandbox, "src", url.to_string())
+            if !interactive_url(&url) {
+                return Err("Use HTTPS or a local address to embed this page.");
+            }
+            // A network page needs a real origin to pin the destination after redirects.
+            (origin.clone(), origin.clone(), origin, "allow-scripts allow-same-origin", "src", url.to_string())
         }
     };
-    let interactive = origin.is_some();
     let settings = json!({"session":session,"origin":origin,"attribute":attribute,"page":page,"limit":MAX_MESSAGE})
         .to_string()
         .replace('<', "\\u003c");
@@ -76,27 +74,25 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
 </head><body><iframe title="Embedded Control" sandbox="{sandbox}" referrerpolicy="no-referrer" allow="clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'"></iframe>
 <script>({TRANSPORT})({settings})</script></body></html>"#
     );
-    Ok(Document { html, title, interactive })
+    Ok(Document { html, title })
 }
 
 // A source check alone would accept the same WindowProxy after navigation. Only the
 // opaque inline document (no network or other frame destinations) needs target "*".
 const TRANSPORT: &str = r#"({session,origin,attribute,page,limit}) => {
     const frame = document.querySelector('iframe');
-    if (origin !== null) {
-        const host = acquireVsCodeApi();
-        addEventListener('message', e => {
-            if (e.source === frame.contentWindow) {
-                if (e.origin !== origin || !e.data || typeof e.data !== 'object') return;
-                try {
-                    const text = JSON.stringify(e.data);
-                    if (text.length <= limit) host.postMessage({session,body:JSON.parse(text)});
-                } catch {}
-            } else if (e.origin === window.origin && e.data?.session === session) {
-                frame.contentWindow.postMessage(e.data.body, origin === 'null' ? '*' : origin);
-            }
-        });
-    }
+    const host = acquireVsCodeApi();
+    addEventListener('message', e => {
+        if (e.source === frame.contentWindow) {
+            if (e.origin !== origin || !e.data || typeof e.data !== 'object') return;
+            try {
+                const text = JSON.stringify(e.data);
+                if (text.length <= limit) host.postMessage({session,body:JSON.parse(text)});
+            } catch {}
+        } else if (e.origin === window.origin && e.data?.session === session) {
+            frame.contentWindow.postMessage(e.data.body, origin === 'null' ? '*' : origin);
+        }
+    });
     frame[attribute] = page;
 }"#;
 
@@ -180,11 +176,10 @@ mod tests {
     #[test]
     fn network_pages_are_pinned_to_one_public_web_origin() {
         let remote = document(Source::Url("https://example.org:4443/page?id=32".into()), "frame1").unwrap();
-        assert!(remote.interactive);
         assert_eq!(remote.title, "https://example.org:4443");
         assert!(remote.html.contains("frame-src https://example.org:4443;"));
-        assert!(document(Source::Url("http://127.0.0.1:3000/".into()), "frame2").unwrap().interactive);
-        assert!(!document(Source::Url("http://example.org/".into()), "frame3").unwrap().interactive);
+        assert!(document(Source::Url("http://127.0.0.1:3000/".into()), "frame2").is_ok());
+        assert!(document(Source::Url("http://example.org/".into()), "frame3").is_err());
         for addr in [
             "vscode://test",
             "data:text/plain,test",

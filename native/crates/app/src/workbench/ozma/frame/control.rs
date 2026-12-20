@@ -192,7 +192,8 @@ impl Workbench {
             .filter(|v| v.idle() && v.frames.active(scope, row, col))
             .ok_or("The embedded field is no longer active.")?;
         let ticket = view.ticket();
-        let id = view.frames.current.as_ref().unwrap().id.clone();
+        let address = Address { scope, row, col };
+        let id = view.frames.open[&address].id.clone();
         let destination = if let Some(href) = link["href"].as_str() {
             bridge::page_url(href)?.to_string()
         } else {
@@ -215,7 +216,7 @@ impl Workbench {
                     && wb
                         .ozma
                         .as_ref()
-                        .is_some_and(|v| v.matches(&ticket) && v.frames.current.as_ref().is_some_and(|f| f.id == id))
+                        .is_some_and(|v| v.matches(&ticket) && v.frames.open.get(&address).is_some_and(|f| f.id == id))
                 {
                     wb.ozma_link_at(scope, link, None, w, cx);
                 }

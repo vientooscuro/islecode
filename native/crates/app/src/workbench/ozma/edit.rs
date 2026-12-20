@@ -87,7 +87,7 @@ impl View {
             self.nested.remove_draft(scope, row);
         }
         self.nested.reset_creation(scope);
-        self.frames.clear();
+        self.frames.remove_rows(scope, &rows, rows.get(existing.len()).copied());
         if let Some((_, grid)) = self.grid_data(scope) {
             grid.selected.clear();
         }

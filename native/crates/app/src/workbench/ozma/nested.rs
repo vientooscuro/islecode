@@ -308,7 +308,7 @@ impl View {
                 self.nested.prune(s);
                 let Some(child) = self.nested.entries.remove(&s) else { continue };
                 self.nested.placements.remove(&(child.parent, child.row, child.col));
-                self.frames.clear();
+                self.frames.remove_scope(s);
             }
         }
     }
@@ -380,7 +380,7 @@ impl View {
             }
             self.nested.prune(s);
             self.nested.entries.remove(&s);
-            self.frames.clear();
+            self.frames.remove_scope(s);
         }
         self.nested.serial += 1;
         if !manual {
@@ -471,7 +471,7 @@ impl View {
         });
         if result.is_ok() {
             if self.model_at(scope).is_some() {
-                self.frames.clear();
+                self.frames.remove_scope(scope);
             }
             self.nested.prune(scope);
         }

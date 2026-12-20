@@ -1,4 +1,4 @@
-//! OzmaCRM IframeControl.vue. At most one explicitly opened page belongs to the live view.
+//! OzmaCRM IframeControl.vue. Each explicitly opened control belongs to one live field.
 //! Like mainThreadCodeInsets.ts, keep the browser viewport inside the visible part of its field.
 mod bridge;
 pub(super) use bridge::MAX_MARKUP;
@@ -11,7 +11,7 @@ use futures::{StreamExt, channel::mpsc::unbounded};
 use gpui::{AnyElement, Bounds, Context, Role, Window, canvas, div, prelude::*, px};
 use protocol::{Call, Error, Request, Version};
 use serde_json::{Value, json};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 pub(super) enum Source {
     Markup(String),
@@ -20,12 +20,23 @@ pub(super) enum Source {
 
 #[derive(Default)]
 pub(super) struct Frames {
-    current: Option<Box<Frame>>,
+    open: BTreeMap<Address, Box<Frame>>,
 }
 
 impl Frames {
     pub(super) fn clear(&mut self) {
-        self.current = None;
+        self.open.clear();
+    }
+
+    pub(super) fn remove_scope(&mut self, scope: usize) {
+        self.open.retain(|address, _| address.scope != scope);
+    }
+
+    pub(super) fn remove_rows(&mut self, scope: usize, rows: &[usize], first_draft: Option<usize>) {
+        // Draft deletion compacts the backing array. A live browser must never follow
+        // the next draft into its former slot and receive a different record.
+        self.open
+            .retain(|address, _| address.scope != scope || (!rows.contains(&address.row) && first_draft.is_none_or(|r| address.row < r)));
     }
 
     pub(super) fn active(&self, scope: usize, row: usize, col: usize) -> bool {
@@ -33,11 +44,11 @@ impl Frames {
     }
 
     pub(super) fn height(&self, scope: usize, row: usize, col: usize) -> Option<f32> {
-        self.current.as_ref().filter(|frame| frame.address == Address { scope, row, col }).map(|frame| frame.height)
+        self.open.get(&Address { scope, row, col }).map(|frame| frame.height)
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 struct Address {
     scope: usize,
     row: usize,
@@ -54,11 +65,9 @@ impl Address {
 }
 
 struct Frame {
-    address: Address,
     id: String,
     session: String,
     title: String,
-    interactive: bool,
     webview: Webview,
     clip: Option<Retained<ClipView>>,
     visible: Rc<Cell<bool>>,
@@ -150,8 +159,10 @@ fn initial_height(value: &Value, viewport: f32) -> f32 {
 
 impl Workbench {
     pub(in crate::workbench) fn hide_ozma_frame_for_project_switch(&self) {
-        if let Some(frame) = self.ozma.as_ref().and_then(|view| view.frames.current.as_ref()) {
-            frame.hide();
+        if let Some(view) = &self.ozma {
+            for frame in view.frames.open.values() {
+                frame.hide();
+            }
         }
     }
 
@@ -189,7 +200,7 @@ impl Workbench {
         let (events, mut receiver) = unbounded();
         cx.spawn_in(window, async move |workbench, cx| {
             while let Some(event) = receiver.next().await {
-                if workbench.update_in(cx, |wb, window, cx| wb.ozma_frame_event(event, window, cx)).is_err() {
+                if workbench.update_in(cx, |wb, window, cx| wb.ozma_frame_event(address, event, window, cx)).is_err() {
                     break;
                 }
             }
@@ -208,48 +219,46 @@ impl Workbench {
             }),
         );
         let view = self.ozma.as_mut().expect("checked the current UserView");
-        view.frames.current = Some(Box::new(Frame {
+        view.frames.open.insert(
             address,
-            id,
-            session,
-            title: document.title,
-            interactive: document.interactive,
-            webview,
-            clip,
-            visible: Rc::default(),
-            height,
-            initial_height: height,
-            version: None,
-            pending_ready: None,
-            revision: None,
-            last_value: None,
-        }));
+            Box::new(Frame {
+                id,
+                session,
+                title: document.title,
+                webview,
+                clip,
+                visible: Rc::default(),
+                height,
+                initial_height: height,
+                version: None,
+                pending_ready: None,
+                revision: None,
+                last_value: None,
+            }),
+        );
         view.remeasure_frame(scope);
         view.status.clear();
         cx.notify();
     }
 
     pub(super) fn ozma_frame(&self, view: &View, scope: usize, row: usize, col: usize, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let height = view.frames.height(scope, row, col)?;
-        let frame = view.frames.current.as_ref()?;
+        let address = Address { scope, row, col };
+        let frame = view.frames.open.get(&address)?;
+        let height = frame.height;
         let palette = self.ozma_palette();
         let key = format!("ozma-frame-{scope}-{row}-{col}");
         let id = frame.id.clone();
         let close = self.ozma_icon_button(format!("{key}-close"), "close", "Close Embedded Page", cx, move |wb, window, cx| {
             if let Some(view) = &mut wb.ozma
-                && view.frames.current.as_ref().is_some_and(|frame| frame.id == id)
+                && view.frames.open.get(&address).is_some_and(|frame| frame.id == id)
             {
-                view.frames.clear();
+                view.frames.open.remove(&address);
                 view.remeasure_frame(scope);
                 window.focus(&view.focus, cx);
                 cx.notify();
             }
         });
-        let title = if frame.interactive {
-            frame.title.clone()
-        } else {
-            format!("Preview · {}", frame.title)
-        };
+        let title = frame.title.clone();
         let header = div()
             .flex()
             .items_center()
@@ -287,60 +296,71 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn update_ozma_frames(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = &self.ozma else { return };
-        let Some(frame) = &view.frames.current else { return };
-        if !self.workspace_trust.is_trusted() || frame.address.model(view).is_none() {
-            let view = self.ozma.as_mut().unwrap();
-            view.frames.clear();
-            view.grid.forms.remeasure();
-            return;
-        }
-        if !self.ozma_frame_available(window, cx) {
-            return frame.hide();
-        }
-        if window.focused(cx).is_some() {
-            frame.webview.release_keyboard();
-        }
-        // A virtual list may omit this row entirely. Only an actual visible placement can
-        // re-enable messages and only after the current frame may a missing clip be hidden.
-        frame.visible.set(false);
-        if frame.clip.is_some() || frame.pending_ready.is_some() || frame.version.is_some() && frame.revision != Some(view.revision) {
-            let workbench = cx.weak_entity();
-            window.defer(cx, move |window, cx| {
-                let _ = workbench.update(cx, |wb, cx| {
-                    let Some(frame) = wb.ozma.as_mut().and_then(|v| v.frames.current.as_mut()) else {
-                        return;
-                    };
-                    if !frame.visible.get() {
-                        return frame.hide();
-                    }
-                    if wb.ozma_frame_available(window, cx) {
-                        let pending = wb.ozma.as_mut().and_then(|v| v.frames.current.as_mut()).and_then(|f| f.pending_ready.take());
-                        if let Some(call) = pending {
-                            wb.ozma_frame_request(call, window, cx);
-                        } else {
-                            let _ = wb.ozma_push_frame_value(false, cx);
-                        }
-                    }
+        let Some(view) = self.ozma.as_ref().filter(|v| !v.frames.open.is_empty()) else { return };
+        let show = self.ozma_frame_available(window, cx);
+        let trusted = self.workspace_trust.is_trusted();
+        let mut stale = Vec::new();
+        for (&address, frame) in &view.frames.open {
+            if !trusted || address.model(view).is_none() {
+                stale.push(address);
+                continue;
+            }
+            if !show {
+                frame.hide();
+                continue;
+            }
+            if window.focused(cx).is_some() {
+                frame.webview.release_keyboard();
+            }
+            // Only visible placements can re-enable messages. Virtual lists may omit
+            // one field entirely while other frames remain interactive on this page.
+            frame.visible.set(false);
+            if frame.clip.is_some() || frame.pending_ready.is_some() || frame.version.is_some() && frame.revision != Some(view.revision) {
+                let workbench = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    let _ = workbench.update(cx, |wb, cx| wb.sync_ozma_frame(address, window, cx));
                 });
-            });
+            }
+        }
+        if !stale.is_empty()
+            && let Some(view) = self.ozma.as_mut()
+        {
+            for address in stale {
+                view.frames.open.remove(&address);
+                view.remeasure_frame(address.scope);
+            }
         }
     }
 
-    fn ozma_frame_event(&mut self, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_ozma_frame(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        let available = self.ozma_frame_available(window, cx);
+        let Some(frame) = self.ozma.as_mut().and_then(|v| v.frames.open.get_mut(&address)) else {
+            return;
+        };
+        if !available || !frame.visible.get() {
+            return frame.hide();
+        }
+        if let Some(call) = frame.pending_ready.take() {
+            self.ozma_frame_request(address, call, window, cx);
+        } else {
+            let _ = self.ozma_push_frame_value(address, false, cx);
+        }
+    }
+
+    fn ozma_frame_event(&mut self, address: Address, event: WebviewEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(read) = event.read {
             return (read.respond)(None);
         }
         let available = self.ozma_frame_available(window, cx);
         let Some(view) = &mut self.ozma else { return };
-        let Some(frame) = view.frames.current.as_ref().filter(|frame| frame.id == event.id) else {
+        let Some(frame) = view.frames.open.get(&address).filter(|frame| frame.id == event.id) else {
             return;
         };
-        if !self.workspace_trust.is_trusted() || frame.address.model(view).is_none() {
+        if !self.workspace_trust.is_trusted() || address.model(view).is_none() {
             return;
         }
         let shown = available && frame.visible.get();
-        let frame = view.frames.current.as_mut().unwrap();
+        let frame = view.frames.open.get_mut(&address).unwrap();
         match event.channel.as_str() {
             "webview-ready" => frame.webview.did_become_ready(),
             "did-focus" if shown && frame.clip.is_some() => {
@@ -348,15 +368,15 @@ impl Workbench {
                 window.blur(cx);
             }
             "fatal-error" => {
-                view.frames.clear();
-                view.grid.forms.remeasure();
+                view.frames.open.remove(&address);
+                view.remeasure_frame(address.scope);
                 self.ozma_error("Could not load the embedded page.", cx);
             }
-            "onmessage" if frame.interactive => {
+            "onmessage" => {
                 let Some(message) = bridge::incoming(&event.data, &frame.session) else { return };
                 let Some(call) = protocol::decode(&mut frame.version, message) else { return };
                 if shown {
-                    self.ozma_frame_request(call, window, cx);
+                    self.ozma_frame_request(address, call, window, cx);
                 } else if call.request == Ok(Request::Ready) {
                     frame.pending_ready = Some(call);
                 } else if let Some(id) = call.id {
@@ -367,19 +387,19 @@ impl Workbench {
         }
     }
 
-    fn ozma_frame_request(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(frame) = self.ozma.as_ref().and_then(|view| view.frames.current.as_ref()) else {
+    fn ozma_frame_request(&mut self, address: Address, call: Call, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(frame) = self.ozma.as_ref().and_then(|view| view.frames.open.get(&address)) else {
             return;
         };
-        let Address { scope, row, col } = frame.address;
+        let Address { scope, row, col } = address;
         let id = frame.id.clone();
         let result = call.request.and_then(|request| {
             match request {
-                Request::Ready => self.ozma_push_frame_value(true, cx)?,
+                Request::Ready => self.ozma_push_frame_value(address, true, cx)?,
                 Request::IdToken => return Ok(Some(json!({}))),
                 Request::Resize(height) => {
                     let view = self.ozma.as_mut().unwrap();
-                    let frame = view.frames.current.as_mut().unwrap();
+                    let frame = view.frames.open.get_mut(&address).unwrap();
                     let height = if height == 0. { frame.initial_height } else { height.max(32.) };
                     if height != frame.height {
                         frame.height = height;
@@ -392,7 +412,7 @@ impl Workbench {
                         self.ozma_error(message, cx);
                         return Err(Error::Bad("The field rejected this value"));
                     }
-                    self.ozma_push_frame_value(false, cx)?;
+                    self.ozma_push_frame_value(address, false, cx)?;
                 }
                 Request::Goto(link) => {
                     if let Err(message) = self.ozma_frame_goto(scope, row, col, link, window, cx) {
@@ -404,33 +424,33 @@ impl Workbench {
             Ok(None)
         });
         if let Some(request_id) = call.id
-            && let Some(frame) = self.ozma.as_mut().and_then(|view| view.frames.current.as_mut()).filter(|frame| frame.id == id)
+            && let Some(frame) = self.ozma.as_mut().and_then(|view| view.frames.open.get_mut(&address)).filter(|frame| frame.id == id)
         {
             frame.post(protocol::response(request_id, result));
         }
     }
 
-    fn ozma_push_frame_value(&mut self, ready: bool, cx: &mut Context<Self>) -> Result<(), Error> {
+    fn ozma_push_frame_value(&mut self, address: Address, ready: bool, cx: &mut Context<Self>) -> Result<(), Error> {
         let view = self.ozma.as_mut().ok_or(Error::Bad("Missing view"))?;
-        let frame = view.frames.current.as_ref().ok_or(Error::Bad("Missing control"))?;
+        let frame = view.frames.open.get(&address).ok_or(Error::Bad("Missing control"))?;
         let Some(version) = frame.version else { return Ok(()) };
         if !ready && frame.revision == Some(view.revision) {
             return Ok(());
         }
-        let Address { row, col, .. } = frame.address;
-        let value = frame.address.model(view).ok_or(Error::Bad("Missing field"))?.value(row, col);
+        let Address { row, col, .. } = address;
+        let value = address.model(view).ok_or(Error::Bad("Missing field"))?.value(row, col);
         if !ready && frame.last_value.as_ref() == Some(value) {
-            view.frames.current.as_mut().unwrap().revision = Some(view.revision);
+            view.frames.open.get_mut(&address).unwrap().revision = Some(view.revision);
             return Ok(());
         }
         if value.to_string().len() > bridge::MAX_MESSAGE {
             let reason = "The value is too large for the embedded page.";
-            view.frames.current.as_mut().unwrap().revision = Some(view.revision);
+            view.frames.open.get_mut(&address).unwrap().revision = Some(view.revision);
             self.ozma_error(reason, cx);
             return Err(Error::Bad(reason));
         }
         let value = value.clone();
-        let frame = view.frames.current.as_mut().unwrap();
+        let frame = view.frames.open.get_mut(&address).unwrap();
         frame.revision = Some(view.revision);
         frame.post(version.push(&value));
         frame.last_value = Some(value);
