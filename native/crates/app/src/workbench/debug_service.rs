@@ -635,7 +635,11 @@ impl Workbench {
                     && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))
                     && body["stackFrameId"].as_i64().is_none_or(|frame| focus.frame == Some(frame))
                 {
-                    self.invalidate_debug_variables(window, cx);
+                    let evaluations = self.debug_view.variables.evaluations.invalidated();
+                    self.clear_debug_variables();
+                    self.debug_view.variables.evaluations = evaluations;
+                    self.refresh_frame_views(window, cx);
+                    cx.notify();
                 }
             }
             "memory" => self.debug_memory_session_changed(session_id, body["memoryReference"].as_str()),
@@ -1166,6 +1170,11 @@ impl Workbench {
     /// The focused frame's scopes and the watch expressions, evaluated again (variablesView.ts and
     /// watchExpressionsView.ts on focus change).
     pub(crate) fn refresh_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.evaluations = Default::default();
+        self.refresh_frame_views(window, cx);
+    }
+
+    fn refresh_frame_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.debug_view.variables.formats.invalidate_watches(None);
         let (Some(session_id), Some(frame_id)) = (self.debug.focus.session.clone(), self.debug.focus.frame) else {
             self.debug.watch_values.clear();
@@ -1191,6 +1200,12 @@ impl Workbench {
         let watches = self.debug.model.watch_expressions.clone();
         self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
         self.index_watch_expressions();
+        if !watches.is_empty() && self.islands_variable_menu() {
+            if !self.workspace_trust.is_trusted() || self.debug_view.variables.evaluations.blocked() {
+                return;
+            }
+            self.debug_view.variables.evaluations.sent = true;
+        }
         for watch in watches {
             let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
             let session_id = session_id.clone();

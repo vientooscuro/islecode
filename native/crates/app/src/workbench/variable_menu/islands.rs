@@ -53,7 +53,7 @@ fn label(name: &str) -> String {
 
 impl Workbench {
     pub(in crate::workbench) fn islands_variable_menu(&self) -> bool {
-        self.debug.focused_session().is_some_and(|s| self.lldb_session(s) && !s.terminated && !s.exited)
+        self.debug.focused_session().is_some_and(|s| self.lldb_session(s) && !s.no_debug() && !s.terminated && !s.exited)
     }
 
     pub(in crate::workbench) fn show_tree_variable_menu(&mut self, key: &str, row: VariableMenuRow, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -124,10 +124,12 @@ impl Workbench {
         let name = label(name);
         let path = variable.and_then(|v| self.variable_path(key, v));
         let format = variable.and_then(|v| self.variable_choice(key, v)).unwrap_or(&Format::Automatic);
+        let writable = self.repl_writable();
+        let trusted = self.workspace_trust.is_trusted();
         let can_read = self.debug.focused_session().is_some_and(|s| s.capabilities["supportsReadMemoryRequest"] == true)
             && variable.is_some_and(|v| v.memory_reference.as_deref().is_some_and(|r| !r.is_empty()));
         let mut actions = vec![
-            item(LLDB_PRINT, &format!("Print Description of \"{name}\""), path.is_some(), false),
+            item(LLDB_PRINT, &format!("Print Description of \"{name}\""), writable && path.is_some(), false),
             item(COPY, "Copy", variable.is_some_and(|v| !state.formats.value(key).unwrap_or(&v.value).is_empty()), false),
         ];
         if root {
@@ -141,18 +143,18 @@ impl Workbench {
                 if matches!(option, Format::Number("d") | Format::Number("B") | Format::Raw) {
                     formats.push(MenuAction::Separator);
                 }
-                formats.push(item(id, title, true, option == format));
+                formats.push(item(id, title, writable || *option == Format::Automatic, option == format));
             }
             formats.push(MenuAction::Separator);
-            formats.push(item(LLDB_RAW, "Print Raw Value", true, false));
+            formats.push(item(LLDB_RAW, "Print Raw Value", writable, false));
             actions.push(submenu("View Value As", formats));
         } else {
             actions.push(item("islecode.debug.format.auto", "View Value As", false, false));
         }
         actions.extend([
             MenuAction::Separator,
-            item(EDIT, "Edit Value…", row.is_some_and(|r| self.editable_value(r)), false),
-            item(SUMMARY, "Edit Summary Format…", path.is_some(), matches!(format, Format::Summary(_))),
+            item(EDIT, "Edit Value…", trusted && row.is_some_and(|r| self.editable_value(r)), false),
+            item(SUMMARY, "Edit Summary Format…", writable && path.is_some(), matches!(format, Format::Summary(_))),
             MenuAction::Separator,
             item(ADD, "Add Expression…", true, false),
         ]);
@@ -162,7 +164,7 @@ impl Workbench {
         actions.extend([
             item(DELETE, "Delete Expression", root, false),
             MenuAction::Separator,
-            item(WATCH, &format!("Watch \"{name}\""), !root && path.is_some(), false),
+            item(WATCH, &format!("Watch \"{name}\""), trusted && !root && path.is_some(), false),
             item(MEMORY, &format!("View Memory of \"{name}\""), can_read, false),
         ]);
         // Keep debugger contributions and the adapter's supported data breakpoint actions.
@@ -183,7 +185,7 @@ impl Workbench {
         actions.extend([
             MenuAction::Separator,
             item(TYPES, "Show Types", true, state.types),
-            item(RAW, "Show Raw Values", true, self.raw_variables()),
+            item(RAW, "Show Raw Values", writable || self.raw_variables(), self.raw_variables()),
             submenu("Sort By", sort),
             MenuAction::Separator,
             item(HELP, "Debug Area Help", true, false),
@@ -192,6 +194,9 @@ impl Workbench {
     }
 
     pub(super) fn variable_print_command(&self, command: &str) -> Option<String> {
+        if !self.repl_writable() {
+            return None;
+        }
         if self.debug_view.variables.menu_key.is_none() {
             return Some(format!("{command} {}", self.lldb_menu_path()?));
         }
@@ -245,7 +250,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register(RAW, |wb, _, _, cx| {
-            if wb.islands_variable_menu() && wb.debug_view.variables.menu_key.is_some() {
+            if wb.islands_variable_menu() && wb.debug_view.variables.menu_key.is_some() && (wb.repl_writable() || wb.raw_variables()) {
                 wb.toggle_raw_variables(cx);
             }
             Outcome::done()
@@ -264,7 +269,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register(EDIT, |wb, _, window, cx| {
-            if let Some((_, row)) = wb.island_row() && wb.editable_value(&row) {
+            if wb.workspace_trust.is_trusted() && let Some((_, row)) = wb.island_row() && wb.editable_value(&row) {
                 let id = if matches!(row, VariableMenuRow::Variable { .. }) { "debug.setVariable" } else { "debug.setWatchExpression" };
                 return wb.execute_command(id, vec![wb.tree_element_argument(&row)], window, cx);
             }
@@ -277,6 +282,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register(WATCH, |wb, _, window, cx| {
+            if !wb.workspace_trust.is_trusted() {
+                return Outcome::done();
+            }
             let Some((key, row)) = wb.island_row() else { return Outcome::done() };
             let Some(path) = wb.row_value(&row).and_then(|v| wb.variable_path(&key, v)) else { return Outcome::done() };
             if !wb.debug.model.watch_expressions.iter().any(|watch| watch.name == path) {

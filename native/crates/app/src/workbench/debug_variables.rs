@@ -56,6 +56,24 @@ impl SortBy {
     }
 }
 
+/// Some adapters invalidate variables on every evaluate. Permit one automatic refresh, then
+/// wait for an explicit action or a new stop. Scopes and children still refresh on every event.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Evaluations {
+    pub sent: bool,
+    echoes: u8,
+}
+
+impl Evaluations {
+    pub(super) fn invalidated(self) -> Self {
+        Self { sent: false, echoes: self.echoes.saturating_add(u8::from(self.sent)) }
+    }
+
+    pub(super) fn blocked(&self) -> bool {
+        self.echoes >= 2
+    }
+}
+
 pub(super) struct Variables {
     pub filter: InputBox,
     pub filter_view: InputView,
@@ -66,6 +84,7 @@ pub(super) struct Variables {
     pub watch_sort: SortBy,
     pub watch_indices: Vec<usize>,
     pub formats: Formats,
+    pub evaluations: Evaluations,
     pub menu_serial: u64,
     pub menu_key: Option<String>,
     pub summary_input: Option<i64>,
@@ -100,7 +119,7 @@ impl Variables {
             filter: InputBox::default(), filter_view: InputView::default(), filter_focus: cx.focus_handle(),
             sort: SortBy::Declaration, sidebar_sort: SortBy::Declaration, watch_sort: SortBy::Declaration, watch_indices: Vec::new(),
             types: true, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
-            orders: HashMap::new(), formats: Formats::default(), menu_serial: 0, menu_key: None, summary_input: None,
+            orders: HashMap::new(), formats: Formats::default(), evaluations: Evaluations::default(), menu_serial: 0, menu_key: None, summary_input: None,
         }
     }
 
@@ -113,6 +132,7 @@ impl Variables {
     pub(super) fn advance_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.formats.invalidate();
+        self.evaluations = Evaluations::default();
         self.menu_serial = self.menu_serial.wrapping_add(1);
         self.menu_key = None;
     }

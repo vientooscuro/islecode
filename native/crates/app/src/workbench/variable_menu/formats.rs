@@ -105,12 +105,17 @@ pub(in crate::workbench) struct Request {
 }
 
 impl Workbench {
+    fn can_format_variables(&self) -> bool {
+        self.debug.focus.frame.is_some() && self.islands_variable_menu() && self.repl_writable()
+    }
+
     pub(in crate::workbench) fn raw_variables(&self) -> bool {
         self.debug.focus.session.as_ref().is_some_and(|s| self.debug_view.variables.formats.raw.contains(s))
     }
 
     pub(super) fn toggle_raw_variables(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.debug.focus.session else { return };
+        self.debug_view.variables.evaluations = Default::default();
         let formats = &mut self.debug_view.variables.formats;
         if !formats.raw.remove(session) {
             formats.raw.insert(session.clone());
@@ -135,7 +140,7 @@ impl Workbench {
     /// no path construction or allocation on scroll.
     pub(in crate::workbench) fn collect_variable_format(&self, key: &str, variable: &Variable, batch: &mut Vec<Request>) {
         let formats = &self.debug_view.variables.formats;
-        if (formats.raw.is_empty() && formats.choices.is_empty()) || formats.rendered.contains_key(key)
+        if (formats.raw.is_empty() && formats.choices.is_empty()) || self.debug_view.variables.evaluations.blocked() || formats.rendered.contains_key(key)
             || formats.pending.contains_key(key) || formats.pending.len() + batch.len() >= 64 {
             return;
         }
@@ -152,14 +157,14 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn defer_variable_formats(&self, batch: Vec<Request>, window: &Window, cx: &mut Context<Self>) {
-        if batch.is_empty() {
+        if batch.is_empty() || !self.can_format_variables() {
             return;
         }
         let revision = self.debug_view.variables.revision;
         let next = self.debug_view.variables.formats.next;
         cx.defer_in(window, move |wb, window, cx| {
             let formats = &wb.debug_view.variables.formats;
-            if wb.debug_view.variables.revision != revision || formats.next != next {
+            if wb.debug_view.variables.revision != revision || formats.next != next || !wb.can_format_variables() {
                 return;
             }
             let mut requests = batch.into_iter().peekable();
@@ -175,8 +180,12 @@ impl Workbench {
     }
 
     pub(super) fn set_variable_format(&mut self, key: String, variable: &Variable, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if format != Format::Automatic && !self.can_format_variables() {
+            return;
+        }
         let Some(path) = self.variable_path(&key, variable) else { return };
         let Some(identity) = Identity::new(self, path.clone(), variable) else { return };
+        self.debug_view.variables.evaluations = Default::default();
         let formats = &mut self.debug_view.variables.formats;
         if formats.raw.remove(&identity.session) {
             formats.invalidate();
@@ -193,6 +202,10 @@ impl Workbench {
     }
 
     fn request_variable_format(&mut self, group: Vec<Request>, mut change: Option<Identity>, window: &mut Window, cx: &mut Context<Self>) {
+        // Recheck at dispatch, including deferred batches and a menu left open as trust changed.
+        if !self.can_format_variables() || self.debug_view.variables.evaluations.blocked() {
+            return;
+        }
         let (Some(session), Some(frame)) = (self.debug.focused_session(), self.debug.focus.frame) else { return };
         let session_id = session.id.clone();
         let Some(options) = group[0].format.options() else { return };
@@ -205,19 +218,24 @@ impl Workbench {
             command.push_str(&request.path);
             formats.pending.insert(request.key.clone(), ticket);
         }
+        self.debug_view.variables.evaluations.sent = true;
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": command, "frameId": frame, "context": "repl" }));
         cx.spawn_in(window, async move |wb, cx| {
             let response = answer(reply).await;
             let values = response.as_ref().ok().and_then(|body| body["result"].as_str()).map(dump_values).unwrap_or_default();
             let _ = wb.update_in(cx, |wb, _, cx| {
                 let mut changed = false;
+                let writable = wb.can_format_variables();
                 for request in group {
                     let formats = &mut wb.debug_view.variables.formats;
                     if formats.pending.get(&request.key) != Some(&ticket) {
                         continue;
                     }
-                    changed = true;
                     formats.pending.remove(&request.key);
+                    if !writable {
+                        continue;
+                    }
+                    changed = true;
                     let value = values.get(request.path.as_str()).and_then(|raw| request.format.value(raw));
                     if let Some(identity) = change.take() {
                         if value.is_none() {

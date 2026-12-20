@@ -386,3 +386,94 @@ fn copy_uses_the_rendered_summary_and_running_watch_expression(cx: &mut TestAppC
     assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("counter + 1"));
     assert!(dap(&host).is_empty());
 }
+
+#[gpui::test]
+fn queued_lldb_formats_recheck_trust_and_adapter_before_dispatch(cx: &mut TestAppContext) {
+    let (wb, cx, host) = paused(cx);
+    open(cx, COUNTER);
+    let queue = |wb: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+        let mut requests = Vec::new();
+        wb.collect_variable_format(COUNTER, &wb.debug.children[&("s".into(), 4)][0], &mut requests);
+        assert_eq!(requests.len(), 1);
+        wb.defer_variable_formats(requests, window, cx);
+    };
+    wb.update_in(cx, |wb, window, cx| {
+        wb.toggle_raw_variables(cx);
+        queue(wb, window, cx);
+        wb.workspace_trust.enabled = true;
+        wb.workspace_trust.set_workspace_trust(false, &mut wb.workspace_storage.lock().unwrap(), false).unwrap();
+    });
+    cx.run_until_parked();
+    choose(&wb, cx, "islecode.debug.format.hex");
+    assert!(dap(&host).is_empty(), "neither the old menu nor a queued batch can run after revocation");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.workspace_trust.set_workspace_trust(true, &mut wb.workspace_storage.lock().unwrap(), true).unwrap();
+        assert!(wb.repl_writable());
+        queue(wb, window, cx);
+        wb.debug.sessions[0].configuration["type"] = json!("other");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(dap(&host).is_empty(), "a different adapter never receives an LLDB command");
+}
+
+fn invalidate(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let event = json!({"type":"event","event":"invalidated","body":{"areas":["variables"],"threadId":1,"stackFrameId":9}});
+    let accept = exthost::session::ForwardedRequest {
+        req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), event],
+    };
+    wb.update_in(cx, |wb, window, cx| drop(wb.handle_debug_request(accept, window, cx)));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn repeated_invalidation_after_evaluate_preserves_scopes_without_a_format_loop(cx: &mut TestAppContext) {
+    let (wb, cx, host) = paused(cx);
+    let refresh = |cx: &mut VisualTestContext| {
+        invalidate(&wb, cx);
+        let scopes = sent_request(&host, "scopes");
+        respond(&wb, cx, &scopes, true, json!({"scopes":[{"name":"Locals","variablesReference":4}]}));
+        let rows = sent_request(&host, "variables");
+        respond(&wb, cx, &rows, true, json!({"variables":[{"name":"counter","value":"43","type":"Int"}]}));
+    };
+    open(cx, COUNTER);
+    choose(&wb, cx, RAW);
+    let stale = sent_request(&host, "evaluate");
+    refresh(cx);
+    let retry = sent_request(&host, "evaluate");
+    respond(&wb, cx, &stale, true, json!({"result":"(Int) counter = 42"}));
+    respond(&wb, cx, &retry, true, json!({"result":"(Int) counter = 43"}));
+    refresh(cx);
+    assert!(dap(&host).is_empty(), "the second echoed invalidation must not trigger another evaluate");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug.children[&("s".into(), 4)][0].value, "43"));
+    wb.update(cx, |wb, cx| {
+        wb.clear_debug_variables();
+        put_locals(wb, 5);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let next = sent_request(&host, "evaluate");
+    assert!(next["arguments"]["expression"].as_str().unwrap().starts_with("frame variable -R"));
+}
+
+#[gpui::test]
+fn echoed_watch_invalidation_stops_until_an_explicit_refresh(cx: &mut TestAppContext) {
+    let (wb, cx, host) = paused(cx);
+    let refresh = |cx: &mut VisualTestContext| {
+        wb.update_in(cx, |wb, window, cx| wb.refresh_focus(window, cx));
+        cx.run_until_parked();
+    };
+    wb.update(cx, |wb, _| drop(wb.debug.model.add_watch_expression("counter")));
+    refresh(cx);
+    for _ in 0..2 {
+        let watch = sent_request(&host, "evaluate");
+        assert_eq!(watch["arguments"]["context"], "watch");
+        respond(&wb, cx, &watch, true, json!({"result":"42"}));
+        invalidate(&wb, cx);
+    }
+    let calls = dap(&host);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["command"], "scopes");
+    refresh(cx);
+    assert_eq!(sent_request(&host, "evaluate")["arguments"]["context"], "watch");
+}
