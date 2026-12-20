@@ -11,6 +11,7 @@ const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
 const { editListStyle } = require('./list-content');
 const { checkLayoutField, editLayout } = require('./collection-layout');
+const { editMap } = require('./mapkit');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
@@ -248,7 +249,7 @@ function readField(doc, entry, field) {
 	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout || field.gesture) return field.def;
+	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout || field.gesture || field.mapField) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -621,6 +622,7 @@ function editsFor(doc, entry, field, coerced) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return editLayout(doc, entry, coerced);
 	if (field.pasteTarget) return require('./connection-fields').editPasteTarget(doc, entry, field, coerced);
+	if (field.mapField) return editMap(doc, entry, field, coerced, addChild);
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.layout) return editLayoutField(doc, entry, field, coerced);
 	if (field.gesture) return editGesture(doc, entry, field, coerced, addChild);

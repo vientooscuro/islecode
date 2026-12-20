@@ -8,7 +8,7 @@ const { editableReference, frameOf, openDocument } = require('./model');
 const { pinGuides } = require('./layout-guides');
 const { gestureKinds } = require('./gestures');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
-const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
+const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { buttonGroup } = require('./button-groups');
@@ -745,4 +745,4 @@ function addConstraint(doc, spec) {
 	return { edits, id };
 }
 
-module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };
+module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS, sceneKinds };

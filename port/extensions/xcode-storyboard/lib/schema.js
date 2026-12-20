@@ -713,7 +713,6 @@ const CLASSES = {
 		bool('pitchEnabled', 'Pitch', { def: true }),
 		bool('showsCompass', 'Compass', { def: true }),
 		bool('showsScale', 'Scale'),
-		bool('showsTraffic', 'Traffic'),
 		bool('showsBuildings', 'Buildings', { def: true }),
 		bool('showsUserLocation', 'User Location'),
 		bool('showsUserTrackingButton', 'User Tracking Button'),
@@ -829,6 +828,10 @@ const CLASSES = {
 		bool('clearsSelectionOnViewWillAppear', 'Clear Selection on Appearance', { def: true }),
 	]),
 	hostingController: controller('Hosting Controller', 'UIHostingController'),
+	lookAroundViewController: controller('Look Around View Controller', 'MKLookAroundViewController', [
+		bool('navigationEnabled', 'Navigation Enabled'),
+		bool('showsRoadLabels', 'Road Labels'),
+	]),
 	pageViewController: controller('Page View Controller', 'UIPageViewController', [
 		choice('transitionStyle', 'Transition Style', E('pageCurl', 'scroll'), { def: 'pageCurl' }),
 		choice('navigationOrientation', 'Orientation', E('horizontal', 'vertical')),
@@ -955,7 +958,7 @@ CLASSES.viewControllerPlaceholder = {
 };
 const ITEM_CONTROLLERS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'splitViewController',
-	'pageViewController', 'avPlayerViewController', 'glkViewController', 'hostingController',
+	'pageViewController', 'avPlayerViewController', 'glkViewController', 'hostingController', 'lookAroundViewController',
 ]);
 const SIMULATED_CONTROLLERS = Object.freeze([...ITEM_CONTROLLERS, 'navigationController', 'tabBarController']);
 for (const tag of SIMULATED_CONTROLLERS) {
