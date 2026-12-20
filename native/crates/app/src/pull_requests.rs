@@ -107,7 +107,7 @@ fn parse_remote_url(url: &str) -> Option<(String, String, String)> {
 }
 
 /// The remotes of `git remote -v` that could be on GitHub: `upstream` first, then `origin`, then the others in order.
-fn remotes(output: &str) -> Vec<Repository> {
+pub fn remotes(output: &str) -> Vec<Repository> {
     let mut remotes: Vec<Repository> = output
         .lines()
         .filter_map(|line| {
@@ -126,7 +126,7 @@ fn remotes(output: &str) -> Vec<Repository> {
 }
 
 /// A name that stays one ref, and never an option, on a git command line (git check-ref-format).
-fn is_ref_name(name: &str) -> bool {
+pub fn is_ref_name(name: &str) -> bool {
     let refused = |c: char| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c);
     !name.is_empty() && !name.starts_with(['-', '/', '.']) && !name.ends_with(['/', '.']) && !name.ends_with(".lock") && !name.contains("..") && !name.contains("@{") && !name.contains("//") && !name.contains(refused)
 }
