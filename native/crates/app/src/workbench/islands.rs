@@ -3,14 +3,17 @@
 
 use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb};
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 use super::activity::BadgeContent;
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part, Position};
 use super::part_navigation::FocusPart;
+use super::tool_windows::STRUCTURE_COMMAND;
 use super::view_panes::SCM_HISTORY_VIEW;
 use super::{ACTIVITY_ITEM_GROUP, Workbench};
 use crate::commands::Outcome;
+use crate::menus::MenuAction;
 use crate::theme::{color_mix, make_opaque};
 
 const DESIGN_SETTING: &str = "rscode.design";
@@ -21,6 +24,16 @@ pub(super) const TAB_STRIP_HEIGHT: f32 = 40.;
 pub(super) const TAB_HEIGHT: f32 = 28.;
 /// A tool window's header: the side bar's and the panel's title.
 pub(super) const HEADER_HEIGHT: f32 = 40.;
+/// The Explorer's rows, the selection's distance from the card and the first twistie's from the selection.
+pub(super) const TREE_ROW_HEIGHT: f32 = 24.;
+pub(super) const TREE_ROW_INSET: f32 = 12.;
+pub(super) const TREE_TWISTIE_LEFT: f32 = 18.;
+/// Expand All reads no more folders than this: a tree longer than that is no help.
+const EXPAND_ALL_FOLDERS: usize = 1000;
+const MORE_COMMAND: &str = "rscode.toolWindow.more";
+const EXPAND_ALL_COMMAND: &str = "rscode.explorer.expandAll";
+/// The action bar of the Project title.
+const PROJECT_TITLE: &str = "islands-project-title";
 const CELL_SIZE: f32 = 30.;
 const CELL_RADIUS: f32 = 6.;
 const CELL_GAP: f32 = 10.;
@@ -97,6 +110,39 @@ fn branch_name(title: &str) -> &str {
     name.trim().trim_end_matches(['*', '+', '!'])
 }
 
+/// Structure's round badge of a symbol: the first letter of what it is, in its color.
+pub(super) fn symbol_badge(kind: u64, color: Rgba) -> Div {
+    let codicon = crate::symbol_icons::codicon(kind);
+    let letter = match codicon.trim_start_matches("symbol-") {
+        "method" | "function" | "constructor" => "f",
+        "enum-member" => "e",
+        name => name.get(..1).unwrap_or("s"),
+    };
+    let badge = div().size(px(14.)).flex_none().rounded_full().border_1().border_color(color).bg(Rgba { a: 0.15, ..color }).text_color(color);
+    div().size(px(16.)).flex().items_center().justify_center().child(badge.flex().items_center().justify_center().text_size(px(9.)).line_height(px(12.)).child(letter.to_owned()))
+}
+
+/// The folders under `roots` breadth first, at most `limit`. Hidden folders, `node_modules` and links stay closed.
+fn folders_under(roots: Vec<PathBuf>, limit: usize) -> Vec<PathBuf> {
+    let mut folders = roots;
+    let mut next = 0;
+    while next < folders.len() && folders.len() < limit {
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&folders[next])
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.') && entry.file_name() != "node_modules")
+            .map(|entry| entry.path())
+            .collect();
+        children.sort();
+        children.truncate(limit - folders.len());
+        folders.extend(children);
+        next += 1;
+    }
+    folders
+}
+
 impl Workbench {
     /// `rscode.design` is `islands`. The setting comes from a built-in extension: without it the look is upstream's.
     /// The only reader of the setting. One lookup in the merged settings, never stale, so nothing caches it.
@@ -107,6 +153,13 @@ impl Workbench {
     pub(super) fn register_islands_commands(&mut self) {
         for (command, _, _, container, _) in PANEL_BUTTONS {
             self.commands.register(command, move |workbench, _, window, cx| {
+                if workbench.run_opens_side_bar(container) {
+                    if workbench.run_view_shown() {
+                        workbench.close_top_tool_window(cx);
+                        return Outcome::done();
+                    }
+                    return workbench.execute_command(super::debug_view::DEBUG_CONTAINER, Vec::new(), window, cx);
+                }
                 match workbench.panel_view_visible(container) {
                     true => workbench.close_panel_view(container, cx),
                     false => {
@@ -120,6 +173,26 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register(MORE_COMMAND, |workbench, _, window, cx| {
+            workbench.show_more_tool_windows(window, cx);
+            Outcome::done()
+        });
+        self.commands.register(EXPAND_ALL_COMMAND, |workbench, _, _, cx| {
+            let Some(tree) = &workbench.folder else { return Outcome::done() };
+            let roots: Vec<PathBuf> = tree.workspace.folders.iter().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).collect();
+            let read = cx.background_executor().spawn(async move { folders_under(roots, EXPAND_ALL_FOLDERS) });
+            cx.spawn(async move |workbench, cx| {
+                let folders = read.await;
+                let _ = workbench.update(cx, |workbench, cx| {
+                    if let Some(tree) = &mut workbench.folder {
+                        tree.expand_all(folders);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+            Outcome::done()
+        });
         self.commands.register(GIT_COMMAND, |workbench, _, window, cx| {
             let Some(view) = workbench.movable_view(SCM_HISTORY_VIEW) else { return Outcome::done() };
             let part = workbench.container_location(workbench.view_container(&view));
@@ -209,7 +282,7 @@ impl Workbench {
 
     pub(super) fn stripe_state(&self, open: bool, window: &Window, cx: &gpui::App) -> StripeState {
         match open {
-            true if self.focused_part(window, cx) == Some(FocusPart::SideBar) => StripeState::Focused,
+            true if self.focused_part(window, cx) == Some(FocusPart::SideBar) && !self.structure_focused(window) => StripeState::Focused,
             true => StripeState::Open,
             false => StripeState::Closed,
         }
@@ -288,7 +361,11 @@ impl Workbench {
             if part == Part::SideBar {
                 continue;
             }
-            let button = StripeButton { icon, title, command, keybinding, state: state(self.panel_view_visible(container), part), badge: self.panel_container_badge(container) };
+            let state = match self.run_opens_side_bar(container) {
+                true => self.stripe_state(self.run_view_shown(), window, cx),
+                false => state(self.panel_view_visible(container), part),
+            };
+            let button = StripeButton { icon, title, command, keybinding, state, badge: self.panel_container_badge(container) };
             buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
         }
         if let Some(view) = self.movable_view(SCM_HISTORY_VIEW).filter(|view| self.movable_view_shown(view, &self.view_when_context())) {
@@ -297,6 +374,15 @@ impl Workbench {
             let button = StripeButton { icon: "git-branch", title: "Git", command: GIT_COMMAND, keybinding: GIT_COMMAND, state: state(open, part), badge: None };
             buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
         }
+        let structure = self.splits_tool_windows().then(|| {
+            let button = StripeButton { icon: "symbol-structure", title: "Structure", command: STRUCTURE_COMMAND, keybinding: STRUCTURE_COMMAND, state: self.structure_state(window), badge: None };
+            self.stripe_button("activity", button, cx)
+        });
+        let more = StripeButton { icon: "ellipsis", title: "More Tool Windows", command: MORE_COMMAND, keybinding: MORE_COMMAND, state: StripeState::Closed, badge: None };
+        let more = self.stripe_button("activity", more, cx);
+        let items = self.fit_stripe_items(items, buttons.len(), structure.is_some());
+        let separator = structure.is_some().then(|| div().w(px(20.)).h(px(1.)).flex_none().bg(self.color("widget.border")));
+        let top = column().children(items.into_iter().map(|(_, item)| item)).children(separator).children(structure).child(more);
         let stripe = div()
             .debug_selector(|| "islands-stripe".into())
             .w(px(ISLANDS_STRIPE_WIDTH))
@@ -307,15 +393,113 @@ impl Workbench {
             .justify_between()
             .pt(px(6.))
             .pb(px(3.))
-            .child(self.action_bar("activity", true, column().children(items.into_iter().map(|(_, item)| item)), cx));
+            .child(self.action_bar("activity", true, top, cx));
         self.with_bar_end_drop("activity", stripe, Part::SideBar, cx)
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx))
     }
 
+    /// The Explorer's title: the Project with its views' menu, then the tree's actions.
+    pub(super) fn islands_project_title(&self, cx: &mut Context<Self>) -> Div {
+        let foreground = self.foreground_or("icon.foreground");
+        let hover = self.color("toolbar.hoverBackground");
+        let actions = [
+            ("add", "New File...", "workbench.files.action.createFileFromExplorer"),
+            ("target", "Select Opened File", "workbench.files.action.showActiveFileInExplorer"),
+            ("unfold", "Expand All", EXPAND_ALL_COMMAND),
+            ("fold", "Collapse All", "workbench.files.action.collapseExplorerFolders"),
+        ];
+        let button = |icon: &str, title: &'static str, command: &'static str, cx: &mut Context<Self>| {
+            let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).role(gpui::Role::Button).aria_label(title).rounded(px(4.)).cursor_pointer().hover(move |action| action.bg(hover));
+            let action = action.child(self.action_hover(title, command, HoverOptions::instant())).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
+            self.action_bar_item(PROJECT_TITLE, command, action, cx)
+        };
+        let shown: Vec<_> = actions.into_iter().map(|(icon, title, command)| button(icon, title, command, cx)).collect();
+        let hide = button("chrome-minimize", "Hide", super::tool_windows::HIDE_TOP_COMMAND, cx);
+        let more = self.view_container_more_actions("explorer", cx);
+        let more = self.action_bar_item(PROJECT_TITLE, "more", more, cx);
+        // In a narrow side bar More and Hide stay, the others give way.
+        let shown = div().flex().flex_1().min_w_0().overflow_hidden().justify_end().gap(px(4.)).children(shown.into_iter().map(|action| action.flex_none()));
+        let bar = div().ml_auto().mr(px(4.)).min_w_0().flex().items_center().gap(px(4.)).child(shown).child(more.flex_none()).child(hide.flex_none());
+        let bar = self.action_bar(PROJECT_TITLE, false, bar, cx);
+        let menu = div()
+            .id("islands-project-menu")
+            .debug_selector(|| "islands-project-menu".into())
+            .role(gpui::Role::Button)
+            .aria_label("Project Views")
+            .rounded(px(4.))
+            .cursor_pointer()
+            .hover(move |menu| menu.bg(hover))
+            .child(self.icon("chevron-down", 16., 14., foreground))
+            .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
+                let actions = workbench.views_submenu("explorer");
+                let context = workbench.view_container_context("explorer", window);
+                let anchor = gpui::Bounds::new(event.position(), Default::default());
+                workbench.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+            }));
+        self.side_bar_title_shared("Project".into(), false).child(menu.flex_none()).child(bar)
+    }
+
+    /// The folder icon of the tree's root, in the folder pane's header.
+    pub(super) fn islands_root_icon(&self, expanded: bool, foreground: Rgba) -> Option<Div> {
+        let folder = self.workspace()?.folders.first().filter(|_| self.islands_design())?;
+        let icon = crate::file_icons::FolderIcon { path: folder.fs_path(), is_root: true, expanded };
+        Some(self.file_icons.as_ref()?.folder_icon(icon, self.theme.kind, 13., 22., foreground)?.ml(px(2.)).mr(px(4.)))
+    }
+
+    /// Without a session to look at, Run opens the Run and Debug view, not its console.
+    fn run_opens_side_bar(&self, container: &str) -> bool {
+        container == super::debug_console::DEBUG_PANEL_ID && self.debug.state() == crate::debug::session::State::Inactive && self.container_location(super::debug_view::DEBUG_CONTAINER) == Part::SideBar
+    }
+
+    fn run_view_shown(&self) -> bool {
+        self.side_bar_container() == Some(super::debug_view::DEBUG_CONTAINER) && self.top_tool_window_shown()
+    }
+
+    /// The stripe's top items that fit over its `bottom` buttons, the open one always; More lists the others.
+    fn fit_stripe_items(&self, mut items: Vec<(&'static str, Stateful<Div>)>, bottom: usize, structure: bool) -> Vec<(&'static str, Stateful<Div>)> {
+        let height = self.part_grid.grid.as_ref().map_or(f32::INFINITY, |grid| grid.dimensions()[1]);
+        let fixed = 9. + (bottom + 1) as f32 * (CELL_SIZE + CELL_GAP) + if structure { CELL_SIZE + 2. * CELL_GAP + 1. } else { 0. };
+        let room = (((height - fixed) / (CELL_SIZE + CELL_GAP)).max(1.) as usize).min(items.len());
+        let active = if self.side_bar_view == super::search_view::SideBarView::Extensions { Some(super::extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
+        if let Some(open) = items.iter().position(|(id, _)| Some(*id) == active).filter(|open| *open >= room) {
+            items.swap(room - 1, open);
+        }
+        let hidden = items.split_off(room);
+        *self.tool_windows.overflow.borrow_mut() = hidden.into_iter().map(|(id, _)| id).collect();
+        items
+    }
+
+    /// The containers the stripe does not show, hidden by the user or without room, then the stripe's own menu.
+    fn show_more_tool_windows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut hidden = self.unpinned_containers(Part::SideBar);
+        hidden.extend(self.tool_windows.overflow.borrow().iter().map(|id| (*id).to_owned()));
+        let mut actions = Vec::new();
+        for (id, title) in self.activity_bar_containers().into_iter().filter(|(id, _)| hidden.iter().any(|hidden| hidden == id)) {
+            let command = format!("{MORE_COMMAND}.{id}");
+            self.commands.register(command.clone(), move |workbench, _, window, cx| {
+                match workbench.commands.get(id).is_some() {
+                    true => workbench.open_bar_composite(id, Part::SideBar, window, cx),
+                    false => workbench.show_view_container(id, cx),
+                }
+                Outcome::done()
+            });
+            actions.push(MenuAction::Command { id: command, title: title.into(), enabled: true, checked: false, alt: None });
+        }
+        if !actions.is_empty() {
+            actions.push(MenuAction::Separator);
+        }
+        let context = self.key_context(window);
+        let (bar, keybindings) = self.bar_menu_actions(Part::SideBar, &context);
+        actions.extend(bar);
+        let button = self.drawn_action_bar_item_bounds("activity", MORE_COMMAND, cx);
+        let anchor = gpui::Bounds::new(button.top_right(), Default::default());
+        self.show_context_menu_with_keybindings(actions, &keybindings, &context, anchor, Vec::new(), window, cx);
+    }
+
     /// The run widget's place in the title bar, before the search icon.
-    pub(super) fn islands_title_bar_widget(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    pub(super) fn islands_title_bar_widget(&self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.run_widget(cx).map(IntoElement::into_any_element)
     }
 
     /// The title bar's left: the project with its badge and the branch, each opening its picker.
@@ -475,4 +659,4 @@ pub(super) fn editor_entry_rank(id: &str) -> u8 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
