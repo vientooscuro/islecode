@@ -27,6 +27,8 @@ pub use push::{Outgoing, PushRequest, PushTags, Target};
 
 /// git looks for a NUL in this many first bytes to call a file binary (xdiff-interface.c `buffer_is_binary`).
 const BINARY_PROBE: usize = 8000;
+/// A larger file is committed whole and has no diff in the window.
+pub const SHOWN_BYTES: usize = 20 * 1024 * 1024;
 const LOG_FORMAT: &str = "--format=%x01%H%x00%s%x00%an%x00%at%x00";
 
 /// A path from the repository's root as git has it: bytes with `/` between the folders.
@@ -515,10 +517,11 @@ impl Repository {
     /// HEAD's version of a file, for its diff.
     pub fn original(&self, change: &Change) -> Result<Original, GitError> {
         let Some(blob) = change.head_blob.as_deref().filter(|_| !change.submodule) else { return Ok(Original { content: Vec::new(), splits: false }) };
-        let stored = self.run(&GitCommand::query(["cat-file", "blob", blob]))?;
+        // HEAD can have a large version of a file that is small on disk.
+        let stored = self.run(&GitCommand::query(["cat-file", "blob", blob]).limit(SHOWN_BYTES))?;
         let path = change.original.as_ref().unwrap_or(&change.path);
         let content = match std::str::from_utf8(&path.0) {
-            Ok(path) => self.run(&GitCommand::query(["cat-file".to_owned(), "--filters".to_owned(), format!("--path={path}"), blob.to_owned()]))?,
+            Ok(path) => self.run(&GitCommand::query(["cat-file".to_owned(), "--filters".to_owned(), format!("--path={path}"), blob.to_owned()]).limit(SHOWN_BYTES))?,
             Err(_) => stored.clone(),
         };
         let same_lines = |a: &str, b: &str| Lines::new(a).lines.iter().map(|line| line.0).eq(Lines::new(b).lines.iter().map(|line| line.0));

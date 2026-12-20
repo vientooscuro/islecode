@@ -12,15 +12,13 @@ use super::tree::{Check, FileKey, RowId, transfer_checks};
 use super::{COMMIT_SCHEME, Workbench};
 use crate::diff_editor::{CommitDiff, DIFF_EDITOR_SCHEME, DiffInput, Side};
 use crate::editor::{COMMIT_GROUP, EditReason, OpenEditor, Position, TextDocument};
-use crate::git_commit::{Change, Kind, LineChange, Original, Part};
+use crate::git_commit::{Change, Kind, LineChange, Original, Part, SHOWN_BYTES};
 use crate::workbench::editor_view::diff_gutter::block_edit;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 
 /// A checkbox and a rollback arrow beside each other.
 pub(in crate::workbench) const GUTTER_WIDTH: f32 = 37.;
 const MARK_SIZE: f32 = 16.;
-/// Larger files are committed whole and not shown.
-const SHOWN_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct DiffPane {
@@ -50,7 +48,7 @@ enum Loaded {
 }
 
 fn load(repository: &crate::git_commit::Repository, change: &Change, file: &Path) -> Result<Loaded, String> {
-    let too_large = std::fs::metadata(file).is_ok_and(|metadata| metadata.len() > SHOWN_BYTES);
+    let too_large = std::fs::metadata(file).is_ok_and(|metadata| metadata.len() > SHOWN_BYTES as u64);
     if too_large {
         return Ok(Loaded::Message("The file is too large to show."));
     }
