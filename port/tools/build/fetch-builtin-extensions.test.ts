@@ -1,9 +1,12 @@
-import { expect, test } from 'bun:test';
+import { expect, setDefaultTimeout, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const root = join(import.meta.dir, '../../..');
+
+// A test runs the script up to eight times, over the default 5 s on a loaded machine.
+setDefaultTimeout(60_000);
 
 /** The hash of the VSIX the `curl` of `checkout` serves. */
 const vsix = new Bun.CryptoHasher('sha256').update('vsix\n').digest('hex');
@@ -105,7 +108,7 @@ test("lldb-dap registers no URI handler, the rest of the statement stays, and a 
 		}
 		moved.remove();
 	}
-}, 60_000); // Eight runs of the script, over the default 5 s on a loaded machine.
+});
 
 test('swift-vscode and vscode-clangd take their vscode from the shared owner of C files, and a bundle with another text is refused', () => {
 	const cases = [
@@ -135,7 +138,7 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 		}
 		moved.remove();
 	}
-}, 60_000);
+});
 
 test('the CLI lookup of SweetPad asks for the configured and the bundled CLI before PATH, and a bundle where it moved is refused', async () => {
 	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
