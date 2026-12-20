@@ -116,7 +116,8 @@ pub struct Request<'a> {
     pub headers: &'a [(&'a str, &'a str)],
     pub body: Option<&'a [u8]>,
     pub timeout: Duration,
-    /// False answers a redirect itself: a request with credentials must not reach a host the caller did not name.
+    /// False is for a request with credentials: a redirect is the answer, so they reach no host the caller did not name,
+    /// and macOS keeps the request out of its cache on disk.
     pub follow_redirects: bool,
 }
 

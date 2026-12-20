@@ -298,7 +298,8 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
     });
     let own_session = proxy.is_some() || !options.follow_redirects;
     let session = if own_session {
-        let configuration = NSURLSessionConfiguration::defaultSessionConfiguration();
+        // The default session's cache writes requests to disk with their headers, credentials included.
+        let configuration = if options.follow_redirects { NSURLSessionConfiguration::defaultSessionConfiguration() } else { NSURLSessionConfiguration::ephemeralSessionConfiguration() };
         if let Some(proxy) = proxy {
             // SAFETY: the dictionary holds the CFNetwork proxy keys with string, number and string array values.
             unsafe { configuration.setConnectionProxyDictionary(Some(&proxy_dictionary(proxy))) };
