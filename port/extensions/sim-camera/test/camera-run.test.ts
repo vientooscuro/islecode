@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fakeXcode, simulator } from './fake-xcode';
+import { fakeXcode } from './fake-xcode';
 const { CameraRun } = require('../lib/camera-run');
 
 let dir: string;
@@ -14,29 +14,21 @@ beforeEach(() => {
 });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function camera(api: any, settings = {}) {
-	const lines: string[] = [];
-	const run = new CameraRun({ api, kitDir: path.join(import.meta.dir, '..', 'kit'), storageDir: path.join(dir, 'store'), settings: { video, loop: true, fps: 0, mirror: false, rotation: 0, ...settings }, appendLine: (line: string) => lines.push(line) });
-	return { run, lines };
-}
+const camera = (api: any, settings = {}) => new CameraRun({ api, kitDir: path.join(import.meta.dir, '..', 'kit'), storageDir: path.join(dir, 'store'), settings: { video, loop: true, fps: 0, mirror: false, rotation: 0, ...settings } });
 
-test('Run builds, installs and launches the app on the simulator with the library and the camera settings', async () => {
+test('Run builds the library and has rscode.xcode launch the selected app with its variables and the control file', async () => {
 	const api = fakeXcode();
-	const { run, lines } = camera(api, { fps: 24, mirror: true });
+	const run = camera(api, { fps: 24, mirror: true });
 	await run.start();
 	expect(run.phase).toBe('running');
-	expect(run.pid).toBe(4242);
-	const steps = api.calls.map(call => call.slice(0, 3).join(' '));
-	expect(steps.indexOf('stream xcodebuild -project')).toBeLessThan(steps.indexOf(`install ${simulator.id} /dd/Build/Products/Debug-iphonesimulator/App.app`));
-	expect(api.calls.at(-1)).toEqual(['stream', 'xcrun', 'simctl', 'launch', '--console', '--terminate-running-process', simulator.id, 'com.example.app']);
-	const [{ env, control }] = api.launches;
-	expect(env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toMatch(/\/store\/kit\/[0-9a-f]{16}\/RSSimulatorCamera\.dylib$/);
-	expect(env.SIMCTL_CHILD_RS_SIMCAM_VIDEO).toBe(video);
-	expect(env.SIMCTL_CHILD_RS_SIMCAM_FPS).toBe('24');
-	expect(env.SIMCTL_CHILD_RS_SIMCAM_MIRROR).toBe('1');
+	expect(run.bundleId).toBe('com.example.app');
+	expect(api.calls.map(call => call[0] === 'capture' ? call[2] : call[0]).at(-1)).toBe('launchSimulatorApp');
+	const [{ environment, control, selection }] = api.launches;
+	expect(selection.scheme).toBe('App');
+	expect(environment.DYLD_INSERT_LIBRARIES).toMatch(/\/store\/kit\/[0-9a-f]{16}\/RSSimulatorCamera\.dylib$/);
+	expect(environment).toMatchObject({ RS_SIMCAM_VIDEO: video, RS_SIMCAM_FPS: '24', RS_SIMCAM_MIRROR: '1', RS_SIMCAM_LOOP: '1', RS_SIMCAM_ROTATION: '0' });
+	expect(Object.keys(environment).every(name => !name.startsWith('SIMCTL_CHILD_'))).toBe(true);
 	expect(control).toEqual({ video, loop: true, fps: 24, mirror: true, rotation: 0, paused: false, restart: 0 });
-	expect(lines).toEqual(['FIXTURE second=1 frames=30', '[SimulatorCamera] Playing face.mov']);
-	expect(process.env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toBeUndefined();
 
 	const other = path.join(dir, 'other.mp4');
 	await run.update({ video: other, paused: true });
@@ -46,15 +38,13 @@ test('Run builds, installs and launches the app on the simulator with the librar
 	const controlDir = run.controlDir;
 	const ended = new Promise(resolve => run.once('ended', resolve));
 	await run.stop();
-	await ended;
-	expect(api.calls.some(call => call.join(' ') === `capture xcrun simctl terminate ${simulator.id} com.example.app`)).toBe(true);
+	expect(await ended).toEqual({ aborted: true });
 	expect(fs.existsSync(controlDir)).toBe(false);
-	expect(api.released).toBe(true);
 });
 
-test('the app ending by itself ends the run and removes the control file', async () => {
+test('the app ending by itself, or Xcode: Stop, ends the run and removes the control file', async () => {
 	const api = fakeXcode();
-	const { run } = camera(api);
+	const run = camera(api);
 	await run.start();
 	const controlDir = run.controlDir;
 	const ended = new Promise(resolve => run.once('ended', resolve));
@@ -64,20 +54,16 @@ test('the app ending by itself ends the run and removes the control file', async
 	expect(fs.existsSync(controlDir)).toBe(false);
 });
 
-test('a device destination, a device build or a missing video is refused, and nothing is launched', async () => {
-	for (const [api, message] of [
-		[fakeXcode({ destination: { id: '00008110-000A', type: 'iOSDevice', name: 'iPhone' } }), 'iOS simulator only'],
-		[fakeXcode({ platform: 'iphoneos' }), 'iOS simulator only'],
-		[fakeXcode({ debugging: true }), 'A debug session is using this simulator'],
-		[fakeXcode({ buildCode: 65 }), 'The build failed: cannot find type'],
-	] as const) {
-		const { run } = camera(api);
-		await expect(run.start()).rejects.toThrow(message);
-		expect(api.launches).toHaveLength(0);
-		expect(run.phase).toBe('ended');
-	}
+test('a device destination, a missing video or a refused launch ends the run with its reason and no control file', async () => {
+	const device = fakeXcode({ destination: { id: '00008110-000A', type: 'iOSDevice', name: 'iPhone' } });
+	await expect(camera(device).start()).rejects.toThrow('iOS simulator only');
+	expect(device.launches).toHaveLength(0);
+	const refused = fakeXcode({ failure: 'This launch inserts a library (DYLD_INSERT_LIBRARIES) and so do the scheme diagnostics' });
+	const run = camera(refused);
+	await expect(run.start()).rejects.toThrow('so do the scheme diagnostics');
+	expect(run.phase).toBe('ended');
+	expect(fs.existsSync(path.dirname(run.controlPath))).toBe(false);
 	const api = fakeXcode();
-	const { run } = camera(api, { video: path.join(dir, 'missing.mov') });
-	await expect(run.start()).rejects.toThrow('does not exist');
+	await expect(camera(api, { video: path.join(dir, 'missing.mov') }).start()).rejects.toThrow('does not exist');
 	expect(api.calls).toHaveLength(0);
 });

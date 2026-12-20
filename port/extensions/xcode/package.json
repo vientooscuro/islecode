@@ -775,6 +775,16 @@
 							"destination": {
 								"type": "object",
 								"description": "Choose macOS, macCatalyst, a simulator or a paired device. Defaults to the selected destination. Devices use SweetPad."
+							},
+							"launchEnvironment": {
+								"type": "object",
+								"description": "Environment variables for the app on an iOS simulator, on top of the scheme diagnostics. Names are A-Z, 0-9 and _; values are strings. Refused for any other destination.",
+								"additionalProperties": {
+									"type": "string"
+								},
+								"propertyNames": {
+									"pattern": "^[A-Z_][A-Z0-9_]*$"
+								}
 							}
 						}
 					}

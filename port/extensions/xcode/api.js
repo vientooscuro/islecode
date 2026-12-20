@@ -66,6 +66,15 @@ exports.create = env => ({
 	/** { stream, capture, log } as the commands use them; `signal` stops every child. */
 	runner: signal => require('./ui').runner(env, signal),
 	installSimulatorApp: require('./lib/simctl').installApp,
+	/**
+	 * Builds, installs and launches the scheme on an iOS simulator through Run's own console launch, so its lines reach
+	 * observeAppOutput listeners and the Xcode output, and Xcode: Stop ends it. `environment` ({ NAME: 'value' }) goes to
+	 * the app (through simctl's SIMCTL_CHILD_ prefix) on top of the scheme's diagnostics; `args` go after the scheme's.
+	 * `selection` (from selection()) skips the picker. onLaunch({ udid, bundleId }) when the built app is launched. Resolves
+	 * { code } when the app exits, { aborted: true } when `signal` or Stop ends it, undefined when the picker is cancelled.
+	 * The `rscode-xcode` debug configuration takes the same variables as `launchEnvironment`.
+	 */
+	launchSimulatorApp: options => require('./run').launchSimulatorApp(env, options),
 	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
 	/** Defer automatic test discovery for this preview until its simulator work is done. */
 	holdSimulator: udid => require('./lib/simulator-use').hold(env, udid.toUpperCase()),

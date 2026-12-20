@@ -13,7 +13,6 @@ export const state = {
 	configListeners: [] as ((event: any) => void)[],
 	picks: [] as ((items: any[]) => any)[],
 	openDialog: undefined as any,
-	output: [] as string[],
 	updates: [] as [string, unknown][],
 };
 
@@ -31,7 +30,6 @@ export function reset() {
 	state.configListeners.length = 0;
 	state.picks.length = 0;
 	state.openDialog = undefined;
-	state.output.length = 0;
 	state.updates.length = 0;
 }
 
@@ -59,7 +57,6 @@ export const vscode = {
 		onDidChangeConfiguration: listen(state.configListeners),
 	},
 	window: {
-		createOutputChannel: () => ({ appendLine: (line: string) => void state.output.push(line), clear() {}, show() {}, dispose() {} }),
 		createStatusBarItem: () => ({
 			name: '',
 			set text(value: string) { state.status.text = value; },

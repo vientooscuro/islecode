@@ -106,9 +106,12 @@ async function prepareMacSession({ selection, adapterPath, cwd, sourceMap = [], 
 	};
 }
 
-// Both Run and Debug install the selected simulator app. Only Debug launches it paused.
-async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, ...input }) {
+// Both Run and Debug install the selected simulator app. Only Debug launches it paused. `launchEnvironment` (checked
+// by diagnostics.checkLaunchEnvironment) goes to the app on top of the scheme's, and is refused before the build when
+// both insert a library.
+async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, launchEnvironment, ...input }) {
 	const { runner, selection: { destination }, cwd, signal } = input;
+	const variables = diagnosticsLib.withLaunchEnvironment(diagnosticsLib.launchEnvironment(diagnostics), diagnosticsLib.checkLaunchEnvironment(launchEnvironment));
 	const text = await buildApplication({ ...input, diagnostics });
 	const app = xcodebuild.parseAppSettings(text);
 	onBuildSettings?.(text);
@@ -129,7 +132,7 @@ async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings((
 	if (install.code !== 0) {
 		throw new Error(`Could not install ${app.productName}: ${install.stderr.trim()}`);
 	}
-	const environment = diagnosticsLib.prefixed(diagnosticsLib.launchEnvironment(diagnostics), 'SIMCTL_CHILD_');
+	const environment = diagnosticsLib.prefixed(variables, 'SIMCTL_CHILD_');
 	const launchOptions = Object.keys(environment).length > 0 ? { ...options, env: { ...process.env, ...environment } } : options;
 	return { app, udid, launchOptions, args: diagnosticsLib.launchArguments(diagnostics) };
 }

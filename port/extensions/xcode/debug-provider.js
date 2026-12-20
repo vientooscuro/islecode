@@ -112,7 +112,7 @@ function simulatorSessions(env) {
 	return env.simulators;
 }
 
-async function resolveSimulator(env, folder, chosen, signal, use) {
+async function resolveSimulator(env, folder, chosen, signal, use, launchEnvironment) {
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		vscode.window.showErrorMessage('Debugging a simulator needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 		return undefined;
@@ -127,7 +127,7 @@ async function resolveSimulator(env, folder, chosen, signal, use) {
 		use.select(app.udid.toUpperCase());
 		await use.ready(signal);
 		if (!sessions.has(app)) throw new Error('Cancelled');
-		app.attach = await prepareAttach(env, folder, chosen, signal, app);
+		app.attach = await prepareAttach(env, folder, chosen, signal, app, launchEnvironment);
 		if (signal.aborted || !sessions.has(app)) throw new Error('Cancelled');
 		// A cancelled attach has no termination event.
 		app.timeout = setTimeout(() => release(sessions, app), 60_000).unref();
@@ -138,7 +138,7 @@ async function resolveSimulator(env, folder, chosen, signal, use) {
 	}
 }
 
-async function prepareAttach(env, folder, chosen, signal, app) {
+async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment) {
 	const runner = ui.runner(env, signal);
 	const lines = [];
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
@@ -154,6 +154,7 @@ async function prepareAttach(env, folder, chosen, signal, app) {
 		cwd: folder?.uri.fsPath ?? env.root,
 		derivedDataPath: ui.derivedDataPath(env),
 		diagnostics: require('./diagnostics-commands').current(),
+		launchEnvironment,
 		sourceMap: aliasSourceMap({ roots: sourceRoots(env) }),
 		signal,
 		// Only the tail of the build log is kept: the first error is all the message needs.
@@ -202,7 +203,8 @@ async function resolveDevice(env, folder, chosen, signal) {
 }
 
 // Builds and launches on the chosen simulator, then answers an lldb-dap attach configuration for the paused process;
-// Mac products launch through lldb-dap, and devices hand over to SweetPad.
+// Mac products launch through lldb-dap, and devices hand over to SweetPad. A configuration's `launchEnvironment`
+// (another extension's variables for the app, api.js) applies to a simulator only.
 async function resolve(env, folder, config, token) {
 	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
@@ -224,9 +226,14 @@ async function resolve(env, folder, config, token) {
 			if (invalid) {
 				throw new Error(invalid);
 			}
-			switch (chooseDebugRoute({ destination: chosen.destination })) {
+			const launchEnvironment = diagnostics.checkLaunchEnvironment(config.launchEnvironment);
+			const route = chooseDebugRoute({ destination: chosen.destination });
+			if (launchEnvironment && route !== 'lldb-dap-simulator') {
+				throw new Error('This debug configuration sets launchEnvironment, which applies to an iOS simulator only. Choose an iOS simulator.');
+			}
+			switch (route) {
 				case 'lldb-dap-simulator': {
-					const result = await resolveSimulator(env, folder, chosen, signal, use);
+					const result = await resolveSimulator(env, folder, chosen, signal, use, launchEnvironment);
 					attached = Boolean(result);
 					return result;
 				}

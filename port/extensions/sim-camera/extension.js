@@ -1,7 +1,8 @@
 'use strict';
 // Simulator Camera: runs or debugs the selected app on an iOS simulator with a camera that plays a video file. The
-// library in kit/ is built on this Mac and injected at launch (DYLD_INSERT_LIBRARIES through simctl); the app itself
-// is not changed. The status bar item shows what the camera plays and opens its controls.
+// library in kit/ is built on this Mac and injected at launch: rscode.xcode passes its variables to the app (api.js
+// launchSimulatorApp for Run, the debug configuration's launchEnvironment for Debug); the app itself is not changed.
+// The status bar item shows what the camera plays and opens its controls.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -11,7 +12,6 @@ const launch = require('./lib/launch');
 const control = require('./lib/control');
 const { ensureKit } = require('./lib/kit-build');
 const { CameraRun } = require('./lib/camera-run');
-const debugEnv = require('./lib/debug-env');
 
 const SECTION = 'rscode.simCamera';
 const ACTIVE = 'rscode.simCamera.active';
@@ -19,7 +19,6 @@ const XCODE_DEBUG_TYPE = 'rscode-xcode';
 
 let active;
 let statusItem;
-let output;
 
 function folder() {
 	return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -33,8 +32,8 @@ function currentSettings() {
 async function xcodeApi() {
 	const extension = vscode.extensions.getExtension('rscode.xcode');
 	const api = extension ? await extension.activate() : undefined;
-	if (!api?.selection || !api.runner) {
-		throw new Error('Simulator Camera needs the Xcode extension (rscode.xcode).');
+	if (!api?.selection || !api.runner || !api.launchSimulatorApp) {
+		throw new Error('Simulator Camera needs the Xcode extension (rscode.xcode) with simulator launches for other extensions.');
 	}
 	return api;
 }
@@ -76,11 +75,8 @@ async function run(context) {
 		kitDir: path.join(context.extensionPath, 'kit'),
 		storageDir: context.globalStorageUri.fsPath,
 		settings: currentSettings(),
-		appendLine: line => output.appendLine(line),
 	});
 	camera.kind = 'run';
-	output.clear();
-	output.show(true);
 	await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Run with Simulator Camera', cancellable: true }, async (progress, token) => {
 		token.onCancellationRequested(() => void camera.stop());
 		camera.on('status', message => progress.report({ message }));
@@ -92,7 +88,7 @@ async function run(context) {
 	});
 }
 
-/** A Debug session of the Xcode extension, launched while the camera variables were in the environment. */
+/** A Debug session of the Xcode extension whose configuration carried the camera variables (launchEnvironment). */
 class DebugCamera {
 	constructor({ state, controlDir, controlPath }) {
 		this.kind = 'debug';
@@ -132,22 +128,20 @@ async function debug(context) {
 	const selection = await api.selection({ ask: true });
 	if (!selection) return;
 	launch.destinationId(selection.destination);
-	const diagnostics = vscode.workspace.getConfiguration('rscode.xcode.diagnostics');
-	const conflict = debugEnv.conflict({ mainThreadChecker: diagnostics.get('mainThreadChecker'), environment: diagnostics.get('environment') });
-	if (conflict) throw new Error(conflict);
 	await active?.stop();
 	const dylib = await vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: 'Preparing the camera library' }, () => kit(context, api));
 	const controlDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rssc-'));
 	await fs.promises.chmod(controlDir, 0o700);
 	const camera = new DebugCamera({ state: { ...settings, paused: false, restart: 0 }, controlDir, controlPath: path.join(controlDir, 'control.json') });
 	await control.write(camera.controlPath, camera.state);
-	const variables = launch.simctlEnvironment(launch.cameraEnvironment({ dylib, settings, controlPath: camera.controlPath }));
+	const launchEnvironment = launch.cameraEnvironment({ dylib, settings, controlPath: camera.controlPath });
 	const listening = vscode.debug.onDidStartDebugSession(session => {
 		if (!camera.session && session.type === 'lldb-dap' && (api.isSimulatorDebugSession?.(session) ?? true)) camera.session = session;
 	});
 	let started = false;
 	try {
-		started = await debugEnv.withEnvironment(process.env, variables, () => vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: XCODE_DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug' }));
+		// rscode.xcode refuses launchEnvironment for anything but a simulator, and a second inserted library.
+		started = await vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: XCODE_DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug', launchEnvironment });
 	} finally {
 		listening.dispose();
 	}
@@ -218,7 +212,6 @@ function followSettings(event) {
 }
 
 exports.activate = context => {
-	output = vscode.window.createOutputChannel('Simulator Camera');
 	statusItem = vscode.window.createStatusBarItem('rscode.simCamera.status', vscode.StatusBarAlignment.Left, 50);
 	statusItem.name = 'Simulator Camera';
 	statusItem.command = 'rscode.simCamera.controls';
@@ -230,7 +223,6 @@ exports.activate = context => {
 		}
 	};
 	context.subscriptions.push(
-		output,
 		statusItem,
 		vscode.commands.registerCommand('rscode.simCamera.run', guarded(() => run(context))),
 		vscode.commands.registerCommand('rscode.simCamera.debug', guarded(() => debug(context))),

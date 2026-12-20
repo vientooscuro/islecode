@@ -8,7 +8,7 @@ The iOS Simulator has no camera. Simulator Camera gives it one that plays a vide
 2. Choose the scheme and an iOS simulator as for Run, then run **Xcode: Run with Simulator Camera** or **Xcode: Debug with Simulator Camera**.
 3. While the app runs, the status bar shows the video. Click it for the controls: choose another video, pause and resume, play from the start, loop, mirror, stop the app. A change to a `rscode.simCamera.*` setting reaches the running app too.
 
-The app's output (stdout and stderr, with the library's `[SimulatorCamera]` lines) goes to the Simulator Camera output channel for Run, and to the Debug Console for Debug.
+The app's output (stdout and stderr, with the library's `[SimulatorCamera]` lines) goes where the Xcode extension sends it: the Xcode output for Run, the Debug Console for Debug, and in both cases to the extensions that observe app output (App Log, Frame Budget). Xcode: Stop ends a Run with the camera as it ends a Run.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -22,7 +22,7 @@ The app's output (stdout and stderr, with the library's `[SimulatorCamera]` line
 
 `kit/` is an Objective-C library. The first run builds it with the selected Xcode (`xcrun --sdk iphonesimulator clang`, arm64 and x86_64, iOS Simulator 15.0 or later) into the extension's global storage, signs it ad hoc and keeps it under a key made of the Xcode build, the SDK version and the sources (`lib/kit-build.js`). It does not compile for a device (`#error` unless `TARGET_OS_SIMULATOR`), and the extension refuses any destination other than an iOS simulator and any build product not built for one (`lib/launch.js`), so the library never reaches a device, an archive or a build folder.
 
-Run builds the scheme through the Xcode extension's runner, installs the app with its `installSimulatorApp`, and launches it with `simctl launch --console`, passing `DYLD_INSERT_LIBRARIES` and the `RS_SIMCAM_*` variables through `SIMCTL_CHILD_` (simctl hands only those to the app). Debug starts the Xcode extension's own debug configuration (`rscode-xcode`); see the limits below for how the variables reach it.
+Run hands `DYLD_INSERT_LIBRARIES` and the `RS_SIMCAM_*` variables to the Xcode extension's `launchSimulatorApp` (`port/extensions/xcode/api.js`), which builds, installs and launches the scheme through its own Run console (`simctl launch --console`) and passes the variables to the app with simctl's `SIMCTL_CHILD_` prefix. Debug starts the Xcode extension's debug configuration (`rscode-xcode`) with the same variables as its `launchEnvironment`. The Xcode extension accepts them for an iOS simulator only, and refuses them when the scheme diagnostics insert a library too (the Main Thread Checker, or `DYLD_INSERT_LIBRARIES` in `rscode.xcode.diagnostics.environment`).
 
 The library replaces AVFoundation's capture classes' methods in the app's process (method swizzling) when `RS_SIMCAM_VIDEO` or `RS_SIMCAM_CONTROL` is set; otherwise it does nothing. A video is decoded with `AVAssetReader` on its own queue, a few frames ahead of playback. A timer at the delivered rate takes the frame due now, turns it as each connection asks, and renders it with Core Image into the pixel format each output asked for.
 
@@ -50,8 +50,7 @@ While the app runs, the extension writes the control file (`lib/control.js`), a 
 
 ## Limits
 
-- Debug with Simulator Camera: the Xcode extension has no hook for another extension's launch environment, and its simulator launch inherits the extension host's environment. The variables are put into the extension host's `process.env` for as long as one Debug takes to start (its build included) and restored right after (`lib/debug-env.js`). A simulator Run started in that window by another command would get the camera too. The Main Thread Checker, or a `DYLD_INSERT_LIBRARIES` of the scheme diagnostics, replaces the library, so Debug refuses to start with either. A hook in `rscode.xcode` (a launch environment passed to its Debug and Run) would remove the window.
-- Run's output does not reach App Log, which reads only the Xcode extension's own launches.
+- The camera cannot run with the Main Thread Checker or another inserted library: only one `DYLD_INSERT_LIBRARIES` reaches the app, and the Xcode extension says so instead of launching.
 - The library is built for iOS Simulator 15.0 or later and was tried on iOS 27.2 with a Debug build. A Release build for the simulator is launched the same way but was not tried.
 
 ## Design notes
@@ -66,6 +65,6 @@ Other ways to give the simulator a camera, read before writing this one:
 
 ## Tests
 
-`bun test port/extensions/sim-camera` runs the build plan and cache key, the launch arguments and environment, the settings, the refusal of devices, the control file, the Debug environment window and the activation against a mocked `vscode` and Xcode API.
+`bun test port/extensions/sim-camera` runs the build plan and cache key, the launch environment, the settings, the refusal of devices, the control file, and the activation against a mocked `vscode` and Xcode API. The Xcode extension's side (`launchSimulatorApp`, `launchEnvironment`) is tested in `port/extensions/xcode/test/run.test.ts`, `debug.test.ts`, `debug-output.test.ts` and `diagnostics.test.ts`.
 
-The proof runs the library for real: `RSCODE_SIM_CAMERA_PROOF=1 bun test port/extensions/sim-camera/test/proof.test.ts`. It builds the library, makes two synthetic videos with `test/fixtures/make-video.swift`, creates its own simulator, builds `test/fixtures/SimCameraFixture` (a camera app that knows nothing of the library and prints what it receives) and checks the frame rate, size, pixel format, orientation, mirroring, photo, preview and a live video switch. It removes the simulator and its files at the end. It needs Xcode and checks for 6 GB of free disk first.
+The proof runs the library for real: `RSCODE_SIM_CAMERA_PROOF=1 bun test port/extensions/sim-camera/test/proof.test.ts`. It builds the library, makes two synthetic videos with `test/fixtures/make-video.swift`, creates its own simulator, and runs `test/fixtures/SimCameraFixture` (a camera app that knows nothing of the library and prints what it receives) through the Xcode extension's real `launchSimulatorApp`, which builds, installs and launches it; the lines are read through `observeAppOutput`. It checks the frame rate, size, pixel format, orientation, mirroring, photo, preview and a live video switch, and removes the simulator, its files and the fixture's DerivedData folder at the end (it stops if that folder already exists). It needs Xcode and checks for 6 GB of free disk first.

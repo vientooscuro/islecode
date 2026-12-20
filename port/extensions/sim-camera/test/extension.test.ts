@@ -49,8 +49,7 @@ test('Run with Simulator Camera launches the app and the status item controls th
 	expect(api.launches).toHaveLength(1);
 	expect(state.status).toMatchObject({ visible: true, text: '$(device-camera-video) face.mov' });
 	expect(state.executed).toContainEqual(['setContext', 'rscode.simCamera.active', true]);
-	expect(state.output).toContain('FIXTURE second=1 frames=30');
-	const control = api.launches[0].env.SIMCTL_CHILD_RS_SIMCAM_CONTROL;
+	const control = api.launches[0].environment.RS_SIMCAM_CONTROL;
 
 	state.picks.push(items => items.find((item: any) => item.label.includes('Pause')));
 	await state.commands.get('rscode.simCamera.controls')!();
@@ -81,23 +80,22 @@ test('Run on a device destination is refused with a message and launches nothing
 	expect(state.status.visible).toBe(false);
 });
 
-test('Debug with Simulator Camera starts the Xcode debug configuration with the library in the launch environment only while it starts', async () => {
+test('Debug with Simulator Camera starts the Xcode debug configuration with the library in its launchEnvironment', async () => {
 	activate();
-	let seen: Record<string, string | undefined> = {};
+	const before = { ...process.env };
 	state.startDebugging = async () => {
-		seen = { ...process.env };
 		state.startListeners.forEach(listener => listener({ id: 's1', type: 'lldb-dap' }));
 		return true;
 	};
 	await state.commands.get('rscode.simCamera.debug')!();
 	expect(state.messages).toEqual([]);
-	expect(state.started).toEqual([{ type: 'rscode-xcode', request: 'launch', name: 'Xcode: Run and Debug' }]);
-	expect(seen.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toMatch(/RSSimulatorCamera\.dylib$/);
-	expect(seen.SIMCTL_CHILD_RS_SIMCAM_VIDEO).toBe(video);
-	expect(process.env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toBeUndefined();
-	expect(process.env.SIMCTL_CHILD_RS_SIMCAM_VIDEO).toBeUndefined();
+	const [config] = state.started;
+	expect(config).toMatchObject({ type: 'rscode-xcode', request: 'launch', name: 'Xcode: Run and Debug' });
+	expect(config.launchEnvironment.DYLD_INSERT_LIBRARIES).toMatch(/RSSimulatorCamera\.dylib$/);
+	expect(config.launchEnvironment.RS_SIMCAM_VIDEO).toBe(video);
+	expect(process.env).toEqual(before);
 	expect(state.status).toMatchObject({ visible: true, text: '$(device-camera-video) face.mov' });
-	const control = seen.SIMCTL_CHILD_RS_SIMCAM_CONTROL!;
+	const control = config.launchEnvironment.RS_SIMCAM_CONTROL;
 	expect(fs.existsSync(control)).toBe(true);
 	state.endListeners.forEach(listener => listener({ id: 's1' }));
 	await Bun.sleep(10);
@@ -105,7 +103,7 @@ test('Debug with Simulator Camera starts the Xcode debug configuration with the 
 	expect(fs.existsSync(control)).toBe(false);
 });
 
-test('Debug is refused for a device, with the Main Thread Checker, or when it did not start', async () => {
+test('Debug is refused for a device, and a Debug that did not start leaves nothing behind', async () => {
 	activate(fakeXcode({ destination: { id: '00008110-000A', type: 'iOSDevice', name: 'iPhone' } }));
 	await state.commands.get('rscode.simCamera.debug')!();
 	expect(state.messages.pop()).toContain('iOS simulator only');
@@ -113,18 +111,12 @@ test('Debug is refused for a device, with the Main Thread Checker, or when it di
 
 	for (const subscription of context.subscriptions) subscription.dispose();
 	activate();
-	state.config['rscode.xcode.diagnostics.mainThreadChecker'] = true;
-	await state.commands.get('rscode.simCamera.debug')!();
-	expect(state.messages.pop()).toContain('Main Thread Checker');
-	expect(state.started).toHaveLength(0);
-
-	state.config['rscode.xcode.diagnostics.mainThreadChecker'] = false;
 	let control = '';
-	state.startDebugging = async () => ((control = process.env.SIMCTL_CHILD_RS_SIMCAM_CONTROL!), false);
+	// rscode.xcode shows its own message (a second inserted library, another destination) and starts nothing.
+	state.startDebugging = async (_folder, config) => ((control = config.launchEnvironment.RS_SIMCAM_CONTROL), false);
 	await state.commands.get('rscode.simCamera.debug')!();
 	expect(state.messages).toEqual([]);
 	expect(state.status.visible).toBe(false);
-	expect(process.env.SIMCTL_CHILD_DYLD_INSERT_LIBRARIES).toBeUndefined();
 	expect(control).toMatch(/control\.json$/);
 	expect(fs.existsSync(control)).toBe(false);
 });

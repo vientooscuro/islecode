@@ -47,6 +47,31 @@ function launchEnvironment(diagnostics, developerDir) {
 
 const launchArguments = diagnostics => [...diagnostics.launchArguments];
 
+const LAUNCH_NAME = /^[A-Z_][A-Z0-9_]*$/;
+
+// What another extension adds to one simulator launch (api.js launchSimulatorApp, the rscode-xcode debug
+// configuration's launchEnvironment): names to strings, undefined when there is none.
+function checkLaunchEnvironment(value) {
+	if (value === undefined) return undefined;
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		throw new Error('launchEnvironment must be an object of variable names to strings.');
+	}
+	for (const [name, item] of Object.entries(value)) {
+		if (!LAUNCH_NAME.test(name)) throw new Error(`launchEnvironment: ${name} is not a variable name (A-Z, 0-9 and _, not starting with a digit).`);
+		if (typeof item !== 'string') throw new Error(`launchEnvironment: the value of ${name} must be a string.`);
+	}
+	return { ...value };
+}
+
+// The scheme's launch environment with a launch's own on top. Only one library can be inserted.
+function withLaunchEnvironment(environment, extra) {
+	if (!extra) return environment;
+	if ('DYLD_INSERT_LIBRARIES' in extra && 'DYLD_INSERT_LIBRARIES' in environment) {
+		throw new Error('This launch inserts a library (DYLD_INSERT_LIBRARIES) and so do the scheme diagnostics (the Main Thread Checker or rscode.xcode.diagnostics.environment). Turn that diagnostic off for this launch.');
+	}
+	return { ...environment, ...extra };
+}
+
 // simctl launch and xcodebuild test hand on only the variables that carry their prefix.
 function prefixed(environment, prefix) {
 	return Object.fromEntries(Object.entries(environment).map(([name, value]) => [`${prefix}${name}`, value]));
@@ -57,4 +82,4 @@ function withFlags(args, flags) {
 	return flags.length === 0 ? args : [...args.slice(0, -1), ...flags, args.at(-1)];
 }
 
-module.exports = { withFlags, BOOLEANS, fromSettings, validate, isActive, buildFlags, launchEnvironment, launchArguments, prefixed };
+module.exports = { withFlags, BOOLEANS, fromSettings, validate, isActive, buildFlags, launchEnvironment, launchArguments, prefixed, checkLaunchEnvironment, withLaunchEnvironment };

@@ -1,9 +1,11 @@
 // The real proof, opt in: RSCODE_SIM_CAMERA_PROOF=1 bun test port/extensions/sim-camera/test/proof.test.ts
-// Builds the library with this Mac's Xcode, makes two synthetic videos, creates its own simulator, builds the fixture
-// app (test/fixtures/SimCameraFixture, which knows nothing of the camera library) and runs it with the library
-// injected. Everything it makes goes into one temporary folder and the simulator it created, both removed at the end.
-import { afterAll, expect, test } from 'bun:test';
-import { spawn, spawnSync } from 'node:child_process';
+// Builds the library with this Mac's Xcode, makes two synthetic videos, creates its own simulator, and runs the fixture
+// app (test/fixtures/SimCameraFixture, which knows nothing of the camera library) through rscode.xcode's own
+// launchSimulatorApp (port/extensions/xcode/run.js) with the library's variables: it builds, installs and launches the
+// app on the simulator, and the app's lines arrive through observeAppOutput. Everything it makes goes into one
+// temporary folder, the simulator it created and the fixture's DerivedData folder, all removed at the end.
+import { afterAll, expect, mock, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +14,21 @@ const launch = require('../lib/launch');
 
 const enabled = process.env.RSCODE_SIM_CAMERA_PROOF === '1';
 const fixtures = path.join(import.meta.dir, 'fixtures');
+const project = path.join(fixtures, 'SimCameraFixture');
 const work = enabled ? fs.mkdtempSync(path.join(os.tmpdir(), 'rscode-simcam-proof-')) : '';
 let udid = '';
+let xcode: any;
+let ownsDerivedData = false;
+if (enabled) {
+	const { vscode, state } = require('../../xcode/test/vscode-mock');
+	state.folders = [project];
+	mock.module('vscode', () => vscode);
+	const env = {
+		root: project, container: { kind: 'project', path: path.join(project, 'SimCameraFixture.xcodeproj') },
+		running: new Set(), output: { appendLine() {}, show() {} }, context: { subscriptions: [], workspaceState: { get() {} } },
+	};
+	xcode = require('../../xcode/api').create(env);
+}
 
 function run(file: string, args: string[], options: any = {}) {
 	const result = spawnSync(file, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
@@ -26,43 +41,42 @@ function must(file: string, args: string[], options: any = {}) {
 	return result.stdout;
 }
 
+// Run builds into Xcode's default DerivedData; the fixture's folder there is named after it.
+function derivedData() {
+	const root = path.join(os.homedir(), 'Library', 'Developer', 'Xcode', 'DerivedData');
+	return fs.existsSync(root) ? fs.readdirSync(root).filter(name => /^SimCameraFixture-[a-z]+$/.test(name)).map(name => path.join(root, name)) : [];
+}
+
 afterAll(() => {
 	if (!enabled) return;
 	if (udid) {
 		run('xcrun', ['simctl', 'shutdown', udid]);
 		run('xcrun', ['simctl', 'delete', udid]);
 	}
+	if (ownsDerivedData) for (const dir of derivedData()) fs.rmSync(dir, { recursive: true, force: true });
 	fs.rmSync(work, { recursive: true, force: true });
 });
 
-/** Runs the fixture with the library; `during(lines)` is called on each new stdout line. Resolves its FIXTURE lines. */
-function runFixture(dylib: string, settings: any, fixture: Record<string, string>, during?: (line: string) => void): Promise<string[]> {
+/** Runs the fixture with the library through rscode.xcode; `during(line)` sees each line. Resolves the app's lines. */
+async function runFixture(dylib: string, settings: any, fixture: Record<string, string>, during?: (line: string) => void): Promise<string[]> {
 	const controlPath = path.join(work, 'control.json');
 	fs.writeFileSync(controlPath, JSON.stringify({ video: settings.video }));
-	const environment = launch.cameraEnvironment({ dylib, settings, controlPath });
-	const env = { ...process.env, ...launch.simctlEnvironment(environment), ...Object.fromEntries(Object.entries(fixture).map(([name, value]) => [`SIMCTL_CHILD_${name}`, value])) };
-	return new Promise((resolve, reject) => {
-		const child = spawn('xcrun', launch.launchArgs({ udid, bundleId: 'dev.rscode.simcamera.fixture' }), { env });
-		const lines: string[] = [];
-		let rest = '';
-		const timer = setTimeout(() => (child.kill(), reject(new Error(`the fixture did not finish:\n${lines.join('\n')}`))), 90_000);
-		const take = (chunk: Buffer) => {
-			rest += chunk.toString();
-			const parts = rest.split('\n');
-			rest = parts.pop()!;
-			for (const line of parts) {
-				lines.push(line);
-				console.log(`    ${line}`);
-				during?.(line);
-			}
-		};
-		child.stdout.on('data', take);
-		child.stderr.on('data', take);
-		child.on('close', () => {
-			clearTimeout(timer);
-			resolve(lines);
-		});
+	const lines: string[] = [];
+	const subscription = xcode.observeAppOutput((line: any) => {
+		lines.push(line.text);
+		console.log(`    ${line.text}`);
+		during?.(line.text);
 	});
+	const launched: any[] = [];
+	try {
+		const selection = { scheme: 'SimCameraFixture', configuration: 'Debug', destination: { type: 'iOSSimulator', id: udid, name: 'proof simulator' } };
+		const result = await xcode.launchSimulatorApp({ selection, environment: { ...launch.cameraEnvironment({ dylib, settings, controlPath }), ...fixture }, signal: AbortSignal.timeout(300_000), onLaunch: (item: any) => launched.push(item) });
+		expect(result).toEqual({ code: 0 });
+		expect(launched).toEqual([{ udid, bundleId: 'dev.rscode.simcamera.fixture' }]);
+	} finally {
+		subscription.dispose();
+	}
+	return lines;
 }
 
 const field = (line: string, name: string) => new RegExp(`\\b${name}=(\\S+)`).exec(line)?.[1];
@@ -91,8 +105,9 @@ test.skipIf(!enabled)('an unchanged camera app on the simulator receives the vid
 	udid = must('xcrun', ['simctl', 'create', 'rscode-simcam-proof', deviceType.identifier, runtime.identifier]).trim();
 	must('xcrun', ['simctl', 'boot', udid]);
 	must('xcrun', ['simctl', 'bootstatus', udid, '-b']);
-	must('xcodebuild', ['-project', path.join(fixtures, 'SimCameraFixture', 'SimCameraFixture.xcodeproj'), '-scheme', 'SimCameraFixture', '-configuration', 'Debug', '-destination', `id=${udid}`, '-derivedDataPath', path.join(work, 'dd'), 'build']);
-	must('xcrun', ['simctl', 'install', udid, path.join(work, 'dd', 'Build', 'Products', 'Debug-iphonesimulator', 'SimCameraFixture.app')]);
+	// A SimCameraFixture folder already in DerivedData is someone else's: the proof leaves it and stops.
+	expect(derivedData()).toEqual([]);
+	ownsDerivedData = true;
 	const settings = { video: path.join(work, 'rgb.mp4'), loop: true, fps: 0, mirror: false, rotation: 0 };
 
 	// Back camera, BGRA, portrait: upright frames at 30 fps, one color a second, a photo and the preview.

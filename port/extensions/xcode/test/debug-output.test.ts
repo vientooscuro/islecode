@@ -222,3 +222,20 @@ test('a simulator outside the default device set is debugged as before, without 
 	expect(launches[0].args).toEqual(['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', 'a', 'dev.example.Probe']);
 	expect(launches[0].options.env?.SIMCTL_CHILD_NSUnbufferedIO).toBeUndefined();
 });
+
+test('a configuration launchEnvironment reaches the simulator app and is refused for any other destination', async () => {
+	const config = await provider.resolve(env, undefined, { destination: { type: 'iOSSimulator', id: 'a' }, launchEnvironment: { RS_SIMCAM_VIDEO: '/v.mov' } });
+	expect(config).toMatchObject({ type: 'lldb-dap', pid: 42 });
+	expect(launches[0].options.env.SIMCTL_CHILD_RS_SIMCAM_VIDEO).toBe('/v.mov');
+	events.emit('end', { id: 'none', type: 'lldb-dap', configuration: config });
+	for (const [destination, message] of [
+		[{ type: 'iOSSimulator', id: 'a' }, 'is not a variable name'],
+		[{ type: 'macOS', id: 'mac' }, 'applies to an iOS simulator only'],
+	] as const) {
+		state.messages.length = 0;
+		const environment = destination.type === 'macOS' ? { RS_X: '1' } : { 'rs x': '1' };
+		expect(await provider.resolve(env, undefined, { destination, launchEnvironment: environment })).toBeUndefined();
+		expect(state.messages.join('\n')).toContain(message);
+	}
+	expect(launches).toHaveLength(1);
+});
