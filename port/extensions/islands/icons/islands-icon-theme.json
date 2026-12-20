@@ -44,6 +44,30 @@
 		},
 		"yaml": {
 			"iconPath": "./yaml.svg"
+		},
+		"swift": {
+			"iconPath": "./swift.svg"
+		},
+		"objc": {
+			"iconPath": "./objc.svg"
+		},
+		"header": {
+			"iconPath": "./header.svg"
+		},
+		"storyboard": {
+			"iconPath": "./storyboard.svg"
+		},
+		"strings": {
+			"iconPath": "./strings.svg"
+		},
+		"plist": {
+			"iconPath": "./plist.svg"
+		},
+		"assets": {
+			"iconPath": "./assets.svg"
+		},
+		"model": {
+			"iconPath": "./model.svg"
 		}
 	},
 	"file": "file",
@@ -98,12 +122,37 @@
 		"svg": "image",
 		"avif": "image",
 		"tiff": "image",
-		"tif": "image"
+		"tif": "image",
+		"swift": "swift",
+		"swiftinterface": "swift",
+		"m": "objc",
+		"mm": "objc",
+		"h": "header",
+		"hh": "header",
+		"hpp": "header",
+		"storyboard": "storyboard",
+		"xib": "storyboard",
+		"strings": "strings",
+		"stringsdict": "strings",
+		"xcstrings": "strings",
+		"plist": "plist",
+		"entitlements": "plist",
+		"xcconfig": "plist",
+		"xcscheme": "plist",
+		"pbxproj": "plist",
+		"xcassets": "assets",
+		"imageset": "assets",
+		"appiconset": "assets",
+		"colorset": "assets",
+		"xcdatamodel": "model",
+		"xcdatamodeld": "model",
+		"xcmappingmodel": "model"
 	},
 	"fileNames": {
 		"cargo.lock": "toml",
 		"poetry.lock": "toml",
-		"pipfile": "toml"
+		"pipfile": "toml",
+		"contents.json": "assets"
 	},
 	"languageIds": {
 		"python": "python",
@@ -122,6 +171,9 @@
 		"yaml": "yaml",
 		"dockercompose": "yaml",
 		"toml": "toml",
-		"shellscript": "shell"
+		"shellscript": "shell",
+		"swift": "swift",
+		"objective-c": "objc",
+		"objective-cpp": "objc"
 	}
 }
