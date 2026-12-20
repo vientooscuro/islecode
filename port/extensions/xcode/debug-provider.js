@@ -13,6 +13,19 @@ const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
 // The folders debug info can name by another spelling than the editor does: the workspace folder and the project.
 const sourceRoots = env => [env.root, env.container?.path && require('node:path').dirname(env.container.path)].filter(Boolean);
 
+function simulatorAttach(env, session) {
+	const config = session?.configuration;
+	if (!session?.id || session.type !== 'lldb-dap' || config?.request !== 'attach') {
+		return undefined;
+	}
+	return [...(env.simulators ?? [])].find(app => app.attach && app.attach.pid === config.pid && app.attach.program === config.program && (!app.sessionId || app.sessionId === session.id));
+}
+
+function isSimulatorDebugSession(env, session) {
+	const app = simulatorAttach(env, session);
+	return Boolean(app?.inspectable && app.sessionId === session.id);
+}
+
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
 function simulatorSessions(env) {
 	if (!env.simulators) {
@@ -20,21 +33,15 @@ function simulatorSessions(env) {
 		env.simulators = sessions;
 		env.context.subscriptions.push(
 			vscode.debug.onDidStartDebugSession(session => {
-				const config = session.configuration;
-				if (session.type !== 'lldb-dap' || config?.request !== 'attach') {
-					return;
-				}
-				for (const app of sessions) {
-					if (!app.session && app.attach && app.attach.pid === config.pid && app.attach.program === config.program) {
-						clearTimeout(app.timeout);
-						app.session = session;
-						break;
-					}
+				const app = simulatorAttach(env, session);
+				if (app) {
+					clearTimeout(app.timeout);
+					app.sessionId = session.id;
 				}
 			}),
 			vscode.debug.onDidTerminateDebugSession(session => {
 				for (const app of sessions) {
-					if (app.session?.id === session.id) {
+					if (app.sessionId === session.id) {
 						sessions.delete(app);
 					}
 				}
@@ -158,4 +165,4 @@ async function resolve(env, folder, config) {
 	}
 }
 
-module.exports = { resolve };
+module.exports = { resolve, isSimulatorDebugSession };

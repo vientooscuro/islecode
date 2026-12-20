@@ -25,7 +25,7 @@ exports.create = env => ({
 	runner: signal => require('./ui').runner(env, signal),
 	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
 	isDebuggingSimulator: udid => [...(env.simulators ?? [])].some(app => app.udid === udid),
-	isSimulatorDebugSession: session => Boolean(session && [...(env.simulators ?? [])].some(app => app.inspectable && app.session === session)),
+	isSimulatorDebugSession: session => require('./debug-provider').isSimulatorDebugSession(env, session),
 	async isWorkspaceFile(file) {
 		try {
 			return await require('./lib/safe').insideWorkspace(file, require('./project-edit').folders()) && (await require('node:fs/promises').stat(file)).isFile();

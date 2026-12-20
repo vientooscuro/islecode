@@ -107,6 +107,17 @@ test('the debugger can only acknowledge the hierarchy file in the requested fold
 	expect(session.calls).not.toContain('continue');
 });
 
+test('the inspector never substitutes a worker thread for the main thread', async () => {
+	const calls: string[] = [];
+	const customRequest = async (command: string) => {
+		calls.push(command);
+		if (command === 'threads') return { threads: [{ id: 2, name: 'Thread 2' }] };
+		if (command === 'stackTrace') return { stackFrames: [{ id: 22 }] };
+	};
+	await expect(dumpThroughDebugger({ customRequest }, '/tmp/rsh-6')).rejects.toThrow('main thread');
+	expect(calls).toEqual(['threads']);
+});
+
 test('the inspector reads only a regular bounded file and limits both ends of crash logs', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'rsh-test-'));
 	const file = join(dir, 'hierarchy.json');

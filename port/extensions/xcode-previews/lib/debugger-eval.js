@@ -29,7 +29,7 @@ function resultNumber(text) {
  * `session` has customRequest(command, args). Pauses a running app, evaluates on the main thread's top frame and
  * resumes what it paused. Resolves { frameId, resume } .
  */
-async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), signal } = {}) {
 	// lldb-dap answers "notStopped" while the app runs, and an empty stack from a thread that is not stopped.
 	let threadId = 1;
 	const stopped = async () => {
@@ -43,11 +43,12 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 		}
 	};
 	const topFrame = async () => {
+		signal?.throwIfAborted();
 		const { threads } = await session.customRequest('threads');
 		// lldb-dap names threads by index: "Thread 1" is the main thread.
-		const main = threads.find(thread => /\bmain\b|^Thread 1\b/i.test(thread.name)) ?? threads[0];
+		const main = threads.find(thread => /^Thread 1\b/i.test(thread.name)) ?? threads.find(thread => /\bmain\b/i.test(thread.name));
 		if (!main) {
-			return undefined;
+			throw new Error('The debugger did not report the main thread.');
 		}
 		threadId = main.id;
 		return (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })).stackFrames?.[0];
@@ -56,6 +57,7 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 	if (frame) {
 		return { frameId: frame.id, paused: false, resume: async () => {} };
 	}
+	signal?.throwIfAborted();
 	await session.customRequest('pause', { threadId });
 	const resume = () => session.customRequest('continue', { threadId });
 	try {
@@ -86,15 +88,19 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 	const { frameId, resume, paused } = await enterMainThread(session, options);
 	let resumed = false;
 	try {
+		options.signal?.throwIfAborted();
 		if (resultNumber(await evaluate(session, frameId, loadedExpression())) !== 1) {
+			options.signal?.throwIfAborted();
 			const dylib = await loadKit?.();
 			if (!dylib) {
 				return { declined: true };
 			}
+			options.signal?.throwIfAborted();
 			if (!resultNumber(await evaluate(session, frameId, dlopenExpression(dylib)))) {
 				throw new Error('The debugger could not load the inspector library into the app.');
 			}
 		}
+		options.signal?.throwIfAborted();
 		if (paused) {
 			// We stopped it at an arbitrary point: let the app read itself at a safe one.
 			if (resultNumber(await evaluate(session, frameId, requestExpression(dir))) !== 1) {
@@ -102,7 +108,7 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 			}
 			resumed = true;
 			await resume();
-			return { file: await waitForFile(`${dir}/hierarchy.json`) };
+			return { file: await waitForFile(`${dir}/hierarchy.json`, { signal: options.signal }) };
 		}
 		const answer = (await evaluate(session, frameId, dumpExpression(dir))).trim();
 		const file = /"(\/[^"]+hierarchy\.json)"/.exec(answer)?.[1];
@@ -117,9 +123,10 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 	}
 }
 
-async function waitFor(file, { timeoutMs = 15_000 } = {}) {
+async function waitFor(file, { timeoutMs = 15_000, signal } = {}) {
 	const fs = require('node:fs');
 	for (const end = Date.now() + timeoutMs; Date.now() < end; ) {
+		signal?.throwIfAborted();
 		if (fs.existsSync(file)) {
 			return file;
 		}

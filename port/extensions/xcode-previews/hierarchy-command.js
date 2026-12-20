@@ -13,6 +13,7 @@ const { dumpThroughDebugger } = require('./lib/debugger-eval');
 const { ensureKit } = require('./lib/kit-build');
 
 const panels = new Set();
+let active;
 
 async function privateDir() {
 	const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rsh-'));
@@ -20,13 +21,25 @@ async function privateDir() {
 	return dir;
 }
 
-async function kitPath(context, api) {
-	const runner = api.runner();
-	return ensureKit({ kitDir: path.join(context.extensionPath, 'kit'), storageDir: context.globalStorageUri.fsPath, run: (file, args, options) => runner.capture(file, args, options) });
+async function kitPath(context, api, signal) {
+	const runner = api.runner(signal);
+	return ensureKit({ kitDir: path.join(context.extensionPath, 'kit'), storageDir: context.globalStorageUri.fsPath, run: (file, args, options) => runner.capture(file, args, options), signal });
 }
 
-async function run(context, api) {
-	if (!(await api.requireTrust())) {
+function run(context, api) {
+	// A second command must not mistake the first command's pause for a user breakpoint.
+	if (!active) {
+		const controller = new AbortController();
+		const { signal } = controller;
+		const cancelled = new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+		const wait = prompt => Promise.race([prompt, cancelled]);
+		active = { controller, work: inspect(context, api, signal, wait).finally(() => { active = undefined; }) };
+	}
+	return active.work;
+}
+
+async function inspect(context, api, signal, wait) {
+	if (!(await wait(api.requireTrust()))) {
 		return;
 	}
 	const session = vscode.debug.activeDebugSession;
@@ -35,50 +48,57 @@ async function run(context, api) {
 		return;
 	}
 	const dir = await privateDir();
+	let opened = false;
 	try {
+		signal.throwIfAborted();
 		let file;
 		if (session) {
 			const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Reading the view hierarchy...' }, () =>
 				dumpThroughDebugger(session, dir, {
+					signal,
 					loadKit: async () => {
-						const choice = await vscode.window.showInformationMessage('The app was started without the inspector library. Load it into the running app through the debugger?', { modal: true }, 'Load Library');
-						return choice ? kitPath(context, api) : undefined;
+						const choice = await wait(vscode.window.showInformationMessage('The app was started without the inspector library. Load it into the running app through the debugger?', { modal: true }, 'Load Library'));
+						return choice ? kitPath(context, api, signal) : undefined;
 					},
 				}));
-			if (result.declined) {
-				await fs.promises.rm(dir, { recursive: true, force: true });
-				return;
-			}
 			file = result.file;
 		} else {
-			file = await inspectRunning(context, api, dir);
+			file = await inspectRunning(context, api, dir, signal, wait);
 		}
-		if (!file) {
-			await fs.promises.rm(dir, { recursive: true, force: true });
-			return;
+		if (file && !signal.aborted) {
+			await open(context, dir);
+			opened = true;
 		}
-		await open(context, dir);
 	} catch (error) {
-		await fs.promises.rm(dir, { recursive: true, force: true });
-		vscode.window.showErrorMessage(`View hierarchy: ${error.message}`);
+		if (!signal.aborted) {
+			vscode.window.showErrorMessage(`View hierarchy: ${error.message}`);
+		}
+	} finally {
+		if (!opened) {
+			await fs.promises.rm(dir, { recursive: true, force: true });
+		}
 	}
 }
 
 // No debugger: start the app with the library in inspect mode (a restart), ask it once and leave it running.
-async function inspectRunning(context, api, dir) {
-	const { InspectSession } = require('./lib/inspect-session');
-	const session = new InspectSession({ api, storageDir: context.globalStorageUri.fsPath, kitDir: path.join(context.extensionPath, 'kit') });
-	const choice = await vscode.window.showInformationMessage('The app is not running under the debugger. Start it with the inspector library (this restarts it)?', { modal: true }, 'Start');
-	if (!choice) {
+async function inspectRunning(context, api, dir, signal, wait) {
+	const choice = await wait(vscode.window.showInformationMessage('The app is not running under the debugger. Start it with the inspector library (this restarts it)?', { modal: true }, 'Start'));
+	if (!choice || signal.aborted) {
 		return undefined;
 	}
 	return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Starting the app with the inspector...' }, async () => {
+		signal.throwIfAborted();
+		const { InspectSession } = require('./lib/inspect-session');
+		const session = new InspectSession({ api, storageDir: context.globalStorageUri.fsPath, kitDir: path.join(context.extensionPath, 'kit') });
+		// Leave the user's app running, even if the extension host shuts down during the request.
+		const stop = () => session.stop({ terminate: false });
+		signal.addEventListener('abort', stop, { once: true });
 		try {
 			await session.start();
 			return await session.dump(dir);
 		} finally {
-			// The app keeps running for the user; only our channel and files go.
-			await session.stop({ terminate: false });
+			signal.removeEventListener('abort', stop);
+			await stop();
 		}
 	});
 }
@@ -87,7 +107,6 @@ async function open(context, dir) {
 	const model = readHierarchy(JSON.parse(await readOutput(path.join(dir, 'hierarchy.json'), 32 * 1024 * 1024)));
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcodePreviews.hierarchy', `View Hierarchy: ${model.app || 'App'}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.file(dir)], retainContextWhenHidden: false });
-	panels.add(panel);
 	const { webview } = panel;
 	const uri = name => webview.asWebviewUri(vscode.Uri.joinPath(folder, name)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('hierarchy.js'), styleUri: uri('hierarchy.css'), title: 'View Hierarchy' });
@@ -97,11 +116,25 @@ async function open(context, dir) {
 			webview.postMessage({ type: 'hierarchy', model, imageBase });
 		}
 	});
-	panel.onDidDispose(() => {
+	let closing;
+	const cleanup = () => {
 		messages.dispose();
-		panels.delete(panel);
-		fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
-	});
+		return closing ??= fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}).finally(() => panels.delete(close));
+	};
+	const close = () => {
+		if (!closing) {
+			panel.dispose();
+		}
+		return closing ?? cleanup();
+	};
+	panels.add(close);
+	panel.onDidDispose(cleanup);
 }
 
-module.exports = { run };
+async function dispose() {
+	active?.controller.abort();
+	await active?.work;
+	await Promise.all([...panels].map(close => close()));
+}
+
+module.exports = { run, dispose };

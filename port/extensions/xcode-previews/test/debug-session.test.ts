@@ -1,7 +1,8 @@
 import { expect, mock, spyOn, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
+import { existsSync, writeFileSync } from 'node:fs';
 import { vscode, reset, state } from '../../xcode/test/vscode-mock';
-mock.module('vscode', () => vscode);
+mock.module('vscode', () => ({ ...vscode, Uri: Object.assign(class {}, vscode.Uri) }));
 const ui = require('../../xcode/ui');
 const provider = require('../../xcode/debug-provider');
 const { create } = require('../../xcode/api');
@@ -49,6 +50,9 @@ test('only the active Debug simulator attach started by Xcode can inspect throug
 		expect(api.isSimulatorDebugSession(foreign)).toBe(false);
 		events.emit('start', session);
 		expect(api.isSimulatorDebugSession(session)).toBe(true);
+		expect(api.isSimulatorDebugSession({ ...session })).toBe(true);
+		expect(api.isSimulatorDebugSession({ ...session, type: 'swift' })).toBe(false);
+		expect(api.isSimulatorDebugSession({ ...foreign, id: session.id })).toBe(false);
 		expect(api.isSimulatorDebugSession({ ...session, id: 'copy' })).toBe(false);
 		events.emit('end', session);
 		expect(api.isSimulatorDebugSession(session)).toBe(false);
@@ -85,6 +89,66 @@ test('a foreign LLDB session receives no debugger requests and does not launch a
 		expect(calls).toEqual([]);
 		expect(state.messages[0]).toContain('Debug');
 	} finally {
+		delete debug.activeDebugSession;
+	}
+});
+
+test('deactivation during the inspector prompt resumes the interrupted app without waiting for consent', async () => {
+	reset();
+	const debug: any = vscode.debug;
+	const prompted = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	state.answer = () => { prompted.resolve(); return answer.promise; };
+	const calls: string[] = [];
+	debug.activeDebugSession = {
+		type: 'lldb-dap',
+		async customRequest(command: string) {
+			calls.push(command);
+			if (command === 'threads' && !calls.includes('pause')) throw new Error('notStopped');
+			if (command === 'threads') return { threads: [{ id: 1, name: 'Thread 1' }] };
+			if (command === 'stackTrace') return { stackFrames: [{ id: 77 }] };
+			if (command === 'evaluate') return { result: '(int) $0 = 0' };
+		},
+	};
+	const opening = hierarchy.run({}, { requireTrust: () => true, isSimulatorDebugSession: () => true });
+	try {
+		await prompted.promise;
+		await hierarchy.dispose();
+		expect(calls.at(-1)).toBe('continue');
+		expect(calls.filter(call => call === 'evaluate')).toHaveLength(1);
+	} finally {
+		answer.resolve();
+		await opening;
+		state.answer = undefined;
+		delete debug.activeDebugSession;
+	}
+});
+
+test('deactivation closes hierarchy panels and waits for their private folders to go away', async () => {
+	reset();
+	const debug: any = vscode.debug;
+	let file = '';
+	debug.activeDebugSession = {
+		type: 'lldb-dap',
+		async customRequest(command: string, args: any) {
+			if (command === 'threads') return { threads: [{ id: 1, name: 'Thread 1' }] };
+			if (command === 'stackTrace') return { stackFrames: [{ id: 77 }] };
+			if (command === 'evaluate' && args.expression.includes('dlsym')) return { result: '(int) $0 = 1' };
+			const dir = /RSInspectorDump\("([^"]+)"\)/.exec(args.expression)![1];
+			file = dir + '/hierarchy.json';
+			writeFileSync(file, JSON.stringify({ windows: [] }));
+			return { result: '(const char *) $1 = "' + file + '"' };
+		},
+	};
+	try {
+		await hierarchy.run({ extensionUri: vscode.Uri.file('/e') }, { requireTrust: () => true, isSimulatorDebugSession: () => true });
+		expect(existsSync(file)).toBe(true);
+		const web = state.panels[0];
+		web.dispose = () => web.disposeHandlers.forEach((fn: any) => fn());
+		await hierarchy.dispose();
+		expect(existsSync(file)).toBe(false);
+	} finally {
+		state.panels[0]?.dispose?.();
 		delete debug.activeDebugSession;
 	}
 });
