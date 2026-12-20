@@ -197,3 +197,108 @@ fn mode_switch_never_selects_a_link_destination_list_marker_or_partial_entity() 
         assert_eq!(input.selection, selection);
     }
 }
+
+#[test]
+fn deleting_at_fence_boundaries_keeps_both_delimiters_and_the_visible_selection() {
+    for (source, caret, motion, expected) in [
+        ("```rs\nx\n```\n\n**after**", 1, Motion::Right, "```rs\nx\n```\n**after**"),
+        ("**before**\r\n\r\n~~~rs\r\nx\r\n~~~", 8, Motion::Left, "**before**\r\n~~~rs\r\nx\r\n~~~"),
+        ("```rs\nx\ny\n```", 1, Motion::Right, "```rs\nxy\n```"),
+        ("```rs\nx\n```\n**after**", 1, Motion::Right, "```rs\nx\n```\n**after**"),
+        ("**before**\n```rs\nx\n```", 7, Motion::Left, "**before**\n```rs\nx\n```"),
+        ("```rs\nx\n```\n~~~js\ny\n~~~", 1, Motion::Right, "```rs\nx\n```\n~~~js\ny\n~~~"),
+    ] {
+        let (mut editor, mut input) = visual(source);
+        editor.edit(&mut input, |i| i.select(caret, caret));
+        let changed = editor.edit(&mut input, |i| i.delete(motion));
+        assert_eq!(changed, source != expected);
+        assert_document(&editor, &input, expected);
+        if changed {
+            editor.edit(&mut input, |i| i.undo(false));
+            assert_document(&editor, &input, source);
+        }
+        assert_eq!(input.selection, (caret, caret));
+    }
+}
+
+#[test]
+fn table_formatting_closes_each_mark_before_the_cell_boundary() {
+    let source = "| A | B |\n| --- | --- |\n| c | d |";
+    for (mark, delimiter) in [(Mark::Bold, "**"), (Mark::Italic, "*"), (Mark::Strike, "~~"), (Mark::Code, "`")] {
+        let (mut editor, mut input) = visual(source);
+        editor.edit(&mut input, |i| i.select(7, 4));
+        editor.toggle(&mut input, mark);
+        let edited = format!("| A | B |\n| --- | --- |\n| {delimiter}c{delimiter} | {delimiter}d{delimiter} |");
+        assert_document(&editor, &input, &edited);
+        for doc in [editor.document().unwrap(), &Document::parse(&edited)] {
+            assert!(doc.marks(&(4..5)).has(mark));
+            assert!(!doc.marks(&(5..6)).has(mark));
+            assert!(doc.marks(&(6..7)).has(mark));
+        }
+        editor.toggle(&mut input, mark);
+        assert_document(&editor, &input, source);
+    }
+}
+
+#[test]
+fn table_projection_uses_visible_cell_text_even_when_it_repeats_the_link_target() {
+    for source in [
+        "| [go](https://example.org/path)path | X |\n| --- | --- |",
+        "| A | B |\n| --- | --- |\n| [go](https://example.org/path)path | X |",
+    ] {
+        let (mut editor, mut input) = visual(source);
+        let start = input.value.find("path").unwrap();
+        editor.edit(&mut input, |i| i.select(start, start + 4));
+        editor.switch(&mut input, false);
+        assert_eq!(input.selected_text(), "path");
+        assert_eq!(input.selected_range().start, source.rfind("path").unwrap());
+        editor.switch(&mut input, true);
+        assert_eq!(input.selection, (start, start + 4));
+    }
+}
+
+#[test]
+fn deleting_spaces_beside_emphasis_changes_only_the_conflicting_underscores() {
+    for (source, range, expected) in [
+        ("A _word_ B and _keep_", 1..2, "A*word* B and _keep_"),
+        ("A __word__ B and __keep__", 6..7, "A **word**B and __keep__"),
+    ] {
+        let (mut editor, mut input) = visual(source);
+        editor.edit(&mut input, |i| i.insert(Some(range), ""));
+        assert_document(&editor, &input, expected);
+    }
+}
+
+#[test]
+fn pasted_blocks_do_not_replace_table_cells_or_code_fences() {
+    let source = "| A | B |\n| --- | --- |\n| x | y |";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(4, 4));
+    editor.paste(&mut input, &Document::parse("# Title"));
+    assert_document(&editor, &input, "| A | B |\n| --- | --- |\n| Titlex | y |");
+    editor.edit(&mut input, |i| i.undo(false));
+    editor.paste(&mut input, &Document::parse("# One\nTwo"));
+    assert_document(&editor, &input, "| A | B |\n| --- | --- |\n| One |  |\n| Twox | y |");
+
+    let (mut editor, mut input) = visual("```rs\nx\n```");
+    editor.paste(&mut input, &Document::parse("# Title"));
+    assert_document(&editor, &input, "```rs\nTitlex\n```");
+}
+
+#[test]
+fn fenced_clipboard_content_cannot_leave_a_stray_delimiter_in_a_paragraph() {
+    let (mut editor, mut input) = visual("ab");
+    editor.edit(&mut input, |i| i.select(1, 1));
+    editor.paste(&mut input, &Document::parse("```js\ncode\n```"));
+    assert_document(&editor, &input, "a\n```js\ncode\n```\nb");
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, "ab");
+}
+
+#[test]
+fn pasted_inline_code_does_not_add_a_column_for_a_literal_pipe() {
+    let (mut editor, mut input) = visual("| A | B |\n| --- | --- |\n| c | d |");
+    editor.edit(&mut input, |i| i.select(4, 5));
+    editor.paste(&mut input, &Document::parse("`x|y`"));
+    assert_document(&editor, &input, "| A | B |\n| --- | --- |\n| `x\\|y` | d |");
+}

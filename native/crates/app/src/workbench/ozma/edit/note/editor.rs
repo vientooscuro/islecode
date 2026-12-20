@@ -151,7 +151,6 @@ impl Editor {
                 if composition.is_some() {
                     input.finish_typing();
                 }
-                self.record(before, composition.unwrap_or(coalesced));
                 if self.visual {
                     let text = input.value.chars().skip(removed.start).take(inserted).collect::<String>();
                     let mut marks = self.marks(&removed);
@@ -172,10 +171,17 @@ impl Editor {
                     } else {
                         text
                     };
-                    doc.replace(removed, &text, marks, None);
+                    if !doc.replace(removed, &text, marks, None) {
+                        input.value = doc.text();
+                        input.selection = before.selection;
+                        input.finish_typing();
+                        self.pending = before.pending;
+                        return false;
+                    }
                 } else {
                     self.value = Value::Markdown(Rc::from(input.value.as_str()));
                 }
+                self.record(before, composition.unwrap_or(coalesced));
             }
             None => {
                 if before.selection != input.selection {
@@ -230,23 +236,44 @@ impl Editor {
     }
 
     pub fn set_link(&mut self, input: &mut InputBox, range: Range<usize>, caption: &str, link: Option<Rc<Link>>) {
-        self.checkpoint(input);
-        let doc = self.value.document();
-        let unchanged = input.value.chars().skip(range.start).take(range.len()).eq(caption.chars());
-        if unchanged {
-            doc.format(range, |marks| marks.link.clone_from(&link));
+        if input.value.chars().skip(range.start).take(range.len()).eq(caption.chars()) {
+            self.checkpoint(input);
+            self.value.document().format(range, |marks| marks.link.clone_from(&link));
         } else {
-            let marks = Marks { link, ..doc.marks(&range) };
-            doc.replace(range.clone(), caption, marks, None);
-            input.edit_external(|input| input.insert_separate(Some(range), caption));
+            let marks = Marks { link, ..self.marks(&range) };
+            self.insert(input, range, caption, marks, None);
         }
     }
 
-    pub fn paste(&mut self, input: &mut InputBox, doc: &Document) {
-        self.checkpoint(input);
-        let text = doc.text();
-        self.value.document().replace(input.selected_range(), &text, Marks::default(), Some(doc));
-        input.edit_external(|input| input.insert_separate(None, &text));
+    fn insert(&mut self, input: &mut InputBox, range: Range<usize>, text: &str, marks: Marks, paste: Option<&Document>) -> bool {
+        let before = self.snapshot(input);
+        let doc = self.value.document();
+        let adjusted = doc.table_insertion(&range, text);
+        let value = adjusted.as_ref().map_or(text, |(s, _)| s.as_str());
+        if !doc.replace(range.clone(), value, marks, paste) {
+            return false;
+        }
+        self.record(before, false);
+        self.pending = None;
+        input.edit_external(|i| i.insert_separate(Some(range), value));
+        if let Some((_, caret)) = adjusted {
+            input.select(caret, caret);
+        }
+        true
+    }
+
+    pub fn paste(&mut self, input: &mut InputBox, doc: &Document) -> bool {
+        let range = input.selected_range();
+        let Some(target) = self.document() else { return false };
+        let (first, start) = target.position(range.start);
+        let (last, end) = target.position(range.end);
+        let structural = |kind| matches!(kind, Kind::Code | Kind::Table { .. });
+        let prefix = start > 0 && !structural(target.lines[first].block.kind) && structural(doc.lines[0].block.kind);
+        let suffix = end < target.lines[last].len && !structural(target.lines[last].block.kind) && structural(doc.lines.last().unwrap().block.kind);
+        // A fence or table always starts and ends on a line of its own.
+        let padded = (prefix || suffix).then(|| Document::parse(&format!("{}{}{}", if prefix { "\n" } else { "" }, doc.markdown, if suffix { "\n" } else { "" })));
+        let doc = padded.as_ref().unwrap_or(doc);
+        self.insert(input, range, &doc.text(), Marks::default(), Some(doc))
     }
 
     pub fn insert_table(&mut self, input: &mut InputBox) {
@@ -256,7 +283,9 @@ impl Editor {
         let start_break = if doc.position(range.start).1 > 0 { "\n" } else { "" };
         let end_break = if end < doc.lines[row].len { "\n" } else { "" };
         let table = Document::parse(&format!("{start_break}| Column 1 | Column 2 |\n| --- | --- |\n|  |  |{end_break}"));
-        self.paste(input, &table);
+        if !self.paste(input, &table) {
+            return;
+        }
         let start = range.start + start_break.len();
         input.select(start, start + "Column 1".len());
     }
