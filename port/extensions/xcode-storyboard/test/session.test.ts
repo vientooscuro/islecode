@@ -220,6 +220,18 @@ test('the size class of the canvas changes rendering without changing the docume
 	expect(errors).toEqual([]);
 });
 
+test('image completion keeps assets separate from system symbols and requests alternate bar item images', async () => {
+	const source = '<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB"><objects><tabBarItem id="item" landscapeImage="Photo"><imageReference key="largeContentSizeImage" image="star" catalog="system"/></tabBarItem></objects><resources><image name="star" catalog="system"/><image name="Photo" catalog="system"/><image name="Photo"/></resources></document>';
+	const sent: any[] = [], requests: any[] = [];
+	const session = createSession({
+		getText: () => source, getVersion: () => 1, post: (message: any) => sent.push(message),
+		loadAssets: async (names: any) => { requests.push(names); return { images: [], colors: [] }; },
+	});
+	await session.onMessage({ type: 'ready' });
+	expect(sent[0].resources.images).toEqual(['Photo']);
+	expect(requests).toEqual([{ images: ['Photo'], colors: [], symbols: ['star'], scale: 2 }]);
+});
+
 test('resolves only document asset names, rejects stale replies and reuses unchanged images', async () => {
 	const requests: any[] = [], responses: any[] = [], sent: any[] = [];
 	let version = 1;

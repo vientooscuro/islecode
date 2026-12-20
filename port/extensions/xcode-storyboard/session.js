@@ -25,7 +25,7 @@ function requestedAssets(doc) {
 		const target = attr(node, 'catalog') === 'system' ? symbols : images;
 		for (const field of node.attrs) {
 			if (target.size >= 48) break;
-			if (/^(?:image|(?:highlighted|selected|background|minimumValue|maximumValue|progress|track)Image)$/.test(field.n) ||
+			if (/^(?:image|(?:highlighted|selected|landscape|largeContentSize|background|minimumValue|maximumValue|progress|track)Image)$/.test(field.n) ||
 				(node.name === 'textField' && (field.n === 'background' || field.n === 'disabledBackground'))) {
 				const name = attr(node, field.n);
 				if (target === symbols) {
@@ -82,7 +82,7 @@ function createSession(host) {
 
 	const meta = () => ({ kind: doc.kind, platform: doc.platform, launchScreen: doc.launchScreen,
 		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.SCENE_KINDS.map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],
-		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: doc.resources.images.map(i => i.name), colors: doc.resources.colors.map(c => c.name) } });
+		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: [...new Set(doc.resources.images.filter(i => attr(i.el, 'catalog') !== 'system').map(i => i.name))], colors: doc.resources.colors.map(c => c.name) } });
 
 	const classes = new Map();
 	let loading;
