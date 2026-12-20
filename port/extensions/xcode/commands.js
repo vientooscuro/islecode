@@ -90,8 +90,14 @@ function applyScheme(scheme, current) {
 }
 
 const chooseScheme = env => pickCommand(env, signal => ui.selectScheme(env, applyScheme, signal));
-const chooseDestination = env => pickCommand(env, signal => ui.selectDestination(env,
-	(destination, current) => delegate('chooseDestination', { trusted: false, destination, current }), applyScheme, signal));
+
+function applyDestination(destination, current) {
+	const pinned = vscode.workspace.getConfiguration('sweetpad.build').get('destination');
+	if (!pinned && !vscode.extensions.getExtension(sweetpad.EXTENSION_ID)) return current();
+	return delegate('chooseDestination', { trusted: false, destination, current });
+}
+
+const chooseDestination = env => pickCommand(env, signal => ui.selectDestination(env, applyDestination, applyScheme, signal));
 
 // Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {

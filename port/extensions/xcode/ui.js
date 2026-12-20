@@ -135,7 +135,7 @@ function selectionChanged(env) {
 
 // The bundled SweetPad stores unpinned selections in its own workspaceState.
 // Mirror its status changes without writing settings or launching any tools.
-async function syncBuildSelection(env, { scheme, destination }) {
+async function syncBuildSelection(env, { scheme, destination, explicit }) {
 	if (!env.container || !vscode.workspace.isTrusted) return;
 	const current = stillCurrent(env);
 	const choices = {};
@@ -144,13 +144,13 @@ async function syncBuildSelection(env, { scheme, destination }) {
 	if (next) {
 		const previous = remembered(env, 'destination');
 		const same = selection.sameDestination(previous, next);
+		const mac = remembered(env, 'macDestination');
 		if (!same || next.name && next.name !== next.id && next.name !== previous.name) {
 			choices.destination = { ...next, icon: same && previous.icon || deviceIcon(next) };
-			const mac = remembered(env, 'macDestination');
-			if (!mac || !matchesPrevious(mac, next)) {
-				choices.macDestination = undefined;
-				if (!same) choices.recent = recentChoices(env, next);
-			}
+		}
+		if (explicit || !same && (!mac || !matchesPrevious(mac, next))) {
+			choices.macDestination = undefined;
+			choices.recent = recentChoices(env, next);
 		}
 	}
 	if (Object.keys(choices).length) {

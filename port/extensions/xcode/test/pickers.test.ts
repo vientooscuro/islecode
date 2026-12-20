@@ -404,3 +404,40 @@ test('a workspace picker resolves a workspace-level runnable from the selected p
 	expect(read).toEqual([work.xcodeproj]);
 	expect(picks[0].items[0]).toMatchObject({ label: 'Run', icon: 'app' });
 });
+
+test('an explicit SweetPad re-selection clears Catalyst even if the restored simulator ID is unchanged', async () => {
+	const { EventEmitter } = require('node:events');
+	const emitter = new EventEmitter();
+	const simulator = { type: 'iOSSimulator', id: 'iossimulator-A', name: 'Lab Sim' };
+	const manager = { emitter, getSelectedXcodeDestinationForBuild: () => simulator };
+	await ui.syncBuildSelection(env, { scheme: 'GroupsApp' });
+	await ui.syncBuildSelection(env, { destination: simulator });
+	saved.set('rscode.xcode.macDestination', {
+		scheme: 'GroupsApp', previous: 'A', previousType: simulator.type,
+		destination: { type: 'macCatalyst', id: 'macCatalyst' },
+	});
+	const api = {
+		observeDestination: (listener: any) => { listener({ mac: 'macCatalyst' }); return { dispose() {} }; },
+		syncBuildSelection: (value: any) => ui.syncBuildSelection(env, value),
+	};
+	const bridge = require('../../../tools/build/sweetpad-destination')({
+		...vscode, extensions: { getExtension: () => ({ activate: async () => api }) },
+	}, { dispose() {} }, manager);
+	await Promise.resolve();
+	bridge.text = 'Lab Sim';
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	emitter.emit('xcodeDestinationForBuildUpdated', simulator);
+	await Promise.resolve();
+	expect(ui.selectedMac(env)).toBeUndefined();
+	bridge.dispose();
+	expect(emitter.listenerCount('xcodeDestinationForBuildUpdated')).toBe(0);
+});
+
+test('an unpinned mobile choice remains usable for built-in testing without SweetPad', async () => {
+	destinations();
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'Lab Sim');
+	await command.chooseDestination(env);
+	expect(ui.currentSelection(env).destination).toMatchObject({ type: 'iOSSimulator', id: 'Sim' });
+	expect(state.messages).toHaveLength(0);
+});
