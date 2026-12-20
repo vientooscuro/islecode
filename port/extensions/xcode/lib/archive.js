@@ -19,6 +19,7 @@ const METHODS = {
 
 // An archive is built for the platform, never for one simulator or device.
 function genericDestination(destination) {
+	if (destination?.type === 'macCatalyst') return 'generic/platform=macOS,variant=Mac Catalyst';
 	const platform = PLATFORMS[/^(iOS|tvOS|watchOS|visionOS|macOS)/.exec(destination?.type ?? '')?.[1]];
 	if (!platform) {
 		throw new Error(`Cannot archive for ${destination?.type ?? 'this destination'}. Choose an iOS, macOS, tvOS, watchOS or visionOS destination.`);

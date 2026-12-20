@@ -6,6 +6,7 @@ test('the archive destination is the platform of the chosen one, never a simulat
 	expect(a.genericDestination({ id: 'U', type: 'iOSSimulator' })).toBe('generic/platform=iOS');
 	expect(a.genericDestination({ id: 'D', type: 'iOSDevice' })).toBe('generic/platform=iOS');
 	expect(a.genericDestination({ id: 'M', type: 'macOS' })).toBe('generic/platform=macOS');
+	expect(a.genericDestination({ type: 'macCatalyst' })).toBe('generic/platform=macOS,variant=Mac Catalyst');
 	expect(a.genericDestination({ id: 'V', type: 'visionOSDevice' })).toBe('generic/platform=visionOS');
 	expect(() => a.genericDestination({ id: 'x', type: 'plan9' })).toThrow(/archive/);
 });

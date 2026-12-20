@@ -18,8 +18,9 @@ function groupTemplates(text) {
 	return groups;
 }
 
-function recordArgs({ template, device, process, output }) {
-	return ['xctrace', 'record', '--template', template, '--device', device, '--attach', process, '--output', output, '--no-prompt'];
+function recordArgs({ template, destination, process, output }) {
+	const host = require('./selection').isMac(destination);
+	return ['xctrace', 'record', '--template', template, ...(host ? [] : ['--device', destination.id]), '--attach', process, '--output', output, '--no-prompt'];
 }
 
 function traceName(template, app, date) {

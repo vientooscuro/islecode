@@ -91,7 +91,7 @@ async function profile(env) {
 	const errors = [];
 	await ui.withProgress(env, `Recording ${template} of ${app.executable}. Cancel to stop and open the trace.`, signal =>
 		// SIGINT is how xctrace is told to finish and write the trace.
-		require('./lib/exec').run(ui.tool('xcrun'), instruments.recordArgs({ template, device: chosen.destination.id, process: app.executable, output: trace }), {
+		require('./lib/exec').run(ui.tool('xcrun'), instruments.recordArgs({ template, destination: chosen.destination, process: app.executable, output: trace }), {
 			signal,
 			stopSignal: 'SIGINT',
 			graceMs: 60000,
