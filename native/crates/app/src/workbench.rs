@@ -716,6 +716,9 @@ impl Render for Workbench {
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
         self.sync_editors(cx);
+        if self.ozma.is_some() {
+            self.update_ozma_frames(window, cx);
+        }
         self.parts_rendered_before = std::mem::take(&mut self.parts_rendered);
         self.forget_hidden_parts(window);
         self.close_editor_message_on_cursor_change(cx);

@@ -181,8 +181,9 @@ impl Picker {
 impl Workbench {
     pub(super) fn ozma_begin_choices(&mut self, target: FieldEdit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut() else { return };
-        let Some(model) = &view.model else { return };
-        let mut picker = match Picker::make(model, target, view.home_schema()) {
+        let scope = target.scope;
+        let Some(model) = view.model_at(scope) else { return };
+        let mut picker = match Picker::make(model, target, view.home_at(scope)) {
             Ok(p) => p,
             Err(error) => return self.ozma_error(error, cx),
         };
@@ -338,7 +339,7 @@ impl Workbench {
         if picker.multiple
             && picker.source.is_some()
             && let Some(row) = picker.target.row
-            && let Some(model) = &mut view.model
+            && let Some(model) = view.model_at_mut(picker.target.scope)
         {
             model.remember_array(
                 row,
@@ -396,8 +397,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let checked = picker.selected.contains(&choice.value);
         let fill = view
-            .model
-            .as_ref()
+            .model_at(picker.target.scope)
             .and_then(|m| m.mapped(picker.target.col, "option_variant", &choice.value))
             .and_then(|v| variant(v).0);
         let mut row = div()
@@ -453,7 +453,7 @@ impl Workbench {
         let p = self.ozma_palette();
         let count = picker.filtered.len();
         let loading = matches!(view.phase, Phase::Options);
-        let cell = view.model.as_ref().and_then(|m| m.field_cell(picker.target.row, picker.target.col));
+        let cell = view.model_at(picker.target.scope).and_then(|m| m.field_cell(picker.target.row, picker.target.col));
         let mut popup = div()
             .id("ozma-options")
             .debug_selector(|| "ozma-options".into())

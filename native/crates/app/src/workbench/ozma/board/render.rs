@@ -84,13 +84,14 @@ impl Colors {
 }
 
 impl Board {
-    fn can_rank(&self, view: &View) -> bool {
-        self.order.is_none() || (!view.more && view.offset == 0)
+    fn can_rank(&self, view: &View, scope: usize) -> bool {
+        self.order.is_none() || (!view.more_at(scope) && view.offset_at(scope) == 0)
     }
 }
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_board(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
+        let scope = model.scope;
         let board = match Board::get(model) {
             Ok(board) => board,
             Err(error) => return div().p(px(24.)).text_color(self.color("errorForeground")).child(error).into_any_element(),
@@ -124,7 +125,7 @@ impl Workbench {
         if !view.design.cards() && self.theme.kind.is_light() && !self.theme.kind.is_high_contrast() {
             container = container.bg(rgb(0xf2f4f7));
         }
-        let editable = view.idle() && board.can_rank(view) && model.attrs["soft_disabled"] != true;
+        let editable = view.idle() && view.can_edit_at(scope) && board.can_rank(view, scope) && model.attrs["soft_disabled"] != true;
         let create = &model.attrs["card_create_view"];
         let add = editable && (model.can_insert() || create.get("ref").unwrap_or(create)["name"].is_string());
         let muted = color_mix(colors.fg, 0.5, colors.bg);
@@ -163,7 +164,7 @@ impl Workbench {
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
                         .focus_visible(move |s| s.border_1().border_color(focus))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.create_board_card(lane_index, window, cx))),
+                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.create_board_card(scope, lane_index, window, cx))),
                 );
             }
             let count = lane.cards.len();
@@ -190,7 +191,7 @@ impl Workbench {
             if editable {
                 column = column
                     .drag_over::<DraggedCard>(move |s, _, _, _| s.border_1().border_color(focus))
-                    .on_drop(cx.listener(move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(card, lane_index, count, cx)));
+                    .on_drop(cx.listener(move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(scope, card, lane_index, count, cx)));
             }
             if count == 0 {
                 column = column.child(
@@ -211,13 +212,13 @@ impl Workbench {
                     lane: lane_index,
                     count,
                     generation: board.generation.clone(),
-                    render_item: Box::new(cx.processor(move |wb, pos, _, cx| wb.board_card(lane_index, pos, colors, cx))),
+                    render_item: Box::new(cx.processor(move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx))),
                 };
                 column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards));
             }
             container = container.child(column);
         }
-        if !board.can_rank(view) {
+        if !board.can_rank(view, scope) {
             return div()
                 .flex()
                 .flex_col()
@@ -236,11 +237,11 @@ impl Workbench {
         container.into_any_element()
     }
 
-    fn create_board_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_board_card(&mut self, scope: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.idle()) else { return };
-        let Some(model) = view.model.as_ref() else { return };
+        let Some(model) = view.model_at(scope) else { return };
         let Ok(board) = Board::get(model) else { return };
-        if !board.can_rank(view) {
+        if !board.can_rank(view, scope) {
             return;
         }
         let Some(lane) = board.lanes.get(index) else { return };
@@ -252,20 +253,20 @@ impl Workbench {
             Err(error) => return self.ozma_error(error, cx),
         };
         if let Some(link) = board.create_link(model, &defaults) {
-            self.ozma_link(link, None, window, cx);
+            self.ozma_link_at(scope, link, None, window, cx);
         } else if model.can_insert() {
-            self.ozma_insert(defaults, window, cx);
+            self.ozma_insert_at(scope, defaults, cx);
         }
     }
 
-    fn drop_board_card(&mut self, card: &DraggedCard, index: usize, gap: usize, cx: &mut Context<Self>) {
+    fn drop_board_card(&mut self, scope: usize, card: &DraggedCard, index: usize, gap: usize, cx: &mut Context<Self>) {
         if card.workbench != cx.entity_id() {
             return;
         }
         let Some(view) = self.ozma.as_ref().filter(|v| v.idle()) else { return };
-        let Some(model) = view.model.as_ref() else { return };
+        let Some(model) = view.model_at(scope) else { return };
         let Ok(board) = Board::get(model) else { return };
-        if !board.can_rank(view) {
+        if !board.can_rank(view, scope) {
             return;
         }
         if !Arc::ptr_eq(&board.generation, &card.generation) {
@@ -273,15 +274,15 @@ impl Workbench {
         }
         let Some(lane) = board.lanes.get(index) else { return };
         match board.move_card(model, card.row, lane, gap) {
-            Ok(patch) if !patch.is_empty() => self.ozma_patch(patch, cx),
+            Ok(patch) if !patch.is_empty() => self.ozma_patch(scope, patch, cx),
             Err(error) => self.ozma_error(error, cx),
             _ => {}
         }
     }
 
-    fn board_card(&self, index: usize, pos: usize, base: Colors, cx: &mut Context<Self>) -> AnyElement {
+    fn board_card(&self, scope: usize, index: usize, pos: usize, base: Colors, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.ozma.as_ref() else { return div().into_any_element() };
-        let Some(model) = view.model.as_ref() else { return div().into_any_element() };
+        let Some(model) = view.model_at(scope) else { return div().into_any_element() };
         let Ok(board) = Board::get(model) else { return div().into_any_element() };
         let Some(card) = board.lanes.get(index).and_then(|l| l.cards.get(pos)) else {
             return div().into_any_element();
@@ -299,7 +300,7 @@ impl Workbench {
             .to_owned()
             .into();
         let focus = self.color("focusBorder");
-        let active = view.idle() && model.attrs["soft_disabled"] != true;
+        let active = view.idle() && view.can_edit_at(scope) && model.attrs["soft_disabled"] != true;
         let mut item = div()
             .id(("ozma-board-card", row))
             .relative()
@@ -312,11 +313,11 @@ impl Workbench {
             .bg(colors.bg)
             .text_color(colors.fg)
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
-            .when(active && board.can_rank(view), |item| {
+            .when(active && board.can_rank(view, scope), |item| {
                 item.drag_over::<DraggedCard>(move |s, _, _, _| s.border_t_2().border_color(focus))
-                    .on_drop(cx.listener(move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(drag, index, pos, cx)))
+                    .on_drop(cx.listener(move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
             });
-        if active && board.can_rank(view) && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
+        if active && board.can_rank(view, scope) && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
             let payload = DraggedCard {
                 row,
                 workbench: cx.entity_id(),
@@ -345,7 +346,7 @@ impl Workbench {
                         _ => return,
                     };
                     cx.stop_propagation();
-                    wb.drop_board_card(&keyboard, lane, gap, cx);
+                    wb.drop_board_card(scope, &keyboard, lane, gap, cx);
                 }));
         }
         let mut body = div().id(("ozma-board-content", row)).p(px(12.)).flex().flex_col().gap(px(8.));
@@ -357,7 +358,7 @@ impl Workbench {
                 .aria_label("Open Card")
                 .cursor_pointer()
                 .focus_visible(move |s| s.border_1().border_color(focus))
-                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link(link.clone(), None, window, cx)));
+                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx)));
         }
         for &col in &card.lines {
             let cell = &model.rows[row][col];
@@ -391,7 +392,7 @@ impl Workbench {
             if cell.editable && active {
                 let open = cx.listener(move |wb, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    wb.ozma_edit(row, col, window, cx);
+                    wb.ozma_edit_at(scope, row, col, window, cx);
                 });
                 if card.link.is_some() {
                     field = field.child(
@@ -428,7 +429,7 @@ impl Workbench {
                     .rounded(px(6.))
                     .when(overlay, |el| el.absolute().right_0().top(px(4.)).invisible().group_hover("ozma-card", |d| d.visible()))
                     .when(!overlay, |el| el.pb(px(8.)).overflow_x_scroll())
-                    .child(self.ozma_row_tools(row, cx)),
+                    .child(self.ozma_row_tools_at(scope, row, cx)),
             );
         }
         div().pb(px(8.)).child(item).into_any_element()

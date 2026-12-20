@@ -37,16 +37,16 @@ pub(in crate::workbench::ozma) struct Selection {
 }
 
 impl Selection {
-    fn new(view: &View, row: usize, col: usize) -> Result<Self, &'static str> {
-        let model = view.model.as_ref().ok_or("Missing UserView.")?;
+    fn new(view: &View, scope: usize, row: usize, col: usize) -> Result<Self, &'static str> {
+        let model = view.model_at(scope).filter(|_| view.can_edit_at(scope)).ok_or("Missing UserView.")?;
         let cell = model
             .field_cell(Some(row), col)
             .filter(|c| c.editable && c.kind["type"] == "reference")
             .ok_or("Read-only field.")?;
-        let source = model.picker_source(Some(row), col, view.home_schema())?;
+        let source = model.picker_source(Some(row), col, view.home_at(scope))?;
         let mut views = vec![];
         let mut add = |link: &Value, name: &str| {
-            if let Some(target) = navigation::target(link, view.home_schema(), model.main_id(row)) {
+            if let Some(target) = navigation::target(link, view.home_at(scope), model.main_id(row)) {
                 views.push(Choice {
                     caption: name.to_owned(),
                     target,
@@ -66,6 +66,7 @@ impl Selection {
         }
         Ok(Self {
             field: FieldEdit {
+                scope,
                 ticket: view.ticket(),
                 row: Some(row),
                 col,
@@ -167,6 +168,7 @@ impl View {
         child.model = Some(model);
         child.revision = self.revision + 1;
         child.reply = self.reply.take();
+        self.frames.clear();
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
         Ok(())
@@ -252,12 +254,12 @@ impl Workbench {
         }
     }
 
-    pub(in crate::workbench::ozma) fn ozma_select_view(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workbench::ozma) fn ozma_select_view(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
-        match Selection::new(view, row, col) {
+        match Selection::new(view, scope, row, col) {
             Ok(s) => {
                 // An immediate creation form would hide the tabs for all alternative views.
                 let first = if s.views.len() == 1 {

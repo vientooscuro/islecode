@@ -34,8 +34,15 @@ pub(super) fn dialog(message: String, detail: String, input: Option<String>, pri
     }
 }
 
-fn save_prompt(model: &Model) -> Option<CustomDialog> {
-    let confirms = model.save_confirms();
+fn save_prompt(view: &View) -> Option<CustomDialog> {
+    let mut confirms = Vec::new();
+    for model in view.models().filter(|m| m.dirty()) {
+        for confirm in model.save_confirms() {
+            if !confirms.contains(&confirm) {
+                confirms.push(confirm);
+            }
+        }
+    }
     let first = confirms.first()?;
     fn text<'a>(attr: &'a Value, key: &str) -> Option<&'a str> {
         let (_, value) = attr.as_object()?.iter().find(|(name, _)| name.eq_ignore_ascii_case(key))?;
@@ -69,7 +76,7 @@ impl View {
 impl Workbench {
     pub(super) fn ozma_submit(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
-        let Some(prompt) = view.model.as_ref().filter(|m| m.validate().is_ok()).and_then(save_prompt) else {
+        let Some(prompt) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
             view.submit(action);
             return;
         };
@@ -275,19 +282,24 @@ impl Workbench {
     }
 
     pub(super) fn ozma_row_tools(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        self.ozma_row_tools_at(0, row, cx)
+    }
+    pub(super) fn ozma_row_tools_at(&self, scope: usize, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.ozma.as_ref().filter(|v| v.parent.is_none() && v.show_controls()) else {
             return div().into_any_element();
         };
-        let Some(model) = view.model.as_ref().filter(|m| row < m.rows.len()) else {
+        let Some(model) = view.model_at(scope).filter(|m| row < m.rows.len() && view.can_edit_at(scope) && !m.blank) else {
             return div().into_any_element();
         };
         if model.deleted(row) {
-            return self.ozma_button(format!("ozma-restore-{row}"), "Undo", false, cx, move |wb, _, cx| wb.ozma_restore(row, cx));
+            return self.ozma_button(model.ui_id(format!("ozma-restore-{row}")), "Undo", false, cx, move |wb, _, cx| {
+                wb.ozma_restore(scope, row, cx)
+            });
         }
-        let table_row = view.layout == Layout::Table && view.detail.is_none();
+        let table_row = view.layout_at(scope) != Layout::Form && view.detail_at(scope).is_none();
         let contextual = |button: gpui::Stateful<Div>| {
             button.when(
-                table_row && view.design.cards() && !view.grid.selected.contains(&row) && !self.theme.kind.is_high_contrast(),
+                table_row && view.design.cards() && !view.grid_at(scope).selected.contains(&row) && !self.theme.kind.is_high_contrast(),
                 |d| {
                     d.opacity(0.)
                         .group_hover("ozma-row", |d| d.opacity(1.))
@@ -300,20 +312,19 @@ impl Workbench {
         } else {
             self.ozma_actions(Some(row), &model.row_actions[row], cx)
         };
-        if view.detail.is_none() && view.layout != Layout::Form {
+        if table_row {
             let link = model.row_link(row);
             bar = bar.child(contextual(self.ozma_icon_button(
-                format!("ozma-open-{row}"),
+                model.ui_id(format!("ozma-open-{row}")),
                 "open-preview",
                 "Open Record",
                 cx,
                 move |wb, w, cx| {
                     if let Some(link) = &link {
-                        wb.ozma_link(link.clone(), None, w, cx);
+                        wb.ozma_link_at(scope, link.clone(), None, w, cx);
                     } else if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
-                        view.detail = Some(row);
-                        view.calendar = None;
-                        view.preview_visible();
+                        view.set_detail(scope, Some(row));
+                        view.load_visible(scope);
                         cx.notify();
                     }
                 },
@@ -321,11 +332,11 @@ impl Workbench {
         }
         if model.can_delete(row) {
             bar = bar.child(contextual(self.ozma_icon_button(
-                format!("ozma-delete-{row}"),
+                model.ui_id(format!("ozma-delete-{row}")),
                 "trash",
                 if model.is_new(row) { "Remove Draft" } else { "Delete Record" },
                 cx,
-                move |wb, w, cx| wb.ozma_delete(row, w, cx),
+                move |wb, w, cx| wb.ozma_delete_at(scope, vec![row], w, cx),
             )));
         }
         bar.into_any_element()
@@ -435,7 +446,7 @@ impl Workbench {
                 }
                 let panel = model.attrs.get("buttons").unwrap_or(&model.attrs["panel_buttons"]);
                 if !panel.is_null() {
-                    toolbar = toolbar.child(self.ozma_links(panel, None, "ozma-panel", cx));
+                    toolbar = toolbar.child(self.ozma_links(0, panel, None, "ozma-panel", cx));
                 }
             }
         }
@@ -495,7 +506,7 @@ impl Workbench {
                                 view.grid.columns.open = false;
                                 view.calendar = None;
                                 view.grid.selected.clear();
-                                view.preview_visible();
+                                view.load_visible(0);
                                 cx.notify();
                             }
                         }))
@@ -570,6 +581,17 @@ impl Workbench {
                 .child(styles),
         );
         bar.into_any_element()
+    }
+
+    pub(super) fn ozma_content(&self, view: &View, model: &Model, layout: Layout, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        match layout {
+            Layout::Table => self.ozma_table(view, model, window, cx),
+            Layout::Form => self.ozma_form(view, model, window, cx),
+            Layout::Board => self.ozma_board(view, model, cx),
+            Layout::Timeline => self.ozma_timeline(view, model, window, cx),
+            Layout::Menu => self.ozma_menu(view, model, cx),
+            Layout::MultiSelect => self.ozma_multiselect(view, model, cx),
+        }
     }
 
     pub(in crate::workbench) fn ozma_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -709,7 +731,7 @@ impl Workbench {
             Phase::Labels(_) => "Loading reference labels…",
             Phase::Related(_) => "Loading related records…",
             Phase::Confirming => "Waiting for confirmation…",
-            Phase::Saving(_) => "Saving…",
+            Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",
             Phase::Running => "Running action…",
             _ => view.status.as_str(),
@@ -813,14 +835,7 @@ impl Workbench {
                 frame = frame.child(self.ozma_toolbar(view, model, cx));
             }
         }
-        let content = match layout {
-            Layout::Table => self.ozma_table(view, model, window, cx),
-            Layout::Form => self.ozma_form(view, model, window, cx),
-            Layout::Board => self.ozma_board(view, model, cx),
-            Layout::Timeline => self.ozma_timeline(view, model, window, cx),
-            Layout::Menu => self.ozma_menu(view, model, cx),
-            Layout::MultiSelect => self.ozma_multiselect(view, model, cx),
-        };
+        let content = self.ozma_content(view, model, layout, window, cx);
         frame = frame.child(content);
         if view.detail.is_none() && (layout == Layout::Table || view.more || view.offset > 0) {
             let offset = view.offset;

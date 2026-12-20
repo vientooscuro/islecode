@@ -4,7 +4,7 @@ use super::Source;
 use serde_json::{Value, json};
 use url::{Host, Url};
 
-const MAX_MARKUP: usize = 1024 * 1024;
+pub(in crate::workbench::ozma) const MAX_MARKUP: usize = 1024 * 1024;
 pub(super) const MAX_MESSAGE: usize = 512 * 1024;
 const INVALID_URL: &str = "The embedded page needs an HTTP or HTTPS address without credentials.";
 
@@ -26,7 +26,7 @@ pub(super) fn page_url(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-fn interactive_url(url: &Url) -> bool {
+pub(super) fn interactive_url(url: &Url) -> bool {
     url.scheme() == "https"
         || match url.host() {
             Some(Host::Domain("localhost")) => true,

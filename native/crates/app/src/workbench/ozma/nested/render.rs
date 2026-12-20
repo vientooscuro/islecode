@@ -1,0 +1,207 @@
+use super::super::{Workbench, model::label};
+use super::{Layout, Model, PAGE, View, navigation};
+use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
+
+impl Workbench {
+    fn ozma_child_page(&mut self, scope: usize, offset: usize, cx: &mut Context<Self>) {
+        if !self.workspace_trust.is_trusted() {
+            return;
+        }
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
+        if view.nested.dirty_below(scope) {
+            return self.ozma_error("Save or discard changes to these records before switching pages.", cx);
+        }
+        if let Some(child) = view.nested.entries.get_mut(&scope) {
+            child.requested = offset;
+            view.nested.queue.push_back(scope);
+            view.next_related();
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_nested(
+        &self,
+        view: &View,
+        model: &Model,
+        row: usize,
+        col: usize,
+        form: bool,
+        disabled: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.ozma_palette();
+        let link = model.value(row, col);
+        let Some(target) = view.nested_target(model, row, col) else {
+            let text = if link.is_null() {
+                ""
+            } else if model.is_new(row) {
+                "Save this record to load related records."
+            } else {
+                "Invalid UserView"
+            };
+            return div().text_color(p.muted).child(text).into_any_element();
+        };
+        let parent = model.scope;
+        let disabled = disabled || model.attr(row, col, "soft_disabled") == true;
+        let limit = view.nested_limit(parent, &target);
+        let entry = view.nested.placements.get(&(parent, row, col)).and_then(|s| view.nested.entries.get(s));
+        let loaded = entry.and_then(|c| c.model.as_ref());
+        let title = label(&link["caption"])
+            .or_else(|| label(&loaded?.attrs["title"]))
+            .or_else(|| target["name"].as_str())
+            .unwrap_or("Related Records")
+            .to_owned();
+        let key = model.ui_id(format!("ozma-related-{row}-{col}"));
+        let mut header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(5.))
+            .px(px(8.))
+            .min_h(px(34.))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title.clone()));
+        if let Some(m) = loaded {
+            if m.dirty() {
+                header = header.child(div().size(px(7.)).rounded_full().bg(self.color("editorWarning.foreground")));
+            }
+            if !m.blank && !m.rows.is_empty() {
+                let count = m.rows.len();
+                let offset = view.offset_at(m.scope);
+                header = header.child(div().text_size(px(12.)).text_color(p.muted).child(if offset == 0 {
+                    count.to_string()
+                } else {
+                    format!("{}–{}", offset + 1, offset + count)
+                }));
+            }
+        }
+        if !disabled && view.idle() {
+            if form && limit.is_none() && (loaded.is_none() || entry.is_some_and(|e| e.error.is_some())) {
+                header = header.child(
+                    self.ozma_button(format!("{key}-load"), if entry.is_some() { "Retry" } else { "Load" }, false, cx, move |wb, _, cx| {
+                        if wb.workspace_trust.is_trusted()
+                            && let Some(v) = wb.ozma.as_mut().filter(|v| v.idle())
+                        {
+                            v.enqueue(parent, row, col, true);
+                            v.next_related();
+                            cx.notify();
+                        }
+                    }),
+                );
+            }
+            if let Some(child) = entry
+                && let Some(m) = loaded
+            {
+                let scope = m.scope;
+                if child.detail.is_some() && child.target["new"] != true {
+                    header = header.child(
+                        self.ozma_icon_button(m.ui_id("ozma-close-detail"), "arrow-left", "Back to Related Records", cx, move |wb, _, cx| {
+                            if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                                v.set_detail(scope, None);
+                                cx.notify();
+                            }
+                        }),
+                    );
+                } else if !view.nested.dirty_below(scope) {
+                    let offset = child.offset;
+                    if offset > 0 {
+                        header = header.child(self.ozma_icon_button(m.ui_id("ozma-prev"), "chevron-left", "Previous Page", cx, move |wb, _, cx| {
+                            wb.ozma_child_page(scope, offset.saturating_sub(PAGE), cx)
+                        }));
+                    }
+                    if child.more {
+                        header = header.child(self.ozma_icon_button(m.ui_id("ozma-next"), "chevron-right", "Next Page", cx, move |wb, _, cx| {
+                            wb.ozma_child_page(scope, offset + PAGE, cx)
+                        }));
+                    }
+                }
+                if view.can_edit_at(scope)
+                    && m.can_insert()
+                    && (m.blank || (child.target["new"] != true && child.detail.is_none() && matches!(view.layout_at(scope), Layout::Table | Layout::Form)))
+                {
+                    header = header.child(
+                        self.ozma_icon_button(m.ui_id("ozma-new"), "add", if m.blank { "Use Defaults" } else { "Add Record" }, cx, move |wb, _, cx| {
+                            wb.ozma_insert_at(scope, vec![], cx)
+                        }),
+                    );
+                }
+            }
+            let open = navigation::with_id(link, model.rows[row][col].origin.or_else(|| model.main_id(row)));
+            header = header.child(self.ozma_icon_button(format!("{key}-open"), "link-external", "Open UserView", cx, move |wb, w, cx| {
+                wb.ozma_link_at(parent, open.clone(), None, w, cx)
+            }));
+        }
+        if !form {
+            return header.w_full().into_any_element();
+        }
+        let mut body = div()
+            .id(key.clone())
+            .role(Role::Group)
+            .aria_label(title)
+            .flex_none()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .border_1()
+            .rounded(px(if view.design.native() { 6. } else { 9. }))
+            .border_color(p.border)
+            .bg(p.surface)
+            .overflow_hidden()
+            .child(header.bg(p.header));
+        if let Some(message) = entry.and_then(|c| c.error.as_deref()).or(limit) {
+            body = body.child(
+                div()
+                    .text_size(px(12.))
+                    .p(px(8.))
+                    .text_color(if limit.is_some() { p.muted } else { self.color("errorForeground") })
+                    .child(message.to_owned()),
+            );
+        }
+        let (Some(child), Some(m)) = (entry, loaded) else { return body.into_any_element() };
+        let scope = m.scope;
+        let layout = if child.detail.is_some() { Layout::Form } else { view.layout_at(scope) };
+        if !disabled && view.idle() && view.can_edit_at(scope) && child.detail.is_none() {
+            let selected = &child.grid.selected;
+            if !selected.is_empty() {
+                let rows = selected.iter().copied().collect::<Vec<_>>();
+                let mut tools = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .child(self.ozma_actions(None, &m.selection(&rows), cx));
+                if rows.iter().all(|&r| m.can_delete(r)) {
+                    tools = tools.child(self.ozma_button(m.ui_id("ozma-delete-selected"), "Delete Selected", false, cx, move |wb, w, cx| {
+                        wb.ozma_delete_at(scope, rows.clone(), w, cx)
+                    }));
+                }
+                body = body.child(tools);
+            } else {
+                let panel = m.attrs.get("buttons").unwrap_or(&m.attrs["panel_buttons"]);
+                if !panel.is_null() {
+                    body = body.child(self.ozma_links(scope, panel, None, &format!("{key}-actions"), cx));
+                }
+            }
+        }
+        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
+        let record = child.detail.or_else(|| (m.rows.len() == 1).then_some(0));
+        if layout == Layout::Form
+            && let Some(r) = record.filter(|&r| r < m.rows.len())
+            && height.is_none()
+        {
+            // A single embedded form grows with the parent, including its editor and subforms.
+            return body.child(self.ozma_entry(view, m, r, px(560.), window, cx)).into_any_element();
+        }
+        let h = height.unwrap_or_else(|| match layout {
+            Layout::Table => (view.design.row_height(true, view.compact) + m.rows.len().min(7) as f32 * view.design.row_height(false, view.compact) + 14.).max(105.),
+            Layout::Form if m.rows.is_empty() => 100.,
+            Layout::MultiSelect => 146.,
+            _ => 368.,
+        });
+        let content = self.ozma_content(view, m, layout, window, cx);
+        body.child(div().flex().flex_col().flex_none().h(px(h)).w_full().min_w_0().overflow_hidden().child(content))
+            .into_any_element()
+    }
+}

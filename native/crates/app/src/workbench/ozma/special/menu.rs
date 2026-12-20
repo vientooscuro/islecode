@@ -136,6 +136,7 @@ fn menu_icon(icon: Option<&str>, editorial: bool) -> &str {
 }
 
 struct MenuStyle {
+    scope: usize,
     editorial: bool,
     native: bool,
     grid: bool,
@@ -150,6 +151,7 @@ impl Workbench {
             Err(message) => return div().p(px(12.)).child(message).into_any_element(),
         };
         let style = MenuStyle {
+            scope: model.scope,
             editorial: view.design.cards(),
             native: view.design.native(),
             grid: view.design.cards() && view.title.split_whitespace().next() == Some("user.main"),
@@ -176,6 +178,7 @@ impl Workbench {
     }
 
     fn ozma_menu_group(&self, entries: &[Entry<'_>], depth: usize, style: &MenuStyle, serial: &mut usize, cx: &mut Context<Self>) -> Div {
+        let scope = style.scope;
         let grid = style.grid && depth == 0;
         let p = self.ozma_palette();
         let mut group = div()
@@ -272,7 +275,7 @@ impl Workbench {
                                 .cursor_pointer()
                                 .hover(|el| el.bg(self.color("list.hoverBackground")))
                                 .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")))
-                                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link(target.clone(), None, window, cx)))
+                                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, target.clone(), None, window, cx)))
                         });
                     button = if let Some(emoji) = icon.filter(|v| !v.is_ascii()) {
                         button.child(div().w(px(20.)).text_center().child(emoji.to_owned()))

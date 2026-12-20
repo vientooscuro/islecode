@@ -6,7 +6,7 @@ use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, Window, div, 
 
 impl View {
     pub(super) fn form_layout(&self, model: &Model, row: usize) -> &[geometry::Block] {
-        self.grid.fields[row].get_or_init(|| {
+        self.grid_at(model.scope).fields[row].get_or_init(|| {
             let cells = model.rows[row].iter().map(|c| &c.attrs).collect::<Vec<_>>();
             geometry::layout(
                 &model.attrs,
@@ -14,7 +14,7 @@ impl View {
                 &model.column_info,
                 &model.row_attrs[row],
                 &cells,
-                &self.route.args,
+                self.args_at(model.scope),
                 self.design.cards(),
             )
         })
@@ -22,26 +22,27 @@ impl View {
 }
 impl Workbench {
     pub(super) fn ozma_form(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(row) = view.detail.filter(|r| *r < model.rows.len()) {
+        let scope = model.scope;
+        if let Some(row) = view.detail_at(scope).filter(|r| *r < model.rows.len()) {
             return div()
                 .id(("ozma-record", row))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .track_scroll(&view.grid.detail_scroll)
-                .child(self.ozma_entry(view, model, row, view.grid.detail_scroll.bounds().size.width, window, cx))
+                .track_scroll(&view.grid_at(scope).detail_scroll)
+                .child(self.ozma_entry(view, model, row, view.grid_at(scope).detail_scroll.bounds().size.width, window, cx))
                 .into_any_element();
         }
         if model.rows.is_empty() {
             return div().p(px(20.)).child("No records").into_any_element();
         }
         // ListState is mutably borrowed while GPUI requests visible entries.
-        let width = view.grid.forms.viewport_bounds().size.width;
+        let width = view.grid_at(scope).forms.viewport_bounds().size.width;
         let records = list(
-            view.grid.forms.clone(),
+            view.grid_at(scope).forms.clone(),
             cx.processor(move |wb, index: usize, window, cx| {
                 let Some(view) = &wb.ozma else { return div().into_any_element() };
-                let Some(model) = view.model.as_ref().filter(|m| index < m.rows.len()) else {
+                let Some(model) = view.model_at(scope).filter(|m| index < m.rows.len()) else {
                     return div().into_any_element();
                 };
                 wb.ozma_entry(view, model, index, width, window, cx).into_any_element()
@@ -51,12 +52,13 @@ impl Workbench {
         div().flex_1().min_h_0().child(records).into_any_element()
     }
 
-    fn ozma_entry(&self, view: &View, model: &Model, row: usize, width: gpui::Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn ozma_entry(&self, view: &View, model: &Model, row: usize, width: gpui::Pixels, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.ozma_palette();
         let narrow = width > px(0.) && width < px(640.);
         let wide = width >= px(928.);
         let max_width = model.attrs["max_width"].as_f64().unwrap_or(1280.).clamp(160., 4096.) as f32;
-        let grid = &view.grid;
+        let scope = model.scope;
+        let grid = view.grid_at(scope);
         let blocks = view.form_layout(model, row);
         let title = if model.deleted(row) {
             "Marked for Deletion".to_owned()
@@ -65,12 +67,13 @@ impl Workbench {
         } else {
             super::model::label(&model.row_attrs[row]["title"])
                 .map(str::to_owned)
-                .unwrap_or_else(|| model.main_id(row).map_or_else(|| format!("#{}", row + view.offset + 1), |id| format!("#{id}")))
+                .unwrap_or_else(|| model.main_id(row).map_or_else(|| format!("#{}", row + view.offset_at(scope) + 1), |id| format!("#{id}")))
         };
         let editorial = view.design.cards();
+        let selector = model.ui_id(format!("ozma-entry-{row}"));
         let mut card = div()
-            .id(("ozma-entry", row))
-            .debug_selector(move || format!("ozma-entry-{row}"))
+            .id(selector.clone())
+            .debug_selector(move || selector.clone())
             .role(Role::Group)
             .aria_label(title.clone())
             .w_full()
@@ -79,7 +82,7 @@ impl Workbench {
             .flex_col()
             .gap(px(8.))
             .when(!editorial, |card| card.bg(p.surface).border_1().border_color(p.border).rounded(px(5.)).p(px(12.)));
-        if model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail.is_some() || !editorial {
+        if scope != 0 || model.rows.len() > 1 || model.deleted(row) || model.is_new(row) || view.detail.is_some() || !editorial {
             card = card.child(
                 div()
                     .flex()
@@ -93,7 +96,7 @@ impl Workbench {
                             .text_color(if model.is_new(row) { p.link } else { p.muted })
                             .child(title),
                     )
-                    .child(self.ozma_row_tools(row, cx)),
+                    .child(self.ozma_row_tools_at(scope, row, cx)),
             );
         }
         let mut layout = div().flex().flex_wrap().items_start().w_full();
@@ -119,7 +122,7 @@ impl Workbench {
                     .when_some(section.color.as_deref().and_then(crate::theme::parse_hex), |el, c| el.bg(c).rounded(px(8.)));
                 if let Some(title) = &section.title {
                     let mut heading = div()
-                        .id(format!("ozma-section-{row}-{block_index}-{sec}"))
+                        .id(model.ui_id(format!("ozma-section-{row}-{block_index}-{sec}")))
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -140,12 +143,15 @@ impl Workbench {
                             .cursor_pointer()
                             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, 16., 14., p.muted))
                             .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
-                                if let Some(view) = &mut wb.ozma {
-                                    if !view.grid.collapsed.remove(&key) {
-                                        view.grid.collapsed.insert(key);
+                                if let Some(view) = &mut wb.ozma
+                                    && let Some((_, grid)) = view.grid_data(scope)
+                                {
+                                    if !grid.collapsed.remove(&key) {
+                                        grid.collapsed.insert(key);
                                     }
-                                    view.grid.forms.remeasure_items(row..row + 1);
-                                    view.preview_visible();
+                                    grid.forms.remeasure_items(row..row + 1);
+                                    view.remeasure_ancestors(scope);
+                                    view.load_visible(scope);
                                     cx.notify();
                                 }
                             }));

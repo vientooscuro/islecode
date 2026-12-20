@@ -96,9 +96,8 @@ impl View {
     }
 
     // UserView.vue::redirectOnInsert applies only to a creation route and a single insert.
-    pub(super) fn after_create(&mut self, data: &Value) {
-        let mut inserted = data["results"].as_array().into_iter().flatten().filter(|item| item["type"] == "insert");
-        let Some(id) = inserted.next().and_then(|item| item["id"].as_i64()).filter(|_| inserted.next().is_none()) else {
+    pub(super) fn after_create(&mut self, created: Option<i64>) {
+        let Some(id) = created else {
             self.restore_location();
             return;
         };
@@ -122,6 +121,7 @@ impl View {
     }
 
     fn navigate(&mut self) {
+        self.nested = Default::default();
         self.model = None;
         self.grid.columns = Default::default();
         self.calendar = None;
@@ -144,6 +144,10 @@ impl Workbench {
     }
 
     pub(super) fn ozma_link(&mut self, link: Value, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_link_at(0, link, row, window, cx);
+    }
+
+    pub(super) fn ozma_link_at(&mut self, scope: usize, link: Value, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
@@ -168,8 +172,8 @@ impl Workbench {
             self.ozma_error("Save or discard changes before opening another view.", cx);
             return;
         }
-        let args_id = row.and_then(|r| view.model.as_ref()?.main_id(r));
-        let Some(target) = target(&link, view.home_schema(), args_id) else {
+        let args_id = row.and_then(|r| view.model_at(scope)?.main_id(r));
+        let Some(target) = target(&link, view.home_at(scope), args_id) else {
             self.ozma_error("Unsupported UserView link.", cx);
             return;
         };

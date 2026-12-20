@@ -3,6 +3,7 @@
 mod board;
 mod edit;
 mod form;
+mod frame;
 mod loading;
 mod markup;
 mod media;
@@ -41,12 +42,16 @@ enum Phase {
     Loading(usize),
     Selecting,
     Resolve(i64),
-    Related(Value),
+    Related(usize),
     Labels(Box<loading::Labels>),
     Preparing,
     Idle,
     Confirming,
-    Saving(Option<Action>),
+    Saving {
+        action: Option<Action>,
+        operations: Vec<Value>,
+        created: Option<usize>,
+    },
     Options,
     Running,
     Closed,
@@ -91,6 +96,7 @@ pub(super) struct View {
     history: Vec<navigation::Location>,
     return_to: Option<(Layout, Option<i64>)>,
     nested: nested::Nested,
+    frames: frame::Frames,
     grid: Grid,
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
@@ -100,7 +106,6 @@ pub(super) struct View {
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
     selection: Option<edit::Selection>,
-    timeline: special::Timeline,
     uncertain: bool,
     detail: Option<usize>,
     schema: String,
@@ -135,6 +140,7 @@ impl View {
             history: Vec::new(),
             return_to: None,
             nested: Default::default(),
+            frames: Default::default(),
             schema,
             grid: Grid::default(),
             input: edit::input::new_input(cx),
@@ -145,7 +151,6 @@ impl View {
             picker: None,
             anchor: Default::default(),
             selection: None,
-            timeline: Default::default(),
             uncertain: false,
             detail: None,
             session,
@@ -163,7 +168,7 @@ impl View {
     }
 
     pub(super) fn dirty(&self) -> bool {
-        self.parent.is_some() || self.text_dirty() || self.model.as_ref().is_some_and(Model::dirty)
+        self.parent.is_some() || self.text_dirty() || self.models().any(Model::dirty)
     }
 
     fn can_reconcile(&self) -> bool {
@@ -195,6 +200,7 @@ impl View {
     }
 
     fn load(&mut self, offset: usize) -> Value {
+        self.frames.clear();
         self.phase = Phase::Loading(offset);
         let mut operation = json!({"type":"load","offset":offset,"limit":self.page_size()});
         if let Some(target) = &self.route.target {
@@ -223,6 +229,7 @@ impl View {
 
     pub(super) fn disconnect(&mut self) {
         let created = self.resolving_creation();
+        self.frames.clear();
         self.phase = Phase::Closed;
         if self.selection.take().is_some() {
             self.reset_input();
@@ -244,18 +251,23 @@ impl View {
             return;
         }
         self.status.clear();
-        if let Some(model) = &self.model
-            && model.dirty()
-        {
-            if let Err(message) = model.validate() {
+        if self.models().any(Model::dirty) {
+            if let Err(message) = self.validate_all() {
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(false);
                 }
                 self.status = message;
                 return;
             }
-            self.phase = Phase::Saving(action);
-            self.send(json!({"type":"save","operations":model.operations()}));
+            let (mut operations, created) = Model::operations_for(self.models());
+            let mut request = json!({"type":"save"});
+            request["operations"] = Value::Array(operations.clone());
+            // Retain just the expected response shape, not a second copy of every value.
+            for op in &mut operations {
+                op.as_object_mut().unwrap().remove("fields");
+            }
+            self.phase = Phase::Saving { action, operations, created };
+            self.send(request);
         } else if let Some(action) = action {
             let request = self.run(action);
             self.send(request);
@@ -272,11 +284,9 @@ impl View {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
             Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) | Phase::Preparing => unreachable!("handled in prepare"),
-            Phase::Saving(action) => {
-                let confirmation = match (&self.model, error) {
-                    (Some(model), None) => Some(transaction::confirm(&model.operations(), data)),
-                    _ => None,
-                };
+            Phase::Saving { action, operations, created } => {
+                let confirmation = error.is_none().then(|| transaction::confirm(&operations, data));
+                let created_id = created.and_then(|i| data["results"][i]["id"].as_i64());
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(confirmation == Some(Confirmation::Committed));
                 }
@@ -288,20 +298,27 @@ impl View {
                     }
                     Some(state) if self.parent.is_some() => {
                         if state == Confirmation::Committed
-                            && let Some(id) = data["results"][0]["id"].as_i64()
+                            && let Some(id) = created_id
                         {
                             return self.resolve_created(id);
                         }
-                        self.status = "A trigger cancelled creation. Check the fields or cancel.".into();
+                        if operations.len() > 1 {
+                            self.uncertain = true;
+                            self.status = "Creation was not confirmed. Other changes may have committed. Return to the parent to check.".into();
+                        } else {
+                            self.status = "A trigger cancelled creation. Check the fields or cancel.".into();
+                        }
                     }
                     Some(state) => {
                         if self.route.create {
                             if state == Confirmation::Committed {
-                                self.after_create(data);
+                                self.after_create(created_id);
                             } else {
                                 self.restore_location();
                             }
                         }
+                        self.frames.clear();
+                        self.nested = Default::default();
                         self.model = None;
                         self.detail = None;
                         let request = if state == Confirmation::Committed {
@@ -338,6 +355,7 @@ impl View {
                     self.status.push(' ');
                 }
                 self.status.push_str(&message);
+                self.nested = Default::default();
                 self.model = None;
                 return Outcome::Ready(Ok(self.load(self.offset)));
             }
@@ -474,6 +492,8 @@ impl Workbench {
             }
             view.uncertain = false;
             model.discard();
+            view.frames.clear();
+            view.nested.discard();
             view.selection = None;
             view.picker = None;
             view.reset_input();

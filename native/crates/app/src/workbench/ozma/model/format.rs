@@ -198,7 +198,9 @@ impl Model {
         let cell = &mut self.rows[row][col];
         cell.amount = amount;
         cell.card_text = card_text;
-        cell.rich = rich.map(std::sync::Arc::new);
+        if !self.frame_markup.contains_key(&(row, col)) {
+            cell.rich = rich.map(std::sync::Arc::new);
+        }
         cell.display = display;
         cell.media = media;
     }

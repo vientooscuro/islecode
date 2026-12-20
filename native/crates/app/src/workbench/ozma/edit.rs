@@ -17,6 +17,7 @@ use serde_json::Value;
 #[derive(Clone)]
 struct FieldEdit {
     ticket: Ticket,
+    scope: usize,
     row: Option<usize>,
     col: usize,
 }
@@ -26,7 +27,13 @@ impl View {
         if !self.matches(&target.ticket) {
             return Ok(());
         }
-        let model = self.model.as_mut().ok_or("No view loaded.")?;
+        let scope = target.scope;
+        if !self.can_edit_at(scope) {
+            return Err("This form is read-only.".into());
+        }
+        let layout = self.layout_at(scope);
+        let prefill = target.row.is_none().then(|| self.defaults_at(scope).clone());
+        let model = self.model_at_mut(scope).ok_or("No view loaded.")?;
         let col = target.col;
         let row = match target.row {
             Some(row) => {
@@ -34,44 +41,54 @@ impl View {
                 row
             }
             None => {
-                if self.layout == Layout::MultiSelect && model.rows.iter().enumerate().any(|(row, _)| !model.deleted(row) && model.value(row, col) == &value) {
+                if layout == Layout::MultiSelect && model.rows.iter().enumerate().any(|(row, _)| !model.deleted(row) && model.value(row, col) == &value) {
                     return Err("This entry is already selected.".into());
                 }
-                let mut defaults = if self.layout == Layout::Timeline {
+                let mut defaults = if layout == Layout::Timeline {
                     super::special::timeline_defaults(model, model.username.as_deref())
                 } else {
                     vec![]
                 };
                 defaults.push((col, value));
-                model.insert(&self.route.defaults, defaults)?
+                model.insert(prefill.as_ref().unwrap(), defaults)?
             }
         };
         if let Some(text) = label {
             model.set_label(row, col, text);
         }
         let incomplete = target.row.is_none() && model.incomplete(row);
-        self.changed();
+        self.changed_at(scope, [(row, Some(col))]);
         if incomplete {
-            self.detail = Some(row);
+            self.set_detail(scope, Some(row));
             self.status = "Complete the required fields before saving.".into();
         }
         Ok(())
     }
 
-    fn remove_rows(&mut self, rows: &[usize]) -> Result<(), String> {
-        let model = self.model.as_mut().ok_or("No view loaded.")?;
+    fn remove_rows(&mut self, scope: usize, rows: &[usize]) -> Result<(), String> {
+        if !self.can_edit_at(scope) || self.dirty_children(scope, rows) {
+            return Err("Save or discard the related changes before removing this record.".into());
+        }
+        let model = self.model_at_mut(scope).ok_or("No view loaded.")?;
         if rows.iter().any(|&row| !model.can_delete(row)) {
             return Err("Selection includes read-only records.".into());
         }
         let mut rows = rows.to_vec();
         rows.sort_unstable();
         rows.dedup();
-        for row in rows.into_iter().rev() {
+        let existing = rows.iter().copied().filter(|&r| !model.is_new(r)).collect::<Vec<_>>();
+        for &row in rows.iter().rev() {
             model.delete(row)?;
         }
-        self.grid.selected.clear();
-        self.detail = None;
-        self.changed();
+        for &row in rows[existing.len()..].iter().rev() {
+            self.nested.remove_draft(scope, row);
+        }
+        self.frames.clear();
+        if let Some((_, grid)) = self.grid_data(scope) {
+            grid.selected.clear();
+        }
+        self.set_detail(scope, None);
+        self.changed_at(scope, existing.into_iter().map(|r| (r, None)));
         Ok(())
     }
 }
@@ -95,15 +112,17 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ozma_patch(&mut self, changes: Vec<(usize, usize, Value)>, cx: &mut Context<Self>) {
+    pub(super) fn ozma_patch(&mut self, scope: usize, changes: Vec<(usize, usize, Value)>, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
         if let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
-            && let Some(model) = &mut view.model
+            && view.can_edit_at(scope)
+            && let Some(model) = view.model_at_mut(scope)
         {
+            let cells = changes.iter().map(|(r, c, _)| (*r, Some(*c))).collect::<Vec<_>>();
             match model.patch(changes) {
-                Ok(()) => view.changed(),
+                Ok(()) => view.changed_at(scope, cells),
                 Err(message) => view.status = message,
             }
             cx.notify();
@@ -111,49 +130,63 @@ impl Workbench {
     }
 
     pub(super) fn ozma_insert(&mut self, prefill: Vec<(usize, Value)>, _: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_insert_at(0, prefill, cx);
+    }
+
+    pub(super) fn ozma_insert_at(&mut self, scope: usize, prefill: Vec<(usize, Value)>, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
-        if let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
-            && let Some(model) = &mut view.model
-        {
-            match model.insert(&view.route.defaults, prefill) {
-                Ok(row) => {
-                    view.detail = Some(row);
-                    view.changed();
-                }
-                Err(message) => view.status = message,
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) else {
+            return;
+        };
+        let defaults = view.defaults_at(scope).clone();
+        let Some(model) = view.model_at_mut(scope) else { return };
+        let result = if model.blank {
+            model.blank = false;
+            Ok(0)
+        } else {
+            model.insert(&defaults, prefill)
+        };
+        match result {
+            Ok(row) => {
+                view.set_detail(scope, Some(row));
+                view.changed_at(scope, []);
             }
-            cx.notify();
+            Err(message) => view.status = message,
         }
+        cx.notify();
     }
 
-    pub(super) fn ozma_restore(&mut self, row: usize, cx: &mut Context<Self>) {
-        if let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
-            && let Some(model) = &mut view.model
+    pub(super) fn ozma_restore(&mut self, scope: usize, row: usize, cx: &mut Context<Self>) {
+        if self.workspace_trust.is_trusted()
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope))
+            && let Some(model) = view.model_at_mut(scope)
         {
             model.restore(row);
-            view.changed();
+            view.changed_at(scope, [(row, None)]);
             cx.notify();
         }
-    }
-
-    pub(super) fn ozma_delete(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.ozma_delete_rows(vec![row], window, cx);
     }
 
     pub(super) fn ozma_delete_rows(&mut self, rows: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_delete_at(0, rows, window, cx);
+    }
+
+    pub(super) fn ozma_delete_at(&mut self, scope: usize, rows: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
-        let Some(model) = &view.model else { return };
+        let Some(model) = view.model_at(scope).filter(|m| view.can_edit_at(scope) && !m.blank) else {
+            return;
+        };
         if rows.is_empty() || rows.iter().any(|&r| !model.can_delete(r) || model.deleted(r)) {
             return;
         }
         let ids = rows.iter().filter_map(|&r| model.main_id(r)).collect::<std::collections::BTreeSet<_>>();
         if ids.is_empty() {
-            if let Err(message) = view.remove_rows(&rows) {
+            if let Err(message) = view.remove_rows(scope, &rows) {
                 view.status = message;
             }
             cx.notify();
@@ -165,7 +198,9 @@ impl Workbench {
             format!("{} Records", ids.len())
         };
         let ticket = view.ticket();
-        let title = view.route.target.as_ref().and_then(|t| t["name"].as_str()).unwrap_or(&view.title);
+        let title = super::model::label(&model.attrs["title"])
+            .or_else(|| view.route.target.as_ref().and_then(|t| t["name"].as_str()))
+            .unwrap_or(&view.title);
         let entity = format!("{}.{}", model.main["schema"].as_str().unwrap_or_default(), model.main["name"].as_str().unwrap_or_default());
         let mut records = ids.iter().take(8).map(|id| format!("#{id}")).collect::<Vec<_>>().join(", ");
         if ids.len() > 8 {
@@ -187,7 +222,7 @@ impl Workbench {
                 if wb.workspace_trust.is_trusted()
                     && let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&ticket))
                 {
-                    if let Err(message) = view.remove_rows(&rows) {
+                    if let Err(message) = view.remove_rows(scope, &rows) {
                         view.status = message;
                     }
                     cx.notify();
@@ -197,15 +232,15 @@ impl Workbench {
         .detach();
     }
 
-    pub(super) fn ozma_edit(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.ozma_start_edit(Some(row), col, window, cx);
+    pub(super) fn ozma_edit_at(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_start_edit(scope, Some(row), col, window, cx);
     }
 
-    pub(super) fn ozma_add_field(&mut self, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.ozma_start_edit(None, col, window, cx);
+    pub(super) fn ozma_add_field(&mut self, scope: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_start_edit(scope, None, col, window, cx);
     }
 
-    fn ozma_start_edit(&mut self, row: Option<usize>, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn ozma_start_edit(&mut self, scope: usize, row: Option<usize>, col: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
@@ -219,13 +254,20 @@ impl Workbench {
             cx.notify();
         }
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle()) else { return };
-        let Some(model) = &view.model else { return };
+        view.anchor = window.mouse_position();
+        let Some(model) = view.model_at(scope).filter(|_| view.can_edit_at(scope)) else {
+            return;
+        };
         let Some(cell) = model.field_cell(row, col).filter(|cell| cell.editable) else { return };
-        if row.is_some_and(|r| model.deleted(r)) {
+        if row.is_some_and(|r| model.deleted(r) || model.control(r, col) == "iframe") {
             return;
         }
-        view.anchor = window.mouse_position();
-        let target = FieldEdit { ticket: view.ticket(), row, col };
+        let target = FieldEdit {
+            scope,
+            ticket: view.ticket(),
+            row,
+            col,
+        };
         match cell.kind["type"].as_str() {
             Some("bool") if !cell.nullable && row.is_some() => {
                 let next = model.value(row.unwrap(), col) != true;

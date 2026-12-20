@@ -1,0 +1,204 @@
+//! No page is loaded merely by painting a cell. Only an explicit activation can
+//! share one field with a document, and changing a value never saves it.
+use super::super::{markup, navigation, view::dialog};
+use super::{Address, Model, Source, View, Workbench, bridge};
+use gpui::{AnyElement, Context, Role, Window, div, prelude::*, px};
+use serde_json::Value;
+
+impl View {
+    pub(super) fn remeasure_frame(&self, scope: usize) {
+        if self.model_at(scope).is_some() {
+            self.grid_at(scope).forms.remeasure();
+            self.grid_at(scope).list.remeasure();
+            self.remeasure_ancestors(scope);
+        }
+    }
+}
+
+impl Model {
+    pub(in crate::workbench::ozma) fn patch_embedded(&mut self, row: usize, col: usize, raw: Value) -> Result<bool, String> {
+        let cell = self
+            .rows
+            .get(row)
+            .and_then(|cells| cells.get(col))
+            .filter(|cell| cell.editable && self.control(row, col) == "iframe" && self.attr(row, col, "visible") != false)
+            .ok_or("The embedded field is read-only.")?;
+        if !matches!(cell.kind["type"].as_str(), Some("json" | "array")) && (raw.is_object() || raw.is_array()) {
+            return Err("Expected a scalar field value.".into());
+        }
+        if raw == *self.value(row, col) {
+            return Ok(false);
+        }
+        self.patch(vec![(row, col, raw)])?;
+        Ok(true)
+    }
+}
+
+impl Workbench {
+    pub(in crate::workbench::ozma) fn ozma_frame_control(
+        &self,
+        view: &View,
+        model: &Model,
+        row: usize,
+        col: usize,
+        form: bool,
+        enabled: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scope = model.scope;
+        if let Some(frame) = self.ozma_frame(view, scope, row, col, window, cx) {
+            return frame;
+        }
+        let p = self.ozma_palette();
+        let id = model.ui_id(format!("ozma-frame-open-{row}-{col}"));
+        let inline = markup::document(model, row, col).is_some();
+        let url = model.attr(row, col, "iframe_src").as_str().filter(|s| !s.trim().is_empty());
+        let mut body = div()
+            .id(model.ui_id(format!("ozma-embedded-{row}-{col}")))
+            .role(Role::Group)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(form, |d| d.rounded(px(7.)).border_1().border_color(p.control));
+        if form && let Some(blocks) = &model.rows[row][col].rich {
+            body = body.child(
+                div()
+                    .id("ozma-embedded-preview")
+                    .px(px(10.))
+                    .py(px(8.))
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .child(self.markdown_blocks(&id, blocks, p.markdown_style(), "plaintext", cx)),
+            );
+        }
+        let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));
+        let origin = url.and_then(|url| bridge::page_url(url).ok()).map(|url| url.origin().ascii_serialization());
+        if form {
+            let caption = if inline {
+                "Embedded Control".to_owned()
+            } else {
+                origin.unwrap_or_else(|| "Embedded Page".into())
+            };
+            bar = bar
+                .child(self.icon("browser", 16., 14., p.muted))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.muted).child(caption));
+        }
+        if !inline && url.is_none() {
+            bar = bar.child(div().text_size(px(12.)).text_color(p.muted).child("No Document"));
+        } else if enabled {
+            let address = Address { scope, row, col };
+            bar = bar.child(self.ozma_button(id, if inline { "Activate" } else { "Open Here…" }, false, cx, move |wb, w, cx| {
+                wb.activate_ozma_frame(address, w, cx)
+            }));
+        }
+        body.child(bar).into_any_element()
+    }
+
+    fn activate_ozma_frame(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ozma_frame_available() {
+            return;
+        }
+        let Address { scope, row, col } = address;
+        let Some(view) = self.ozma.as_ref() else {
+            return;
+        };
+        let Some(model) = address.model(view) else {
+            return;
+        };
+        if let Some(document) = markup::document(model, row, col) {
+            if document.len() > bridge::MAX_MARKUP {
+                return self.ozma_error("Embedded markup exceeds 1 MiB.", cx);
+            }
+            return self.ozma_open_frame(scope, row, col, Source::Markup(document.to_owned()), window, cx);
+        }
+        let url = match bridge::page_url(model.attr(row, col, "iframe_src").as_str().unwrap_or_default()) {
+            Ok(url) => url,
+            Err(message) => return self.ozma_error(message, cx),
+        };
+        let origin = url.origin().ascii_serialization();
+        let label = &model.columns[col];
+        let detail = if bridge::interactive_url(&url) {
+            let access = if view.can_edit_at(scope) && model.rows[row][col].editable {
+                "read and propose changes to"
+            } else {
+                "read"
+            };
+            format!("This page can {access} the value of \"{label}\". Changes stay in the form until you save.\n\n{url}")
+        } else {
+            format!("This page uses HTTP. The field value will not be shared.\n\n{url}")
+        };
+        let ticket = view.ticket();
+        let answer = self.show_input_dialog(dialog(format!("Open {origin}?"), detail, None, "Open Here"), window, cx);
+        cx.spawn_in(window, async move |wb, cx| {
+            if !matches!(answer.await,Ok(r) if r.button==0) {
+                return;
+            }
+            let _ = wb.update_in(cx, |wb, w, cx| {
+                if wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket)) {
+                    wb.ozma_open_frame(scope, row, col, Source::Url(url.to_string()), w, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn ozma_frame_value(&mut self, scope: usize, row: usize, col: usize, raw: Value, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.workspace_trust.is_trusted() {
+            return Err("Trust the workspace to edit this field.".into());
+        }
+        let view = self
+            .ozma
+            .as_mut()
+            .filter(|v| v.idle() && v.frames.active(scope, row, col) && v.can_edit_at(scope))
+            .ok_or("The embedded field is not editable.")?;
+        let model = view.model_at_mut(scope).ok_or("Missing UserView.")?;
+        if !model.patch_embedded(row, col, raw)? {
+            return Ok(());
+        }
+        view.changed_at(scope, [(row, Some(col))]);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn ozma_frame_goto(&mut self, scope: usize, row: usize, col: usize, link: Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        let view = self
+            .ozma
+            .as_ref()
+            .filter(|v| v.idle() && v.frames.active(scope, row, col))
+            .ok_or("The embedded field is no longer active.")?;
+        let ticket = view.ticket();
+        let id = view.frames.current.as_ref().unwrap().id.clone();
+        let destination = if let Some(href) = link["href"].as_str() {
+            bridge::page_url(href)?.to_string()
+        } else {
+            if view.dirty() {
+                return Err("Save or discard changes before opening another UserView.".into());
+            }
+            if link.get("action").is_some() {
+                return Err("Unsupported link.".into());
+            }
+            let target = navigation::target(&link, view.home_at(scope), None).ok_or("Invalid UserView link.")?;
+            format!("{}.{}", target["schema"].as_str().unwrap_or_default(), target["name"].as_str().unwrap_or_default())
+        };
+        let answer = self.show_input_dialog(dialog("Follow Link From Embedded Page?".into(), destination, None, "Open"), window, cx);
+        cx.spawn_in(window, async move |wb, cx| {
+            if !matches!(answer.await,Ok(r) if r.button==0) {
+                return;
+            }
+            let _ = wb.update_in(cx, |wb, w, cx| {
+                if wb
+                    .ozma
+                    .as_ref()
+                    .is_some_and(|v| v.matches(&ticket) && v.frames.current.as_ref().is_some_and(|f| f.id == id))
+                {
+                    wb.ozma_link_at(scope, link, None, w, cx);
+                }
+            });
+        })
+        .detach();
+        Ok(())
+    }
+}

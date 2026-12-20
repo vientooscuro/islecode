@@ -11,7 +11,7 @@ impl Record {
         })
     }
 
-    fn entity(&self) -> Value {
+    pub(super) fn entity(&self) -> Value {
         json!({"schema":self.schema,"name":self.entity})
     }
 }
@@ -68,7 +68,7 @@ impl Model {
                     && attrs["soft_disabled"] != true
                     && !matches!(
                         attrs["control"].as_str(),
-                        Some("buttons" | "static_image" | "static_text" | "iframe" | "user_view" | "barcode" | "qrcode")
+                        Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode")
                     ),
                 nullable,
                 dirty: false,
@@ -255,6 +255,9 @@ impl Model {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if self.blank {
+            return Ok(());
+        }
         for row in self.original_rows..self.rows.len() {
             for (col, cell) in self.rows[row].iter().enumerate() {
                 if cell.required && self.value(row, col).is_null() {
@@ -265,37 +268,17 @@ impl Model {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn operations(&self) -> Vec<Value> {
-        let mut mutations = BTreeMap::<&Record, Value>::new();
-        for record in self.records[self.original_rows..].iter().flatten() {
-            mutations.insert(record, json!({}));
-        }
-        for (Field(record, name), value) in &self.changes {
-            if !self.removed.contains(record) {
-                mutations.entry(record).or_insert_with(|| json!({}))[name] = value.clone();
-            }
-        }
-        let mut ops = Vec::with_capacity(mutations.len() + self.removed.len());
-        for (record, fields) in mutations {
-            let entity = record.entity();
-            ops.push(match record.id {
-                Key::Existing(id) => json!({"type":"update","entity":entity,"id":id,"fields":fields}),
-                Key::Draft(_) => json!({"type":"insert","entity":entity,"fields":fields}),
-            });
-        }
-        for record in &self.removed {
-            if let Key::Existing(id) = record.id {
-                ops.push(json!({"type":"delete","entity":record.entity(),"id":id}));
-            }
-        }
-        ops
+        Model::operations_for([self]).0
     }
 
     pub fn dirty(&self) -> bool {
-        self.rows.len() > self.original_rows || !self.changes.is_empty() || !self.removed.is_empty()
+        !self.blank && (self.rows.len() > self.original_rows || !self.changes.is_empty() || !self.removed.is_empty())
     }
 
     pub fn discard(&mut self) {
+        self.blank = false;
         self.removed.clear();
         self.labels.clear();
         while self.rows.len() > self.original_rows {

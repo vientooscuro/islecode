@@ -62,6 +62,7 @@ impl Grid {
 
 #[derive(Clone)]
 struct Resize {
+    scope: usize,
     ticket: Ticket,
     col: usize,
 }
@@ -73,7 +74,7 @@ impl Render for Resize {
 }
 
 impl Workbench {
-    pub(super) fn ozma_resize_column(&self, view: &View, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ozma_resize_column(&self, view: &View, scope: usize, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         div()
             .id(("ozma-resize", col))
@@ -91,25 +92,34 @@ impl Workbench {
                     cx.stop_propagation();
                     if event.click_count == 2
                         && let Some(view) = wb.ozma.as_mut()
+                        && let Some((_, grid)) = view.grid_data(scope)
                     {
-                        view.grid.columns.widths.remove(&col);
-                        view.grid.list.remeasure();
+                        grid.columns.widths.remove(&col);
+                        grid.list.remeasure();
                         cx.notify();
                     }
                 }),
             )
             .on_click(|_, _, cx| cx.stop_propagation())
-            .on_drag(Resize { ticket: view.ticket(), col }, |r, _, _, cx| cx.new(|_| r.clone()))
+            .on_drag(
+                Resize {
+                    scope,
+                    ticket: view.ticket(),
+                    col,
+                },
+                |r, _, _, cx| cx.new(|_| r.clone()),
+            )
             .on_drag_move::<Resize>(cx.listener(move |wb, event: &DragMoveEvent<Resize>, _, cx| {
                 let drag = event.drag(cx);
-                if drag.col != col {
+                if drag.scope != scope || drag.col != col {
                     return;
                 }
                 let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&drag.ticket)) else { return };
                 let width = (w + f32::from(event.event.position.x - event.bounds.center().x)).clamp(56., 4096.);
                 if (width - w).abs() > 0.5 {
-                    view.grid.columns.widths.insert(col, width);
-                    view.grid.list.remeasure();
+                    let Some((_, grid)) = view.grid_data(scope) else { return };
+                    grid.columns.widths.insert(col, width);
+                    grid.list.remeasure();
                     cx.notify();
                 }
             }))

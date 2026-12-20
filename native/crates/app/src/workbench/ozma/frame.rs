@@ -1,6 +1,8 @@
 //! OzmaCRM IframeControl.vue. At most one explicitly opened page belongs to the live view.
 //! Like mainThreadCodeInsets.ts, keep the browser viewport inside the visible part of its field.
 mod bridge;
+pub(super) use bridge::MAX_MARKUP;
+mod control;
 mod protocol;
 
 use super::{Model, SCHEME, View, Workbench};
@@ -210,7 +212,7 @@ impl Workbench {
             revision: None,
             last_value: None,
         }));
-        view.grid.forms.remeasure();
+        view.remeasure_frame(scope);
         view.status.clear();
         cx.notify();
     }
@@ -226,7 +228,7 @@ impl Workbench {
                 && view.frames.current.as_ref().is_some_and(|frame| frame.id == id)
             {
                 view.frames.clear();
-                view.grid.forms.remeasure();
+                view.remeasure_frame(scope);
                 window.focus(&view.focus, cx);
                 cx.notify();
             }
@@ -369,7 +371,7 @@ impl Workbench {
                     let height = if height == 0. { frame.initial_height } else { height.max(32.) };
                     if height != frame.height {
                         frame.height = height;
-                        view.grid.forms.remeasure();
+                        view.remeasure_frame(scope);
                         cx.notify();
                     }
                 }

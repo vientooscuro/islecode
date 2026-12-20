@@ -34,6 +34,7 @@ fn reference_link(raw: &Value, id: &Value) -> Option<Value> {
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_multiselect(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
+        let scope = model.scope;
         let Some(col) = reference_column(model) else {
             return div().p(px(12.)).child("Mark a reference column with select = true.").into_any_element();
         };
@@ -76,6 +77,7 @@ impl Workbench {
                 .when_some(foreground, |el, color| el.text_color(color))
                 .child(div().min_w_0().truncate().child(name.clone()));
             if view.idle()
+                && view.can_edit_at(scope)
                 && let Some(link) = reference_link(model.attr(row, col, "row_link"), model.value(row, col))
             {
                 chip = chip.child(
@@ -89,7 +91,7 @@ impl Workbench {
                         .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_link(link.clone(), None, window, cx))),
                 );
             }
-            if view.idle() && model.can_delete(row) {
+            if view.idle() && view.can_edit_at(scope) && model.can_delete(row) {
                 chip = chip.child(
                     self.icon("close", 16., 14., foreground.unwrap_or(muted))
                         .id(("ozma-remove-reference", row))
@@ -98,14 +100,14 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_delete(row, window, cx))),
+                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_delete_at(scope, vec![row], window, cx))),
                 );
             }
             selected = selected.child(chip);
         }
         let rows = (0..model.rows.len()).filter(|&r| !model.deleted(r)).collect::<Vec<_>>();
         let empty = rows.is_empty();
-        let add = view.idle() && model.can_insert();
+        let add = view.idle() && view.can_edit_at(scope) && model.can_insert();
         if add && !empty {
             selected = selected.child(
                 div()
@@ -113,15 +115,15 @@ impl Workbench {
                     .h(px(27.))
                     .flex_1()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
-        if view.idle() && !empty && rows.iter().all(|&r| model.can_delete(r)) {
+        if view.idle() && view.can_edit_at(scope) && !empty && rows.iter().all(|&r| model.can_delete(r)) {
             selected = selected.child(
                 div()
                     .ml_auto()
                     .child(self.ozma_icon_button("ozma-clear-references", "close", "Remove All on Page", cx, move |wb, w, cx| {
-                        wb.ozma_delete_rows(rows.clone(), w, cx)
+                        wb.ozma_delete_at(scope, rows.clone(), w, cx)
                     })),
             );
         }
@@ -143,7 +145,7 @@ impl Workbench {
                     .text_color(muted)
                     .when(empty, |d| d.child("Select…"))
                     .child(self.icon("chevron-down", 16., 14., muted))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
         div().id("ozma-selected-values").p(px(4.)).min_h_0().overflow_y_scroll().child(selected).into_any_element()

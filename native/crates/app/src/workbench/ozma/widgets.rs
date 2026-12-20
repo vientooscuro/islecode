@@ -47,7 +47,7 @@ fn tone(name: &str) -> Option<gpui::Rgba> {
 }
 
 impl Workbench {
-    pub(super) fn ozma_links(&self, value: &Value, row: Option<usize>, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ozma_links(&self, scope: usize, value: &Value, row: Option<usize>, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut bar = div().flex().flex_wrap().items_center().gap(px(5.));
         let links = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
         for (i, link) in links.iter().enumerate() {
@@ -56,7 +56,7 @@ impl Workbench {
             }
             let key = format!("{id}-{i}");
             if link["buttons"].is_array() {
-                bar = bar.child(self.ozma_links(&link["buttons"], row, &key, cx));
+                bar = bar.child(self.ozma_links(scope, &link["buttons"], row, &key, cx));
                 continue;
             }
             let caption = label(&link["caption"])
@@ -69,7 +69,9 @@ impl Workbench {
             if link["disabled"] == true || link["soft_disabled"] == true {
                 bar = bar.child(div().text_color(self.color("descriptionForeground")).child(caption));
             } else {
-                bar = bar.child(self.ozma_button(key, caption, link["variant"] == "primary", cx, move |wb, w, cx| wb.ozma_link(button.clone(), row, w, cx)));
+                bar = bar.child(self.ozma_button(key, caption, link["variant"] == "primary", cx, move |wb, w, cx| {
+                    wb.ozma_link_at(scope, button.clone(), row, w, cx)
+                }));
             }
         }
         bar.into_any_element()
@@ -82,12 +84,13 @@ impl Workbench {
         let attr = |key: &str| model.attr(row, col, key);
         let control = model.control(row, col);
         let kind = cell.kind["type"].as_str().unwrap_or_default();
-        if view.editing(row, col) {
+        let scope = model.scope;
+        if view.editing(scope, row, col) {
             return self.ozma_input_field(view, window, cx);
         }
         let enabled = view.idle() && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
-        let editable = cell.editable && !disabled && !model.deleted(row) && (enabled || view.text_edit.is_some());
-        let id = format!("ozma-value-{row}-{col}");
+        let editable = cell.editable && view.can_edit_at(scope) && !disabled && !model.deleted(row) && (enabled || view.text_edit.is_some());
+        let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         let selector = id.clone();
         let height = attr("control_height").as_f64().map(|h| h.clamp(26., 600.) as f32);
         let mut content = div()
@@ -105,20 +108,16 @@ impl Workbench {
         }
         if control == "buttons" {
             return if enabled {
-                self.ozma_links(value, Some(row), &id, cx)
+                self.ozma_links(scope, value, Some(row), &id, cx)
             } else {
                 content.into_any_element()
             };
         }
         if control == "user_view" {
-            return self.ozma_nested(view, model, row, col, form, !enabled, cx);
+            return self.ozma_nested(view, model, row, col, form, disabled, window, cx);
         }
-        if control == "iframe" && cell.rich.is_none() {
-            if let Some(url) = attr("iframe_src").as_str().filter(|_| enabled) {
-                let href = Value::from(url);
-                return self.ozma_button(id, "Open External Page", false, cx, move |wb, w, cx| wb.ozma_link(href.clone(), None, w, cx));
-            }
-            return content.text_color(p.muted).child("No static preview available").into_any_element();
+        if control == "iframe" {
+            return self.ozma_frame_control(view, model, row, col, form, enabled, window, cx);
         }
         if let Some(media) = &cell.media {
             let h = if form {
@@ -130,7 +129,7 @@ impl Workbench {
                 && let Some(href) = value.as_str().filter(|s| s.starts_with("https://") || s.starts_with("http://"))
             {
                 let link = Value::from(href);
-                return self.ozma_button(id, "Open Image", false, cx, move |wb, w, cx| wb.ozma_link(link.clone(), None, w, cx));
+                return self.ozma_button(id, "Open Image", false, cx, move |wb, w, cx| wb.ozma_link_at(scope, link.clone(), None, w, cx));
             }
             return content.overflow_hidden().child(media.render(h)).into_any_element();
         }
@@ -143,7 +142,7 @@ impl Workbench {
         let linked = !array_link && enabled && !link.is_null() && (kind == "reference" || link["action"].is_null());
         let text_type = attr("text_type").as_str().unwrap_or("");
         let static_text = control == "static_text";
-        let rich = (form || control == "iframe") && cell.rich.is_some();
+        let rich = form && cell.rich.is_some();
         let multi = form && (rich || text_type == "multiline" || static_text);
         let inline = form && view.design.cards() && !model.is_new(row);
         let plain = inline && !multi;
@@ -177,7 +176,7 @@ impl Workbench {
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(|el| el.bg(p.hover).border_color(p.accent))
-                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_edit(row, col, w, cx)));
+                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
         } else if linked {
             let to = link.clone();
             content = content
@@ -185,7 +184,7 @@ impl Workbench {
                 .cursor_pointer()
                 .text_color(p.link)
                 .hover(|el| el.underline())
-                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_link(to.clone(), Some(row), w, cx)));
+                .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_link_at(scope, to.clone(), Some(row), w, cx)));
         }
         let (bg, fg) = variant(attr("cell_variant"));
         if form {
@@ -298,11 +297,13 @@ impl Workbench {
                         }
                         if let Some(args) = target["args"].as_object_mut() {
                             args.entry("id").or_insert_with(|| item.clone());
-                            tags = tags.child(tag.child(
-                                self.ozma_icon_button(format!("ozma-tag-{row}-{col}-{i}"), "arrow-up-right", "Open Link", cx, move |wb, w, cx| {
-                                    wb.ozma_link(target.clone(), None, w, cx)
-                                }),
-                            ));
+                            tags = tags.child(tag.child(self.ozma_icon_button(
+                                model.ui_id(format!("ozma-tag-{row}-{col}-{i}")),
+                                "arrow-up-right",
+                                "Open Link",
+                                cx,
+                                move |wb, w, cx| wb.ozma_link_at(scope, target.clone(), None, w, cx),
+                            )));
                             continue;
                         }
                     }
@@ -423,11 +424,13 @@ impl Workbench {
             ));
         }
         if kind == "reference" && editable && enabled && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty())) {
-            content = content.child(
-                self.ozma_icon_button(format!("ozma-select-{row}-{col}"), "list-selection", "Choose From UserView", cx, move |wb, w, cx| {
-                    wb.ozma_select_view(row, col, w, cx)
-                }),
-            );
+            content = content.child(self.ozma_icon_button(
+                model.ui_id(format!("ozma-select-{row}-{col}")),
+                "list-selection",
+                "Choose From UserView",
+                cx,
+                move |wb, w, cx| wb.ozma_select_view(scope, row, col, w, cx),
+            ));
         }
         if linked && editable {
             content = content.child(
@@ -439,7 +442,7 @@ impl Workbench {
                     .child(self.icon("arrow-up-right", 18., 14., p.link))
                     .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        wb.ozma_link(link.clone(), Some(row), w, cx);
+                        wb.ozma_link_at(scope, link.clone(), Some(row), w, cx);
                     })),
             );
         }

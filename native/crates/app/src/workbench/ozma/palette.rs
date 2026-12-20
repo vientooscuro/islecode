@@ -57,14 +57,16 @@ impl View {
         if let Some(parent) = self.parent.as_deref_mut() {
             parent.apply_design(design);
         }
-        if self.design.cards() != design.cards() {
-            for cache in &mut self.grid.fields {
-                cache.take();
+        for grid in std::iter::once(&mut self.grid).chain(self.nested.grids_mut()) {
+            if self.design.cards() != design.cards() {
+                for cache in &mut grid.fields {
+                    cache.take();
+                }
             }
+            grid.list.remeasure();
+            grid.forms.remeasure();
         }
         self.design = design;
-        self.grid.list.remeasure();
-        self.grid.forms.remeasure();
     }
 }
 

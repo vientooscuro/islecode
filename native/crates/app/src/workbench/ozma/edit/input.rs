@@ -23,13 +23,19 @@ pub(in crate::workbench::ozma) struct TextEdit {
 
 impl View {
     pub(in crate::workbench::ozma) fn composing_comment(&self) -> bool {
-        self.layout == Layout::Timeline && self.detail.is_none() && self.text_edit.as_ref().is_some_and(|edit| edit.target.row.is_none())
+        self.text_edit.as_ref().is_some_and(|edit| self.composing_in(edit.target.scope))
     }
 
-    pub(in crate::workbench::ozma) fn editing(&self, row: usize, col: usize) -> bool {
+    pub(in crate::workbench::ozma) fn composing_in(&self, scope: usize) -> bool {
+        self.layout_at(scope) == Layout::Timeline
+            && self.detail_at(scope).is_none()
+            && self.text_edit.as_ref().is_some_and(|edit| edit.target.row.is_none() && edit.target.scope == scope)
+    }
+
+    pub(in crate::workbench::ozma) fn editing(&self, scope: usize, row: usize, col: usize) -> bool {
         self.text_edit
             .as_ref()
-            .is_some_and(|edit| edit.inline && edit.target.row == Some(row) && edit.target.col == col)
+            .is_some_and(|edit| edit.inline && edit.target.scope == scope && edit.target.row == Some(row) && edit.target.col == col)
     }
 
     pub(in crate::workbench) fn input_id(&self) -> InputId {
@@ -54,15 +60,13 @@ impl View {
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) {
-        let Some(model) = &self.model else { return };
+        let Some(model) = self.model_at(target.scope) else { return };
         let FieldEdit { row, col, .. } = target;
         let Some(cell) = model.field_cell(row, col) else { return };
         let original = row.map(|r| model.input(r, col)).unwrap_or_default();
         let attr = row.map(|r| model.attr(r, col, "text_type")).unwrap_or(&model.column_attrs[col]["text_type"]);
         let multiline =
             matches!(attr.as_str(), Some("markdown" | "multiline" | "wysiwyg" | "codeeditor")) || cell.kind["type"] == "json" || original.contains('\n') || row.is_none();
-        self.input.view = InputView::default();
-        self.input.input = InputBox::new(original.clone());
         let language = match attr.as_str() {
             Some("codeeditor") => Some(
                 row.map(|r| model.attr(r, col, "language"))
@@ -79,18 +83,22 @@ impl View {
         if let Some(code) = &mut source {
             code.update(&original, theme);
         }
+        let note = matches!(attr.as_str(), Some("markdown" | "wysiwyg")).then(|| super::note::Note::new(&original, attr == "wysiwyg"));
+        let nullable = cell.nullable && row.is_some();
+        let inline = row.is_some() && !multiline && (target.scope != 0 || self.detail.is_some() || matches!(self.layout, Layout::Table | Layout::Form));
+        self.input.view = InputView::default();
+        self.input.input = InputBox::new(original.clone());
         if !multiline {
             self.input.input.select_all();
         }
-        let note = matches!(attr.as_str(), Some("markdown" | "wysiwyg")).then(|| super::note::Note::new(&original, attr == "wysiwyg"));
         self.text_edit = Some(TextEdit {
             source,
             note,
             target,
             original,
             multiline,
-            nullable: cell.nullable && row.is_some(),
-            inline: row.is_some() && !multiline && (self.detail.is_some() || matches!(self.layout, Layout::Table | Layout::Form)),
+            nullable,
+            inline,
         });
         self.status.clear();
         window.focus(&self.input.focus, cx);
@@ -100,12 +108,12 @@ impl View {
     pub(in crate::workbench::ozma) fn apply_input(&mut self, null: bool) -> bool {
         let Some(edit) = self.text_edit.take() else { return true };
         let target = &edit.target;
-        let Some(cell) = self.model.as_ref().and_then(|m| m.field_cell(target.row, target.col)) else {
+        let Some(cell) = self.model_at(target.scope).and_then(|m| m.field_cell(target.row, target.col)) else {
             self.text_edit = Some(edit);
             return false;
         };
         let text = &self.input.input.value;
-        if self.layout == Layout::Timeline && target.row.is_none() && text.trim().is_empty() {
+        if self.layout_at(target.scope) == Layout::Timeline && target.row.is_none() && text.trim().is_empty() {
             self.text_edit = Some(edit);
             self.status = "Write a comment before sending.".into();
             return false;
@@ -115,14 +123,14 @@ impl View {
             self.status.clear();
             return true;
         }
-        let result = if !self.matches(&target.ticket) {
+        let result = if !self.matches(&target.ticket) || !self.can_edit_at(target.scope) {
             Err("The view has changed. Reopen this field.".to_owned())
         } else if let Some(row) = target.row {
-            self.model
-                .as_mut()
+            let text = (!null).then(|| text.to_owned());
+            self.model_at_mut(target.scope)
                 .unwrap()
-                .edit(row, target.col, (!null).then_some(text.as_str()))
-                .map(|()| self.changed())
+                .edit(row, target.col, text.as_deref())
+                .map(|()| self.changed_at(target.scope, [(row, Some(target.col))]))
         } else {
             model::parse_value(&cell.kind, text).and_then(|v| self.commit_field(target, v, None))
         };
@@ -170,7 +178,7 @@ impl Workbench {
 
     pub(in crate::workbench::ozma) fn ozma_send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.composing_comment()) else { return };
-        let send = view.model.as_ref().is_some_and(|m| !m.dirty());
+        let send = view.composing_in(0) && !view.models().any(model::Model::dirty);
         self.ozma_finish_input(Some(false), window, cx);
         if send && self.ozma.as_ref().is_some_and(|v| v.idle() && v.detail.is_none() && v.dirty()) {
             self.ozma_submit(None, cx);
@@ -309,7 +317,7 @@ impl Workbench {
         let edit = view.text_edit.as_ref();
         let label = edit
             .and_then(|e| {
-                let m = view.model.as_ref()?;
+                let m = view.model_at(e.target.scope)?;
                 m.columns
                     .get(e.target.col)
                     .map(String::as_str)
@@ -324,8 +332,7 @@ impl Workbench {
             "↵"
         };
         let kind = view
-            .model
-            .as_ref()
+            .model_at(edit.target.scope)
             .and_then(|m| {
                 let col = edit.target.col;
                 let cell = m.field_cell(edit.target.row, col)?;

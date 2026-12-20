@@ -161,11 +161,12 @@ impl Workbench {
             .min_h_0()
             .flex_1()
             .p(px(16.));
-        let cols = match view.timeline.prepare(model, view.revision) {
+        let scope = model.scope;
+        let cols = match view.grid_at(scope).timeline.prepare(model, view.revision) {
             Ok(cols) => cols,
             Err(message) => return body.child(message).into_any_element(),
         };
-        if view.composing_comment() {
+        if view.composing_in(scope) {
             body = body.child(
                 div()
                     .flex_none()
@@ -181,13 +182,18 @@ impl Workbench {
                             .justify_end()
                             .gap(px(8.))
                             .child(self.ozma_button("ozma-comment-cancel", "Cancel", false, cx, |wb, w, cx| wb.ozma_finish_input(None, w, cx)))
-                            .child(self.ozma_button("ozma-send", if model.dirty() { "Add to Changes" } else { "Send" }, true, cx, |wb, w, cx| {
-                                wb.ozma_send_comment(w, cx)
-                            })),
+                            .child(self.ozma_button(
+                                "ozma-send",
+                                if scope != 0 || view.models().any(Model::dirty) { "Add to Changes" } else { "Send" },
+                                true,
+                                cx,
+                                |wb, w, cx| wb.ozma_send_comment(w, cx),
+                            )),
                     ),
             );
         } else if let Some(col) = cols.message
             && view.idle()
+            && view.can_edit_at(scope)
             && model.can_insert()
             && model.field_cell(None, col).is_some_and(|cell| cell.editable)
         {
@@ -213,13 +219,17 @@ impl Workbench {
                     .hover(|el| el.border_color(self.color("focusBorder")))
                     .child(div().text_color(self.color("descriptionForeground")).child("Write a Comment…"))
                     .child(div().font_weight(FontWeight::BOLD).text_color(p.muted).child("Send"))
-                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(col, window, cx))),
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_add_field(scope, col, window, cx))),
             );
         }
-        if view.timeline.list.item_count() == 0 {
+        if view.grid_at(scope).timeline.list.item_count() == 0 {
             return body.child(div().text_color(self.color("descriptionForeground")).child("No Events")).into_any_element();
         }
-        let events = list(view.timeline.list.clone(), cx.processor(|wb: &mut Workbench, index: usize, _, cx| wb.ozma_event(index, cx))).size_full();
+        let events = list(
+            view.grid_at(scope).timeline.list.clone(),
+            cx.processor(move |wb: &mut Workbench, index: usize, _, cx| wb.ozma_event(scope, index, cx)),
+        )
+        .size_full();
         body.child(
             div()
                 .id("ozma-events")
@@ -234,11 +244,11 @@ impl Workbench {
         .into_any_element()
     }
 
-    fn ozma_event(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_event(&self, scope: usize, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.ozma else { return div().into_any_element() };
-        let Some(model) = &view.model else { return div().into_any_element() };
+        let Some(model) = view.model_at(scope) else { return div().into_any_element() };
         let p = self.ozma_palette();
-        let cache = view.timeline.events.borrow();
+        let cache = view.grid_at(scope).timeline.events.borrow();
         let Some(events) = cache.as_ref().filter(|events| events.revision == view.revision) else {
             return div().into_any_element();
         };
@@ -306,7 +316,7 @@ impl Workbench {
                         .tab_index(0)
                         .cursor_pointer()
                         .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_edit(row, col, window, cx))),
+                        .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| wb.ozma_edit_at(scope, row, col, window, cx))),
                 )
             } else {
                 content.child(text)
@@ -329,7 +339,7 @@ impl Workbench {
             .pb(px(8.))
             .child(div().w(px(40.)).flex_none().children(username.map(avatar)))
             .child(item)
-            .child(self.ozma_row_tools(row, cx))
+            .child(self.ozma_row_tools_at(scope, row, cx))
             .into_any_element()
     }
 }

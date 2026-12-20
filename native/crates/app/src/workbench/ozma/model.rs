@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 mod format;
+mod group;
 pub(super) use format::{markdown, preview};
 pub(super) mod records;
 pub(super) mod references;
@@ -68,6 +69,10 @@ pub struct Action {
 }
 
 pub struct Model {
+    pub scope: usize,
+    // A nested creation form displays its defaults without submitting an untouched row.
+    pub blank: bool,
+    pub frame_markup: BTreeMap<(usize, usize), std::sync::Arc<str>>,
     pub attrs: Value,
     pub column_attrs: Vec<Value>,
     pub column_info: Vec<Value>,
@@ -258,15 +263,33 @@ pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
 }
 
 impl Model {
+    #[cfg(test)]
     pub fn parse(payload: &Value) -> Result<Self, String> {
+        Self::parse_with_args(payload, &Value::Null)
+    }
+
+    pub fn parse_with_args(payload: &Value, args: &Value) -> Result<Self, String> {
         let info = &payload["info"];
         let result = &payload["result"];
-        let attrs = &result["attributes"];
+        let source_attrs = &result["attributes"];
+        let mode = source_attrs["form_mode_argument"].as_str().and_then(|key| args[key].as_str());
+        let attributes = |raw: &Value| {
+            let mut attrs = raw.clone();
+            if let Some(overrides) = mode.and_then(|m| raw["form_mode_overrides"][m].as_object())
+                && let Some(attrs) = attrs.as_object_mut()
+            {
+                attrs.extend(overrides.clone());
+            }
+            attrs
+        };
         let columns = info["columns"].as_array().ok_or("Missing UserView columns.")?;
         let rows = result["rows"].as_array().ok_or("Missing UserView rows.")?;
         let mut model = Self {
-            attrs: attrs.clone(),
-            column_attrs: (0..columns.len()).map(|i| result["columnAttributes"][i].clone()).collect(),
+            scope: 0,
+            blank: false,
+            frame_markup: BTreeMap::new(),
+            attrs: attributes(source_attrs),
+            column_attrs: (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect(),
             column_info: columns.clone(),
             row_attrs: rows.iter().map(|row| row["attributes"].clone()).collect(),
             main: info["mainEntity"]["entity"].clone(),
@@ -302,6 +325,7 @@ impl Model {
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
+        let attrs = &model.attrs;
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         buttons(panel, None, &mut model.actions);
 
@@ -318,7 +342,8 @@ impl Model {
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));
             let mut cells = Vec::with_capacity(columns.len());
             for (i, col) in columns.iter().enumerate() {
-                let attr = &result["columnAttributes"][i];
+                let attr = &model.column_attrs[i];
+                let attrs = &model.attrs;
                 let value = row["values"].get(i).ok_or("Missing UserView cell.")?;
                 let cell_attrs = &value["attributes"];
                 let disabled = [attrs, row_attrs, attr, cell_attrs].iter().any(|a| a["soft_disabled"] == true);
@@ -374,10 +399,7 @@ impl Model {
                     card_text: None,
                     editable: field.is_some()
                         && !disabled
-                        && !matches!(
-                            control.as_str(),
-                            Some("buttons" | "static_image" | "static_text" | "iframe" | "user_view" | "barcode" | "qrcode")
-                        )
+                        && !matches!(control.as_str(), Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode"))
                         && !model.attrs["read_only"].as_bool().unwrap_or(false),
                     nullable: column["isNullable"] == true,
                     dirty: false,
@@ -442,7 +464,7 @@ impl Model {
         self.rows
             .get(row)
             .and_then(|r| r.get(col))
-            .filter(|c| c.editable && !self.deleted(row))
+            .filter(|c| c.editable && !self.deleted(row) && c.field.as_ref().is_none_or(|f| !self.removed.contains(&f.0)))
             .ok_or_else(|| "This cell is read-only.".to_owned())
     }
 
@@ -464,6 +486,9 @@ impl Model {
             };
             let reset = value == cell.initial && !self.is_new(row);
             edits.push((field, (!reset).then_some(value)));
+        }
+        if !edits.is_empty() {
+            self.blank = false;
         }
         for (field, value) in edits {
             self.labels.remove(&field);

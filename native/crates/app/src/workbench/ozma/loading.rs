@@ -1,6 +1,6 @@
 //! Build the page (including Markdown, image headers and barcode matrices) off the UI thread.
 //! A UserView owns a single reply channel. Keep the reply while a page is being prepared.
-use super::{Layout, Model, Outcome, Phase, View, Workbench, nested::Preview};
+use super::{Layout, Model, Outcome, Phase, View, Workbench};
 use gpui::Context;
 use serde_json::Value;
 
@@ -15,9 +15,8 @@ pub(super) struct Labels {
 }
 enum Page {
     Main(Box<Labels>),
-    Error(String),
+    Error(usize, String),
     Selection(Result<Model, String>, bool),
-    Related(Value, Result<Preview, String>),
 }
 
 impl View {
@@ -25,7 +24,16 @@ impl View {
         let ticket = self.ticket();
         let phase = std::mem::replace(&mut self.phase, Phase::Preparing);
         let pending = self.wait_for_request();
-        let home = self.home_schema().to_owned();
+        let scope = match phase {
+            Phase::Related(scope) => scope,
+            _ => 0,
+        };
+        let home = self.home_at(scope).to_owned();
+        let args = if matches!(phase, Phase::Loading(_) | Phase::Related(_)) {
+            self.args_at(scope).clone()
+        } else {
+            Value::Null
+        };
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
                 if page.author {
@@ -40,24 +48,26 @@ impl View {
             }
             let model = match data["error"].as_str() {
                 Some(error) => Err(error.to_owned()),
-                None => Model::parse(&data["view"]),
+                None => Model::parse_with_args(&data["view"], &args),
             };
             let more = data["more"] == true;
             match phase {
-                Phase::Loading(offset) => match model {
-                    Ok(model) => Page::Main(Box::new(Labels {
-                        author: super::special::needs_author(&model),
-                        markup: super::markup::Markup::pending(&model),
-                        pending: model.label_batches(&home),
-                        model,
-                        offset,
-                        more,
-                        restricted: data["restricted"] == true,
-                    })),
-                    Err(message) => Page::Error(message),
+                Phase::Loading(_) | Phase::Related(_) => match model {
+                    Ok(mut model) => {
+                        model.scope = scope;
+                        Page::Main(Box::new(Labels {
+                            author: super::special::needs_author(&model),
+                            markup: super::markup::Markup::pending(&model),
+                            pending: model.label_batches(&home),
+                            model,
+                            offset: if let Phase::Loading(offset) = phase { offset } else { 0 },
+                            more,
+                            restricted: data["restricted"] == true,
+                        }))
+                    }
+                    Err(message) => Page::Error(scope, message),
                 },
                 Phase::Selecting => Page::Selection(model, more),
-                Phase::Related(target) => Page::Related(target, model.map(|model| Preview::new(&model, more))),
                 _ => unreachable!(),
             }
         });
@@ -94,20 +104,19 @@ impl View {
                 }
                 return;
             }
-            Page::Error(error) => {
-                self.status.push_str(&format!(" Load failed: {error}"));
+            Page::Error(scope, error) if scope != 0 => {
+                self.accept_related(scope, Err(error), false);
                 return;
             }
-            Page::Related(target, preview) => {
-                self.nested.complete(target, preview);
-                self.grid.forms.remeasure();
-                self.next_preview();
+            Page::Error(_, error) => {
+                self.status.push_str(&format!(" Load failed: {error}"));
                 return;
             }
             Page::Main(page) => page,
         };
         // A new ordered board can require a larger window to see both rank neighbours.
-        if page.offset == 0
+        if page.model.scope == 0
+            && page.offset == 0
             && page.more
             && !self.route.large_board
             && Layout::from_attrs(&page.model.attrs) == Layout::Board
@@ -126,6 +135,10 @@ impl View {
         if let Some(request) = page.markup.last().map(|m| m.request()).or_else(|| page.pending.last().map(|b| b.request())) {
             self.phase = Phase::Labels(page);
             self.send(request);
+            return;
+        }
+        if page.model.scope != 0 {
+            self.accept_related(page.model.scope, Ok(page.model), page.more);
             return;
         }
         self.revision += 1;
@@ -163,6 +176,6 @@ impl View {
         if restricted {
             self.status.push_str(" Some fields are read-only because permissions could not be loaded.");
         }
-        self.preview_visible();
+        self.load_visible(0);
     }
 }

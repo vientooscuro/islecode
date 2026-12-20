@@ -1,5 +1,5 @@
-//! IframeControl.vue::loadMarkup without a web context. Convert a bounded document to
-//! native text spans. Never interpret script, CSS, resource paths or an event handler.
+//! Keep a bounded native fallback and the source for explicit activation, including
+//! script-only documents that do not produce any text for the preview.
 use super::Model;
 use crate::markdown::{Block, Inline, Span};
 use quick_xml::{Reader, events::Event};
@@ -35,12 +35,17 @@ impl Markup {
     }
 
     pub fn apply(&self, model: &mut Model, response: &Value) {
-        let Some(blocks) = response["view"]["result"]["rows"][0]["values"][0]["value"].as_str().and_then(parse) else {
+        let Some(source) = response["view"]["result"]["rows"][0]["values"][0]["value"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty() && s.len() <= super::frame::MAX_MARKUP)
+        else {
             return;
         };
-        let blocks = Arc::new(blocks);
+        let source = Arc::<str>::from(source);
+        let blocks = parse(&source).map(Arc::new);
         for &(row, col) in &self.cells {
-            model.rows[row][col].rich = Some(blocks.clone());
+            model.frame_markup.insert((row, col), source.clone());
+            model.rows[row][col].rich = blocks.clone();
         }
     }
 }
@@ -52,6 +57,14 @@ fn reference(model: &Model, row: usize, col: usize) -> Option<Value> {
     }
     let name = model.attr(row, col, "iframe_markup_name").as_str()?;
     Some(json!({"schema":"user","name":name}))
+}
+
+pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
+    if reference(model, row, col).is_some() {
+        model.frame_markup.get(&(row, col)).map(AsRef::as_ref)
+    } else {
+        model.attr(row, col, "iframe_srcdoc").as_str().filter(|v| !v.is_empty())
+    }
 }
 
 pub(super) fn inline(model: &Model, row: usize, col: usize) -> Option<Vec<Block>> {
