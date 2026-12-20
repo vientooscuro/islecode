@@ -12,6 +12,9 @@
 	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
 	"release": 4,
 	"extensionEnabledApiProposals": {
+		"rscode.xcode": [
+			"contribTitleBar"
+		],
 		"mrleemurray.theme-2026": [
 			"css"
 		],
