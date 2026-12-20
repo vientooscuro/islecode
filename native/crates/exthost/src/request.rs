@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use anyhow::bail;
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+// On macOS for its tests only, against the system's curl.
+#[cfg(any(target_os = "linux", target_os = "windows", all(test, target_os = "macos")))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;

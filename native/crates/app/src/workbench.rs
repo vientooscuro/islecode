@@ -47,7 +47,7 @@ mod debug_view;
 mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
-mod pull_requests_view;
+pub(crate) mod pull_requests_view;
 mod testing_gutter;
 mod testing_message_colorizer;
 mod testing_peek;
