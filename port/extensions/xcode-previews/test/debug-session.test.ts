@@ -19,6 +19,11 @@ test('only the active Debug simulator attach started by Xcode can inspect throug
 		events.on(name, fn);
 		return { dispose: () => events.off(name, fn) };
 	};
+	let factory: any;
+	debug.registerDebugAdapterTrackerFactory = (_: string, value: any) => {
+		factory = value;
+		return { dispose() { delete debug.registerDebugAdapterTrackerFactory; } };
+	};
 	debug.onDidStartDebugSession = event('start');
 	debug.onDidTerminateDebugSession = event('end');
 	const extension = spyOn(vscode.extensions, 'getExtension').mockReturnValue({});
@@ -46,11 +51,17 @@ test('only the active Debug simulator attach started by Xcode can inspect throug
 		const session = { id: 'our-session', type: 'lldb-dap', configuration };
 		expect(api.isSimulatorDebugSession(session)).toBe(false);
 		const foreign = { ...session, id: 'foreign', configuration: { ...configuration, pid: 43 } };
+		expect(factory.createDebugAdapterTracker(foreign)).toBeUndefined();
+		const tracker = factory.createDebugAdapterTracker(session);
 		events.emit('start', foreign);
 		expect(api.isSimulatorDebugSession(foreign)).toBe(false);
 		events.emit('start', session);
 		expect(api.isSimulatorDebugSession(session)).toBe(true);
 		expect(api.isSimulatorDebugSession({ ...session })).toBe(true);
+		tracker.onDidSendMessage({ type: 'event', event: 'stopped', body: { reason: 'breakpoint', threadId: 42 } });
+		expect(api.simulatorStop(session)).toEqual({ reason: 'breakpoint', threadId: 42 });
+		tracker.onDidSendMessage({ type: 'event', event: 'continued' });
+		expect(api.simulatorStop(session)).toBeUndefined();
 		expect(api.isSimulatorDebugSession({ ...session, type: 'swift' })).toBe(false);
 		expect(api.isSimulatorDebugSession({ ...foreign, id: session.id })).toBe(false);
 		expect(api.isSimulatorDebugSession({ ...session, id: 'copy' })).toBe(false);

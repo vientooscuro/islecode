@@ -3,13 +3,15 @@ import UIKit
 // SwiftUI draws its views and builds accessibility elements for them only when automation asks. Activating the
 // element under a point is the tap that does not depend on UIKit's private touch path.
 @MainActor enum Accessibility {
-    static func enable() {
+    private static let enableAutomation: Void = {
         typealias Setter = @convention(c) (Bool) -> Void
         guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW), let symbol = dlsym(handle, "_AXSSetAutomationEnabled") else { return }
         unsafeBitCast(symbol, to: Setter.self)(true)
-    }
+    }()
 
-    static func activate(at point: CGPoint, in window: UIWindow) -> String {
+    static func enable() { _ = enableAutomation }
+
+    static func activate(at point: CGPoint, in window: UIWindow) -> Bool {
         let screenPoint = window.convert(point, to: window.screen.coordinateSpace)
         var best: NSObject?
         // Accessibility trees share elements between parents; the set and the budget keep the walk finite.
@@ -26,7 +28,6 @@ import UIKit
             if let view = element as? UIView { view.subviews.forEach { walk($0, depth: depth + 1) } }
         }
         walk(window, depth: 0)
-        guard let best else { return "no element" }
-        return "\(type(of: best)) \(best.accessibilityActivate())"
+        return best?.accessibilityActivate() ?? false
     }
 }

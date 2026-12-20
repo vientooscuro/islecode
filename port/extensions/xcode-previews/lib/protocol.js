@@ -154,4 +154,4 @@ function validatePreview(item) {
 	};
 }
 
-module.exports = { MAX_PAYLOAD, KIND_JSON, KIND_FRAME, encode, Decoder, parseJson, parseFrame, validateKitMessage };
+module.exports = { MAX_PAYLOAD, KIND_JSON, KIND_FRAME, encode, Decoder, parseJson, parseFrame, validImage, validateKitMessage };

@@ -29,7 +29,7 @@ function resultNumber(text) {
  * `session` has customRequest(command, args). Pauses a running app, evaluates on the main thread's top frame and
  * resumes what it paused. Resolves { frameId, resume } .
  */
-async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), signal } = {}) {
+async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), getStop = () => undefined, signal } = {}) {
 	// lldb-dap answers "notStopped" while the app runs, and an empty stack from a thread that is not stopped.
 	let threadId = 1;
 	const stopped = async () => {
@@ -45,27 +45,45 @@ async function enterMainThread(session, { settleMs = 3000, wait = ms => new Prom
 	const topFrame = async () => {
 		signal?.throwIfAborted();
 		const { threads } = await session.customRequest('threads');
-		// lldb-dap names threads by index: "Thread 1" is the main thread.
-		const main = threads.find(thread => /^Thread 1\b/i.test(thread.name)) ?? threads.find(thread => /\bmain\b/i.test(thread.name));
-		if (!main) {
-			throw new Error('The debugger did not report the main thread.');
+		const frameFor = async threadId => (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })).stackFrames?.[0];
+		const main = threads.find(thread => /^Thread 1\b/i.test(thread.name)) ?? threads.find(thread => /\bcom\.apple\.main-thread\b/i.test(thread.name));
+		if (main) {
+			threadId = main.id;
+			return frameFor(threadId);
 		}
-		threadId = main.id;
-		return (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })).stackFrames?.[0];
+		// At a Swift breakpoint lldb-dap may replace the thread with its task, e.g. "View.task ... (Task 1)".
+		for (const task of threads.filter(thread => /\(Task \d+\)$/.test(thread.name)).slice(0, 8)) {
+			signal?.throwIfAborted();
+			const frame = await frameFor(task.id);
+			if (frame && resultNumber(await evaluate(session, frame.id, lldb('-- (int)pthread_main_np()'))) === 1) {
+				threadId = task.id;
+				return frame;
+			}
+		}
+		throw new Error('The debugger did not report the main thread.');
 	};
-	const frame = await stopped();
+	// The first threads response after a breakpoint can still describe the running process.
+	let frame = await stopped();
+	if (!frame && settleMs > 0) {
+		await wait(50);
+		frame = await stopped();
+	}
+	if (!frame && getStop()) {
+		throw new Error('The debugger has stopped but its call stack is not available yet.');
+	}
 	if (frame) {
 		return { frameId: frame.id, paused: false, resume: async () => {} };
 	}
 	signal?.throwIfAborted();
 	await session.customRequest('pause', { threadId });
-	const resume = () => session.customRequest('continue', { threadId });
+	const breakpoint = () => /breakpoint|entry|goto/.test(getStop()?.reason ?? '');
+	const resume = () => breakpoint() ? undefined : session.customRequest('continue', { threadId });
 	try {
 		for (const end = Date.now() + settleMs; Date.now() < end; ) {
 			await wait(50);
 			const top = await stopped();
 			if (top) {
-				return { frameId: top.id, paused: true, resume };
+				return { frameId: top.id, paused: !breakpoint(), resume };
 			}
 		}
 		throw new Error('The app did not stop in time.');
@@ -103,8 +121,9 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 		options.signal?.throwIfAborted();
 		if (paused) {
 			// We stopped it at an arbitrary point: let the app read itself at a safe one.
-			if (resultNumber(await evaluate(session, frameId, requestExpression(dir))) !== 1) {
-				throw new Error('The inspector did not accept the request.');
+			const response = await evaluate(session, frameId, requestExpression(dir));
+			if (resultNumber(response) !== 1) {
+				throw new Error(`The inspector did not accept the request. ${response.trim().slice(0, 200)}`);
 			}
 			resumed = true;
 			await resume();

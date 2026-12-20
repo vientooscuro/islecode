@@ -21,7 +21,7 @@ private func handleCrash(_ signal: Int32) {
 
 func installCrashHandler() {
     guard let path = ProcessInfo.processInfo.environment["RSPREVIEW_CRASH"] else { return }
-    crashDescriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+    crashDescriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard crashDescriptor >= 0 else { return }
     for signal in [SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGABRT, SIGFPE] {
         Darwin.signal(signal, handleCrash)

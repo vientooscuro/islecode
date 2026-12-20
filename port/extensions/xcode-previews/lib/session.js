@@ -3,6 +3,7 @@
 // installs and launches it, talks to the kit over the channel, and tears everything down on stop(). It does not know
 // the vscode API: the runner, the selection and the file lookup are handed in.
 const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
@@ -157,6 +158,41 @@ class PreviewSession extends EventEmitter {
 		this.app = build.parseApp(settings.stdout);
 	}
 
+	// UIKit persists a scene delegate by bundle id. Sharing that id with Run or F5 restores the wrong UI next time.
+	async install(capture) {
+		if (this.mode !== 'host') {
+			const result = await capture(['simctl', 'install', this.udid, this.app.appPath]);
+			if (result.code !== 0) throw new Error(`Could not install the app: ${result.stderr.trim()}`);
+			return this.app.bundleId;
+		}
+		const source = this.app.appPath;
+		if (!path.isAbsolute(source) || !source.endsWith('.app') || !(await fs.promises.lstat(source)).isDirectory()) {
+			throw new Error('Expected an application directory from the simulator build.');
+		}
+		const staged = path.join(this.workDir, 'Preview.app');
+		const excluded = new Set(['PlugIns', 'Extensions', 'Watch', 'AppClips']);
+		const bundleId = this.previewId ?? `dev.rscode.preview.${randomUUID()}`;
+		try {
+			await fs.promises.cp(source, staged, {
+				recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
+				filter: file => {
+					this.controller.signal.throwIfAborted();
+					return !excluded.has(path.relative(source, file));
+				},
+			});
+			const plist = path.join(staged, 'Info.plist');
+			if (!(await fs.promises.lstat(plist)).isFile()) throw new Error('Expected a regular application Info.plist.');
+			const edited = await this.runner.capture('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', bundleId, plist]);
+			if (edited.code !== 0) throw new Error('Could not set the preview application identifier.');
+			const installed = await capture(['simctl', 'install', this.udid, staged]);
+			if (installed.code !== 0) throw new Error(`Could not install the preview: ${installed.stderr.trim()}`);
+			this.previewId = bundleId;
+			return bundleId;
+		} finally {
+			await fs.promises.rm(staged, { recursive: true, force: true });
+		}
+	}
+
 	async launch() {
 		const { udid } = this;
 		const capture = (args, options) => {
@@ -169,10 +205,7 @@ class PreviewSession extends EventEmitter {
 		} else if (boot.code !== BOOTED) {
 			throw new Error(`Could not boot the simulator: ${boot.stderr.trim()}`);
 		}
-		const install = await capture(['simctl', 'install', udid, this.app.appPath]);
-		if (install.code !== 0) {
-			throw new Error(`Could not install the app: ${install.stderr.trim()}`);
-		}
+		const bundleId = await this.install(capture);
 		this.checkSimulator();
 		const channel = new Channel();
 		this.channel = channel;
@@ -197,7 +230,7 @@ class PreviewSession extends EventEmitter {
 			delete env.SIMCTL_CHILD_RSPREVIEW_CRASH;
 		}
 		const launch = async () => {
-			const result = await capture(build.launchArgs({ udid, bundleId: this.app.bundleId, stderrPath: this.stderrPath }), { env });
+			const result = await capture(build.launchArgs({ udid, bundleId, stderrPath: this.stderrPath }), { env });
 			if (result.code !== 0) {
 				throw new Error(`Could not launch the app: ${(result.stderr || result.stdout).trim().split('\n')[0]}`);
 			}
@@ -206,7 +239,7 @@ class PreviewSession extends EventEmitter {
 		// The app can send the entire catalog before simctl has returned its pid.
 		const [ready, launched] = await Promise.all([this.waitFor(channel, this.mode === 'host' ? 'catalog' : 'connected'), launch()]);
 		this.controller.signal.throwIfAborted();
-		if (!channel.connected || launched.pid !== pid || launched.bundleId !== this.app.bundleId) {
+		if (!channel.connected || launched.pid !== pid || launched.bundleId !== bundleId) {
 			throw new Error('The preview host did not match the app just launched.');
 		}
 		this.state = 'ready';
@@ -358,6 +391,9 @@ class PreviewSession extends EventEmitter {
 		await this.busy;
 		// EOF exits just our preview host. A new process may already own the same bundle id.
 		await this.closeChannel();
+		if (this.previewId) {
+			await this.api.runner(AbortSignal.timeout(5000)).capture('xcrun', ['simctl', 'uninstall', this.udid, this.previewId]).catch(() => {});
+		}
 		if (terminate && this.bootedByUs && !this.api.isDebuggingSimulator(this.udid)) {
 			await this.api.runner(AbortSignal.timeout(5000)).capture('xcrun', ['simctl', 'shutdown', this.udid]).catch(() => {});
 		}

@@ -1,4 +1,7 @@
 #import <UIKit/UIKit.h>
+#if !TARGET_OS_SIMULATOR
+#error The preview kit is only for the iOS Simulator.
+#endif
 
 // dyld-interposing.h ships with the macOS SDK only.
 #define DYLD_INTERPOSE(_replacement, _replacee) \

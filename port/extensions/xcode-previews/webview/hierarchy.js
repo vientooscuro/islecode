@@ -16,7 +16,8 @@
 	const hiddenBox = $('input', { type: 'checkbox' });
 	const clippedBox = $('input', { type: 'checkbox' });
 	const tree = $('div', { id: 'tree', role: 'tree', tabIndex: 0, ariaLabel: 'View hierarchy' });
-	const left = $('section', {}, $('h2', { textContent: 'Hierarchy' }), $('div', { className: 'bar' }, search), tree);
+	const heading = $('h2', { textContent: 'Hierarchy' });
+	const left = $('section', {}, heading, $('div', { className: 'bar' }, search), tree);
 
 	const spacing = $('input', { type: 'range', min: 0, max: 120, value: 24, ariaLabel: 'Layer spacing' });
 	const rotateReset = $('button', { textContent: 'Reset View' });
@@ -89,6 +90,7 @@
 				buildRows();
 			});
 			row.append(twisty, $('span', { textContent: label(node) }), $('span', { className: 'meta', textContent: `${Math.round(node.frame[2])}\u00D7${Math.round(node.frame[3])}` }));
+			if (node.conflict) row.append($('span', { className: 'flag', textContent: 'conflict', title: 'Conflicting required constraints' }));
 			if (node.ambiguous) row.append($('span', { className: 'flag', textContent: 'ambiguous', title: 'Ambiguous layout' }));
 			row.addEventListener('click', () => select(node.id, 'tree'));
 			nodes.push(row);
@@ -241,6 +243,7 @@
 			return;
 		}
 		const out = [];
+		if (node.conflict) out.push($('div', { className: 'warn', textContent: 'The highlighted required constraints specify incompatible bounds.' }));
 		if (node.ambiguous) out.push($('div', { className: 'warn', textContent: 'This view has an ambiguous layout.' }));
 		out.push(...section('Identity', [['Class', node.class], ['Address', node.address], ['Kind', node.kind], ['Accessibility Identifier', node.accessibilityId], ['Accessibility Label', node.accessibilityLabel], ['Controller', node.controller], ['Tag', node.tag || undefined]]));
 		out.push(...section('Frame', [['Frame', fmt(node.frame)], ['Bounds', fmt(node.bounds)], ['In Window', fmt(node.windowFrame)]]));
@@ -263,12 +266,13 @@
 	}
 
 	function constraint(item) {
-		return $('div', { className: `constraint${item.active ? '' : ' inactive'}`, textContent: `${item.description}${item.identifier ? ` [${item.identifier}]` : ''} priority ${item.priority}${item.active ? '' : ' (inactive)'}` });
+		return $('div', { className: `constraint${item.active ? '' : ' inactive'}${item.conflict ? ' conflict' : ''}`, textContent: `${item.description}${item.identifier ? ` [${item.identifier}]` : ''} priority ${item.priority}${item.active ? '' : ' (inactive)'}` });
 	}
 
 	window.addEventListener('message', ({ data }) => {
 		if (data.type !== 'hierarchy') return;
 		model = data.model;
+		heading.textContent = model.truncated ? 'Hierarchy (Partial)' : 'Hierarchy';
 		imageBase = data.imageBase;
 		childIndex = new Map();
 		for (const node of model.nodes) if (node.parent >= 0) (childIndex.get(node.parent) ?? childIndex.set(node.parent, []).get(node.parent)).push(node.id);

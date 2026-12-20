@@ -9,10 +9,24 @@ import UIKit
 }
 
 @_cdecl("RSPreviewKitStart") func previewKitStart() {
-    installCrashHandler()
-    // The constructor runs before main: wait for UIKit before touching it.
-    NotificationCenter.default.addObserver(forName: UIApplication.didFinishLaunchingNotification, object: nil, queue: .main) { _ in
-        MainActor.assumeIsolated { Host.shared.connect() }
+    switch ProcessInfo.processInfo.environment["RSPREVIEW_MODE"] {
+    case "host":
+        installCrashHandler()
+    case "inspect":
+        // A launch screen can become key before the application window has its content.
+        for notification in [UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification, UIWindow.didBecomeKeyNotification] {
+            NotificationCenter.default.addObserver(forName: notification, object: nil, queue: .main) { _ in
+                DispatchQueue.main.async {
+                    let ready = UIApplication.shared.connectedScenes.contains { scene in
+                        guard let scene = scene as? UIWindowScene, scene.activationState == .foregroundActive else { return false }
+                        return scene.windows.contains { $0.isKeyWindow && $0.rootViewController?.viewIfLoaded?.window != nil }
+                    }
+                    if ready { Host.shared.connect() }
+                }
+            }
+        }
+    default:
+        break
     }
 }
 
@@ -34,6 +48,7 @@ import UIKit
         window.makeKeyAndVisible()
         self.window = window
         Host.shared.window = window
+        Host.shared.connect()
     }
 }
 
@@ -49,19 +64,21 @@ private let categories: [String: UIContentSizeCategory] = [
     var window: UIWindow?
     private var channel: Channel?
     private var catalog: [PreviewItem] = []
-    private let capture = FrameCapture()
+    private lazy var capture = FrameCapture()
     private var showing: String?
 
     func connect() {
+        guard channel == nil else { return }
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["RSPREVIEW_SOCKET"], let token = environment["RSPREVIEW_TOKEN"], let channel = Channel(path: path, token: token) else { return }
         self.channel = channel
-        capture.send = { [weak channel] data in channel?.send(frame: data) }
         channel.onMessage = { message in DispatchQueue.main.async { MainActor.assumeIsolated { Host.shared.handle(message) } } }
         if environment["RSPREVIEW_MODE"] == "host" { channel.onClose = { exit(0) } }
         channel.start()
-        capture.target = { Presenter.stage }
         if environment["RSPREVIEW_MODE"] == "host" {
+            Accessibility.enable()
+            capture.send = { [weak channel] data in channel?.send(frame: data) }
+            capture.target = { Presenter.stage }
             catalog = loadCatalog()
             sendCatalog()
         }
@@ -85,6 +102,7 @@ private let categories: [String: UIContentSizeCategory] = [
         switch message["type"] as? String {
         case "show":
             guard let id = message["id"] as? String, let item = catalog.first(where: { $0.id == id }) else { return fail("No preview \(message["id"] ?? "")") }
+            press = nil
             showing = id
             let scheme = message["scheme"] as? String ?? "system"
             let orientation = (message["orientation"] as? String).flatMap { $0 == "auto" ? nil : $0 } ?? item.orientation
@@ -95,12 +113,6 @@ private let categories: [String: UIContentSizeCategory] = [
         case "touch":
             guard let phase = message["phase"] as? String, let x = message["x"] as? Double, let y = message["y"] as? Double else { return }
             sendTouch(phase: ["down": 0, "move": 1, "up": 2][phase], x: x, y: y)
-        case "activate":
-            guard let x = message["x"] as? Double, let y = message["y"] as? Double, let window else { return }
-            Accessibility.enable()
-            let activated = Accessibility.activate(at: Presenter.windowPoint(CGPoint(x: x, y: y), in: window), in: window)
-            channel?.send(["type": "warning", "message": "activate \(activated)"])
-            capture.activity()
         case "scroll":
             guard let x = message["x"] as? Double, let y = message["y"] as? Double, let dx = message["dx"] as? Double, let dy = message["dy"] as? Double else { return }
             scroll(x: x, y: y, dx: dx, dy: dy)
@@ -127,7 +139,7 @@ private let categories: [String: UIContentSizeCategory] = [
     private var press: (start: CGPoint, time: TimeInterval, travel: CGFloat, swiftUI: Bool)?
 
     private func sendTouch(phase: Int?, x: Double, y: Double) {
-        guard let phase, let window else { return }
+        guard let phase, let window, x.isFinite, y.isFinite else { return }
         let point = Presenter.windowPoint(CGPoint(x: x, y: y), in: window)
         let now = ProcessInfo.processInfo.systemUptime
         switch phase {
@@ -144,27 +156,34 @@ private let categories: [String: UIContentSizeCategory] = [
         if !RSSendTouch(window, point, Int32(phase), now) {
             channel?.send(["type": "warning", "message": "UIKit did not accept a synthesized touch."])
         }
-        if phase == 2, let tapped = press, tapped.swiftUI, tapped.travel < 12, now - tapped.time < 0.7 {
-            Accessibility.enable()
+        if phase == 2, let tapped = press, tapped.swiftUI, tapped.travel < 12, hypot(point.x - tapped.start.x, point.y - tapped.start.y) < 12, now - tapped.time < 0.7 {
             _ = Accessibility.activate(at: point, in: window)
         }
         if phase == 2 { press = nil }
         capture.activity()
     }
 
-    // A wheel gesture becomes a short drag: down, a few moves, up.
+    // Wheel deltas are already in canvas points. Starting a nested run loop for each event reorders gestures.
     private func scroll(x: Double, y: Double, dx: Double, dy: Double) {
-        guard let window else { return }
-        let start = Presenter.windowPoint(CGPoint(x: x, y: y), in: window)
-        let steps = 6
-        _ = RSSendTouch(window, start, 0, ProcessInfo.processInfo.systemUptime)
-        for step in 1...steps {
-            let point = CGPoint(x: start.x - dx * Double(step) / Double(steps), y: start.y - dy * Double(step) / Double(steps))
-            _ = RSSendTouch(window, point, 1, ProcessInfo.processInfo.systemUptime)
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.012))
+        guard let window, x.isFinite, y.isFinite, dx.isFinite, dy.isFinite else { return }
+        let point = Presenter.windowPoint(CGPoint(x: x, y: y), in: window)
+        var hit = window.hitTest(point, with: nil)
+        while let view = hit {
+            hit = view.superview
+            guard let scroll = view as? UIScrollView, scroll.isScrollEnabled else { continue }
+            let insets = scroll.adjustedContentInset
+            let offset = scroll.contentOffset
+            let limitX = scroll.contentSize.width + insets.right - scroll.bounds.width
+            let limitY = scroll.contentSize.height + insets.bottom - scroll.bounds.height
+            let next = CGPoint(
+                x: max(-insets.left, min(offset.x + dx, limitX)),
+                y: max(-insets.top, min(offset.y + dy, limitY))
+            )
+            guard next != offset else { continue }
+            scroll.setContentOffset(next, animated: false)
+            capture.activity()
+            return
         }
-        _ = RSSendTouch(window, CGPoint(x: start.x - dx, y: start.y - dy), 2, ProcessInfo.processInfo.systemUptime)
-        capture.activity()
     }
 }
 
@@ -188,6 +207,8 @@ private let categories: [String: UIContentSizeCategory] = [
         window.traitOverrides.preferredContentSizeCategory = category ?? UIScreen.main.traitCollection.preferredContentSizeCategory
         if landscape, UIDevice.current.userInterfaceIdiom == .phone {
             window.traitOverrides.verticalSizeClass = .compact
+        } else {
+            window.traitOverrides.remove(UITraitVerticalSizeClass.self)
         }
         controller.view.layoutIfNeeded()
         var size = device
@@ -202,7 +223,9 @@ private let categories: [String: UIContentSizeCategory] = [
             size = fitting(controller, in: device)
             flat = true
         case .fixed(let width, let height):
-            size = CGSize(width: width, height: height)
+            if width.isFinite, height.isFinite, width >= 1, height >= 1, width <= 4096, height <= 4096, width * height <= 8_388_608 {
+                size = CGSize(width: width, height: height)
+            }
             flat = true
         }
         if size.width <= short + 0.5, size.height <= long + 0.5, !landscape || flat {

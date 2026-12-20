@@ -8,7 +8,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { page, makeNonce } = require('./lib/page');
 const { readHierarchy } = require('./lib/hierarchy-model');
-const { readOutput } = require('./lib/output');
+const { readOutput, copyImages } = require('./lib/output');
 const { dumpThroughDebugger } = require('./lib/debugger-eval');
 const { ensureKit } = require('./lib/kit-build');
 
@@ -56,6 +56,7 @@ async function inspect(context, api, signal, wait) {
 			const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Reading the view hierarchy...' }, () =>
 				dumpThroughDebugger(session, dir, {
 					signal,
+					getStop: () => api.simulatorStop?.(session),
 					loadKit: async () => {
 						const choice = await wait(vscode.window.showInformationMessage('The app was started without the inspector library. Load it into the running app through the debugger?', { modal: true }, 'Load Library'));
 						return choice ? kitPath(context, api, signal) : undefined;
@@ -66,7 +67,7 @@ async function inspect(context, api, signal, wait) {
 			file = await inspectRunning(context, api, dir, signal, wait);
 		}
 		if (file && !signal.aborted) {
-			await open(context, dir);
+			await open(context, dir, signal);
 			opened = true;
 		}
 	} catch (error) {
@@ -103,8 +104,20 @@ async function inspectRunning(context, api, dir, signal, wait) {
 	});
 }
 
-async function open(context, dir) {
-	const model = readHierarchy(JSON.parse(await readOutput(path.join(dir, 'hierarchy.json'), 32 * 1024 * 1024)));
+async function open(context, source, signal) {
+	const model = readHierarchy(JSON.parse(await readOutput(path.join(source, 'hierarchy.json'), 32 * 1024 * 1024)));
+	const dir = await privateDir();
+	try {
+		await copyImages(model, source, dir);
+		signal.throwIfAborted();
+		showPanel(context, model, source, dir);
+	} catch (error) {
+		await fs.promises.rm(dir, { recursive: true, force: true });
+		throw error;
+	}
+}
+
+function showPanel(context, model, source, dir) {
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcodePreviews.hierarchy', `View Hierarchy: ${model.app || 'App'}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.file(dir)], retainContextWhenHidden: false });
 	const { webview } = panel;
@@ -119,7 +132,7 @@ async function open(context, dir) {
 	let closing;
 	const cleanup = () => {
 		messages.dispose();
-		return closing ??= fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {}).finally(() => panels.delete(close));
+		return closing ??= Promise.allSettled([dir, source].map(folder => fs.promises.rm(folder, { recursive: true, force: true }))).finally(() => panels.delete(close));
 	};
 	const close = () => {
 		if (!closing) {

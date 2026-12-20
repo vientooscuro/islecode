@@ -22,9 +22,11 @@ test('the key changes with Xcode, SDK and source', async () => {
 });
 
 test('compile arguments are arrays for the simulator only', () => {
-	expect(objectiveCArgs({ sdk: '/sdk', file: '/k/T.m', out: '/o/T.o' }).slice(0, 3)).toEqual(['clang', '-target', 'arm64-apple-ios17.0-simulator']);
+	expect(objectiveCArgs({ sdk: '/sdk', file: '/k/T.m', out: '/o/T.o', arch: 'arm64' }).slice(0, 3)).toEqual(['clang', '-target', 'arm64-apple-ios17.0-simulator']);
 	const link = linkArgs({ sdk: '/sdk', header: '/k/Bridge.h', objects: ['/o/T.o'], swiftFiles: ['/k/A.swift'], out: '/o/K.dylib' });
 	expect(link).toContain('@rpath/RSPreviewKit.dylib');
+	const intel = { sdk: '/sdk', header: '/k/Bridge.h', objects: [], swiftFiles: [], file: '/k/T.m', out: '/o/K.dylib', arch: 'x86_64' };
+	for (const args of [objectiveCArgs(intel), linkArgs(intel)]) expect(args).toContain('x86_64-apple-ios17.0-simulator');
 	expect(link.slice(-2)).toEqual(['/o/T.o', '/k/A.swift']);
 });
 

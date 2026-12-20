@@ -33,14 +33,15 @@ struct FoundType {
 
 private func relative(_ base: UnsafeRawPointer, _ offset: Int32) -> UnsafeRawPointer { base + Int(offset) }
 
-private func typeName(_ descriptor: UnsafePointer<ContextDescriptor>) -> String? {
+private func typeName(_ descriptor: UnsafePointer<ContextDescriptor>, depth: Int = 0) -> String? {
+    guard depth < 32 else { return nil }
     let raw = UnsafeRawPointer(descriptor)
     var parentName: String?
     if descriptor.pointee.parent != 0 {
         // The low bit marks an indirect reference: not a plain context.
         guard descriptor.pointee.parent & 1 == 0 else { return nil }
         let parent = relative(raw + MemoryLayout<ContextDescriptor>.offset(of: \.parent)!, descriptor.pointee.parent)
-        parentName = typeName(parent.assumingMemoryBound(to: ContextDescriptor.self))
+        parentName = typeName(parent.assumingMemoryBound(to: ContextDescriptor.self), depth: depth + 1)
     }
     switch descriptor.pointee.flags & 0x1F {
     case 0, 16, 17, 18:
@@ -81,6 +82,7 @@ func findPreviewTypes() -> [FoundType] {
             let typePointer = relative(UnsafeRawPointer(record) + MemoryLayout<ConformanceRecord>.offset(of: \.nominalTypeDescriptor)!, record.pointee.nominalTypeDescriptor)
             let descriptor = typePointer.assumingMemoryBound(to: ContextDescriptor.self)
             guard [16, 17, 18].contains(descriptor.pointee.flags & 0x1F), let name = typeName(descriptor) else { continue }
+            guard descriptor.pointee.accessFunction != 0, descriptor.pointee.flags & 0x80 == 0 else { continue }
             let access = relative(typePointer + MemoryLayout<ContextDescriptor>.offset(of: \.accessFunction)!, descriptor.pointee.accessFunction)
             let function = unsafeBitCast(access, to: (@convention(c) (UInt) -> UnsafeRawPointer).self)
             // The access function returns a metadata response; the first word is the metadata pointer.

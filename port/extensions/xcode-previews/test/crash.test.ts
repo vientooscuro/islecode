@@ -25,7 +25,7 @@ test('atos is planned per image and skips system images and the kit', () => {
 		{ address: '0x40', base: '0x5', image: '/k/RSPreviewKit.dylib' },
 	]);
 	expect(plans.length).toBe(1);
-	expect(plans[0].args).toEqual(['atos', '-o', '/app/App.debug.dylib', '-arch', 'arm64', '-l', '0x1', '0x10', '0x20']);
+	expect(plans[0].args).toEqual(['atos', '-o', '/app/App.debug.dylib', '-arch', require('../lib/kit-build').ARCH, '-l', '0x1', '0x10', '0x20']);
 });
 
 test('atos output gives file and line; the first frame in the workspace wins', () => {
@@ -33,4 +33,9 @@ test('atos output gives file and line; the first frame in the workspace wins', (
 	expect(symbolicated[1]).toMatchObject({ file: 'CrashingView.swift', line: 6 });
 	const found = firstUserFrame(symbolicated, name => (name === 'CrashingView.swift' ? '/w/CrashingView.swift' : undefined));
 	expect(found).toMatchObject({ file: '/w/CrashingView.swift', line: 6 });
+});
+
+test('compiler-generated line zero never masks a real source location', () => {
+	const frames = parseAtos('main (in App) (App.swift:0)\nfailed (in App) (CrashingView.swift:7)');
+	expect(firstUserFrame(frames, (name: string) => name)).toMatchObject({ file: 'CrashingView.swift', line: 7 });
 });

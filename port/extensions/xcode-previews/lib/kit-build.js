@@ -1,11 +1,12 @@
 'use strict';
 // Compiles the kit (kit/*.swift, *.m) with the user's own Xcode into the extension's global storage, once per
-// Xcode build, SDK and source version. The product is arm64 for the simulator only and goes into no archive.
+// Xcode build, SDK and source version. The product targets the local simulator only and goes into no archive.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const SOURCE_EXTENSIONS = new Set(['.swift', '.m', '.h']);
+const ARCH = require('node:os').machine() === 'x86_64' ? 'x86_64' : 'arm64';
 const DEPLOYMENT = '17.0';
 
 async function sources(dir) {
@@ -15,19 +16,19 @@ async function sources(dir) {
 
 /** A folder name that changes with the Xcode build, the SDK and the kit's own sources. */
 async function cacheKey({ files, xcodeBuild, sdkVersion }) {
-	const hash = crypto.createHash('sha256').update(`${xcodeBuild}\0${sdkVersion}\0${DEPLOYMENT}\0`);
+	const hash = crypto.createHash('sha256').update(`${xcodeBuild}\0${sdkVersion}\0${ARCH}\0${DEPLOYMENT}\0-O\0`);
 	for (const file of files) {
 		hash.update(path.basename(file)).update(await fs.promises.readFile(file));
 	}
 	return hash.digest('hex').slice(0, 16);
 }
 
-function objectiveCArgs({ sdk, file, out }) {
-	return ['clang', '-target', `arm64-apple-ios${DEPLOYMENT}-simulator`, '-isysroot', sdk, '-fobjc-arc', '-c', file, '-o', out];
+function objectiveCArgs({ sdk, file, out, arch = ARCH }) {
+	return ['clang', '-target', `${arch}-apple-ios${DEPLOYMENT}-simulator`, '-isysroot', sdk, '-fobjc-arc', '-c', file, '-o', out];
 }
 
-function linkArgs({ sdk, header, objects, swiftFiles, out }) {
-	return ['--sdk', 'iphonesimulator', 'swiftc', '-target', `arm64-apple-ios${DEPLOYMENT}-simulator`, '-emit-library', '-module-name', 'RSPreviewKit', '-import-objc-header', header, '-o', out, '-Xlinker', '-install_name', '-Xlinker', '@rpath/RSPreviewKit.dylib', ...objects, ...swiftFiles];
+function linkArgs({ sdk, header, objects, swiftFiles, out, arch = ARCH }) {
+	return ['--sdk', 'iphonesimulator', 'swiftc', '-O', '-target', `${arch}-apple-ios${DEPLOYMENT}-simulator`, '-emit-library', '-module-name', 'RSPreviewKit', '-import-objc-header', header, '-o', out, '-Xlinker', '-install_name', '-Xlinker', '@rpath/RSPreviewKit.dylib', ...objects, ...swiftFiles];
 }
 
 /**
@@ -84,4 +85,4 @@ async function ensureKit({ kitDir, storageDir, run, signal }) {
 	return dylib;
 }
 
-module.exports = { ensureKit, cacheKey, sources, objectiveCArgs, linkArgs, DEPLOYMENT };
+module.exports = { ARCH, ensureKit, cacheKey, sources, objectiveCArgs, linkArgs, DEPLOYMENT };

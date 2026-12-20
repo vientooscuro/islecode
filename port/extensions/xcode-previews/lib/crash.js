@@ -2,6 +2,7 @@
 // What a preview that died left behind: the Swift runtime's message on stderr, and the frames the kit wrote from its
 // signal handler. A frame becomes file and line with `atos` against the image's debug info.
 const path = require('node:path');
+const { ARCH } = require('./kit-build');
 
 const FATAL = /(?:Fatal error|Assertion failed|Precondition failed)[^\n]*/;
 const LOCATION = /file (.+?), line (\d+)/;
@@ -47,7 +48,7 @@ function atosPlans(frames) {
 		}
 		byImage.get(key).frames.push(frame);
 	}
-	return [...byImage.values()].map(plan => ({ ...plan, args: ['atos', '-o', plan.image, '-arch', 'arm64', '-l', plan.base, ...plan.frames.map(frame => frame.address)] }));
+	return [...byImage.values()].map(plan => ({ ...plan, args: ['atos', '-o', plan.image, '-arch', ARCH, '-l', plan.base, ...plan.frames.map(frame => frame.address)] }));
 }
 
 /** "func (in Image) (File.swift:12)" lines of atos for the addresses of a plan. */
@@ -61,7 +62,7 @@ function parseAtos(text) {
 /** The first symbolicated frame inside the workspace (by file name, resolved against `files`), the user's own code. */
 function firstUserFrame(symbolicated, resolve) {
 	for (const item of symbolicated) {
-		if (item.file) {
+		if (item.file && Number.isSafeInteger(item.line) && item.line > 0) {
 			const file = resolve(item.file);
 			if (file) {
 				return { file, line: item.line, text: item.text };

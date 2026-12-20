@@ -1,4 +1,7 @@
 #import <UIKit/UIKit.h>
+#if !TARGET_OS_SIMULATOR
+#error The preview kit is only for the iOS Simulator.
+#endif
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <mach/mach_time.h>
@@ -23,6 +26,7 @@ static IOHIDEventRef makeEvent(CGPoint point, int phase, UIWindow *window) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         void *handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+        if (!handle) { return; }
         digitizer = (CreateDigitizer)dlsym(handle, "IOHIDEventCreateDigitizerEvent");
         finger = (CreateFinger)dlsym(handle, "IOHIDEventCreateDigitizerFingerEvent");
         append = (AppendEvent)dlsym(handle, "IOHIDEventAppendEvent");
@@ -32,12 +36,15 @@ static IOHIDEventRef makeEvent(CGPoint point, int phase, UIWindow *window) {
     if (!digitizer || !finger || !append || !setInteger) { return NULL; }
     uint64_t time = mach_absolute_time();
     CGSize size = window.bounds.size;
+    if (size.width <= 0 || size.height <= 0) { return NULL; }
     double x = point.x / size.width, y = point.y / size.height;
     BOOL touching = phase != 2;
     // eventMask: range 1, touch 2, position 4.
     uint32_t mask = (phase == 0 ? 3 : (phase == 1 ? 4 : 3));
     IOHIDEventRef parent = digitizer(kCFAllocatorDefault, time, 3, 0, 0, mask, 0, x, y, 0, 0, 0, touching, touching, 0);
+    if (!parent) { return NULL; }
     IOHIDEventRef child = finger(kCFAllocatorDefault, time, 1, 2, mask, x, y, 0, touching ? 1 : 0, 0, touching, touching, 0);
+    if (!child) { CFRelease(parent); return NULL; }
     // kIOHIDEventFieldDigitizerIsDisplayIntegrated
     setInteger(parent, 0xb0019, 1);
     // The sender id of the simulator's digitizer; UIKit drops touches from unknown senders.
@@ -53,6 +60,7 @@ BOOL RSSendTouch(UIWindow *window, CGPoint point, int phase, NSTimeInterval time
     if (!window || !responds(app, touchesEvent)) { return NO; }
     UIEvent *event = ((UIEvent *(*)(id, SEL))objc_msgSend)(app, touchesEvent);
     if (phase == 0) {
+        gTouch = nil;
         UITouch *touch = [UITouch new];
         SEL setPhase = NSSelectorFromString(@"setPhase:"), setTap = NSSelectorFromString(@"setTapCount:"), setIsTap = NSSelectorFromString(@"setIsTap:"),
             location = NSSelectorFromString(@"_setLocationInWindow:resetPrevious:"), setView = NSSelectorFromString(@"setView:"), setWindow = NSSelectorFromString(@"setWindow:"),
@@ -61,6 +69,7 @@ BOOL RSSendTouch(UIWindow *window, CGPoint point, int phase, NSTimeInterval time
             if (!responds(touch, selector.pointerValue)) { return NO; }
         }
         UIView *hit = [window hitTest:point withEvent:nil];
+        if (!hit) { return NO; }
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setTap, 1);
         if (responds(touch, setIsTap)) { ((void (*)(id, SEL, BOOL))objc_msgSend)(touch, setIsTap, YES); }
         ((void (*)(id, SEL, NSInteger))objc_msgSend)(touch, setPhase, UITouchPhaseBegan);
@@ -70,7 +79,6 @@ BOOL RSSendTouch(UIWindow *window, CGPoint point, int phase, NSTimeInterval time
         if (responds(touch, first)) { ((void (*)(id, SEL, BOOL))objc_msgSend)(touch, first, YES); }
         ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, setTime, timestamp);
         if (responds(touch, NSSelectorFromString(@"setGestureView:"))) { ((void (*)(id, SEL, id))objc_msgSend)(touch, NSSelectorFromString(@"setGestureView:"), hit); }
-        NSLog(@"RS touch hit %@ at %@", hit, NSStringFromCGPoint(point));
         gTouch = touch;
     }
     UITouch *touch = gTouch;
@@ -81,17 +89,14 @@ BOOL RSSendTouch(UIWindow *window, CGPoint point, int phase, NSTimeInterval time
         ((void (*)(id, SEL, NSTimeInterval))objc_msgSend)(touch, NSSelectorFromString(@"setTimestamp:"), timestamp);
     }
     SEL clear = NSSelectorFromString(@"_clearTouches"), add = NSSelectorFromString(@"_addTouch:forDelayedDelivery:"), setHID = NSSelectorFromString(@"_setHIDEvent:");
-    if (!responds(event, clear) || !responds(event, add)) { return NO; }
+    if (!responds(event, clear) || !responds(event, add)) { gTouch = nil; return NO; }
     ((void (*)(id, SEL))objc_msgSend)(event, clear);
     ((void (*)(id, SEL, id, BOOL))objc_msgSend)(event, add, touch, NO);
     IOHIDEventRef hid = makeEvent(point, phase, window);
     SEL touchHID = NSSelectorFromString(@"_setHidEvent:");
     if (hid && responds(event, setHID)) { ((void (*)(id, SEL, IOHIDEventRef))objc_msgSend)(event, setHID, hid); }
     if (hid && responds(touch, touchHID)) { ((void (*)(id, SEL, IOHIDEventRef))objc_msgSend)(touch, touchHID, hid); }
-    NSLog(@"RS touch sel hidEvent(event)=%d hidEvent(touch)=%d hid=%p phase=%d", responds(event, setHID), responds(touch, touchHID), hid, phase);
     [app sendEvent:event];
-    NSLog(@"RS touch after phase=%d allTouches=%lu", phase, (unsigned long)event.allTouches.count);
-    if (phase == 0) { for (UIView *v = touch.view; v; v = v.superview) { NSLog(@"RS gr %@ -> %@", v.class, v.gestureRecognizers); } NSLog(@"RS gr touch %@", [touch valueForKey:@"gestureRecognizers"]); }
     if (hid) { CFRelease(hid); }
     if (phase == 2) { gTouch = nil; }
     return YES;

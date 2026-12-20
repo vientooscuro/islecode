@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,17 +20,25 @@ async function fixture(Session = PreviewSession) {
 	const cached = join(kitDir, await cacheKey({ files: [], xcodeBuild: 'fake', sdkVersion: 'fake' }));
 	mkdirSync(cached, { recursive: true });
 	writeFileSync(join(cached, 'RSPreviewKit.dylib'), '');
+	const product = join(storageDir, 'A.app');
+	mkdirSync(join(product, 'PlugIns'), { recursive: true });
+	writeFileSync(join(product, 'Info.plist'), 'a.b');
+	writeFileSync(join(product, 'A'), 'executable');
 	const calls: string[][] = [];
 	const runner = {
 		log() {},
 		stream: async () => { calls.push(['build']); return { code: 0 }; },
 		capture: async (_: string, args: string[], options: any) => {
-			if (args.includes('-showBuildSettings')) return { code: 0, stdout: JSON.stringify([{ buildSettings: settings }]) };
+			if (args.includes('-showBuildSettings')) return { code: 0, stdout: JSON.stringify([{ buildSettings: { ...settings, TARGET_BUILD_DIR: storageDir } }]) };
+			if (_ === '/usr/bin/plutil') {
+				writeFileSync(args.at(-1)!, args[args.indexOf('-string') + 1]);
+				return { code: 0 };
+			}
 			if (args[0] !== 'simctl') return { code: 0, stdout: 'fake' };
 			calls.push(args);
 			if (args[1] === 'launch') {
 				await fake.launch(options.env);
-				return { code: 0, stdout: 'a.b: 42' };
+				return { code: 0, stdout: `${args.at(-1)}: 42` };
 			}
 			return { code: 0, stdout: '' };
 		},
@@ -38,7 +46,7 @@ async function fixture(Session = PreviewSession) {
 	const api = { selection: async (): Promise<any> => selection, runner: () => runner, isDebuggingSimulator: () => false, parseLaunch };
 	const session = new Session({ api, storageDir, kitDir });
 	const fake = {
-		api, calls, session,
+		api, calls, session, product, runner,
 		launch: async (env: any) => {
 			const host = connect(env.SIMCTL_CHILD_RSPREVIEW_SOCKET);
 			host.on('error', () => {});
@@ -169,6 +177,35 @@ test('recovering from a crash restores the last selection and discards a late di
 		diagnosis.resolve({ message: 'Old crash' });
 		await Bun.sleep(0);
 		expect(crashed).toBe(false);
+	} finally {
+		await close();
+	}
+});
+
+test('the preview uses its own application id and only uninstalls that private copy', async () => {
+	const { session, calls, close, product } = await fixture();
+	try {
+		await session.start();
+		const id = calls.find(args => args[1] === 'launch')!.at(-1);
+		expect(id).toMatch(/^dev\.rscode\.preview\.[a-f0-9-]+$/);
+		expect(calls.find(args => args[1] === 'install')!.at(-1)).not.toBe(product);
+		expect(readFileSync(join(product, 'Info.plist'), 'utf8')).toBe('a.b');
+		await session.stop();
+		expect(calls.filter(args => args[1] === 'uninstall')).toEqual([['simctl', 'uninstall', 'U', id]]);
+	} finally {
+		await close();
+	}
+});
+
+test('a linked Info.plist never gets rewritten during preview staging', async () => {
+	const { session, calls, close, product } = await fixture();
+	try {
+		const plist = join(product, 'Info.plist');
+		rmSync(plist);
+		symlinkSync(join(product, 'A'), plist);
+		await expect(session.start()).rejects.toThrow('Info.plist');
+		expect(readFileSync(join(product, 'A'), 'utf8')).toBe('executable');
+		expect(calls.some(args => args[1] === 'install')).toBe(false);
 	} finally {
 		await close();
 	}

@@ -31,6 +31,19 @@ function simulatorSessions(env) {
 	if (!env.simulators) {
 		const sessions = new Set();
 		env.simulators = sessions;
+		env.context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory('lldb-dap', {
+			createDebugAdapterTracker(session) {
+				const app = simulatorAttach(env, session);
+				if (!app?.inspectable) return undefined;
+				return {
+					onDidSendMessage(message) {
+						if (message.type !== 'event') return;
+						if (message.event === 'stopped') app.stop = { reason: message.body?.reason, threadId: message.body?.threadId };
+						if (message.event === 'continued' || message.event === 'terminated') app.stop = undefined;
+					},
+				};
+			},
+		}));
 		env.context.subscriptions.push(
 			vscode.debug.onDidStartDebugSession(session => {
 				const app = simulatorAttach(env, session);
@@ -165,4 +178,4 @@ async function resolve(env, folder, config) {
 	}
 }
 
-module.exports = { resolve, isSimulatorDebugSession };
+module.exports = { resolve, isSimulatorDebugSession, simulatorAttach };

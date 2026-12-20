@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync, symlinkSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, symlinkSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const { readHierarchy } = require('../lib/hierarchy-model');
@@ -135,5 +135,89 @@ test('the inspector reads only a regular bounded file and limits both ends of cr
 		await expect(readOutput(dir, 8)).rejects.toThrow();
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test('reports only directly contradictory required layout bounds and carries the owner to child layers', () => {
+	const rule = { first: 'UIView 0x1', firstAttribute: 7, second: '-', secondAttribute: 0, multiplier: 1, priority: 1000, active: true };
+	const node = { controller: 'Screen 0x2', constraints: [
+		{ ...rule, relation: 1, constant: 60 },
+		{ ...rule, relation: -1, constant: 40 },
+		{ ...rule, relation: 0, constant: 50, priority: 750 },
+		{ ...rule, relation: 0, constant: 50, active: false },
+		{ ...rule, relation: 0, constant: 40, firstAttribute: 8 },
+	], children: [{ kind: 'layer' }] };
+	const model = readHierarchy({ windows: [node], truncated: true });
+	expect(model.nodes[0].conflict).toBe(true);
+	expect(model.nodes[0].constraints.map((c: any) => !!c.conflict)).toEqual([true, true, false, false, false]);
+	expect(model.nodes[1].controller).toBe('Screen 0x2');
+	expect(model.truncated).toBe(true);
+	node.constraints[1].constant = 60;
+	expect(readHierarchy({ windows: [node] }).nodes[0].conflict).toBe(false);
+});
+
+test('malformed property values and addresses cannot call object coercion', () => {
+	const invalid = { toString: [] };
+	const node = readHierarchy({ windows: [{ address: invalid, properties: [{ name: 'Bad', value: invalid }] }] }).nodes[0];
+	expect(node.address).toBeUndefined();
+	expect(node.properties).toEqual([]);
+});
+
+test('a paused Swift task replacing Thread 1 is checked for main-thread execution before inspecting', async () => {
+	const probes: number[] = [];
+	const commands: string[] = [];
+	const session = { customRequest: async (command: string, args: any) => {
+		commands.push(command);
+		if (command === 'threads') return { threads: [{ id: 8, name: 'Loader (Task 3)' }, { id: 9, name: 'View.task @ App/App.swift:17 (Task 1)' }] };
+		if (command === 'stackTrace') return { stackFrames: [{ id: args.threadId + 100 }] };
+		if (args.expression.includes('pthread_main_np')) {
+			probes.push(args.frameId);
+			return { result: args.frameId === 109 ? '(int) $0 = 1' : '(int) $0 = 0' };
+		}
+		expect(args.frameId).toBe(109);
+		return { result: args.expression.includes('dlsym') ? '(int) $1 = 1' : '(const char *) $2 = 0x10 "/tmp/rsh-task/hierarchy.json"' };
+	} };
+	expect(await dumpThroughDebugger(session, '/tmp/rsh-task')).toEqual({ file: '/tmp/rsh-task/hierarchy.json' });
+	expect(probes).toEqual([108, 109]);
+	expect(commands).not.toContain('continue');
+	expect(commands).not.toContain('pause');
+});
+
+test('a breakpoint with one stale empty stack never sends pause or continue', async () => {
+	const fake = fakeSession(['(int) $0 = 1', '(const char *) $1 = "/tmp/rsh-stopped/hierarchy.json"'], true);
+	const request = fake.customRequest.bind(fake);
+	let stale = true;
+	fake.customRequest = async (command: string, args: any) => {
+		if (command === 'stackTrace' && stale) {
+			stale = false;
+			return { stackFrames: [] };
+		}
+		return request(command, args);
+	};
+	await dumpThroughDebugger(fake, '/tmp/rsh-stopped', { getStop: () => ({ reason: 'breakpoint' }), wait: async () => {} });
+	expect(fake.calls).not.toContain('pause');
+	expect(fake.calls).not.toContain('continue');
+});
+
+test('the hierarchy panel gets only bounded PNGs copied from regular files', async () => {
+	const { copyImages } = require('../lib/output');
+	const raw = mkdtempSync(join(tmpdir(), 'rsh-raw-'));
+	const clean = mkdtempSync(join(tmpdir(), 'rsh-images-'));
+	try {
+		const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+		writeFileSync(join(raw, '0.png'), png);
+		symlinkSync('0.png', join(raw, '1.png'));
+		const large = Buffer.from(png);
+		large.writeUInt32BE(50000, 16);
+		writeFileSync(join(raw, '2.png'), large);
+		writeFileSync(join(raw, '3.png'), 'not a PNG');
+		const model = readHierarchy({ windows: [0, 1, 2, 3, 4].map(id => ({ image: id + '.png' })) });
+		await copyImages(model, raw, clean);
+		expect(model.nodes.map((node: any) => node.image)).toEqual(['0.png', undefined, undefined, undefined, undefined]);
+		writeFileSync(join(raw, '0.png'), 'replaced');
+		expect(readFileSync(join(clean, '0.png'))).toEqual(png);
+	} finally {
+		rmSync(raw, { recursive: true, force: true });
+		rmSync(clean, { recursive: true, force: true });
 	}
 });
