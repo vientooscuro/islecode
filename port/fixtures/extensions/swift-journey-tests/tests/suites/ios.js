@@ -101,7 +101,18 @@ exports.run = async () => {
 	const sh = (command, args, timeout = 540000) => execFileSync(command, args, { cwd: fileUri('.').fsPath, encoding: 'utf8', timeout });
 	let pid;
 	await step('xcodebuild, install and launch waiting for the debugger', async () => {
-		sh('xcodebuild', ['-project', 'JourneyApp.xcodeproj', '-scheme', 'JourneyApp', '-destination', `id=${udid}`, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO', 'build', '-quiet']);
+		// The build server may be preparing targets in the same derived data folder: wait for it, as rscode.xcode does.
+		for (let attempt = 0; ; attempt++) {
+			try {
+				sh('xcodebuild', ['-project', 'JourneyApp.xcodeproj', '-scheme', 'JourneyApp', '-destination', `id=${udid}`, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO', 'build', '-quiet']);
+				break;
+			} catch (error) {
+				if (attempt === 60 || !/database is locked/.test(`${error.message}${error.stdout ?? ''}${error.stderr ?? ''}`)) {
+					throw error;
+				}
+				await new Promise(resolve => setTimeout(resolve, 2000));
+			}
+		}
 		try { sh('xcrun', ['simctl', 'boot', udid]); } catch { /* already booted */ }
 		sh('xcrun', ['simctl', 'bootstatus', udid, '-b']);
 		sh('xcrun', ['simctl', 'install', udid, `${derived}/Build/Products/Debug-iphonesimulator/JourneyApp.app`]);

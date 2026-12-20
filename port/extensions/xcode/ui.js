@@ -6,6 +6,7 @@ const exec = require('./lib/exec');
 const xcodebuild = require('./lib/xcodebuild');
 const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
+const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
 // Replaced by tests with scripts that print recorded output.
@@ -24,13 +25,19 @@ async function requireTrust() {
 	return false;
 }
 
+/** A build that meets another one in its derived data folder waits for it (lib/build-lock.js). */
+function waitForBuilds(env, run, options, beforeRetry) {
+	const onWait = () => env.output.appendLine('Another build uses the same derived data folder. Waiting for it to finish...');
+	return runWhenUnlocked(run, options, { onWait, beforeRetry });
+}
+
 /** Spawns through the shared output channel; `signal` stops the whole process tree. */
 function runner(env, signal) {
 	const log = line => env.output.appendLine(line);
 	return {
 		stream: (file, args, options) => {
 			log(`$ ${file} ${args.join(' ')}`);
-			return exec.run(tool(file), args, { ...options, signal });
+			return waitForBuilds(env, all => exec.run(tool(file), args, all), { ...options, signal });
 		},
 		capture: (file, args, options) => exec.capture(tool(file), args, { ...options, signal }),
 		log,
@@ -106,4 +113,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, withProgress, resolveSelection, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, resolveSelection, derivedDataPath, tool };

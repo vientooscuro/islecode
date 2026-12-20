@@ -169,12 +169,15 @@ function createController(env) {
 			const testPlan = await chooseTestPlan(env, selection, runner, true);
 			const resultBundlePath = path.join(await resultFolder(), `${new Date().toISOString().replace(/[-:.]/g, '')}.xcresult`);
 			leaves.forEach(item => testRun.started(item));
-			const finished = await exec.run(ui.tool('xcodebuild'), tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), {
+			const args = tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) });
+			// xcodebuild refuses to write over the result bundle of the attempt before.
+			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
+			const finished = await ui.waitForBuilds(env, options => exec.run(ui.tool('xcodebuild'), args, options), {
 				cwd: env.root,
 				signal: controllerAbort.signal,
 				onStdout: line => testRun.appendOutput(`${line}\r\n`),
 				onStderr: line => testRun.appendOutput(`${line}\r\n`),
-			});
+			}, clear);
 			if (finished.aborted) {
 				return;
 			}
