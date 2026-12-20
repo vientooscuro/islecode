@@ -246,6 +246,7 @@ mod debug_console_find;
 mod rename;
 mod links;
 mod selection_ranges;
+mod rainbow;
 mod semantic_tokens;
 mod linked_editing;
 mod language_status;
@@ -495,6 +496,7 @@ pub struct Workbench {
     rename: rename::Rename,
     links: links::Links,
     semantic_tokens: semantic_tokens::SemanticTokens,
+    rainbow: rainbow::Rainbow,
     linked_editing: linked_editing::LinkedEditing,
     language_status: language_status::LanguageStatus,
     formatting: format::Formatting,
@@ -962,6 +964,7 @@ impl Workbench {
             rename: rename::Rename::new(cx),
             links: links::Links::default(),
             semantic_tokens: Default::default(),
+            rainbow: Default::default(),
             linked_editing: Default::default(),
             language_status: Default::default(),
             formatting: Default::default(),
@@ -1447,6 +1450,7 @@ impl Workbench {
         self.links_model_changed(cx);
         self.linked_editing_reinitialize(true, cx);
         self.semantic_tokens_model_changed(cx);
+        self.rainbow_model_changed(cx);
         self.refresh_language_status(cx);
         self.auto_lock_group();
         self.sync_editor_insets();

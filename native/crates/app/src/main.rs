@@ -98,6 +98,7 @@ mod timer;
 mod walkthroughs;
 mod policy;
 mod quick_input;
+mod rainbow;
 mod recently_opened;
 mod references_model;
 mod search_editor;

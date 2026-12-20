@@ -25,6 +25,10 @@ fn app_root() -> &'static Path {
 /// The languages of VS Code's tree-sitter grammars; port/tools/package/shipped-files.ts reads it to ship their files.
 const TREESITTER_ALLOWED_SUPPORT: [&str; 4] = ["css", "typescript", "ini", "regex"];
 
+/// The grammars the semantic highlighting (`rainbow.rs`) finds variables with, whatever colors the language's syntax;
+/// shipped as the ones above.
+const RAINBOW_GRAMMARS: [&str; 5] = ["python", "javascript", "typescript", "tsx", "rust"];
+
 /// The grammars never depend on the running extensions, so a registry rebuilt for another set of them compiles
 /// nothing again.
 static GRAMMARS: LazyLock<[TreeSitterGrammar; 4]> = LazyLock::new(|| TREESITTER_ALLOWED_SUPPORT.map(|language_id| TreeSitterGrammar { language_id, loaded: OnceLock::new() }));
@@ -45,13 +49,26 @@ impl TreeSitterGrammar {
     fn compile(&self) -> Result<treesitter::Grammar, String> {
         let root = app_root();
         let language_id = self.language_id;
-        let wasm_path = root.join(format!("node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-{language_id}.wasm"));
-        let wasm = std::fs::read(&wasm_path).map_err(|error| format!("{}: {error}", wasm_path.display()))?;
         let highlights_path = root.join(format!("src/vs/editor/common/languages/highlights/{language_id}.scm"));
         let highlights = std::fs::read_to_string(&highlights_path).map_err(|error| format!("{}: {error}", highlights_path.display()))?;
-        let language = treesitter::load_language(language_id, &wasm).map_err(|error| error.to_string())?;
-        // Without injections every token is in the model's language, so no id needs telling apart.
-        treesitter::Grammar::new(treesitter::GrammarOptions { language_id, encoded_language_id: 1, language, highlights: &highlights }).map_err(|error| error.to_string())
+        load_grammar(language_id, &highlights)
+    }
+}
+
+/// Reads and compiles the wasm of a grammar.
+fn load_grammar(language_id: &str, highlights: &str) -> Result<treesitter::Grammar, String> {
+    let wasm_path = app_root().join(format!("node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-{language_id}.wasm"));
+    let wasm = std::fs::read(&wasm_path).map_err(|error| format!("{}: {error}", wasm_path.display()))?;
+    let language = treesitter::load_language(language_id, &wasm).map_err(|error| error.to_string())?;
+    // Without injections every token is in the model's language, so no id needs telling apart.
+    treesitter::Grammar::new(treesitter::GrammarOptions { language_id, encoded_language_id: 1, language, highlights }).map_err(|error| error.to_string())
+}
+
+/// One of `RAINBOW_GRAMMARS`, without highlights: only its trees are read. Never on the main thread.
+pub fn rainbow_grammar(name: &str) -> Result<treesitter::Grammar, String> {
+    match RAINBOW_GRAMMARS.contains(&name) {
+        true => load_grammar(name, ""),
+        false => Err(format!("{name} is not one of the shipped grammars")),
     }
 }
 
