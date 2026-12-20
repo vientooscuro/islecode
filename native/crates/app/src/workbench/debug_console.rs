@@ -155,7 +155,7 @@ impl Workbench {
         self.debug_console.filtering = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.text_selection.collapse_in(REPL_TEXTS);
+                workbench.reset_repl_selection();
                 let console = &mut workbench.debug_console;
                 console.filter_query = console.filter.value.clone();
                 console.filter_history.add_to_history(&console.filter_query, false);
@@ -350,7 +350,7 @@ impl Workbench {
 
     /// repl.ts `selectRepl`: focus the session, or its stopped or first child (`resolveChildSession`).
     pub(super) fn select_repl(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.text_selection.collapse_in(REPL_TEXTS);
+        self.reset_repl_selection();
         self.hide_repl_suggest();
         if self.debug.session(session_id).is_none() {
             self.debug_console.selected_session = Some(session_id.to_owned());
@@ -373,7 +373,7 @@ impl Workbench {
     /// repl.ts `clearRepl`: empties the shown console; a cleared inactive session leaves the picker.
     pub(super) fn clear_repl(&mut self) {
         let Some(shown) = self.shown_repl_session() else { return };
-        self.text_selection.collapse_in(REPL_TEXTS);
+        self.reset_repl_selection();
         self.debug_console.lldb.take();
         let repl = std::mem::take(&mut self.debug.repl);
         let kept = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != shown).collect();
@@ -387,10 +387,17 @@ impl Workbench {
     /// replModel.ts `removeReplExpressions`: empties the session's console, the parent's when it merges with it.
     pub(super) fn remove_repl_expressions(&mut self, session_id: &str) {
         let owner = self.repl_owner(session_id).to_owned();
-        self.text_selection.collapse_in(REPL_TEXTS);
+        if self.shown_repl_session().as_deref() == Some(owner.as_str()) {
+            self.reset_repl_selection();
+        }
         self.debug_console.lldb.take();
         let repl = std::mem::take(&mut self.debug.repl);
         self.debug.repl = repl.into_iter().filter(|element| self.repl_owner(repl_element_session(element)) != owner).collect();
+    }
+
+    /// Inserting, removing or expanding rows invalidates the selectable texts' ordinal positions.
+    pub(super) fn reset_repl_selection(&mut self) {
+        self.text_selection.collapse_in(REPL_TEXTS);
     }
 
     pub(super) fn debug_console_visible(&self) -> bool {
@@ -522,6 +529,11 @@ impl Workbench {
             }
             let _ = this.update_in(cx, |workbench, window, cx| {
                 let Some(index) = workbench.repl_row_index(index, id) else { return };
+                if (index + 1 < workbench.debug.repl.len() || workbench.debug_console.find.open)
+                    && workbench.shown_repl_session().as_deref() == Some(workbench.repl_owner(&session_id))
+                {
+                    workbench.reset_repl_selection();
+                }
                 let Some(ReplElement::Evaluation { result: slot, .. }) = workbench.debug.repl.get_mut(index) else { return };
                 *slot = Some(result);
                 cx.notify();
@@ -1232,6 +1244,33 @@ mod tests {
             wb.copy_repl_row(args, window, cx);
             assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untouched"));
         });
+    }
+
+    #[gpui::test]
+    fn repl_late_result_invalidates_selection_before_the_next_paint(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.evaluate_in_repl("p x".into(), window, cx);
+            wb.debug.repl.push(output("a", "abcdef"));
+        });
+        cx.run_until_parked();
+        let line = cx.debug_bounds("repl-element-1").unwrap();
+        let from = line.origin + gpui::point(px(1.), px(8.));
+        let to = line.bottom_right() - gpui::point(px(2.), px(6.));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        let request = &adapter_traffic(&receiver).0[0];
+        workbench.update(cx, |wb, _| {
+            assert_eq!(wb.text_selection.to_text(), "abcdef");
+            wb.debug.sessions[0].accept_response(&json!({
+                "type": "response", "request_seq": request["seq"], "success": true,
+                "command": "evaluate", "body": { "result": "1" }
+            }));
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |wb, _| assert!(wb.text_selection.to_text().is_empty()));
     }
 
     #[gpui::test]

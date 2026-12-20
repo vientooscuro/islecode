@@ -7,7 +7,6 @@ use gpui::{Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseBut
 use serde_json::json;
 
 use super::Workbench;
-use super::debug_console::REPL_TEXTS;
 use super::debug_hover::FindQuery;
 use super::explorer_find::{INPUT_WIDTH, TreeFindLook, label_matches};
 use super::input_box_view::InputId;
@@ -132,6 +131,9 @@ impl Workbench {
     /// repl.ts `openFind`, `AbstractFindController.open`: the widget shows with the last pattern selected, or an
     /// open one takes the focus.
     pub(super) fn open_repl_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.debug_console.find.open && !self.debug_console.find.previous_pattern.is_empty() && self.repl_find_filter_mode() {
+            self.reset_repl_selection();
+        }
         let find = &mut self.debug_console.find;
         window.focus(&find.focus.clone(), cx);
         if !find.open {
@@ -146,11 +148,11 @@ impl Workbench {
 
     /// `AbstractFindController.close`: the pattern is kept for the next open, and the tree takes the focus.
     pub(super) fn close_repl_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let find = &mut self.debug_console.find;
-        if !find.open {
+        if !self.debug_console.find.open {
             return;
         }
-        self.text_selection.collapse_in(REPL_TEXTS);
+        self.reset_repl_selection();
+        let find = &mut self.debug_console.find;
         find.open = false;
         find.previous_pattern = std::mem::take(&mut find.input.value);
         find.input = InputBox::default();
@@ -161,7 +163,7 @@ impl Workbench {
 
     /// `FindController.mode` and `matchType`.
     pub(super) fn toggle_repl_find(&mut self, mode: bool, cx: &mut Context<Self>) {
-        self.text_selection.collapse_in(REPL_TEXTS);
+        self.reset_repl_selection();
         match mode {
             true => self.debug_console.find.filter_mode = Some(!self.repl_find_filter_mode()),
             false => self.debug_console.find.fuzzy = Some(!self.repl_find_fuzzy()),
@@ -170,7 +172,7 @@ impl Workbench {
     }
 
     pub(super) fn edit_repl_find_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
-        self.text_selection.collapse_in(REPL_TEXTS);
+        self.reset_repl_selection();
         edit(&mut self.debug_console.find.input);
         cx.notify();
     }

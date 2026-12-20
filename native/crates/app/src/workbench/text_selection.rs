@@ -47,7 +47,11 @@ impl TextSelection {
     /// Drops the selection when it is in `surface`, whose content changed under it.
     pub(super) fn collapse_in(&mut self, surface: TextSurface) {
         if self.surface == surface {
-            self.head = self.anchor;
+            // A later Shift-click must not extend the anchor of a text that no longer exists.
+            self.surface = "";
+            self.anchor = (0, 0);
+            self.head = (0, 0);
+            self.selecting = false;
         }
     }
 
@@ -74,6 +78,12 @@ impl TextSelection {
         }
         let (start, end) = self.ordered();
         self.with_texts(self.surface, |texts| {
+            // A changed surface can be repainted before a stale selection is cleared.
+            if !texts.get(end.0).is_some_and(|text| text.text.is_char_boundary(end.1))
+                || !texts.get(start.0).is_some_and(|text| text.text.is_char_boundary(start.1))
+            {
+                return;
+            }
             for (index, text) in texts.iter().enumerate().take(end.0 + 1).skip(start.0) {
                 let from = if index == start.0 { start.1 } else { 0 };
                 let to = if index == end.0 { end.1 } else { text.text.len() };
@@ -136,7 +146,7 @@ impl Workbench {
         let (anchor, head) = self.text_selection.with_texts(surface, |texts| {
             let text = &texts[at.0].text;
             match click_count {
-                1 if shift && same_surface => (self.text_selection.anchor, at),
+                1 if shift && same_surface && texts.get(self.text_selection.anchor.0).is_some_and(|text| text.text.is_char_boundary(self.text_selection.anchor.1)) => (self.text_selection.anchor, at),
                 1 => (at, at),
                 2 => {
                     let word = word_at(text, at.1);
@@ -151,6 +161,9 @@ impl Workbench {
     }
 
     fn move_text_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.text_selection.selecting {
+            return;
+        }
         let Some(at) = self.text_selection_at(self.text_selection.surface, position).filter(|at| *at != self.text_selection.head) else { return };
         self.text_selection.head = at;
         cx.notify();
@@ -216,7 +229,8 @@ pub(super) fn text_rows(layout: &TextLayout, range: std::ops::Range<usize>) -> V
     let line_height = layout.line_height();
     let left = layout.bounds().origin.x;
     let text = layout.text();
-    let indices = text[range.clone()].char_indices().map(|(index, _)| range.start + index).chain([range.end]);
+    let Some(slice) = text.get(range.clone()) else { return Vec::new() };
+    let indices = slice.char_indices().map(|(index, _)| range.start + index).chain([range.end]);
     let mut rows = Vec::new();
     let mut row: Option<(gpui::Point<Pixels>, Pixels)> = None;
     for index in indices {
@@ -254,6 +268,7 @@ fn closest_index(layout: &TextLayout, position: Point<Pixels>) -> usize {
 
 /// The word around the boundary `at` for a double click: a run of letters, digits and `_`, else the character there.
 fn word_at(text: &str, at: usize) -> std::ops::Range<usize> {
+    let at = text.floor_char_boundary(at);
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let Some(here) = text[at..].chars().next().or_else(|| text[..at].chars().next_back()) else { return at..at };
     if !is_word(here) {
@@ -263,4 +278,22 @@ fn word_at(text: &str, at: usize) -> std::ops::Range<usize> {
     let start = text[..at].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(at, |(index, _)| index);
     let end = text[at..].char_indices().find(|(_, c)| !is_word(*c)).map_or(text.len(), |(index, _)| at + index);
     start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_offsets_inside_a_new_utf8_character_are_not_selected() {
+        let mut selection = TextSelection { surface: "repl", head: (0, 1), selecting: true, ..Default::default() };
+        let row = SelectableText { layout: TextLayout::default(), text: "🌊".into(), bounds: Rc::default(), separator: "\n" };
+        selection.surfaces.get_mut().push(("repl", vec![row]));
+        assert!(selection.to_text().is_empty());
+        selection.head = (0, 4);
+        assert_eq!(selection.to_text(), "🌊");
+        selection.collapse_in("repl");
+        assert!(selection.is_collapsed() && !selection.selecting);
+        assert_ne!(selection.surface, "repl");
+    }
 }
