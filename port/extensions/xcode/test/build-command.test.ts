@@ -141,3 +141,11 @@ test('Build supports an SDK without a device, keeps its configuration override a
 	expect(updates[0]).toMatchObject({ configuration: 'Enterprise', sdk: 'iphoneos' });
 	expect(journal[0].meta).toMatchObject({ action: 'build', destination: 'Any iOS Device', configuration: 'Enterprise' });
 });
+
+test('a direct Catalyst build tells the index bridge which Mac SDK variant was built', async () => {
+	const updates: any[] = [];
+	env.syncProducts = (value: unknown) => updates.push(value);
+	state.config['sweetpad.build.destination'] = { type: 'macCatalyst' };
+	await commands.build(env);
+	expect(updates).toMatchObject([{ sdk: 'macosx', catalyst: true, shouldClean: false }]);
+});

@@ -658,3 +658,47 @@ test('confirming the first device shares the sole scheme, while cancellation lea
 	expect(toolbar()).toMatchObject({ scheme: 'GroupsApp', destination: 'Lab Sim' });
 	expect(picks.map(menu => menu.kind)).toEqual(['destination', 'destination']);
 });
+
+test('partial launch overrides never adopt the picked scheme or destination globally', async () => {
+	sweetpad();
+	destinations();
+	for (const destination of [{ type: 'macOS', id: 'macOS' }, { type: 'iOSSimulator', id: 'Sim' }]) {
+		const result = await ui.resolveSelection(env, {
+			ask: true, overrides: { scheme: 'GroupsKit' }, pickDestination: async () => destination,
+		});
+		expect(result).toMatchObject({ scheme: 'GroupsKit', destination, missing: [] });
+	}
+	choose = ({ items }) => items.findIndex((item: any) => item.label === 'GroupsApp');
+	expect(await ui.resolveSelection(env, {
+		ask: true, overrides: { destination: { type: 'macOS', id: 'macOS' } },
+	})).toMatchObject({ scheme: 'GroupsApp', missing: [] });
+	expect(saved.size).toBe(0);
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual([]);
+});
+
+test('a private workspace scheme supersedes its shared namesake and direct builds see edits made in Xcode', async () => {
+	const folder = 'Demo.xcworkspace';
+	work.write(folder + '/contents.xcworkspacedata', '<Workspace/>');
+	const settings = (name: string) => '<Scheme><LaunchAction buildConfiguration="' + name + '"/></Scheme>';
+	work.write(folder + '/xcshareddata/xcschemes/Ship.xcscheme', settings('Debug'));
+	const user = folder + '/xcuserdata/' + require('node:os').userInfo().username + '.xcuserdatad/xcschemes/Ship.xcscheme';
+	work.write(user, settings('Local'));
+	env.container = { kind: 'workspace', path: work.dir + '/' + folder };
+	env.containers = [env.container];
+	exec.capture = async () => list('Ship');
+	saved.set('rscode.xcode.scheme', 'Ship');
+	await command.chooseScheme(env);
+	expect(ui.currentSelection(env).configuration).toBe('Local');
+	work.write(user, settings('QA'));
+	expect((await ui.resolveSelection(env, { ask: false })).configuration).toBe('QA');
+});
+
+test('the Mac name and OS column keep native and Catalyst hosts distinct in Recents', () => {
+	const picker = require('../lib/destination-picker');
+	const { mac } = require('../lib/selection');
+	const macs = [mac('macOS'), mac('macCatalyst')];
+	const rows = picker.rows({ macs }, [], [], macs[1], [macs[1]], false, 'macOS 15.4');
+	expect(rows.map((row: any) => row.label)).toEqual(['Recent', 'My Mac (Mac Catalyst)', 'Devices', 'My Mac']);
+	expect(rows[1]).toMatchObject({ active: true, icon: 'mac', description: 'macOS 15.4' });
+	expect(rows[3]).toMatchObject({ active: false, icon: 'mac', description: 'macOS 15.4' });
+});

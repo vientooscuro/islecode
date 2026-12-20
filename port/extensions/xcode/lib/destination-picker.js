@@ -2,6 +2,17 @@
 const { isMac, isGeneric, mac, sameDestination } = require('./selection');
 const simctl = require('./simctl');
 
+let macVersion;
+
+function macRuntime() {
+	macVersion ??= require('node:fs/promises').readFile('/System/Library/CoreServices/SystemVersion.plist', 'utf8')
+		.then(text => {
+			const version = /<key>ProductVersion<\/key>\s*<string>(\d+(?:\.\d+){1,2})<\/string>/.exec(text)?.[1];
+			return version ? 'macOS ' + version : 'macOS';
+		}, () => 'macOS');
+	return macVersion;
+}
+
 function deviceIcon(destination, model) {
 	if (isGeneric(destination)) {
 		const platform = destination.id.split('-')[1];
@@ -50,8 +61,8 @@ function supports(available, destination) {
 		: available.devices.has(destination.type) && !!available.physical.get(destination.type)?.has(id);
 }
 
-function rows(available, devices, simulators, active, recent, allowGeneric) {
-	const macs = (available?.macs ?? []).map(destination => item({ destination, runtime: 'macOS' }));
+function rows(available, devices, simulators, active, recent, allowGeneric, host = 'macOS') {
+	const macs = (available?.macs ?? []).map(destination => item({ destination, runtime: host }));
 	const hardware = devices.filter(({ destination }) => supports(available, destination)).map(item).sort(compare);
 	const virtual = simulators.filter(device => !available || available.simulators.has(device.udid.toLowerCase()))
 		.map(device => item({ destination: simctl.toDestination(device), runtime: device.runtime, model: device.deviceType })).sort(compare);
@@ -78,4 +89,4 @@ function rows(available, devices, simulators, active, recent, allowGeneric) {
 	return result;
 }
 
-module.exports = { deviceIcon, destinationName, rows, supports };
+module.exports = { macRuntime, deviceIcon, destinationName, rows, supports };

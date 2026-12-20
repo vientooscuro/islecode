@@ -44,6 +44,9 @@ function configuredOptions(env, selection) {
 async function perform(env, action) {
 	if (!(await ui.requireTrust())) return;
 	const { root, container } = env;
+	if (!container && vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath')) {
+		throw new Error('The configured Xcode workspace is unavailable. Check sweetpad.build.xcodeWorkspacePath.');
+	}
 	if (vscode.env?.remoteName || !root || !container) throw new Error('Choose a local Xcode workspace or project.');
 	const current = () => vscode.workspace.isTrusted && env.root === root && env.container?.path === container.path;
 	const title = action === 'clean' ? 'Clean' : 'Build';
@@ -68,7 +71,7 @@ async function perform(env, action) {
 		if (result.code !== 0) throw new Error(`${title} failed. See Build Reports or the Xcode output.`);
 		// The index bridge is optional. A language server failure cannot change a successful build.
 		try {
-			await env.syncProducts?.({ workspaceRoot: root, xcworkspace: container.path, scheme, configuration, sdk, shouldClean: action === 'clean', derivedDataPath });
+			await env.syncProducts?.({ workspaceRoot: root, xcworkspace: container.path, scheme, configuration, sdk, catalyst: destination.type === 'macCatalyst', shouldClean: action === 'clean', derivedDataPath });
 		} catch {
 			log('Could not refresh the Swift index.');
 		}

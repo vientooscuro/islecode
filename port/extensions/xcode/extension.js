@@ -36,7 +36,8 @@ function createEnvironment(context) {
 					const container = this.containers.find(item => item.path === path);
 					if (container) return container;
 				}
-				return this.containers[0];
+				// An explicit workspace must not fall through to an unrelated project.
+				return undefined;
 			}
 			return preferred(this.containers, this.sweetpadWorkspace, '/');
 		},
@@ -110,7 +111,12 @@ exports.activate = async context => {
 	// SweetPad and the debugger can activate us before the first project exists.
 	context.subscriptions.push(
 		watchProjects(env),
-		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			// A failed or pending search must never leave the previous workspace's reports actionable.
+			env.containers = [];
+			env.refreshReports?.();
+			return refresh(env).catch(error => env.output.appendLine(error.message));
+		}),
 		{ dispose: () => stopAll(env) },
 	);
 	await refresh(env);

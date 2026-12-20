@@ -44,13 +44,21 @@ async function requireTrust() {
 	return false;
 }
 
+// Progress owns cancellation. A combined signal also observes the lifetime
+// of the debug session or test lookup, without granting the report control over it.
+function buildSignal(env, progress, ...others) {
+	const signal = AbortSignal.any([progress, ...others]);
+	(env.buildProgress ??= new WeakMap()).set(signal, progress);
+	return signal;
+}
+
 /** A build that meets another one in its derived data folder waits for it (lib/build-lock.js). */
 function waitForBuilds(env, run, { report, ...options }, beforeRetry) {
 	const onWait = () => env.output.appendLine('Another build uses the same derived data folder. Waiting for it to finish...');
 	if (!report || !env.reports) return runWhenUnlocked(run, options, { onWait, beforeRetry });
-	// Only an explicitly identified build can report, and only its two line streams leave the runner.
-	const { signal, onStdout, onStderr } = options;
-	return env.reports.run(report, { signal, onStdout, onStderr }, (streams, retry) => runWhenUnlocked(run, { ...options, ...streams }, {
+	// Resolve relative diagnostics at the invocation site. Never forward process arguments or the environment.
+	const { signal, cwd, onStdout, onStderr } = options;
+	return env.reports.run(report, { signal, cwd, onStdout, onStderr }, (streams, retry) => runWhenUnlocked(run, { ...options, ...streams }, {
 		onWait,
 		async beforeRetry() {
 			retry();
@@ -176,6 +184,7 @@ async function selectWorkspace(env, file) {
 	const stat = await require('node:fs/promises').lstat(marker).catch(() => undefined);
 	if (!stat?.isFile() || !current() || env.workspaceRequest !== file || !env.containers.includes(candidate)) return false;
 	env.sweetpadWorkspace = file;
+	env.refreshReports?.();
 	return env.container?.path === file;
 }
 
@@ -348,14 +357,16 @@ async function pickDestination(signal, env, scheme, compatible, allowGeneric) {
 		vscode.window.showWarningMessage('Xcode could not list destinations for this scheme.');
 		return;
 	}
-	const [listed, devices] = await Promise.all([
+	const picker = require('./lib/destination-picker');
+	const [listed, devices, host] = await Promise.all([
 		available.simulators.size ? exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined,
 		available.physical.size ? require('./device-commands').destinationItems(runner(env, signal), signal) : [],
+		available.macs.length ? picker.macRuntime() : undefined,
 	]);
 	if (!current()) return;
 	const simulators = listed?.code === 0 ? simctl.parseDevices(listed.stdout, { includeDeviceType: true }) : [];
 	const active = currentSelection(env, undefined, { scheme }).destination;
-	const items = require('./lib/destination-picker').rows(available, devices, simulators, active, recentChoices(env), allowGeneric);
+	const items = picker.rows(available, devices, simulators, active, recentChoices(env), allowGeneric, host);
 	if (!items.length) {
 		vscode.window.showInformationMessage('No compatible destinations are available for this scheme.');
 		return;
@@ -386,6 +397,7 @@ function watchDestination(env) {
 	let previous = key();
 	return vscode.workspace.onDidChangeConfiguration(event => {
 		if (!event.affectsConfiguration('sweetpad.build')) return;
+		if (event.affectsConfiguration('sweetpad.build.xcodeWorkspacePath')) env.refreshReports?.();
 		invalidate();
 		const next = key();
 		const changed = previous !== next;
@@ -473,16 +485,15 @@ async function selectDestination(env, delegate, chooseScheme, signal) {
 }
 
 // Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
-function rawSelection(env, container = { schemes: [], configurations: [] }, overrides) {
+function rawSelection(env, container = { schemes: [], configurations: [] }, overrides, launch = env.launch) {
 	const saved = { scheme: remembered(env, 'scheme'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
 	const chosen = selection.pick({ settings, remembered: saved, container });
 	if (!settings.configuration && chosen.scheme) {
 		const stored = chosen.scheme === saved.scheme ? remembered(env, 'configuration') : undefined;
 		const product = env.productContainer === env.container?.path && env.schemeProducts?.get(chosen.scheme);
-		const launch = env.launch;
-		const configuration = stored || product?.configuration ||
-			(launch?.path === env.container?.path && launch?.scheme === chosen.scheme && launch.configuration);
+		const resolved = launch?.path === env.container?.path && launch?.scheme === chosen.scheme;
+		const configuration = stored || (resolved ? launch.configuration : product?.configuration);
 		if (configuration && (!container.configurations.length || container.configurations.includes(configuration))) chosen.configuration = configuration;
 	}
 	const mac = !overrides?.destination && macChoice(env, chosen.scheme);
@@ -493,8 +504,8 @@ function rawSelection(env, container = { schemes: [], configurations: [] }, over
 	return chosen;
 }
 
-function currentSelection(env, container, overrides) {
-	const chosen = rawSelection(env, container, overrides);
+function currentSelection(env, container, overrides, launch) {
+	const chosen = rawSelection(env, container, overrides, launch);
 	const missing = env.missingScheme;
 	if (missing && missing.path === env.container?.path && missing.name === (settingsSelection(overrides).scheme || remembered(env, 'scheme'))) {
 		return { ...chosen, scheme: undefined, destination: undefined, missing: ['scheme', 'destination'] };
@@ -512,12 +523,12 @@ function needsSelection(env) {
 }
 
 async function loadLaunchConfiguration(env, scheme, current) {
-	if (!scheme || !env.container || env.productContainer === env.container.path && env.schemeProducts?.has(scheme)) return;
+	if (!scheme || !env.container) return;
 	const { selectedScheme } = require('./lib/run-scheme');
 	const text = await selectedScheme(env.container, scheme, require('./project-edit').folders()).catch(() => undefined);
 	if (!current()) return;
 	const configuration = require('./lib/scheme-picker').launchConfiguration(text);
-	env.launch = { path: env.container.path, scheme, configuration };
+	return { path: env.container.path, scheme, configuration };
 }
 
 /**
@@ -531,13 +542,28 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 	if (!current()) return;
 	const info = await listContainer(env, signal);
 	if (!current()) return;
+	const share = !overrides?.scheme && !overrides?.destination && !overrides?.configuration;
 	const initial = currentSelection(env, info, overrides);
-	if (!settingsSelection(overrides).configuration && !remembered(env, 'configuration')) {
-		await loadLaunchConfiguration(env, initial.scheme, current);
+	let localLaunch;
+	if (!settingsSelection(overrides).configuration && (initial.scheme !== remembered(env, 'scheme') || !remembered(env, 'configuration'))) {
+		const launch = await loadLaunchConfiguration(env, initial.scheme, current);
 		if (!current()) return;
+		if (launch && share) {
+			const previous = currentSelection(env, info);
+			if (previous.scheme !== initial.scheme || previous.configuration !== initial.configuration) return;
+			const next = currentSelection(env, info, undefined, launch);
+			const changed = next.configuration !== previous.configuration;
+			// A reread can change the configuration for the very lookup that requested it.
+			// Register that choice before notifying other test and debug operations.
+			if (changed && !acceptChoice({ configuration: next.configuration })) return;
+			env.launch = launch;
+			if (changed) selectionChanged(env);
+		} else {
+			localLaunch = launch;
+		}
 	}
 	const choose = () => {
-		const value = currentSelection(env, info, overrides);
+		const value = currentSelection(env, info, overrides, localLaunch);
 		if (!allowGeneric && selection.isGeneric(value.destination)) {
 			value.destination = undefined;
 			value.missing.push('destination');
@@ -548,14 +574,17 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
 	}
-	const share = !overrides?.scheme && !overrides?.destination && !overrides?.configuration;
 	if (!chosen.scheme) {
 		const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
 		if (!scheme || !current() || choose().scheme) return;
 		const { configuration } = currentSelection(env, info, { ...overrides, scheme });
 		if (!acceptChoice({ scheme, configuration })) return;
-		const valid = () => current() && !choose().scheme;
-		if (!await changeScheme(env, scheme, share && require('./commands').applyScheme, valid, current, signal)) return;
+		if (share) {
+			const valid = () => current() && !choose().scheme;
+			if (!await changeScheme(env, scheme, require('./commands').applyScheme, valid, current, signal)) return;
+		} else {
+			overrides = { ...overrides, scheme };
+		}
 		chosen = choose();
 		if (chosen.scheme !== scheme) return;
 	}
@@ -567,26 +596,25 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 		const latest = choose();
 		if (latest.scheme !== chosen.scheme || latest.configuration !== chosen.configuration || latest.destination) return;
 		if (!acceptChoice({ scheme: chosen.scheme, configuration: chosen.configuration, destination })) return;
+		if (!share) return { ...chosen, destination, missing: [] };
 		if (selection.isMac(destination)) {
 			await saveChoices(env, { scheme: chosen.scheme });
 			const afterSave = choose();
 			if (!current() || afterSave.destination || afterSave.scheme !== chosen.scheme || afterSave.configuration !== chosen.configuration) return;
 			await rememberMac(env, chosen.scheme, destination);
 		} else {
-			if (share) {
-				const valid = () => {
-					const now = choose();
-					return current() && now.scheme === chosen.scheme && now.configuration === chosen.configuration && !now.destination;
-				};
-				// A single scheme is implicit in -list. Commit it only after
-				// the user confirms a destination, never on cancellation.
-				if (!rawSelection(env).scheme && (!await applyChoice(env, require('./commands').applyScheme, chosen.scheme, valid) || !valid())) return;
-				if (!await applyChoice(env, require('./commands').applyDestination, destination, valid) || !current()) return;
+			const valid = () => {
 				const now = choose();
-				if (now.scheme !== chosen.scheme || now.configuration !== chosen.configuration
-					|| now.destination && !selection.sameDestination(now.destination, destination)) return;
-			}
-			await rememberDevice(env, share ? chosen.scheme : undefined, destination, picked.icon);
+				return current() && now.scheme === chosen.scheme && now.configuration === chosen.configuration && !now.destination;
+			};
+			// A single scheme is implicit in -list. Commit it only after
+			// the user confirms a destination, never on cancellation.
+			if (!rawSelection(env).scheme && (!await applyChoice(env, require('./commands').applyScheme, chosen.scheme, valid) || !valid())) return;
+			if (!await applyChoice(env, require('./commands').applyDestination, destination, valid) || !current()) return;
+			const now = choose();
+			if (now.scheme !== chosen.scheme || now.configuration !== chosen.configuration
+				|| now.destination && !selection.sameDestination(now.destination, destination)) return;
+			await rememberDevice(env, chosen.scheme, destination, picked.icon);
 		}
 		if (!current()) return;
 		const result = choose();
@@ -601,4 +629,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, extraBuildArgs, expandBuildSetting, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
+module.exports = { TOOLS, buildSignal, extraBuildArgs, expandBuildSetting, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };

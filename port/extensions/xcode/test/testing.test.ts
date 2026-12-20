@@ -24,7 +24,7 @@ beforeAll(() => {
 		chmodSync(join(dir, name), 0o755);
 	};
 	script('xcodebuild', `case "$*" in
-*-showTestPlans*) cat ${fixtures}/xcodebuild-showtestplans.json;;
+*-showTestPlans*) if [ -f "${dir}/plans.json" ]; then cat "${dir}/plans.json"; else cat ${fixtures}/xcodebuild-showtestplans.json; fi;;
 *-list*) cat ${fixtures}/xcodebuild-list-project.json;;
 *-enumerate-tests*) prev=; for a in "$@"; do [ "$prev" = -test-enumeration-output-path ] && out=$a; prev=$a; done; if [ -f "${dir}/unbuilt" ]; then cp ${fixtures}/enumerate-tests-unbuilt.json "$out"; else cp ${fixtures}/enumerate-tests.json "$out"; fi;;
 *build-for-testing*) rm -f "${dir}/unbuilt";;
@@ -57,6 +57,7 @@ beforeEach(() => {
 	reset();
 	writeFileSync(log, '');
 	rmSync(join(dir, 'unbuilt'), { force: true });
+	rmSync(join(dir, 'plans.json'), { force: true });
 	state.config['sweetpad.build.scheme'] = 'Probe';
 	state.config['sweetpad.build.destination'] = { id: 'iossimulator-U', type: 'iOSSimulator' };
 	state.files.set('/w/Tests/G.swift', 'import XCTest\nfinal class GreeterTests: XCTestCase {\n    func testFailing() {}\n}\n');
@@ -305,6 +306,46 @@ test('the test navigator drops an obsolete manual build across a round trip of d
 	}
 });
 
+test('the test navigator rejects a late plan choice after a destination round trip', async () => {
+	const env = { ...environment(), destinationChanged: new (vscode as any).EventEmitter() };
+	const subscriptions = require('../testing').register(env);
+	const controller = state.controllers[0];
+	const pick = vscode.window.showQuickPick;
+	const opened = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<string>();
+	let cancelled = false;
+	(vscode.window as any).showQuickPick = (_: string[], options: any, token: any) => {
+		if (options.title !== 'Choose Test Plan') return;
+		token.onCancellationRequested(() => { cancelled = token.isCancellationRequested; });
+		opened.resolve();
+		return answer.promise;
+	};
+	try {
+		writeFileSync(join(dir, 'unbuilt'), '');
+		writeFileSync(join(dir, 'plans.json'), JSON.stringify({ testPlans: [{ name: 'Fast' }, { name: 'Slow' }] }));
+		const refresh = controller.refreshHandler(token);
+		await opened.promise;
+		const destination = state.config['sweetpad.build.destination'];
+		state.config['sweetpad.build.destination'] = { id: 'iossimulator-W', type: 'iOSSimulator' };
+		const switched = env.destinationChanged.fire();
+		state.config['sweetpad.build.destination'] = destination;
+		const restored = env.destinationChanged.fire();
+		answer.resolve('Slow');
+		await Promise.all([refresh, switched, restored]);
+		expect(env.context.workspaceState.get('rscode.xcode.testPlan')).toBeUndefined();
+		expect(cancelled).toBe(true);
+		const enumerations = calls().split('\n').filter(line => line.includes('-enumerate-tests'));
+		expect(enumerations).toHaveLength(1);
+		expect(enumerations[0]).toContain('-destination id=U');
+		expect(enumerations[0]).not.toContain('-testPlan');
+		expect(calls()).not.toContain('build-for-testing');
+		expect(controller.items.get('ProbeTests').children.size).toBe(0);
+	} finally {
+		vscode.window.showQuickPick = pick;
+		for (const subscription of subscriptions) subscription.dispose();
+	}
+});
+
 test('the test navigator prevents a cancelled plan picker from launching the default plan', async () => {
 	const env = environment();
 	require('../testing').register(env);
@@ -460,5 +501,70 @@ test('the test navigator accepts a scheme and its launch configuration together'
 		expect(args).toContain('-configuration Release');
 	} finally {
 		ui.resolveSelection = resolve;
+	}
+});
+
+test('the first refresh and run adopt launch configuration edits without changing the selected tests', async () => {
+	const schemes = require('../lib/run-scheme');
+	const read = schemes.selectedScheme;
+	const env = { ...environment(), destinationChanged: new (vscode as any).EventEmitter() };
+	const subscriptions = require('../testing').register(env);
+	let configuration = 'Debug';
+	schemes.selectedScheme = async () => '<Scheme><LaunchAction buildConfiguration="' + configuration + '"/></Scheme>';
+	try {
+		const controller = state.controllers[0];
+		await controller.resolveHandler();
+		configuration = 'Release';
+		writeFileSync(join(dir, 'unbuilt'), '');
+		await controller.refreshHandler(token);
+		expect(calls().split('\n').find(line => line.endsWith('build-for-testing'))).toContain('-configuration Release');
+		const id = 'ProbeTests/GreeterTests/testGreeting()';
+		const greeting = controller.items.get('ProbeTests').children.get('ProbeTests/GreeterTests').children.get(id);
+		configuration = 'Debug';
+		await controller.profiles.Run.handler(new vscode.TestRunRequest([greeting]), token);
+		const launches = calls().split('\n').filter(line => line.includes('-resultBundlePath'));
+		expect(launches).toHaveLength(1);
+		expect(launches[0]).toContain('-configuration Debug');
+		expect(launches[0].match(/-only-testing:\S+/g)).toEqual(['-only-testing:' + id]);
+	} finally {
+		schemes.selectedScheme = read;
+		for (const subscription of subscriptions) subscription.dispose();
+	}
+});
+
+test('an obsolete refresh queued behind automatic discovery cannot build after returning to the same destination', async () => {
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	const release = Promise.withResolvers<void>();
+	const entered = Promise.withResolvers<void>();
+	const requests: boolean[] = [];
+	const env = { ...environment(), destinationChanged: new (vscode as any).EventEmitter() };
+	const subscriptions = require('../testing').register(env);
+	try {
+		ui.resolveSelection = async (env: any, options: any) => {
+			requests.push(options.ask);
+			entered.resolve();
+			await release.promise;
+			return resolve(env, options);
+		};
+		writeFileSync(join(dir, 'unbuilt'), '');
+		const controller = state.controllers[0];
+		const automatic = controller.resolveHandler();
+		await entered.promise;
+		const manual = controller.refreshHandler(token);
+		const before = state.config['sweetpad.build.destination'];
+		state.config['sweetpad.build.destination'] = { id: 'iossimulator-W', type: 'iOSSimulator' };
+		const away = env.destinationChanged.fire();
+		state.config['sweetpad.build.destination'] = before;
+		const back = env.destinationChanged.fire();
+		release.resolve();
+		await Promise.all([automatic, manual, away, back]);
+		expect(requests).toEqual([false, false]);
+		expect(calls()).not.toContain('build-for-testing');
+		expect(controller.items.get('ProbeTests').children.size).toBe(0);
+	} finally {
+		release.resolve();
+		ui.resolveSelection = resolve;
+		for (const subscription of subscriptions) subscription.dispose();
 	}
 });

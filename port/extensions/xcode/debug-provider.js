@@ -182,7 +182,7 @@ async function resolve(env, folder, config, token) {
 	let signal = cancelled.signal;
 	try {
 		return await ui.withProgress(env, 'Xcode: preparing the debug session', async progress => {
-			signal = AbortSignal.any([progress, cancelled.signal]);
+			signal = ui.buildSignal(env, progress, cancelled.signal);
 			const chosen = await ui.resolveSelection(env, { ask: true, overrides: { scheme: config.scheme, configuration: config.configuration, destination: config.destination }, signal });
 			signal.throwIfAborted();
 			if (!chosen || chosen.missing.length > 0) {

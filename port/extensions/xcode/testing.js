@@ -108,6 +108,7 @@ function createController(env) {
 	const runs = new Set();
 	let observed = discoveryTarget(env);
 	let active, deferred, retry;
+	let selectionVersion = 0;
 
 	function selectionChanged() {
 		const next = discoveryTarget(env);
@@ -119,7 +120,12 @@ function createController(env) {
 			controller.items.replace([]);
 		}
 		if (active && !active.stale && matches(active.target, next, active.picked)) return;
-		if (active) active.stale = true;
+		selectionVersion++;
+		if (active) {
+			// A late picker can see its original destination again after a round trip.
+			active.stale = true;
+			active.cancellation.abort();
+		}
 		deferred = undefined;
 		return Promise.resolve(discover({ ask: false, build: false })).catch(error => env.output.appendLine('Test discovery: ' + error.message));
 	}
@@ -133,7 +139,8 @@ function createController(env) {
 		const current = () => !lookup.stale && matches(target, discoveryTarget(env));
 		if (active) {
 			if (active.stale || !matches(active.target, target) || (options.build && !active.build)) {
-				return active.promise.then(() => current() ? discover(options, token) : undefined);
+				const queuedAt = selectionVersion;
+				return active.promise.then(() => queuedAt === selectionVersion && current() ? discover(options, token) : undefined);
 			}
 			return active.promise;
 		}
@@ -148,10 +155,11 @@ function createController(env) {
 		};
 		if (simulatorUse.busy(env, preferred)) return defer(preferred);
 		const cancellation = new AbortController();
+		lookup.cancellation = cancellation;
 		const listener = token?.onCancellationRequested(() => cancellation.abort());
 		let signal;
 		const promise = ui.withProgress(env, 'Xcode: discovering tests', async progress => {
-			signal = AbortSignal.any([progress, lifetime.signal, cancellation.signal]);
+			signal = ui.buildSignal(env, progress, lifetime.signal, cancellation.signal);
 			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, lookup.picked, current);
 		}).catch(error => {
 			if (!signal?.aborted && current()) throw error;

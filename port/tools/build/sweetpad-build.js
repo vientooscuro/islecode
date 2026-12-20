@@ -87,7 +87,9 @@ async function sync(build, derived) {
 	if (config.workspacePath !== root || config.projectPath !== project || config.derivedDataPath !== index) return;
 	const base = dirname(dirname(index));
 	if (!isAbsolute(base) || !await directory(base) || !await owns(base, project)) return;
-	const platform = sdk === 'macosx' ? configuration : configuration + '-' + sdk;
+	// Native Mac and Catalyst use the same SDK, with distinct module ABIs and product directories.
+	const suffix = sdk === 'macosx' ? (build.catalyst ? '-maccatalyst' : '') : '-' + sdk;
+	const platform = configuration + suffix;
 	if (!shouldClean && (!configuration || !sdk || basename(platform) !== platform || ['.', '..'].includes(platform))) return;
 	const from = !shouldClean && await products(base, platform, false);
 	if (!shouldClean && !from) return;

@@ -53,7 +53,7 @@ async function products(env, schemes, current) {
 		if (!await insideWorkspace(owner.path, roots)) continue;
 		for (const file of await schemeFiles(owner, names).catch(() => [])) {
 			const name = path.basename(file.path, '.xcscheme');
-			if (!file.text || files.get(name)?.owner === container) continue;
+			if (!file.text || owner !== container && files.get(name)?.owner === container) continue;
 			const prior = files.get(name);
 			// A user scheme supersedes a shared one in the same project. An
 			// ambiguous name across projects must not inherit the last one's icon.

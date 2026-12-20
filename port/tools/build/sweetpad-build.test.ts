@@ -95,3 +95,16 @@ test('a module symlink cannot redirect a build into a sibling directory', async 
 	await finish(build, derived, true);
 	expect(existsSync(join(sibling, 'arm64-apple-ios-simulator.swiftmodule'))).toBe(false);
 });
+
+test('a Catalyst build seeds only its own Swift modules even with matching native products', async () => {
+	const { build, derived, index } = fixture();
+	const native = 'Build/Products/My Debug/Example.swiftmodule/arm64-apple-macos.swiftmodule';
+	const catalyst = 'Build/Products/My Debug-maccatalyst/Example.swiftmodule/arm64-apple-ios-macabi.swiftmodule';
+	put(join(derived, native), 'native');
+	put(join(derived, catalyst), 'catalyst');
+	await finish({ ...build, sdk: 'macosx', catalyst: true }, derived, true);
+	expect(readFileSync(join(index, catalyst), 'utf8')).toBe('catalyst');
+	expect(existsSync(join(index, native))).toBe(false);
+	await finish({ ...build, sdk: 'macosx' }, derived, true);
+	expect(readFileSync(join(index, native), 'utf8')).toBe('native');
+});
