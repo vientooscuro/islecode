@@ -456,8 +456,10 @@
 		const size = h('input', { type: 'number', min: '1', max: '1000', step: '1', class: 'n', 'aria-label': `${field.label} size`, style: { width: '4.5em' } });
 		const style = h('select', { 'aria-label': `${field.label} text style` }, ...['Title0', 'Title1', 'Title2', 'Title3', 'Headline', 'Subhead', 'Body', 'Callout', 'Footnote', 'Caption1', 'Caption2'].map(item => h('option', { value: `UICTFontTextStyle${item}`, text: item.replace('Title0', 'Large Title').replace(/(\D)(\d)$/, '$1 $2') })));
 		const custom = h('input', { type: 'text', placeholder: 'Font name', 'aria-label': `${field.label} name`, maxlength: '100' });
+		let weight;
 		const commit = () => {
 			let value = { kind: kind.value };
+			if (kind.value === 'system' && weight) value.weight = weight;
 			if (['system', 'boldSystem', 'italicSystem'].includes(kind.value)) value.size = Number(size.value || 17);
 			if (kind.value === 'style') value.style = style.value;
 			if (kind.value === 'custom') { value.name = custom.value; value.size = Number(size.value || 17); }
@@ -476,6 +478,7 @@
 		const set = value => {
 			const v = value ?? { kind: 'default' };
 			kind.value = v.kind;
+			weight = v.weight;
 			if (v.size !== undefined) size.value = String(v.size);
 			if (v.style) style.value = v.style;
 			if (v.name) custom.value = v.name;

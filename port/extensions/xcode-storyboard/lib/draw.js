@@ -31,9 +31,20 @@ function buttonParts(el) {
 	const configuration = el.kids.find(kid => kid.t === 'e' && kid.name === 'buttonConfiguration');
 	const source = configuration && (attr(configuration, 'image') || child(configuration, 'imageReference')) ? configuration : normal;
 	const image = source && child(source, 'imageReference');
+	const background = configuration && keyed(configuration, 'background');
 	return {
 		title: (configuration && attr(configuration, 'title')) ?? (normal && attr(normal, 'title')),
-		titleColor: normal && keep(color(normal, 'titleColor')),
+		titleColor: (configuration && keep(color(configuration, 'baseForegroundColor'))) ?? (normal && keep(color(normal, 'titleColor'))),
+		subtitle: configuration && attr(configuration, 'subtitle'),
+		titleFont: configuration && keep(readFont(keyed(configuration, 'titleFontDescription'))),
+		subtitleFont: configuration && keep(readFont(keyed(configuration, 'subtitleFontDescription'))),
+		titlePadding: configuration && num(configuration, 'titlePadding'),
+		imagePadding: configuration && num(configuration, 'imagePadding'),
+		titleAlign: configuration && attr(configuration, 'titleAlignment'),
+		fill: (background && keep(color(background, 'backgroundColor'))) ?? (configuration && keep(color(configuration, 'baseBackgroundColor'))),
+		stroke: background && keep(color(background, 'strokeColor')),
+		strokeWidth: background && num(background, 'strokeWidth'),
+		radius: background && num(background, 'cornerRadius'),
 		style: configuration && attr(configuration, 'style'),
 		corner: configuration && attr(configuration, 'cornerStyle'),
 		image: (source && attr(source, 'image')) ?? (image && attr(image, 'image')),
@@ -92,7 +103,8 @@ function drawOf(entry) {
 			const parts = buttonParts(el);
 			set('text', parts.title);
 			set('color', parts.titleColor);
-			set('font', fontOf(el));
+			set('font', parts.titleFont ?? fontOf(el));
+			for (const key of ['subtitle', 'subtitleFont', 'titlePadding', 'imagePadding', 'titleAlign', 'fill', 'stroke', 'strokeWidth', 'radius']) set(key, parts[key]);
 			set('style', parts.style);
 			set('corner', parts.corner);
 			set('image', parts.image);

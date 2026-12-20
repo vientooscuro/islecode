@@ -92,7 +92,8 @@
 				return { size, css: `${name === 'Headline' ? '600 ' : ''}${size}px/1.2` };
 			}
 			const size = font.size ?? fallbackSize;
-			const weight = font.kind === 'boldSystem' ? '700 ' : font.kind === 'italicSystem' ? 'italic ' : '';
+			const rank = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black'].indexOf(font.weight);
+			const weight = font.kind === 'boldSystem' ? '700 ' : font.kind === 'italicSystem' ? 'italic ' : rank >= 0 ? `${(rank + 1) * 100} ` : '';
 			return { size, css: `${weight}${size}px/1.2${font.kind === 'custom' ? ` "${String(font.name).replace(/[^\w .-]/g, '')}", ` : ' '}` };
 		}
 
@@ -131,20 +132,28 @@
 				case 'button': {
 					const style = d.style;
 					const filled = style === 'filled' || style === 'borderedProminent';
-					const tint = d.tint ? colorOf(d.tint) : TINT();
+					const tint = colorOf(d.tint, TINT());
 					text.style.display = 'flex';
 					text.style.alignItems = 'center';
 					text.style.justifyContent = 'center';
-					set(d.text ?? '', d.font, style ? 17 : 15, filled ? '#fff' : colorOf(d.color, tint));
+					set(d.text ?? '', d.font, style ? 17 : 15, colorOf(d.color, filled ? '#fff' : tint));
+					if (d.subtitle) {
+						const align = d.titleAlign === 'leading' ? 'left' : d.titleAlign === 'trailing' ? 'right' : 'center';
+						const second = h('span', { text: d.subtitle, style: { font: fontCss(d.subtitleFont, 12).css + ' -apple-system, system-ui, sans-serif' } });
+						text.replaceChildren(h('span', { style: { display: 'grid', textAlign: align, rowGap: `${d.titlePadding ?? 0}px` } }, h('span', { text: d.text ?? '' }), second));
+					}
 					const image = asset(d, true);
 					if (image) {
 						text.prepend(image);
-						text.style.gap = '6px';
+						text.style.gap = `${d.imagePadding ?? 6}px`;
 					}
 					if (filled) div.style.background = tint;
 					else if (style === 'gray') div.style.background = dark ? '#3a3a3c' : '#e5e5ea';
 					else if (style === 'tinted') div.style.background = tint.replace(/rgba\((.+),[\d.]+\)/, 'rgba($1,0.15)');
-					if (style) div.style.borderRadius = `${d.corner === 'fixed' ? 8 : Math.min(hgt / 2, 100)}px`;
+					if (d.fill) div.style.backgroundColor = colorOf(d.fill, div.style.backgroundColor);
+					if (d.strokeWidth) div.style.boxShadow = `inset 0 0 0 ${d.strokeWidth}px ${colorOf(d.stroke, tint)}`;
+					const radius = new Map([['small', 4], ['medium', 8], ['large', 12], ['fixed', d.radius ?? 8]]);
+					if (style) div.style.borderRadius = `${radius.get(d.corner) ?? d.radius ?? Math.min(hgt / 2, 100)}px`;
 					div.append(text);
 					break;
 				}
