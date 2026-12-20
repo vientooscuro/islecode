@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="Nv1-aB-c2d">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Navigation Controller-->
+        <scene sceneID="Nsc-01-abc">
+            <objects>
+                <navigationController id="Nv1-aB-c2d" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="Nbr-01-xyz">
+                        <rect key="frame" x="0.0" y="59" width="393" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="Hom-e1-vc1" kind="relationship" relationship="rootViewController" id="Rl1-aa-bbb"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Fr1-st-rsp" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="-420" y="75"/>
+        </scene>
+        <!--Home-->
+        <scene sceneID="Hsc-02-def">
+            <objects>
+                <viewController storyboardIdentifier="HomeViewController" id="Hom-e1-vc1" customClass="HomeViewController" customModule="Demo" customModuleProvider="target" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="Hvw-01-abc">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Hello, Storyboard" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="Ttl-lb-001">
+                                <rect key="frame" x="16" y="119" width="361" height="29"/>
+                                <fontDescription key="fontDescription" style="UICTFontTextStyleTitle2"/>
+                                <color key="textColor" systemColor="labelColor"/>
+                                <nil key="highlightedColor"/>
+                                <userDefinedRuntimeAttributes>
+                                    <userDefinedRuntimeAttribute type="string" keyPath="accessibilityIdentifier" value="title"/>
+                                </userDefinedRuntimeAttributes>
+                            </label>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="Btn-01-xyz">
+                                <rect key="frame" x="147" y="168" width="99" height="35"/>
+                                <state key="normal" title="Button"/>
+                                <buttonConfiguration key="configuration" style="filled" title="Go"/>
+                                <connections>
+                                    <action selector="goTapped:" destination="Hom-e1-vc1" eventType="touchUpInside" id="Act-01-ghi"/>
+                                    <segue destination="Det-a1-vc2" kind="show" identifier="showDetail" id="Sg1-01-jkl"/>
+                                </connections>
+                            </button>
+                            <stackView opaque="NO" contentMode="scaleToFill" axis="vertical" spacing="8" translatesAutoresizingMaskIntoConstraints="NO" id="Stk-01-mno">
+                                <rect key="frame" x="16" y="223" width="361" height="50"/>
+                                <subviews>
+                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="One" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="Lb1-01-pqr">
+                                        <rect key="frame" x="0.0" y="0.0" width="361" height="21"/>
+                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                        <nil key="textColor"/>
+                                        <nil key="highlightedColor"/>
+                                    </label>
+                                    <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" text="Two" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="Lb2-01-stu">
+                                        <rect key="frame" x="0.0" y="29" width="361" height="21"/>
+                                        <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                        <nil key="textColor"/>
+                                        <nil key="highlightedColor"/>
+                                    </label>
+                                </subviews>
+                            </stackView>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="Saf-01-vwx"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="Ttl-lb-001" firstAttribute="top" secondItem="Saf-01-vwx" secondAttribute="top" constant="16" id="Cn1-01-yza"/>
+                            <constraint firstItem="Ttl-lb-001" firstAttribute="leading" secondItem="Saf-01-vwx" secondAttribute="leading" constant="16" id="Cn2-01-bcd"/>
+                            <constraint firstItem="Saf-01-vwx" firstAttribute="trailing" secondItem="Ttl-lb-001" secondAttribute="trailing" constant="16" id="Cn3-01-efg"/>
+                            <constraint firstItem="Btn-01-xyz" firstAttribute="centerX" secondItem="Hvw-01-abc" secondAttribute="centerX" id="Cn4-01-hij"/>
+                            <constraint firstItem="Btn-01-xyz" firstAttribute="top" secondItem="Ttl-lb-001" secondAttribute="bottom" constant="20" id="Cn5-01-klm"/>
+                            <constraint firstItem="Stk-01-mno" firstAttribute="top" secondItem="Btn-01-xyz" secondAttribute="bottom" constant="20" id="Cn6-01-nop"/>
+                            <constraint firstItem="Stk-01-mno" firstAttribute="leading" secondItem="Ttl-lb-001" secondAttribute="leading" id="Cn7-01-qrs"/>
+                            <constraint firstItem="Stk-01-mno" firstAttribute="trailing" secondItem="Ttl-lb-001" secondAttribute="trailing" id="Cn8-01-tuv"/>
+                        </constraints>
+                        <variation key="default">
+                            <mask key="constraints"/>
+                        </variation>
+                        <variation key="heightClass=compact">
+                            <mask key="constraints"/>
+                        </variation>
+                    </view>
+                    <navigationItem key="navigationItem" title="Home" id="Nvi-01-wxy"/>
+                    <connections>
+                        <outlet property="titleLabel" destination="Ttl-lb-001" id="Out-01-zab"/>
+                        <outletCollection property="rows" destination="Lb1-01-pqr" collectionClass="NSMutableArray" id="Oc1-01-cde"/>
+                        <outletCollection property="rows" destination="Lb2-01-stu" collectionClass="NSMutableArray" id="Oc2-01-fgh"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Fr2-st-rsp" userLabel="First Responder" customClass="UIResponder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="420" y="75"/>
+        </scene>
+        <!--Detail-->
+        <scene sceneID="Dsc-03-ghi">
+            <objects>
+                <tableViewController id="Det-a1-vc2" sceneMemberID="viewController">
+                    <tableView key="view" clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="default" rowHeight="-1" estimatedRowHeight="-1" sectionHeaderHeight="-1" sectionFooterHeight="-1" id="Tbl-01-jkl">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <prototypes>
+                            <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" preservesSuperviewLayoutMargins="YES" selectionStyle="default" indentationWidth="10" reuseIdentifier="Cell" textLabel="Cl1-01-mno" style="IBUITableViewCellStyleDefault" id="Cel-01-pqr" userLabel="Cell">
+                                <rect key="frame" x="0.0" y="50" width="393" height="43.5"/>
+                                <autoresizingMask key="autoresizingMask"/>
+                                <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" preservesSuperviewLayoutMargins="YES" insetsLayoutMarginsFromSafeArea="NO" tableViewCell="Cel-01-pqr" id="Ctv-01-stu">
+                                    <rect key="frame" x="0.0" y="0.0" width="393" height="43.5"/>
+                                    <autoresizingMask key="autoresizingMask"/>
+                                    <subviews>
+                                        <label opaque="NO" multipleTouchEnabled="YES" contentMode="left" insetsLayoutMarginsFromSafeArea="NO" text="Title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="Cl1-01-mno">
+                                            <rect key="frame" x="20" y="0.0" width="353" height="43.5"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <fontDescription key="fontDescription" type="system" pointSize="0.0"/>
+                                            <nil key="textColor"/>
+                                            <nil key="highlightedColor"/>
+                                        </label>
+                                    </subviews>
+                                </tableViewCellContentView>
+                            </tableViewCell>
+                        </prototypes>
+                        <connections>
+                            <outlet property="dataSource" destination="Det-a1-vc2" id="Ds1-01-vwx"/>
+                            <outlet property="delegate" destination="Det-a1-vc2" id="Dl1-01-yza"/>
+                        </connections>
+                    </tableView>
+                    <navigationItem key="navigationItem" title="Detail" id="Nvi-02-bcd"/>
+                </tableViewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="Fr3-st-rsp" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+            <point key="canvasLocation" x="1260" y="75"/>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="labelColor">
+            <color white="0.0" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

@@ -1,0 +1,133 @@
+'use strict';
+// What the editor page may ask the extension to do. The page renders untrusted file content, so every message is checked
+// and rebuilt from its known fields before anything reads it (test/messages.test.ts). Ids are the document's own, matched
+// as one token; a value is a string, a number, a boolean or a flat object of those, and its meaning is checked by the edit.
+
+const ID = /^[A-Za-z0-9-]{1,40}$/;
+const FIELD = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+const MAX_TEXT = 100000;
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isId = value => typeof value === 'string' && ID.test(value);
+const isIndex = value => Number.isInteger(value) && value >= 0 && value < 100000;
+const isNumber = value => typeof value === 'number' && Number.isFinite(value);
+const optional = check => value => value === undefined || check(value);
+
+/** A scalar or a flat object of scalars: what a field value can be. Rebuilt, so no prototype or extra depth gets through. */
+function plainValue(value) {
+	if (typeof value === 'string') {
+		return value.length <= MAX_TEXT ? { ok: true, value } : { ok: false };
+	}
+	if (typeof value === 'boolean' || isNumber(value)) {
+		return { ok: true, value };
+	}
+	if (isObject(value)) {
+		const keys = Object.keys(value);
+		if (keys.length > 8) {
+			return { ok: false };
+		}
+		const out = {};
+		for (const key of keys) {
+			const inner = value[key];
+			if (!FIELD.test(key) || !(typeof inner === 'boolean' || isNumber(inner) || (typeof inner === 'string' && inner.length <= 200))) {
+				return { ok: false };
+			}
+			out[key] = inner;
+		}
+		return { ok: true, value: out };
+	}
+	return { ok: false };
+}
+
+const isValue = (value, message) => {
+	const checked = plainValue(value);
+	if (checked.ok) {
+		message.value = checked.value;
+	}
+	return checked.ok;
+};
+
+const SHAPES = {
+	ready: {},
+	openText: {},
+	select: { id: optional(isId) },
+	reveal: { id: isId },
+	setField: { id: isId, field: value => typeof value === 'string' && FIELD.test(value), value: isValue },
+	setFrame: { id: isId, x: optional(isNumber), y: optional(isNumber), width: optional(isNumber), height: optional(isNumber) },
+	setConstraint: { id: isId, field: value => ['constant', 'multiplier', 'priority', 'relation', 'isActive'].includes(value), value: isValue },
+	removeConstraint: { id: isId },
+	removeConnection: { id: isId },
+	addRuntime: { id: isId, spec: value => isObject(value) },
+	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
+	removeRuntime: { id: isId, index: isIndex },
+	setInitial: { id: isId },
+	addObject: { parent: isId, kind: value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value), x: optional(isNumber), y: optional(isNumber) },
+	deleteObject: { id: isId },
+	duplicate: { id: isId },
+	reorder: { id: isId, direction: value => ['forward', 'backward', 'front', 'back'].includes(value) },
+	embed: { ids: value => Array.isArray(value) && value.length >= 1 && value.length <= 200 && value.every(isId), kind: value => value === 'stackView' || value === 'view' },
+	embedInNavigation: { id: isId },
+	moveTo: { id: isId, parent: isId, index: optional(isIndex) },
+	addConstraint: { spec: value => isObject(value) },
+	connect: { kind: value => value === 'outlet' || value === 'action', source: isId, controller: isId, name: value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(value), event: optional(value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value)), collection: optional(value => typeof value === 'boolean') },
+	addSegue: { from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover'].includes(value), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
+	gotoCode: { id: isId, member: optional(value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_:]{0,80}$/.test(value)) },
+	validate: {},
+	render: { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value)), landscape: optional(value => typeof value === 'boolean') },
+	updateFrames: {},
+};
+
+/** Fields of a runtime attribute spec, rebuilt. */
+function runtimeSpec(spec) {
+	const value = spec.value;
+	const checked = value === undefined ? { ok: true, value: undefined } : plainValue(value);
+	if (!checked.ok || typeof spec.type !== 'string' || typeof spec.keyPath !== 'string' || spec.keyPath.length > 200 || spec.type.length > 16) {
+		return undefined;
+	}
+	return { type: spec.type, keyPath: spec.keyPath, value: checked.value };
+}
+
+/** A constraint request rebuilt from its known fields: ids, names and numbers only. */
+function constraintSpec(spec) {
+	const word = value => value === undefined || (typeof value === 'string' && /^[A-Za-z]{1,24}$/.test(value));
+	const ok = word(spec.kind) && spec.kind !== undefined && word(spec.edge) && word(spec.attribute) && word(spec.axis) && (spec.to === undefined || spec.to === 'superview' || spec.to === 'safeArea' || isId(spec.to)) && (spec.view === undefined || isId(spec.view)) && (spec.views === undefined || (Array.isArray(spec.views) && spec.views.length === 2 && spec.views.every(isId))) && (spec.constant === undefined || isNumber(spec.constant)) && (spec.margin === undefined || typeof spec.margin === 'boolean') && (spec.ratio === undefined || (typeof spec.ratio === 'string' && spec.ratio.length <= 24));
+	if (!ok) {
+		return undefined;
+	}
+	const out = {};
+	for (const key of ['kind', 'edge', 'attribute', 'axis', 'to', 'view', 'views', 'constant', 'margin', 'ratio']) {
+		if (spec[key] !== undefined) {
+			out[key] = spec[key];
+		}
+	}
+	return out;
+}
+
+function validate(message) {
+	if (!isObject(message) || typeof message.type !== 'string' || !Object.hasOwn(SHAPES, message.type)) {
+		return undefined;
+	}
+	const clean = { type: message.type };
+	for (const [field, check] of Object.entries(SHAPES[message.type])) {
+		const value = message[field];
+		if (!check(value, clean)) {
+			return undefined;
+		}
+		if (value !== undefined && !Object.hasOwn(clean, field)) {
+			clean[field] = value;
+		}
+	}
+	if (clean.type === 'addConstraint') {
+		clean.spec = constraintSpec(clean.spec);
+		return clean.spec ? clean : undefined;
+	}
+	if (clean.spec !== undefined) {
+		clean.spec = runtimeSpec(clean.spec);
+		if (!clean.spec) {
+			return undefined;
+		}
+	}
+	return clean;
+}
+
+module.exports = { validate, isId, ID };
