@@ -1003,6 +1003,9 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for (menu, submenu, id, title, group, order, when, precondition) in WORKBENCH_MENUS.iter().copied() {
+        if id == "update.showCurrentReleaseNotes" && crate::product::release_notes_url().is_none() {
+            continue;
+        }
         let entry = match submenu {
             Some(submenu) => Entry::Submenu { submenu, toggled: None },
             None => {

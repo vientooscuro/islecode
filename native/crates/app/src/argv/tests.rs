@@ -71,6 +71,10 @@ fn early_user_data_dir_matches_the_cli_parser() {
     for &(args, expected) in cases {
         assert_eq!(user_data_dir(&strings(args)).as_deref(), expected, "{args:?}");
     }
+    let given = ["--extensions-dir", "a", "--user-data-dir=b"];
+    assert_eq!(extensions_dir(&strings(&given)).as_deref(), Some("a"));
+    assert_eq!(extensions_dir(&strings(&["--extensions-dir=a"])).as_deref(), Some("a"));
+    assert_eq!(extensions_dir(&strings(&["--builtin-extensions-dir", "a", "--", "--extensions-dir", "b"])), None);
 }
 
 #[test]

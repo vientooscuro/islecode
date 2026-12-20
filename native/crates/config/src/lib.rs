@@ -13,6 +13,7 @@ pub mod json_edit;
 pub mod json_schema;
 pub mod model;
 pub mod policy;
+pub mod product;
 pub mod registry;
 pub mod service;
 pub mod uri;

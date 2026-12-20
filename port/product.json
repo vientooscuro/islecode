@@ -3,6 +3,7 @@
 	"nameLong": "RSCode",
 	"applicationName": "rscode",
 	"dataFolderName": ".rscode",
+	"sharedDataFolderName": ".vscode-gpui-shared",
 	"darwinBundleIdentifier": "com.rokartur.rscode",
 	"linuxDesktopName": "com.rokartur.rscode",
 	"linuxIconName": "rscode",

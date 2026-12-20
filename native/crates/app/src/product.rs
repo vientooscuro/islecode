@@ -1,13 +1,13 @@
-//! platform/product: product.json of the VS Code tree with the port's overlay (port/product.json) over it, or the app
+//! platform/product: product.json of the VS Code tree with the port's overlay (`config::product`) over it, or the app
 //! bundle's product.json (package-app merged the overlay into it), read once at startup, with package.json's version
 //! when product.json has none (product.ts). Before `load` (tests, early startup) the overlay alone answers.
 
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
-/// Where a packaged app keeps its files: RSCode.app/Contents/Resources/app (package-app), or
+/// Where a packaged app keeps its files: Contents/Resources/app of the macOS bundle (package-app), or
 /// resources/app beside the binary in the Linux and Windows folders (package-linux, package-windows), as VS Code's builds.
 #[cfg(target_os = "macos")]
 pub const BUNDLED_APP: &str = "Contents/Resources/app";
@@ -20,15 +20,14 @@ pub fn is_bundled(app_root: &Path) -> bool {
 }
 
 static PRODUCT: OnceLock<Value> = OnceLock::new();
-static OVERLAY: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../../../port/product.json")).expect("port/product.json is JSON"));
 
-/// Reads `<root>/product.json`, port/product.json over it unless `bundled`, and `<root>/package.json`; a missing or
+/// Reads `<root>/product.json`, the port's overlay over it unless `bundled`, and `<root>/package.json`; a missing or
 /// broken file leaves the built-in defaults.
 pub fn load(root: &Path, bundled: bool) {
     let read = |name: &str| std::fs::read(root.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let mut product = read("product.json").unwrap_or_else(|| Value::Object(Default::default()));
-    for (key, value) in OVERLAY.as_object().expect("port/product.json is a JSON object").iter().filter(|_| !bundled) {
-        product[key] = value.clone();
+    if !bundled {
+        config::product::merge(&mut product, config::product::overlay());
     }
     // bootstrap-meta.ts: run with VSCODE_DEV, `<root>/product.overrides.json` overrides product.json's keys.
     if std::env::var_os("VSCODE_DEV").is_some() {
@@ -44,8 +43,12 @@ pub fn load(root: &Path, bundled: bool) {
     let _ = PRODUCT.set(product);
 }
 
+pub fn all() -> &'static Value {
+    PRODUCT.get().unwrap_or_else(|| config::product::overlay())
+}
+
 pub fn get(key: &str) -> &'static Value {
-    &PRODUCT.get().unwrap_or(&OVERLAY)[key]
+    &all()[key]
 }
 
 /// The desktop name used by package-linux for `StartupWMClass`. app_icon.rs `window_app_id` selects the compositor-facing id.
@@ -114,15 +117,26 @@ pub fn name_short() -> &'static str {
     get("nameShort").as_str().expect("port/product.json has nameShort")
 }
 
+/// The folder in the home folder that holds the user data.
+pub fn data_folder_name() -> &'static str {
+    get("dataFolderName").as_str().expect("port/product.json has dataFolderName")
+}
+
+pub fn release_notes_url() -> Option<&'static str> {
+    get("releaseNotesUrl").as_str().filter(|url| !url.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn reads_the_checkout_product() {
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
-        assert_eq!(super::name_long(), "RSCode");
-        assert_eq!(super::name_short(), "RSCode");
-        assert_eq!(super::get("urlProtocol"), "rscode");
-        assert_eq!(super::get("darwinBundleIdentifier"), "com.rokartur.rscode");
+        let overlay = config::product::for_platform(cfg!(target_os = "macos"));
+        assert_eq!(super::name_long(), overlay["nameLong"]);
+        assert_eq!(super::name_short(), overlay["nameShort"]);
+        for key in ["urlProtocol", "darwinBundleIdentifier", "dataFolderName", "applicationName", "updateUrl", "releaseNotesUrl"] {
+            assert_eq!(super::get(key), &overlay[key], "{key}");
+        }
         assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.151")));
     }
 
