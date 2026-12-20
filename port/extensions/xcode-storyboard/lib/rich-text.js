@@ -132,6 +132,7 @@ function textSections(el, section, holderOf) {
 	const fields = [];
 	const runs = [];
 	const formatted = new Set();
+	const runFonts = new Set();
 	for (const field of section.fields) {
 		const key = field.attr ?? field.childText;
 		if (!Object.hasOwn(TEXT_KEYS, key) || !['text', 'string'].includes(field.type)) {
@@ -151,12 +152,14 @@ function textSections(el, section, holderOf) {
 		if (!only) fields.push({ ...base, id: field.id + 'Format', label: field.label + ' Format', type: 'enum', values: ['plain', 'attributed'], format: true });
 		if (node && valid(holder, key, node)) {
 			if (key === 'text') formatted.add(holder);
+			if (tag === 'buttonConfiguration') runFonts.add(key + 'FontDescription');
 			for (const [index, run] of leaves(node).slice(0, MAX_RUNS).entries()) runs.push(...runSections(run, index, field, section.section));
 		}
 	}
 	if (fields.length === section.fields.length && fields.every((f, i) => f === section.fields[i])) return [section];
 	// IB drops the plain font, color and alignment when writing a label or text input in attributed mode.
-	const visible = formatted.size ? fields.filter(field => {
+	const visible = formatted.size || runFonts.size ? fields.filter(field => {
+		if (runFonts.has(field.fontWeight ? attr(field.source, 'key') : field.key)) return false;
 		if (field.fontWeight) return !formatted.has(field.source.parent);
 		if (field.attr === 'textAlignment') return !formatted.has(holderOf(el, field));
 		return !['fontDescription', 'textColor'].includes(field.key) || !formatted.has(holderOf(el, field));
@@ -309,6 +312,10 @@ function editTextField(doc, el, holder, field, value, ops) {
 	const text = field.format ? textValue(holder, doc.text, key) ?? '' : value;
 	const spec = { name: 'attributedString', attrs: [['key', TEXT_KEYS[key]]], kids: [fragment(text)] };
 	if (!holder) return ops.addHolder(doc, el, field, undefined, [spec]);
+	// Interface Builder discards this particular configuration font on the next save.
+	if (holder.name === 'buttonConfiguration' && keyed(holder, key + 'FontDescription')) {
+		throw new Error('Reset the ' + key + ' font before switching to attributed text. Set the font on the individual runs.');
+	}
 	if (!safeText(holder, key) || keyed(holder, TEXT_KEYS[key])) throw new Error('This text contains other objects.');
 	const string = keyed(holder, key);
 	const edits = flag(holder, key) ? xml.setAttr(doc.xml, holder, 'usesAttributedText', 'YES') : [];

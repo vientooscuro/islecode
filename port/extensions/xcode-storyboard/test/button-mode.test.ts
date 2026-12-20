@@ -94,3 +94,22 @@ test('empty normal-state values accept migrated attributes and keyed values with
 	const doc = openDocument(button(ref));
 	expect(() => setField(doc, doc.objects.get(id), 'configurationStrokeWidth', 2)).toThrow(/ambiguous/);
 });
+
+test('configured attributed titles use the run font and keep plain subtitle typography independent', () => {
+	const title = '<fontDescription key="titleFontDescription" type="system" pointSize="18" weight="medium"/>';
+	const subtitle = '<fontDescription key="subtitleFontDescription" type="system" pointSize="14" weight="bold"/>';
+	const plain = button('<buttonConfiguration key="configuration" style="plain" title="Edit" subtitle="Details">' + title + subtitle + '</buttonConfiguration>');
+	expect(() => edit(plain, 'attributed', 'configurationTitleFormat')).toThrow(/font/i);
+	const doc = openDocument(plain);
+	const cleared = applyEdits(plain, setField(doc, doc.objects.get(id), 'configurationTitleFont', { kind: 'default' }));
+	const text = edit(cleared, 'attributed', 'configurationTitleFormat');
+	expect(value(text, 'configurationTitle')).toBe('Edit');
+	expect(value(text, 'configurationTitleFont')).toBeUndefined();
+	expect(value(text, 'configurationSubtitleFont')).toEqual({ kind: 'boldSystem', size: 14 });
+	expect(value(text, 'configurationSubtitleFontWeight')).toBe('bold');
+	const formatted = openDocument(text);
+	expect(() => setField(formatted, formatted.objects.get(id), 'configurationTitleFont', { kind: 'system', size: 18 })).toThrow();
+	expect(() => edit(text, 'attributed', 'configurationSubtitleFormat')).toThrow(/font/i);
+	const run = applyEdits(text, setField(formatted, formatted.objects.get(id), 'configurationTitleRun0FontSize', 22));
+	expect(value(run, 'configurationTitleRun0FontSize')).toBe(22);
+});
