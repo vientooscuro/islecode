@@ -266,12 +266,12 @@ fn realm_credentials(auth_info: &Value) -> Option<Credentials> {
 mod stored_credentials {
     use super::Credentials;
 
-    const SERVICE: &str = "Code - OSS Proxy Credentials";
+    static SERVICE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| config::product::credential_service("Proxy Credentials"));
     /// errSecItemNotFound.
     const ITEM_NOT_FOUND: i32 = -25300;
 
     pub fn read(key: &str) -> Result<Option<Credentials>, String> {
-        match security_framework::passwords::get_generic_password(SERVICE, key) {
+        match security_framework::passwords::get_generic_password(&SERVICE, key) {
             Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| error.to_string()),
             Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -280,11 +280,11 @@ mod stored_credentials {
 
     pub fn write(key: &str, credentials: &Credentials) -> Result<(), String> {
         let bytes = serde_json::to_vec(credentials).map_err(|error| error.to_string())?;
-        security_framework::passwords::set_generic_password(SERVICE, key, &bytes).map_err(|error| error.to_string())
+        security_framework::passwords::set_generic_password(&SERVICE, key, &bytes).map_err(|error| error.to_string())
     }
 
     pub fn delete(key: &str) -> Result<(), String> {
-        match security_framework::passwords::delete_generic_password(SERVICE, key) {
+        match security_framework::passwords::delete_generic_password(&SERVICE, key) {
             Err(error) if error.code() != ITEM_NOT_FOUND => Err(error.to_string()),
             _ => Ok(()),
         }

@@ -8,6 +8,7 @@ How a build becomes the app a user downloads, and how an installed app replaces 
 |---|---|
 | `port/tools/package/app-files.ts` | The app folder, the same on every OS: `buildProduct`, `copyAppFiles`, `rebuildNativeModule`, `displayVersion`, `writeFeedEntries`. |
 | `port/tools/package/shipped-files.ts` | Which built-in extensions and packages ship. `port/tools/privacy/telemetry-source-check` reads the same list, so the check covers what ships. |
+| `port/product.json`, `port/product.darwin.json` | The port's product values, and what macOS puts over them: a name, bundle id, URL scheme and data folder of its own, and null for the update, download and release notes URLs. `config/src/product.rs` merges them for the app, `port/tools/lib/product.ts` for the packagers and the extension host bundle, which picks the macOS values when it starts. A rename is an edit of `port/product.darwin.json` alone: `port/tools/lib/product.test.ts` fails on a display name written in code. |
 | `port/tools/macos/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the feed entries. |
 | `port/tools/linux/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
 | `app/src/update.rs` | The update service: states, schedule, the feed check, the download. |
@@ -21,16 +22,16 @@ A package is two layers. The inner one is the app folder, which `port/tools/pack
 
 | Part | Comes from |
 |---|---|
-| The `rscode` binary | `cargo gc build --release -p app`, from `native/target/release` or the target triple's folder for another arch. The release profile (`native/Cargo.toml`) uses fat LTO in one codegen unit, for size: 70.3 MB on macOS arm64, 90.0 MB without it (`port/notes.md`, "Build speed"). |
+| The `rscode` binary (macOS: named by `applicationName`) | `cargo gc build --release -p app`, from `native/target/release` or the target triple's folder for another arch. The release profile (`native/Cargo.toml`) uses fat LTO in one codegen unit, for size: 70.3 MB on macOS arm64, 90.0 MB without it (`port/notes.md`, "Build speed"). |
 | `bun` beside the binary | The host's own bun, or for another arch the pinned release that `port/tools/macos/package-app` downloads and checks against a SHA-256 in the script. |
-| `product.json` | `port/tools/package/app-files.ts::buildProduct`: upstream's `product.json`, then `port/product.json`, then `version`, `quality`, `commit` and `date`. |
+| `product.json` | `port/tools/package/app-files.ts::buildProduct`: upstream's `product.json`, then `port/product.json`, on macOS `port/product.darwin.json`, then `version`, `quality`, `commit` and `date`. |
 | `out-exthost/bootstrap-exthost.js` | `port/tools/build/build-exthost`. |
 | `extensions/` | The built extensions folder that `VSCODE_GPUI_EXTENSIONS` names, filtered by `port/tools/package/shipped-files.ts::shippedBuiltins`, with `port/patches/extensions-*.patch` applied to the copy. |
 | `node_modules/` | The pnpm entries the host bundle and the shipped extension code load, copied whole with their relative links; each built-in, and each of its direct subfolders with a package.json of its own (`port/tools/package/shipped-files.ts::packageDirs`, the language servers' `server/`), links the ones its code loads from its own `node_modules`. Of `@vscode/tree-sitter-wasm` only the grammars the app loads, `wasm/tree-sitter-<language>.wasm` for each of `port/tools/package/shipped-files.ts::treeSitterLanguages`. |
 | Media under `src/vs/` | The upstream files the workbench reads at run time, listed in `copyAppFiles`, the tree-sitter highlights queries under `src/vs/editor/common/languages/highlights` among them. |
 | `ThirdPartyNotices.txt`, `LICENSE.txt`, `NOTICE.txt` | Upstream's notices plus the licenses of what the port adds, among them the registry crates the `treesitter` crate links, read from `cargo metadata` (`port/tools/package/app-files.ts::crateNotices`). |
 | `bin/code` (macOS), `bin/<applicationName>` (Linux) | Upstream's `code.sh` with the port's names. |
-| Info.plist, icons | The reference build's Info.plist for the document types, upstream's `resources/darwin` for their icons, `port/AppIcon.icon` compiled by `actool` for the app's. |
+| Info.plist, icons | The reference build's Info.plist for the document types, or without a reference build upstream's `build/lib/electron.ts` (`port/tools/macos/document-types.ts`), upstream's `resources/darwin` for their icons, `port/macos/AppIcon.icon` compiled by `actool` for the app's. |
 
 The binary finds the app folder by its position: `app/src/product.rs::BUNDLED_APP` is the path from the bundle, and `app/src/product.rs::is_bundled` tells a package from a checkout run. `exthost/src/lib.rs::Runtime` takes the `bun` beside the executable before one on `PATH`.
 
@@ -40,7 +41,7 @@ The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/packa
 
 **Invariant:** every native binary in a package has the package's arch. `port/tools/macos/package-app` rebuilds a `.node` of another arch with `node-gyp` and then fails on any Mach-O that `lipo -archs` reports as another arch; `port/tools/linux/package-linux` does the same for ELF files. There are no universal builds.
 
-**Trap:** `port/tools/macos/package-app` fails when `out-exthost` is older than `port/tools/build/build-exthost`, `port/product.json` or a `port/patches/src-*.patch`. It compares with the port's inputs only, so after a change in `upstream/` run `port/tools/build/build-exthost` yourself.
+**Trap:** `port/tools/macos/package-app` fails when `out-exthost` is older than `port/tools/build/build-exthost`, `port/product.json`, `port/product.darwin.json` or a `port/patches/src-*.patch`. It compares with the port's inputs only, so after a change in `upstream/` run `port/tools/build/build-exthost` yourself.
 
 ## Signing and notarization
 
@@ -50,7 +51,7 @@ All of it is in `port/tools/macos/package-app`, in this order. The order is the 
 2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
 3. Sign the bundle, with the same entitlements.
 4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
-5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and write the feed entries. The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
+5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and, for a product with an `updateUrl`, write the feed entries. The macOS product has none, so the app never checks for updates and shows no update item (`app/src/update.rs`, `DisablementReason::MissingConfiguration`). The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
 6. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
 
 What it needs, by name. No private key and no password is in the repository; `port/notes.md`, "Signing", names the identity and its Team ID:

@@ -90,7 +90,7 @@ fn the_page_has_the_focus_until_a_snippet_is_pressed(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_click_on_a_snippet_focuses_it_and_one_on_the_page_takes_the_focus_back(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
-    let blocks = parse(CONTENT);
+    let blocks = parse(&CONTENT);
     let css = blocks.iter().position(|block| matches!(block, Block::Code { .. })).unwrap();
     let bounds = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds_for_item(css + 1).unwrap());
     // Line 3 of an unfocused snippet under the mouse while the page, a 1 line model, is the active editor.
@@ -143,7 +143,7 @@ fn a_heading_link_scrolls_its_heading_20px_below_the_top(cx: &mut TestAppContext
     workbench.update_in(cx, |workbench, window, cx| workbench.open_playground_link("#line-actions", window, cx));
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
-        let blocks = parse(CONTENT);
+        let blocks = parse(&CONTENT);
         let heading = blocks.iter().position(|block| matches!(block, Block::Heading(_, inline) if inline.text == "Line Actions")).unwrap();
         let bounds = workbench.playground.scroll.bounds_for_item(heading + 1).unwrap();
         let top = f32::from(bounds.top() - workbench.playground.scroll.bounds().top());

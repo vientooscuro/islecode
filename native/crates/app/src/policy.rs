@@ -20,8 +20,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{WATCHED_PATH, watch_policy_changes};
 
-/// product.json `darwinBundleIdentifier`.
-pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.rscode";
+pub use config::product::bundle_identifier;
 
 /// `createWatcher(productName, policyDefinitions)`'s first update: the value of every policy the registry
 /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.

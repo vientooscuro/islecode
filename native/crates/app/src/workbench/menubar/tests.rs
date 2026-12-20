@@ -149,15 +149,16 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
     let (menus, key_equivalents) = cx.update(|_, cx| native_menus(&menubar, cx));
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["RSCode", "File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Window", "Help"]);
+    let product = crate::product::name_long();
+    assert_eq!(names, [product, "File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Window", "Help"]);
     let MenuItem::Action { name, .. } = &menus[0].items[0] else { panic!("About first") };
-    assert_eq!(name.as_ref(), "About RSCode");
+    assert_eq!(name.as_ref(), format!("About {product}"));
     let names: Vec<&str> = menus[0].items.iter().filter_map(|item| match item {
         MenuItem::Action { name, .. } => Some(name.as_ref()),
         _ => None,
     }).collect();
-    assert!(names.contains(&"Hide RSCode") && names.contains(&"Quit RSCode"), "{names:?}");
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "RSCode", "the empty window's title");
+    assert!(names.contains(&format!("Hide {product}").as_str()) && names.contains(&format!("Quit {product}").as_str()), "{names:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), product, "the empty window's title");
     let MenuItem::Submenu(preferences) = &menus[0].items[2] else { panic!("Preferences after a separator") };
     let themes = preferences.items.iter().find_map(|item| match item {
         MenuItem::Submenu(menu) if menu.name.as_ref() == "Themes" => Some(menu),
@@ -341,8 +342,11 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
         reference_lines(&reference["menus"][title]["items"], 1, &registered, &mut expected);
     }
     // Show Release Notes needs product.json `releaseNotesUrl`, which the reference has not.
-    let release_notes = port.iter().position(|line| line == "  Show Release Notes [update.showCurrentReleaseNotes]").expect("in the Help menu");
-    port.remove(release_notes);
+    let release_notes = port.iter().position(|line| line == "  Show Release Notes [update.showCurrentReleaseNotes]");
+    assert_eq!(release_notes.is_some(), crate::product::release_notes_url().is_some(), "in the Help menu of a product with the URL");
+    if let Some(index) = release_notes {
+        port.remove(index);
+    }
     assert_eq!(port.join("\n"), expected.join("\n"));
     let labels = |id: &str| reference["keybindings"][id].as_str().map(str::to_string);
     for (id, chords) in &menubar.keybindings {
