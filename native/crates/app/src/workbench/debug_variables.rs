@@ -14,6 +14,8 @@ use super::input_box_view::{InputId, InputLook, InputView};
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
 
+pub(super) const VARIABLE_TOOLS: &str = "isle-variable-tools";
+
 pub(super) struct Variables {
     pub filter: InputBox,
     pub filter_view: InputView,
@@ -151,6 +153,41 @@ impl Workbench {
             });
             variables.orders.insert(*reference, Order { branches: branches(None), split });
         }
+        if !query.is_empty() && self.xcode_split() {
+            // Enter uses the list focus, Copy Value the selection. They can differ after a right click.
+            let hidden = |key: &str| key.strip_prefix("scope/").is_some_and(|path| !self.projected_path_visible(session, key, path, None));
+            let focus_hidden = self.debug_view.focused_row.as_deref().is_some_and(hidden);
+            let selection_hidden = if self.debug_view.selected == self.debug_view.focused_row {
+                focus_hidden
+            } else {
+                self.debug_view.selected.as_deref().is_some_and(hidden)
+            };
+            if focus_hidden {
+                self.debug_view.focused_row = None;
+            }
+            if selection_hidden {
+                self.debug_view.selected = None;
+            }
+        }
+    }
+
+    /// A projected row can be offscreen. Check its path through the loaded, expanded parents only.
+    /// Adapter names may contain '/', so consume each name before the next path separator.
+    fn projected_path_visible(&self, session: &str, key: &str, path: &str, parent: Option<i64>) -> bool {
+        let visible = |row: &Variable, default: bool| {
+            let Some(suffix) = path.strip_prefix(row.name.as_str()) else { return false };
+            suffix.is_empty() || suffix.strip_prefix('/').is_some_and(|tail| {
+                row.has_children() && self.row_expanded(&key[..key.len() - suffix.len()], default)
+                    && self.projected_path_visible(session, key, tail, Some(row.variables_reference))
+            })
+        };
+        let Some(reference) = parent else {
+            let first = self.debug.scopes.iter().position(|scope| !scope.expensive);
+            return self.debug.scopes.iter().enumerate().any(|(i, scope)| visible(scope, self.debug_view.expand_first_scope && first == Some(i)));
+        };
+        let Some(rows) = self.debug.children.get(&(session.to_owned(), reference)) else { return false };
+        let Some(projection) = self.debug_view.variables.orders.get(&reference).and_then(|order| order.split.as_ref()) else { return false };
+        projection.indices.iter().any(|&index| rows.get(index).is_some_and(|row| visible(row, false)))
     }
 
     /// Restore the expanded paths from variablesView.ts and watchExpressionsView.ts. References
@@ -450,6 +487,7 @@ impl Workbench {
 
     pub(super) fn variable_tree_item(&self, row: gpui::Stateful<Div>, key: &str, variable: &Variable, depth: usize, expanded: Option<bool>) -> gpui::Stateful<Div> {
         row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable))
+            .when(self.debug_view.focused_row.as_deref() == Some(key), |row| row.aria_active_descendant())
             .when_some(expanded, |row, expanded| row.aria_expanded(expanded))
     }
 
@@ -468,12 +506,11 @@ impl Workbench {
     }
 
     fn locals_header(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        const BAR: &str = "isle-variable-tools";
         let state = &self.debug_view.variables;
         let muted = self.foreground_or("descriptionForeground");
         let active = self.foreground_or("textLink.foreground");
         let hover = self.color("toolbar.hoverBackground");
-        let mut header = self.action_bar(BAR, false, div(), cx).h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(8.))
+        let mut header = self.action_bar(VARIABLE_TOOLS, false, div(), cx).h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(8.))
             .border_b_1().border_color(self.color("editorWidget.border"));
         let mut tabs = div().id("isle-variable-tabs").role(Role::TabList).aria_label("Debug Variables")
             .flex().flex_none().items_center().rounded(px(7.)).bg(hover).p(px(2.));
@@ -501,7 +538,7 @@ impl Workbench {
                         cx.notify();
                     }
                 }));
-            tabs = tabs.child(self.action_bar_item(BAR, key, tab, cx));
+            tabs = tabs.child(self.action_bar_item(VARIABLE_TOOLS, key, tab, cx));
         }
         header = header.child(tabs).child(div().flex_1());
         for (key, title, symbol, selected) in [
@@ -529,12 +566,12 @@ impl Workbench {
                     }
                     cx.notify();
                 }));
-            header = header.child(self.action_bar_item(BAR, key, toggle, cx));
+            header = header.child(self.action_bar_item(VARIABLE_TOOLS, key, toggle, cx));
         }
         let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx)
             .debug_selector(|| "isle-add-watch".into()).role(Role::Button).aria_label("Add Watch Expression").rounded(px(6.))
             .child(self.hover_target("isle-add-watch", HoverContent::Text("Add Watch Expression".into()), HoverOptions::action_item()));
-        header.child(self.action_bar_item(BAR, "add", add, cx))
+        header.child(self.action_bar_item(VARIABLE_TOOLS, "add", add, cx))
     }
 
     fn variable_filter(&self, window: &Window, cx: &mut Context<Self>) -> Div {

@@ -1101,7 +1101,14 @@ impl Workbench {
         }
         if self.xcode_split() {
             match &editing {
-                Editing::NewWatch | Editing::Watch(_) | Editing::WatchValue(_) => self.debug_view.variables.expressions = true,
+                Editing::NewWatch => {
+                    self.debug_view.variables.expressions = true;
+                    // Materialize the rows at the end now. The handle includes the appended input at layout.
+                    let handle = self.scrollable_handle(WATCH_VIEW);
+                    handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+                    handle.scroll_to_bottom();
+                }
+                Editing::Watch(_) | Editing::WatchValue(_) => self.debug_view.variables.expressions = true,
                 Editing::Variable { watch, .. } => self.debug_view.variables.expressions = *watch,
                 _ => {}
             }
@@ -1446,11 +1453,7 @@ mod tests {
         assert!(cx.debug_bounds("frame/s/9").is_some());
     }
 
-    #[gpui::test]
-    fn xcode_paused_console_pairs_locals_with_lldb_and_restores_the_sidebar_on_close(cx: &mut TestAppContext) {
-        use super::super::islands::tests::{Folder, click, window};
-        let folder = Folder::new("lldb-locals");
-        let (workbench, cx) = window(&folder, "islands", cx);
+    fn open_xcode_locals(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) {
         workbench.update_in(cx, |workbench, window, cx| {
             let mut session = Session::new("s".into(), 1, json!({"name": "App", "request": "attach", "type": "lldb-dap"}), json!({"type": "rscode-xcode"}), None, json!({}));
             session.initialized = true;
@@ -1468,6 +1471,78 @@ mod tests {
             cx.notify();
         });
         cx.update(|window, cx| drop(window.draw(cx)));
+    }
+
+    #[gpui::test]
+    fn xcode_variables_filter_discards_hidden_keyboard_targets_only(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, run, window};
+        let folder = Folder::new("lldb-filter-focus");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
+        click("scope/Locals/counter", cx);
+        workbench.update(cx, |wb, cx| wb.edit_variable_filter(|input| input.set_value("hello".into()), cx));
+        cx.run_until_parked();
+        click("isle-watches", cx);
+        click("isle-locals", cx);
+        run(&workbench, "debug.setVariable", cx);
+        workbench.read_with(cx, |wb, _| {
+            assert!(wb.debug_view.editing.is_none(), "Enter must not edit the filtered-out counter");
+            assert!(wb.debug_view.selected.is_none(), "Copy Value must not target the filtered-out counter");
+            assert!(wb.debug_view.focused_row.is_none());
+        });
+        click("scope/Locals/app/message", cx);
+        workbench.update(cx, |wb, cx| {
+            let key = "scope/Locals/app/message";
+            wb.edit_variable_filter(|input| input.set_value("message".into()), cx);
+            assert_eq!(wb.debug_view.selected.as_deref(), Some(key));
+            assert_eq!(wb.debug_view.focused_row.as_deref(), Some(key));
+            wb.debug_view.expanded.remove("scope/Locals/app");
+            wb.debug_view.focused_row = Some("watch/w".into());
+            wb.index_variables();
+            assert!(wb.debug_view.selected.is_none(), "the matching child is inside a collapsed parent");
+            assert_eq!(wb.debug_view.focused_row.as_deref(), Some("watch/w"));
+        });
+    }
+
+    #[gpui::test]
+    fn xcode_variables_f6_and_context_follow_the_split_panel(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, run, window};
+        use super::super::part_navigation::FocusPart;
+        let folder = Folder::new("lldb-split-focus");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        cx.simulate_accessibility_activation();
+        open_xcode_locals(&workbench, cx);
+        let in_panel = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |wb, window, cx| {
+            assert_eq!(wb.focused_part(window, cx), Some(FocusPart::Panel));
+            let context = wb.key_context(window);
+            assert_eq!(context.get("panelFocus"), Some(&json!(true)));
+            assert_ne!(context.get("sideBarFocus"), Some(&json!(true)));
+        });
+        click("scope/Locals/counter", cx);
+        in_panel(cx);
+        click("isle-variable-filter", cx);
+        in_panel(cx);
+        click("isle-watches", cx);
+        in_panel(cx);
+        click("isle-add-watch", cx);
+        in_panel(cx);
+        cx.simulate_keystrokes("escape");
+        workbench.update_in(cx, |wb, window, cx| assert!(wb.focus_action_bar("isle-variable-tools", window, cx)));
+        in_panel(cx);
+        run(&workbench, "workbench.action.focusNextPart", cx);
+        workbench.update_in(cx, |wb, window, cx| assert_eq!(wb.focused_part(window, cx), Some(FocusPart::StatusBar)));
+        workbench.update(cx, |wb, cx| wb.close_debug_console(cx));
+        cx.run_until_parked();
+        click("scope/Locals/counter", cx);
+        workbench.update_in(cx, |wb, window, cx| assert_eq!(wb.focused_part(window, cx), Some(FocusPart::SideBar)));
+    }
+
+    #[gpui::test]
+    fn xcode_paused_console_pairs_locals_with_lldb_and_restores_the_sidebar_on_close(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, window};
+        let folder = Folder::new("lldb-locals");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
         let variables = cx.debug_bounds("isle-debug-locals").expect("the split variables pane");
         let console = cx.debug_bounds("isle-debug-lldb").expect("the LLDB console");
         assert!(variables.right() <= console.left());
@@ -1579,6 +1654,10 @@ mod tests {
         assert!(cx.debug_bounds("watch/rows/[0]/value").is_some());
         assert!(cx.debug_bounds("watch/rows/[1999]").is_none());
         assert!(cx.debug_bounds("isle-debug-empty").is_none());
+        click("isle-add-watch", cx);
+        let input = cx.debug_bounds("watch/new").expect("the new expression input");
+        let tree = workbench.read_with(cx, |wb, _| wb.scrollable_handle(WATCH_VIEW).bounds());
+        assert!(tree.top() <= input.top() && input.bottom() <= tree.bottom(), "{input:?} outside {tree:?}");
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
