@@ -175,6 +175,7 @@ const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.
 const SPECIAL = new Set([
 	'dataMode', 'usesAttributedText', 'modalInPopover', 'placeholderIntrinsicWidth', 'placeholderIntrinsicHeight', 'verifyAmbiguity',
 	'contentStretch', 'simulatedAppContext', 'keyboardType', 'interfaceStyle', 'simulatedDestinationMetrics', 'freeformSize',
+	'visibleAtLaunch', 'resizesToFullScreen',
 ]);
 const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !SPECIAL.has(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
@@ -314,6 +315,11 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	}
 	if (tag === 'splitViewController') sections[0] = { ...sections[0], fields: [...splitFields(doc, entry), ...sections[0].fields] };
 	const metricsOwner = doc.supported && (doc.kind === 'xib' ? !entry.parent && doc.topLevel.includes(entry) : entry.scene?.controller === entry);
+	if (tag === 'window') {
+		const window = sections[0];
+		sections[0] = { ...window, fields: window.fields.filter(field => doc.kind === 'xib' && metricsOwner &&
+			[undefined, 'YES', 'NO'].includes(attr(entry.el, field.attr)) && !byKey(entry.el, field.attr)) };
+	}
 	const view = entry.kind === 'view' && cls?.sections.includes(classOf('view').sections[0]);
 	if (view && doc.supported) {
 		const context = appContext(entry.el);

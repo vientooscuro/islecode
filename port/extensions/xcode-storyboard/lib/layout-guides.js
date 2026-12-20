@@ -7,7 +7,7 @@ const { ibNumber } = require('./format');
 const { idFactory, insertSpec } = require('./scenes');
 
 const { attr, elements } = xml;
-const HOSTS = new Set(['view', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionViewCellContentView', 'collectionReusableView']);
+const HOSTS = new Set(['view', 'window', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionViewCellContentView', 'collectionReusableView']);
 const VIEWS = new Set([...HOSTS, ...VIEW_KINDS]);
 const SCROLL = new Set(['scrollView', 'textView', 'collectionView', 'tableView']);
 const SAFE = ['safeArea'];

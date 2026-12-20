@@ -39,6 +39,7 @@ function simulatedBars(el) {
 }
 
 function simulatedBarSection(doc, entry) {
+	if (entry.tag === 'window') return;
 	if (entry.kind === 'controller' && !SIMULATED_CONTROLLERS.includes(entry.tag)) return;
 	const fields = [];
 	for (const [name, { label, tags }] of Object.entries(METRICS)) {

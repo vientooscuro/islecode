@@ -713,7 +713,8 @@ function editsFor(doc, entry, field, coerced) {
 		if (byKey(holder, field.childText)) throw new Error('This text contains other objects.');
 		return addChild(doc, holder, { name: 'string', attrs: [['key', field.childText]], text: coerced });
 	}
-	const clear = field.omitDefault && coerced === field.def || !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
+	const clear = field.omitDefault && (field.type === 'bool' ? coerced === 'YES' : coerced) === field.def ||
+		!field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
 	if (field.imageEdit || (imageField(field) && !field.additional && field.type === 'string')) {
 		const pair = pairedIndicator(doc, holder, field, coerced);
 		if (pair) return pair;
