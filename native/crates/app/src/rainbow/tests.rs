@@ -62,17 +62,54 @@ fn check(language: &str, cases: &[(&str, &str)]) {
     }
 }
 
+/// The channels of a color, 0 to 255.
+fn channels(color: Hsla) -> [u8; 3] {
+    let color = Rgba::from(color);
+    [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8)
+}
+
 #[test]
-fn the_spectrum_has_four_blended_colors_between_its_stops() {
-    let spectrum = spectrum();
-    assert_eq!(spectrum.len(), 21);
-    for (index, stop) in STOPS.iter().enumerate() {
-        assert_eq!(spectrum.color(5 * index as u8), Some(Hsla::from(Rgba::try_from(*stop).unwrap())));
-    }
-    let first = Rgba::from(spectrum.color(1).unwrap());
-    let expected = Rgba::try_from("#689458").unwrap();
-    assert!((first.r - expected.r).abs() < 0.01 && (first.g - expected.g).abs() < 0.01 && (first.b - expected.b).abs() < 0.01, "a fifth of the way to the second stop: {first:?}");
-    assert_eq!(spectrum.color(21), None);
+fn the_default_spectrum_is_the_one_of_the_settings_page() {
+    let expected: [u32; 21] = [
+        0x529D52, 0x689458, 0x8E5C1D, 0x9F824E, 0xA8796A, 0xBE7070, 0xA47171, 0xA16964, 0x797135, 0x2D766D, 0x3D7676, //
+        0x3D876C, 0x5BA944, 0x9C9867, 0xA49271, 0xBE9970, 0xB78B72, 0xB17D75, 0xAA6E77, 0xA4607A, 0x9D527C,
+    ];
+    assert_eq!(spectrum().0.iter().map(|color| channels(*color)).collect::<Vec<_>>(), expected.map(|color| [(color >> 16) as u8, (color >> 8) as u8, color as u8]));
+}
+
+#[test]
+fn the_default_stops_are_those_of_the_extension() {
+    let manifest: serde_json::Value = serde_json::from_str(include_str!("../../../../../port/extensions/islands/package.json")).unwrap();
+    let colors = &manifest["contributes"]["configuration"]["properties"]["rscode.semanticHighlighting.colors"]["default"];
+    assert_eq!(*colors, serde_json::json!(STOPS));
+    assert_eq!(STOPS.map(|hex| Rgba::try_from(hex).unwrap()), DEFAULT_STOPS.map(rgb));
+}
+
+#[test]
+fn every_default_color_is_readable_on_the_editor_background() {
+    let luminance = |color: [u8; 3]| {
+        let linear = |channel: u8| match channel as f64 / 255. {
+            value if value <= 0.04045 => value / 12.92,
+            value => ((value + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2])
+    };
+    let background = luminance([0x19, 0x1A, 0x1C]);
+    let contrast = |color: &Hsla| (luminance(channels(*color)) + 0.05) / (background + 0.05);
+    let lowest = spectrum().0.iter().map(contrast).fold(f64::INFINITY, f64::min);
+    assert!(lowest >= 3., "{lowest}");
+}
+
+#[test]
+fn other_stops_have_four_linear_blends_between_them() {
+    let custom = Spectrum::new(&[rgb(0x000000), rgb(0xFF0000), rgb(0xFF00FF)]);
+    let expected = [[0, 0, 0], [51, 0, 0], [102, 0, 0], [153, 0, 0], [204, 0, 0], [255, 0, 0], [255, 0, 51], [255, 0, 102], [255, 0, 153], [255, 0, 204], [255, 0, 255]];
+    assert_eq!(custom.0.iter().map(|color| channels(*color)).collect::<Vec<_>>(), expected);
+    // One other stop and none of the sampled colors is used.
+    let mut stops = DEFAULT_STOPS.map(rgb);
+    stops[4] = rgb(0x9D527D);
+    assert_eq!(channels(Spectrum::new(&stops).0[2]), [0x7D, 0x8B, 0x5E]);
+    assert_eq!(custom.color(11), None);
     assert_eq!(Spectrum::new(&[]).len(), 0);
 }
 

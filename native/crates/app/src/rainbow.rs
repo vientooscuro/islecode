@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gpui::{Hsla, Rgba};
+use gpui::{Hsla, Rgba, rgb};
 use treesitter::tree_sitter::Point;
 use treesitter::{TextBuffer, TextRange, TextSource, TreeSitterTree};
 
@@ -24,6 +24,11 @@ use scopes::{Resolved, Scopes};
 
 /// RainbowHighlighter.java `RAINBOW_COLORS_BETWEEN`.
 const COLORS_BETWEEN: usize = 4;
+
+/// The default of `rscode.semanticHighlighting.colors`.
+const DEFAULT_STOPS: [u32; 5] = [0x529D52, 0xBE7070, 0x3D7676, 0xBE9970, 0x9D527C];
+/// Sampled from IntelliJ's settings page: it moves these blends of the default stops away from gray by no rule that fits them all.
+const DEFAULT_ADJUSTED: [(usize, u32); 8] = [(2, 0x8E5C1D), (3, 0x9F824E), (7, 0xA16964), (8, 0x797135), (9, 0x2D766D), (11, 0x3D876C), (12, 0x5BA944), (13, 0x9C9867)];
 
 /// The colors names are given, in the order of IntelliJ's settings page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,7 +43,13 @@ impl Spectrum {
             let (from, to) = (pair[0], pair[1]);
             (0..=COLORS_BETWEEN).map(move |step| Rgba { r: blend(from.r, to.r, step), g: blend(from.g, to.g, step), b: blend(from.b, to.b, step), a: blend(from.a, to.a, step) })
         };
-        Spectrum(stops.windows(2).flat_map(segment).chain([last]).map(Hsla::from).take(u8::MAX as usize).collect())
+        let mut colors: Vec<Hsla> = stops.windows(2).flat_map(segment).chain([last]).map(Hsla::from).take(u8::MAX as usize).collect();
+        if stops == DEFAULT_STOPS.map(rgb) {
+            for (index, color) in DEFAULT_ADJUSTED {
+                colors[index] = rgb(color).into();
+            }
+        }
+        Spectrum(colors)
     }
 
     pub fn len(&self) -> usize {
