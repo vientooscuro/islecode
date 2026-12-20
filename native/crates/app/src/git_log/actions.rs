@@ -232,7 +232,7 @@ impl Repository {
     }
 
     /// The steps a replay of the commits goes through: each from its parent, or back to it.
-    fn replayed(&self, ids: &[Oid], back: bool) -> Result<Vec<(Oid, Oid)>, GitError> {
+    pub(super) fn replayed(&self, ids: &[Oid], back: bool) -> Result<Vec<(Oid, Oid)>, GitError> {
         let root = self.empty_tree()?;
         let steps = commits(self, ids)?.into_iter().map(|commit| (commit.parents.first().copied().unwrap_or(root), commit.id));
         Ok(steps.map(|(parent, id)| if back { (id, parent) } else { (parent, id) }).collect())
@@ -295,6 +295,9 @@ impl Repository {
     }
 
     pub fn proceed_losing(&self, operation: Operation, how: Continuation, agreed: &Losses) -> Result<Outcome, GitError> {
+        if how != Continuation::Abort {
+            self.require_remaining_safe(operation, how)?;
+        }
         let settings = match how {
             Continuation::Continue => self.keep_whole_message(operation)?,
             _ => {
@@ -355,8 +358,10 @@ impl Repository {
             // What was staged since would leave the index.
             ResetMode::Mixed if !self.query(["diff", "--cached", "--name-only"])?.is_empty() => return Err(failed("There are staged changes, so the action cannot be undone.")),
             ResetMode::Mixed => {}
-            // `--keep` refuses where it would lose a local change.
-            ResetMode::Hard | ResetMode::Keep => self.require_untouched("The undo", &[(point.new, point.old)])?,
+            ResetMode::Hard | ResetMode::Keep => {
+                self.require_nothing_only_staged("The undo")?;
+                self.require_untouched("The undo", &[(point.new, point.old)])?;
+            }
         }
         self.change_to(point.old, ["reset", point.reset.option(), &point.old.to_string()])
     }
@@ -432,7 +437,7 @@ impl Repository {
         let ids: Vec<Oid> = picks.iter().map(|(_, id)| *id).collect();
         // A file that one commit adds and a later one takes out of git is written again on the way.
         let mut trees = self.replayed(&ids, false)?;
-        trees.extend(self.tried_out(base.unwrap_or(root), &trees));
+        trees.extend(self.tried_out(base.unwrap_or(root), &trees)?);
         trees.extend(base.map(|base| (old, base)));
         self.require_untouched("Rewriting the history", &trees)?;
         let directory = self.git_dir.join(TODO);
@@ -594,8 +599,8 @@ impl Repository {
         if mode == ResetMode::Hard {
             self.require_clean("A hard reset")?;
         }
-        if mode == ResetMode::Mixed {
-            self.require_nothing_only_staged("A mixed reset")?;
+        if matches!(mode, ResetMode::Mixed | ResetMode::Keep) {
+            self.require_nothing_only_staged("The reset")?;
         }
         if matches!(mode, ResetMode::Hard | ResetMode::Keep) {
             self.require_untouched("The reset", &[(old, to)])?;
@@ -637,7 +642,7 @@ impl Repository {
         self.require_idle()?;
         self.require_no_merges(ids, "Cherry-Pick")?;
         let mut trees = self.replayed(&ids.iter().rev().copied().collect::<Vec<_>>(), false)?;
-        trees.extend(self.tried_out(self.head()?, &trees));
+        trees.extend(self.tried_out(self.head()?, &trees)?);
         self.require_untouched("The cherry-pick", &trees)?;
         let command = ["cherry-pick".to_owned()].into_iter().chain(ids.iter().rev().map(Oid::to_string));
         self.run_stoppable(GitCommand::new(command), None)
@@ -648,7 +653,7 @@ impl Repository {
         self.require_idle()?;
         self.require_no_merges(ids, "Revert")?;
         let mut trees = self.replayed(ids, true)?;
-        trees.extend(self.tried_out(self.head()?, &trees));
+        trees.extend(self.tried_out(self.head()?, &trees)?);
         self.require_untouched("The revert", &trees)?;
         let command = ["revert", "--no-edit"].map(str::to_owned).into_iter().chain(ids.iter().map(Oid::to_string));
         self.run_stoppable(GitCommand::new(command), None)
@@ -742,21 +747,20 @@ impl Repository {
         self.require_idle()?;
         let old = self.head()?;
         let other = Refs::load(self)?.get(name).map(|reference| reference.id).ok_or_else(|| failed(format!("{} no longer exists.", short_name(name))))?;
-        // The result also has what followed a renamed folder; without it, what the other side did.
-        let trees = self.merged_commits(old, other).map_or_else(|| self.merged(old, other), |(tree, _)| vec![(old, tree)]);
-        self.require_untouched("The merge", &trees)?;
+        let tree = if self.is_ancestor(old, other) {
+            other
+        } else if self.is_ancestor(other, old) {
+            old
+        } else {
+            self.merged_commits(old, other).ok_or_else(|| failed("Cannot check for files moved by the merge. This needs git merge-tree --write-tree (Git 2.38 or newer)."))?.0
+        };
+        self.require_untouched("The merge", &[(old, tree)])?;
         let command = ["-c", "merge.autoStash=false", "merge", "--no-overwrite-ignore", "--no-edit", "--commit", "--no-squash", name];
         let outcome = self.run_stoppable(GitCommand::new(command), Some((self.head_branch(), old)))?;
         match matches!(outcome, Outcome::Stopped(_)) || self.is_ancestor(other, self.head()?) {
             true => Ok(outcome),
             false => Err(failed(format!("Git ended without merging {}.", short_name(name)))),
         }
-    }
-
-    /// The steps of a merge: what the other side did since the two parted.
-    fn merged(&self, own: Oid, other: Oid) -> Vec<(Oid, Oid)> {
-        let base = self.query(["merge-base", &own.to_string(), &other.to_string()]).ok().and_then(|id| Oid::parse(&id));
-        vec![(base.unwrap_or(own), other)]
     }
 
     /// Why the current branch cannot move onto another: a rebase rewrites the commits the other does not have.
@@ -769,7 +773,7 @@ impl Repository {
         }
         let output = self.text(GitCommand::query(["rev-list", "--reverse", "--topo-order", "--stdin"]).input(format!("{branch}\n^{onto}\n")))?;
         let mut steps = self.replayed(&output.lines().filter_map(Oid::parse).collect::<Vec<_>>(), false)?;
-        steps.extend(self.tried_out(onto, &steps));
+        steps.extend(self.tried_out(onto, &steps)?);
         steps.extend(self.moved_to(branch));
         steps.push((branch, onto));
         self.require_untouched("The rebase", &steps)?;
@@ -816,13 +820,13 @@ impl Repository {
         self.change(["fetch", "--", remote])?;
         let refs = Refs::load(self)?;
         let (Some(head), Some(target)) = (refs.head, refs.get(&upstream).map(|reference| reference.id)) else { return Err(failed(format!("{} no longer exists.", short_name(&upstream)))) };
-        if !self.is_ancestor(head, target) && !self.is_ancestor(target, head) {
-            return Ok(Update::Diverged { upstream });
-        }
-        self.require_untouched("The update", &self.merged(head, target))?;
         if self.is_ancestor(target, head) {
             return Ok(Update::Done);
         }
+        if !self.is_ancestor(head, target) {
+            return Ok(Update::Diverged { upstream });
+        }
+        self.require_untouched("The update", &[(head, target)])?;
         self.change_to(target, ["merge", "--no-overwrite-ignore", "--ff-only", &upstream]).map(|()| Update::Done)
     }
 

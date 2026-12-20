@@ -56,7 +56,55 @@ fn every_changed_file_is_named_after_a_rename() {
     test.git(&["mv", "a", "b"]);
     test.write("other.txt", "2");
     let files = test.open().uncommitted().unwrap();
-    assert!(files.contains(&"other.txt".to_owned()) && files.contains(&"b".to_owned()), "{files:?}");
+    assert_eq!(files, ["a", "b", "other.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_not_a_directory_on_unix() {
+    let (test, _) = line("backslash");
+    let tip = test.commit(r"one\two", "tracked", "backslash");
+    std::fs::remove_file(test.root.join(r"one\two")).unwrap();
+    test.write(r"one\two/local", "mine");
+    let repository = test.open();
+    let files = repository.uncommitted().unwrap();
+    refused(repository.reset_discarding(tip, &files, false), r"one\two/local");
+    assert_eq!((test.read(r"one\two/local").as_str(), test.head()), ("mine", tip));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_nested_checkout_does_not_replace_a_link_to_a_directory() {
+    let test = TestRepository::new("link in parent");
+    let base = test.commit("file", "a", "base");
+    let tip = test.commit("new/deep/leaf", "b", "inside");
+    test.git(&["reset", "--hard", &base.to_string()]);
+    let outside = test.sibling("outside");
+    std::fs::create_dir_all(outside.join("deep")).unwrap();
+    let link = test.root.join("new");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    refused(test.open().reset(tip, ResetMode::Hard), "new");
+    assert_eq!(std::fs::read_link(link).unwrap(), outside);
+    assert_eq!(test.head(), base);
+    assert!(!outside.join("deep/leaf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_cannot_be_displayed_is_not_replaced_by_a_different_name() {
+    let (test, _) = line("raw name");
+    let tip = test.head();
+    let repository = test.open();
+    // A raw name can be staged even on a file system that rejects it.
+    let blob = test.git(&["rev-parse", "HEAD:one"]);
+    let mut info = format!("100644 {blob}\traw-").into_bytes();
+    info.extend([0xff, 0]);
+    repository.run(GitCommand::new(["update-index", "-z", "--index-info"]).input(info)).unwrap();
+    let before = repository.run(GitCommand::query(["ls-files", "--stage", "-z"])).unwrap();
+    let reset = repository.uncommitted().and_then(|files| repository.reset_discarding(tip, &files, false));
+    refused(reset.map(drop), "UTF-8");
+    assert_eq!(repository.run(GitCommand::query(["ls-files", "--stage", "-z"])).unwrap(), before);
+    assert_eq!(test.head(), tip);
 }
 
 /// `below`, then two commits of one file, then one of its own; without the first the second does not apply.
@@ -112,6 +160,20 @@ fn no_branch_moves_while_an_operation_waits() {
     refused(repository.reset_discarding(main, &[], false).map(drop), "in progress");
     assert_eq!((test.git(&["rev-parse", "MERGE_HEAD"]), test.head()), (merge_head, main));
     assert_eq!(test.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+    proceed(&repository, Operation::Merge, Continuation::Abort).unwrap();
+    for operation in [Operation::CherryPick, Operation::Rebase] {
+        match operation {
+            Operation::CherryPick => repository.cherry_pick(&[side]).unwrap(),
+            _ => repository.rebase_onto("refs/heads/side").unwrap(),
+        };
+        test.git(&["checkout", "--ours", "--", "file"]);
+        test.git(&["add", "file"]);
+        let at = test.head();
+        refused(repository.check_out("refs/heads/other", &[]), "in progress");
+        refused(repository.create_branch("new", main, true, &[]), "in progress");
+        assert_eq!((test.head(), repository.stopped().unwrap().unwrap().operation), (at, operation));
+        proceed(&repository, operation, Continuation::Abort).unwrap();
+    }
 }
 
 #[test]
@@ -275,6 +337,56 @@ fn a_file_marked_unchanged_keeps_its_content() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_marked_path_keeps_a_changed_type_or_executable_bit() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let (test, main, side) = conflicting("hidden type");
+        test.git(&["config", "core.filemode", "true"]);
+        test.git(&["update-index", flag, "file"]);
+        let path = test.root.join("file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let repository = test.open();
+        refused(repository.reset(side, ResetMode::Hard), "marked as unchanged: file");
+        assert_ne!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o100, 0);
+        std::fs::remove_file(&path).unwrap();
+        symlink("missing", &path).unwrap();
+        refused(repository.reset(side, ResetMode::Hard), "marked as unchanged: file");
+        assert_eq!(std::fs::read_link(&path).unwrap(), std::path::Path::new("missing"));
+        assert_eq!(test.head(), main);
+    }
+}
+
+#[test]
+fn resuming_a_pick_rechecks_ignored_files_created_while_stopped() {
+    let test = TestRepository::new("resume rename");
+    test.git(&["config", "merge.directoryRenames", "true"]);
+    test.commit(".gitignore", "new/local\n", "ignore");
+    test.commit("old/a", "a\na\na\n", "a");
+    test.commit("file", "base", "base");
+    test.git(&["checkout", "-q", "-b", "side"]);
+    let first = test.commit("file", "side", "conflict");
+    let next = test.commit("old/local", "theirs", "add");
+    test.git(&["checkout", "-q", "main"]);
+    test.git(&["mv", "old", "new"]);
+    let main = test.commit("file", "main", "rename");
+    let repository = test.open();
+    assert!(matches!(repository.cherry_pick(&[next, first]).unwrap(), Outcome::Stopped(_)));
+    test.write("file", "both");
+    test.git(&["add", "file"]);
+    test.write("new/local", "mine");
+    for how in [Continuation::Continue, Continuation::Skip] {
+        refused(proceed(&repository, Operation::CherryPick, how), "new/local");
+        assert_eq!((test.read("new/local").as_str(), test.head()), ("mine", main));
+        assert_eq!(test.git(&["show", ":file"]), "both");
+        assert_eq!(repository.stopped().unwrap().unwrap().operation, Operation::CherryPick);
+    }
+    std::fs::remove_file(test.root.join("new/local")).unwrap();
+    proceed(&repository, Operation::CherryPick, Continuation::Continue).unwrap();
+    assert_eq!(test.read("new/local"), "theirs");
+}
+
 #[test]
 fn a_stash_or_head_does_not_count_as_a_branch() {
     let (test, ids) = line("only in");
@@ -305,6 +417,53 @@ fn a_merge_into_a_renamed_folder_keeps_the_ignored_file_there() {
     test.write("new/local", "mine");
     refused(test.open().merge("refs/heads/side").map(drop), "new/local");
     assert_eq!((test.read("new/local").as_str(), test.head()), ("mine", tip));
+    #[cfg(unix)]
+    {
+        refused(without_merge_tree(&test).merge("refs/heads/side").map(drop), "merge-tree");
+        assert_eq!((test.read("new/local").as_str(), test.head()), ("mine", tip));
+    }
+}
+
+#[cfg(unix)]
+fn without_merge_tree(test: &TestRepository) -> Repository {
+    use std::os::unix::fs::PermissionsExt;
+    let program = test.sibling("old git");
+    std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = merge-tree ]; then exit 129; fi\nexec git \"$@\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Repository::open(GitRunner::new(program.to_string_lossy(), &test.root, Arc::default())).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_git_can_squash_neighbors_but_explains_when_it_needs_merge_tree() {
+    let (test, ids) = line("old git");
+    let repository = without_merge_tree(&test);
+    refused(repository.squash(&[ids[3], ids[1]], Some("joined")).map(drop), "2.38");
+    assert_eq!(test.head(), ids[3]);
+    assert!(test.git(&["status", "--porcelain"]).is_empty());
+    repository.squash(&[ids[3], ids[2]], Some("joined")).unwrap();
+    assert_eq!(test.subjects(), ["joined", "two", "one"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn replay_without_a_preview_protects_files_outside_the_index() {
+    let test = TestRepository::new("older replay");
+    test.git(&["config", "merge.directoryRenames", "true"]);
+    test.commit(".gitignore", "new/local\n", "ignore");
+    test.commit("old/a", "a\na\na\n", "a");
+    test.git(&["checkout", "-q", "-b", "side"]);
+    let pick = test.commit("old/local", "theirs", "add");
+    test.git(&["checkout", "-q", "main"]);
+    test.git(&["mv", "old", "new"]);
+    let main = test.commit_staged("rename");
+    test.write("new/local", "mine");
+    let repository = without_merge_tree(&test);
+    refused(repository.cherry_pick(&[pick]), "merge-tree");
+    assert_eq!((test.read("new/local").as_str(), test.head()), ("mine", main));
+    std::fs::remove_file(test.root.join("new/local")).unwrap();
+    repository.cherry_pick(&[pick]).unwrap();
+    assert_eq!(test.read("new/local"), "theirs");
 }
 
 #[test]
@@ -337,7 +496,37 @@ fn a_mixed_reset_keeps_a_staged_version_that_only_the_index_has() {
     test.write("one", "staged");
     test.git(&["add", "one"]);
     test.write("one", "on disk");
-    refused(test.open().reset(ids[2], ResetMode::Mixed).map(drop), "one");
+    for mode in [ResetMode::Mixed, ResetMode::Keep] {
+        refused(test.open().reset(ids[2], mode).map(drop), "one");
+        assert_eq!((test.git(&["show", ":one"]).as_str(), test.head()), ("staged", ids[3]));
+        assert_eq!(test.read("one"), "on disk");
+    }
+}
+
+#[test]
+fn undo_keeps_unrelated_staged_work_after_a_reset() {
+    let (test, ids) = line("undo staged");
+    let repository = test.open();
+    let point = undo_of(repository.reset(ids[2], ResetMode::Hard).unwrap());
+    test.write("one", "staged");
+    test.git(&["add", "one"]);
+    test.write("one", "on disk");
+    refused(repository.undo(&point), "one");
+    assert_eq!((test.git(&["show", ":one"]).as_str(), test.head()), ("staged", ids[2]));
+    assert_eq!(test.read("one"), "on disk");
+    test.git(&["update-index", "--assume-unchanged", "one"]);
+    refused(repository.undo(&point), "one");
+    assert_eq!(test.git(&["show", ":one"]), "staged");
+}
+
+#[test]
+fn an_absent_sparse_file_can_have_an_index_only_version() {
+    let (test, ids) = line("sparse staged");
+    test.write("one", "staged");
+    test.git(&["add", "one"]);
+    test.git(&["update-index", "--skip-worktree", "one"]);
+    std::fs::remove_file(test.root.join("one")).unwrap();
+    refused(test.open().reset(ids[2], ResetMode::Mixed), "one");
     assert_eq!((test.git(&["show", ":one"]).as_str(), test.head()), ("staged", ids[3]));
 }
 

@@ -37,8 +37,9 @@ struct Changed {
     path: String,
 }
 
-fn names(output: &[u8]) -> Vec<String> {
-    output.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(|name| String::from_utf8_lossy(name).into_owned()).collect()
+fn names(output: &[u8]) -> Result<Vec<String>, GitError> {
+    let text = std::str::from_utf8(output).map_err(|_| failed("A file name is not UTF-8. Git cannot check what would be overwritten here."))?;
+    Ok(text.split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect())
 }
 
 fn pathspec(path: &str) -> String {
@@ -54,7 +55,7 @@ impl Repository {
         // A rename as the two files it is: both places are at stake.
         let output = self.run(GitCommand::query(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames", "--ignore-submodules=none"]))?;
         let parse = |field: String| Some(Changed { index: *field.as_bytes().first()?, file: *field.as_bytes().get(1)?, path: field.get(3..)?.to_owned() });
-        Ok(names(&output).into_iter().filter_map(parse).collect())
+        Ok(names(&output)?.into_iter().filter_map(parse).collect())
     }
 
     /// The tracked files with changes that no commit has, staged or not. A rename counts as both of its names.
@@ -72,7 +73,11 @@ impl Repository {
 
     /// Refuses when the index has versions of files that are neither in HEAD nor on the disk.
     pub fn require_nothing_only_staged(&self, action: &str) -> Result<(), GitError> {
-        let files: Vec<String> = self.changed()?.into_iter().filter(|changed| changed.index != b' ' && changed.file != b' ').map(|changed| changed.path).collect();
+        let (different, staged): (Vec<_>, Vec<_>) = self.changed()?.into_iter().filter(|changed| changed.index != b' ').partition(|changed| changed.file != b' ');
+        let mut files: Vec<String> = different.into_iter().map(|changed| changed.path).collect();
+        if !staged.is_empty() {
+            files.extend(self.hidden_changes(&staged.into_iter().map(|changed| changed.path).collect(), false)?);
+        }
         match files.is_empty() {
             true => Ok(()),
             false => Err(failed(format!("{action} would lose staged versions that differ from the files on disk: {}. Commit them, or unstage them yourself.", listed(&files)))),
@@ -83,15 +88,29 @@ impl Repository {
     pub fn untracked_at<'a>(&self, paths: impl IntoIterator<Item = &'a String>) -> Result<Vec<String>, GitError> {
         let root = &self.git.root;
         let (mut files, mut folders) = (BTreeSet::new(), BTreeSet::new());
+        let mut directories = HashSet::new();
         for path in paths {
-            // Also a file where a folder is needed.
-            let Some((there, metadata)) = Path::new(path).ancestors().filter(|path| !path.as_os_str().is_empty()).find_map(|path| Some((path, root.join(path).symlink_metadata().ok()?))) else { continue };
-            let name = there.to_string_lossy().replace('\\', "/");
-            match metadata.is_dir() {
-                true if name == *path => folders.insert(name),
-                true => false,
-                false => files.insert(name),
-            };
+            // Start at the root: statting a descendant can follow a link that the checkout would replace.
+            // Git uses / on every platform. On Unix a backslash is part of a file name.
+            for end in path.match_indices('/').map(|(end, _)| end).chain([path.len()]) {
+                let name = &path[..end];
+                if !directories.contains(name) {
+                    match root.join(name).symlink_metadata() {
+                        Ok(metadata) if metadata.is_dir() => {
+                            directories.insert(name);
+                        }
+                        Ok(_) => {
+                            files.insert(name.to_owned());
+                            break;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                        Err(error) => return Err(failed(format!("Cannot check {name}: {error}"))),
+                    }
+                }
+                if end == path.len() {
+                    folders.insert(path.clone());
+                }
+            }
         }
         // On a disk that ignores case `.ENV` is the place of `.env`, and a tracked file may be there by another name.
         let ignores_case = self.ignores_case();
@@ -101,12 +120,12 @@ impl Repository {
         for chunk in files.chunks(PATHS) {
             let magic = if ignores_case { ":(top,literal,icase)" } else { ":(top,literal)" };
             let arguments = ["ls-files", "--cached", "-z", "--"].map(str::to_owned).into_iter().chain(chunk.iter().map(|path| format!("{magic}{path}")));
-            let tracked: HashSet<String> = names(&self.run(GitCommand::query(arguments))?).iter().map(|name| folded(name)).collect();
+            let tracked: HashSet<String> = names(&self.run(GitCommand::query(arguments))?)?.iter().map(|name| folded(name)).collect();
             lost.extend(chunk.iter().filter(|path| !tracked.contains(&folded(path))).cloned());
         }
         for chunk in folders.into_iter().collect::<Vec<_>>().chunks(PATHS) {
             let arguments = ["ls-files", "--others", "-z", "--"].map(str::to_owned).into_iter().chain(chunk.iter().map(|path| pathspec(path)));
-            lost.extend(names(&self.run(GitCommand::query(arguments))?));
+            lost.extend(names(&self.run(GitCommand::query(arguments))?)?);
         }
         Ok(lost)
     }
@@ -121,7 +140,7 @@ impl Repository {
         require_none(action, &self.untracked_at(files)?)?;
         for chunk in files.chunks(PATHS) {
             let arguments = ["ls-files", "--stage", "-z", "--"].map(str::to_owned).into_iter().chain(chunk.iter().map(|path| pathspec(path)));
-            let modules: Vec<String> = names(&self.run(GitCommand::query(arguments))?).iter().filter(|entry| entry.starts_with("160000 ")).filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned())).collect();
+            let modules: Vec<String> = names(&self.run(GitCommand::query(arguments))?)?.iter().filter(|entry| entry.starts_with("160000 ")).filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned())).collect();
             if !modules.is_empty() {
                 return Err(failed(format!("{action} does not reach the changes inside submodules: {}. Commit or discard them there first.", listed(&modules))));
             }
@@ -136,7 +155,7 @@ impl Repository {
         let (mut written, mut touched) = (BTreeSet::new(), BTreeSet::new());
         for (from, to) in steps {
             let output = self.run(GitCommand::query(["diff-tree", "-r", "-z", "--name-status", "--no-renames", &from.to_string(), &to.to_string()]))?;
-            for pair in names(&output).chunks_exact(2) {
+            for pair in names(&output)?.chunks_exact(2) {
                 if pair[0] != "D" {
                     written.insert(pair[1].clone());
                 }
@@ -147,7 +166,7 @@ impl Repository {
             return Ok(());
         }
         require_none(action, &self.untracked_at(&written)?)?;
-        let hidden = self.hidden_changes(&touched)?;
+        let hidden = self.hidden_changes(&touched, true)?;
         match hidden.is_empty() {
             true => Ok(()),
             false => Err(failed(format!("{action} would overwrite changes of files that git was told to leave out, marked as unchanged: {}.", listed(&hidden)))),
@@ -156,14 +175,38 @@ impl Repository {
 
     /// Those of the paths that `git update-index` marked as unchanged or skipped although their content differs, which
     /// no status shows.
-    fn hidden_changes(&self, paths: &BTreeSet<String>) -> Result<Vec<String>, GitError> {
-        let marked = names(&self.run(GitCommand::query(["ls-files", "-v", "-z"]))?);
-        let marked = marked.iter().filter(|entry| entry.starts_with(|tag: char| tag.is_ascii_lowercase() || tag == 'S')).filter_map(|entry| entry.get(2..)).filter(|path| paths.contains(*path));
+    fn hidden_changes(&self, paths: &BTreeSet<String>, allow_sparse_absence: bool) -> Result<Vec<String>, GitError> {
+        let entries = self.run(GitCommand::query(["ls-files", "-v", "--stage", "-z"]))?;
         let mut hidden = Vec::new();
-        for path in marked.filter(|path| self.git.root.join(path).is_file()) {
-            let staged = self.query(["ls-files", "--stage", "--", &pathspec(path)])?;
-            let on_disk = self.query(["hash-object", "--", path])?;
-            if staged.split(' ').nth(1) != Some(on_disk.as_str()) {
+        for entry in entries.split(|byte| *byte == 0) {
+            let Some(tag) = entry.first().filter(|tag| tag.is_ascii_lowercase() || **tag == b'S') else { continue };
+            let Some((info, path)) = std::str::from_utf8(entry).ok().and_then(|entry| entry.split_once('\t')) else { continue };
+            if !paths.contains(path) {
+                continue;
+            }
+            let mut fields = info.split(' ').skip(1);
+            let (Some(mode), Some(blob)) = (fields.next(), fields.next()) else { return Err(failed("Git returned an incomplete index entry.")) };
+            let file = self.git.root.join(path);
+            let metadata = file.symlink_metadata();
+            let matches = match metadata {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => allow_sparse_absence && tag.eq_ignore_ascii_case(&b'S'),
+                Ok(metadata) if metadata.is_symlink() && mode == "120000" => {
+                    let target = file.read_link().map_err(|error| failed(error.to_string()))?;
+                    self.text(GitCommand::query(["hash-object", "--stdin"]).input(target.as_os_str().as_encoded_bytes()))? == blob
+                }
+                Ok(metadata) if metadata.is_file() && matches!(mode, "100644" | "100755") => {
+                    #[cfg(unix)]
+                    let same_mode = {
+                        use std::os::unix::fs::PermissionsExt;
+                        (metadata.permissions().mode() & 0o100 != 0) == (mode == "100755") || self.query(["config", "--type=bool", "--get", "core.filemode"]).is_ok_and(|value| value == "false")
+                    };
+                    #[cfg(not(unix))]
+                    let same_mode = true;
+                    same_mode && self.query(["hash-object", "--", path])? == blob
+                }
+                _ => false,
+            };
+            if !matches {
                 hidden.push(path.to_owned());
             }
         }
@@ -263,7 +306,7 @@ impl Repository {
         git.root = path.to_path_buf();
         let tree = Repository::open(git)?;
         tree.require_idle()?;
-        let files = names(&tree.run(GitCommand::query(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"]))?);
+        let files = names(&tree.run(GitCommand::query(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"]))?)?;
         Ok(Losses { files, commits })
     }
 
@@ -302,18 +345,96 @@ impl Repository {
 
     /// The trees a replay goes through: from `start` each pick in turn, as its base and its own tree, up to the first
     /// conflict. This finds what the commits alone do not show, such as a file that follows a renamed folder.
-    pub(super) fn tried_out(&self, start: Oid, picks: &[(Oid, Oid)]) -> Vec<(Oid, Oid)> {
+    pub(super) fn tried_out(&self, start: Oid, picks: &[(Oid, Oid)]) -> Result<Vec<(Oid, Oid)>, GitError> {
         let mut steps = Vec::new();
         let mut current = start;
-        for (base, theirs) in picks.iter().take(REPLAYED) {
-            let Some((tree, clean)) = self.merged_trees(*base, current, *theirs) else { break };
+        for &(base, theirs) in picks {
+            // The caller already checks the direct change from base to theirs.
+            if current == base {
+                current = theirs;
+                continue;
+            }
+            if steps.len() == REPLAYED {
+                self.require_safe_without_preview("There are too many steps to preview.")?;
+                break;
+            }
+            let Some((tree, clean)) = self.merged_trees(base, current, theirs) else {
+                if self.query(["diff-tree", "--quiet", &base.to_string(), &current.to_string()]).is_ok() {
+                    current = theirs;
+                    continue;
+                }
+                self.require_safe_without_preview("The preview needs git merge-tree --write-tree (Git 2.38 or newer).")?;
+                break;
+            };
             steps.push((current, tree));
             if !clean {
                 break;
             }
             current = tree;
         }
-        steps
+        Ok(steps)
+    }
+
+    fn require_safe_without_preview(&self, reason: &str) -> Result<(), GitError> {
+        let others = self.run(GitCommand::query(["ls-files", "--others", "--directory", "--no-empty-directory", "-z"]))?;
+        if !others.is_empty() {
+            return Err(failed(format!("{reason} Cannot rule out overwriting untracked or ignored files: {}.", listed(&names(&others)?))));
+        }
+        let entries = self.run(GitCommand::query(["ls-files", "-v", "-z"]))?;
+        if entries.split(|byte| *byte == 0).any(|entry| entry.first().is_some_and(|tag| tag.is_ascii_lowercase() || *tag == b'S')) {
+            return Err(failed(format!("{reason} Cannot rule out overwriting files marked as unchanged or skipped.")));
+        }
+        Ok(())
+    }
+
+    /// The first conflict stops the preview. Resolutions can change the next merge, and new local files can appear
+    /// during a stop. The sequencer keeps the stopped pick in its list, whereas rebase already moved it to done.
+    pub(super) fn require_remaining_safe(&self, operation: Operation, how: Continuation) -> Result<(), GitError> {
+        const UNKNOWN: &str = "Cannot preview the remaining steps.";
+        let (name, skip) = match operation {
+            Operation::Merge => return Ok(()),
+            Operation::CherryPick | Operation::Revert => ("sequencer/todo", 1),
+            Operation::Rebase if self.git_dir.join("rebase-merge").exists() => ("rebase-merge/git-rebase-todo", 0),
+            Operation::Rebase | Operation::Mail => {
+                let number = |file: &str| std::fs::read_to_string(self.git_dir.join("rebase-apply").join(file)).ok()?.trim().parse::<usize>().ok();
+                return match (number("next"), number("last")) {
+                    (Some(next), Some(last)) if next >= last => Ok(()),
+                    _ => self.require_safe_without_preview(UNKNOWN),
+                };
+            }
+        };
+        let todo = match std::fs::read_to_string(self.git_dir.join(name)) {
+            Ok(todo) => todo,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && skip == 1 => return Ok(()),
+            Err(_) => return self.require_safe_without_preview(UNKNOWN),
+        };
+        let mut ids = Vec::new();
+        for line in todo.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).skip(skip) {
+            let mut words = line.split_whitespace();
+            match words.next().unwrap_or_default() {
+                "noop" | "drop" | "d" => continue,
+                "revert" if operation == Operation::Revert => {}
+                "pick" | "p" | "reword" | "r" | "edit" | "e" | "squash" | "s" | "fixup" | "f" if operation != Operation::Revert => {}
+                _ => return self.require_safe_without_preview(UNKNOWN),
+            }
+            if ids.len() == REPLAYED {
+                return self.require_safe_without_preview(UNKNOWN);
+            }
+            let Some(id) = words.find(|word| !matches!(*word, "-c" | "-C")).and_then(|word| super::find_commit(self, word)) else {
+                return self.require_safe_without_preview(UNKNOWN);
+            };
+            ids.push(id);
+        }
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let start = match how {
+            Continuation::Continue => Oid::parse(&self.query(["write-tree"])?).ok_or_else(|| failed(UNKNOWN))?,
+            _ => self.head()?,
+        };
+        let mut steps = self.replayed(&ids, operation == Operation::Revert)?;
+        steps.extend(self.tried_out(start, &steps)?);
+        self.require_untouched("The remaining steps", &steps)
     }
 }
 
