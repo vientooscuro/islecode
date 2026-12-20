@@ -140,6 +140,131 @@ pub struct InputView {
 /// Ordered, disjoint byte ranges in the unwrapped UTF-8 value.
 pub(super) type InputColors = Rc<Vec<(Range<usize>, Rgba)>>;
 
+/// Rich fields supply the fonts used for both wrapping and painting. A replacement
+/// document invalidates the shape cache even when only a mark has changed.
+#[derive(Clone)]
+pub(super) struct RichInput {
+    pub content: Rc<dyn InputDocument>,
+    pub link: Rgba,
+    pub muted: Rgba,
+    pub surface: Rgba,
+    pub border: Rgba,
+}
+
+impl PartialEq for RichInput {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.content, &other.content) && self.link == other.link && self.muted == other.muted && self.surface == other.surface && self.border == other.border
+    }
+}
+
+pub(super) trait InputDocument {
+    fn paragraph(&self, row: usize, base: TextRun, size: Pixels, theme: &RichInput) -> InputParagraph;
+}
+
+pub(super) struct InputParagraph {
+    pub runs: Vec<TextRun>,
+    pub size: Pixels,
+    pub marker: Option<String>,
+    pub indent: f32,
+    pub quote: bool,
+    pub shaded: bool,
+    pub rule: bool,
+    pub table: bool,
+}
+
+impl InputParagraph {
+    /// A wrap may split a styled span. Compose the IME underline on top of its font.
+    fn runs_for(&self, range: Range<usize>, marked: Option<&Range<usize>>, byte_start: usize) -> Vec<TextRun> {
+        let mut start = 0;
+        let mut runs = Vec::new();
+        for run in &self.runs {
+            let end = start + run.len;
+            let from = start.max(range.start);
+            let to = end.min(range.end);
+            if from < to {
+                let mut cursor = from;
+                if let Some(marked) = marked {
+                    let a = marked.start.saturating_sub(byte_start).clamp(from, to);
+                    let b = marked.end.saturating_sub(byte_start).clamp(from, to);
+                    if a < b {
+                        if cursor < a {
+                            runs.push(TextRun { len: a - cursor, ..run.clone() });
+                        }
+                        let underline = UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(run.color),
+                            wavy: false,
+                        };
+                        runs.push(TextRun {
+                            len: b - a,
+                            underline: Some(underline),
+                            ..run.clone()
+                        });
+                        cursor = b;
+                    }
+                }
+                if cursor < to {
+                    runs.push(TextRun { len: to - cursor, ..run.clone() });
+                }
+            }
+            start = end;
+            if start >= range.end {
+                break;
+            }
+        }
+        runs
+    }
+}
+
+struct RowDecoration {
+    marker: Option<Box<ShapedLine>>,
+    indent: f32,
+    quote: bool,
+    shaded: bool,
+    rule: bool,
+    table: bool,
+    columns: Vec<Pixels>,
+}
+
+/// Move tab stops to equal-width columns when there is space. The shaped glyphs
+/// remain the single coordinate system for selection, hit testing and the caret.
+fn input_table_columns(line: &mut ShapedLine, width: Pixels) -> Vec<Pixels> {
+    let tabs = line.text.match_indices('\t').map(|(byte, _)| byte).collect::<Vec<_>>();
+    if tabs.is_empty() {
+        return Vec::new();
+    }
+    let cell = width / (tabs.len() + 1) as f32;
+    let mut offsets = vec![px(0.)];
+    let mut columns = Vec::new();
+    for (index, &tab) in tabs.iter().enumerate() {
+        let x = line.x_for_index(tab);
+        let next = line.x_for_index(tab + 1);
+        let edge = (cell * (index + 1) as f32).max(x + offsets[index] + px(10.));
+        columns.push(edge - px(5.));
+        offsets.push(edge - next);
+    }
+    if line.width() + offsets[tabs.len()] > width {
+        return tabs.iter().map(|&tab| (line.x_for_index(tab) + line.x_for_index(tab + 1)) / 2.).collect();
+    }
+    let mut runs = line.runs.clone();
+    for run in &mut runs {
+        let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+        for glyph in &mut glyphs {
+            glyph.position.x += offsets[tabs.partition_point(|&tab| tab < glyph.index)];
+        }
+        run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
+    }
+    **line = std::sync::Arc::new(gpui::LineLayout {
+        font_size: line.font_size,
+        width: line.width() + offsets[tabs.len()],
+        ascent: line.ascent,
+        descent: line.descent,
+        len: line.len(),
+        runs,
+    });
+    columns
+}
+
 #[derive(PartialEq)]
 struct ShapeKey {
     display: String,
@@ -147,6 +272,7 @@ struct ShapeKey {
     font_size: Pixels,
     text_color: Rgba,
     colors: Option<InputColors>,
+    rich: Option<RichInput>,
     marked: Option<Range<usize>>,
     wrap_width: Option<Pixels>,
 }
@@ -197,8 +323,25 @@ impl InputWrap {
         if line.is_empty() {
             return vec![line];
         }
-        let run = TextRun { len: line.len(), font: self.font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        let shaped = window.text_system().shape_text(line.to_owned().into(), self.font_size, &[run], Some(self.width), None).unwrap_or_default();
+        let run = TextRun {
+            len: line.len(),
+            font: self.font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        Self::wrapped(line, self.font_size, &[run], self.width, window)
+    }
+
+    fn wrapped<'a>(line: &'a str, font_size: Pixels, runs: &[TextRun], width: Pixels, window: &Window) -> Vec<&'a str> {
+        if line.is_empty() {
+            return vec![line];
+        }
+        let shaped = window
+            .text_system()
+            .shape_text(line.to_owned().into(), font_size, runs, Some(width), None)
+            .unwrap_or_default();
         let Some(shaped) = shaped.first() else { return vec![line] };
         let mut rows = Vec::new();
         let mut start = 0;
@@ -216,6 +359,13 @@ struct ShapedInputLine {
     byte_start: usize,
     char_start: usize,
     line: ShapedLine,
+    decoration: Option<Box<RowDecoration>>,
+}
+
+impl ShapedInputLine {
+    fn indent(&self) -> f32 {
+        self.decoration.as_ref().map_or(0., |d| d.indent)
+    }
 }
 
 #[derive(Default)]
@@ -271,7 +421,7 @@ impl InputText {
         let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
         let row = row.min(self.lines.len().saturating_sub(1));
         let Some(entry) = self.lines.get(row) else { return (0, None) };
-        let byte = entry.line.closest_index_for_x(px(x - self.left + self.scroll));
+        let byte = entry.line.closest_index_for_x(px(x - self.left + self.scroll - entry.indent()));
         let index = entry.char_start + entry.line.text[..byte.min(entry.line.text.len())].chars().count();
         (index, self.wraps_at(row).filter(|end| *end == index))
     }
@@ -344,8 +494,10 @@ impl InputView {
 }
 
 fn x_of_char(text: &InputText, value: &str, index: usize) -> f32 {
-    let Some((_, line, byte)) = text.line_of(index.min(value.chars().count()), None) else { return 0. };
-    f32::from(line.x_for_index(byte)) - text.scroll
+    let Some((row, line, byte)) = text.line_of(index.min(value.chars().count()), None) else {
+        return 0.;
+    };
+    f32::from(line.x_for_index(byte)) + text.lines[row].indent() - text.scroll
 }
 
 /// What the input element draws besides its value.
@@ -817,11 +969,21 @@ impl Workbench {
         let password = id == InputId::QuickInput && self.quick_inputs.current().is_some_and(|input| input.password);
         match command {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" if selected.is_empty() || password => return Some(Outcome::done()),
-            "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected)),
+            "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => {
+                let item = if id == InputId::Ozma(true) { self.ozma_note_clipboard(&selected) } else { None };
+                cx.write_to_clipboard(item.unwrap_or_else(|| gpui::ClipboardItem::new_string(selected)));
+            }
             _ => {}
         }
         let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        let clipboard = (command == "editor.action.clipboardPasteAction").then(|| cx.read_from_clipboard()).flatten();
+        let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
+        if id == InputId::Ozma(true)
+            && let Some(metadata) = clipboard.as_ref().and_then(|item| item.metadata())
+            && self.ozma_paste_note(&pasted, metadata, cx)
+        {
+            return Some(Outcome::done());
+        }
         Some(self.edit_input_box(id, window, cx, |input| match command {
             "undo" => input.undo(false),
             "redo" => input.undo(true),
@@ -973,7 +1135,20 @@ impl Workbench {
         if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
             input.list_focused = false;
         }
-        let (index, row_end) = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
+        let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+        let (index, row_end) = self.input_view(id).text.borrow().index_at(x, y);
+        if id == InputId::Ozma(true) && event.click_count == 1 && !event.modifiers.shift {
+            let on_marker = {
+                let text = self.input_view(id).text.borrow();
+                text.row_of(index, row_end).and_then(|row| text.lines[row].decoration.as_deref()).is_some_and(|d| {
+                    let distance = text.left + d.indent - x;
+                    d.marker.is_some() && (0.0..=22.).contains(&distance)
+                })
+            };
+            if on_marker && self.ozma_check_note_task(index, cx) {
+                return;
+            }
+        }
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;
         let clicks = event.click_count;
@@ -1003,7 +1178,7 @@ impl Workbench {
         let view = self.input_view(id);
         let text = view.text.borrow();
         let (row, line, byte) = text.line_of(input.selection.1, view.row_end)?;
-        let x = f32::from(line.x_for_index(byte)) + text.left - text.scroll;
+        let x = f32::from(line.x_for_index(byte)) + text.lines[row].indent() + text.left - text.scroll;
         let target = match (down, row) {
             (false, 0) => return Some((0, None)),
             (true, row) if row + 1 == text.lines.len() => return Some((input.len(), None)),
@@ -1117,6 +1292,10 @@ impl Workbench {
     }
 
     pub(super) fn colored_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, cx: &mut Context<Self>) -> impl IntoElement {
+        self.styled_input_text(id, look, colors, None, cx)
+    }
+
+    pub(super) fn styled_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, rich: Option<RichInput>, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = colors.filter(|colors| !look.password && !colors.is_empty());
         let (value, selected_range, caret_char) = match self.input_box(id) {
             Some(input) => (input.value.as_str(), input.selected_range(), input.selection.1),
@@ -1142,7 +1321,13 @@ impl Workbench {
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
         // The distance between the lines of a value that holds several: the SCM input editor's `lineHeight`, else the
         // find widget's textarea's 19px.
-        let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
+        let multiline_height = px(if rich.is_some() {
+            26.
+        } else if id == InputId::ScmInput {
+            self.scm_input_line_height()
+        } else {
+            19.
+        });
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
         let top_aligned = id.is_message() || (id == InputId::DebugConsole && value.contains('\n') && self.lldb_input_active());
@@ -1248,6 +1433,7 @@ impl Workbench {
                                 && key.font_size == font_size
                                 && key.text_color == text_color
                                 && key.colors == colors
+                                && key.rich == rich
                                 && key.marked == marked
                                 && key.wrap_width == wrap_width
                         });
@@ -1257,14 +1443,21 @@ impl Workbench {
                             let mut content_width: f32 = 0.;
                             let (mut byte_start, mut char_start) = (0, 0);
                             // Each row, and whether its logical line ends with it.
-                            for logical_line in display.split('\n') {
+                            for (row, logical_line) in display.split('\n').enumerate() {
+                                let paragraph = rich.as_ref().map(|theme| theme.content.paragraph(row, plain(logical_line.len()), font_size, theme));
+                                let paragraph_start = byte_start;
+                                let row_size = paragraph.as_ref().map_or(font_size, |p| p.size);
                                 let rows = match wrap.as_ref() {
                                     Some(wrap) => {
                                         #[cfg(test)]
                                         if !logical_line.is_empty() {
                                             text.wrap_shape_count.set(text.wrap_shape_count.get() + 1);
                                         }
-                                        wrap.rows(logical_line, window)
+                                        if let Some(p) = &paragraph {
+                                            InputWrap::wrapped(logical_line, row_size, &p.runs, (wrap.width - px(p.indent)).max(px(8.)), window)
+                                        } else {
+                                            wrap.rows(logical_line, window)
+                                        }
                                     }
                                     None => vec![logical_line],
                                 };
@@ -1273,7 +1466,13 @@ impl Workbench {
                                     let line_ends = index == last;
                                     let byte_end = byte_start + line_text.len();
                                     let mut runs = Vec::new();
-                                    match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
+                                    match marked
+                                        .as_ref()
+                                        .map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end))
+                                    {
+                                        _ if let Some(p) = &paragraph => {
+                                            runs = p.runs_for(byte_start - paragraph_start..byte_end - paragraph_start, marked.as_ref(), paragraph_start);
+                                        }
                                         Some(marked) if !marked.is_empty() => {
                                             runs.push(plain(marked.start - byte_start));
                                             let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
@@ -1296,18 +1495,53 @@ impl Workbench {
                                         _ => runs.push(plain(line_text.len())),
                                     }
                                     runs.retain(|run| run.len > 0);
-                                    let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
+                                    let mut line = window.text_system().shape_line(line_text.to_string().into(), row_size, &runs, None);
+                                    let decoration = paragraph.as_ref().map(|p| {
+                                        let marker = p.marker.as_ref().filter(|_| index == 0).map(|label| {
+                                            let mut run = plain(label.len());
+                                            run.color = rich.as_ref().unwrap().link.into();
+                                            Box::new(window.text_system().shape_line(label.clone().into(), font_size, &[run], None))
+                                        });
+                                        let columns = if p.table && last == 0 {
+                                            input_table_columns(&mut line, px((box_width - p.indent - 8.).max(0.)))
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        Box::new(RowDecoration {
+                                            indent: p.indent,
+                                            marker,
+                                            quote: p.quote,
+                                            shaded: p.shaded,
+                                            rule: p.rule,
+                                            table: p.table,
+                                            columns,
+                                        })
+                                    });
                                     #[cfg(test)]
                                     {
                                         text.shape_count += 1;
                                     }
                                     content_width = content_width.max(f32::from(line.width()));
-                                    lines.push(ShapedInputLine { byte_start, char_start, line });
+                                    lines.push(ShapedInputLine {
+                                        byte_start,
+                                        char_start,
+                                        line,
+                                        decoration,
+                                    });
                                     byte_start = byte_end + usize::from(line_ends);
                                     char_start += line_text.chars().count() + usize::from(line_ends);
                                 }
                             }
-                            text.cache_key = Some(ShapeKey { display, font, font_size, text_color, colors, marked, wrap_width });
+                            text.cache_key = Some(ShapeKey {
+                                display,
+                                font,
+                                font_size,
+                                text_color,
+                                colors,
+                                rich: rich.clone(),
+                                marked,
+                                wrap_width,
+                            });
                             text.lines = lines;
                             text.content_width = content_width;
                         }
@@ -1325,7 +1559,7 @@ impl Workbench {
                             caret_row -= 1;
                         }
                         let caret_entry = &text.lines[caret_row];
-                        let caret_x = f32::from(caret_entry.line.x_for_index(caret - caret_entry.byte_start));
+                        let caret_x = caret_entry.indent() + f32::from(caret_entry.line.x_for_index(caret - caret_entry.byte_start));
                         let width = box_width;
                         let content_width = text.content_width;
                         let mut scroll = text.scroll;
@@ -1372,6 +1606,29 @@ impl Workbench {
                             let start = entry.byte_start;
                             let line = &entry.line;
                             let end = start + line.text.len();
+                            let left = left + entry.indent();
+                            if let (Some(decoration), Some(theme)) = (&entry.decoration, &rich) {
+                                let edge = bounds.origin.x;
+                                let width = bounds.size.width;
+                                let quad = |x, y, w, h| gpui::Bounds::new(point(x, y), size(w, h));
+                                if decoration.shaded {
+                                    window.paint_quad(fill(quad(edge, row_top, width, line_height), theme.surface));
+                                }
+                                if decoration.quote {
+                                    window.paint_quad(fill(quad(edge, row_top, px(3.), line_height), theme.link));
+                                }
+                                if decoration.rule || decoration.table {
+                                    let y = if decoration.rule { row_top + line_height / 2. } else { row_top + line_height - px(1.) };
+                                    window.paint_quad(fill(quad(edge, y, width, px(1.)), theme.border));
+                                }
+                                for &column in &decoration.columns {
+                                    window.paint_quad(fill(quad(px(left) + column, row_top, px(1.), line_height), theme.border));
+                                }
+                                if let Some(marker) = &decoration.marker {
+                                    let x = px(left - 6.) - marker.width();
+                                    let _ = marker.paint(point(x, row_top), line_height, gpui::TextAlign::Left, None, window, cx);
+                                }
+                            }
                             if !selection.is_empty() && selection.start <= end && selection.end > start {
                                 let from = f32::from(line.x_for_index(selection.start.max(start) - start));
                                 let to = f32::from(line.x_for_index(selection.end.min(end) - start));

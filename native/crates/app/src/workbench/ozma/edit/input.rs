@@ -17,8 +17,14 @@ pub(in crate::workbench::ozma) struct TextEdit {
     multiline: bool,
     nullable: bool,
     inline: bool,
-    source: Option<super::source::Source>,
+    pub(super) source: Option<super::source::Source>,
     pub(super) note: Option<super::note::Note>,
+}
+
+impl TextEdit {
+    fn text<'a>(&'a self, input: &'a InputBox) -> &'a str {
+        self.note.as_ref().map_or(input.value.as_str(), |n| n.markdown())
+    }
 }
 
 impl View {
@@ -37,7 +43,7 @@ impl View {
     }
 
     pub(in crate::workbench::ozma) fn text_dirty(&self) -> bool {
-        self.text_edit.as_ref().is_some_and(|e| e.original != self.input.input.value)
+        self.text_edit.as_ref().is_some_and(|e| e.original != e.text(&self.input.input))
     }
 
     pub(in crate::workbench::ozma) fn reset_input(&mut self) {
@@ -75,14 +81,16 @@ impl View {
             _ if cell.kind["type"] == "json" => Some("json"),
             _ => None,
         };
+        let note = matches!(attr.as_str(), Some("markdown" | "wysiwyg")).then(|| super::note::Note::new(&mut self.input.input, attr == "wysiwyg"));
         let mut source = language.and_then(|lang| super::source::Source::new(languages, lang));
-        if let Some(code) = &mut source {
+        if let Some(code) = &mut source
+            && !note.as_ref().is_some_and(|n| n.visual())
+        {
             code.update(&original, theme);
         }
         if !multiline {
             self.input.input.select_all();
         }
-        let note = matches!(attr.as_str(), Some("markdown" | "wysiwyg")).then(|| super::note::Note::new(&original, attr == "wysiwyg"));
         self.text_edit = Some(TextEdit {
             source,
             note,
@@ -104,13 +112,13 @@ impl View {
             self.text_edit = Some(edit);
             return false;
         };
-        let text = &self.input.input.value;
+        let text = edit.text(&self.input.input);
         if self.layout == Layout::Timeline && target.row.is_none() && text.trim().is_empty() {
             self.text_edit = Some(edit);
             self.status = "Write a comment before sending.".into();
             return false;
         }
-        if !null && edit.original == *text && target.row.is_some() {
+        if !null && edit.original == text && target.row.is_some() {
             self.reset_input();
             self.status.clear();
             return true;
@@ -118,11 +126,7 @@ impl View {
         let result = if !self.matches(&target.ticket) {
             Err("The view has changed. Reopen this field.".to_owned())
         } else if let Some(row) = target.row {
-            self.model
-                .as_mut()
-                .unwrap()
-                .edit(row, target.col, (!null).then_some(text.as_str()))
-                .map(|()| self.changed())
+            self.model.as_mut().unwrap().edit(row, target.col, (!null).then_some(text)).map(|()| self.changed())
         } else {
             model::parse_value(&cell.kind, text).and_then(|v| self.commit_field(target, v, None))
         };
@@ -144,12 +148,20 @@ impl Workbench {
     pub(in crate::workbench) fn edit_ozma_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
         if let Some(view) = &mut self.ozma {
             let failed_query = view.picker.as_ref().filter(|p| p.error.is_some()).map(|_| view.input.input.value.clone());
-            edit(&mut view.input.input);
-            if let Some(code) = view.text_edit.as_mut().and_then(|e| e.source.as_mut()) {
-                code.update(&view.input.input.value, &self.theme);
-            }
             if let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()) {
-                note.refresh(&view.input.input.value);
+                let changed = note.edit(&mut view.input.input, edit);
+                view.input.view.reveal_caret();
+                if changed
+                    && !note.visual()
+                    && let Some(code) = view.text_edit.as_mut().and_then(|e| e.source.as_mut())
+                {
+                    code.update(&view.input.input.value, &self.theme);
+                }
+            } else {
+                edit(&mut view.input.input);
+                if let Some(code) = view.text_edit.as_mut().and_then(|e| e.source.as_mut()) {
+                    code.update(&view.input.input.value, &self.theme);
+                }
             }
             if let Some(picker) = &mut view.picker {
                 if failed_query.as_ref() != Some(&view.input.input.value) {
@@ -274,7 +286,8 @@ impl Workbench {
             focused,
         };
         let multiline = edit.is_some_and(|e| e.multiline);
-        let colors = edit.and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
+        let rich = edit.and_then(|e| e.note.as_ref()).and_then(|note| note.styles(&p));
+        let colors = edit.filter(|_| rich.is_none()).and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
         div()
             .id("ozma-input")
             .debug_selector(|| "ozma-input".into())
@@ -285,6 +298,8 @@ impl Workbench {
             .when(edit.is_some(), |d| d.w_full())
             .h(px(if view.composing_comment() {
                 82.
+            } else if edit.is_some_and(|e| e.note.is_some()) {
+                174.
             } else if multiline {
                 142.
             } else {
@@ -298,7 +313,8 @@ impl Workbench {
             .border_1()
             .border_color(if focused { p.accent } else { p.control })
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
-            .child(self.colored_input_text(view.input_id(), look, colors, cx))
+            .when(rich.is_some(), |d| d.text_size(px(14.)))
+            .child(self.styled_input_text(view.input_id(), look, colors, rich, cx))
             .when(edit.is_none() && !focused && view.grid.filter.is_empty(), |d| {
                 d.child(div().rounded(px(4.)).px(px(6.)).text_color(p.muted).bg(p.header).child("/"))
             })
@@ -335,7 +351,13 @@ impl Workbench {
                         let lang = attr("language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql");
                         self.languages.language_name(&lang.to_ascii_lowercase()).unwrap_or(lang).to_owned()
                     }
-                    Some("markdown" | "wysiwyg") => "Markdown".into(),
+                    Some("markdown" | "wysiwyg") => {
+                        if e.note.as_ref().is_some_and(|n| n.visual()) {
+                            "WYSIWYG".into()
+                        } else {
+                            "Markdown".into()
+                        }
+                    }
                     _ => cell.hint(),
                 })
             })
