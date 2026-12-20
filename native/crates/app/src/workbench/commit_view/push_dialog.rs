@@ -48,6 +48,7 @@ impl PushDialog {
 
     pub fn reset(&mut self) {
         self.repositories.clear();
+        self.busy = None;
         self.selected = None;
         self.error = None;
         // An answer on its way is for the closed dialog.
@@ -115,6 +116,10 @@ impl Workbench {
     }
 
     fn load_outgoing(&mut self, cx: &mut Context<Self>) {
+        if !self.workspace_trust.is_trusted() {
+            self.commit.push.reset();
+            return cx.notify();
+        }
         let roots = self.commit_roots();
         let (program, log) = (self.git_program(), self.git.console.clone());
         let dialog = &mut self.commit.push;
@@ -139,7 +144,7 @@ impl Workbench {
             let repositories = loaded.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let dialog = &mut workbench.commit.push;
-                if dialog.generation != generation {
+                if dialog.generation != generation || !workbench.workspace_trust.is_trusted() || workbench.commit.push_window.is_none() {
                     return;
                 }
                 dialog.busy = None;
@@ -155,11 +160,14 @@ impl Workbench {
         cx.notify();
     }
 
-    /// The remote's own main branch, and what `git.branchProtection` names.
-    fn is_protected_target(&self, target: &Target) -> bool {
-        let branch = &target.branch;
-        let setting = self.setting("git.branchProtection");
-        target.protected || setting.as_array().into_iter().flatten().filter_map(Value::as_str).any(|pattern| matches_branch(pattern, branch))
+    pub(in crate::workbench) fn git_branch_protected(&self, root: &Path, branch: &str) -> bool {
+        let overrides = config::configuration::Overrides { resource: Some(root), ..Default::default() };
+        let setting = self.settings.lock().unwrap().get_value(Some("git.branchProtection"), &overrides).unwrap_or(Value::Null);
+        setting.as_array().into_iter().flatten().filter_map(Value::as_str).any(|pattern| matches_branch(pattern, branch))
+    }
+
+    fn is_protected_target(&self, repository: &PushRepository, target: &Target) -> bool {
+        target.protected || self.git_branch_protected(&repository.repository.git.root, &target.branch)
     }
 
     /// The dialog's buttons. Force With Lease asks first and names the commits the remote loses.
@@ -169,7 +177,7 @@ impl Workbench {
         if dialog.busy.is_some() || self.commit.push_window.is_none() {
             return;
         }
-        let protected = dialog.pushable().filter_map(|(_, _, outgoing)| outgoing.target.clone()).find(|target| force && self.is_protected_target(target));
+        let protected = dialog.pushable().find_map(|(_, repository, outgoing)| outgoing.target.clone().filter(|target| force && self.is_protected_target(repository, target)));
         if let Some(Target { branch, .. }) = protected {
             self.commit.push.error = Some(format!("{branch} is a protected branch: its commits cannot be replaced."));
             return cx.notify();
@@ -190,13 +198,24 @@ impl Workbench {
         if !force {
             return self.run_push(requests, window, cx);
         }
-        self.confirm_commit_action("Force push with lease?".to_owned(), lost.join("\n"), "Force Push", window, cx, move |workbench, window, cx| workbench.run_push(requests, window, cx));
+        let generation = dialog.generation;
+        let tags = dialog.tags;
+        self.confirm_commit_action("Force push with lease?".to_owned(), lost.join("\n"), "Force Push", window, cx, move |workbench, window, cx| {
+            if workbench.commit.push.generation == generation && workbench.commit.push.tags == tags {
+                workbench.run_push(requests, window, cx);
+            }
+        });
     }
 
     fn run_push(&mut self, requests: Vec<(Repository, PushRequest)>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.commit.push.busy.is_some() || !self.workspace_trust.is_trusted() {
+        if self.commit.push.busy.is_some() || self.commit.push_window.is_none() || !self.workspace_trust.is_trusted() {
             return;
         }
+        if requests.iter().any(|(repository, request)| request.force_with_lease && self.git_branch_protected(&repository.git.root, &request.target.branch)) {
+            self.commit.push.error = Some("Cannot force push to a protected branch.".into());
+            return cx.notify();
+        }
+        let generation = self.commit.push.generation;
         self.commit.push.busy = Some("Pushing...");
         self.commit.push.error = None;
         let pushed = cx.background_executor().spawn(async move {
@@ -209,7 +228,13 @@ impl Workbench {
             }
             (pushed, None)
         });
-        self.await_in_window(pushed, window, cx, |workbench, (pushed, failed), window, cx| {
+        self.await_in_window(pushed, window, cx, move |workbench, (pushed, failed), window, cx| {
+            if workbench.commit.push.generation != generation {
+                if let Some(error) = failed {
+                    workbench.notify_error(error.message);
+                }
+                return;
+            }
             workbench.commit.push.busy = None;
             if !pushed.is_empty() {
                 workbench.notify(Notification::new(Severity::Info, format!("Pushed {}.", pushed.join(", "))));
@@ -253,7 +278,11 @@ impl Workbench {
         input.placeholder = Some("Remote to Push To".to_owned());
         input.set_items(remotes.iter().enumerate().map(|(index, remote)| Entry::Item(Item { handle: index as i64, label: remote.clone(), ..Item::default() })).collect());
         let picked = self.choose(input, window, cx);
+        let generation = self.commit.push.generation;
         self.await_in_window(picked, window, cx, move |workbench, picked, window, cx| {
+            if workbench.commit.push.generation != generation {
+                return;
+            }
             let remote = picked.ok().and_then(Result::ok).and_then(|handle| handle.as_u64()).and_then(|handle| remotes.into_iter().nth(handle as usize));
             if let Some(remote) = remote {
                 workbench.ask_push_branch(index, remote, branch, window, cx);
@@ -267,7 +296,11 @@ impl Workbench {
         input.input_box.set_value(branch);
         input.input_box.select_all();
         let name = self.ask_input(input, window, cx);
+        let generation = self.commit.push.generation;
         self.await_in_window(name, window, cx, move |workbench, name, _, cx| {
+            if workbench.commit.push.generation != generation {
+                return;
+            }
             let Some(name) = name.ok().and_then(Result::ok).and_then(|name| name.as_str().map(|name| name.trim().to_owned())).filter(|name| !name.is_empty()) else { return };
             if let Some(repository) = workbench.commit.push.repositories.get_mut(index) {
                 repository.target = Some((remote, name));
@@ -507,7 +540,7 @@ impl Workbench {
                 };
                 cx.notify();
             }));
-        let force = dialog.pushable().any(|(_, _, outgoing)| outgoing.missing > 0) && !dialog.pushable().any(|(_, _, outgoing)| outgoing.target.as_ref().is_some_and(|target| self.is_protected_target(target)));
+        let force = dialog.pushable().any(|(_, _, outgoing)| outgoing.missing > 0) && !dialog.pushable().any(|(_, repository, outgoing)| outgoing.target.as_ref().is_some_and(|target| self.is_protected_target(repository, target)));
         self.action_bar(BUTTON_BAR, false, div(), cx)
             .h(px(52.))
             .flex_none()

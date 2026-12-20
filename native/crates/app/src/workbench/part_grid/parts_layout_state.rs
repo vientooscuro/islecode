@@ -73,7 +73,7 @@ impl Workbench {
     /// `getPartsLayoutState`: while the secondary side bar is maximized, the other parts as they show once it is
     /// restored. `None` until the grid is laid out, as the default sizes come from the window's.
     pub(in crate::workbench) fn parts_layout_state(&self) -> Option<PartsLayoutState> {
-        let grid = self.part_grid.grid.as_ref()?;
+        let grid = self.normal_grid()?;
         let restored: Option<Value> = match self.is_auxiliary_bar_maximized() {
             true => Some(self.workspace_storage.lock().unwrap().get(AUXILIARY_BAR_LAST_VISIBILITY_KEY).and_then(|state| serde_json::from_str(state).ok()).unwrap_or_default()),
             false => None,
@@ -81,22 +81,22 @@ impl Workbench {
         let position = grid.arrangement().panel;
         let panel_maximized = match &restored {
             Some(restored) => restored["panelVisible"] == true && restored["editorVisible"] != true,
-            None => self.is_panel_maximized(),
+            None => self.part_grid.git_restore.is_none() && self.is_panel_maximized(),
         };
         let side_bar = PartLayout {
-            visible: restored.as_ref().map_or(self.is_part_visible(Part::SideBar), |restored| restored["sideBarVisible"] == true),
+            visible: restored.as_ref().map_or(grid.is_visible(Part::SideBar), |restored| restored["sideBarVisible"] == true),
             size: grid.size(Part::SideBar),
             maximized: false,
             view_container: self.side_bar_active_container().map(str::to_owned),
         };
         let panel = PartLayout {
-            visible: restored.as_ref().map_or(self.is_part_visible(Part::Panel), |restored| restored["panelVisible"] == true),
+            visible: restored.as_ref().map_or(grid.is_visible(Part::Panel), |restored| restored["panelVisible"] == true),
             size: if panel_maximized { self.stored_panel_size(position.is_horizontal()) } else { grid.size(Part::Panel) },
             maximized: panel_maximized,
             view_container: self.active_container_in(Part::Panel).map(str::to_owned),
         };
         let auxiliary_bar = PartLayout {
-            visible: self.is_part_visible(Part::AuxiliaryBar),
+            visible: grid.is_visible(Part::AuxiliaryBar),
             size: match restored {
                 Some(_) => self.profile_storage.lock().unwrap().get(AUXILIARY_BAR_LAST_SIZE_KEY).and_then(|size| size.parse().ok()).unwrap_or(300.),
                 None => grid.size(Part::AuxiliaryBar),
@@ -111,6 +111,7 @@ impl Workbench {
     /// arrangements between and without moving the focus unless its part hides. A part that shows opens the state's
     /// view container, without focus, when it is there. Does nothing before the grid is laid out.
     pub(in crate::workbench) fn apply_parts_layout_state(&mut self, state: &PartsLayoutState, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_git_grid(cx);
         let Some(grid) = self.part_grid.grid.as_ref() else { return };
         let [width, height] = grid.dimensions();
         let alignment = grid.arrangement().alignment;

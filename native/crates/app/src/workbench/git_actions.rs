@@ -222,7 +222,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn inform_git(&mut self, message: String) {
+    pub(super) fn inform_git(&mut self, message: String) {
         self.notify(Notification::new(Severity::Info, message));
     }
 
@@ -247,7 +247,7 @@ impl Workbench {
     }
 
     /// Asks before a change that discards or rewrites something; `detail` says what. `run` gets the pressed button.
-    fn confirm_git(&mut self, message: &str, detail: &str, buttons: &[&str], window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static) {
+    pub(super) fn confirm_git(&mut self, message: &str, detail: &str, buttons: &[&str], window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, usize, &mut Window, &mut Context<Workbench>) + 'static) {
         let cancel = buttons.len();
         let buttons: Vec<&str> = buttons.iter().copied().chain(["Cancel"]).collect();
         let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, message, Some(detail), &buttons, None, cx);
@@ -426,7 +426,7 @@ impl Workbench {
                 return workbench.inform_git(format!("{}/{} has every commit already.", plan.remote, plan.target));
             }
             let (message, detail) = push_question(&plan);
-            let can_force = plan.diverged && !plan.protected;
+            let can_force = plan.diverged && !plan.protected && workbench.git.shown_root().is_some_and(|root| !workbench.git_branch_protected(&root, &plan.target));
             let buttons: &[&str] = if can_force { &["Push", "Force Push with Lease..."] } else { &["Push"] };
             workbench.confirm_git(&message, &detail, buttons, window, cx, move |workbench, button, window, cx| match button {
                 0 => workbench.send_git_push(plan, false, window, cx),
@@ -447,6 +447,9 @@ impl Workbench {
     }
 
     fn send_git_push(&mut self, plan: PushPlan, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if force && self.git.shown_root().is_none_or(|root| self.git_branch_protected(&root, &plan.target)) {
+            return self.notify_warning("Cannot force push to a protected branch.".to_owned());
+        }
         let target = format!("{}/{}", plan.remote, plan.target);
         self.run_git(window, cx, "Push", move |repository| repository.push(&plan, force), move |workbench, (), _, _| workbench.inform_git(format!("Pushed to {target}.")));
     }

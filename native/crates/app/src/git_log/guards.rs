@@ -73,7 +73,13 @@ impl Repository {
 
     /// Refuses when the index has versions of files that are neither in HEAD nor on the disk.
     pub fn require_nothing_only_staged(&self, action: &str) -> Result<(), GitError> {
-        let (different, staged): (Vec<_>, Vec<_>) = self.changed()?.into_iter().filter(|changed| changed.index != b' ').partition(|changed| changed.file != b' ');
+        self.require_staged_on_disk(action, None)
+    }
+
+    pub(crate) fn require_staged_on_disk(&self, action: &str, selected: Option<&HashSet<&str>>) -> Result<(), GitError> {
+        let (different, staged): (Vec<_>, Vec<_>) = self.changed()?.into_iter()
+            .filter(|changed| changed.index != b' ' && selected.is_none_or(|paths| paths.contains(changed.path.as_str())))
+            .partition(|changed| changed.file != b' ');
         let mut files: Vec<String> = different.into_iter().map(|changed| changed.path).collect();
         if !staged.is_empty() {
             files.extend(self.hidden_changes(&staged.into_iter().map(|changed| changed.path).collect(), false)?);
@@ -217,10 +223,17 @@ impl Repository {
     /// was nothing it could take.
     pub fn stash(&self, message: &str) -> Result<Oid, GitError> {
         self.require_recoverable("The stash", &self.uncommitted()?)?;
+        self.stash_command(GitCommand::new(["stash", "push", "--message", message]))
+    }
+
+    pub(crate) fn stash_command(&self, command: GitCommand) -> Result<Oid, GitError> {
         let newest = || self.query(["rev-parse", "--verify", "-q", "refs/stash"]).ok().and_then(|id| Oid::parse(&id));
         let before = newest();
-        let result = self.run(GitCommand::new(["stash", "push", "--message", message]));
+        let result = self.run(command);
         match newest().filter(|stash| Some(*stash) != before) {
+            Some(stash) if result.as_ref().is_err_and(|error| error.code.is_some_and(|code| code != 0)) => {
+                Err(failed(format!("Stash {} was created but Git could not finish. Check the files and the index: {}", stash.short(), result.unwrap_err().message)))
+            }
             Some(stash) => Ok(stash),
             None => Err(result.err().unwrap_or_else(|| failed("Git stashed nothing."))),
         }

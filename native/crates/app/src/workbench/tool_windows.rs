@@ -93,6 +93,7 @@ impl Workbench {
     }
 
     pub(super) fn open_structure(&mut self, cx: &mut Context<Self>) {
+        self.restore_git_grid(cx);
         let alone = !self.is_part_visible(Part::SideBar);
         self.tool_windows.structure = true;
         if alone {

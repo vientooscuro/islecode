@@ -103,6 +103,70 @@ fn days_start_at_local_midnight() {
 }
 
 #[gpui::test]
+fn maximizing_the_full_width_git_panel_is_temporary_and_restores_both_side_bars(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("maximize");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, _, cx| {
+        for part in [Part::SideBar, Part::AuxiliaryBar] {
+            workbench.set_part_hidden(part, false, cx);
+        }
+        let grid = workbench.part_grid.grid.as_mut().unwrap();
+        grid.resize(Part::SideBar, 271.);
+        grid.resize(Part::AuxiliaryBar, 313.);
+        grid.resize(Part::Panel, 354.);
+    });
+    let layout = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.parts_layout_state().unwrap());
+    let before = layout(cx);
+    assert!(before.side_bar.visible && before.auxiliary_bar.visible);
+    let maximize = "workbench.action.toggleMaximizedPanel";
+    let height = cx.debug_bounds("git-log-list").unwrap().size.height;
+    run(&workbench, maximize, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.is_panel_maximized());
+        let grid = workbench.part_grid.grid.as_ref().unwrap();
+        for part in [Part::SideBar, Part::AuxiliaryBar, Part::Editor] {
+            assert!(!grid.is_visible(part));
+        }
+        assert_eq!(grid.part_bounds(Part::Panel).unwrap()[3], grid.dimensions()[1]);
+    });
+    assert!(cx.debug_bounds("git-log-list").unwrap().size.height > height + px(300.));
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    assert_eq!(layout(cx), before);
+    assert_eq!(cx.debug_bounds("git-log-list").unwrap().size.height, height);
+    run(&workbench, maximize, cx);
+    run(&workbench, TOGGLE, cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.is_panel_maximized());
+        assert!(!workbench.is_part_visible(Part::Panel));
+        assert!(workbench.is_part_visible(Part::Editor));
+    });
+    run(&workbench, TOGGLE, cx);
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.action.focusActiveEditorGroup", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Editor)));
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.action.toggleZenMode", cx);
+    run(&workbench, "workbench.action.toggleZenMode", cx);
+    assert_eq!(layout(cx), before);
+    run(&workbench, maximize, cx);
+    run(&workbench, "rscode.toolWindow.structure", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.top_tool_window_shown() && workbench.structure_shown()));
+    run(&workbench, maximize, cx);
+    run(&workbench, "workbench.debug.action.toggleRepl", cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.git_window_visible());
+        assert!(workbench.is_part_visible(Part::Editor));
+        assert!(workbench.is_part_visible(Part::Panel));
+    });
+    assert_eq!(layout(cx).side_bar, before.side_bar);
+    assert_eq!(layout(cx).auxiliary_bar, before.auxiliary_bar);
+}
+
+#[gpui::test]
 fn the_tool_window_opens_on_the_log_and_closes(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("window");
@@ -118,6 +182,89 @@ fn the_tool_window_opens_on_the_log_and_closes(cx: &mut TestAppContext) {
     run(&workbench, TOGGLE, cx);
     assert!(!workbench.read_with(cx, |workbench, _| workbench.git_window_visible()));
     assert!(cx.debug_bounds("git-log-list").is_none());
+}
+
+#[gpui::test]
+fn the_working_copy_uses_the_real_index_and_keeps_the_draft_across_history(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("working copy");
+    test.write("src/one.rs", "staged");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    assert!(cx.debug_bounds("git-working-pane").is_some());
+    click("git-working-tree", cx);
+    click("git-working-file-1", cx);
+    assert!(cx.debug_bounds("git-Unstaged-0").is_none(), "collapsing the folder removes its leaf");
+    click("git-working-path", cx);
+    click("git-Unstaged-0", cx);
+    assert_eq!(test.git(&["show", ":src/one.rs"]), "staged");
+    click("git-Staged-0", cx);
+    assert_eq!(test.git(&["show", ":src/one.rs"]), "one");
+    click("git-stage-all", cx);
+    test.write("src/one.rs", "later");
+    act(&workbench, cx, |workbench, _, cx| workbench.commit_files_changed(cx));
+    for selector in ["git-Unstaged-0", "git-Staged-0"] {
+        assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+    }
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.insert(None, "Use the staged version"), cx);
+        workbench.edit_git_field(GitField::Description, |input| input.insert(None, "Keep the worktree."), cx);
+    });
+    click("git-commit-1", cx);
+    assert!(cx.debug_bounds("git-files-diff").is_some());
+    click("git-working-row", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.selected.is_empty()));
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%B"]), "Use the staged version\n\nKeep the worktree.", "{:?}", messages(&workbench, cx));
+    assert_eq!(test.git(&["show", "HEAD:src/one.rs"]), "staged");
+    assert_eq!(test.read("src/one.rs"), "later");
+    assert_eq!(subjects(&workbench, cx)[0], "Use the staged version");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.is_empty()));
+}
+
+#[gpui::test]
+fn working_copy_amend_is_pinned_to_the_displayed_branch_and_head(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("amend head");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-working-row", cx);
+    click("git-working-amend", cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.clone()), "four");
+    test.git(&["switch", "-q", "-c", "another"]);
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.edit_git_field(GitField::Summary, |input| input.set_value("A new title".into()), cx);
+        workbench.refresh_git_window(Reload::IfChanged, cx);
+    });
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
+    click("git-working-amend", cx);
+    click("git-working-amend", cx);
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "A new title", "{:?}", messages(&workbench, cx));
+    assert_eq!(test.git(&["rev-list", "--count", "HEAD"]), "4");
+    assert_eq!(test.git(&["log", "-1", "--format=%s", "main"]), "four");
+}
+
+#[gpui::test]
+fn working_copy_refuses_new_staged_files_and_keeps_the_summary(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("changed index");
+    test.write("src/new.rs", "pending");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-stage-all", cx);
+    click("git-unstage-all", cx);
+    assert_eq!(test.git(&["status", "--porcelain"]), "?? src/new.rs");
+    click("git-stage-all", cx);
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Summary, |input| input.insert(None, "Reviewed"), cx));
+    test.write("unseen", "keep");
+    test.git(&["add", "unseen"]);
+    click("git-working-commit", cx);
+    assert_eq!(test.git(&["log", "-1", "--format=%s"]), "four");
+    assert_eq!(test.git(&["show", ":unseen"]), "keep");
+    assert!(messages(&workbench, cx).iter().any(|message| message.contains("no longer match")));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.clone()), "Reviewed");
 }
 
 #[gpui::test]
@@ -370,6 +517,80 @@ fn an_answer_does_not_rewrite_another_branch(cx: &mut TestAppContext) {
     assert_eq!((test.subjects(), test.git(&["rev-parse", "main"])), (["four", "two", "one"].map(str::to_owned).to_vec(), tip.to_string()));
 }
 
+#[gpui::test]
+fn a_compressed_log_keeps_the_detached_head_and_drags_from_the_visible_sash(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("detached with narrow panes");
+    test.git(&["switch", "--detach", "HEAD~1"]);
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    cx.simulate_resize(gpui::size(px(1040.), px(900.)));
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.set_git_options(|options| {
+            options.branches_width = 600.;
+            options.details_width = 396.;
+        }, cx);
+    });
+    for (name, delta) in [("git-sash-Branches", 10.), ("git-sash-Details", -10.)] {
+        let from = cx.debug_bounds(name).unwrap().center();
+        let to = from + point(px(delta), px(0.));
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        settle(cx);
+        let moved = f32::from(cx.debug_bounds(name).unwrap().center().x - from.x);
+        assert!(moved.signum() == delta.signum() && moved.abs() <= delta.abs() + 1., "{name} moved {moved}");
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let git = &workbench.git;
+        let head = git.refs.head.unwrap();
+        assert!(!git.refs.by_commit().contains_key(&head));
+        assert_eq!(git.labels[&head][0].text.as_ref(), "HEAD");
+    });
+}
+
+#[gpui::test]
+fn git_columns_line_up_after_a_merge_and_the_branch_filter_clears_independently(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("history columns");
+    test.git(&["switch", "-q", "-c", "topic/ui-patch", "HEAD~1"]);
+    test.commit("patch", "fix", "side");
+    test.git(&["switch", "-q", "main"]);
+    test.git(&["merge", "-q", "--no-ff", "-m", "Join topic", "topic/ui-patch"]);
+    test.git(&["tag", "v2.1"]);
+    test.git(&["branch", "aaa/demo"]);
+    test.write("pending", "new");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    workbench.read_with(cx, |workbench, _| {
+        let git = &workbench.git;
+        assert!(git.log.walk.lanes >= 2);
+        let labels = &git.labels[&git.refs.head.unwrap()];
+        assert_eq!(labels[0].text.as_ref(), "main");
+        assert_eq!(labels.len(), 3);
+    });
+    for width in [1000., 1400., 2056.] {
+        cx.simulate_resize(gpui::size(px(width), px(980.)));
+        settle(cx);
+        let mut bounds = |name: &'static str| cx.debug_bounds(name).unwrap_or_else(|| panic!("missing {name}"));
+        let (refs, graph, subject) = (bounds("git-header-refs"), bounds("git-header-graph"), bounds("git-header-message"));
+        assert!(refs.right() <= graph.left() && graph.right() <= subject.left(), "{width}");
+        assert_eq!(bounds("git-labels-0").left(), refs.left());
+        assert_eq!(bounds("git-wip-label").left(), subject.left());
+        assert_eq!(bounds("git-subject-0").left(), bounds("git-subject-1").left());
+        assert!(bounds("git-subject-0").size.width >= px(150.), "{width}");
+        assert!(bounds("git-working-summary").right() <= px(width));
+        assert!(bounds("git-branches").right() <= refs.left());
+    }
+    act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Branches, |input| input.set_value("uipa".into()), cx));
+    assert!(cx.debug_bounds("git-branches-matched").is_some());
+    let before = subjects(&workbench, cx);
+    click("git-branches-clear", cx);
+    assert!(cx.debug_bounds("git-branches-matched").is_none());
+    assert_eq!(subjects(&workbench, cx), before);
+}
+
 /// The subject keeps room in a small window, and the toolbar's parts do not lie on each other.
 #[gpui::test]
 fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
@@ -379,6 +600,12 @@ fn a_narrow_window_keeps_the_subjects(cx: &mut TestAppContext) {
     test.git(&["tag", "v1.0"]);
     let (workbench, cx) = window(&test, cx);
     run(&workbench, TOGGLE, cx);
+    // Saved column choices from the previous log keep their layout and spacing.
+    act(&workbench, cx, |workbench, _, cx| workbench.set_git_options(|options| {
+        options.labels_left = false;
+        options.author = true;
+        options.date = true;
+    }, cx));
     for width in [1000., 1400., 2000.] {
         cx.simulate_resize(gpui::size(px(width), px(800.)));
         settle(cx);

@@ -58,7 +58,15 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 
 `app/src/git_command.rs::GitRunner` runs git for them, on the background only, without a shell, a prompt, an editor or the caller's `GIT_*` variables, and keeps the log that the Git window's Console shows. It does not check Workspace Trust: the caller does. A command that writes gets no timeout, because a killed git leaves its lock files. It returns an error when a hook leaves a program that holds git's pipes, although git succeeded, so an action that writes is judged by the repository's state.
 
-**Git.** `app/src/git_log.rs` (references, paged log, graph, details) and `app/src/git_log/actions.rs` (what changes the repository), drawn by `app/src/workbench/git_log_view.rs`, `app/src/workbench/git_branches_view.rs` and `app/src/workbench/git_actions.rs`. Every call goes through `app/src/git_log.rs::Repository`. An action that writes files first calls `require_untouched`, because git overwrites ignored files silently.
+**Git.** `app/src/git_log.rs` (references, paged log, graph, details) and `app/src/git_log/actions.rs` (what changes the repository), drawn by `app/src/workbench/git_log_view.rs`, `app/src/workbench/git_branches_view.rs` and `app/src/workbench/git_actions.rs`. History calls go through `app/src/git_log.rs::Repository`. An action that writes files first calls `require_untouched`, because git overwrites ignored files silently.
+
+**Expand Git.** In Islands, open Git at the bottom with Full Width enabled and choose Maximize Panel Size. Restore Panel Size brings back the editor and the previous side bars. Opening a diff or another tool window also restores them. Saving a layout while Git fills the window saves the original arrangement.
+
+**Log layout.** `app/src/workbench/git_log_view/graph.rs::Columns` sizes the reference, graph and message columns together for the header, WIP and every visible row. The widest lane count in the loaded history determines the space reserved for the graph. Author, date and hash yield space first. The checked-out branch takes precedence when several names point to one commit. Hover over the count for the others. Filtering the branch tree leaves the history query alone.
+
+**Working changes.** The WIP row at the top of Log opens `app/src/workbench/git_log_view/working.rs::Pane`. It uses `app/src/git_commit/working.rs::WorkingChanges` for the two sides of the index. A path with both staged and unstaged edits has two rows and counts once in the total. Path and Tree share the same file indices. Stage and Unstage apply one path or a group to an index copy under lock. `app/src/git_commit/selection.rs::check_staging` compares the raw deltas from HEAD and refuses to publish changes outside the selection, including directory replacements and changes from a hook. Review both versions before replacing separate staged edits.
+
+Log's Commit records exactly the staged tree. Unlike the Commit window, it needs no write to the real index after the commit. A hook that changes the proposed tree cancels the transaction. The summary, body and target of Amend belong to the repository, survive a visit to history and stay available on failure. A changed HEAD or branch disables a pending amend. For a merge or conflict, open the Commit window.
 
 **Pull requests.** `app/src/pull_requests.rs` is the model: the remote, the token, the search query and paging. It takes the repository from the git extension's source control and reaches programs and the network through `app/src/pull_requests.rs::Connection`, which tests replace. A list older than a minute loads again, in place, when the view comes back.
 
@@ -72,7 +80,13 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 
 **Invariant:** a commit never goes through the real index. `app/src/git_commit.rs::commit` fills a second index from HEAD and the checked files, runs `git commit` on it, and then moves only the committed paths of the real index, whose lock it holds meanwhile. Use `update-index -z --stdin`, not `git add`: a pathspec also takes a folder's files.
 
-**Invariant:** the repository says whether a commit or a push happened, not git's exit: a hook's background program can hold its output open.
+The Commit window pins the root, branch, operation, HEAD and staging entries. It checks the size, modification time and, on Unix, identity and change time of each working file again before writing. An amend stays attached to the chosen repository and commit. Refreshing the base clears partial checks, and a retry keeps excluded hunks out. A separate staged version requires confirmation before committing a whole file from disk. A partial selection cannot replace a unique staged version.
+
+`app/src/git_commit/selection.rs::guard_selection` checks the tree of an alternate index. The temporary `reference-transaction` hook in `app/src/git_commit/check-commit.sh` checks the final tree in the prepared phase while Git still holds the branch lock. A formatter may rewrite a whole checked file or add a new generated file. It cannot add a pre-existing change, drop a checked path or replace a partial selection. Configured hooks run alongside the check. On older Git the temporary hooks directory forwards calls to the existing hooks. The helper reads the two raw diffs and selection on stdin before startup, without opening a window or loading a profile.
+
+The branch must match the transaction Git reports as committed. A background process started by a hook can keep the output pipe open after Git has finished. Push in both windows uses `app/src/git_log/actions.rs::send_push`, which sends the object ID from the preview, rechecks the remote destination and the lease, and requests an atomic update when including tags.
+
+Rollback checks for paths occupied by untracked or ignored files and for versions found only in the index. Save or revert unsaved edits first. Stash operates on whole files and refuses a selection when Git would also capture unrelated staged content. Use `git stash pop --index` to restore staging.
 
 **Trap:** `git checkout HEAD -- path` replaces whatever is at the path, ignored files and folders too. Call `app/src/git_commit.rs::check_restorable` first.
 

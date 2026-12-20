@@ -92,6 +92,7 @@ impl Workbench {
     /// `toggleZenMode`: hides the side bars and the panel, and per `zenMode.*` the activity bar, the status bar and the
     /// line numbers, silences notifications, centers the editor and enters full screen; leaving puts back what it changed.
     pub(super) fn toggle_zen_mode(&mut self, restoring: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_git_grid(cx);
         self.zen_mode.active = !self.zen_mode.active;
         self.workspace_storage.lock().unwrap().set(ACTIVE_KEY, self.zen_mode.active.to_string());
         let stored: Option<Value> = self.workspace_storage.lock().unwrap().get(EXIT_INFO_KEY).and_then(|value| serde_json::from_str(value).ok());

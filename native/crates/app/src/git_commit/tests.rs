@@ -5,6 +5,8 @@ use std::path::Path;
 use super::changelists::DEFAULT_CHANGELIST;
 use super::*;
 
+mod working;
+
 struct Repo {
     folder: PathBuf,
     repository: Repository,
@@ -81,7 +83,8 @@ impl Repo {
     }
 
     fn request(&self, files: Vec<CheckedFile>) -> CommitRequest {
-        CommitRequest { head: self.status().head, files, message: "second".to_owned(), ..CommitRequest::default() }
+        let status = self.status();
+        CommitRequest { head: status.head, branch: status.branch, operation: status.operation, files, message: "second".to_owned(), ..CommitRequest::default() }
     }
 
     fn commit(&self, files: Vec<CheckedFile>) -> Committed {
@@ -134,6 +137,372 @@ impl Drop for Repo {
 }
 
 const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+#[test]
+fn resolving_checks_for_custom_markers_and_an_unmerged_index() {
+    let repo = merging("custom markers");
+    repo.write(".gitattributes", "a conflict-marker-size=11\n");
+    repo.repository.run(&GitCommand::new(["merge", "side"])).unwrap_err();
+    assert!(repo.read("a").contains("<<<<<<<<<<< "));
+    let before = repo.git(&["ls-files", "-s"]);
+    assert!(repo.repository.mark_resolved(&[RepoPath::new("a")]).is_err());
+    repo.write("b", "unrelated");
+    assert!(repo.repository.mark_resolved(&[RepoPath::new("b")]).is_err());
+    assert_eq!(repo.git(&["ls-files", "-s"]), before);
+}
+
+#[test]
+fn gitignore_reinstates_a_pattern_after_a_negation() {
+    let repo = Repo::empty("unignore");
+    repo.write(".gitignore", "/new\n!new\n");
+    repo.write("new", "scratch");
+    repo.repository.ignore(&[(RepoPath::new("new"), false)]).unwrap();
+    assert_eq!(repo.git(&["check-ignore", "new"]), "new");
+}
+
+#[test]
+fn the_index_lock_is_the_only_lock_owned_by_the_commit() {
+    let repo = Repo::with("lock owner", &[("a", "1\n")]);
+    repo.write("a", "2\n");
+    repo.write(".git/index.lock.lock", "another writer");
+    repo.commit(vec![repo.whole("a")]);
+    assert_eq!(repo.read(".git/index.lock.lock"), "another writer");
+}
+
+#[test]
+fn a_same_commit_on_another_branch_is_not_the_selected_destination() {
+    let repo = Repo::with("same tip", &[("a", "before")]);
+    repo.write("a", "after");
+    let request = repo.request(vec![repo.whole("a")]);
+    repo.git(&["switch", "-q", "-c", "other"]);
+    assert!(repo.refuses(&request).contains("branch"));
+}
+
+#[test]
+fn changing_bytes_without_changing_status_requires_a_new_review() {
+    let repo = Repo::with("same status", &[("a", "base")]);
+    repo.write("a", "shown");
+    let request = repo.request(vec![repo.whole("a")]);
+    repo.write("replacement", "other");
+    std::fs::rename(repo.path("replacement"), repo.path("a")).unwrap();
+    assert!(repo.refuses(&request).contains("a"));
+    assert!(repo.repository.roll_back(&[request.files[0].change.clone()]).is_err());
+    assert_eq!(repo.read("a"), "other");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_amend_veto_is_a_failure_even_if_it_keeps_the_commit_id() {
+    let mut repo = Repo::with("veto unchanged", &[("a", "original")]);
+    let date = repo.git(&["log", "-1", "--format=%cI"]);
+    repo.repository.env.push(("GIT_COMMITTER_DATE".to_owned(), date));
+    repo.hook("reference-transaction", "test \"$1\" != prepared");
+    let request = CommitRequest { amend: true, message: "first".into(), ..repo.request(Vec::new()) };
+    repo.refuses(&request);
+}
+
+#[test]
+fn rollback_never_moves_a_submodule_directory() {
+    let repo = Repo::with("rename submodule", &[("a", "original")]);
+    let library = Repo::with("rename library", &[("l", "own")]);
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.repository.root().to_str().unwrap(), "lib"]);
+    repo.git(&["commit", "-q", "-m", "library"]);
+    repo.git(&["mv", "lib", "next"]);
+    repo.write("next/l", "work");
+    let before = repo.git(&["ls-files", "-s"]);
+    assert!(repo.repository.roll_back(&[repo.change("next")]).is_err());
+    assert_eq!(repo.git(&["ls-files", "-s"]), before);
+    assert_eq!(repo.read("next/l"), "work");
+}
+
+#[test]
+fn hidden_disk_changes_cannot_replace_a_staged_entry() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let repo = Repo::with("hidden staged version", &[("a", "first")]);
+        repo.write("a", "staged");
+        repo.git(&["add", "a"]);
+        repo.git(&["update-index", flag, "a"]);
+        repo.write("a", "hidden");
+        assert!(repo.refuses(&repo.request(vec![repo.whole("a")])).contains("a"));
+        assert_eq!((repo.git(&["show", ":a"]).as_str(), repo.read("a").as_str()), ("staged", "hidden"));
+    }
+}
+
+#[test]
+fn a_different_submodule_revision_needs_a_new_review() {
+    let repo = Repo::with("submodule drift", &[("a", "original")]);
+    let library = Repo::with("submodule changes", &[("l", "own")]);
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.repository.root().to_str().unwrap(), "lib"]);
+    repo.git(&["commit", "-q", "-m", "library"]);
+    let commit = |message: &str| repo.git(&["-C", "lib", "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "--allow-empty", "-m", message]);
+    commit("first change");
+    let request = repo.request(vec![repo.whole("lib")]);
+    commit("second change");
+    assert!(repo.refuses(&request).contains("lib"));
+}
+
+#[cfg(unix)]
+#[test]
+fn older_git_runs_the_original_hooks_alongside_the_commit_check() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut repo = Repo::with("fallback hooks", &[("a", "base"), ("b", "base")]);
+    let program = repo.folder.join("older git");
+    std::fs::write(&program, "#!/bin/sh\nif test \"$1\" = hook && test \"$2\" = list; then exit 1; fi\nexec git \"$@\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.repository.git.program = program.to_str().unwrap().to_owned();
+    repo.write("a", "checked");
+    repo.write("b", "other");
+    repo.hook("reference-transaction", "printf '%s\\n' \"$1\" >> .git/phases\ncat >/dev/null\ntest \"$1\" != committed");
+    repo.hook("pre-commit", "git add b");
+    assert!(repo.refuses(&repo.request(vec![repo.whole("a")])).contains("hook"));
+    repo.hook("pre-commit", "echo yes > .git/ran");
+    repo.commit(vec![repo.whole("a")]);
+    assert_eq!(repo.read(".git/ran"), "yes\n");
+    assert!(repo.read(".git/phases").contains("committed"));
+    assert_eq!(repo.short_status(), " M b");
+    assert!(repo.repository.config(&["core.hooksPath"]).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_selection_cannot_discard_a_staged_only_mode() {
+    let repo = Repo::with("index mode", &[("a", TEN)]);
+    repo.git(&["config", "core.fileMode", "true"]);
+    repo.git(&["update-index", "--chmod=+x", "a"]);
+    repo.write("a", format!("zero\n{TEN}eleven\n"));
+    assert!(repo.refuses(&repo.request(vec![repo.part("a", &[0])])).contains("staged"));
+    assert!(repo.git(&["ls-files", "-s", "a"]).starts_with("100755"));
+}
+
+#[test]
+fn ignored_files_are_also_bound_to_the_delete_confirmation() {
+    let repo = Repo::with("ignored deletion", &[(".gitignore", "ignored")]);
+    repo.write("ignored", "old");
+    let ignored = repo.repository.status(true).unwrap().changes;
+    assert_eq!(ignored[0].kind, Kind::Ignored);
+    repo.write("ignored", "new and valuable");
+    assert!(repo.repository.check_deletion(&ignored).is_err());
+}
+
+#[test]
+fn checked_paths_must_still_have_their_shown_status() {
+    let repo = Repo::with("stale choices", &[("a", "base"), ("b", "base"), (".gitignore", "")]);
+    repo.write("a", "modified");
+    repo.write("b", "modified");
+    let request = repo.request(vec![repo.whole("a"), repo.whole("b")]);
+    std::fs::remove_file(repo.path("a")).unwrap();
+    assert!(repo.refuses(&request).contains("a"));
+    repo.write("new", "public");
+    let request = repo.request(vec![repo.whole("new")]);
+    repo.write(".gitignore", "/new\n");
+    repo.write("new", "local");
+    assert!(repo.refuses(&request).contains("new"));
+    let request = repo.request(vec![repo.whole("b")]);
+    repo.write("b", "updated");
+    repo.git(&["add", "b"]);
+    repo.write("b", "modified");
+    assert!(repo.refuses(&request).contains("b"));
+}
+
+#[test]
+fn a_commit_cannot_remove_an_unchecked_parent_or_child() {
+    for (tracked, selected) in [("x", "x/child"), ("x/child", "x")] {
+        let repo = Repo::with("shape", &[(tracked, "before")]);
+        repo.write(tracked, "staged");
+        repo.git(&["add", tracked]);
+        std::fs::remove_file(repo.path(tracked)).unwrap();
+        if selected == "x" {
+            std::fs::remove_dir(repo.path("x")).unwrap();
+        }
+        repo.write(selected, "checked");
+        let request = repo.request(vec![repo.whole(selected)]);
+        assert!(repo.refuses(&request).contains("x"));
+        assert_eq!(repo.git(&["show", &format!(":{tracked}")]), "staged");
+        assert_eq!(repo.read(selected), "checked");
+    }
+}
+
+#[test]
+fn a_new_file_cannot_displace_its_parent_from_the_index() {
+    let repo = Repo::with("index parent", &[("a", "before")]);
+    repo.write("x", "staged");
+    repo.git(&["add", "x"]);
+    std::fs::remove_file(repo.path("x")).unwrap();
+    repo.write("x/child", "new");
+    assert!(repo.refuses(&repo.request(vec![repo.whole("x/child")])).contains("x"));
+    assert_eq!(repo.git(&["show", ":x"]), "staged");
+}
+
+#[test]
+fn a_checked_file_missing_in_a_sparse_checkout_is_not_deleted() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let repo = Repo::with("absent", &[("a", "base")]);
+        repo.write("a", "staged");
+        repo.git(&["add", "a"]);
+        repo.git(&["update-index", flag, "a"]);
+        std::fs::remove_file(repo.path("a")).unwrap();
+        assert!(repo.refuses(&repo.request(vec![repo.whole("a")])).contains("a"));
+        assert_eq!(repo.git(&["show", ":a"]), "staged");
+    }
+}
+
+#[test]
+fn a_partial_commit_keeps_a_version_only_the_index_has() {
+    let repo = Repo::with("staged hunk", &[("a", TEN)]);
+    repo.write("a", TEN.replace("10\n", "staged\n"));
+    repo.git(&["add", "a"]);
+    repo.write("a", format!("zero\n{TEN}eleven\n"));
+    assert!(repo.refuses(&repo.request(vec![repo.part("a", &[0])])).contains("staged"));
+    assert_eq!(repo.git(&["show", ":a"]), TEN.trim_end().replace("10", "staged"));
+}
+
+#[test]
+fn a_partial_commit_carries_the_executable_bit_from_the_index() {
+    let repo = Repo::with("mode hunk", &[("script", TEN)]);
+    repo.git(&["config", "core.fileMode", "false"]);
+    repo.git(&["update-index", "--chmod=+x", "script"]);
+    repo.write("script", format!("zero\n{TEN}eleven\n"));
+    repo.commit(vec![repo.part("script", &[0])]);
+    assert!(repo.git(&["ls-tree", "HEAD", "script"]).starts_with("100755"));
+    assert_eq!(repo.committed("script"), format!("zero\n{TEN}"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_index_does_not_turn_a_regular_file_into_a_link() {
+    let repo = Repo::with("mode type", &[("file", "base")]);
+    repo.git(&["config", "core.fileMode", "false"]);
+    std::fs::remove_file(repo.path("file")).unwrap();
+    std::os::unix::fs::symlink("target", repo.path("file")).unwrap();
+    repo.git(&["add", "file"]);
+    std::fs::remove_file(repo.path("file")).unwrap();
+    repo.write("file", "regular");
+    repo.commit(vec![repo.whole("file")]);
+    assert!(repo.git(&["ls-tree", "HEAD", "file"]).starts_with("100644"));
+    assert_eq!(repo.committed("file"), "regular");
+}
+
+#[test]
+fn amend_respects_the_protected_remote_branch() {
+    let repo = with_remote("published amend");
+    let request = CommitRequest { amend: true, ..repo.request(Vec::new()) };
+    assert!(repo.refuses(&request).contains("protected"));
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), repo.git(&["rev-parse", "origin/main"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_cannot_include_other_changes_or_remove_checked_files() {
+    let repo = Repo::with("hook paths", &[("a", "before"), ("b", "before"), ("c", "before")]);
+    repo.write("a", "checked");
+    repo.write("b", "staged");
+    repo.git(&["add", "b"]);
+    repo.write("b", "unstaged");
+    repo.write("c", "checked");
+    repo.write("new", "local");
+    let request = repo.request(vec![repo.whole("a"), repo.whole("c")]);
+    for hook in ["git add -A", "git add new", "git reset -q HEAD -- a"] {
+        repo.hook("pre-commit", hook);
+        assert!(repo.refuses(&request).contains("hook"));
+        assert_eq!(repo.git(&["show", ":b"]), "staged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_cannot_stage_an_unchecked_hunk() {
+    let repo = Repo::with("hook part", &[("a", TEN)]);
+    repo.write("a", format!("zero\n{TEN}eleven\n"));
+    repo.hook("pre-commit", "git add a");
+    assert!(repo.refuses(&repo.request(vec![repo.part("a", &[0])])).contains("hook"));
+    assert_eq!(repo.committed("a"), TEN);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unexpected_head_after_a_hook_does_not_count_as_success() {
+    let repo = Repo::with("post commit", &[("a", "before")]);
+    repo.write("a", "changed");
+    repo.hook("post-commit", "git update-ref HEAD HEAD~1");
+    assert!(repo.refuses(&repo.request(vec![repo.whole("a")])).contains("HEAD"));
+    assert_eq!(repo.committed("a"), "before");
+}
+
+#[test]
+fn restoring_a_path_cannot_evict_staged_children_or_parents() {
+    for (tracked, staged) in [("x", "x/child"), ("x/child", "x")] {
+        let repo = Repo::with("rollback shape", &[(tracked, "base")]);
+        repo.git(&["rm", "-q", tracked]);
+        repo.write(staged, "index only");
+        repo.git(&["add", staged]);
+        std::fs::remove_file(repo.path(staged)).unwrap();
+        if tracked == "x" {
+            std::fs::remove_dir(repo.path("x")).unwrap();
+        }
+        let before = repo.git(&["ls-files", "-s"]);
+        assert!(repo.repository.roll_back(&[repo.change(tracked)]).is_err());
+        assert_eq!(repo.git(&["ls-files", "-s"]), before);
+        assert_eq!(repo.git(&["show", &format!(":{staged}")]), "index only");
+        assert!(!repo.path("x").exists());
+    }
+}
+
+#[test]
+fn rollback_refuses_an_index_only_version_and_a_replaced_rename() {
+    let repo = Repo::with("stale rollback", &[("a", "before"), ("old", TEN)]);
+    repo.write("a", "staged");
+    repo.git(&["add", "a"]);
+    repo.write("a", "disk");
+    assert!(repo.repository.roll_back(&[repo.change("a")]).unwrap_err().message.contains("staged"));
+    assert_eq!((repo.git(&["show", ":a"]).as_str(), repo.read("a").as_str()), ("staged", "disk"));
+    repo.git(&["mv", "old", "new"]);
+    let rename = repo.change("new");
+    std::fs::remove_file(repo.path("new")).unwrap();
+    repo.write("new/mine", "local");
+    let before = repo.git(&["ls-files", "-s"]);
+    assert!(repo.repository.roll_back(&[rename]).is_err());
+    assert_eq!(repo.git(&["ls-files", "-s"]), before);
+    assert_eq!(repo.read("new/mine"), "local");
+}
+
+#[test]
+fn an_empty_or_stale_stash_does_not_touch_other_work() {
+    let repo = Repo::with("stale stash", &[("a", "before"), ("b", "before")]);
+    repo.write("b", "keep");
+    repo.write("a", "change");
+    let stale = repo.change("a");
+    repo.write("a", "before");
+    assert!(repo.repository.stash(&[], "empty").is_err());
+    assert!(repo.repository.stash(&[stale], "old").is_err());
+    assert_eq!(repo.read("b"), "keep");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+#[test]
+fn a_stash_does_not_include_unchecked_staged_files() {
+    let repo = Repo::with("staged stash", &[("a", "before"), ("b", "before")]);
+    repo.write("a", "checked");
+    repo.write("b", "staged");
+    repo.git(&["add", "b"]);
+    repo.write("b", "disk");
+    assert!(repo.repository.stash(&[repo.change("a")], "only a").is_err());
+    assert_eq!(repo.git(&["stash", "list"]), "");
+    assert_eq!((repo.git(&["show", ":b"]).as_str(), repo.read("b").as_str()), ("staged", "disk"));
+    assert_eq!(repo.read("a"), "checked");
+}
+
+#[test]
+fn a_stash_of_a_rename_restores_both_versions() {
+    let repo = Repo::with("stashed rename", &[("old", TEN)]);
+    repo.git(&["mv", "old", "new"]);
+    repo.write("new", "changed");
+    repo.repository.stash(&[repo.change("new")], "rename").unwrap();
+    assert_eq!(repo.short_status(), "");
+    assert_eq!(repo.read("old"), TEN);
+    repo.git(&["stash", "pop", "--index", "-q"]);
+    assert_eq!(repo.read("new"), "changed");
+    assert_eq!(repo.git(&["show", ":new"]), TEN.trim_end());
+}
 
 #[test]
 fn a_commit_takes_the_checked_files_and_leaves_what_is_staged() {
@@ -614,7 +983,7 @@ fn a_linked_worktree_commits_with_its_own_index() {
     std::fs::write(folder.join("a"), "2\n").unwrap();
     let status = linked.status(false).unwrap();
     let files = status.changes.iter().map(|change| CheckedFile { change: change.clone(), part: None }).collect();
-    linked.commit(&CommitRequest { head: status.head, files, message: "linked".to_owned(), ..CommitRequest::default() }).unwrap();
+    linked.commit(&CommitRequest { head: status.head, branch: status.branch, operation: status.operation, files, message: "linked".to_owned(), ..CommitRequest::default() }).unwrap();
     assert!(linked.status(false).unwrap().changes.is_empty());
     assert_eq!((repo.git(&["log", "--format=%s"]), repo.short_status()), ("first".to_owned(), "M  b".to_owned()));
 }
@@ -641,6 +1010,10 @@ fn roll_back_restores_head_and_keeps_new_files() {
     repo.git(&["mv", "old", "new"]);
     repo.write("added", "not like any other\n");
     repo.git(&["add", "added"]);
+    let changes: Vec<Change> = ["a", "gone", "new", "added"].map(|path| repo.change(path)).to_vec();
+    assert!(repo.repository.roll_back(&changes).unwrap_err().message.contains("staged"));
+    assert_eq!(repo.git(&["show", ":a"]), "2");
+    repo.git(&["reset", "-q", "HEAD", "--", "a"]);
     let changes: Vec<Change> = ["a", "gone", "new", "added"].map(|path| repo.change(path)).to_vec();
     repo.repository.roll_back(&changes).unwrap();
     assert_eq!(repo.short_status(), " M b\n?? added");

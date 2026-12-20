@@ -162,10 +162,10 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        // panelActions.ts: maximizing needs a centered panel or one on a side.
+        // panelActions.ts, plus the temporary full-width Git layout in Islands.
         self.commands.register("workbench.action.toggleMaximizedPanel", |workbench, _, _, cx| {
             let arrangement = workbench.arrangement();
-            if arrangement.alignment != Alignment::Center && arrangement.panel.is_horizontal() {
+            if arrangement.alignment != Alignment::Center && arrangement.panel.is_horizontal() && !workbench.can_maximize_git() {
                 workbench.notify_warning(crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelActions#panelMaxNotSupported"), "Maximizing the panel is only supported when it is center aligned.").into_owned());
                 return Outcome::done();
             }
@@ -245,6 +245,9 @@ impl Workbench {
     /// `openViewContainer`: shows the container in its part, the side bar or a panel that keeps it as its last active one.
     pub(super) fn show_view_container(&mut self, id: &'static str, cx: &mut Context<Self>) {
         let part = self.container_location(id);
+        if part == Part::Panel && id != super::git_log_view::GIT_CONTAINER {
+            self.restore_git_grid(cx);
+        }
         if part == Part::SideBar {
             self.side_bar_view = super::view_locations::side_bar_view_of(id);
             self.set_part_hidden(Part::SideBar, false, cx);
@@ -446,7 +449,7 @@ impl Workbench {
         };
         let arrangement = self.arrangement();
         // panelActions.ts `panelMaximizationSupportedWhen`.
-        let maximizes = arrangement.alignment == Alignment::Center || !arrangement.panel.is_horizontal();
+        let maximizes = arrangement.alignment == Alignment::Center || !arrangement.panel.is_horizontal() || self.can_maximize_git();
         let mut actions = vec![(maximize_icon, maximize_title, "workbench.action.toggleMaximizedPanel", false), ("close", "Hide Panel", "workbench.action.closePanel", false)];
         if !maximizes {
             actions.remove(0);
