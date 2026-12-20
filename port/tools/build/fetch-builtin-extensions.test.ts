@@ -191,6 +191,18 @@ test('the CLI lookup of SweetPad asks for the configured and the bundled CLI bef
 	}
 });
 
+test("SweetPad's buttons on a test are on its own tests only", () => {
+	const manifest = { version: '1.0.0', contributes: { menus: { 'testing/item/context': [{ command: 'sweetpad.testing.selectTarget', group: 'context@1' }], 'view/title': [{ command: 'a' }] } } };
+	const { fetch, out, remove } = checkout([{ name: 'sweetpad.sweetpad', version: '1.0.0' }], { 'package.json': JSON.stringify(manifest), 'out/extension.js': dsn + lookup + rest });
+	for (const _ of [1, 2]) {
+		expect(fetch('darwin-arm64').exitCode).toBe(0);
+		expect(JSON.parse(readFileSync(join(out, 'sweetpad.sweetpad/package.json'), 'utf8')).contributes.menus).toEqual({
+			'testing/item/context': [{ command: 'sweetpad.testing.selectTarget', group: 'context@1', when: 'controllerId == sweetpad' }], 'view/title': [{ command: 'a' }],
+		});
+	}
+	remove();
+});
+
 test("SweetPad's build server gets its own derived data folder and its test controller asks the port's, and a bundle where either moved is refused", () => {
 	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
 	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + lookup + code });

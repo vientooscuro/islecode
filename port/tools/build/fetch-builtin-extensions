@@ -140,8 +140,12 @@ own_index_folder() {
     'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),'
 }
 
-# SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests.
+# SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests. Its
+# buttons on a test item have no condition, and they cannot run another controller's tests.
 share_tests() {
+  local manifest
+  manifest=$(jq '(.contributes.menus["testing/item/context"]? // empty | .[]).when = "controllerId == sweetpad"' "$1/package.json")
+  printf '%s\n' "$manifest" >"$1/package.json"
   patch_sweetpad "$1" "$2" sweetpad-tests.js \
     'this\.controller=([A-Za-z_$][A-Za-z0-9_$]*)\.tests\.createTestController\(`sweetpad`,`SweetPad`\)' \
     'this.controller=require(`./sweetpad-tests.js`)(\1,this)'
