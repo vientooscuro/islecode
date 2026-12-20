@@ -280,8 +280,8 @@ impl Workbench {
             .child(self.commit_separator());
         bar = bar.child(self.commit_tool(TOOL_BAR, Tool { toggled: self.commit.options.preview, ..Tool::new("open-preview", PREVIEW, "Show Diff Preview") }, cx)).child(self.commit_separator());
         bar.child(self.commit_tool(TOOL_BAR, Tool::new("target", SELECT_OPENED, "Select Opened File"), cx))
-            .child(self.commit_tool(TOOL_BAR, Tool::new("expand-all", EXPAND_ALL, "Expand All"), cx))
-            .child(self.commit_tool(TOOL_BAR, Tool::new("collapse-all", COLLAPSE_ALL, "Collapse All"), cx))
+            .child(self.commit_tool(TOOL_BAR, Tool::new("unfold", EXPAND_ALL, "Expand All"), cx))
+            .child(self.commit_tool(TOOL_BAR, Tool::new("fold", COLLAPSE_ALL, "Collapse All"), cx))
     }
 
     pub(super) fn commit_checkbox(&self, check: Check) -> Div {
@@ -757,7 +757,7 @@ impl Workbench {
                     .border_1()
                     .border_color(border)
                     .child(viewer("commit-side-by-side", "split-horizontal", "Side-by-Side Viewer", side_by_side, true, cx))
-                    .child(viewer("commit-unified", "primitive-square", "Unified Viewer", !side_by_side, false, cx)),
+                    .child(viewer("commit-unified", "chrome-maximize", "Unified Viewer", !side_by_side, false, cx)),
             )
             .child(div().w(px(6.)))
             .child(self.commit_menu_tool(DIFF_BAR, "settings-gear", DIFF_OPTIONS, "Diff Options", Self::show_commit_diff_menu, cx))

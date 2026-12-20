@@ -858,7 +858,8 @@ impl Workbench {
     }
 
     pub(super) fn diff_render_indicators(&self) -> bool {
-        self.setting("diffEditor.renderIndicators") != json!(false)
+        // IntelliJ's diff, and so the Commit window's, has the colors alone.
+        self.setting("diffEditor.renderIndicators") != json!(false) && self.editors.active_diff().is_none_or(|input| input.commit.is_none())
     }
 
     /// style.css `.line-insert`, `.line-delete`: the whole line, with the text border in high contrast (dashed).
