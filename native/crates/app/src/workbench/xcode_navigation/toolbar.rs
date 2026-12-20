@@ -4,7 +4,7 @@ use gpui::{ClickEvent, Context, Div, MouseButton, Rgba, Role, Window, div, prelu
 use serde_json::Value;
 
 use super::super::hover::{HoverContent, HoverOptions};
-use super::{Page, Workbench, icons};
+use super::{Page, Workbench};
 use crate::commands::Outcome;
 use crate::theme::color_mix;
 
@@ -222,13 +222,7 @@ impl Workbench {
     }
 
     fn xcode_count(&self, count: u64, error: bool, foreground: Rgba) -> Div {
-        let badge = if error {
-            icons::symbol("error-fill", 15., self.color("editorError.foreground"))
-                .into_any_element()
-        } else {
-            icons::symbol("warning-fill", 15., self.color("editorWarning.foreground"))
-                .into_any_element()
-        };
+        let badge = self.xcode_issue_icon(error, 15.);
         div()
             .flex()
             .items_center()

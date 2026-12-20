@@ -193,11 +193,7 @@ impl Workbench {
                     wb.open_xcode_page(page, window, cx)
                 }));
             if page == Page::Issues && (errors != 0 || warnings != 0) {
-                let dot = self.color(if errors != 0 {
-                    "editorError.foreground"
-                } else {
-                    "editorWarning.foreground"
-                });
+                let dot = self.xcode_issue_color(errors != 0);
                 tab = tab.child(
                     div()
                         .absolute()

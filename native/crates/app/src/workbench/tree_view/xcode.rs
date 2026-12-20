@@ -64,6 +64,7 @@ impl Workbench {
                 window.request_animation_frame();
             }
         }
+        let show_location = f32::from(scroll.bounds().size.width) >= 360.;
         let range = self.list_view_range(id, window);
         let start = ((range.start / HEIGHT).floor() as usize).min(count);
         let end = ((range.end / HEIGHT).ceil() as usize).clamp(start, count);
@@ -162,7 +163,7 @@ impl Workbench {
                         .when(group, |name| name.font_weight(FontWeight::SEMIBOLD))
                         .child(label),
                 );
-            if let Some(detail) = detail {
+            if let Some(detail) = detail.filter(|_| group || id != ISSUE_VIEW || show_location) {
                 row = row.child(
                     div()
                         .min_w_0()
@@ -170,7 +171,7 @@ impl Workbench {
                         .text_size(px(11.5))
                         .text_color(secondary)
                         .truncate()
-                        .when(!group && id == ISSUE_VIEW, |hint| hint.max_w(px(105.)))
+                        .when(!group && id == ISSUE_VIEW, |hint| hint.max_w(px(147.)))
                         .child(detail),
                 );
             }
@@ -208,16 +209,8 @@ impl Workbench {
                 .bg(tint(0x409cf6, 0x1472cf))
                 .rounded(px(4.))
                 .child(icons::symbol("hammer", 14., rgb(0xffffff))),
-            "xcodeReport.failed" | "xcodeIssue.error" => frame.child(icons::symbol(
-                "error-fill",
-                16.,
-                self.color("editorError.foreground"),
-            )),
-            "xcodeIssue.warning" => frame.child(icons::symbol(
-                "warning-fill",
-                16.,
-                self.color("editorWarning.foreground"),
-            )),
+            "xcodeReport.failed" | "xcodeIssue.error" => self.xcode_issue_icon(true, 16.),
+            "xcodeIssue.warning" => self.xcode_issue_icon(false, 16.),
             "xcodeReport.running" if !self.is_motion_reduced() => self.spinning_icon(
                 "loading",
                 16.,

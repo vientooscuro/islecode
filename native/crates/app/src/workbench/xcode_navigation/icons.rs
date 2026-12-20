@@ -109,6 +109,46 @@ impl Workbench {
             });
     }
 
+    pub(in crate::workbench) fn xcode_issue_color(&self, error: bool) -> Rgba {
+        if self.theme.kind.is_high_contrast() {
+            return self.color(if error {
+                "editorError.foreground"
+            } else {
+                "editorWarning.foreground"
+            });
+        }
+        match (error, self.theme.kind.is_light()) {
+            (true, false) => rgb(0xff605b),
+            (true, true) => rgb(0xd52c2c),
+            (false, false) => rgb(0xffcf32),
+            (false, true) => rgb(0xd08b03),
+        }
+    }
+
+    pub(in crate::workbench) fn xcode_issue_icon(&self, error: bool, size: f32) -> Div {
+        let color = self.xcode_issue_color(error);
+        let mut frame = div().relative().size(px(size)).flex_none();
+        // The cutouts need the same contrast on a focused row as on a plain one.
+        if !self.theme.kind.is_high_contrast() {
+            let inset = size * if error { 0.23 } else { 0.34 };
+            let ink = if error { rgb(0xffffff) } else { rgb(0x302713) };
+            frame = frame.child(
+                div()
+                    .absolute()
+                    .left(px(inset))
+                    .right(px(inset))
+                    .top(px(size * if error { 0.23 } else { 0.29 }))
+                    .bottom(px(size * 0.2))
+                    .bg(ink),
+            );
+        }
+        frame.child(symbol(
+            if error { "error-fill" } else { "warning-fill" },
+            size,
+            color,
+        ))
+    }
+
     pub(super) fn xcode_symbol(
         &self,
         name: &str,

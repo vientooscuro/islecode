@@ -881,7 +881,11 @@ impl Workbench {
                 let language = self.languages.language_of(&path, "").to_string();
                 self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., 22., foreground))
             }
-            Some(icon) => Some(self.icon(icon, 16., 16., foreground)),
+            Some(icon) => {
+                // extHostTreeViews.ts::_getThemeIcon also supplies the extension's ThemeColor.
+                let tint = item.dto["themeIcon"]["color"]["id"].as_str().and_then(|key| self.theme.color(key)).unwrap_or(foreground);
+                Some(self.icon(icon, 16., 16., tint))
+            }
             None => {
                 let key = if self.theme.kind == crate::theme::ThemeKind::Light || item.dto["iconDark"].is_null() { "icon" } else { "iconDark" };
                 let path = icon_file_path(&item.dto[key])?;
