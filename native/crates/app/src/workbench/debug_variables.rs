@@ -4,14 +4,13 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window, div, prelude::*, px, relative};
-use super::debug_view::{Editing, EXPRESSION_FONT, EXPRESSION_FONT_SIZE, WATCH_VIEW};
-use super::input_box_view::{InputId, InputLook};
+use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Role, SharedString, Window, div, prelude::*, px, relative};
 use serde_json::Value;
 
 use super::Workbench;
-use super::debug_view::{DebugTreeRow, ROW_HEIGHT, VARIABLES_VIEW};
-use super::input_box_view::InputView;
+use super::debug_view::{DebugTreeRow, Editing, ROW_HEIGHT, VARIABLES_VIEW, WATCH_VIEW};
+use super::hover::{HoverContent, HoverOptions};
+use super::input_box_view::{InputId, InputLook, InputView};
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
 
@@ -204,20 +203,26 @@ pub(super) struct Viewport {
     visible: Range<usize>,
     position: usize,
     split: bool,
+    pub style: Option<VariableStyle>,
 }
 
 impl Viewport {
-    pub(super) fn new(workbench: &Workbench, window: &Window) -> Viewport {
-        let range = workbench.list_view_range(VARIABLES_VIEW, window);
+    pub(super) fn new(workbench: &Workbench, view: &'static str, focused: bool, window: &Window) -> Viewport {
+        let style = workbench.variable_style(window, focused);
+        if view == WATCH_VIEW && style.is_none() {
+            return Self::unbounded();
+        }
+        let range = workbench.list_view_range(view, window);
         Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
-            split: workbench.xcode_split(),
+            split: view == VARIABLES_VIEW && workbench.xcode_split(),
+            style,
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0, split: false }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
@@ -267,25 +272,174 @@ impl Viewport {
     }
 }
 
+pub(super) struct VariableStyle {
+    pub family: &'static str,
+    selection: Option<Rgba>,
+    foreground: Rgba,
+    muted: Rgba,
+    type_color: Rgba,
+    show_types: bool,
+}
+
+// LLDB's Swift and Objective-C formatters often render the same type with and without its
+// module, or return an untyped expression. Never try to parse an entire large string as a number.
+fn variable_symbol(variable: &Variable) -> &'static str {
+    let value = variable.value.as_str();
+    if variable.error {
+        return "error";
+    }
+    if matches!(value, "nil" | "null" | "nullptr" | "NULL" | "(null)") {
+        return "circle-slash";
+    }
+    if matches!(variable.name.as_str(), "self" | "this") {
+        return "symbol-class";
+    }
+    let ty = variable.type_name.as_deref().unwrap_or("");
+    let ty = ty.strip_prefix("Swift.").unwrap_or(ty);
+    let ty = ty.strip_prefix("Optional<").and_then(|s| s.strip_suffix('>')).or_else(|| ty.strip_suffix('?')).unwrap_or(ty);
+    let ty = ty.strip_prefix("Swift.").unwrap_or(ty);
+    let base = ty.split(['<', ' ', '*']).next().unwrap_or("");
+    match base {
+        "Bool" | "BOOL" | "bool" => return "symbol-boolean",
+        "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
+        "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
+        "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
+        _ => {}
+    }
+    if ty.starts_with('[') {
+        return if ty.contains(':') { "symbol-object" } else { "symbol-array" };
+    }
+    if matches!(value, "true" | "false" | "YES" | "NO") {
+        return "symbol-boolean";
+    }
+    if value.starts_with(['"', '\'', '`']) || value.starts_with("@\"") {
+        return "symbol-string";
+    }
+    if variable.indexed_variables.is_some_and(|n| n > 0) {
+        return "symbol-array";
+    }
+    if matches!(variable.presentation_hint["kind"].as_str(), Some("method" | "function")) || ty.contains(" -> ") {
+        return "symbol-function";
+    }
+    if ty.ends_with('*') || ty.starts_with("Unsafe") {
+        return "link";
+    }
+    if matches!(base, "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "Float" | "Double" | "CGFloat" | "NSNumber" | "NSInteger" | "NSUInteger" | "int" | "double" | "float")
+        || (value.len() <= 96 && value.parse::<f64>().is_ok()) {
+        return "symbol-number";
+    }
+    if value.starts_with("0x") {
+        return "link";
+    }
+    if variable.has_children() { "symbol-struct" } else { "symbol-variable" }
+}
+
+fn variable_summary(variable: &Variable) -> String {
+    let mut text = variable.name.clone();
+    if let Some(ty) = variable.type_name.as_deref().filter(|ty| !ty.is_empty()) {
+        text.push_str(": ");
+        text.push_str(ty);
+    }
+    if !variable.value.is_empty() && variable.type_name.as_deref() != Some(&variable.value) {
+        text.push_str(" = ");
+        let end = variable.value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
+        text.push_str(&variable.value[..end]);
+        if end < variable.value.len() {
+            text.push('…');
+        }
+    }
+    text
+}
 
 impl Workbench {
-    /// Keep the DAP value (and Copy Value) verbatim. The type badge is presentation only.
-    pub(super) fn xcode_variable_label(&self, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
-        let name = self.color("debugTokenExpression.name");
-        let muted = self.foreground_or("descriptionForeground");
-        let value = crate::debug::ansi::truncate_long_lines(&variable.value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned();
-        let kind = variable.type_name.as_deref().filter(|kind| self.debug_view.variables.types && !kind.is_empty());
-        div().flex().items_center().min_w_0().gap(px(5.)).overflow_hidden().whitespace_nowrap()
-            .font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
-            .child(div().flex_none().text_color(name).child(variable.name.clone()))
-            .when_some(kind, |row, kind| row.child(
-                div().rounded(px(4.)).px(px(4.)).h(px(16.)).line_height(px(16.)).text_size(px(10.))
-                    .max_w(px(180.)).overflow_hidden().text_ellipsis()
-                    .bg(self.color("textCodeBlock.background")).text_color(muted).child(kind.to_owned())
-            ))
-            .children(lazy_button)
-            .child(div().text_color(muted).child("="))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(self.value_color(variable)).child(value))
+    pub(super) fn variable_style(&self, window: &Window, focused: bool) -> Option<VariableStyle> {
+        self.xcode_session().then(|| VariableStyle {
+            family: self.global_editor_font(window).family,
+            selection: self.theme.color(if focused { "list.activeSelectionForeground" } else { "list.inactiveSelectionForeground" }),
+            foreground: self.foreground_or("foreground"),
+            muted: self.foreground_or("descriptionForeground"),
+            type_color: self.color("debugTokenExpression.name"),
+            show_types: self.debug_view.variables.types || !self.xcode_split(),
+        })
+    }
+
+    pub(super) fn variable_scope_label(&self, viewport: &Viewport, session: &str, scope: &Variable, key: &str) -> Div {
+        let label = div().debug_selector(|| format!("{key}/label"));
+        let Some(style) = &viewport.style else {
+            return label.font_weight(FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone());
+        };
+        let icon = match scope.name.as_str() {
+            "Globals" | "Global" => "globe",
+            "Registers" => "circuit-board",
+            "Arguments" => "symbol-parameter",
+            _ => "layers",
+        };
+        let reference = scope.variables_reference;
+        let count = self.debug.children.get(&(session.to_owned(), reference)).map(|rows| {
+            let total = rows.len();
+            let shown = viewport.split.then(|| self.debug_view.variables.orders.get(&reference)).flatten()
+                .and_then(|order| order.split.as_ref()).map_or(total, |projection| projection.indices.len());
+            if shown == total { total.to_string() } else { format!("{shown} / {total}") }
+        });
+        let selected = style.selection.filter(|_| self.row_selected(key));
+        let muted = selected.unwrap_or(style.muted);
+        label.flex_1().min_w_0().flex().items_center().gap(px(5.)).pr(px(8.)).text_size(px(12.))
+            .child(self.icon(icon, 15., 14., muted))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(scope.name.clone()))
+            .child(div().flex_1().h(px(1.)).mx(px(3.)).bg(self.color("editorWidget.border")))
+            .when_some(count, |label, count| label.child(div().flex_none().text_size(px(11.)).text_color(muted).child(count)))
+    }
+
+    /// Keep the DAP text intact for Copy Value, the tooltip and accessibility. Reserve space for
+    /// the result even when a generic Swift type or the watched expression fills the pane.
+    pub(super) fn xcode_variable_label(&self, style: &VariableStyle, key: &str, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
+        let selected = style.selection.filter(|_| self.row_selected(key));
+        let muted = selected.unwrap_or(style.muted);
+        let symbol = variable_symbol(variable);
+        let token = match symbol {
+            "error" => Some("debugTokenExpression.error"),
+            "symbol-string" => Some("debugTokenExpression.string"),
+            "symbol-number" => Some("debugTokenExpression.number"),
+            "symbol-boolean" | "link" => Some("debugTokenExpression.boolean"),
+            "circle-slash" => Some("debugTokenExpression.name"),
+            _ => None,
+        };
+        let ink = selected.or_else(|| token.map(|key| self.color(key)));
+        let icon = ink.unwrap_or_else(|| self.foreground_or(match symbol {
+            "symbol-class" | "symbol-struct" => "symbolIcon.classForeground",
+            "symbol-object" | "symbol-array" | "symbol-function" => "symbolIcon.functionForeground",
+            _ => "symbolIcon.variableForeground",
+        }));
+        let ty = variable.type_name.as_deref().filter(|ty| style.show_types && !ty.is_empty());
+        let show_result = !variable.value.is_empty() && ty != Some(variable.value.as_str());
+        let name = div().flex().min_w_0()
+            .when(show_result, |name| name.flex_none().max_w(relative(0.62)))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(variable.name.clone()))
+            .when_some(ty, |name, ty| name.child(
+                div().min_w_0().truncate().text_color(selected.unwrap_or(style.type_color))
+                    .debug_selector(|| format!("{key}/type")).child(format!(": {ty}"))
+            ));
+        let result = div().relative().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(5.)).whitespace_nowrap()
+            .child(name)
+            .when(show_result, |label| {
+                let value = &variable.value;
+                let first = value[..value.floor_char_boundary(2048)].split(['\r', '\n']).next().unwrap_or("");
+                let shown = if first.len() == value.len() { first.to_owned() } else { format!("{first}…") };
+                label.child(div().flex_none().text_color(muted).child("="))
+                    .child(div().min_w_0().truncate().debug_selector(|| format!("{key}/value"))
+                        .text_color(ink.unwrap_or(style.foreground)).child(shown))
+            })
+            .when(self.debug_view.hovered_row.as_deref() == Some(key), |label| {
+                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable)), HoverOptions::mouse()))
+            });
+        div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).text_size(px(12.))
+            .child(self.icon(symbol, 15., 14., icon)).child(result).children(lazy_button)
+    }
+
+    pub(super) fn variable_tree_item(&self, row: gpui::Stateful<Div>, key: &str, variable: &Variable, depth: usize, expanded: Option<bool>) -> gpui::Stateful<Div> {
+        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable))
+            .when_some(expanded, |row, expanded| row.aria_expanded(expanded))
     }
 
     pub(super) fn debug_chip(&self, key: &'static str, text: &'static str, selected: bool, cx: &mut Context<Self>,
@@ -405,5 +559,34 @@ impl Workbench {
             layout = layout.child(variables).child(self.variable_sash(cx));
         }
         layout.child(div().debug_selector(|| "isle-debug-lldb".into()).flex_1().min_w_0().h_full().flex().flex_col().child(console))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xcode_variables_distinguish_typed_values_and_untyped_lldb_summaries() {
+        for (ty, value, expected) in [
+            ("Swift.Optional<Swift.Int>", "nil", "circle-slash"),
+            ("Swift.Optional<Swift.Bool>", "1", "symbol-boolean"),
+            ("Swift.Int?", "0xff", "symbol-number"),
+            ("NSString *", "0x1", "symbol-string"),
+            ("[Int]", "3 values", "symbol-array"),
+            ("[String: Item]", "2 key/value pairs", "symbol-object"),
+            ("Swift.UnsafePointer<Swift.Int>", "0x12345678", "link"),
+            ("", "YES", "symbol-boolean"),
+            ("", "@\"title\"", "symbol-string"),
+            ("", "-5.1e-12", "symbol-number"),
+        ] {
+            let variable = Variable { type_name: Some(ty.into()), value: value.into(), ..Variable::default() };
+            assert_eq!(variable_symbol(&variable), expected, "{ty} = {value}");
+        }
+        let mut receiver = Variable { name: "self".into(), type_name: Some("App.View".into()), value: "App.View".into(), ..Variable::default() };
+        assert_eq!(variable_symbol(&receiver), "symbol-class");
+        assert_eq!(variable_summary(&receiver), "self: App.View");
+        receiver.error = true;
+        assert_eq!(variable_symbol(&receiver), "error");
     }
 }

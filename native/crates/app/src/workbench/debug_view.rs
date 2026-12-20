@@ -418,7 +418,9 @@ impl Workbench {
             bar.into_any_element()
         });
         // The tree takes the focus in the capture phase, before a row's menu records it as the focus to return to.
-        let body = div().id(id).when_some(list_focus.cloned(), |body, focus| {
+        let body = div().id(id).when(window.is_a11y_active() && matches!(id, VARIABLES_VIEW | WATCH_VIEW), |body| {
+            body.role(gpui::Role::Tree).aria_label(title)
+        }).when_some(list_focus.cloned(), |body, focus| {
             body.track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
         });
         let depths = rows.iter().map(|(_, depth, _)| *depth).collect();
@@ -596,7 +598,7 @@ impl Workbench {
     fn variables_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let Some(session) = self.debug.focus.session.clone() else { return Vec::new() };
         let mut rows = Vec::new();
-        let mut viewport = super::debug_variables::Viewport::new(self, window);
+        let mut viewport = super::debug_variables::Viewport::new(self, VARIABLES_VIEW, list_focused, window);
         let first_cheap = self.debug.scopes.iter().position(|scope| !scope.expensive);
         for (index, scope) in self.debug.scopes.iter().enumerate() {
             viewport.advance(1);
@@ -607,7 +609,8 @@ impl Workbench {
             let session_id = session.clone();
             let row = self
                 .debug_row(key.clone(), 0, Some(expanded), self.row_selected(&key), list_focused, cx)
-                .child(div().debug_selector(|| format!("{key}/label")).font_weight(gpui::FontWeight::BOLD).text_size(px(11.)).child(scope.name.clone()))
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, scope, 0, Some(expanded)))
+                .child(self.variable_scope_label(&viewport, &session, scope, &key))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx)));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
@@ -619,7 +622,6 @@ impl Workbench {
 
     fn variable_children(&self, session: &str, reference: i64, parent: &str, depth: usize, in_watch: bool, list_focused: bool, rows: &mut Vec<DebugTreeRow>, viewport: &mut super::debug_variables::Viewport, window: &Window, cx: &mut Context<Self>) {
         let Some(children) = self.debug.children.get(&(session.to_owned(), reference)) else { return };
-        let xcode = self.xcode_session();
         viewport.visit(self, children, reference, depth, rows, |viewport, variable, rows| {
             let key = format!("{parent}/{}", variable.name);
             let visualizer_row = (session.to_owned(), reference, variable.name.clone());
@@ -646,12 +648,14 @@ impl Workbench {
             let actions = self.row_shows_actions(&key).then(|| {
                 self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)).children(self.visualizer_actions(&visualizer_row, cx))
             });
-            let label = if xcode {
-                self.xcode_variable_label(variable, lazy_button)
+            let label = if let Some(style) = &viewport.style {
+                self.xcode_variable_label(style, &key, variable, lazy_button)
             } else {
                 self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
             };
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).group(group).child(label).children(actions);
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx)
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, variable, depth, expandable.then_some(expanded)))
+                .group(group).child(label).children(actions);
             // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
             let editable = !in_watch && self.can_set_variable_value(variable);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -709,19 +713,38 @@ impl Workbench {
     fn watch_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<DebugTreeRow> {
         let mut rows = Vec::new();
         let session = self.debug.focus.session.clone().unwrap_or_default();
+        let mut viewport = super::debug_variables::Viewport::new(self, WATCH_VIEW, list_focused, window);
         for expression in &self.debug.model.watch_expressions {
+            viewport.advance(1);
             let key = format!("watch/{}", expression.id);
             if [Some(Editing::Watch(expression.id.clone())), Some(Editing::WatchValue(expression.id.clone()))].contains(&self.debug_view.editing) {
                 rows.push((self.debug_input_row(key, 0, list_focused, window, cx), 0, false));
                 continue;
             }
-            let value = self.debug.watch_values.get(&expression.id).cloned().unwrap_or_else(|| Variable { name: expression.name.clone(), value: crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#notAvailable"), "not available").into_owned(), ..Variable::default() });
+            let unavailable;
+            let value = if let Some(value) = self.debug.watch_values.get(&expression.id).filter(|value| value.name == expression.name) {
+                value
+            } else {
+                unavailable = Variable {
+                    name: expression.name.clone(),
+                    value: crate::nls::localize_key(Some("vs/workbench/contrib/debug/common/debugModel#notAvailable"), "not available").into_owned(),
+                    ..Variable::default()
+                };
+                &unavailable
+            };
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
             let menu_row = VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() };
-            let actions = self.row_action_bar(self.row_shows_actions(&key)).child(self.variable_inline_actions(&menu_row, window, cx));
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).child(actions);
+            let actions = self.row_shows_actions(&key).then(|| self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)));
+            let label = if let Some(style) = &viewport.style {
+                self.xcode_variable_label(style, &key, value, None)
+            } else {
+                self.expression_label(value, &[], None).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
+            };
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx)
+                .when(window.is_a11y_active(), |row| self.variable_tree_item(row, &key, value, 0, expandable.then_some(expanded)))
+                .child(label.debug_selector(|| format!("{key}/label"))).children(actions);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);
@@ -736,7 +759,7 @@ impl Workbench {
             }));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
-                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, &mut super::debug_variables::Viewport::unbounded(), window, cx);
+                self.variable_children(&session, value.variables_reference, &key, 1, true, list_focused, &mut rows, &mut viewport, window, cx);
             }
         }
         if self.debug_view.editing == Some(Editing::NewWatch) {
