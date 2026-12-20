@@ -256,6 +256,18 @@ test.skipIf(!hasIbtool)('ibtool reopens the new special scenes with their metric
 	await roundTrip('storyboard', text, changes);
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool restores menu options and command attributes after reopening an action', async () => {
+	const fixture = slotFixture('Main.storyboard');
+	const menu = fixture.add('Btn-01-xyz', 'menu');
+	const command = openDocument(fixture.text).objects.get(menu).children[0].id;
+	const text = fixture.text.replace(`id="${command}"/>`, `id="${command}"><connections><action selector="copy:" destination="Fr2-st-rsp" id="Act-02-cmd"/></connections></command>`);
+	const doc = await roundTrip('storyboard', text, {
+		[menu]: { displayInline: true, singleSelection: true, destructive: true },
+		[command]: { disabled: true, hidden: true, destructive: true, menuElementState: 'on' },
+	});
+	expect(doc.objects.get(command).connections[0].selector).toBe('copy:');
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {

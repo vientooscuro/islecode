@@ -200,3 +200,31 @@ test('split widths stay ordered and the inspector rejects attributes ignored by 
 	const hosting = openDocument(source.replace('<viewController ', '<hostingController ').replace('</viewController>', '</hostingController>'));
 	expect(inspect(hosting, hosting.initialViewController!)?.cls).toBe('UIHostingController');
 });
+
+test('menu options and command attributes stay on their own holders and preserve the action', () => {
+	const button = add('button');
+	const menu = addObject(button.doc(), button.id, 'menu');
+	let text = applyEdits(button.doc().text, menu.edits);
+	const command = openDocument(text).objects.get(menu.id).children[0].id;
+	const connection = `<connections><action selector="open:" destination="${button.doc().initialViewController}" id="Act-01-cmd"/></connections>`;
+	text = text.replace(`id="${command}"/>`, `id="${command}">${connection}</command>`);
+	const edit = (id: string, key: string, value: boolean) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(id), key, value));
+	};
+	edit(menu.id, 'displayInline', true);
+	edit(menu.id, 'singleSelection', true);
+	edit(menu.id, 'destructive', true);
+	edit(command, 'disabled', true);
+	edit(command, 'hidden', true);
+	edit(command, 'destructive', true);
+	edit(command, 'destructive', false);
+	expect(text).toContain('<menuOptions key="menuOptions" displayInline="YES" singleSelection="YES" destructive="YES"/>');
+	expect(text).toContain('<menuElementAttributes key="attributes" disabled="YES" hidden="YES" destructive="NO"/>');
+	expect(text).toContain(connection);
+	expect(() => edit(menu.id, 'disabled', true)).toThrow();
+	expect(() => edit(command, 'displayInline', true)).toThrow();
+	expect(() => edit(command, 'keepsMenuPresented', true)).toThrow();
+	text = text.replace('key="attributes"', 'key="attributes" ref="existing"');
+	expect(() => edit(command, 'hidden', false)).toThrow();
+});

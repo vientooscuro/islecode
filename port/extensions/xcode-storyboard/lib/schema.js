@@ -119,6 +119,8 @@ const CONTROL = [
 		choice('contentVerticalAlignment', 'Vertical Alignment', VALIGN),
 	] },
 ];
+const menuOption = (name, label) => bool(name, label, { path: [['menuOptions', 'menuOptions']] });
+const commandAttribute = (name, label) => bool(name, label, { path: [['menuElementAttributes', 'attributes']] });
 
 const buttonState = state => {
 	const id = name => state === 'normal' ? name : state + name[0].toUpperCase() + name.slice(1);
@@ -697,6 +699,9 @@ const CLASSES = {
 		{ section: 'Menu', fields: [
 			str('title', 'Title'),
 			str('menuIdentifier', 'Identifier', { attr: 'identifier' }),
+			menuOption('displayInline', 'Display Inline'),
+			menuOption('singleSelection', 'Single Selection'),
+			menuOption('destructive', 'Destructive'),
 		] },
 	] },
 	command: { label: 'Command', uikit: 'UICommand', identity: [str('userLabel', 'Label')], sections: [
@@ -704,6 +709,9 @@ const CLASSES = {
 			str('title', 'Title'),
 			str('discoverabilityTitle', 'Discoverability Title'),
 			choice('menuElementState', 'State', E('off', 'on', 'mixed'), { def: 'off' }),
+			commandAttribute('disabled', 'Disabled'),
+			commandAttribute('hidden', 'Hidden'),
+			commandAttribute('destructive', 'Destructive'),
 		] },
 	] },
 	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
