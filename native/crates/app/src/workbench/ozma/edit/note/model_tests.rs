@@ -180,3 +180,20 @@ fn multiline_paste_into_a_table_keeps_one_header_and_edits_the_same_column() {
     editor.edit(&mut input, |i| i.undo(false));
     assert_document(&editor, &input, "| h | n |\r\n| :- | -: |\r\n| c | d |\r\n");
 }
+
+#[test]
+fn mode_switch_never_selects_a_link_destination_list_marker_or_partial_entity() {
+    for (source, selection, expected) in [
+        ("[go](https://example.org/path)path", (6, 2), "path"),
+        ("1. 123", (0, 1), "1"),
+        ("a&#97;b", (1, 2), "&#97;"),
+    ] {
+        let (mut editor, mut input) = visual(source);
+        editor.edit(&mut input, |i| i.select(selection.0, selection.1));
+        editor.switch(&mut input, false);
+        assert_eq!(input.selected_text(), expected);
+        assert_eq!(input.selected_range().start, source.rfind(expected).unwrap());
+        editor.switch(&mut input, true);
+        assert_eq!(input.selection, selection);
+    }
+}
