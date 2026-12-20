@@ -16,6 +16,7 @@ struct Identity {
     session: String,
     thread: Option<i64>,
     function: String,
+    caller_depth: Option<u64>,
     source: String,
     path: String,
     ty: Option<String>,
@@ -23,12 +24,22 @@ struct Identity {
 
 impl Identity {
     fn new(wb: &Workbench, path: String, variable: &Variable) -> Option<Self> {
-        let frame = wb.debug.focused_frame();
+        let focus = &wb.debug.focus;
+        let thread = focus.thread.and_then(|id| wb.debug.focused_session()?.thread(id));
+        // Count from the caller end. Stepping into a recursive call inserts a frame at the top
+        // and may replace every DAP id, but the original caller keeps its depth.
+        let current = thread.and_then(|thread| {
+            let total = thread.total_frames.unwrap_or(thread.frames.len() as u64);
+            thread.frames.iter().enumerate().find(|(_, frame)| Some(frame.id) == focus.frame)
+                .map(|(index, frame)| (frame, total.saturating_sub(index as u64 + 1)))
+        });
+        let frame = current.map(|(frame, _)| frame);
         Some(Self {
             session: wb.debug.focus.session.clone()?,
             thread: wb.debug.focus.thread,
             function: frame.map(|frame| frame.name.clone()).unwrap_or_else(|| wb.debug.focus.frame.unwrap_or_default().to_string()),
-            source: frame.and_then(|frame| frame.path()).unwrap_or_default().to_owned(),
+            caller_depth: current.map(|(_, depth)| depth),
+            source: frame.and_then(|frame| frame.path().or_else(|| frame.source["name"].as_str())).unwrap_or_default().to_owned(),
             path,
             ty: variable.type_name.clone(),
         })

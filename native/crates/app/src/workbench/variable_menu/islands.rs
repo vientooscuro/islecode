@@ -17,6 +17,7 @@ mod tests;
 
 const COPY: &str = "islecode.debug.copyVariable";
 const PATH: &str = "islecode.debug.copyVariablePath";
+const COPY_WATCH: &str = "debug.copyWatchExpression";
 const EDIT: &str = "islecode.debug.editVariable";
 const SUMMARY: &str = "islecode.debug.editSummaryFormat";
 const WATCH: &str = "islecode.debug.watchVariable";
@@ -127,10 +128,12 @@ impl Workbench {
             && variable.is_some_and(|v| v.memory_reference.as_deref().is_some_and(|r| !r.is_empty()));
         let mut actions = vec![
             item(LLDB_PRINT, &format!("Print Description of \"{name}\""), path.is_some(), false),
-            item(COPY, "Copy", variable.is_some_and(|v| !v.value.is_empty()), false),
+            item(COPY, "Copy", variable.is_some_and(|v| !state.formats.value(key).unwrap_or(&v.value).is_empty()), false),
         ];
-        if root || path.is_some() {
-            actions.push(item(PATH, if root { "Copy Expression" } else { "Copy as Expression" }, true, false));
+        if root {
+            actions.push(item(COPY_WATCH, "Copy Expression", true, false));
+        } else if path.is_some() {
+            actions.push(item(PATH, "Copy as Expression", true, false));
         }
         if path.is_some() {
             let mut formats = Vec::new();
@@ -164,7 +167,7 @@ impl Workbench {
         ]);
         // Keep debugger contributions and the adapter's supported data breakpoint actions.
         let extra = extra.into_iter().filter(|action| match action {
-            MenuAction::Command { id, .. } => !matches!(id.as_str(), "debug.setVariable" | "debug.setWatchExpression" | "debug.copyWatchExpression" |
+            MenuAction::Command { id, .. } => !matches!(id.as_str(), "debug.setVariable" | "debug.setWatchExpression" | COPY_WATCH |
                 "workbench.debug.viewlet.action.copyValue" | "debug.copyEvaluatePath" | "debug.addToWatchExpressions" | ADD | DELETE | RENAME | VIEW_MEMORY_ID),
             MenuAction::Separator => false,
             MenuAction::Submenu { .. } => true,
@@ -255,11 +258,7 @@ impl Workbench {
         });
         self.commands.register(PATH, |wb, _, _, cx| {
             let Some((key, row)) = wb.island_row() else { return Outcome::done() };
-            let path = match &row {
-                VariableMenuRow::WatchExpression { name, .. } => Some(name.clone()),
-                _ => wb.row_value(&row).and_then(|v| wb.variable_path(&key, v)),
-            };
-            if let Some(path) = path {
+            if let Some(path) = wb.row_value(&row).and_then(|v| wb.variable_path(&key, v)) {
                 cx.write_to_clipboard(ClipboardItem::new_string(path));
             }
             Outcome::done()

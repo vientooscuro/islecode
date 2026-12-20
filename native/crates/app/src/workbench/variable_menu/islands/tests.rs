@@ -317,3 +317,72 @@ fn lldb_formats_validate_substitutions_and_never_fall_back_to_a_synthetic_leaf()
     let injected = Variable { evaluate_name: Some("self.name\nquit".into()), ..field };
     assert!(value::path("scope/Locals/self/name", &injected, None).is_none());
 }
+
+#[gpui::test]
+fn recursive_calls_keep_separate_formats_across_frame_id_changes(cx: &mut TestAppContext) {
+    use crate::debug::session::{StackFrame, Thread};
+
+    let (wb, cx, host) = paused(cx);
+    let stop = |ids: &[i64], focus: i64, cx: &mut VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            wb.clear_debug_variables();
+            wb.debug.sessions[0].threads = vec![Thread {
+                id: 1, stopped: true,
+                frames: ids.iter().map(|&id| StackFrame {
+                    id, name: "visit(_:)".into(), source: json!({"path":"/model.swift"}), ..Default::default()
+                }).collect(),
+                ..Default::default()
+            }];
+            wb.debug.focus.frame = Some(focus);
+            put_locals(wb, 4);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    stop(&[9, 8], 9, cx);
+    open(cx, COUNTER);
+    choose(&wb, cx, "islecode.debug.format.hex");
+    let call = sent_request(&host, "evaluate");
+    respond(&wb, cx, &call, true, json!({"result":"(Int) counter = 0x2a"}));
+    stop(&[9, 8], 8, cx);
+    assert!(dap(&host).is_empty(), "the caller has no formatter");
+    stop(&[91, 90, 89], 91, cx);
+    assert!(dap(&host).is_empty(), "a recursive callee has no formatter");
+    stop(&[91, 90, 89], 90, cx);
+    let call = sent_request(&host, "evaluate");
+    assert_eq!(call["arguments"]["frameId"], 90);
+    respond(&wb, cx, &call, true, json!({"result":"(Int) counter = 0x2b"}));
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_view.variables.formats.value(COUNTER), Some("0x2b")));
+}
+
+#[gpui::test]
+fn copy_uses_the_rendered_summary_and_running_watch_expression(cx: &mut TestAppContext) {
+    let (wb, cx, host) = paused(cx);
+    wb.update(cx, |wb, cx| {
+        wb.debug.children.get_mut(&("s".into(), 4)).unwrap()[1].value.clear();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    open(cx, ITEMS);
+    choose(&wb, cx, SUMMARY);
+    wb.update_in(cx, |wb, window, cx| drop(wb.with_current_quick_input(window, cx, |input| input.set_value("One".into()))));
+    run(&wb, "quickInput.accept", cx);
+    let call = sent_request(&host, "evaluate");
+    respond(&wb, cx, &call, true, json!({"result":"(Item) items = [[isle-summary:One:isle-summary]] {...}"}));
+    open(cx, ITEMS);
+    choose(&wb, cx, COPY);
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("One"));
+
+    let id = wb.update(cx, |wb, cx| {
+        wb.clear_debug_variables();
+        wb.debug.focus.frame = None;
+        wb.debug_view.variables.expressions = true;
+        cx.notify();
+        wb.debug.model.add_watch_expression("counter + 1")
+    });
+    cx.run_until_parked();
+    open(cx, &format!("watch/{id}"));
+    choose(&wb, cx, "debug.copyWatchExpression");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("counter + 1"));
+    assert!(dap(&host).is_empty());
+}
