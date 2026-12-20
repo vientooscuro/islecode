@@ -14,7 +14,7 @@
 		return element;
 	}
 
-	let busy = false, selected = 0, offset;
+	let busy = false, refocus = false, selected = 0, offset;
 	const cells = [];
 	const name = node('bdi', 'name');
 	const title = node('h1', '', 'Memory');
@@ -34,9 +34,20 @@
 	header.append(title, actions);
 	app.append(header, viewport, footer);
 
+	function clear() {
+		cells.length = 0;
+		grid.replaceChildren();
+		detail.textContent = '';
+		viewport.hidden = true;
+	}
+
 	function request(type) {
 		if (busy) return;
 		busy = true;
+		if (type === 'next' || type === 'previous') {
+			refocus = grid.contains(document.activeElement);
+			clear();
+		}
 		grid.setAttribute('aria-busy', 'true');
 		actions.setAttribute('aria-disabled', 'true');
 		status.className = 'status';
@@ -125,8 +136,8 @@
 
 	window.addEventListener('message', ({ data }) => {
 		if (data?.type !== 'page') return;
-		const focus = grid.contains(document.activeElement) || (offset === undefined && document.activeElement === document.body);
-		busy = false;
+		const focus = grid.contains(document.activeElement) || ((offset === undefined || refocus) && document.activeElement === document.body);
+		busy = refocus = false;
 		grid.setAttribute('aria-busy', 'false');
 		actions.removeAttribute('aria-disabled');
 		name.textContent = name.title = data.name;
@@ -134,16 +145,16 @@
 		next.disabled = !Number.isSafeInteger(data.offset + data.count);
 		if (offset !== data.offset) selected = 0;
 		offset = data.offset;
-		cells.length = 0;
-		grid.replaceChildren();
-		detail.textContent = '';
-		viewport.hidden = !data.bytes?.length;
-		if (viewport.hidden) {
-			status.className = 'status error';
-			status.textContent = data.error ? 'LLDB could not read this page.' : 'No readable bytes on this page.';
+		clear();
+		if (!data.bytes?.length) {
+			status.className = data.changed ? 'status partial' : 'status error';
+			if (data.changed) status.textContent = 'Memory changed. Refresh to read it again.';
+			else if (data.timeout) status.textContent = 'LLDB did not respond. Refresh to try again.';
+			else status.textContent = data.error ? 'LLDB could not read this page.' : 'No readable bytes on this page.';
 			if (focus) refresh.focus();
 			return;
 		}
+		viewport.hidden = false;
 		draw(data);
 		const partial = cells.length < data.count;
 		status.className = partial ? 'status partial' : 'status';
