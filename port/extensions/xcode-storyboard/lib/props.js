@@ -6,6 +6,7 @@ const { SIZE_FIELDS } = require('./schema');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage } = require('./images');
 const richText = require('./rich-text');
+const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { textValue } = richText;
 const textRuns = (el, source, key) => richText.textRuns(el, source, key, readColor);
 const { ibNumber } = require('./format');
@@ -176,6 +177,7 @@ function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
+	if (field.simulatedMode) return simulatedSizeMode(el);
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -504,6 +506,7 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, { addChild, addHolder, editString, propertyElement, setKeyed });
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
+	if (field.simulatedMode || field.under === 'freeformSize') return editSimulatedSize(doc, entry, field, coerced);
 	if (field.fontWeight) {
 		const type = coerced === 'bold' ? 'boldSystem' : 'system';
 		const weight = !coerced || coerced === 'regular' || coerced === 'bold' ? xml.removeAttr(doc.xml, holder, 'weight') : xml.setAttr(doc.xml, holder, 'weight', coerced);

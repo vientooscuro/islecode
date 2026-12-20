@@ -7,6 +7,7 @@ import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
 import { addObject } from '../lib/structure.js';
+import { newStoryboard } from '../lib/templates.js';
 import { applyEdits } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
 
@@ -169,6 +170,16 @@ test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independ
 		[button]: { titleFormat: 'attributed', title: 'Button', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 16 },
 		[refresh]: { title: 'Reload', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 14 },
 	});
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool retains a controller freeform size and accepts the switch back to inferred', async () => {
+	const source = newStoryboard();
+	const doc = openDocument(source);
+	const id = doc.initialViewController!;
+	const freeform = { simulatedSizeMode: 'freeform', freeformSizeWidth: 570, freeformSizeHeight: 750 };
+	await roundTrip('storyboard', source, { [id]: freeform });
+	const converted = applyEdits(source, setField(doc, doc.objects.get(id), 'simulatedSizeMode', 'freeform'));
+	await roundTrip('storyboard', converted, { [id]: { simulatedSizeMode: 'inferred' } });
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {

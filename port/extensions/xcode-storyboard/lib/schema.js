@@ -654,6 +654,12 @@ for (const [tag, cls] of Object.entries(CLASSES)) {
 		cls.sections.push(...CLASSES.viewController.sections);
 	}
 }
+for (const tag of ['viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController']) {
+	CLASSES[tag].sections.push({ section: 'Simulated Size', fields: [
+		f('simulatedSizeMode', 'Size', 'enum', { simulatedMode: true, values: E('inferred', 'freeform') }),
+		...size('freeformSize', 'Freeform', 1),
+	] });
+}
 
 // The tags that read as another class for the inspector: the generic UIKit view of anything IB does not model here.
 const ALIASES = {

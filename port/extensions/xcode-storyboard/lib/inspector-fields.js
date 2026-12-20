@@ -15,7 +15,7 @@ const FONT_WEIGHTS = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semib
 const UNDER = {
 	accessibilityConfiguration: 'accessibility', traits: 'accessibilityTraits', isElement: 'bool',
 	textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration', dataDetectorTypes: 'dataDetectorType',
-	configurationBackground: 'backgroundConfiguration', customSize: 'size',
+	configurationBackground: 'backgroundConfiguration', customSize: 'size', freeformSize: 'size',
 	autoresizingMask: 'autoresizingMask',
 	shadowOffset: 'size', titleShadowOffset: 'size', contentOffset: 'size', edgesForExtendedLayout: 'extendedEdge',
 	titlePositionAdjustment: 'offsetWrapper', locale: 'locale', webConfiguration: 'wkWebViewConfiguration', preferences: 'wkPreferences',
