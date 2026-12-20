@@ -81,6 +81,9 @@ async function saveChoices(env, choices) {
 	if (prior && prior !== container) {
 		choices = { scheme: undefined, configuration: undefined, destination: undefined, macDestination: undefined, recent: undefined, ...choices };
 	}
+	if (Object.hasOwn(choices, 'scheme') && choices.scheme !== state.get(KEY('scheme'))) {
+		choices = { configuration: undefined, ...choices };
+	}
 	if (prior !== container) choices.selectionContainer = container;
 	await Promise.all(Object.entries(choices).map(([key, value]) => {
 		if (state.get(KEY(key)) !== value) return state.update(KEY(key), value);
@@ -96,9 +99,11 @@ async function restoreProduct(env, scheme) {
 		const products = await require('./lib/scheme-picker').products(env, [scheme], current);
 		if (!current() || env.loadingProduct !== request || currentSelection(env).scheme !== scheme) return;
 		if (env.productContainer === env.container.path && env.schemeProducts?.has(scheme)) return;
+		const prior = currentSelection(env).configuration;
 		env.productContainer = env.container.path;
 		env.schemeProducts = products;
 		refreshToolbar(env);
+		if (currentSelection(env).configuration !== prior) env.destinationChanged?.fire();
 	} catch (error) {
 		if (current()) env.output.appendLine(error.message);
 	} finally {
@@ -142,13 +147,44 @@ function selectionChanged(env) {
 	env.destinationChanged?.fire();
 }
 
+// A workspace hint must refer to a discovered, local project marker. Both
+// SweetPad status items can report the same change while it is being checked.
+async function selectWorkspace(env, file) {
+	const candidate = env.containers?.find(container => container.path === file);
+	if (!candidate || vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath')) return false;
+	const roots = require('./project-edit').folders();
+	const marker = file + (candidate.kind === 'workspace' ? '/contents.xcworkspacedata' : '/project.pbxproj');
+	const current = stillCurrent(env);
+	if (!roots.some(folder => file.startsWith(folder + '/')) || !await require('./lib/safe').insideWorkspace(marker, roots)) return false;
+	const stat = await require('node:fs/promises').lstat(marker).catch(() => undefined);
+	if (!stat?.isFile() || !current() || env.workspaceRequest !== file || !env.containers.includes(candidate)) return false;
+	env.sweetpadWorkspace = file;
+	return env.container?.path === file;
+}
+
 // The bundled SweetPad stores unpinned selections in its own workspaceState.
 // Mirror its status changes without writing settings or launching any tools.
-async function syncBuildSelection(env, { scheme, destination, explicit }) {
+async function syncBuildSelection(env, update) {
 	if (!env.container || !vscode.workspace.isTrusted) return;
+	const { workspacePath, scheme, destination, explicit } = update;
+	const moved = workspacePath && workspacePath !== env.container.path;
+	if (workspacePath) env.workspaceRequest = workspacePath;
+	if (workspacePath && env.sweetpadWorkspace !== workspacePath) {
+		if (env.switching?.file !== workspacePath) {
+			env.switching = { file: workspacePath, done: selectWorkspace(env, workspacePath) };
+		}
+		const request = env.switching;
+		const valid = await request.done;
+		if (env.switching === request) env.switching = undefined;
+		if (!valid || !vscode.workspace.isTrusted || env.container?.path !== workspacePath || env.workspaceRequest !== workspacePath) return;
+	}
 	const current = stillCurrent(env);
 	const choices = {};
 	if (typeof scheme === 'string' && scheme && scheme !== remembered(env, 'scheme')) choices.scheme = scheme;
+	if (scheme && Object.hasOwn(update, 'configuration')) {
+		const value = typeof update.configuration === 'string' ? update.configuration : undefined;
+		if (choices.scheme || value !== remembered(env, 'configuration')) choices.configuration = value;
+	}
 	const next = selection.normalizeDestination(destination);
 	if (next) {
 		const previous = remembered(env, 'destination');
@@ -162,7 +198,7 @@ async function syncBuildSelection(env, { scheme, destination, explicit }) {
 			choices.recent = recentChoices(env, next);
 		}
 	}
-	if (Object.keys(choices).length) {
+	if (moved || Object.keys(choices).length) {
 		await saveChoices(env, choices);
 		if (current()) selectionChanged(env);
 	} else {
@@ -318,12 +354,32 @@ async function selectDestination(env, delegate, chooseScheme, signal) {
 
 // Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
 function currentSelection(env, container = { schemes: [], configurations: [] }, overrides) {
-	const saved = { scheme: remembered(env, 'scheme'), configuration: remembered(env, 'configuration'), destination: remembered(env, 'destination') };
+	const saved = { scheme: remembered(env, 'scheme'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
 	const chosen = selection.pick({ settings, remembered: saved, container });
-	if (overrides?.destination) return chosen;
-	const mac = selectedMac(env, chosen.scheme);
-	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered: saved, container }) : chosen;
+	if (!settings.configuration && chosen.scheme) {
+		const stored = chosen.scheme === saved.scheme ? remembered(env, 'configuration') : undefined;
+		const product = env.productContainer === env.container?.path && env.schemeProducts?.get(chosen.scheme);
+		const launch = env.launch;
+		const configuration = stored || product?.configuration ||
+			(launch?.path === env.container?.path && launch?.scheme === chosen.scheme && launch.configuration);
+		if (configuration && (!container.configurations.length || container.configurations.includes(configuration))) chosen.configuration = configuration;
+	}
+	const mac = !overrides?.destination && selectedMac(env, chosen.scheme);
+	if (mac) {
+		chosen.destination = mac;
+		chosen.missing = chosen.missing.filter(name => name !== 'destination');
+	}
+	return chosen;
+}
+
+async function loadLaunchConfiguration(env, scheme, current) {
+	if (!scheme || !env.container || env.productContainer === env.container.path && env.schemeProducts?.has(scheme)) return;
+	const { selectedScheme } = require('./lib/run-scheme');
+	const text = await selectedScheme(env.container, scheme, require('./project-edit').folders()).catch(() => undefined);
+	if (!current()) return;
+	const configuration = require('./lib/scheme-picker').launchConfiguration(text);
+	env.launch = { path: env.container.path, scheme, configuration };
 }
 
 /**
@@ -335,6 +391,11 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 	if (!current()) return;
 	const info = await listContainer(env, signal);
 	if (!current()) return;
+	const initial = currentSelection(env, info, overrides);
+	if (!settingsSelection(overrides).configuration && !remembered(env, 'configuration')) {
+		await loadLaunchConfiguration(env, initial.scheme, current);
+		if (!current()) return;
+	}
 	const choose = () => {
 		const value = currentSelection(env, info, overrides);
 		if (!allowGeneric && selection.isGeneric(value.destination)) {
@@ -349,7 +410,9 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 	}
 	if (!chosen.scheme) {
 		const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
-		if (!scheme || !current() || choose().scheme || !acceptChoice({ scheme })) return;
+		if (!scheme || !current() || choose().scheme) return;
+		const { configuration } = currentSelection(env, info, { ...overrides, scheme });
+		if (!acceptChoice({ scheme, configuration })) return;
 		await saveChoices(env, { scheme });
 		if (!current()) return;
 		selectionChanged(env);

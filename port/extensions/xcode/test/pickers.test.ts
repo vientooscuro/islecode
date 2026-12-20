@@ -476,3 +476,49 @@ test('generic destinations keep SweetPad IDs and are available only for explicit
 		xcodebuild.schemeDestinations = parse;
 	}
 });
+
+test('SweetPad workspace and scheme configuration follow the selected local container with settings taking precedence', async () => {
+	const folder = work.dir + '/Second';
+	const second = folder + '/Beta.xcworkspace';
+	work.write('Second/Beta.xcworkspace/contents.xcworkspacedata', '<Workspace/>');
+	work.write('Second/Beta.xcworkspace/xcshareddata/xcschemes/QA.xcscheme',
+		'<Scheme><!-- <LaunchAction buildConfiguration="Wrong"/> --><TestAction buildConfiguration="Debug"/><LaunchAction buildConfiguration = "QA"/></Scheme>');
+	state.folders = [work.dir, folder];
+	state.config['rscode.xcode.tests'] = false;
+	state.found = [{ fsPath: work.file }, { fsPath: second + '/contents.xcworkspacedata' }];
+	const subscriptions: any[] = [];
+	const calls: any[] = [];
+	exec.capture = async (_: string, args: string[], options: any) => {
+		calls.push({ args, cwd: options.cwd });
+		if (!args.includes('-list')) throw new Error('Workspace sync must not run tools');
+		return list('QA', 'GroupsApp');
+	};
+	const api = await require('../extension').activate({ ...env.context, subscriptions });
+	try {
+		const sync = { workspacePath: second, scheme: 'QA', configuration: 'Staging' };
+		await api.syncBuildSelection(sync);
+		await api.syncBuildSelection({ workspacePath: second, destination: { type: 'iOSSimulator', id: 'Sim', name: 'Lab Sim' } });
+		expect(calls).toEqual([]);
+		expect(await api.selection({ ask: false })).toMatchObject({
+			container: { path: second }, root: folder, configuration: 'Staging', scheme: 'QA',
+		});
+		expect(calls.at(-1).args).toContain(second);
+		await api.syncBuildSelection({ ...sync, configuration: undefined });
+		expect((await api.selection({ ask: false })).configuration).toBe('QA');
+		state.config['sweetpad.build.configuration'] = 'Pinned';
+		await api.syncBuildSelection(sync);
+		expect((await api.selection({ ask: false })).configuration).toBe('Pinned');
+		await api.syncBuildSelection({ workspacePath: work.dir + '/Unknown.xcodeproj', scheme: 'Unknown' });
+		expect(toolbar()).toMatchObject({ scheme: 'QA' });
+		state.trusted = false;
+		await api.syncBuildSelection({ workspacePath: work.xcodeproj, scheme: 'Untrusted' });
+		state.trusted = true;
+		expect((await api.selection({ ask: false })).container.path).toBe(second);
+		state.config['sweetpad.build.xcodeWorkspacePath'] = work.xcodeproj;
+		await api.syncBuildSelection({ workspacePath: second, scheme: 'Hidden' });
+		expect(await api.selection({ ask: false })).toBeUndefined();
+		expect(calls.at(-1).args).toContain(work.xcodeproj);
+	} finally {
+		for (const item of subscriptions) item?.dispose();
+	}
+});

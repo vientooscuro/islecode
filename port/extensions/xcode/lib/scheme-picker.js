@@ -23,6 +23,12 @@ async function localProjects(env, current, containers = env.containers) {
 	} });
 }
 
+function launchConfiguration(text) {
+	const xml = text?.replace(/<!--[\s\S]*?-->/g, '');
+	const value = /<LaunchAction\b[^>]*?\bbuildConfiguration\s*=\s*"([^"]+)"/.exec(xml)?.[1];
+	return value?.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
 function primaryTarget(text) {
 	const xml = text.replace(/<!--[\s\S]*?-->/g, '');
 	const action = /<LaunchAction\b[\s\S]*?<\/LaunchAction>/.exec(xml)?.[0];
@@ -51,7 +57,8 @@ async function products(env, schemes, current) {
 			const prior = files.get(name);
 			// A user scheme supersedes a shared one in the same project. An
 			// ambiguous name across projects must not inherit the last one's icon.
-			files.set(name, prior && prior.owner !== owner ? { ambiguous: true } : { id: primaryTarget(file.text), owner });
+			files.set(name, prior && prior.owner !== owner ? { ambiguous: true }
+				: { id: primaryTarget(file.text), configuration: launchConfiguration(file.text), owner });
 		}
 	}
 	const result = new Map();
@@ -67,7 +74,7 @@ async function products(env, schemes, current) {
 			const { appIcon } = require('./app-icon-picker');
 			icons.set(target, await appIcon(project, target, current).catch(() => undefined));
 		}
-		result.set(name, { icon, appIcon: icons.get(target), description, editable: !!ref?.owner?.targets });
+		result.set(name, { icon, appIcon: icons.get(target), description, configuration: ref?.configuration, editable: !!ref?.owner?.targets });
 	}
 	return result;
 }
@@ -94,4 +101,4 @@ async function choose(env, schemes, active, signal, commands = false) {
 	return choice.scheme;
 }
 
-module.exports = { choose, products, localProjects };
+module.exports = { choose, products, localProjects, launchConfiguration };
