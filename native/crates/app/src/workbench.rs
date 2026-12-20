@@ -11,6 +11,7 @@ mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
 mod inline_breakpoints;
+mod islands;
 mod coverage_decorations;
 mod bulk_text_edits;
 mod configuration;
@@ -416,6 +417,8 @@ pub struct Workbench {
     relauncher: relauncher::Relauncher,
     /// Linux: a press on the title bar of a frameless window (title_bar_style.rs `drag_region`).
     title_bar_press: title_bar_style::TitleBarPress,
+    /// macOS: the traffic lights are where the islands design has them.
+    islands_traffic_lights: bool,
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
@@ -747,6 +750,7 @@ impl Render for Workbench {
         self.sync_update_settings(cx);
         self.welcome_page_frame(window, cx);
         self.follow_customize_layout(window, cx);
+        self.sync_traffic_lights(window);
         let viewport = window.viewport_size();
         let window_border = self.theme.color("window.activeBorder");
         // The reference lays the grid out at the full window size and shifts it inside the 1px window border.
@@ -796,6 +800,7 @@ impl Render for Workbench {
             .text_size(px(13.))
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
+            .children(self.islands_backdrop(f32::from(viewport.width), window))
             .child(grid)
             // Linux, a frameless window: its edges resize it, under the overlays.
             .children(title_bar_style::resize_edges(window))
@@ -898,6 +903,7 @@ impl Workbench {
             metered: Default::default(),
             relauncher: Default::default(),
             title_bar_press: Default::default(),
+            islands_traffic_lights: false,
             native_title_bar: false,
             window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
@@ -1246,6 +1252,7 @@ impl Workbench {
         workbench.register_extensions_view_commands();
         workbench.register_view_focus_commands();
         workbench.register_part_navigation_commands();
+        workbench.register_islands_commands();
         workbench.register_move_view_actions();
         workbench.register_workspace_recommendations_commands();
         workbench.register_localization_commands();
@@ -1510,6 +1517,13 @@ impl Workbench {
     /// layout controls, and its border. A compact one has no command center and shows the editor actions.
     /// NativeTitlebarPart.minimumHeight: DEFAULT_CUSTOM_TITLEBAR_HEIGHT with the command center, else macTitlebarSize.
     fn title_bar_height(&self, compact: bool) -> f32 {
+        if !compact && self.islands_design() {
+            return islands::TITLE_BAR_HEIGHT;
+        }
+        self.classic_title_bar_height(compact)
+    }
+
+    fn classic_title_bar_height(&self, compact: bool) -> f32 {
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         match (command_center_visible, is_tahoe_or_newer()) {
             (true, _) => 35.,
@@ -1531,7 +1545,10 @@ impl Workbench {
         };
         let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
-        let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        // The islands design shows the project and the branch at the left and a search icon for the command center.
+        let islands = !auxiliary && self.islands_design();
+        let command_center_enabled = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        let command_center_visible = command_center_enabled && !islands;
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
         // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
         let draws_frame = title_bar_style::draws_window_frame(window);
@@ -1603,7 +1620,7 @@ impl Workbench {
                 items.push(title_item(command_center_bar, "center", command_center, cx));
                 title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
             }
-            false if native_title => title,
+            false if native_title || islands => title,
             false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(self.window_title()),
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
@@ -1623,7 +1640,7 @@ impl Workbench {
                     workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
                 }
             }));
-        let height = self.title_bar_height(compact);
+        let height = if islands { islands::TITLE_BAR_HEIGHT } else { self.classic_title_bar_height(compact) };
         // titlebarpart.css: the items center in the bar above its 1px border, 1.5px higher in a 32px bar than in a 35px one;
         // the plain window title is a 22px line, 0.5px higher than the 24px command center's middle.
         let lift = (35. - height) / 2.;
@@ -1684,7 +1701,8 @@ impl Workbench {
         // (`NamedLayoutsMenu`) lists the layouts, in place of the toggles and Customize Layout...; Turn Off Always on
         // Top stays ahead of it.
         let named_layouts_control = layout_control_enabled && self.named_layouts_control();
-        if named_layouts_control {
+        // The islands design leaves the layout toggles to the stripe and the View menu.
+        if named_layouts_control || islands {
             layout_actions.retain(|(_, _, command)| *command == "workbench.action.disableWindowAlwaysOnTop");
         }
         if !auxiliary && layout_control_enabled {
@@ -1720,16 +1738,24 @@ impl Workbench {
             let global = self.title_bar_global_buttons("navigation", foreground, context, cx);
             actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
+        if islands && command_center_enabled {
+            let search = self.title_search_button(foreground, cx);
+            actions.push(title_item(actions_bar, "search", search, cx));
+        }
         // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
         // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
-        if !auxiliary && self.compact_activity_bar_location().is_some() {
+        // The islands stripe has no room for it either.
+        if !auxiliary && (islands || self.compact_activity_bar_location().is_some()) {
             let show_manage_menu = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 let context = workbench.key_context(window);
                 let actions = crate::menus::menu_actions(&workbench.menus, MenuId::GlobalActivity, &context);
                 workbench.show_context_menu_actions(actions, &context, workbench.manage_bounds.get(), Vec::new(), window, cx);
             };
-            let manage = self.icon("settings-gear", 22., 16., foreground)
-                .id("manage-title")
+            let manage = match islands {
+                true => self.title_icon_button("manage-title", self.manage_activity_icon(), foreground).role(gpui::Role::Button).aria_label(self.manage_activity_title()).children(self.manage_activity_badge()),
+                false => self.icon("settings-gear", 22., 16., foreground).id("manage-title"),
+            };
+            let manage = manage
                 .cursor_pointer()
                 .child(output_view::bounds_tracker(self.manage_bounds.clone()))
                 .child(self.hover_target("manage-title", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/browser/parts/titlebar/titlebarActions#manage"), "Manage").into_owned()), HoverOptions::instant()))
@@ -1749,7 +1775,7 @@ impl Workbench {
         }
         let right = div()
             .absolute()
-            .top(px(7.5 - lift))
+            .map(|right| if islands { right.top_0().h_full().items_center() } else { right.top(px(7.5 - lift)) })
             // On Windows and in a frameless Linux window the toolbar ends at the window controls.
             .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
             .opacity(opacity)
@@ -1758,7 +1784,8 @@ impl Workbench {
             .when(OS == Os::Windows, |right| right.occlude())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
-            .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx));
+            .when(islands, |right| right.children(self.islands_title_bar_widget(window, cx)).children(self.command_center_debug_actions(window, cx)))
+            .child(title_bar_toolbar(actions_bar, div().flex().items_center().gap(px(if islands { 8. } else { 4. })).children(actions), cx));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
@@ -1766,12 +1793,19 @@ impl Workbench {
             .relative()
             .h(px(height))
             .flex_none()
-            .when_some(background, |bar, background| bar.bg(background))
+            // The project's glow lies behind the bar (`islands_backdrop`).
+            .when_some(background.filter(|_| !islands), |bar, background| bar.bg(background))
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
             // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
-            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, global_context, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            .when(OS != Os::Macintosh || islands, |bar| {
+                // macOS: after the traffic lights, which full screen hides.
+                let mac = OS == Os::Macintosh;
+                let left = if mac { div().flex() } else { self.title_bar_left(auxiliary, foreground, global_context, window, cx) };
+                let left = left.when(islands, |left| left.pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)));
+                bar.child(left.absolute().left_0().top_0().h_full().opacity(opacity))
+            })
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
@@ -1870,7 +1904,7 @@ impl Workbench {
             let title = activity_bar_menu::composite_label(command, title);
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.container_drag_icon(icon);
-            let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
+            let icon = if active { self.active_view_icon(icon, window, cx) } else { self.inactive_view_icon(icon, self.activity_item_foreground("activity", command, window, cx)) };
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
@@ -1885,6 +1919,9 @@ impl Workbench {
         items.extend(self.generated_activity_items(hover, window, cx));
         let order = self.activity_bar_containers();
         items.sort_by_key(|(id, _)| order.iter().position(|(other, _)| other == id));
+        if self.islands_design() {
+            return self.islands_stripe(items, window, cx);
+        }
         // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px.
         let compact = self.compact_density();
         div()
@@ -1956,14 +1993,17 @@ impl Workbench {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
-        let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
+        let icon = if active { self.active_view_icon("beaker", window, cx) } else { self.inactive_view_icon("beaker", self.activity_item_foreground("activity", "workbench.view.testing", window, cx)) };
         let command = "workbench.view.testing";
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, self.testing_view.activity_title, self.container_drag_icon("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover(self.testing_view.activity_title, command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
     /// hides it and outlines the item in contrastActiveBorder instead (menuActivityBar.css `.hc-black, .hc-light`).
-    fn active_view_icon(&self, name: &str) -> Div {
+    fn active_view_icon(&self, name: &str, window: &Window, cx: &gpui::App) -> Div {
+        if self.islands_design() {
+            return self.stripe_icon(name, self.stripe_state(true, window, cx));
+        }
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.));
         let indicator = if self.theme.kind.is_high_contrast() {
             indicator.when_some(self.theme.color("contrastActiveBorder"), |indicator, outline| indicator.border_1().border_color(outline))
@@ -1983,6 +2023,9 @@ impl Workbench {
     /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same 32px indicator in
     /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
     fn inactive_view_icon(&self, name: &str, foreground: Rgba) -> Div {
+        if self.islands_design() {
+            return self.stripe_icon(name, islands::StripeState::Closed);
+        }
         let hover_background = self.color("modernActivityBarItem.hoverBackground");
         let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
@@ -2349,6 +2392,11 @@ impl Workbench {
         self.side_bar_title_shared(self.view_header_text(&name, false), false)
     }
 
+    /// part.css `.composite.title`, higher in the islands design.
+    fn side_bar_title_height(&self) -> f32 {
+        if self.islands_design() { islands::HEADER_HEIGHT } else { 32. }
+    }
+
     /// modernUI padding.css `.title-label`: beside the launch picker (`has-start-debug-action-item`) the label takes
     /// `flex: 1` of the title against the actions' `flex: 2`.
     fn side_bar_title_shared(&self, name: String, has_start_debug: bool) -> Div {
@@ -2357,7 +2405,7 @@ impl Workbench {
         div()
             .relative()
             .children(container.and_then(|container| self.scoped_progress_bar(container)).map(|bar| bar.bottom_0()))
-            .h(px(32.))
+            .h(px(self.side_bar_title_height()))
             .flex_none()
             .flex()
             .items_center()
@@ -2367,7 +2415,7 @@ impl Workbench {
             // label and actions (part.css), so nothing in the title moves when a theme defines it.
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
+            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(self.side_bar_title_height())).text_size(px(if self.islands_design() { 13. } else { 12. })).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }
 
     /// modernUI fontRamp.css: view, part and panel tab headers capitalize their words, all caps with
@@ -2406,20 +2454,30 @@ impl Workbench {
         let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.notifications"), "Notifications"), None, false, item, cx));
         let hidden_entries = self.hidden_status_entries();
         let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
-        let problems = self.problems_status_item(problems_first, foreground, cx);
-        let problems = self.status_bar_entry("status.problems", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#status.problems"), "Problems"), None, false, problems, cx);
+        let problems = (!self.islands_design()).then(|| self.problems_status_item(problems_first, foreground, cx));
+        let problems = problems.and_then(|problems| self.status_bar_entry("status.problems", &crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markers.contribution#status.problems"), "Problems"), None, false, problems, cx));
         let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
-        left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
-        left.extend(problems);
-        left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
+        // The islands design has the file's path at the left and the entries of both sides at the right, but for the
+        // problems, which the stripe counts.
+        let islands = self.islands_design();
+        let mut right = Vec::new();
+        if islands {
+            left.extend(self.islands_path(foreground, window, cx).and_then(|path| self.status_bar_entry("status.rscode.path", "File Path", None, false, path, cx)));
+            right = self.extension_status_items(true, |_| true, foreground, cx);
+        } else {
+            left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
+            left.extend(problems);
+            left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
+        }
         left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.message"), "Status Message"), None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
         left.extend(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
-        let mut right = self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx);
+        right.extend(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx));
         right.extend(self.editor_status_items(foreground, window, cx));
         right.extend(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx));
         right.extend(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", &crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsStatus#status.notifications"), "Notifications"), None, false, item, cx)));
         let height = self.status_bar_height();
+        let item_height = if islands { 22. } else { height - 4. };
         div()
             .relative()
             .h(px(height))
@@ -2431,7 +2489,7 @@ impl Workbench {
             .items_center()
             .px(px(self.status_bar_inline_inset()))
             // floatingPanels.css `.matches-shell-background`: the items center in the bar and the gap above it.
-            .when(matches_shell, |bar| bar.pb(px(4.)))
+            .when(matches_shell && !islands, |bar| bar.pb(px(4.)))
             .bg(background)
             .text_color(foreground)
             .text_size(px(12.))
@@ -2442,8 +2500,8 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(self.status_bar_side(left).h(px(height - 4.)))
-            .child(self.status_bar_side(right).h(px(height - 4.)))
+            .child(self.status_bar_side(left).h(px(item_height)))
+            .child(self.status_bar_side(right).h(px(item_height)))
             .children(self.status_bar_edge_corners(matches_shell, window).map(|corners| status_bar_edge_corner_masks(corners, background)))
             .when(moving, |bar| bar.child(transition::next_frame()))
     }

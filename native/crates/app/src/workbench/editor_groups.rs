@@ -884,7 +884,7 @@ impl Workbench {
             .when(floating, |card| match self.compact_density() {
                 // editorBorder.css: a compact editor has no left border unless it meets the window's left edge.
                 true => card.border_t_1().border_r_1().border_b_1().when(self.part_at_left_edge(super::layout::Part::Editor), |card| card.border_l_1()).border_color(gpui::transparent_black()),
-                false => card.border_1().rounded(px(super::editor_view::EDITOR_CARD_RADIUS)).border_color(self.editor_part_border()),
+                false => card.border_1().rounded(px(self.card_radius())).border_color(self.editor_part_border()),
             })
             .pl(px(left))
             .pr(px(right))
@@ -917,7 +917,8 @@ impl Workbench {
             }
             let body = if group == self.editors.id { self.editor_group_body(window, cx) } else { self.inactive_group_body(group, window, cx) };
             let area = self.group_drop_area(group, div().flex_1().min_h_0().relative().flex().flex_col().child(body), cx);
-            return card.flex().flex_col().child(area).when(floating, |card| card.child(self.part_top_border()));
+            let corners = (floating && self.islands_design()).then(|| self.island_bottom_corners(window));
+            return card.flex().flex_col().child(area).children(corners).when(floating, |card| card.child(self.part_top_border()));
         };
         let size = self.editor_groups.part_bounds.get().size;
         grid.layout(size.width, size.height);
