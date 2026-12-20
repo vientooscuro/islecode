@@ -38,26 +38,71 @@ async function discover(env) {
 }
 
 async function refresh(env) {
-	env.containers = await discover(env);
+	const pending = env.discovery = discover(env);
+	const containers = await pending;
+	if (env.discovery !== pending) return;
+	env.containers = containers;
+	if (containers.length && !env.registered) {
+		env.registered = true;
+		registerProject(env);
+	} else if (env.registered) {
+		env.updateTests();
+		env.refreshTree();
+	}
+	env.destinationChanged?.fire();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
+}
+
+// A move can report just the bundle directory, with no event for its marker.
+function watchProjects(env) {
+	const patterns = [...ACTIVATION_GLOBS, '**/*.xcodeproj', '**/*.xcworkspace'];
+	const watcher = vscode.workspace.createFileSystemWatcher(`{${patterns.join(',')}}`, false, true, false);
+	let timer;
+	const changed = ({ fsPath }) => {
+		const marker = fsPath.endsWith('.xcodeproj') ? fsPath + '/project.pbxproj'
+			: fsPath.endsWith('.xcworkspace') ? fsPath + '/contents.xcworkspacedata' : fsPath;
+		if (!containersFrom([marker]).length) return;
+		clearTimeout(timer);
+		timer = setTimeout(() => refresh(env).catch(error => env.output.appendLine(error.message)), 120);
+	};
+	watcher.onDidCreate(changed);
+	watcher.onDidDelete(changed);
+	return { dispose() { clearTimeout(timer); watcher.dispose(); } };
 }
 
 exports.activate = async context => {
 	const env = createEnvironment(context);
 	const api = require('./api').create(env);
-	// Every contribution is gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
+	// Project commands are gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, false);
 	if (process.platform !== 'darwin') {
 		return api;
 	}
-	// The only command outside the gate: the first project of a folder is made before any project exists.
+	// Track stops before F5 creates an adapter, even while project discovery is pending.
+	if (vscode.debug.registerDebugAdapterTrackerFactory) {
+		context.subscriptions.push(...require('./memory').register(context));
+	}
+	// A local window can select Xcode, create a project or monitor running apps before opening a project.
+	context.subscriptions.push(
+		vscode.commands.registerCommand('rscode.xcode.monitorApp', () => require('./lib/metric-sessions').monitor(env)),
+		vscode.commands.registerCommand('rscode.xcode.stopMonitoring', () => env.metrics?.stopMonitoring()),
+	);
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.newProject', () => require('./targets').createProject(env)));
+	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.selectVersion', () => require('./lib/xcode-version').selectVersion(vscode)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
+	// SweetPad and the debugger can activate us before the first project exists.
+	context.subscriptions.push(
+		watchProjects(env),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		{ dispose: () => stopAll(env) },
+	);
 	await refresh(env);
-	if (env.containers.length === 0) {
-		return api;
-	}
+	return api;
+};
+
+function registerProject(env) {
+	const { context } = env;
 	for (const name of COMMANDS) {
 		// The modules load on first use.
 		context.subscriptions.push(vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => require('./commands')[name](env, ...args)));
@@ -68,7 +113,7 @@ exports.activate = async context => {
 	};
 	context.subscriptions.push(
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
-		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
+		require('./ui').watchDestination(env),
 		...require('./testing').register(env),
 		...require('./diagnostics-commands').register(env),
 		...require('./distribution').register(env),
@@ -79,12 +124,13 @@ exports.activate = async context => {
 		...require('./targets').register(env),
 		...require('./schemes-commands').register(env),
 		...require('./signing').register(env),
-		{ dispose: () => stopAll(env) },
 	);
-	return api;
-};
+}
 
 function stopAll(env) {
+	env.discovery = undefined;
+	env.testsChanged?.dispose();
+	env.destinationChanged?.dispose();
 	for (const controller of env.running) {
 		controller.abort();
 	}

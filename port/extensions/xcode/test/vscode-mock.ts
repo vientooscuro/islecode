@@ -57,6 +57,7 @@ class Items {
 class Position { constructor(readonly line: number, readonly character: number) {} }
 
 export const vscode = {
+	QuickPickItemKind: { Separator: -1 },
 	commands: {
 		registerCommand: (id: string, handler: any) => (state.registered.set(id, handler), { dispose() {} }),
 		executeCommand: async (id: string, ...args: any[]) => {
@@ -93,7 +94,7 @@ export const vscode = {
 			const events: any[] = [];
 			const controller: any = {
 				id, label, events, profiles: {} as Record<string, any>, items: new Items(), dispose() {},
-				createTestItem: (itemId: string, itemLabel: string) => ({ id: itemId, label: itemLabel, children: new Items() }),
+				createTestItem: (itemId: string, itemLabel: string, uri?: unknown) => ({ id: itemId, label: itemLabel, get uri() { return uri; }, children: new Items() }),
 				createRunProfile: (name: string, kind: number, handler: any) => (controller.profiles[name] = { name, kind, handler }),
 				createTestRun: () => {
 					const record = (kind: string) => (item: any, ...rest: any[]) => events.push([kind, item?.id, ...rest]);

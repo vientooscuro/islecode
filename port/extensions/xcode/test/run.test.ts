@@ -224,3 +224,156 @@ test('a failed console reports an error and leaves no reservation or SweetPad fa
 	expect(env.runSimulators.size).toBe(0);
 	expect(env.running.size).toBe(0);
 });
+
+test('Choose Destination skips mobile discovery when only the Mac can run the scheme', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(' { platform:macOS, arch:arm64, id:local, name:My Mac }\nIneligible destinations:\n { platform:iOS Simulator, id:SIM, name:iPhone }')
+		: previous(file, args, options);
+	await commands.chooseDestination(env);
+	expect(require('../ui').selectedMac(env)?.type).toBe('macOS');
+	expect(calls.some(call => call.args.includes('simctl') || call.args.includes('devicectl'))).toBe(false);
+});
+
+test('Choose Destination remembers Catalyst for one scheme and allows explicit simulator overrides', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture('Destinations compatible with the "Probe" scheme:\n { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		: previous(file, args, options);
+	await commands.chooseDestination(env);
+	const ui = require('../ui');
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	expect((await ui.resolveSelection(env, { ask: false })).destination.type).toBe('macCatalyst');
+	const destination = { id: 'override', type: 'iOSSimulator' };
+	expect((await ui.resolveSelection(env, { ask: false, overrides: { destination } })).destination).toEqual(destination);
+	state.config['sweetpad.build.scheme'] = 'Other';
+	expect(ui.selectedMac(env)).toBeUndefined();
+	state.config['sweetpad.build.scheme'] = 'Probe';
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'phone' };
+	expect(ui.selectedMac(env)).toBeUndefined();
+});
+
+test('cancelling a device choice keeps Catalyst and a confirmed simulator goes to SweetPad', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(` { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }\n { platform:iOS Simulator, id:${udid}, name:iPhone }`)
+		: previous(file, args, options);
+	const ui = require('../ui');
+	await commands.chooseDestination(env);
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	const originalPicker = vscode.window.showQuickPick;
+	const originalCommands = { ...vscode.commands };
+	let selected: any;
+	try {
+		vscode.window.showQuickPick = async () => undefined;
+		await commands.chooseDestination(env);
+		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.destination?.type === 'iOSSimulator');
+		await commands.chooseDestination(env);
+		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+		vscode.commands.getCommands = async () => ['sweetpad.destinations.select'];
+		vscode.commands.executeCommand = async (_: string, arg: any) => { selected = arg.destination; };
+		await commands.chooseDestination(env);
+		expect(selected.type).toBe('iOSSimulator');
+		expect(selected.id).toMatch(/^iossimulator-/);
+		expect(ui.selectedMac(env)).toBeUndefined();
+	} finally {
+		vscode.window.showQuickPick = originalPicker;
+		Object.assign(vscode.commands, originalCommands);
+	}
+});
+
+test('Run on Mac passes arguments directly to the executable, keeps private options out of logs and owns Stop', async () => {
+	state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
+	diagnose({ launchArguments: ['--region', 'Private Region'], environment: { REGION: 'Private Region' } });
+	product = JSON.stringify([{ buildSettings: {
+		PRODUCT_TYPE: 'com.apple.product-type.application', PLATFORM_NAME: 'macosx', CONFIGURATION: 'Debug',
+		EXECUTABLE_PATH: 'Trip Probe.app/Contents/MacOS/Trip Probe', FULL_PRODUCT_NAME: 'Trip Probe.app',
+		EXECUTABLE_NAME: 'Trip Probe', TARGET_BUILD_DIR: '/tmp/Build Products',
+	} }]);
+	const ran: string[] = [];
+	exec.run = async (file: string, args: string[], options: any) => {
+		ran.push(file);
+		if (args.includes('build')) {
+			expect(args).toContain('platform=macOS');
+			return capture();
+		}
+		expect(args).toEqual(['--region', 'Private Region']);
+		expect(options.env.REGION).toBe('Private Region');
+		await commands.stop(env);
+		expect(options.signal.aborted).toBeTrue();
+		return { code: null, aborted: true };
+	};
+	await commands.run(env);
+	expect(state.messages).toEqual([]);
+	expect(ran).toEqual(['/usr/bin/xcodebuild', '/tmp/Build Products/Trip Probe.app/Contents/MacOS/Trip Probe']);
+	expect(state.executed).toEqual([]);
+	expect(env.running.size).toBe(0);
+	expect(log.join(' ')).not.toContain('Private Region');
+});
+
+test('a Catalyst build and clean select the variant without handing it to SweetPad', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'macCatalyst' };
+	await commands.build(env);
+	await commands.clean(env);
+	expect(state.messages).toEqual([]);
+	expect(calls.filter(c => c.args.includes('platform=macOS,variant=Mac Catalyst')).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
+	expect(state.executed).toEqual([]);
+});
+
+test('the bundled destination item follows Catalyst, scheme changes and a return to a simulator', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(' { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		: previous(file, args, options);
+	const status = require('../../../tools/build/sweetpad-destination');
+	const api = require('../api').create(env);
+	const item = { text: '', command: '', dispose: mock(() => {}) };
+	let changed: any;
+	const listen = vscode.workspace.onDidChangeConfiguration;
+	vscode.workspace.onDidChangeConfiguration = ((fn: any) => {
+		changed = fn;
+		return { dispose() { changed = undefined; } };
+	}) as any;
+	try {
+		const watcher = require('../ui').watchDestination(env);
+		const bridge = status({ ...vscode, extensions: { getExtension: () => ({ activate: async () => api }) } }, item);
+		bridge.command = 'sweetpad.destinations.select';
+		bridge.text = 'Phone Simulator';
+		await Promise.resolve();
+		expect(item.command).toBe('rscode.xcode.chooseDestination');
+		expect(item.text).toBe('Phone Simulator');
+		await commands.chooseDestination(env);
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		bridge.text = 'Reloaded Simulator';
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		const update = () => changed({ affectsConfiguration: (key: string) => key === 'sweetpad.build' });
+		state.config['sweetpad.build.scheme'] = 'Other';
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.scheme'] = 'Probe';
+		update();
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		state.config['sweetpad.build.destination'] = { id: 'second', type: 'iOSSimulator' };
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'iossimulator-' + udid };
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
+		update();
+		expect(item.text).toBe('$(device-desktop) My Mac');
+		bridge.dispose();
+		watcher.dispose();
+		expect(changed).toBeUndefined();
+		expect(item.dispose).toHaveBeenCalledTimes(1);
+	} finally {
+		vscode.workspace.onDidChangeConfiguration = listen;
+	}
+});
+
+test('the original destination item survives when the Xcode extension is unavailable', () => {
+	const status = require('../../../tools/build/sweetpad-destination');
+	const original = {};
+	expect(status(vscode, original)).toBe(original);
+});

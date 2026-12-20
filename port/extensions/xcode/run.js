@@ -85,6 +85,14 @@ async function runSelected(env, { cwd, container, scheme, initial, optionsFor, b
 
 async function run(env, delegate) {
 	const container = env.container;
+	if (ui.selectedMac(env)) {
+		try {
+			return await require('./mac').run(env);
+		} catch (error) {
+			if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+			return;
+		}
+	}
 	const settings = require('./diagnostics-commands').current();
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
 	const scheme = build.get('scheme') || env.context.workspaceState.get('rscode.xcode.scheme');

@@ -63,6 +63,7 @@
 		deployment: 'M13 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M4 7h6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM6.5 18.5h1',
 		phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm3 17h2',
 		tablet: 'M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 17h4',
+		mac: 'M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM2 13h20M12 17v4m-4 0h8',
 		search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21',
 		arrow: 'M5 12h14m-6-6 6 6-6 6',
 		plus: 'M5 12h14M12 5v14',
@@ -134,10 +135,24 @@
 		const cid = 'field-' + field.id;
 		const sendValue = value => send({ type: 'setField', id: field.id, value });
 		const focused = { 'aria-label': field.label, id: cid, spellcheck: false, autocomplete: 'off' };
-		const isGroup = field.options && (field.mixed || field.options.some(option => field.value === option.value));
+		const inheritable = field.inherited !== undefined;
+		const isGroup = field.options && !inheritable && !field.readOnly && (field.mixed || field.options.some(option => field.value === option.value));
 		const family = { '1': 'phone', '2': 'tablet', '1,2': 'deployment' };
+		const labelFor = value => field.options?.find(option => option.value === value)?.label ??
+			(field.id === 'macCatalystInterface' && value ? 'Device Family ' + value : value);
+		const hint = cid + '-hint';
 		let control;
-		if (isGroup) {
+		if (field.readOnly) {
+			control = h('select', { ...focused, disabled: true, 'aria-describedby': hint },
+				h('option', null, field.mixed ? 'Mixed' : field.value || 'Unavailable'));
+		} else if (inheritable) {
+			const inherit = field.inherited && field.value && !field.mixed ? `Inherited (${labelFor(field.value)})` : 'Inherit';
+			const custom = !field.inherited && !field.options.some(option => option.value === field.value);
+			control = h('select', { ...focused, onchange: event => sendValue(event.target.value) },
+				(field.mixed || custom) && h('option', { selected: true, disabled: true }, field.mixed ? 'Mixed' : labelFor(field.value) || 'Not Set'),
+				h('option', { selected: !field.mixed && field.inherited, value: '' }, inherit),
+				field.options.map(option => h('option', { selected: !field.mixed && !field.inherited && field.value === option.value, value: option.value }, option.label)));
+		} else if (isGroup) {
 			control = h('div', { class: 'choices', id: cid, role: 'radiogroup', 'aria-label': field.label },
 				field.options.map(option => h('label', null,
 					h('input', { type: 'radio', name: cid, id: cid + '-' + option.value, value: option.value, checked: !field.mixed && field.value === option.value,
@@ -152,26 +167,28 @@
 			control = h('input', { ...focused, type: 'text', value: field.value, placeholder: field.mixed ? 'Mixed' : 'Not set',
 				list: team ? 'teams' : undefined, onchange: event => sendValue(event.target.value.trim()) });
 		}
-		const config = state.configurations.find(name => field.sources[name]);
+		const config = field.sourceConfig ?? state.configurations.find(name => field.sources[name]);
 		const source = field.sources[config];
 		const mixed = field.mixed || state.configurations.some(name => field.sources[name] !== source);
 		const os = field.id === 'deployment' && platform[field.key?.split('_')[0]];
-		const title = mixed ? 'View per-configuration values' : `Open ${field.key} in Build Settings`;
-		const details = mixed ? state.configurations.map(name => `${name}  ${field.perConfiguration[name] || '(none)'}`).join('   ·   ') : undefined;
-		const origin = source && field.key ? h('button', { class: 'quiet origin', title, 'aria-label': title,
-			onclick: () => jump({ tab: 'settings', key: field.key, config }) }, mixed ? 'Mixed' : settingLabel(source), icon('arrow')) : undefined;
+		const key = field.sourceKey ?? field.key;
+		const title = mixed ? 'View per-configuration values' : `Open ${key} in Build Settings`;
+		const missing = field.readOnly ? 'Unavailable' : '(none)';
+		const details = mixed ? state.configurations.map(name => `${name}  ${labelFor(field.perConfiguration[name]) || missing}`).join('   ·   ') : undefined;
+		const origin = source && key ? h('button', { class: 'quiet origin', title, 'aria-label': title,
+			onclick: () => jump({ tab: 'settings', key, config }) }, mixed ? 'Mixed' : settingLabel(source), icon('arrow')) : undefined;
 		return h('div', { class: 'field', ...marker('general', field.id) },
 			h(isGroup ? 'span' : 'label', { class: 'caption', for: isGroup ? undefined : cid, title: field.key }, field.label),
-			h('div', { class: 'entry' }, os ? h('span', { class: 'platform' }, os) : undefined, control,
+			h('div', { class: 'entry' }, os ? h('span', { class: 'platform' }, os) : undefined, field.id === 'macCatalyst' ? icon('mac') : undefined, control,
 				field.id === 'team' ? h('datalist', { id: 'teams' }, state.teams.map(team => h('option', { value: team }))) : undefined),
-			origin, details && h('span', { class: 'mixed hint' }, details));
+			origin, (details || field.readOnly) && h('span', { class: 'mixed hint', id: hint }, [details, field.readOnly].filter(Boolean).join('\n')));
 	}
 
 	function general(state) {
 		const groups = { Identity: [], Deployment: [], Signing: [] };
 		for (const field of state.fields) {
 			const group = ['team', 'profile', 'signingStyle'].includes(field.id) ? 'Signing'
-				: ['deployment', 'devices'].includes(field.id) ? 'Deployment' : 'Identity';
+				: ['deployment', 'devices', 'macCatalyst', 'macCatalystInterface'].includes(field.id) ? 'Deployment' : 'Identity';
 			groups[group].push(generalField(state, field));
 		}
 		const names = new Intl.ListFormat('en').format(state.configurations);

@@ -41,6 +41,57 @@ There is no event emitter. The views are `impl Workbench` methods that read `sel
 
 A flow that waits on the adapter (a start, a restart, a lazy variable) is an async function that takes a `WeakEntity<Workbench>` and re-enters through `app/src/workbench/debug_service.rs::on_workbench` for each step. It holds no borrow of the workbench across an `await`.
 
+## Visual debugging in Islands
+
+Every language with a Debug Adapter Protocol (DAP) extension can use the same layout. Select the Islands design, open a trusted project, set a breakpoint with F9 and start debugging with F5. If several extensions handle the same language, pick the debugger you want. On the first pause with a stack frame, the panel pairs Variables and Watch with the selected session's console. Use the Variables button to hide the tree, or close the panel to return the views to the sidebar. A custom view placement, `debug.openDebug` set to `neverOpen`, and Run Without Debugging keep their respective behavior.
+
+Use the call stack to change threads and frames. The variable tree can filter by name, type or value, sort rows and toggle types. Evaluation, expandable values and data breakpoints depend on the adapter. LLDB commands are available for LLDB sessions only. A third-party extension needs no IsleCode API to participate.
+
+### Optional debugger extensions
+
+Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the six packages from the generated `dist` directory next to `port/debug-plugins/package.py` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
+
+| Language and launch type | Default target | Local tools and overrides |
+|---|---|---|
+| Java and Kotlin, `isle-jvm` | Use "Debug JVM Main" on a main function or specify `mainClass`. | JDK, redhat.java, vscjava.vscode-java-debug and fwcd.kotlin. Install these separately if installing the VSIX offline. |
+| Rust, `isle-rust` | Build the nearest Cargo package and pick an executable if several are built. Outside Cargo, compile the active file with symbols. | Cargo, rustc and LLDB DAP. Use `cargoArgs` for a bin or example. |
+| C++, `isle-cpp` | Compile the active translation unit with clang++, debug symbols and no optimization. | clang++ and LLDB DAP. Set `compiler` and `compilerArgs` for another compatible compiler. Use a build task and `program` for multi-file targets. |
+| Python, `isle-python` | Run the active script with the workspace .venv interpreter, falling back to python3 on Unix or python on Windows. | Install debugpy in that interpreter with `python -m pip install debugpy`. Set `python` to choose another interpreter or `module` to launch a module. |
+| C#, `isle-csharp` | Build the nearest .csproj in Debug and launch its TargetPath. Pick a project when several share a directory. | .NET SDK with MSBuild 17.8 or later and NetCoreDbg. Set `project` or `framework` to disambiguate. |
+| Dart, `isle-dart` | Run the active Dart CLI script through the SDK debug adapter. | Dart SDK with `dart debug_adapter`. Use `toolArgs` for tool options. Flutter device launch requires a Flutter extension. |
+
+For Rust and C++, IsleCode uses the LLVM extension when available. Otherwise it runs lldb-dap directly, locating it with xcrun on macOS. Set `adapterPath` to an absolute executable path when the adapter is outside PATH. For Dart this is the dart executable, for Python the interpreter hosting debugpy.
+
+Rust uses the active compiler's LLDB scripts for strings, collections and enums. Set `rustFormatters` to false to opt out. User `initCommands` run after the toolchain defaults. Without rustc or its scripts LLDB falls back to raw values. Apple's LLDB can still report a missing Rust language plugin. The formatters improve inspection but do not add a Rust expression parser.
+
+For the JVM, open the project as a trusted workspace. Choose "Ok, continue" on the first fwcd.kotlin prompt to enable the language server and adapter. Use `editor.semanticHighlighting.enabled` if the theme disables semantic colors. The language servers provide tokens and definitions. IsleCode also looks up Java references to Kotlin classes and generated file facades by package, filename and document symbols.
+
+Java uses the Java debugger. A Kotlin file or module with `src/main/kotlin` selects the Kotlin debugger. Override with `engine` set to `java` or `kotlin`. The Kotlin launcher runs Gradle classes or Maven compile unless `preLaunchTask` or `build: false` is set. Set `projectRoot` relative to the workspace for a different module. Attach uses `hostName` and `port`. The Kotlin adapter expects standard JVM source directories. Android deployment and standalone scripts are outside this launcher. With Kotlin 2.4 the fwcd language server 1.3.13 may report unresolved standard library references even when Gradle builds successfully.
+
+For early breakpoints with fwcd 0.4.4, run `python3 port/debug-plugins/prepare-kotlin.py <checkout> <adapter> <output>` with a checkout of [kotlin-debug-adapter](https://github.com/fwcd/kotlin-debug-adapter/tree/0.4.4) containing tag 0.4.4, the unpacked release adapter directory and a new output path. The tool uses a JDK and kotlinc (or `KOTLINC`) to build a separate copy. Point `kotlin.debugAdapter.path` at its `bin/kotlin-debug-adapter` launcher and reload the window.
+
+A `.vscode/launch.json` example for an existing build task:
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug CLI",
+            "type": "isle-cpp",
+            "request": "launch",
+            "preLaunchTask": "Build CLI",
+            "program": "${workspaceFolder}/build/cli",
+            "args": ["--verbose"]
+        }
+    ]
+}
+```
+
+An explicit `program` skips the provider's automatic build. Relative program paths use the project root. Build options can reference `${workspaceFolder}`, `${file}` and `${fileDirname}`. Stop and press F5 to rebuild after edits. Restart can reuse a previously resolved executable.
+
+Run `node --test port/debug-plugins/*.test.js` to check the packages, provider registrations and target selection.
+
 ## LLDB in the Islands design
 
 At a breakpoint, open Debug Console and press Ctrl+Space for commands or type `p object.` to ask for members in the selected frame. Tab inserts the highlighted item. Up and Down move in the list. Escape closes it. Completion uses the adapter and frame variables without evaluating the draft. The result depends on the language, frame and debug information available to LLDB.
@@ -58,6 +109,42 @@ The program prints `10`. LLDB may also return `0 elements` as the description of
 Use the disclosure arrows to inspect a structured result, or press Alt+Up from the input to focus the latest result tree. Left and Right collapse, expand or move to a parent or child. Escape returns to the draft. Each row has a context menu with copy and reuse actions. Copy Value uses the loaded field. Copy All keeps the original transcript. A simple expression path can be added to Watch. Use Show Raw Output to see the original description. Find also searches folded output. Load More reads the next page without jumping to its end. Alt+Right requests the next page of the focused branch. Already fetched values remain available after stepping. Unloaded branches of an old object require a fresh evaluation.
 
 In the split panel, Variables and Watch stay next to the console. Filter Variables narrows the tree without changing the expression. The editor and console use the bundled JetBrains Mono family by default. Set `editor.fontFamily` or `editor.fontLigatures` in Settings to override it. The terminal has its own ligature setting.
+
+## Debug an Apple app
+
+In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Run starts the built executable, F5 starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
+
+The destination in the status bar opens Choose Destination. A saved Mac choice applies to its scheme only. Selecting a simulator or a phone in SweetPad clears the previous Mac override. An explicit destination in a launch configuration still takes precedence for that launch. If you switch devices or schemes during test discovery, refresh Testing to list the tests for the new selection. A pending build for the old selection does not transfer to the new one.
+
+Mac test debugging uses the host from Xcode's matching test run file. A hostless test gets a private copy of the XCTest agent. An app-hosted test waits for the named executable. Avoid starting the same executable in a second Xcode window while the debugger is waiting. A short test can finish before LLDB attaches, particularly under load. In that case the test runner reports a missing attach and leaves the decision to retry to the developer.
+
+### Inspect a stopped process
+
+Right-click a variable to print its description, copy its value or expression, choose a representation in View Value As, set a summary, edit a writable value, inspect memory or add it to Watch. Available actions depend on the selected frame, variable and adapter. Expand a dictionary or array to inspect individual entries. Filter, Sort By, Show Types and Show Raw Values are available from the pane menu.
+
+In the Islands design, View Memory uses the installed Hex Editor if available. Otherwise, on macOS the built-in Xcode extension can open a read-only Memory tab for a variable with a memory reference in a paused local LLDB session. Select a byte to see it highlighted alongside its ASCII representation. Previous and Next move in 256-byte pages from the selected reference. Refresh reads the same page again. A memory change clears the affected page. Choose Refresh to read it again. A read times out after ten seconds. A step, a change of frame or session, or resuming execution closes the tab. Reopen it from the new stop.
+
+Open Breakpoints and select + for Swift Error, Exception, Symbolic, Runtime Issue, Constraint Error or Test Failure. For a symbolic breakpoint, specify the symbol and optionally restrict it to a module, add a condition or ignore the first hits. Add actions to log a message, run an LLDB command, evaluate an expression, play a sound, pause, run AppleScript or run a shell script. Alt+Up and Alt+Down move an action. Debugger commands and expressions run in the stopped context and can have side effects. Script actions ask for confirmation each time. Automatic continuation requires an unambiguous stop and successful actions. Editing the breakpoint or moving to another stop cancels remaining actions.
+
+### Read a crash report
+
+Open a macOS or iOS `.ips` crash report to see the exception, termination reason and process details. The faulting thread opens automatically. Expand another thread to compare stacks, or open Binary Images to check the architecture and UUID. Symbolicate looks for matching dSYMs. Use Choose dSYM... to select a dSYM, an archive or a build folder. Select a linked file and line to open the local source beside the report. Open as Text shows the original JSON, including when the report cannot be read.
+
+### Monitor a running process
+
+Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. The device picker also matches the model name. Search for the app by name or PID. You can use this command in a trusted local window without an Xcode project. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.
+
+Choose 15, 30 or 60 seconds in the report. Hover over the chart or focus it and press Left or Right to inspect a sample. Home and End select the earliest and latest visible samples. Disk and Network use a solid and a dashed line so both directions remain visible when their rates coincide.
+
+| Gauge | Reading |
+|---|---|
+| CPU | CPU time for the selected process and host context where available. One busy core can reach 100% and multithreaded work can exceed it. |
+| Memory | Process physical footprint and the memory available to the system. |
+| Energy | On Mac and simulator, the relative score adds 0.05 per idle wakeup per second to CPU percent. Power in mW, App Nap and idle sleep assertions appear where the OS reports them. On iPhone the device supplies its own Power Score. The two scores have different scales. |
+| Disk | Rates from changes in bytes read and written. |
+| Network | Bytes received and sent per second. The first complete pair of counters starts the graph. |
+
+iPhone monitoring requires a paired developer device with Developer Mode, CoreDeviceProxy and Instruments services available. Keep the device connected. Missing counters, interrupted connections and resets leave gaps. After three consecutive updates without the app, IsleCode asks CoreDevice if the same executable is still running. Inactive apps can resume on the same chart. A confirmed exit or a change in process identity ends that stream. Retry after checking the device connection. Open Instruments starts the selected Xcode's Instruments application. It does not start a recording.
 
 ## Invariants
 

@@ -275,6 +275,7 @@ async function createProject(env) {
 		return;
 	}
 	try {
+		const openFolder = env.containers.length === 0;
 		const made = newProject({ name, template: kind.id, organization, projectFolder: folder });
 		await fs.mkdir(folder);
 		const files = [{ path: path.join(made.xcodeproj, 'project.pbxproj'), content: made.text }, ...made.files];
@@ -286,14 +287,13 @@ async function createProject(env) {
 			await fs.mkdir(path.dirname(file.path), { recursive: true });
 			await fs.writeFile(file.path, file.content, { flag: 'wx' });
 		}
-		if (env.containers.length === 0) {
+		if (openFolder) {
 			// The extension activates for a folder that holds a project: open it.
 			await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder));
 			return;
 		}
 		await env.refreshProjects();
 		vscode.window.showInformationMessage(`Created ${name}. Choose its scheme and a destination in the run bar.`);
-		await vscode.commands.executeCommand('rscode.xcode.refreshProjectTree');
 	} catch (error) {
 		vscode.window.showErrorMessage(`The project was not created: ${error.message}`);
 	}

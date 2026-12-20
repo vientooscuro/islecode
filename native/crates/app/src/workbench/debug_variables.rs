@@ -1,8 +1,10 @@
 //! A viewport for the Variables pane. Variable references are scoped to the paused frame.
 //! Keep the adapter order and identity in DebugService, even while sorting or filtering a nested array.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, Role, SharedString, Window, div, prelude::*, px, relative};
 use serde_json::Value;
@@ -11,17 +13,101 @@ use super::Workbench;
 use super::debug_view::{DebugTreeRow, Editing, ROW_HEIGHT, VARIABLES_VIEW, WATCH_VIEW};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
+use super::variable_menu::{Formats, Request, component};
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
 
 pub(super) const VARIABLE_TOOLS: &str = "isle-variable-tools";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) enum SortBy {
+    #[default]
+    Declaration,
+    Name,
+    Type,
+    Value,
+}
+
+impl SortBy {
+    fn compare(self, left: (&str, Option<&Variable>), right: (&str, Option<&Variable>)) -> Ordering {
+        let by_name = || crate::explorer::compare_file_names(left.0, right.0);
+        if self == SortBy::Name {
+            return by_name();
+        }
+        let (Some(a), Some(b)) = (left.1, right.1) else {
+            return right.1.is_some().cmp(&left.1.is_some()).then_with(by_name);
+        };
+        match self {
+            SortBy::Declaration | SortBy::Name => Ordering::Equal,
+            SortBy::Type => match (&a.type_name, &b.type_name) {
+                (Some(a), Some(b)) => crate::explorer::compare_file_names(a, b),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            }.then_with(by_name),
+            SortBy::Value => {
+                let number = |s: &str| (s.len() <= 64).then(|| s.parse::<f64>().ok()).flatten();
+                match (number(&a.value), number(&b.value)) {
+                    (Some(x), Some(y)) => x.total_cmp(&y).then_with(|| {
+                        a.value.parse::<i128>().ok().cmp(&b.value.parse::<i128>().ok())
+                    }),
+                    (None, None) => crate::explorer::compare_file_names(&a.value, &b.value),
+                    (a, b) => b.is_some().cmp(&a.is_some()),
+                }.then_with(by_name)
+            }
+        }
+    }
+}
+
+/// An adapter can invalidate variables during or immediately after every evaluate. Allow one
+/// retry per burst. Independent changes after a quiet interval start a fresh watch evaluation.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Evaluations {
+    pending: usize,
+    quiet_since: Option<Instant>,
+    echoes: u8,
+}
+
+impl Evaluations {
+    pub(super) fn sent(&mut self, count: usize) {
+        self.pending += count;
+        self.quiet_since = None;
+    }
+
+    pub(super) fn answered(&mut self) {
+        if self.pending > 0 {
+            self.pending -= 1;
+            if self.pending == 0 {
+                self.quiet_since = Some(Instant::now());
+            }
+        }
+    }
+
+    pub(super) fn invalidated(self) -> Self {
+        if self.pending == 0 && self.quiet_since.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            return Self::default();
+        }
+        let echoes = self.echoes.saturating_add(1);
+        Self { pending: 0, quiet_since: (echoes >= 2).then(Instant::now), echoes }
+    }
+
+    pub(super) fn blocked(&self) -> bool {
+        self.echoes >= 2
+    }
+}
 
 pub(super) struct Variables {
     pub filter: InputBox,
     pub filter_view: InputView,
     pub filter_focus: gpui::FocusHandle,
     pub types: bool,
-    pub sorted: bool,
+    pub sort: SortBy,
+    pub sidebar_sort: SortBy,
+    pub watch_sort: SortBy,
+    pub watch_indices: Vec<usize>,
+    pub formats: Formats,
+    pub evaluations: Evaluations,
+    pub menu_serial: u64,
+    pub menu_key: Option<String>,
+    pub summary_input: Option<i64>,
     pub expressions: bool,
     pub console_only: bool,
     pub width: f32,
@@ -36,8 +122,10 @@ pub(super) struct Variables {
 struct Order {
     // Positions in adapter order which may have open subtrees, including above the viewport.
     branches: Vec<usize>,
-    // A split-only projection. The sidebar has no controls for its filter or ordering.
+    // The split's filter and sort never affect the sidebar or a Watch sharing the same DAP handle.
     split: Option<Projection>,
+    sidebar: Option<Projection>,
+    watch: Option<Projection>,
 }
 
 struct Projection {
@@ -45,22 +133,45 @@ struct Projection {
     branches: Vec<usize>,
 }
 
+impl Projection {
+    fn new(rows: &[Variable], mut indices: Vec<usize>, sort: SortBy, branches: &[usize]) -> Self {
+        if sort != SortBy::Declaration {
+            let row = |i: usize| (rows[i].name.as_str(), Some(&rows[i]));
+            indices.sort_by(|&a, &b| sort.compare(row(a), row(b)));
+        }
+        let branches = if branches.is_empty() {
+            Vec::new()
+        } else {
+            indices.iter().enumerate().filter_map(|(position, index)| {
+                (rows[*index].has_children() && branches.binary_search(index).is_ok()).then_some(position)
+            }).collect()
+        };
+        Self { indices, branches }
+    }
+}
+
 impl Variables {
     pub(super) fn new(cx: &mut gpui::App) -> Variables {
         Variables {
             filter: InputBox::default(), filter_view: InputView::default(), filter_focus: cx.focus_handle(),
-            types: true, sorted: false, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
-            orders: HashMap::new(),
+            sort: SortBy::Declaration, sidebar_sort: SortBy::Declaration, watch_sort: SortBy::Declaration, watch_indices: Vec::new(),
+            types: true, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
+            orders: HashMap::new(), formats: Formats::default(), evaluations: Evaluations::default(), menu_serial: 0, menu_key: None, summary_input: None,
         }
     }
 
     pub(super) fn clear_rows(&mut self) {
         self.orders.clear();
+        self.watch_indices.clear();
         self.advance_revision();
     }
 
     pub(super) fn advance_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.formats.invalidate();
+        self.evaluations = Evaluations::default();
+        self.menu_serial = self.menu_serial.wrapping_add(1);
+        self.menu_key = None;
     }
 }
 
@@ -73,7 +184,11 @@ impl Workbench {
     pub(super) fn xcode_session(&self) -> bool {
         let Some(session) = self.debug.focused_session() else { return false };
         self.lldb_session(session)
-            && (session.unresolved_configuration["type"] == "rscode-xcode" || self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true)))
+            && (session.uses_lldb_dap() || session.unresolved_configuration["type"] == "rscode-xcode" || self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true)))
+    }
+
+    pub(super) fn visual_debug_session(&self) -> bool {
+        self.debug.focused_session().is_some_and(|session| !session.no_debug()) && self.islands_design()
     }
 
     pub(super) fn xcode_split(&self) -> bool {
@@ -81,26 +196,100 @@ impl Workbench {
     }
 
     pub(super) fn xcode_can_split(&self) -> bool {
-        self.xcode_session() && self.shown_repl_session() == self.debug.focus.session
+        self.visual_debug_session() && self.shown_repl_session() == self.debug.focus.session
             && self.stays_in(VARIABLES_VIEW, super::debug_view::DEBUG_CONTAINER)
             && self.stays_in(WATCH_VIEW, super::debug_view::DEBUG_CONTAINER)
             && self.stays_in(super::debug_commands::REPL_VIEW_ID, super::debug_console::DEBUG_PANEL_ID)
             && self.container_location(super::debug_console::DEBUG_PANEL_ID) == super::layout::Part::Panel
     }
 
+    pub(super) fn index_watch_expressions(&mut self) {
+        let islands = self.islands_variable_menu();
+        let options = &mut self.debug_view.variables;
+        options.watch_indices.clear();
+        if !islands || options.watch_sort == SortBy::Declaration {
+            return;
+        }
+        let expressions = &self.debug.model.watch_expressions;
+        let row = |i: usize| {
+            let expression = &expressions[i];
+            let value = (options.watch_sort != SortBy::Name).then(|| self.debug.watch_values.get(&expression.id)).flatten();
+            (expression.name.as_str(), value)
+        };
+        options.watch_indices.extend(0..expressions.len());
+        options.watch_indices.sort_by(|&a, &b| options.watch_sort.compare(row(a), row(b)));
+    }
+
+    pub(super) fn index_watch_result(&mut self, expanded: bool, reference: i64) {
+        if matches!(self.debug_view.variables.watch_sort, SortBy::Type | SortBy::Value) {
+            self.index_watch_expressions();
+        }
+        // A watch can share a handle with already loaded locals. A fresh handle is indexed
+        // by the variables response when the expanded watch fetches its children.
+        if expanded && self.debug_view.variables.watch_sort != SortBy::Declaration
+            && self.debug.focus.session.as_ref().is_some_and(|id| self.debug.children.contains_key(&(id.clone(), reference)))
+        {
+            self.index_watch_children();
+        }
+    }
+
+    fn index_watch_children(&mut self) {
+        let Some(session) = self.debug.focus.session.as_ref() else { return };
+        let options = &mut self.debug_view.variables;
+        for order in options.orders.values_mut() {
+            order.watch = None;
+        }
+        if options.watch_sort == SortBy::Declaration {
+            return;
+        }
+        let mut pending: Vec<_> = self.debug.watch_values.iter().filter_map(|(id, value)| {
+            (value.has_children() && self.debug_view.expanded.contains(&format!("watch/{id}"))).then_some(value.variables_reference)
+        }).collect();
+        while let Some(reference) = pending.pop() {
+            let Some(rows) = self.debug.children.get(&(session.clone(), reference)) else { continue };
+            let order = options.orders.entry(reference).or_default();
+            if order.watch.is_some() {
+                continue;
+            }
+            pending.extend(order.branches.iter().filter_map(|&index| rows.get(index)).map(|row| row.variables_reference));
+            order.watch = Some(Projection::new(rows, (0..rows.len()).collect(), options.watch_sort, &order.branches));
+        }
+    }
+
+    pub(super) fn change_variable_sort(&mut self, watch: bool, sort: SortBy, cx: &mut Context<Self>) {
+        if watch {
+            self.debug_view.variables.watch_sort = sort;
+            self.index_watch_expressions();
+            self.index_watch_children();
+        } else {
+            if self.xcode_split() {
+                self.debug_view.variables.sort = sort;
+            } else {
+                self.debug_view.variables.sidebar_sort = sort;
+            }
+            self.index_variables();
+        }
+        self.scrollable_handle(if watch { WATCH_VIEW } else { VARIABLES_VIEW }).set_offset(Default::default());
+        cx.notify();
+    }
+
     /// Only an explicit filter/sort, a changed expansion or an adapter response can change this projection.
     pub(super) fn index_variables(&mut self) {
-        let xcode = self.xcode_session();
+        let islands = self.visual_debug_session();
         let variables = &mut self.debug_view.variables;
         variables.orders.clear();
         let Some(session) = &self.debug.focus.session else { return };
-        let query = if xcode { variables.filter.value.trim().to_lowercase() } else { String::new() };
-        let sorted = xcode && variables.sorted;
+        let query = if islands { variables.filter.value.trim().to_lowercase() } else { String::new() };
+        let sorted = islands && (variables.sort != SortBy::Declaration || variables.sidebar_sort != SortBy::Declaration);
+        let watch_sorted = islands && variables.watch_sort != SortBy::Declaration;
         let open: HashSet<_> = self.debug_view.expanded.iter().filter_map(|key| {
             let path = key.strip_prefix("scope/").or_else(|| key.strip_prefix("watch/"))?;
             path.rsplit_once('/').map(|(_, name)| name)
         }).collect();
         if query.is_empty() && !sorted && open.is_empty() {
+            if watch_sorted {
+                self.index_watch_children();
+            }
             return;
         }
         let lists = || self.debug.children.iter().filter(|((id, _), _)| id == session);
@@ -128,29 +317,28 @@ impl Workbench {
             }
         }
         for ((_, reference), rows) in lists() {
-            let visible = (sorted || !query.is_empty()).then(|| {
-                let mut indices: Vec<_> = (0..rows.len()).filter(|&i| {
-                    matches(&rows[i], &query) || (rows[i].has_children() && retained.contains(&rows[i].variables_reference))
-                }).collect();
-                if sorted {
-                    indices.sort_by_cached_key(|&i| rows[i].name.to_lowercase());
-                }
-                indices
-            });
-            let branches = |indices: Option<&[usize]>| {
-                if open.is_empty() {
-                    return Vec::new();
-                }
-                (0..indices.map_or(rows.len(), <[usize]>::len)).filter(|&position| {
-                    let variable = &rows[indices.map_or(position, |indices| indices[position])];
-                    variable.has_children() && open.contains(variable.name.rsplit('/').next().unwrap_or_default())
+            let branches = if open.is_empty() {
+                Vec::new()
+            } else {
+                rows.iter().enumerate().filter_map(|(index, row)| {
+                    (row.has_children() && open.contains(component(&row.name).as_ref())).then_some(index)
                 }).collect()
             };
-            let split = visible.map(|indices| {
-                let projected = branches(Some(&indices));
-                Projection { indices, branches: projected }
+            let project = |sort: SortBy, filter: &str| {
+                if !islands || (sort == SortBy::Declaration && filter.is_empty()) {
+                    return None;
+                }
+                let indices = (0..rows.len()).filter(|&i| {
+                    matches(&rows[i], filter) || (rows[i].has_children() && retained.contains(&rows[i].variables_reference))
+                }).collect();
+                Some(Projection::new(rows, indices, sort, &branches))
+            };
+            variables.orders.insert(*reference, Order {
+                split: project(variables.sort, &query),
+                sidebar: project(variables.sidebar_sort, ""),
+                watch: None,
+                branches,
             });
-            variables.orders.insert(*reference, Order { branches: branches(None), split });
         }
         if !query.is_empty() && self.xcode_split() {
             // Enter uses the list focus, Copy Value the selection. They can differ after a right click.
@@ -168,13 +356,15 @@ impl Workbench {
                 self.debug_view.selected = None;
             }
         }
+        if watch_sorted {
+            self.index_watch_children();
+        }
     }
 
     /// A projected row can be offscreen. Check its path through the loaded, expanded parents only.
-    /// Adapter names may contain '/', so consume each name before the next path separator.
     fn projected_path_visible(&self, session: &str, key: &str, path: &str, parent: Option<i64>) -> bool {
         let visible = |row: &Variable, default: bool| {
-            let Some(suffix) = path.strip_prefix(row.name.as_str()) else { return false };
+            let Some(suffix) = path.strip_prefix(component(&row.name).as_ref()) else { return false };
             suffix.is_empty() || suffix.strip_prefix('/').is_some_and(|tail| {
                 row.has_children() && self.row_expanded(&key[..key.len() - suffix.len()], default)
                     && self.projected_path_visible(session, key, tail, Some(row.variables_reference))
@@ -196,7 +386,7 @@ impl Workbench {
         let first = self.debug.scopes.iter().position(|scope| !scope.expensive);
         let mut paths = Vec::new();
         for (index, scope) in self.debug.scopes.iter().enumerate() {
-            let key = format!("scope/{}", scope.name);
+            let key = format!("scope/{}", component(&scope.name));
             if scope.has_children() && self.row_expanded(&key, self.debug_view.expand_first_scope && first == Some(index)) {
                 paths.push((scope.variables_reference, key));
             }
@@ -215,7 +405,7 @@ impl Workbench {
             let Some(order) = self.debug_view.variables.orders.get(&reference) else { continue };
             for &position in &order.branches {
                 let Some(row) = rows.get(position) else { continue };
-                let key = format!("{path}/{}", row.name);
+                let key = format!("{path}/{}", component(&row.name));
                 if self.debug_view.expanded.contains(&key) {
                     paths.push((row.variables_reference, key));
                 }
@@ -239,7 +429,9 @@ pub(super) struct Viewport {
     visible: Range<usize>,
     position: usize,
     split: bool,
+    watch: bool,
     pub style: Option<VariableStyle>,
+    pub requests: Vec<Request>,
 }
 
 impl Viewport {
@@ -262,16 +454,22 @@ impl Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
             split: view == VARIABLES_VIEW && workbench.xcode_split(),
+            watch: view == WATCH_VIEW,
+            requests: Vec::new(),
             style,
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false, watch: false, style: None, requests: Vec::new() }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
         self.position += by;
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.visible.contains(&self.position.saturating_sub(1))
     }
 
     /// The range between two expanded rows is flat. Collapse both hidden ends to spacers, preserving
@@ -280,7 +478,9 @@ impl Viewport {
         mut draw: impl FnMut(&mut Viewport, &Variable, &mut Vec<DebugTreeRow>)) {
         let unlimited = self.visible.end == usize::MAX;
         let order = (!unlimited).then(|| workbench.debug_view.variables.orders.get(&reference)).flatten();
-        let projection = order.filter(|_| self.split).and_then(|order| order.split.as_ref());
+        let projection = order.filter(|_| self.style.is_some()).and_then(|order| {
+            if self.split { order.split.as_ref() } else if self.watch { order.watch.as_ref() } else { order.sidebar.as_ref() }
+        });
         let indices = projection.map(|projection| projection.indices.as_slice());
         let branches = match projection {
             Some(projection) => projection.branches.as_slice(),
@@ -334,7 +534,7 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     if variable.error {
         return "error";
     }
-    if matches!(value, "nil" | "null" | "nullptr" | "NULL" | "(null)") {
+    if matches!(value, "None" | "nil" | "null" | "nullptr" | "NULL" | "(null)") {
         return "circle-slash";
     }
     if matches!(variable.name.as_str(), "self" | "this") {
@@ -347,9 +547,9 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     let base = ty.split(['<', ' ', '*']).next().unwrap_or("");
     match base {
         "Bool" | "BOOL" | "bool" => return "symbol-boolean",
-        "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
-        "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
-        "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
+        "str" | "string" | "std::string" | "String" | "Substring" | "Character" | "NSString" | "NSMutableString" => return "symbol-string",
+        "list" | "tuple" | "List" | "Vec" | "std::vector" | "Array" | "ArraySlice" | "Set" | "NSArray" | "NSMutableArray" | "NSSet" => return "symbol-array",
+        "dict" | "Map" | "HashMap" | "std::map" | "Dictionary" | "NSDictionary" | "NSMutableDictionary" => return "symbol-object",
         _ => {}
     }
     if let Some(element) = ty.strip_prefix('[') {
@@ -392,17 +592,17 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     if variable.has_children() { "symbol-struct" } else { "symbol-variable" }
 }
 
-fn variable_summary(variable: &Variable) -> String {
+fn variable_summary(variable: &Variable, value: &str) -> String {
     let mut text = variable.name.clone();
     if let Some(ty) = variable.type_name.as_deref().filter(|ty| !ty.is_empty()) {
         text.push_str(": ");
         text.push_str(ty);
     }
-    if !variable.value.is_empty() && variable.type_name.as_deref() != Some(&variable.value) {
+    if !value.is_empty() && variable.type_name.as_deref() != Some(value) {
         text.push_str(" = ");
-        let end = variable.value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
-        text.push_str(&variable.value[..end]);
-        if end < variable.value.len() {
+        let end = value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
+        text.push_str(&value[..end]);
+        if end < value.len() {
             text.push('…');
         }
     }
@@ -411,14 +611,14 @@ fn variable_summary(variable: &Variable) -> String {
 
 impl Workbench {
     pub(super) fn variable_style(&self, window: &Window, focused: bool) -> Option<VariableStyle> {
-        self.debug.focused_session().is_some_and(|session| self.lldb_session(session)).then(|| VariableStyle {
+        self.visual_debug_session().then(|| VariableStyle {
             family: self.global_editor_font(window).family,
             features: self.global_editor_font_features(),
             selection: self.theme.color(if focused { "list.activeSelectionForeground" } else { "list.inactiveSelectionForeground" }),
             foreground: self.foreground_or("foreground"),
             muted: self.foreground_or("descriptionForeground"),
             type_color: self.color("debugTokenExpression.name"),
-            show_types: self.debug_view.variables.types || !self.xcode_split(),
+            show_types: self.debug_view.variables.types,
         })
     }
 
@@ -449,8 +649,7 @@ impl Workbench {
             .when_some(count, |label, count| label.child(div().flex_none().text_size(px(11.)).text_color(muted).child(count)))
     }
 
-    /// Keep the DAP text intact for Copy Value, the tooltip and accessibility. Reserve space for
-    /// the result even when a generic Swift type or the watched expression fills the pane.
+    /// Reserve space for the result even when a generic Swift type or watched expression fills the pane.
     pub(super) fn xcode_variable_label(&self, style: &VariableStyle, key: &str, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
         let selected = style.selection.filter(|_| self.row_selected(key));
         let muted = selected.unwrap_or(style.muted);
@@ -470,7 +669,8 @@ impl Workbench {
             _ => "symbolIcon.variableForeground",
         }));
         let ty = variable.type_name.as_deref().filter(|ty| style.show_types && !ty.is_empty());
-        let show_result = !variable.value.is_empty() && ty != Some(variable.value.as_str());
+        let value = self.debug_view.variables.formats.value(key).unwrap_or(&variable.value);
+        let show_result = !value.is_empty() && ty != Some(value);
         let name = div().flex().min_w_0()
             .when(show_result, |name| name.flex_none().max_w(relative(0.62)))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(variable.name.clone()))
@@ -481,7 +681,6 @@ impl Workbench {
         let result = div().relative().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(5.)).whitespace_nowrap()
             .child(name)
             .when(show_result, |label| {
-                let value = &variable.value;
                 let first = value[..value.floor_char_boundary(2048)].split(['\r', '\n']).next().unwrap_or("");
                 let shown = if first.len() == value.len() { first.to_owned() } else { format!("{first}…") };
                 label.child(div().flex_none().text_color(muted).child("="))
@@ -489,14 +688,15 @@ impl Workbench {
                         .text_color(ink.unwrap_or(style.foreground)).child(shown))
             })
             .when(self.debug_view.hovered_row.as_deref() == Some(key), |label| {
-                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable)), HoverOptions::mouse()))
+                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable, value)), HoverOptions::mouse()))
             });
         div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.))
             .child(self.icon(symbol, 15., 14., icon)).child(result).children(lazy_button)
     }
 
     pub(super) fn variable_tree_item(&self, row: gpui::Stateful<Div>, key: &str, variable: &Variable, depth: usize, expanded: Option<bool>) -> gpui::Stateful<Div> {
-        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable))
+        let value = self.debug_view.variables.formats.value(key).unwrap_or(&variable.value);
+        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable, value))
             .when(self.debug_view.focused_row.as_deref() == Some(key), |row| row.aria_active_descendant())
             .when_some(expanded, |row, expanded| row.aria_expanded(expanded))
     }
@@ -551,13 +751,17 @@ impl Workbench {
             tabs = tabs.child(self.action_bar_item(VARIABLE_TOOLS, key, tab, cx));
         }
         header = header.child(tabs).child(div().flex_1());
+        let sort = if state.expressions { state.watch_sort } else { state.sort };
+        let sort_title = match sort {
+            SortBy::Declaration => "Sort by Name",
+            SortBy::Name => "Sorted by Name (Click to Reset)",
+            SortBy::Type => "Sorted by Type (Click to Reset)",
+            SortBy::Value => "Sorted by Value (Click to Reset)",
+        };
         for (key, title, symbol, selected) in [
             ("isle-var-types", "Show Types", "symbol-type-parameter", state.types),
-            ("isle-var-sort", "Sort by Name", "list-ordered", state.sorted),
+            ("isle-var-sort", sort_title, "list-ordered", sort != SortBy::Declaration),
         ] {
-            if state.expressions && key == "isle-var-sort" {
-                continue;
-            }
             let toggle = self.icon(symbol, 22., 15., if selected { active } else { muted }).id(key).debug_selector(move || key.into())
                 .role(Role::Button).aria_label(title).aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
                 .rounded(px(6.)).cursor_pointer().when(selected, |toggle| {
@@ -570,9 +774,8 @@ impl Workbench {
                     if key == "isle-var-types" {
                         wb.debug_view.variables.types ^= true;
                     } else {
-                        wb.debug_view.variables.sorted ^= true;
-                        wb.index_variables();
-                        wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
+                        let sort = if selected { SortBy::Declaration } else { SortBy::Name };
+                        return wb.change_variable_sort(wb.debug_view.variables.expressions, sort, cx);
                     }
                     cx.notify();
                 }));
@@ -672,7 +875,12 @@ impl Workbench {
             } else {
                 self.debug.scopes.is_empty().then_some(("layers", "No variables in this frame."))
             };
-            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree).when_some(empty, |items, (icon, label)| {
+            let items = div().id("isle-variable-content").debug_selector(|| "isle-variable-content".into())
+                .relative().flex_1().min_h_0().flex().flex_col()
+                .on_mouse_down(MouseButton::Right, cx.listener(move |wb, event: &MouseDownEvent, window, cx| {
+                    wb.show_variable_pane_menu(expressions, gpui::Bounds::new(event.position, Default::default()), window, cx);
+                }))
+                .child(tree).when_some(empty, |items, (icon, label)| {
                 let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
                 let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
                     .rounded(px(6.)).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
@@ -701,10 +909,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn isolated_memory_changes_do_not_permanently_block_watch_evaluation() {
+        let mut eval = Evaluations::default();
+        eval.sent(2);
+        eval.answered();
+        eval = eval.invalidated();
+        eval.sent(1);
+        eval.answered();
+        eval = eval.invalidated();
+        assert!(eval.blocked());
+        eval.quiet_since = Some(Instant::now() - Duration::from_secs(2));
+        eval = eval.invalidated();
+        assert!(!eval.blocked());
+        eval.sent(1);
+        eval.answered();
+        eval.quiet_since = Some(Instant::now() - Duration::from_secs(2));
+        assert_eq!(eval.invalidated().echoes, 0);
+    }
+
+    #[gpui::test]
+    fn sorting_watches_only_projects_their_expanded_children(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::variable_menu::tests::stopped_session;
+        use serde_json::json;
+
+        let (wb, cx, _host) = stopped_session(cx, json!({}));
+        wb.update(cx, |wb, cx| {
+            {
+                let mut settings = wb.settings.lock().unwrap();
+                settings.configuration.has_workspace = true;
+                settings.configuration.workspace.set_value("rscode.design", json!("islands"));
+                settings.configuration.layers_changed();
+            }
+            wb.debug.sessions[0].configuration["type"] = json!("lldb-dap");
+            wb.debug.scopes.push(Variable { name: "Locals".into(), variables_reference: 4, ..Default::default() });
+            let row = |i: usize| Variable { name: format!("item{i}"), value: i.to_string(), ..Default::default() };
+            wb.debug.children.insert(("s".into(), 4), (0..2_000).map(row).collect());
+            wb.debug.children.insert(("s".into(), 5), vec![row(12), row(2)]);
+            let id = wb.debug.model.add_watch_expression("z");
+            wb.debug.model.add_watch_expression("a");
+            wb.debug.watch_values.insert(id.clone(), Variable { name: "z".into(), variables_reference: 5, ..Default::default() });
+            wb.debug_view.expanded.insert(format!("watch/{id}"));
+            wb.change_variable_sort(true, SortBy::Name, cx);
+            for _ in 0..2 {
+                let options = &wb.debug_view.variables;
+                assert_eq!(options.watch_indices, [1, 0]);
+                assert!(options.orders.get(&4).is_none_or(|order| order.watch.is_none()));
+                assert_eq!(options.orders[&5].watch.as_ref().unwrap().indices, [1, 0]);
+                wb.index_variables();
+            }
+            wb.change_variable_sort(true, SortBy::Declaration, cx);
+            assert!(wb.debug_view.variables.orders[&5].watch.is_none());
+        });
+    }
+
+    #[test]
     fn xcode_variables_distinguish_typed_values_and_untyped_lldb_summaries() {
         for (ty, value, expected) in [
             ("Swift.Optional<Swift.Int>", "nil", "circle-slash"),
             ("Swift.Optional<Swift.Bool>", "1", "symbol-boolean"),
+            ("dict", "3 items", "symbol-object"),
+            ("NoneType", "None", "circle-slash"),
+            ("List<int>", "2 items", "symbol-array"),
+            ("std::vector<int>", "size=2", "symbol-array"),
             ("Swift.Int?", "0xff", "symbol-number"),
             ("NSString *", "0x1", "symbol-string"),
             ("[Int]", "3 values", "symbol-array"),
@@ -723,7 +989,7 @@ mod tests {
         }
         let mut receiver = Variable { name: "self".into(), type_name: Some("App.View".into()), value: "App.View".into(), ..Variable::default() };
         assert_eq!(variable_symbol(&receiver), "symbol-class");
-        assert_eq!(variable_summary(&receiver), "self: App.View");
+        assert_eq!(variable_summary(&receiver, &receiver.value), "self: App.View");
         receiver.error = true;
         assert_eq!(variable_symbol(&receiver), "error");
     }

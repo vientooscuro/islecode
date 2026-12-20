@@ -1,8 +1,6 @@
 'use strict';
-// The page of the crash report editor: the report text with its file:line links, and a toolbar. Pure strings; the
-// script only posts messages back, it never builds markup from the report.
-
-const escapeHtml = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const { escapeHtml } = require('./webview-page');
+const { findLinks } = require('./crash');
 
 function body(text, links) {
 	const byLine = new Map();
@@ -29,20 +27,47 @@ document.addEventListener('click', event => {
 	else vscode.postMessage({ type: 'open', file: target.dataset.file, line: Number(target.dataset.line) });
 });`;
 
-const STYLE = `body { font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 13px); padding: 0 12px 12px; }
-.bar { position: sticky; top: 0; padding: 8px 0; background: var(--vscode-editor-background); display: flex; gap: 8px; align-items: center; }
-button { color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; padding: 4px 10px; cursor: pointer; }
-button:hover { background: var(--vscode-button-hoverBackground); }
-.status { color: var(--vscode-descriptionForeground); }
-pre { margin: 0; white-space: pre; tab-size: 4; }
-a { color: var(--vscode-textLink-foreground); }`;
+function fields(label, entries) {
+	return `<section><h2>${label}</h2><dl>${entries.map(([key, value]) =>
+		`<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value === '' ? 'Unknown' : value)}</dd>`).join('')}</dl></section>`;
+}
 
-function page({ nonce, cspSource, text, links, status }) {
-	const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src ${cspSource}`;
+function stackRow({ index, name, address, where, source }) {
+	const location = source ? body(source, findLinks(source)) : '';
+	return `<tr><td>${index}</td><td>${escapeHtml(name)}</td><td>${escapeHtml(address)}</td><td>${escapeHtml(where)}<span>${location}</span></td></tr>`;
+}
+
+function threadStack({ index, name, queue, crashed, frames }, open) {
+	const label = [name, queue].filter(Boolean).map(escapeHtml).join(' · ');
+	return `<details${crashed ? ' class="crashed"' : ''}${open ? ' open' : ''}>
+<summary><strong>Thread ${index}</strong>${crashed ? '<b>Crashed</b>' : ''}<span>${label}</span><small>${frames.length} ${frames.length === 1 ? 'Frame' : 'Frames'}</small></summary>
+${frames.length ? `<div class="stack" tabindex="0" role="region" aria-label="Thread ${index} Frames"><table>
+<thead><tr><th>#</th><th>Image</th><th>Address</th><th>Symbol</th></tr></thead>
+<tbody>${frames.map(stackRow).join('')}</tbody></table></div>` : '<p class="muted">No stack frames recorded.</p>'}
+</details>`;
+}
+
+function reportView({ identity, cause, threads, binaries }) {
+	const hasCrash = threads.some(thread => thread.crashed);
+	return `<div class="overview">${fields('Exception', cause)}${fields('Process Information', identity)}</div>
+<h2>Threads <span>${threads.length}</span></h2>
+${threads.map(thread => threadStack(thread, thread.crashed || (!hasCrash && !thread.index))).join('') || '<p class="muted">No threads recorded.</p>'}
+<details><summary><strong>Binary Images</strong><small>${binaries.length}</small></summary><pre tabindex="0">${escapeHtml(binaries.join('\n'))}</pre></details>`;
+}
+
+function page({ nonce, style = '', report, text = '', links = [], status = '', invalid = false, busy = false }) {
+	const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'`;
+	const disabled = invalid || busy ? ' disabled' : '';
 	return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><title>Crash Report</title><style nonce="${nonce}">${STYLE}</style></head>
-<body><div class="bar"><button data-action="symbolicate">Symbolicate</button><button data-action="chooseDsym">Choose dSYM...</button><button data-action="openText">Open as Text</button><span class="status">${escapeHtml(status)}</span></div>
-<pre>${body(text, links)}</pre><script nonce="${nonce}">${SCRIPT}</script></body></html>
+<html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Crash Report</title><style nonce="${nonce}">${style}</style></head>
+<body><main>
+<header><div><div class="eyebrow">Crash Report</div><h1>${escapeHtml(report?.name || 'Unknown Process')}</h1></div>
+<div class="actions"><button data-action="symbolicate"${disabled}>Symbolicate</button><button class="secondary" data-action="chooseDsym"${disabled}>Choose dSYM...</button><button class="quiet" data-action="openText">Open as Text</button></div>
+<div role="status">${escapeHtml(status)}</div></header>
+${report ? reportView(report) : `<pre>${body(text, links)}</pre>`}
+</main><script nonce="${nonce}">${SCRIPT}</script></body></html>
 `;
 }
 

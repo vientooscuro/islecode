@@ -10,7 +10,9 @@ mod provider_styling;
 mod scope_matcher;
 
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 
+use exthost::scan::ScannedExtension;
 use serde_json::Value;
 
 use crate::theme::ThemeKind;
@@ -129,7 +131,7 @@ impl TokenSelector {
 }
 
 /// `TokenStyleValue`: a style literal or a classifier string resolved in the theme.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TokenStyleValue {
     Style(TokenStyle),
     Classifier(String),
@@ -137,7 +139,7 @@ pub enum TokenStyleValue {
 
 /// `TokenStyleDefaults`: the TextMate scopes to probe (`ProbeScope`s, outermost scope first), else the value of the
 /// theme kind.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TokenStyleDefaults {
     pub scopes_to_probe: Option<Vec<Vec<String>>>,
     pub light: Option<TokenStyleValue>,
@@ -147,7 +149,7 @@ pub struct TokenStyleDefaults {
 }
 
 /// `SemanticTokenDefaultRule`
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SemanticTokenDefaultRule {
     pub selector: TokenSelector,
     pub defaults: TokenStyleDefaults,
@@ -161,7 +163,7 @@ pub struct SemanticTokenRule {
 }
 
 /// `TokenClassificationRegistry`: token types with their super types, modifiers, and the default styling rules.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TokenClassificationRegistry {
     /// `tokenTypeById`: the super type of each type.
     token_types: HashMap<String, Option<String>>,
@@ -169,7 +171,51 @@ pub struct TokenClassificationRegistry {
     default_rules: Vec<SemanticTokenDefaultRule>,
 }
 
+pub fn valid_classification_id(id: &str) -> bool {
+    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new("^[A-Za-z0-9_]+[-_A-Za-z0-9_+]*$").expect("valid"));
+    PATTERN.is_match(id)
+}
+
 impl TokenClassificationRegistry {
+    /// tokenClassificationExtensionPoint.ts. A probe is a stack of TextMate scopes, outermost first.
+    pub fn for_extensions(extensions: &[ScannedExtension]) -> Self {
+        let mut registry = Self::new();
+        for extension in extensions {
+            let contributions = &extension.description["contributes"];
+            for point in ["semanticTokenTypes", "semanticTokenModifiers"] {
+                for item in contributions[point].as_array().into_iter().flatten() {
+                    let Some(id) = item["id"].as_str() else { continue };
+                    let parent = item["superType"].as_str().filter(|name| !name.is_empty());
+                    if !item["description"].is_string() || !valid_classification_id(id) || parent.is_some_and(|name| !valid_classification_id(name)) {
+                        continue;
+                    }
+                    if point == "semanticTokenTypes" {
+                        registry.register_token_type(id, parent);
+                    } else {
+                        registry.register_token_modifier(id);
+                    }
+                }
+            }
+            for item in contributions["semanticTokenScopes"].as_array().into_iter().flatten() {
+                let language = match &item["language"] {
+                    Value::Null => None,
+                    Value::String(language) => Some(language.as_str()),
+                    _ => continue,
+                };
+                for (selector, scopes) in item["scopes"].as_object().into_iter().flatten() {
+                    let Some(scopes) = scopes.as_array() else { continue };
+                    let probes = scopes.iter().map(|scope| Some(scope.as_str()?.split(' ').map(str::to_owned).collect())).collect::<Option<Vec<_>>>();
+                    if let Some(probes) = probes {
+                        registry.register_token_style_default(parse_classifier_string(selector, language), TokenStyleDefaults {
+                            scopes_to_probe: Some(probes), ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+        registry
+    }
+
     /// `createDefaultTokenClassificationRegistry`: the built-in types, modifiers and default rules.
     pub fn new() -> Self {
         let mut registry = TokenClassificationRegistry { token_types: HashMap::new(), token_modifiers: Vec::new(), default_rules: Vec::new() };
@@ -378,7 +424,7 @@ impl ScopeRule {
 /// The semantic styling of a color theme: `ColorThemeData.getTokenStyle` and its inputs.
 #[derive(Clone)]
 pub struct SemanticTheme {
-    registry: TokenClassificationRegistry,
+    pub(crate) registry: Arc<TokenClassificationRegistry>,
     kind: ThemeKind,
     /// `semanticTokenRules`
     rules: Vec<SemanticTokenRule>,
@@ -391,8 +437,8 @@ pub struct SemanticTheme {
 impl SemanticTheme {
     /// `rules` are the theme's semantic rules, `custom_rules` the settings'; `textmate_rules` the theme's `tokenColors`
     /// followed by the customizations' (e.g. `theme.tokens.rules()`).
-    pub fn new(registry: TokenClassificationRegistry, kind: ThemeKind, rules: Vec<SemanticTokenRule>, custom_rules: Vec<SemanticTokenRule>, textmate_rules: &[Value]) -> Self {
-        SemanticTheme { registry, kind, rules, custom_rules, scope_rules: textmate_rules.iter().map(ScopeRule::new).collect() }
+    pub fn new(registry: impl Into<Arc<TokenClassificationRegistry>>, kind: ThemeKind, rules: Vec<SemanticTokenRule>, custom_rules: Vec<SemanticTokenRule>, textmate_rules: &[Value]) -> Self {
+        SemanticTheme { registry: registry.into(), kind, rules, custom_rules, scope_rules: textmate_rules.iter().map(ScopeRule::new).collect() }
     }
 
     /// `ColorThemeData.getTokenStyleMetadata` with the color as a string where upstream returns its color index.

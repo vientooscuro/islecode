@@ -1,10 +1,11 @@
 'use strict';
+const { openArgs } = require('./lib/xcode-version');
 const vscode = require('vscode');
 const sweetpad = require('./lib/sweetpad');
 const { DEBUG_TYPE } = require('./lib/debug');
 const ui = require('./ui');
 
-async function delegate(key, { trusted = true } = {}) {
+async function delegate(key, { trusted = true, destination } = {}) {
 	if (trusted && !(await ui.requireTrust())) {
 		return;
 	}
@@ -21,6 +22,12 @@ async function delegate(key, { trusted = true } = {}) {
 		}
 		return;
 	}
+	if (destination) {
+		// SweetPad's tree-item command accepts a destination with the same prefixed ID as its own picker.
+		const prefix = destination.type === 'visionOSSimulator' ? 'visionsimulator' : destination.type.toLowerCase();
+		await vscode.commands.executeCommand(id, { destination: { ...destination, id: prefix + '-' + destination.id } });
+		return true;
+	}
 	return vscode.commands.executeCommand(id);
 }
 
@@ -30,8 +37,18 @@ async function run(env) {
 	}
 }
 
-const build = () => delegate('build');
-const clean = () => delegate('clean');
+async function buildAction(env, action) {
+	if (!env || !ui.selectedMac(env)) return delegate(action);
+	if (!(await ui.requireTrust())) return;
+	try {
+		return await require('./mac').build(env, action);
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	}
+}
+
+const build = env => buildAction(env, 'build');
+const clean = env => buildAction(env, 'clean');
 // When the console owns Run, leave unrelated builds, debug preparations and SweetPad sessions alone.
 const stop = env => {
 	const runs = env.runSignals;
@@ -45,7 +62,14 @@ const stop = env => {
 	}
 };
 const chooseScheme = () => delegate('chooseScheme');
-const chooseDestination = () => delegate('chooseDestination');
+async function chooseDestination(env) {
+	if (!(await ui.requireTrust())) return;
+	try {
+		return await ui.selectDestination(env, destination => delegate('chooseDestination', { trusted: false, destination }));
+	} catch (error) {
+		vscode.window.showErrorMessage('Xcode: ' + error.message);
+	}
+}
 
 // Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {
@@ -59,7 +83,7 @@ async function debug(env) {
 	if (!(await ui.requireTrust())) {
 		return;
 	}
-	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run on Simulator and Debug' });
+	return vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], { type: DEBUG_TYPE, request: 'launch', name: 'Xcode: Run and Debug' });
 }
 
 async function open(env, file, args) {
@@ -76,11 +100,11 @@ async function openInXcode(env) {
 	const active = vscode.window.activeTextEditor?.document.uri;
 	const target = active?.scheme === 'file' ? active.fsPath : env.container?.path;
 	if (target) {
-		await open(env, 'open', ['-a', 'Xcode', target]);
+		await open(env, 'open', openArgs('Xcode', target));
 	}
 }
 
-const openSimulator = env => open(env, 'open', ['-a', 'Simulator']);
+const openSimulator = env => open(env, 'open', openArgs('Simulator'));
 
 async function pairDevice(env) {
 	return require('./device-commands').pair(env);

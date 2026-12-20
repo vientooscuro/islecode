@@ -19,22 +19,22 @@ function enabled() {
 }
 
 function register(env) {
-	let current;
 	const apply = () => {
-		if (enabled() && !current) {
-			current = createController(env);
-			env.tests = current;
-		} else if (!enabled() && current) {
-			current.dispose();
-			current = undefined;
-			env.tests = undefined;
-		}
+		const visible = !!env.container && enabled();
+		if (visible === !!env.tests) return;
+		env.tests?.dispose();
+		env.tests = visible ? createController(env) : undefined;
+		env.testsChanged?.fire(visible);
 	};
+	env.updateTests = apply;
 	apply();
-	return [vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()), { dispose: () => current?.dispose() }];
+	return [
+		vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()),
+		{ dispose() { env.updateTests = undefined; env.tests?.dispose(); } },
+	];
 }
 
-async function chooseTestPlan(env, selection, runner, ask) {
+async function chooseTestPlan(env, selection, runner, ask, acceptChoice = () => true) {
 	const configured = vscode.workspace.getConfiguration('rscode.xcode').get('testPlan');
 	if (configured) {
 		return configured;
@@ -49,10 +49,20 @@ async function chooseTestPlan(env, selection, runner, ask) {
 		return remembered;
 	}
 	const plan = ask ? await vscode.window.showQuickPick(plans, { title: 'Choose Test Plan' }) : undefined;
-	if (plan) {
+	if (plan && acceptChoice({ plan })) {
 		await env.context.workspaceState.update('rscode.xcode.testPlan', plan);
 	}
 	return plan;
+}
+
+function discoveryTarget(env) {
+	const { scheme, configuration, destination } = ui.currentSelection(env);
+	const plan = vscode.workspace.getConfiguration('rscode.xcode').get('testPlan') || env.context.workspaceState.get('rscode.xcode.testPlan');
+	return { path: env.container?.path, scheme, configuration, type: destination?.type, id: destination?.id, plan, derivedDataPath: ui.derivedDataPath(env) };
+}
+
+function matches(target, current, picked = {}) {
+	return Object.keys(target).every(key => target[key] === current[key] || (Object.hasOwn(picked, key) && picked[key] === current[key]));
 }
 
 function createController(env) {
@@ -68,19 +78,23 @@ function createController(env) {
 	// Coalesce repeated root expansions and let a manual refresh upgrade a pending lookup.
 	// A root resolution must finish even if the user keeps a debug session open for hours.
 	function discover(options, token) {
-		if (!vscode.workspace.isTrusted || lifetime.signal.aborted || token?.isCancellationRequested) return;
+		if (!vscode.workspace.isTrusted || !env.container || lifetime.signal.aborted || token?.isCancellationRequested) return;
+		const target = discoveryTarget(env);
+		const current = () => matches(target, discoveryTarget(env));
 		if (active) {
-			if (options.build && !active.build) return active.promise.then(() => discover(options, token));
+			if (!matches(active.target, target) || (options.build && !active.build)) {
+				return active.promise.then(() => current() ? discover(options, token) : undefined);
+			}
 			return active.promise;
 		}
 		clearTimeout(retry);
-		const preferred = simulatorUse.preferredSimulator(env);
-		if (deferred?.id === preferred && deferred?.options.build && !deferred.token?.isCancellationRequested && !options.build) {
+		const preferred = simulatorUse.simulatorId(target);
+		if (deferred?.options.build && matches(deferred.target, target) && !deferred.token?.isCancellationRequested && !options.build) {
 			({ options, token } = deferred);
 		}
 		deferred = undefined;
 		const defer = id => {
-			if (!lifetime.signal.aborted && !token?.isCancellationRequested) deferred = { id, options, token };
+			if (!lifetime.signal.aborted && !token?.isCancellationRequested && current()) deferred = { id, target, options, token };
 		};
 		if (simulatorUse.busy(env, preferred)) return defer(preferred);
 		const cancellation = new AbortController();
@@ -88,14 +102,14 @@ function createController(env) {
 		let signal;
 		const promise = ui.withProgress(env, 'Xcode: discovering tests', async progress => {
 			signal = AbortSignal.any([progress, lifetime.signal, cancellation.signal]);
-			if (!signal.aborted) await discoverTests(options, signal, defer);
+			if (!signal.aborted && current()) await discoverTests(options, signal, defer, target, current);
 		}).catch(error => {
-			if (!signal?.aborted) throw error;
+			if (!signal?.aborted && current()) throw error;
 		}).finally(() => {
 			listener?.dispose();
 			active = undefined;
 		});
-		active = { promise, build: options.build };
+		active = { promise, target, build: options.build };
 		return promise;
 	}
 
@@ -106,30 +120,43 @@ function createController(env) {
 		clearTimeout(retry);
 		retry = setTimeout(() => {
 			if (deferred?.id !== id) return;
-			const { options, token } = deferred;
+			const { options, token, target } = deferred;
 			deferred = undefined;
 			// A manual build request belonged to the destination selected at the time.
-			const retryOptions = simulatorUse.preferredSimulator(env) === id ? options : { ask: false, build: false };
+			const retryOptions = matches(target, discoveryTarget(env)) ? options : { ask: false, build: false };
 			Promise.resolve(discover(retryOptions, token)).catch(error => env.output.appendLine(`Test discovery: ${error.message}`));
 		}, 750).unref();
 	}
 
-	async function discoverTests({ ask, build }, signal, defer) {
-		const selection = await ui.resolveSelection(env, { ask, signal });
-		if (signal.aborted || !selection || selection.missing.length > 0) {
-			return;
-		}
+	async function discoverTests({ ask, build }, signal, defer, request, current) {
+		// Only changes made by this request's own pickers can follow it into a build.
+		const picked = {};
+		const acceptChoice = ({ scheme, destination, plan }) => {
+			if (signal.aborted || !matches(request, discoveryTarget(env), picked)) return false;
+			if (scheme) picked.scheme = scheme;
+			if (destination) Object.assign(picked, { id: destination.id, type: destination.type });
+			if (plan) picked.plan = plan;
+			return true;
+		};
+		const selection = await ui.resolveSelection(env, { ask, signal, acceptChoice });
+		if (signal.aborted || !selection || selection.missing.length > 0) return;
+		const selected = discoveryTarget(env);
+		if (!matches(request, selected, picked)) return;
+		Object.assign(request, selected);
 		const id = simulatorUse.simulatorId(selection.destination);
 		if (simulatorUse.busy(env, id)) return defer(id);
 		const launch = async run => {
 			signal.throwIfAborted();
+			if (!current()) return;
 			const result = await simulatorUse.discover(env, id, run, defer);
 			signal.throwIfAborted();
-			return result;
+			if (current()) return result;
 		};
-		const runner = ui.runner(env, signal);
-		const testPlan = await chooseTestPlan(env, selection, runner, ask);
-		if (signal.aborted) return;
+		const runner = ui.runner(env, signal, current);
+		const testPlan = await chooseTestPlan(env, selection, runner, ask, acceptChoice);
+		const planned = discoveryTarget(env);
+		if (signal.aborted || !matches(request, planned, picked)) return;
+		request.plan = planned.plan;
 		const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
 		try {
 			const output = path.join(folder, 'tests.json');
@@ -141,7 +168,7 @@ function createController(env) {
 				return fs.existsSync(output) ? tests.parseEnumeration(await fs.promises.readFile(output, 'utf8')) : { errors: [result.stderr.trim().split('\n').at(-1) || `xcodebuild exited ${result.code}`], targets: [] };
 			};
 			let found = await enumerate();
-			if (!found) return;
+			if (!found || !current()) return;
 			if (found.errors.length > 0 && build) {
 				env.output.show(true);
 				const built = await launch(() => runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
@@ -151,52 +178,53 @@ function createController(env) {
 					if (!found) return;
 				}
 			}
-			if (signal.aborted) return;
+			if (signal.aborted || !current()) return;
 			if (found.errors.length > 0) {
 				env.output.appendLine(`Test discovery: ${found.errors.join('; ')}`);
 				if (ask) {
 					vscode.window.showWarningMessage('Xcode could not list the tests. Build the scheme for testing and refresh. See the Xcode output.');
 				}
 			}
-			await show(tests.flatten(found), signal);
+			await show(tests.flatten(found), signal, current);
 		} finally {
 			await fs.promises.rm(folder, { recursive: true, force: true });
 		}
 	}
 
-	async function show(flat, signal) {
+	async function show(flat, signal, current) {
+		// TestItem.uri is immutable. Resolve locations before publishing a new test tree.
+		const locations = flat.length ? await locate(flat.map(entry => entry.id), signal) : {};
+		if (signal.aborted || !current()) return;
 		controller.items.replace([]);
 		itemById.clear();
 		for (const entry of flat) {
-			const item = controller.createTestItem(entry.id, entry.label);
+			const where = locations[entry.id];
+			const item = controller.createTestItem(entry.id, entry.label, where && vscode.Uri.file(where.path));
+			if (where) item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
 			if (entry.disabled) {
 				item.description = 'Skipped by the test plan';
 			}
 			itemById.set(entry.id, item);
 			(entry.parent ? itemById.get(entry.parent).children : controller.items).add(item);
 		}
-		await place(flat.map(entry => entry.id), signal);
 	}
 
 	// The enumeration carries no locations: find the declarations in the Swift sources, once per discovery.
-	async function place(ids, signal) {
+	async function locate(ids, signal) {
 		const files = await vscode.workspace.findFiles('**/*.swift', '**/{.build,Pods,Carthage,DerivedData,SourcePackages,node_modules}/**', SOURCE_LIMIT);
 		const sources = [];
 		for (const file of files) {
 			if (signal.aborted) return;
-			const text = Buffer.from(await vscode.workspace.fs.readFile(file)).toString('utf8');
+			// A generated source can disappear between enumeration and lookup.
+			const bytes = await vscode.workspace.fs.readFile(file).then(data => data, () => undefined);
+			if (!bytes) continue;
+			const text = Buffer.from(bytes).toString('utf8');
 			if (/import\s+(XCTest|Testing)\b/.test(text)) {
 				sources.push({ path: file.fsPath, text });
 			}
 		}
 		if (signal.aborted) return;
-		for (const [id, where] of Object.entries(tests.locate(sources, ids))) {
-			const item = itemById.get(id);
-			if (item) {
-				item.uri = vscode.Uri.file(where.path);
-				item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
-			}
-		}
+		return tests.locate(sources, ids);
 	}
 
 	async function resultFolder() {

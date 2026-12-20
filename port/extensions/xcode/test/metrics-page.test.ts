@@ -12,14 +12,14 @@ function check(scenario: string, summary = false) {
 	const root = mkdtempSync(join(tmpdir(), 'xcode-metrics-'));
 	try {
 		const file = join(root, 'index.html');
-		writeFileSync(file, metricsFixture({ dark: !summary, view: summary ? 'summary' : 'detail', scenario: `
+		writeFileSync(file, metricsFixture({ dark: true, view: summary ? 'summary' : 'detail', scenario: `
 			const app = document.querySelector('#app');
 			const text = q => app.querySelector(q)?.textContent;
 			const results = {};
 			${scenario}
 			document.body.textContent = JSON.stringify(results);
 		` }));
-		const result = spawnSync(chrome, ['--headless=new', '--disable-background-networking', '--no-first-run', '--disable-gpu', `--user-data-dir=${root}/profile`, summary ? '--window-size=260,256' : '--window-size=965,764', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		const result = spawnSync(chrome, ['--headless=new', '--force-dark-mode', '--disable-background-networking', '--no-first-run', '--disable-gpu', `--user-data-dir=${root}/profile`, summary ? '--window-size=260,256' : '--window-size=965,764', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		return JSON.parse(/<body[^>]*>([^<]+)<\/body>/.exec(result.stdout)?.[1] ?? 'null');
 	} finally {
@@ -32,6 +32,8 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 		app.style.maxWidth = '260px';
 		results.rows = [...app.querySelectorAll('[data-metric]')].map(row => row.dataset.metric);
 		results.sparks = app.querySelectorAll('.spark path').length;
+		results.energy = text('[data-metric="energy"]');
+		results.platform = text('.platform');
 		results.inBounds = [...app.querySelectorAll('.spark')].every(svg => {
 			const bounds = svg.querySelector('.line').getBBox();
 			return bounds.y >= 0 && bounds.y + bounds.height <= svg.viewBox.baseVal.height + .01;
@@ -53,6 +55,8 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	`, true);
 	expect(data.rows).toEqual(['cpu', 'memory', 'energy', 'disk', 'network']);
 	expect(data.sparks).toBeGreaterThanOrEqual(5);
+	expect(data.energy).toMatch(/Energy Impact.*≈ Moderate/);
+	expect(data.platform).toBe('Mac Catalyst');
 	expect(data.inBounds).toBe(true);
 	expect(data.last).toEqual({ type: 'metric', id: 1, metric: 'disk' });
 	expect(data.safe && data.fit).toBe(true);
@@ -62,7 +66,32 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	expect(data.otherProcess).toBe('N/A');
 }, 25000);
 
-test.skipIf(!existsSync(chrome))('reports use a core-aware CPU scale, host memory, mW or wakeups, read/write and receive/send, gaps and actual sample times', () => {
+test.skipIf(!existsSync(chrome))('the compact energy row names the available counter as telemetry changes', () => {
+	const data = check(`
+		const row = app.querySelector('[data-metric="energy"]');
+		const reading = () => [row.querySelector('.label').textContent, row.querySelector('.value').textContent];
+		message({ type: 'sample', id: 1, value: { time: samples.at(-1).time + 1000, idleWakeupsPerSec: null, relativeImpact: null, wakeupsPerSec: 36 } });
+		results.wakes = reading();
+		row.click();
+		results.report = sent.at(-1);
+		message({ ...initial, sessions: [{ id: 1, pid: 42, name: 'Example', platform: 'iPhone' }], samples: [{time: 1000, powerMilliwatts: 25}] });
+		results.power = reading();
+		message({ type: 'sample', id: 1, value: { time: 2000, powerMilliwatts: 30, powerScore: 7.5 } });
+		results.score = reading();
+		message({ type: 'sample', id: 1, value: { time: 3000, powerScore: 8, relativeImpact: 0 } });
+		results.impact = reading();
+		message({ type: 'sample', id: 1, value: { time: 4000 } });
+		results.missing = reading();
+	`, true);
+	expect(data.wakes).toEqual(['Wakeups', '36/s']);
+	expect(data.report).toEqual({ type: 'metric', id: 1, metric: 'energy' });
+	expect(data.power).toEqual(['Power', '25 mW']);
+	expect(data.score).toEqual(['Power Score', '7.5']);
+	expect(data.impact).toEqual(['Energy Impact', '≈ Zero']);
+	expect(data.missing).toEqual(['Energy Impact', 'Unavailable']);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('reports use a core-aware CPU scale, host memory, power and wakeups, read/write and receive/send, gaps and actual sample times', () => {
 	const data = check(`
 		const report = (metric, samples) => message({ ...initial, metric, samples });
 		const one = { ...samples.at(-1), cpuPercent: 125, systemCpuPercent: 25 };
@@ -98,7 +127,7 @@ test.skipIf(!existsSync(chrome))('reports use a core-aware CPU scale, host memor
 	expect(data.gauge).toMatch(/125.*800%/);
 	expect(data.ring).toBeGreaterThanOrEqual(3);
 	expect(data.memory).toContain('4 GB');
-	expect(data.energy).toMatch(/mW.*Wakeups/);
+	expect(data.energy).toMatch(/Wakeups.*CPU.*Power.*mW/);
 	expect(data.missing).toMatch(/Wakeups.*9.*Power.*N\/A/);
 	expect(data.disk).toMatch(/Read.*Write/);
 	expect(data.network).toMatch(/Received.*Sent/);
@@ -109,4 +138,111 @@ test.skipIf(!existsSync(chrome))('reports use a core-aware CPU scale, host memor
 	expect(data.fit).toBe(true);
 	expect(data.last).toEqual({ type: 'metric', id: 1, metric: 'energy' });
 	expect(data.open).toEqual({ type: 'instruments', id: 1 });
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('energy report separates relative impact from power, inspects activity and searches only by session', () => {
+	const data = check(`
+		const select = key => app.querySelector('[data-series="' + key + '"]')?.click();
+		const sample = { time: 2000, relativeImpact: 125.5, idleWakeupsPerSec: 10, wakeupsPerSec: 27, cpuPercent: 125, powerMilliwatts: 85, appNap: 0, idlePrevention: 1 };
+		const quiet = { ...sample, time: 1000, cpuPercent: 0, relativeImpact: 0, idleWakeupsPerSec: 0, wakeupsPerSec: 0, appNap: 1, idlePrevention: 0 };
+		message({ ...initial, metric: 'energy', samples: [quiet, sample] });
+		results.reading = text('.meter');
+		results.activity = text('.comparison');
+		results.bands = text('.scale');
+		results.peak = text('.legend');
+		results.live = text('.diagnostics');
+		results.bars = ['.utilization', '.overhead'].every(cls => app.querySelector('.plot ' + cls)?.getAttribute('d'));
+		const plot = app.querySelector('.plot');
+		plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }));
+		results.napping = text('.diagnostics');
+		results.inspected = plot.getAttribute('aria-valuetext');
+		select('powerMilliwatts');
+		results.power = text('.legend');
+		select('wakeupsPerSec');
+		results.wakes = text('.legend');
+		select('relativeImpact');
+		const timers = app.querySelector('[data-search="findTimers"]');
+		timers?.focus();
+		timers?.click();
+		message({ type: 'sample', id: 1, value: { ...sample, time: 3000 } });
+		results.focus = document.activeElement === timers;
+		app.querySelector('[data-search="findPolling"]')?.click();
+		results.actions = sent.slice(-2);
+		results.fit = app.scrollWidth <= innerWidth && !app.outerHTML.includes('NaN');
+		message({ ...initial, metric: 'energy', status:'waiting', samples: [] });
+		results.empty = [text('.meter'), text('.diagnostics')];
+		message({ ...initial, metric: 'disk' });
+		results.hidden = !app.querySelector('.diagnostics')?.offsetHeight;
+	`);
+	expect(data.reading).toMatch(/Energy Impact.*Very High.*125.5.*[Rr]elative.*top/);
+	expect(data.activity).toMatch(/Wakeups.*27.*13.5.*125%.*85 mW/);
+	expect(data.bands).toMatch(/CPU.*App Nap.*Idle Prevention.*Idle Wakeups/);
+	expect(data.peak).toMatch(/125%.*0.5.*125.5/);
+	expect(data.bars).toBe(true);
+	expect(data.live).toMatch(/Not Napping.*Sleep Assertion Active/);
+	expect(data.napping).toMatch(/Napping.*No Sleep Assertion/);
+	expect(data.inspected).toMatch(/CPU.*0%.*App Nap.*Napping/);
+	expect(data.power).toContain('85 mW');
+	expect(data.wakes).toContain('27/s');
+	expect(data.focus && data.fit && data.hidden).toBe(true);
+	expect(data.actions).toEqual([{ type: 'findTimers', id: 1 }, { type: 'findPolling', id: 1 }]);
+	expect(data.empty[0]).toContain('Unavailable');
+	expect(data.empty[1]).not.toContain('No Sleep Assertion');
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('the process picker distinguishes identical apps on two phones', () => {
+	const data = check(`
+		const sessions = [1, 2].map(id => ({ id, deviceIndex: id, name: 'Trip', pid: 41, platform: 'iPhone' }));
+		message({ ...initial, sessions });
+		results.names = Array.from(document.querySelectorAll('header select option'), item => item.textContent);
+	`, true);
+	expect(data.names).toEqual(['Trip · iPhone (1) · PID 41', 'Trip · iPhone (2) · PID 41']);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('iPhone report uses device counters and shows unavailable data without borrowing Mac telemetry', () => {
+	const data = check(`
+		const report = (metric, values) => message({ ...initial, sessions: [{ id: 1, name: 'Phone App', pid: 84, platform: 'iPhone' }], metric, samples: [{time: 1000, ...values}] });
+		report('energy', {cpuPercent: 12});
+		results.header = text('header');
+		results.reading = text('.meter');
+		results.live = text('.comparison');
+		results.history = text('.legend');
+		results.info = text('.diagnostics');
+		results.fit = app.scrollWidth <= innerWidth && !app.outerHTML.includes('NaN');
+		report('energy', {powerMilliwatts: 123});
+		results.power = text('.legend');
+		report('energy', {powerScore: 7.5, powerMilliwatts: 133});
+		results.score = text('.legend');
+		results.scoreMeter = text('.meter');
+		results.scoreData = text('.comparison');
+		results.noEstimate = app.querySelector('[data-series="relativeImpact"]')?.disabled;
+		report('energy', {powerScore: 10, relativeImpact: 0, cpuPercent: 0, wakeupsPerSec: 0, idleWakeupsPerSec: 0});
+		results.idle = text('.meter');
+		app.querySelector('[data-series="powerScore"]')?.click();
+		results.selectedScore = text('.legend');
+		report('memory', {footprintBytes: 23000000, totalMemoryBytes: 8000000000});
+		results.memory = text('.usage');
+		report('cpu', {cpuPercent: 12, logicalCores: 6, systemCpuPercent: 22});
+		results.cpu = text('.usage');
+		report('network', {});
+		results.offline = text('.usage');
+	`);
+	expect(data.header).toContain('iPhone');
+	expect(data.reading).toContain('Unavailable');
+	expect(data.live).toMatch(/Unavailable.*12%/);
+	expect(data.history).toContain('12%');
+	expect(data.info).toMatch(/Interrupt Wakeups.*Unavailable.*Idle Wakeups.*Unavailable/);
+	expect(data.fit).toBe(true);
+	expect(data.power).toContain('123 mW');
+	expect(data.score).toContain('Device Power Score7.5');
+	expect(data.score).not.toContain('mW');
+	expect(data.scoreMeter).toContain('Device Power Score7.5');
+	expect(data.scoreData).toMatch(/133 mW.*Power Score7.5/);
+	expect(data.noEstimate).toBe(true);
+	expect(data.idle).toMatch(/Zero.*0 pts/);
+	expect(data.selectedScore).toContain('Device Power Score10');
+	expect(data.memory).toContain('23');
+	expect(data.cpu).toContain('Device Usage');
+	expect(data.memory + data.cpu).not.toMatch(/host/i);
+	expect(data.offline).toContain('Unavailable');
 }, 25000);

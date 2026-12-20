@@ -177,7 +177,8 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	}
 	notices += packageNotice('@vscode/tree-sitter-wasm', treeSitterWasm);
 	// The treesitter crate links tree-sitter's C runtime, wasmtime with cranelift and zstd's C library.
-	notices += await crateNotices('treesitter');
+	notices += await crateNotices(platform === 'darwin' ? ['treesitter', 'iphone_metrics'] : ['treesitter']);
+	if (platform === 'darwin') notices += `\n${readFileSync(join(root, 'native/crates/iphone_metrics/NOTICES.txt'), 'utf8')}`;
 	// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
 	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8');
 	notices += notice('iconv-lite 0.7.2 (cp950 table)', 'https://github.com/pillarjs/iconv-lite', cp950License);
@@ -213,15 +214,15 @@ function packageNotice(name: string, path: string) {
 	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, 'LICENSE'), 'utf8'));
 }
 
-// The license files at the root of each registry crate `crate` links (its normal dependencies, transitively).
-async function crateNotices(crate: string) {
+// Include registry crates linked by each shipped root and de-duplicate their transitive notices.
+async function crateNotices(roots: string[]) {
 	type Package = { id: string; name: string; version: string; license: string; repository: string | null; source: string | null; manifest_path: string };
 	type Node = { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] };
 	const metadata: { packages: Package[]; resolve: { nodes: Node[] } } = JSON.parse(await Bun.$`cargo metadata --format-version 1 --locked`.cwd(join(root, 'native')).text());
 	const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
 	const deps = new Map(metadata.resolve.nodes.map(node => [node.id, node.deps]));
 	const linked = new Set<string>();
-	const pending = [metadata.packages.find(pkg => pkg.name === crate)!.id];
+	const pending = roots.map(crate => metadata.packages.find(pkg => pkg.name === crate)!.id);
 	while (pending.length > 0) {
 		const id = pending.pop()!;
 		if (linked.has(id)) continue;

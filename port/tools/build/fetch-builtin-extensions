@@ -179,6 +179,14 @@ own_index_folder() {
     '\1await require(`./sweetpad-build.js`)(\2,\3,require(`vscode`).workspace.isTrusted);\4'
 }
 
+# Reuse SweetPad's current destination item for Mac and Mac Catalyst selections.
+share_destination() {
+  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  patch_sweetpad "$1" "$2" sweetpad-destination.js \
+    "this\.item=(($name)\.window\.createStatusBarItem\(\`sweetpad\.destinations\.statusBar\`,$name\.StatusBarAlignment\.Left,0\))" \
+    'this.item=require(`./sweetpad-destination.js`)(\2,\1)'
+}
+
 # SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests. Its
 # buttons on a test item have no condition, and they cannot run another controller's tests.
 share_tests() {
@@ -255,6 +263,7 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
       strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+'
       patch_cli_lookup "$folder/$name" "$name $version"
       own_index_folder "$folder/$name" "$name $version"
+      share_destination "$folder/$name" "$name $version"
       share_tests "$folder/$name" "$name $version"
       ;;
   esac

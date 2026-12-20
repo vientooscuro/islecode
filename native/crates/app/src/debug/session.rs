@@ -76,7 +76,7 @@ pub struct Thread {
     /// The `stopped` event's body while stopped.
     pub stopped_details: Value,
     pub frames: Vec<StackFrame>,
-    /// `totalFrames` when the adapter reported more than were fetched.
+    /// Reported `totalFrames`. A full page without this value does not establish the stack depth.
     pub total_frames: Option<u64>,
     /// debugModel.ts `Thread.lastSteppingGranularity`: the granularity of the last step request.
     pub last_stepping_granularity: Option<&'static str>,
@@ -225,6 +225,16 @@ pub(crate) struct SymbolicState {
     pub functions_bound: u64,
     pub bindings: Option<Vec<FunctionBinding>>,
     pub hits: HashMap<String, u64>,
+    pub pending_action: Option<futures::future::AbortHandle>,
+}
+
+impl SymbolicState {
+    pub fn invalidate(&mut self) {
+        self.revision += 1;
+        if let Some(action) = self.pending_action.take() {
+            action.abort();
+        }
+    }
 }
 
 /// debugSession.ts `DebugSession` with its raw session's request state.
@@ -294,6 +304,11 @@ impl Session {
         dto
     }
 
+    pub fn uses_lldb_dap(&self) -> bool {
+        // The standalone extensions launch LLVM directly when the LLVM extension is absent.
+        matches!(self.session_type(), "lldb-dap" | "isle-rust" | "isle-cpp")
+    }
+
     pub fn session_type(&self) -> &str {
         self.configuration["type"].as_str().unwrap_or_default()
     }
@@ -328,17 +343,17 @@ impl Session {
 
     /// rawDebugSession.ts `send`: the request message with the next sequence number; its answer goes to `reply`.
     pub fn request(&mut self, command: &str, arguments: Value, reply: Pending) -> Value {
-        if self.session_type() == "lldb-dap" {
+        if self.uses_lldb_dap() {
             if command == "setFunctionBreakpoints" {
                 self.symbolic.functions_sent += 1;
                 self.symbolic.bindings = None;
                 // Hit counts belong to this installation, even if a function keeps its adapter id.
                 self.symbolic.hits.clear();
             }
-            // A late modules response must not resume a user pause, a step, or a changed breakpoint.
+            // Pending breakpoint actions must not resume a user pause, step or changed breakpoint.
             if matches!(command, "setFunctionBreakpoints" | "setBreakpoints" | "setExceptionBreakpoints" | "setInstructionBreakpoints" | "setDataBreakpoints"
                 | "continue" | "pause" | "stepIn" | "stepOut" | "next" | "stepBack" | "reverseContinue" | "goto" | "restartFrame" | "restart" | "disconnect" | "terminate") {
-                self.symbolic.revision += 1;
+                self.symbolic.invalidate();
             }
             if command == "restart" {
                 self.symbolic.bindings = None;
@@ -374,8 +389,18 @@ impl Session {
         let _ = reply.send(result);
     }
 
+    /// rawDebugSession.ts cancels by request id. A late response to either message can be ignored.
+    pub(crate) fn cancel_request(&mut self, seq: i64) -> Option<Value> {
+        self.pending.remove(&seq)?;
+        if self.capabilities["supportsCancelRequest"] != true || self.exited || self.terminated {
+            return None;
+        }
+        Some(self.number(json!({ "type": "request", "command": "cancel", "arguments": { "requestId": seq } })))
+    }
+
     /// The adapter is gone: every request still waiting fails (rawDebugSession.ts `cancelPendingRequests`).
     pub fn cancel_pending(&mut self) {
+        self.symbolic.invalidate();
         for (_, reply) in self.pending.drain() {
             let _ = reply.send(Err(json!({ "message": "Debug adapter process has terminated unexpectedly" })));
         }
@@ -416,6 +441,7 @@ impl Session {
     /// `continued` event or a step: the thread (or all) runs again and forgets its frames.
     pub fn continue_threads(&mut self, thread_id: Option<i64>) {
         self.repl_references_from = next_repl_id();
+        self.symbolic.invalidate();
         self.symbolic.stop += 1;
         self.symbolic.paused = false;
         for thread in self.threads.iter_mut().filter(|thread| thread_id.is_none_or(|id| id == thread.id)) {

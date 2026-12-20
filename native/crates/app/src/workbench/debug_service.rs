@@ -37,6 +37,7 @@ enum Debuggee {
 }
 
 /// debugStorage.ts `DEBUG_CHOSEN_ENVIRONMENTS_KEY`, and debugConfigurationManager.ts's selected launch.
+pub(super) const STACK_PAGE_SIZE: usize = 20;
 const CHOSEN_ENVIRONMENTS_KEY: &str = "debug.chosenenvironment";
 const SELECTED_CONFIG_KEY: &str = "debug.selectedconfigname";
 const SELECTED_ROOT_KEY: &str = "debug.selectedroot";
@@ -402,8 +403,8 @@ impl Workbench {
         self.index_source_breakpoints();
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
-            for session in self.debug.sessions.iter_mut().filter(|session| session.session_type() == "lldb-dap") {
-                session.symbolic.revision += 1;
+            for session in self.debug.sessions.iter_mut().filter(|session| session.uses_lldb_dap()) {
+                session.symbolic.invalidate();
             }
             let mut delta = Map::new();
             if !change.added.is_empty() {
@@ -499,14 +500,19 @@ impl Workbench {
     /// rawDebugSession.ts `send`: a request to the session's adapter; the answer is its body or the adapter's error.
     pub(crate) fn dap_request(&mut self, session_id: &str, command: &str, arguments: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
+        let _ = self.send_dap_request(session_id, command, arguments, sender);
+        receiver
+    }
+
+    fn send_dap_request(&mut self, session_id: &str, command: &str, arguments: Value, sender: session::Pending) -> Option<(u32, i64)> {
         let Some(session) = self.debug.session_mut(session_id).filter(|session| !session.exited) else {
             let _ = sender.send(Err(json!({ "message": crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugSession#noDebugAdapter", "No debugger available, can not send '{0}'", &[command]) })));
-            return receiver;
+            return None;
         };
         let message = session.request(command, arguments, sender);
         let handle = session.handle;
         self.host.send("ExtHostDebugService", "$sendDAMessage", vec![json!(handle), session::to_adapter_paths(&message)]);
-        receiver
+        Some((handle, message["seq"].as_i64().expect("numbered DAP request")))
     }
 
     fn send_response(&mut self, session_id: &str, request: &Value, result: Result<Value, String>) {
@@ -575,10 +581,15 @@ impl Workbench {
     /// rawDebugSession.ts's event switch with debugSession.ts's listeners.
     fn accept_adapter_event(&mut self, session_id: &str, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let body = &event["body"];
+        // The debuggee is gone, but the adapter must still receive disconnect after terminated.
+        if event["event"] == "exited" && self.debug.session(session_id).is_some_and(|session| session.uses_lldb_dap()) {
+            self.threads_continued(session_id, None, cx);
+            return;
+        }
         if matches!(event["event"].as_str(), Some("breakpoint" | "invalidated" | "thread" | "module" | "capabilities" | "terminated" | "exited"))
             && let Some(session) = self.debug.session_mut(session_id)
         {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
             // An invalidation without known areas invalidates all objects. Exit may precede termination.
             if matches!(event["event"].as_str(), Some("invalidated" | "terminated" | "exited")) {
                 session.repl_references_from = session::next_repl_id();
@@ -635,7 +646,11 @@ impl Workbench {
                     && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))
                     && body["stackFrameId"].as_i64().is_none_or(|frame| focus.frame == Some(frame))
                 {
-                    self.invalidate_debug_variables(window, cx);
+                    let evaluations = self.debug_view.variables.evaluations.invalidated();
+                    self.clear_debug_variables();
+                    self.debug_view.variables.evaluations = evaluations;
+                    self.refresh_frame_views(window, cx);
+                    cx.notify();
                 }
             }
             "memory" => self.debug_memory_session_changed(session_id, body["memoryReference"].as_str()),
@@ -682,7 +697,7 @@ impl Workbench {
             return Vec::new();
         }
         let capabilities = session.capabilities.clone();
-        let lldb = session.session_type() == "lldb-dap";
+        let lldb = session.uses_lldb_dap();
         let activated = self.debug.model.breakpoints_activated;
         let mut uris = cleared.to_vec();
         for breakpoint in &self.debug.model.breakpoints {
@@ -786,7 +801,7 @@ impl Workbench {
     /// Sends one of the `set*Breakpoints` requests; the answer's breakpoints match `ids` by position.
     fn send_breakpoint_request(&mut self, session_id: &str, command: &str, arguments: Value, ids: Vec<String>, cx: &mut Context<Self>) -> Reply {
         let reply = self.dap_request(session_id, command, arguments);
-        let functions = self.debug.session(session_id).filter(|session| command == "setFunctionBreakpoints" && session.session_type() == "lldb-dap")
+        let functions = self.debug.session(session_id).filter(|session| command == "setFunctionBreakpoints" && session.uses_lldb_dap())
             .map(|session| (session.handle, session.symbolic.functions_sent));
         let (sender, receiver) = oneshot::channel();
         let session_id = session_id.to_owned();
@@ -887,6 +902,7 @@ impl Workbench {
         if let Some(session) = self.debug.session_mut(&session_id) {
             session.repl_references_from = session::next_repl_id();
         }
+        self.debug_view.variables.formats.begin_stop(&session_id);
         let symbolic = symbolic::Hit::begin(&mut self.debug, &session_id, &body);
         self.remove_run_to_cursor_breakpoint(cx);
         // Sent at once with `hitBreakpointIds`, as the dependent breakpoints may take a moment to set.
@@ -898,14 +914,22 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let threads = answer(threads).await.unwrap_or_default();
             let thread_id = body["threadId"].as_i64();
-            let ids = on_workbench(&this, cx, |workbench, _, _| {
+            let ids = on_workbench(&this, cx, |workbench, window, cx| {
                 let session = workbench.debug.session_mut(&session_id)?;
                 if symbolic.as_ref().is_some_and(|hit| !hit.current(session)) {
                     return None;
                 }
                 session.set_threads(threads["threads"].as_array().map_or(&[], Vec::as_slice));
                 session.stop_threads(&body);
-                Some(session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>())
+                let ids = session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>();
+                // Step commands can arrive during an action, before its frame is ready to reveal.
+                if symbolic.is_some() && workbench.debug.focus.session.as_deref() == Some(&session_id)
+                    && thread_id.is_some_and(|id| ids.contains(&id)) && (workbench.debug.focus.thread != thread_id || workbench.debug.focus.frame.is_some())
+                {
+                    let target = workbench.debug.focus_target(Some(&session_id), thread_id);
+                    workbench.set_debug_focus(target, Reveal::No, window, cx);
+                }
+                Some(ids)
             });
             let Ok(Some(ids)) = ids else { return };
             // The stopped thread first, as handleStop fetches its call stack before the others'.
@@ -916,7 +940,7 @@ impl Workbench {
                     if let Some(hit) = &symbolic && !hit.current(workbench.debug.session(&session_id)?) {
                         return None;
                     }
-                    Some(workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": 20 })))
+                    Some(workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": STACK_PAGE_SIZE })))
                 });
                 let Ok(Some(reply)) = reply else { return };
                 let frames = answer(reply).await.unwrap_or_default();
@@ -980,7 +1004,7 @@ impl Workbench {
     /// callStackView.ts "Load More Stack Frames": the next 20 frames after those fetched.
     pub(crate) fn fetch_more_frames(&mut self, session_id: &str, thread_id: i64, cx: &mut Context<Self>) {
         let Some(start) = self.debug.session(session_id).and_then(|session| session.thread(thread_id)).map(|thread| thread.frames.len()) else { return };
-        let reply = self.dap_request(session_id, "stackTrace", json!({ "threadId": thread_id, "startFrame": start, "levels": 20 }));
+        let reply = self.dap_request(session_id, "stackTrace", json!({ "threadId": thread_id, "startFrame": start, "levels": STACK_PAGE_SIZE }));
         let session_id = session_id.to_owned();
         cx.spawn(async move |this, cx| {
             let Ok(body) = answer(reply).await else { return };
@@ -991,7 +1015,7 @@ impl Workbench {
                 let Some(thread) = workbench.debug.session_mut(&session_id).and_then(|session| session.thread_mut(thread_id)) else { return };
                 let more = std::mem::replace(&mut thread.frames, fetched);
                 thread.frames.extend(more);
-                thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize > thread.frames.len());
+                thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize >= thread.frames.len());
                 cx.notify();
             });
         })
@@ -1021,7 +1045,7 @@ impl Workbench {
                 instruction_pointer_reference: frame["instructionPointerReference"].as_str().map(str::to_owned),
             })
             .collect();
-        thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize > thread.frames.len());
+        thread.total_frames = body["totalFrames"].as_u64().filter(|total| *total as usize >= thread.frames.len());
     }
 
     /// The focus after a stop: the focused session or none focused takes the stopped thread
@@ -1086,7 +1110,7 @@ impl Workbench {
         self.clear_debug_variables();
         // The Variables view draws the scopes it showed until the new frame's come back unless it draws again now.
         cx.notify();
-        self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.xcode_session() || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
+        self.debug_view.expand_first_scope = self.debug_view.variables_view_created || self.visual_debug_session() || self.is_view_visible(super::debug_view::VARIABLES_VIEW);
         self.debug_view.call_stack_selects_focus = self.debug_view.call_stack_view_created || self.is_view_visible(super::debug_view::CALL_STACK_VIEW);
         self.disassembly_focus_changed(cx);
         if reveal != Reveal::No && let Some(frame) = self.debug.focused_frame().cloned() {
@@ -1149,6 +1173,7 @@ impl Workbench {
         self.debug.watch_values.clear();
         self.debug_view.variables.clear_rows();
         self.debug_view.menu_variable = None;
+        self.debug_view.data_breakpoint_info = None;
         if matches!(self.debug_view.editing, Some(Editing::WatchValue(_) | Editing::Variable { .. })) {
             self.debug_view.editing = None;
             self.debug_view.edit_error = None;
@@ -1165,8 +1190,15 @@ impl Workbench {
     /// The focused frame's scopes and the watch expressions, evaluated again (variablesView.ts and
     /// watchExpressionsView.ts on focus change).
     pub(crate) fn refresh_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.evaluations = Default::default();
+        self.refresh_frame_views(window, cx);
+    }
+
+    fn refresh_frame_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.formats.invalidate_watches(None);
         let (Some(session_id), Some(frame_id)) = (self.debug.focus.session.clone(), self.debug.focus.frame) else {
             self.debug.watch_values.clear();
+            self.index_watch_expressions();
             cx.notify();
             return;
         };
@@ -1187,6 +1219,14 @@ impl Workbench {
         .detach();
         let watches = self.debug.model.watch_expressions.clone();
         self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
+        self.index_watch_expressions();
+        let track_watches = !watches.is_empty() && self.islands_variable_menu();
+        if track_watches {
+            if !self.workspace_trust.is_trusted() || self.debug_view.variables.evaluations.blocked() {
+                return;
+            }
+            self.debug_view.variables.evaluations.sent(watches.len());
+        }
         for watch in watches {
             let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
             let session_id = session_id.clone();
@@ -1197,13 +1237,21 @@ impl Workbench {
                     evaluate_lazy(&this, cx, &session_id, &mut value).await;
                 }
                 let _ = on_workbench(&this, cx, |workbench, window, cx| {
-                    if revision != workbench.debug_view.variables.revision
-                        || !workbench.debug.model.watch_expressions.iter().any(|expression| expression.id == watch.id && expression.name == value.name)
+                    if revision != workbench.debug_view.variables.revision {
+                        return;
+                    }
+                    if track_watches {
+                        workbench.debug_view.variables.evaluations.answered();
+                    }
+                    if !workbench.debug.model.watch_expressions.iter().any(|expression| expression.id == watch.id && expression.name == value.name)
                     {
                         return;
                     }
                     let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
+                    workbench.debug_view.variables.formats.invalidate_watches(Some(&watch.id));
+                    let reference = value.variables_reference;
                     workbench.debug.watch_values.insert(watch.id, value);
+                    workbench.index_watch_result(expanded, reference);
                     if expanded {
                         workbench.load_expanded_variables(window, cx);
                     }
@@ -1480,7 +1528,7 @@ impl Workbench {
     /// `restart_data` (a `terminated` event's `restart`) disconnects instead of terminating and runs no tasks.
     pub(super) fn restart_session(&mut self, session_id: String, restart_data: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         if let Some(session) = self.debug.session_mut(&session_id) {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
         }
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {
@@ -1599,6 +1647,7 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        self.debug_view.variables.formats.end_session(session_id);
         let thread_prefix = format!("thread/{session_id}/");
         self.debug_view.collapsed_rows.retain(|row| !row.starts_with(&thread_prefix));
         self.debug_memory_session_changed(session_id, None);
@@ -1676,6 +1725,9 @@ impl Workbench {
     /// The picker or input box of the start flow: Enter answers the item's handle (the selected handles joined by
     /// commas with `can_select_many`) or the typed value.
     pub fn debug_pick_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_summary_input(id, &event, cx) {
+            return;
+        }
         match event {
             Event::Accept(_) => {
                 let Some(input) = self.quick_inputs.get(id) else { return };

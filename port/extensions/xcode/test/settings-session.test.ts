@@ -17,7 +17,7 @@ function harness(overrides: any = {}) {
 		targetName: overrides.target ?? 'GroupsApp',
 		deps: {
 			project: async () => project,
-			xcconfigs: async () => ({}),
+			xcconfigs: async () => overrides.xcconfigs ?? {},
 			readText: async (file: string) => files.get(file),
 			edit: async (work: any) => {
 				const ctx = {
@@ -60,6 +60,38 @@ test('setField writes through the CLI, then the page gets fresh state', async ()
 	await session.onMessage({ type: 'setField', id: 'version', value: '2.0' });
 	expect(cli[0]).toEqual({ command: ['pbxproj', 'settings', 'set'], options: { '--target': 'GroupsApp' }, positionals: ['MARKETING_VERSION=2.0'] });
 	expect(posted.at(-1).type).toBe('state');
+});
+
+test('Mac Catalyst rejects edits for other targets, disabled modes and invalid values before a write', async () => {
+	for (const target of ['GroupsAppTests', 'GroupsKit', 'GroupsApp']) {
+		const { session, cli, posted } = harness({ target });
+		await session.onMessage({ type: 'setField', id: 'macCatalyst', value: target === 'GroupsApp' ? '1' : 'YES' });
+		await session.onMessage({ type: 'setField', id: 'macCatalystInterface', value: '6' });
+		expect(cli).toEqual([]);
+		expect(posted.filter((m: any) => m.type === 'warn')).toHaveLength(2);
+	}
+	const { session, cli } = harness({ text: text.replaceAll('TARGETED_DEVICE_FAMILY = "1,2";', 'SUPPORTS_MACCATALYST = YES; TARGETED_DEVICE_FAMILY = "$(CUSTOM)";') });
+	await session.onMessage({ type: 'setField', id: 'macCatalystInterface', value: '2' });
+	expect(cli).toEqual([]);
+});
+
+test('conditional platform settings in a shared xcconfig prevent bulk Catalyst edits', async () => {
+	const model = load(text, PROJECT);
+	const configurations = model.configurations.bind(model);
+	model.configurations = (id: string) => configurations(id).map((c: any) => ({ ...c, xcconfig: 'Base.xcconfig' }));
+	const settings = new Map([['SUPPORTED_PLATFORMS[config=Debug]', 'iphoneos iphonesimulator']]);
+	const { session, posted, cli, setProject } = harness({ xcconfigs: { 'Base.xcconfig': settings } });
+	setProject(model);
+	await session.load();
+	expect(posted.at(-1).fields.some((f: any) => f.id === 'macCatalyst')).toBe(true);
+	for (const [key, value] of [['SDKROOT[config=Release]', 'macosx'], ['SUPPORTED_PLATFORMS[config=Release]', 'watchos']]) {
+		settings.clear();
+		settings.set(key, value);
+		await session.load();
+		expect(posted.at(-1).fields.some((f: any) => f.id === 'macCatalyst')).toBe(false);
+		await session.onMessage({ type: 'setField', id: 'macCatalyst', value: 'YES' });
+		expect(cli).toEqual([]);
+	}
 });
 
 test('a bad message or a bad value is refused and says so; nothing is written', async () => {

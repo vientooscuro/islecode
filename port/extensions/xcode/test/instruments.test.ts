@@ -7,7 +7,15 @@ test('template list parsing keeps standard and user templates', () => {
 });
 
 test('record arguments attach to the app on the device', () => {
-	expect(i.recordArgs({ template: 'Time Profiler', device: 'U', process: 'Probe', output: '/t/a.trace' })).toEqual(['xctrace', 'record', '--template', 'Time Profiler', '--device', 'U', '--attach', 'Probe', '--output', '/t/a.trace', '--no-prompt']);
+	expect(i.recordArgs({ template: 'Time Profiler', destination: { type: 'iOSDevice', id: 'U' }, process: 'Probe', output: '/t/a.trace' })).toEqual(['xctrace', 'record', '--template', 'Time Profiler', '--device', 'U', '--attach', 'Probe', '--output', '/t/a.trace', '--no-prompt']);
+});
+
+test('Instruments records Mac apps on the host, including Catalyst', () => {
+	for (const type of ['macOS', 'macCatalyst']) {
+		const args = i.recordArgs({ template: 'Time Profiler', destination: { id: 'host', type }, process: 'Trip', output: 'Trip.trace' });
+		expect(args).not.toContain('--device');
+		expect(args.slice(4, 6)).toEqual(['--attach', 'Trip']);
+	}
 });
 
 test('trace file name is safe', () => {

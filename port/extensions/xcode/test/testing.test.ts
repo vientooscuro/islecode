@@ -78,6 +78,21 @@ test('discovery lists the tests and puts them at their declarations; nothing bui
 	expect(calls()).not.toContain('build-for-testing');
 });
 
+test('a vanished source leaves the enumerated tests available without a location', async () => {
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	const read = vscode.workspace.fs.readFile;
+	vscode.workspace.fs.readFile = async () => { throw new Error('not found'); };
+	try {
+		await controller.resolveHandler(undefined);
+		const suite = controller.items.get('ProbeTests').children.get('ProbeTests/GreeterTests');
+		expect(suite.children.size).toBe(3);
+		expect(suite.uri).toBeUndefined();
+	} finally {
+		vscode.workspace.fs.readFile = read;
+	}
+});
+
 test('the Run profile reports passes, a failure with its diff and location, and arguments', async () => {
 	const env = environment();
 	require('../testing').register(env);

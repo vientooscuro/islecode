@@ -1,4 +1,5 @@
 'use strict';
+const { openArgs } = require('./lib/xcode-version');
 // The Xcode Project view in the Explorer: projects, groups, targets and packages as Xcode shows them.
 const fs = require('node:fs/promises');
 const vscode = require('vscode');
@@ -129,12 +130,16 @@ function register(env) {
 		}, 250);
 	};
 	const watchers = ['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata'].map(glob => {
-		const watcher = vscode.workspace.createFileSystemWatcher(glob);
+		const watcher = vscode.workspace.createFileSystemWatcher(glob, true, false, true);
 		watcher.onDidChange(uri => changed(uri.fsPath));
-		watcher.onDidCreate(uri => changed(uri.fsPath));
-		watcher.onDidDelete(uri => changed(uri.fsPath));
 		return watcher;
 	});
+
+	env.refreshTree = () => {
+		cache.invalidate();
+		data.invalidate();
+		changed();
+	};
 
 	// Whatever the caller passes, only an absolute normalized path reaches a process or a Uri.
 	const target = element => absolutePath(element?.fsPath ? element.fsPath : element ? data.describe(element).path : vscode.window.activeTextEditor?.document.uri.fsPath);
@@ -152,11 +157,7 @@ function register(env) {
 		vscode.workspace.onDidRenameFiles(() => changed()),
 		{ dispose() { clearTimeout(timer); follow.reset(); } },
 		command('revealActiveFile', follow.force),
-		command('refreshProjectTree', () => {
-			cache.invalidate();
-			data.invalidate();
-			changed();
-		}),
+		command('refreshProjectTree', env.refreshTree),
 		command('revealInFinder', element => {
 			const file = target(element);
 			return file ? vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(file)) : undefined;
@@ -166,7 +167,7 @@ function register(env) {
 			if (!file || !(await ui.requireTrust())) {
 				return;
 			}
-			const result = await ui.runner(env).capture('open', ['-a', 'Xcode', file], {});
+			const result = await ui.runner(env).capture('open', openArgs('Xcode', file), {});
 			if (result.code !== 0) {
 				vscode.window.showErrorMessage(`open failed: ${result.stderr.trim()}`);
 			}

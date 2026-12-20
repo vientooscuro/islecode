@@ -34,13 +34,13 @@ function buildFlags(diagnostics) {
 	];
 }
 
-function launchEnvironment(diagnostics) {
+function launchEnvironment(diagnostics, developerDir) {
 	return {
 		...(diagnostics.mallocScribble ? { MallocScribble: '1' } : {}),
 		...(diagnostics.mallocGuardEdges ? { MallocGuardEdges: '1' } : {}),
 		...(diagnostics.mallocStackLogging ? { MallocStackLogging: '1' } : {}),
 		...(diagnostics.zombieObjects ? { NSZombieEnabled: 'YES' } : {}),
-		...(diagnostics.mainThreadChecker ? { DYLD_INSERT_LIBRARIES: MAIN_THREAD_CHECKER, MTC_RESET_INSERT_LIBRARIES: 'NO' } : {}),
+		...(diagnostics.mainThreadChecker ? { DYLD_INSERT_LIBRARIES: developerDir ? `${developerDir}/usr/lib/libMainThreadChecker.dylib` : MAIN_THREAD_CHECKER, MTC_RESET_INSERT_LIBRARIES: 'NO' } : {}),
 		...diagnostics.environment,
 	};
 }

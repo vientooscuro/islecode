@@ -2643,7 +2643,7 @@ impl Workbench {
                     .text_color(colors.text);
                 let stack_frame = self.stack_frame_line(editor, index);
                 // An opaque current line would hide the execution position in Islands Dark.
-                let row = if stack_frame.is_some() && self.xcode_session() {
+                let row = if stack_frame.is_some() && self.visual_debug_session() {
                     row.child(current_line).children(stack_frame)
                 } else {
                     row.children(stack_frame).child(current_line)

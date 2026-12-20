@@ -29,7 +29,8 @@ test('route choice is one function and defaults to lldb-dap on a simulator', () 
 	expect(d.chooseDebugRoute({ destination: { id: 'D', type: 'visionOSDevice' } })).toBe('sweetpad-lldb-device');
 	expect(d.chooseDebugRoute({ destination: { id: 'S', type: 'watchOSSimulator' } })).toBe('unsupported');
 	expect(d.chooseDebugRoute({})).toBe('unsupported');
-	expect(d.chooseDebugRoute({ destination: { id: 'M', type: 'macOS' } })).toBe('unsupported');
+	expect(d.chooseDebugRoute({ destination: { id: 'M', type: 'macOS' } })).toBe('lldb-dap-mac');
+	expect(d.chooseDebugRoute({ destination: { type: 'macCatalyst' } })).toBe('lldb-dap-mac');
 });
 
 test('builds, installs, launches paused and returns an lldb-dap attach configuration', async () => {
@@ -76,7 +77,7 @@ test('an aborted build rejects with a cancellation', async () => {
 });
 
 test('dynamic configuration is a launch of the xcode type', () => {
-	expect(d.dynamicConfigurations()).toEqual([{ type: 'rscode-xcode', request: 'launch', name: 'Xcode: Run on Simulator and Debug' }]);
+	expect(d.dynamicConfigurations()).toEqual([{ type: 'rscode-xcode', request: 'launch', name: 'Xcode: Run and Debug' }]);
 });
 
 test('a device is debugged through the sweetpad-lldb configuration of SweetPad', () => {

@@ -1,4 +1,6 @@
 'use strict';
+const path = require('node:path');
+const { mac, isMac } = require('./selection');
 const { LOCKED } = require('./build-lock');
 
 function containerArgs(container) {
@@ -19,11 +21,56 @@ function parseList(text) {
 	return { name: body.name, schemes: body.schemes ?? [], configurations: body.configurations ?? [], targets: body.targets ?? [] };
 }
 
+// Xcode lists native, Catalyst, and Designed for iPad with the same host ID.
+// The latter cannot run the macOS executable expected by the desktop launcher.
+function schemeDestinations(text) {
+	const hosts = new Map();
+	const simulators = new Set();
+	const devices = new Set();
+	for (const line of text.split('\n')) {
+		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) break;
+		const platform = /^\s*\{\s*platform:\s*([^,}]+)/.exec(line)?.[1].trim();
+		const id = /,\s*id:\s*([^,}\s]+)/.exec(line)?.[1];
+		if (!platform || !id || /,\s*error:/.test(line)) continue;
+		if (platform.endsWith(' Simulator')) {
+			if (!id.endsWith(':placeholder')) simulators.add(id.toLowerCase());
+			continue;
+		}
+		if (platform !== 'macOS') {
+			// Generic device placeholders still allow the picker to explain how to pair a phone.
+			devices.add((platform === 'xrOS' ? 'visionOS' : platform) + 'Device');
+			continue;
+		}
+		const variant = /,\s*variant:\s*([^,}]+)/.exec(line)?.[1].trim();
+		if (variant && variant !== 'Mac Catalyst') continue;
+		const type = variant ? 'macCatalyst' : 'macOS';
+		hosts.set(type, mac(type));
+	}
+	return { macs: [...hosts.values()], simulators, devices };
+}
+
+function macProduct(text, selection) {
+	const apps = JSON.parse(text).filter(entry => entry.buildSettings?.PRODUCT_TYPE === 'com.apple.product-type.application');
+	const settings = apps[0]?.buildSettings;
+	const catalyst = settings?.IS_MACCATALYST === 'YES' || settings?.EFFECTIVE_PLATFORM_NAME === '-maccatalyst';
+	if (apps.length !== 1 || !isMac(selection.destination) || settings.PLATFORM_NAME !== 'macosx'
+		|| settings.CONFIGURATION !== selection.configuration || catalyst !== (selection.destination.type === 'macCatalyst')) {
+		throw new Error('The scheme must build one application for the selected Mac destination and configuration.');
+	}
+	const { TARGET_BUILD_DIR: dir, FULL_PRODUCT_NAME: bundle, EXECUTABLE_NAME: binary, EXECUTABLE_PATH: executable } = settings;
+	if (!dir?.startsWith('/') || !/^[^/\0]+\.app$/.test(bundle) || !binary || /[/\0]/.test(binary)
+		|| binary === '.' || binary === '..' || executable !== `${bundle}/Contents/MacOS/${binary}`) {
+		throw new Error('The Mac application has no valid executable in its bundle.');
+	}
+	return { program: path.join(dir, executable), developerDir: settings.DEVELOPER_DIR };
+}
+
 // `-destination` value of a destination: ids and names are data, a comma would add a specifier key.
 function destinationSpecifier(destination) {
 	if (!destination?.id || !destination.type) {
 		throw new Error('No destination is chosen');
 	}
+	if (destination.type === 'macCatalyst') return 'platform=macOS,variant=Mac Catalyst';
 	if (destination.type === 'macOS') {
 		return 'platform=macOS';
 	}
@@ -72,4 +119,4 @@ function firstError(lines) {
 	return errors.find(line => !LOCKED.test(line)) ?? errors[0];
 }
 
-module.exports = { containerArgs, parseList, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };
+module.exports = { containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };

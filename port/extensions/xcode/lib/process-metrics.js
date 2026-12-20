@@ -1,23 +1,36 @@
 'use strict';
-// The caller owns the lldb-dap session and passes its local simulator PID. One sampler lives until the PID exits.
-const { spawn } = require('node:child_process');
+// The caller owns the lldb-dap session and passes its local PID. One sampler lives until the PID exits.
+const { execFile, spawn } = require('node:child_process');
 const path = require('node:path');
 const { LineSplitter } = require('./exec');
 
 const HELPER = path.join(__dirname, '..', 'metrics', 'process-metrics');
 const NO_NETWORK = { networkInBps: null, networkOutBps: null };
 
+async function identify({ pid, program }, signal, helperPath = HELPER) {
+	if (process.platform !== 'darwin' || !Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff
+		|| !path.isAbsolute(program) || program.includes('\0') || !path.isAbsolute(helperPath) || signal?.aborted) return;
+	return new Promise(resolve => {
+		execFile(helperPath, [String(pid), '--identify', program], {
+			signal, timeout: 3000, maxBuffer: 64, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+		}, (error, data) => resolve(!error && /^[1-9]\d{0,19}\n$/.test(data) ? data.trim() : undefined));
+	});
+}
+
 function counters(line) {
 	const fields = line.split(' ');
-	if (fields.length !== 14 || !fields.every(field => /^(?:-1|\d+)$/.test(field))) {
+	if (![14, 17, 18].includes(fields.length) || !fields.every(field => /^(?:-1|\d+)$/.test(field))) {
 		return undefined;
 	}
 	const values = fields.map(field => field === '-1' ? null : Number(field));
-	const [timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj, ...ticks] = values;
+	const [timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj] = values;
+	const ticks = values.slice(10, 14);
+	const [idleWakeups = null, appNap = null, idlePrevention = null] = values.slice(14);
 	if (timeUs === null || cpuUs === null || footprintBytes === null || values.some(value => value !== null && !Number.isFinite(value))) {
 		return undefined;
 	}
-	return { timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj, ticks };
+	if (appNap > 1 || idlePrevention > 1) return undefined;
+	return { started: fields[17], timeUs, cpuUs, footprintBytes, totalMemoryBytes, freeMemoryBytes, logicalCores, read, written, wakeups, energyNj, ticks, idleWakeups, appNap, idlePrevention };
 }
 
 const delta = (a, b, interval) => interval > 0 && a != null && b != null && b >= a ? (b - a) / interval : null;
@@ -34,16 +47,36 @@ function sample(previous, current, network = NO_NETWORK) {
 		systemCpuPercent = delta(0, busy * 100, busy + idle);
 	}
 	const other = totalMemoryBytes !== null && freeMemoryBytes !== null ? totalMemoryBytes - freeMemoryBytes - footprintBytes : -1;
+	const cpuPercent = delta(previous?.cpuUs, current.cpuUs, elapsedUs / 100);
+	const idleWakeupsPerSec = delta(previous?.idleWakeups, current.idleWakeups, seconds);
 	return {
 		time: Date.now(), footprintBytes, totalMemoryBytes, freeMemoryBytes, otherMemoryBytes: other < 0 ? null : other, logicalCores,
-		cpuPercent: delta(previous?.cpuUs, current.cpuUs, elapsedUs / 100), systemCpuPercent,
+		cpuPercent, systemCpuPercent,
 		diskReadBps: delta(previous?.read, current.read, seconds),
 		diskWriteBps: delta(previous?.written, current.written, seconds),
 		wakeupsPerSec: delta(previous?.wakeups, current.wakeups, seconds),
-		// nJ / µs is mW. Apple exposes no corresponding Energy Impact score here.
+		idleWakeupsPerSec, appNap: current.appNap, idlePrevention: current.idlePrevention,
+		// Apple's top/power.c::powerscore_insert_cell adds 500 µs of CPU time for each platform idle wake.
+		relativeImpact: cpuPercent === null || idleWakeupsPerSec === null ? null : cpuPercent + idleWakeupsPerSec * .05,
+		// nJ / µs is mW. Neither the power reading nor top's estimate is Xcode's index.
 		powerMilliwatts: delta(previous?.energyNj || null, current.energyNj || null, elapsedUs),
 		energyImpact: null,
 		...network,
+	};
+}
+
+// searchActionsFind.ts::findInFilesCommand. The webview can request only these two source searches.
+function energySearch(action) {
+	let query;
+	if (action === 'findTimers') {
+		query = /\b(?:Timer|NSTimer|CADisplayLink|DispatchSourceTimer|makeTimerSource|CFRunLoopTimerCreate(?:WithHandler)?|dispatch_source_set_timer|DISPATCH_SOURCE_TYPE_TIMER|timer_create|setitimer)\b/;
+	} else if (action === 'findPolling') {
+		query = /\b(?:sleep|usleep|nanosleep|sleepForTimeInterval|sleepUntilDate|poll|ppoll|pselect|mach_wait_until|dispatch_semaphore_wait|dispatch_group_wait|pthread_cond_timedwait)\s*[(:]|\.wait\s*\(\s*timeout\s*:/;
+	} else return;
+	return {
+		query: query.source, isRegex: true, isCaseSensitive: true, matchWholeWord: false, triggerSearch: true,
+		filesToInclude: '**/*.{swift,m,mm,h,c,cc,cpp,hpp}', filesToExclude: '', showIncludesExcludes: true,
+		onlyOpenEditors: false, useExcludeSettingsAndIgnoreFiles: true,
 	};
 }
 
@@ -88,7 +121,7 @@ function readLines(stream, onLine, onError) {
 }
 
 /** All rates are per second, CPU is 100% per core. Missing metrics and first-sample rates are null. */
-function startMetrics({ pid, remote = false, helperPath = HELPER, network = true, onSample, onError, onExit }) {
+function startMetrics({ pid, target, remote = false, helperPath = HELPER, network = true, onSample, onError, onExit }) {
 	let stopped = false;
 	let helper;
 	let previous;
@@ -121,6 +154,11 @@ function startMetrics({ pid, remote = false, helperPath = HELPER, network = true
 			finish(new Error('Invalid process counters.'));
 			return;
 		}
+		// A hidden view closes its helper. Keep the original process identity across a resume.
+		if (target && current.started) {
+			if (target.started && target.started !== current.started) return finish();
+			target.started = current.started;
+		}
 		const value = sample(previous, current, rates?.values(performance.now()));
 		previous = current;
 		try {
@@ -148,4 +186,4 @@ function startMetrics({ pid, remote = false, helperPath = HELPER, network = true
 	return { dispose };
 }
 
-module.exports = { startMetrics, counters, sample, NetworkRates };
+module.exports = { startMetrics, identify, counters, sample, NetworkRates, energySearch };
