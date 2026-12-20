@@ -89,6 +89,8 @@ test('Mac test selection checks the SDK, product folder and exact scheme before 
 		['Kit_macosx26.2-arm64.xctestrun', run('Kit', 'Debug-maccatalyst')],
 		['Kit_Extra_macosx27.3-arm64.xctestrun', run('Kit', 'Release-maccatalyst')],
 	]);
+	data.set('Kit_PlanA_macosx27.3-arm64.xctestrun', run('Kit', 'Debug-maccatalyst').replace('Kit.app', 'Other.app'));
+	data.set('Kit_Prefix_macosx27.3-arm64.xctestrun', run('', 'Debug-maccatalyst').replace('Kit.app', 'Prefix.app'));
 	const select = (type: string, testPlan?: string) => x.selectRun({
 		files: [...data.keys()].map((name, mtime) => ({ name, mtime })),
 		read: async (name: string) => data.get(name), products: '/p', scheme: 'Kit', destination: { type },
@@ -98,6 +100,11 @@ test('Mac test selection checks the SDK, product folder and exact scheme before 
 	expect((await select('macOS', 'Plan')).file).toBe('/p/Kit_Plan_macosx27.3-arm64.xctestrun');
 	await expect(select('macCatalyst', 'Plan')).rejects.toThrow(/destination/);
 	data.delete('Kit_macosx27.3-arm64.xctestrun');
+	expect((await select('macCatalyst')).host.process).toBe('Other');
+	data.set('Kit_PlanB_macosx27.3-arm64.xctestrun', run('Kit', 'Debug-maccatalyst'));
+	await expect(select('macCatalyst')).rejects.toThrow(/test plan/);
+	data.delete('Kit_PlanB_macosx27.3-arm64.xctestrun');
+	data.delete('Kit_PlanA_macosx27.3-arm64.xctestrun');
 	await expect(select('macCatalyst')).rejects.toThrow();
 });
 

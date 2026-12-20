@@ -91,7 +91,7 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 	signal.throwIfAborted();
 	let temporary, session, release;
 	const stop = async () => {
-		session?.stop();
+		await session?.stop();
 		release?.();
 		if (temporary) {
 			await fs.promises.rm(temporary, { recursive: true, force: true }).catch(() => output('Could not remove the temporary test runner.'));

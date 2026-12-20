@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 const { attach } = require('../lib/test-attach');
 
-function handshake({ timeoutMs = 1000, waitForProcess = false, missing = false, delayed = false } = {}) {
+function handshake({ timeoutMs = 1000, waitForProcess = false, missing = false, delayed = false, delayedStop = false } = {}) {
 	const config = { name: 'Test Debug', request: 'attach', program: '/products/UITests-Runner', preRunCommands: ['target list'] };
 	const controller = new AbortController();
 	const stopped: any[] = [];
@@ -18,7 +18,10 @@ function handshake({ timeoutMs = 1000, waitForProcess = false, missing = false, 
 			record.tracker = record.factory.createDebugAdapterTracker(session);
 			return true;
 		},
-		stopDebugging: async (item: any) => { stopped.push(item); },
+		stopDebugging: async (item: any) => {
+			stopped.push(item);
+			if (delayedStop) await new Promise<void>(resolve => { record.finish = resolve; });
+		},
 	};
 	const promise = attach({ debug, config, signal: controller.signal, timeoutMs, waitForProcess });
 	return { promise, record, session, stopped, controller };
@@ -46,7 +49,7 @@ test('a fast Mac test waits for LLDB to begin waiting for its process', async ()
 });
 
 test('a Mac test never accepts a different process with the same name or a remote process', async () => {
-	for (const actual of [{ name: '/other/UITests-Runner' }, { isLocalProcess: false }, { systemProcessId: 0 }, { startMethod: 'launch' }]) {
+	for (const actual of [{ name: '/other/UITests-Runner' }, { name: 'UITests-Runner' }, { isLocalProcess: false }, { systemProcessId: 0 }, { startMethod: 'launch' }]) {
 		const { promise, record } = handshake({ waitForProcess: true });
 		record.tracker.onWillReceiveMessage(request);
 		record.tracker.onDidSendMessage({ event: 'output', body: { output: 'Waiting to attach to "UITests-Runner"...' } });
@@ -90,6 +93,20 @@ test('a completed test adapter is not stopped twice', async () => {
 	monitor.check();
 	monitor.stop();
 	expect(stopped).toEqual([]);
+});
+
+test('stopping a Mac test waits for a pending adapter shutdown before releasing the host', async () => {
+	const { promise, record } = handshake({ waitForProcess: true, delayedStop: true });
+	record.tracker.onWillReceiveMessage(request);
+	record.tracker.onDidSendMessage({ event: 'output', body: { output: 'Waiting to attach to "UITests-Runner"...' } });
+	const monitor = await promise;
+	let released = false;
+	const closing = Promise.resolve(monitor.stop()).then(() => { released = true; });
+	await Bun.sleep(0);
+	expect(released).toBe(false);
+	record.finish();
+	await closing;
+	expect(released).toBe(true);
 });
 
 test('a cancelled, refused or unready test adapter does not leave a pending wait', async () => {

@@ -6,14 +6,14 @@ function isMacHost(body, program) {
 		!Number.isSafeInteger(body?.systemProcessId) || body.systemProcessId < 2 || typeof body.name !== 'string') return false;
 	// LLDB may resolve Darwin's /var and /tmp symlinks in the process event.
 	const normalize = value => path.normalize(value).replace(/^\/private\/(var|tmp)\//, '/$1/');
-	return path.isAbsolute(body.name) ? normalize(body.name) === normalize(program) : body.name === path.basename(program);
+	return path.isAbsolute(body.name) && normalize(body.name) === normalize(program);
 }
 
 // startDebugging resolves after attach, but xcodebuild must launch the host before attach can finish. For a fast
 // test runner, wait for lldb-dap to prepare its target, not just for the extension host to send the request.
 async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitForProcess = false }) {
 	signal.throwIfAborted();
-	let session, sent, attached, confirmed = !waitForProcess, failure, stopped, settled, expiry;
+	let session, sent, attached, confirmed = !waitForProcess, failure, stopped, closing, settled, expiry;
 	let ready, reject;
 	const waiting = new Promise((resolve, fail) => { ready = resolve; reject = fail; });
 	const fail = reason => {
@@ -61,7 +61,7 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 	const timer = setTimeout(() => fail('LLDB did not get ready to debug the tests in time. No tests were launched.'), timeoutMs);
 	signal.addEventListener('abort', cancel, { once: true });
 	function stop() {
-		if (stopped) return;
+		if (stopped) return closing;
 		stopped = true;
 		if (!session && !settled) {
 			// Cancellation can precede adapter creation. Catch a late start, but retain no unbounded listener.
@@ -69,7 +69,8 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 			return;
 		}
 		tracker.dispose();
-		if (session) void debug.stopDebugging(session).catch(() => {});
+		if (session) closing = debug.stopDebugging(session).catch(() => {});
+		return closing;
 	}
 	try {
 		void debug.startDebugging(folder, config).then(ok => {
@@ -92,7 +93,7 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitF
 			stop,
 		};
 	} catch (error) {
-		stop();
+		await stop();
 		throw error;
 	} finally {
 		clearTimeout(timer);

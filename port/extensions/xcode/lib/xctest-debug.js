@@ -12,12 +12,12 @@ function testTargets(json) {
 	return [...direct, ...(json.TestConfigurations ?? []).filter(item => item.IsEnabled !== false).flatMap(item => item.TestTargets ?? [])];
 }
 
-function chooseHost(text, productsDir, args = [], scheme, destination, settings) {
+function chooseHost(text, productsDir, args = [], scheme, destination, { settings, requireScheme } = {}) {
 	let targets;
 	try {
 		const json = text.trimStart().startsWith('{') ? JSON.parse(text) : plist.toJs(plist.parse(text).root);
 		const built = json.__xctestrun_metadata__?.ContainerInfo?.SchemeName;
-		if (scheme && built && scheme !== built) return { error: 'The xctestrun belongs to another scheme.' };
+		if (scheme && (built || requireScheme) && scheme !== built) return { error: 'The xctestrun belongs to another scheme.' };
 		targets = testTargets(json);
 	} catch {
 		return { error: 'The xctestrun file could not be read.' };
@@ -93,16 +93,29 @@ function pickXctestrun(files, scheme, testPlan, destination) {
 async function selectRun({ files, read, products, args, scheme, destination, settings, testPlan }) {
 	const mac = isMac(destination);
 	const sdk = mac && settings?.SDK_NAME;
-	let error;
+	const prefix = testPlan ? scheme + '_' + testPlan : scheme;
+	let error, inferred, ambiguous = false;
 	for (const { name } of candidates(files, scheme, testPlan, destination)) {
-		const version = mac && name.match(/_(macosx[\d.]+)(?:-[\w-]+)?\.xctestrun$/)?.[1];
-		if (sdk && version && version !== sdk) continue;
+		const match = mac && name.match(/^(.+)_(macosx\d+(?:\.\d+)*)(?:-[\w-]+)?\.xctestrun$/);
+		if (mac && !match && name !== prefix + '.xctestrun') continue;
+		if (sdk && match && match[2] !== sdk) continue;
+		const requireScheme = mac && match && match[1] !== prefix;
+		if (testPlan && requireScheme) continue;
 		const text = await read(name);
-		const host = chooseHost(text, products, args, scheme, destination, settings);
-		if (!host.error) return { host, text, file: path.join(products, name) };
+		const host = chooseHost(text, products, args, scheme, destination, { settings, requireScheme });
+		if (!host.error) {
+			const result = { host, text, file: path.join(products, name) };
+			if (!requireScheme) return result;
+			// A default test plan may be encoded in the file name. Another scheme can share this prefix.
+			if (inferred && inferred.prefix !== match[1]) ambiguous = true;
+			inferred ??= { prefix: match[1], result };
+			continue;
+		}
 		error ??= host.error;
 		if (!mac) break;
 	}
+	if (ambiguous) throw new Error('Choose a test plan before debugging this scheme.');
+	if (inferred) return inferred.result;
 	throw new Error(error ?? 'The build wrote no matching xctestrun file.');
 }
 
