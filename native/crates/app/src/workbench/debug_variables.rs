@@ -113,6 +113,23 @@ struct Projection {
     branches: Vec<usize>,
 }
 
+impl Projection {
+    fn new(rows: &[Variable], mut indices: Vec<usize>, sort: SortBy, branches: &[usize]) -> Self {
+        if sort != SortBy::Declaration {
+            let row = |i: usize| (rows[i].name.as_str(), Some(&rows[i]));
+            indices.sort_by(|&a, &b| sort.compare(row(a), row(b)));
+        }
+        let branches = if branches.is_empty() {
+            Vec::new()
+        } else {
+            indices.iter().enumerate().filter_map(|(position, index)| {
+                (rows[*index].has_children() && branches.binary_search(index).is_ok()).then_some(position)
+            }).collect()
+        };
+        Self { indices, branches }
+    }
+}
+
 impl Variables {
     pub(super) fn new(cx: &mut gpui::App) -> Variables {
         Variables {
@@ -172,22 +189,62 @@ impl Workbench {
         let expressions = &self.debug.model.watch_expressions;
         let row = |i: usize| {
             let expression = &expressions[i];
-            (expression.name.as_str(), self.debug.watch_values.get(&expression.id))
+            let value = (options.watch_sort != SortBy::Name).then(|| self.debug.watch_values.get(&expression.id)).flatten();
+            (expression.name.as_str(), value)
         };
         options.watch_indices.extend(0..expressions.len());
         options.watch_indices.sort_by(|&a, &b| options.watch_sort.compare(row(a), row(b)));
+    }
+
+    pub(super) fn index_watch_result(&mut self, expanded: bool, reference: i64) {
+        if matches!(self.debug_view.variables.watch_sort, SortBy::Type | SortBy::Value) {
+            self.index_watch_expressions();
+        }
+        // A watch can share a handle with already loaded locals. A fresh handle is indexed
+        // by the variables response when the expanded watch fetches its children.
+        if expanded && self.debug_view.variables.watch_sort != SortBy::Declaration
+            && self.debug.focus.session.as_ref().is_some_and(|id| self.debug.children.contains_key(&(id.clone(), reference)))
+        {
+            self.index_watch_children();
+        }
+    }
+
+    fn index_watch_children(&mut self) {
+        let Some(session) = self.debug.focus.session.as_ref() else { return };
+        let options = &mut self.debug_view.variables;
+        for order in options.orders.values_mut() {
+            order.watch = None;
+        }
+        if options.watch_sort == SortBy::Declaration {
+            return;
+        }
+        let mut pending: Vec<_> = self.debug.watch_values.iter().filter_map(|(id, value)| {
+            (value.has_children() && self.debug_view.expanded.contains(&format!("watch/{id}"))).then_some(value.variables_reference)
+        }).collect();
+        while let Some(reference) = pending.pop() {
+            let Some(rows) = self.debug.children.get(&(session.clone(), reference)) else { continue };
+            let order = options.orders.entry(reference).or_default();
+            if order.watch.is_some() {
+                continue;
+            }
+            pending.extend(order.branches.iter().filter_map(|&index| rows.get(index)).map(|row| row.variables_reference));
+            order.watch = Some(Projection::new(rows, (0..rows.len()).collect(), options.watch_sort, &order.branches));
+        }
     }
 
     pub(super) fn change_variable_sort(&mut self, watch: bool, sort: SortBy, cx: &mut Context<Self>) {
         if watch {
             self.debug_view.variables.watch_sort = sort;
             self.index_watch_expressions();
-        } else if self.xcode_split() {
-            self.debug_view.variables.sort = sort;
+            self.index_watch_children();
         } else {
-            self.debug_view.variables.sidebar_sort = sort;
+            if self.xcode_split() {
+                self.debug_view.variables.sort = sort;
+            } else {
+                self.debug_view.variables.sidebar_sort = sort;
+            }
+            self.index_variables();
         }
-        self.index_variables();
         self.scrollable_handle(if watch { WATCH_VIEW } else { VARIABLES_VIEW }).set_offset(Default::default());
         cx.notify();
     }
@@ -200,12 +257,16 @@ impl Workbench {
         variables.orders.clear();
         let Some(session) = &self.debug.focus.session else { return };
         let query = if xcode { variables.filter.value.trim().to_lowercase() } else { String::new() };
-        let sorted = islands && [variables.sort, variables.sidebar_sort, variables.watch_sort].into_iter().any(|sort| sort != SortBy::Declaration);
+        let sorted = islands && (variables.sort != SortBy::Declaration || variables.sidebar_sort != SortBy::Declaration);
+        let watch_sorted = islands && variables.watch_sort != SortBy::Declaration;
         let open: HashSet<_> = self.debug_view.expanded.iter().filter_map(|key| {
             let path = key.strip_prefix("scope/").or_else(|| key.strip_prefix("watch/"))?;
             path.rsplit_once('/').map(|(_, name)| name)
         }).collect();
         if query.is_empty() && !sorted && open.is_empty() {
+            if watch_sorted {
+                self.index_watch_children();
+            }
             return;
         }
         let lists = || self.debug.children.iter().filter(|((id, _), _)| id == session);
@@ -233,33 +294,27 @@ impl Workbench {
             }
         }
         for ((_, reference), rows) in lists() {
-            let branches = |indices: Option<&[usize]>| {
-                if open.is_empty() {
-                    return Vec::new();
-                }
-                (0..indices.map_or(rows.len(), <[usize]>::len)).filter(|&position| {
-                    let variable = &rows[indices.map_or(position, |indices| indices[position])];
-                    variable.has_children() && open.contains(component(&variable.name).as_ref())
+            let branches = if open.is_empty() {
+                Vec::new()
+            } else {
+                rows.iter().enumerate().filter_map(|(index, row)| {
+                    (row.has_children() && open.contains(component(&row.name).as_ref())).then_some(index)
                 }).collect()
             };
             let project = |sort: SortBy, filter: &str| {
                 if !islands || (sort == SortBy::Declaration && filter.is_empty()) {
                     return None;
                 }
-                let mut indices: Vec<_> = (0..rows.len()).filter(|&i| {
+                let indices = (0..rows.len()).filter(|&i| {
                     matches(&rows[i], filter) || (rows[i].has_children() && retained.contains(&rows[i].variables_reference))
                 }).collect();
-                if sort != SortBy::Declaration {
-                    let row = |i: usize| (rows[i].name.as_str(), Some(&rows[i]));
-                    indices.sort_by(|&a, &b| sort.compare(row(a), row(b)));
-                }
-                Some(Projection { branches: branches(Some(&indices)), indices })
+                Some(Projection::new(rows, indices, sort, &branches))
             };
             variables.orders.insert(*reference, Order {
-                branches: branches(None),
                 split: project(variables.sort, &query),
                 sidebar: project(variables.sidebar_sort, ""),
-                watch: project(variables.watch_sort, ""),
+                watch: None,
+                branches,
             });
         }
         if !query.is_empty() && self.xcode_split() {
@@ -277,6 +332,9 @@ impl Workbench {
             if selection_hidden {
                 self.debug_view.selected = None;
             }
+        }
+        if watch_sorted {
+            self.index_watch_children();
         }
     }
 
@@ -826,6 +884,41 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn sorting_watches_only_projects_their_expanded_children(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::variable_menu::tests::stopped_session;
+        use serde_json::json;
+
+        let (wb, cx, _host) = stopped_session(cx, json!({}));
+        wb.update(cx, |wb, cx| {
+            {
+                let mut settings = wb.settings.lock().unwrap();
+                settings.configuration.has_workspace = true;
+                settings.configuration.workspace.set_value("rscode.design", json!("islands"));
+                settings.configuration.layers_changed();
+            }
+            wb.debug.sessions[0].configuration["type"] = json!("lldb-dap");
+            wb.debug.scopes.push(Variable { name: "Locals".into(), variables_reference: 4, ..Default::default() });
+            let row = |i: usize| Variable { name: format!("item{i}"), value: i.to_string(), ..Default::default() };
+            wb.debug.children.insert(("s".into(), 4), (0..2_000).map(row).collect());
+            wb.debug.children.insert(("s".into(), 5), vec![row(12), row(2)]);
+            let id = wb.debug.model.add_watch_expression("z");
+            wb.debug.model.add_watch_expression("a");
+            wb.debug.watch_values.insert(id.clone(), Variable { name: "z".into(), variables_reference: 5, ..Default::default() });
+            wb.debug_view.expanded.insert(format!("watch/{id}"));
+            wb.change_variable_sort(true, SortBy::Name, cx);
+            for _ in 0..2 {
+                let options = &wb.debug_view.variables;
+                assert_eq!(options.watch_indices, [1, 0]);
+                assert!(options.orders.get(&4).is_none_or(|order| order.watch.is_none()));
+                assert_eq!(options.orders[&5].watch.as_ref().unwrap().indices, [1, 0]);
+                wb.index_variables();
+            }
+            wb.change_variable_sort(true, SortBy::Declaration, cx);
+            assert!(wb.debug_view.variables.orders[&5].watch.is_none());
+        });
+    }
 
     #[test]
     fn xcode_variables_distinguish_typed_values_and_untyped_lldb_summaries() {

@@ -1223,8 +1223,9 @@ impl Workbench {
                     }
                     let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
                     workbench.debug_view.variables.formats.invalidate_watches(Some(&watch.id));
+                    let reference = value.variables_reference;
                     workbench.debug.watch_values.insert(watch.id, value);
-                    workbench.index_watch_expressions();
+                    workbench.index_watch_result(expanded, reference);
                     if expanded {
                         workbench.load_expanded_variables(window, cx);
                     }
