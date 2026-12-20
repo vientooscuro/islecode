@@ -2188,6 +2188,7 @@ fn simulator_pid(configuration: &Value) -> Option<u64> {
 
 struct SimulatorRestart {
     handle: u32,
+    restore_console: bool,
     previous_pid: u64,
     launched_pid: Option<u64>,
 }
@@ -2241,6 +2242,10 @@ async fn relaunch_simulator(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCo
         session.configuration = configuration;
         session.unresolved_configuration = unresolved;
         workbench.relaunch_session(session_id, window, cx);
+        // prepareAttach temporarily shows Output. Keep the user's choice if they moved on during the build.
+        if restart.restore_console && workbench.output_view_visible() && !workbench.output_focused(window) {
+            workbench.open_debug_console(false, window, cx);
+        }
         true
     })
 }
@@ -2271,7 +2276,12 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     let found = on_workbench(this, cx, |workbench, _, _| {
         let session = workbench.debug.session(session_id)?;
         let simulator = simulator_pid(&session.configuration).filter(|_| session.unresolved_configuration["type"] == "rscode-xcode")
-            .map(|previous_pid| SimulatorRestart { handle: session.handle, previous_pid, launched_pid: None });
+            .map(|previous_pid| SimulatorRestart {
+                handle: session.handle,
+                restore_console: workbench.debug_console_visible(),
+                previous_pid,
+                launched_pid: None,
+            });
         if simulator.is_some() && session.terminated {
             return None;
         }

@@ -203,13 +203,14 @@ impl Workbench {
         panel.find_enabled = init["panelOptions"]["enableFindWidget"] == true;
         self.webview_panels.panels.push(panel);
         let column = &show["viewColumn"];
-        let target = match self.webview_target_group(column) {
-            Some(group) => group,
-            None => {
-                self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
-                self.editors.id
-            }
-        };
+        // Output and Test Results have code editors, but no view column. Resolve even SIDE against
+        // the last editor group without taking focus from the panel for a preserveFocus open.
+        let target = self.with_group(self.editor_group_id(), |workbench| {
+            workbench.webview_target_group(column).unwrap_or_else(|| {
+                workbench.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
+                workbench.editors.id
+            })
+        });
         let preserve_focus = show["preserveFocus"] == true;
         self.open_in_group(target, preserve_focus, |workbench| workbench.editors.open(document, false));
         self.editors_changed(cx);
@@ -222,7 +223,7 @@ impl Workbench {
     /// from its group (webviewPanel.contribution.ts `onEditorOpening`); without a column it shows where it is.
     pub(super) fn reveal_webview_panel(&mut self, handle: &str, show: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some((group, index)) = self.webview_editor_group(handle) else { return };
-        let target = self.webview_target_group(&show["viewColumn"]).unwrap_or(group);
+        let target = self.with_group(self.editor_group_id(), |workbench| workbench.webview_target_group(&show["viewColumn"])).unwrap_or(group);
         let preserve_focus = show["preserveFocus"] == true;
         self.open_in_group(target, preserve_focus, |workbench| {
             if target == group {
@@ -1177,6 +1178,29 @@ mod tests {
         assert!(!key(45, false, false, false));
         // Cmd+B, Cmd+W and F1 go back through WebKit, which GPUI dispatches from the element.
         assert!(!key(66, false, true, false) && !key(87, false, true, false) && !key(112, false, false, false));
+    }
+
+    #[gpui::test]
+    fn panels_open_in_the_last_editor_group_from_output(cx: &mut gpui::TestAppContext) {
+        use crate::editor::PANEL_GROUP;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let right = workbench.add_group_beside(workbench.side_by_side_direction());
+            workbench.activate_group(right);
+            workbench.editors.ensure_panel_group();
+            workbench.activate_group(PANEL_GROUP);
+            for (handle, preserve) in [("preview", true), ("hierarchy", false)] {
+                let init = json!({ "title": handle, "panelOptions": {}, "webviewOptions": {} });
+                let show = json!({ "viewColumn": ACTIVE_GROUP, "preserveFocus": preserve });
+                drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!(handle), json!("view"), init, show], window, cx));
+                assert_eq!(workbench.webview_editor_group(handle).unwrap().0, right);
+                assert_eq!(workbench.editors.id, if preserve { PANEL_GROUP } else { right });
+                assert!(workbench.editors.group_tabs(PANEL_GROUP).0.is_empty());
+            }
+        });
     }
 
     #[gpui::test]

@@ -1030,7 +1030,7 @@ mod tests {
     }
 
     /// Drive the actual restart command through the extension host and both adapters.
-    fn restart_simulator(cx: &mut TestAppContext, supports_restart: bool, edited: bool, provider: Option<Value>) -> Vec<String> {
+    fn restart_simulator(cx: &mut TestAppContext, supports_restart: bool, edited: bool, console: bool, provider: Option<Value>) -> Vec<String> {
         let (workbench, host, cx) = workbench_with_host(cx);
         let folder = exthost::scan::file_uri(Path::new("/project"));
         let original = json!({ "type": "rscode-xcode", "request": "launch", "name": "Simulator", "scheme": "App" });
@@ -1050,6 +1050,9 @@ mod tests {
             workbench.debug.sessions.push(session);
             workbench.debug.focus.session = Some("a".into());
             workbench.debug.adapter_types.push("lldb-dap".into());
+            if console {
+                workbench.open_debug_console(false, window, cx);
+            }
             if provider.is_some() {
                 workbench.debug.providers.push(crate::workbench::debug_service::ConfigurationProvider {
                     debug_type: "rscode-xcode".into(), handle: 42, trigger_kind: 1, has_provide: false, has_resolve: true, has_resolve2: false,
@@ -1093,6 +1096,8 @@ mod tests {
                     "$resolveDebugConfiguration" => {
                         traffic.push("resolve".into());
                         assert_eq!(args, [json!(42), folder.clone(), expected.clone()]);
+                        // prepareAttach shows the build channel without stealing keyboard focus.
+                        workbench.update(cx, |workbench, cx| workbench.open_panel_view(crate::workbench::output_view::OUTPUT_VIEW_ID, cx));
                         provider.clone().unwrap()
                     }
                     "$substituteVariables" => args[1].clone(),
@@ -1115,6 +1120,8 @@ mod tests {
             if let Some(session) = workbench.debug.session("a") {
                 assert_eq!(session.options, options);
                 assert_eq!(session.unresolved_configuration, expected);
+                assert_eq!(workbench.debug_console_visible(), console);
+                assert_eq!(workbench.output_view_visible(), !console);
                 assert_eq!(workbench.debug.focus.session.as_deref(), Some("a"));
                 assert!(workbench.debug.inactive_sessions.is_empty());
             } else {
@@ -1126,8 +1133,8 @@ mod tests {
 
     #[gpui::test]
     fn simulator_restart_resolves_the_original_launch_after_stopping_even_if_restart_is_supported(cx: &mut TestAppContext) {
-        for (supports, edited) in [(true, false), (false, true)] {
-            assert_eq!(restart_simulator(cx, supports, edited, Some(simulator_attach(456))), [
+        for (supports, edited, console) in [(true, false, true), (false, true, false)] {
+            assert_eq!(restart_simulator(cx, supports, edited, console, Some(simulator_attach(456))), [
                 "disconnect", "$stopDASession", "$acceptDebugSessionTerminated", "resolve", "start", "initialize", "attach", "$acceptDebugSessionStarted",
             ]);
         }
@@ -1140,7 +1147,7 @@ mod tests {
             if provider.is_some() {
                 expected.push("resolve");
             }
-            assert_eq!(restart_simulator(cx, false, false, provider), expected);
+            assert_eq!(restart_simulator(cx, false, false, true, provider), expected);
         }
     }
 
