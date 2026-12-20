@@ -15,6 +15,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, stat
 import { dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
+import { archs, thin } from './thin.ts';
 
 const root = process.cwd();
 const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
@@ -71,15 +72,14 @@ async function prepare() {
 	const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
 
 	const machO = await machOFiles();
-	const archs = async (file: string) => (await Bun.$`lipo -archs ${file}`.text()).trim().split(' ');
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
-	for (const file of machO.filter(file => file.endsWith('.node'))) {
-		if (!(await archs(file)).includes(machOArch)) {
+	// SweetPad's module and CLI are universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
+	for (const file of machO) {
+		if (file.endsWith('.node') && !(await archs(file)).includes(machOArch)) {
 			await rebuildNativeModule(file, app, copiedEntries, [`--arch=${arch}`]);
 		}
-		// SweetPad's module is universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
-		if ((await archs(file)).length > 1) {
-			await Bun.$`lipo ${file} -thin ${machOArch} -output ${file}`;
+		if ((await archs(file)).includes(machOArch)) {
+			await thin(file, machOArch);
 		}
 	}
 	const wrongArch = [];
