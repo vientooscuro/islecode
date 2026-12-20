@@ -615,6 +615,8 @@ const CLASSES = {
 	viewController: { label: 'View Controller', uikit: 'UIViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'View Controller', fields: [
 			str('title', 'Title'),
+			str('nibName', 'NIB Name'),
+			str('interactionActivityTrackingBaseName', 'Activity Name'),
 			choice('modalPresentationStyle', 'Presentation', E('automatic', 'fullScreen', 'pageSheet', 'formSheet', 'currentContext', 'custom', 'overFullScreen', 'overCurrentContext', 'popover'), { def: 'automatic' }),
 			choice('modalTransitionStyle', 'Transition', E('coverVertical', 'flipHorizontal', 'crossDissolve', 'partialCurl'), { def: 'coverVertical' }),
 			bool('definesPresentationContext', 'Defines Context'),
@@ -622,8 +624,13 @@ const CLASSES = {
 			bool('hidesBottomBarWhenPushed', 'Hide Bottom Bar on Push'),
 			bool('extendedLayoutIncludesOpaqueBars', 'Extend Under Opaque Bars'),
 			bool('automaticallyAdjustsScrollViewInsets', 'Adjust Scroll View Insets'),
+			bool('autoresizesArchivedViewToFullSize', 'Resize View From NIB', { def: true }),
 			bool('wantsFullScreenLayout', 'Full-Screen Layout'),
 			...['Top', 'Bottom', 'Left', 'Right'].map(edge => bool('extend' + edge, 'Extend Under ' + edge, { attr: edge.toLowerCase(), under: 'edgesForExtendedLayout' })),
+		] },
+		{ section: 'Preferred Content Size', fields: [
+			f('hasPreferredContentSize', 'Use Explicit Size', 'bool', { contentSize: true, key: 'contentSizeForViewInPopover' }),
+			...['Width', 'Height'].map(axis => num('preferredContent' + axis, axis, { attr: axis.toLowerCase(), contentAxis: true, path: [['value', 'contentSizeForViewInPopover']], min: 0 })),
 		] },
 	] },
 	navigationController: { label: 'Navigation Controller', uikit: 'UINavigationController', identity: IDENTITY_CONTROLLER, sections: [
@@ -660,6 +667,7 @@ const CLASSES = {
 	pageViewController: controller('Page View Controller', 'UIPageViewController', [
 		choice('transitionStyle', 'Transition Style', E('pageCurl', 'scroll'), { def: 'pageCurl' }),
 		choice('navigationOrientation', 'Orientation', E('horizontal', 'vertical')),
+		num('pageSpacing', 'Page Spacing', { min: 0, step: 2, def: 0 }),
 		choice('spineLocation', 'Spine Location', E('none', 'min', 'mid', 'max')),
 		bool('doubleSided', 'Double-Sided'),
 	]),

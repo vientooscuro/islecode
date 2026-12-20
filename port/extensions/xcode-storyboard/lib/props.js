@@ -82,6 +82,24 @@ function addHolder(doc, el, field, value, kids) {
 	return addChild(doc, field.source ?? el, spec);
 }
 
+// The popover's explicit content size is a typed value, independent of the freeform design canvas.
+function editPreferredContentSize(doc, el, field, value) {
+	const key = 'contentSizeForViewInPopover';
+	const nodes = xml.elements(el).filter(node => attr(node, 'key') === key);
+	const node = nodes[0];
+	if (nodes.length > 1 || attr(el, key) !== undefined || (node && (node.name !== 'value' ||
+		attr(node, 'type') !== 'size' || node.kids.length || node.attrs.some(a => ['id', 'reference', 'ref'].includes(a.n))))) {
+		throw new Error('The preferred size is ambiguous or contains another object.');
+	}
+	if (!field.contentSize) return xml.setAttr(doc.xml, node, field.attr, value);
+	if (value === 'YES') return node ? [] : addChild(doc, el, {
+		name: 'value', attrs: [['key', key], ['type', 'size'], ['width', '0.0'], ['height', '0.0']],
+	});
+	if (!node) return [];
+	if (node.attrs.some(a => !['key', 'type', 'width', 'height'].includes(a.n))) throw new Error('The preferred size contains additional properties.');
+	return xml.removeElement(doc.xml, node);
+}
+
 function sizeMode(el, key) {
 	const node = keyed(el, key);
 	if (key === 'customSize') return node ? 'custom' : 'default';
@@ -203,6 +221,7 @@ function readField(doc, entry, field) {
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
+	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
 	if (field.simulatedBar || field.buttonGroup || field.viewSlot) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
@@ -553,6 +572,7 @@ function editsFor(doc, entry, field, coerced) {
 	});
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
+	if (field.contentSize || field.contentAxis) return editPreferredContentSize(doc, el, field, coerced);
 	if (field.simulatedMode || field.under === 'freeformSize') return editSimulatedSize(doc, entry, field, coerced);
 	if (field.simulatedBar) return editSimulatedBar(doc, el, field.simulatedBar, coerced, addChild);
 	if (field.fontWeight) {

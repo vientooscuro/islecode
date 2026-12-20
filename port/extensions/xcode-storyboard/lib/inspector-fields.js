@@ -239,6 +239,14 @@ function fieldsOf(tag, doc, entry) {
 			if (fields.length) sections.push({ section: section.section, fields });
 		}
 	}
+	if (entry.kind === 'controller' && cls) {
+		const rootView = byKey(entry.el, 'view') || entry.connections.some(c => c.kind === 'outlet' && c.property === 'view');
+		sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => {
+			if (field.id === 'nibName') return !rootView || attr(entry.el, 'nibName') !== undefined;
+			if (field.contentAxis) return !!byKey(entry.el, 'contentSizeForViewInPopover');
+			return true;
+		}) }));
+	}
 	if (entry.tag === 'segmentedControl') {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
@@ -271,6 +279,9 @@ function fieldsOf(tag, doc, entry) {
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 		const actual = additionalFields(doc, entry, declared);
 		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });
+		if (tag === 'pageViewController' && attr(entry.el, 'transitionStyle') !== 'scroll') {
+			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => field.id !== 'pageSpacing') }));
+		}
 	}
 	return { identity, sections };
 }

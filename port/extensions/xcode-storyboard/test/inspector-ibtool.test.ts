@@ -246,7 +246,11 @@ test.skipIf(!hasIbtool)('ibtool reopens the new special scenes with their metric
 		};
 		changes[nav.id] = { title: 'Overview' };
 	}
-	Object.assign(changes[ids.get('pageViewController')!], { transitionStyle: 'scroll', navigationOrientation: 'vertical', spineLocation: 'none' });
+	Object.assign(changes[ids.get('pageViewController')!], {
+		transitionStyle: 'scroll', navigationOrientation: 'vertical', spineLocation: 'none', pageSpacing: 12,
+		interactionActivityTrackingBaseName: 'Catalog & Details', autoresizesArchivedViewToFullSize: false,
+		hasPreferredContentSize: true, preferredContentWidth: 340, preferredContentHeight: 420,
+	});
 	Object.assign(changes[ids.get('glkViewController')!], { preferredFramesPerSecond: 24, pauseOnWillResignActive: false, resumeOnDidBecomeActive: false });
 	Object.assign(changes[ids.get('avPlayerViewController')!], { showsPlaybackControls: false, videoGravity: 'resize' });
 	Object.assign(changes[ids.get('splitViewController')!], {
