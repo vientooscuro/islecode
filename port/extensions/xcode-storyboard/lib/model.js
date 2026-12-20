@@ -126,7 +126,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'viewLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
-	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command'].includes(el.name)) return 'item';
+	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command', 'keyCommand'].includes(el.name)) return 'item';
 	if (el.name === 'tableViewSection') return 'object';
 	if (el.name === 'tableViewCell' && parent?.tag === 'tableViewSection') return 'view';
 	if (['navigationBar', 'tabBar', 'toolbar'].includes(el.name)) return 'view';
@@ -163,7 +163,7 @@ function register(doc, el, parent, scene) {
 					current.connections.push(item);
 				}
 			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children') || (current.tag === 'tableView' && kid.name === 'sections') ||
-				(current.kind === 'controller' && kid.name === 'toolbarItems') ||
+				(current.kind === 'controller' && ['toolbarItems', 'keyCommands'].includes(kid.name)) ||
 				(current.tag === 'navigationItem' && ['leftBarButtonItems', 'rightBarButtonItems'].includes(kid.name))) {
 				for (const sub of elements(kid)) {
 					const made = makeEntry(doc, sub, current, scene);

@@ -7,7 +7,7 @@ import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
-import { addObject, addScene } from '../lib/structure.js';
+import { addObject, addScene, deleteObject } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
 import { applyEdits, attr } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
@@ -266,6 +266,32 @@ test.skipIf(!hasIbtool)('ibtool restores menu options and command attributes aft
 		[command]: { disabled: true, hidden: true, destructive: true, menuElementState: 'on' },
 	});
 	expect(doc.objects.get(command).connections[0].selector).toBe('copy:');
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool preserves controller keyboard shortcuts, all modifier bits and an existing Command-C', async () => {
+	const source = newStoryboard();
+	const grid = addScene(openDocument(source), 'collectionViewController');
+	const copy = '<keyCommand input="c" modifierFlags="1048576" actionName="copy:" discoverabilityTitle="Copy" id="Cpy-00-abc"/>';
+	let text = applyEdits(source, grid.edits).replace('</collectionViewController>', '<keyCommands>' + copy + '</keyCommands></collectionViewController>');
+	const command = addObject(openDocument(text), grid.id, 'keyCommand');
+	text = applyEdits(text, command.edits);
+	const doc = await roundTrip('storyboard', text, {
+		[command.id]: {
+			input: 'x', actionName: 'cut:', discoverabilityTitle: 'Cut Item', userLabel: 'Cut Shortcut',
+			modifierCommand: true, modifierShift: true, modifierOption: true, modifierControl: true, modifierCapsLock: true, modifierNumericPad: true,
+		},
+	});
+	expect(doc.objects.get(command.id).parent.id).toBe(grid.id);
+	expect(attr(doc.objects.get(command.id).el, 'modifierFlags')).toBe('4128768');
+	expect(doc.text).toContain(copy);
+	const remaining = applyEdits(doc.text, deleteObject(doc, command.id));
+	const after = await roundTrip('storyboard', remaining, { 'Cpy-00-abc': { input: 'c', actionName: 'copy:', modifierCommand: true, modifierShift: false } });
+	expect(after.objects.has(command.id)).toBe(false);
+	const xib = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8').replace('</objects>', '<viewController id="Ctl-00-abc"/></objects>');
+	const shortcut = addObject(openDocument(xib), 'Ctl-00-abc', 'keyCommand');
+	await roundTrip('xib', applyEdits(xib, shortcut.edits), {
+		[shortcut.id]: { input: 'a', actionName: 'selectAll:', discoverabilityTitle: 'Select All', modifierOption: false },
+	});
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {

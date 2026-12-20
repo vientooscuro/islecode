@@ -12,6 +12,7 @@ const { CELL_REFS, slotOf } = require('./cell-fields');
 const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
 const { ITEM_CONTROLLERS } = require('./schema');
+const { newKeyCommand, isKeyCommand } = require('./key-commands');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -95,6 +96,7 @@ function kindsFor(doc, id) {
 		}
 	}
 	if (doc.launchScreen) return result;
+	if (newKeyCommand(doc, selected)) result.push('keyCommand');
 	if (doc.kind === 'storyboard' && selected.scene?.controller === selected && ITEM_CONTROLLERS.includes(selected.tag) &&
 		!child(selected.el, 'navigationItem') && !named(selected.el, 'navigationItem') && attr(selected.el, 'navigationItem') === undefined) {
 		result.push('navigationItem');
@@ -173,6 +175,11 @@ function addObject(doc, parentId, kind, at = {}) {
 	const entry = rootOf(selected);
 	const nextId = idFactory(doc);
 	const id = nextId();
+	if (kind === 'keyCommand') {
+		const spec = newKeyCommand(doc, selected);
+		spec.attrs.push(['id', id]);
+		return { edits: insertIn(doc, selected.el, 'keyCommands', spec), id };
+	}
 	if (kind === 'navigationItem' && selected.kind === 'controller') {
 		const spec = titleItem(kind, attr(selected.el, 'title') || 'Title', id);
 		spec.attrs.unshift(['key', kind]);
@@ -240,7 +247,7 @@ function removeMany(doc, elements) {
 	for (const [container, items] of byContainer) {
 		const all = xml.elements(container);
 		if (all.length === items.length && !container.attrs.length &&
-			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems'].includes(container.name) &&
+			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems', 'keyCommands'].includes(container.name) &&
 			container.kids.every(kid => kid.t === 'e' || (kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim()))) {
 			edits.push(...xml.removeElement(doc.xml, container));
 		} else {
@@ -297,8 +304,9 @@ function removeConstraint(doc, id) {
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
+	const keyCommand = isKeyCommand(doc, entry);
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
-	if (entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
+	if (!keyCommand && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
 		throw new Error('This object cannot be deleted here.');
 	}
@@ -306,7 +314,7 @@ function deleteObject(doc, id) {
 	const edits = removeReferences(doc, externalConstraints(doc, target, gone), { gone, target });
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
-	if (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped) edits.push(...removeMany(doc, [target]));
+	if (keyCommand || (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped)) edits.push(...removeMany(doc, [target]));
 	else edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
 	if (entry.kind === 'controller' && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));

@@ -714,6 +714,17 @@ const CLASSES = {
 			commandAttribute('destructive', 'Destructive'),
 		] },
 	] },
+	keyCommand: { label: 'Key Command', uikit: 'UIKeyCommand', identity: [str('userLabel', 'Label')], sections: [
+		{ section: 'Key Command', fields: [
+			str('discoverabilityTitle', 'Title', { keyCommand: true }),
+			str('input', 'Key', { keyCommand: true }),
+			str('actionName', 'Selector', { keyCommand: true }),
+		] },
+		{ section: 'Modifiers', fields: [
+			['Command', 'Command', 20], ['Option', 'Option', 19], ['Shift', 'Shift', 17], ['Control', 'Control', 18],
+			['CapsLock', 'Caps Lock', 16], ['NumericPad', 'Numeric Pad', 21],
+		].map(([id, label, modifierBit]) => bool('modifier' + id, label, { keyCommand: true, modifierBit, attr: 'modifierFlags' })) },
+	] },
 	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Tab Bar Item', fields: [
 			str('title', 'Title'),

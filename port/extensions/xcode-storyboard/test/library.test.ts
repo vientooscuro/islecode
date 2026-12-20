@@ -25,7 +25,7 @@ test('the library distinguishes direct containers, leaf controls, launch screens
 	const doc = openDocument(story);
 	expect(KINDS.every(tag => typeof tag === 'string')).toBe(true);
 	expect(new Set(KINDS).size).toBe(KINDS.length);
-	expect(kindsFor(doc, home)).toEqual(kindsFor(doc, view));
+	expect(kindsFor(doc, home).filter(tag => tag !== 'keyCommand')).toEqual(kindsFor(doc, view));
 	expect(kindsFor(doc, button)).not.toContain('view');
 	expect(kindsFor(doc, table)).toContain('tableViewCell');
 	expect(kindsFor(doc, controller)).toContain('refreshControl');

@@ -10,6 +10,7 @@ const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
 const { readWebMask, editWebMask } = require('./webkit');
+const { readModifier, editKeyCommand } = require('./key-commands');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -199,6 +200,7 @@ function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.newSlot || field.newBackButton) return;
 	if (field.configurationMode) return configurationMode(el);
+	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.simulatedMode) return simulatedSizeMode(el);
@@ -535,6 +537,7 @@ function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
+	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.newBackButton) {
