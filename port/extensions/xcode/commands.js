@@ -5,7 +5,7 @@ const sweetpad = require('./lib/sweetpad');
 const { DEBUG_TYPE } = require('./lib/debug');
 const ui = require('./ui');
 
-async function delegate(key, { trusted = true, destination } = {}) {
+async function delegate(key, { trusted = true, destination, scheme, current } = {}) {
 	if (trusted && !(await ui.requireTrust())) {
 		return;
 	}
@@ -15,12 +15,17 @@ async function delegate(key, { trusted = true, destination } = {}) {
 		id,
 		has: async command => (await vscode.commands.getCommands(true)).includes(command),
 	});
+	if (current && !current()) return;
 	if (!result.ok) {
 		const show = 'Show SweetPad';
 		if ((await vscode.window.showWarningMessage(sweetpad.message(result.reason), show)) === show) {
 			await vscode.commands.executeCommand('workbench.extensions.search', `@id:${sweetpad.EXTENSION_ID}`);
 		}
 		return;
+	}
+	if (scheme) {
+		await vscode.commands.executeCommand(id, { scheme });
+		return true;
 	}
 	if (destination) {
 		// SweetPad's tree-item command accepts a destination with the same prefixed ID as its own picker.
@@ -61,7 +66,14 @@ const stop = env => {
 		return delegate('stop', { trusted: false });
 	}
 };
-const chooseScheme = () => delegate('chooseScheme');
+async function chooseScheme(env) {
+	if (!(await ui.requireTrust())) return;
+	try {
+		return await ui.selectScheme(env, (scheme, current) => delegate('chooseScheme', { trusted: false, scheme, current }));
+	} catch (error) {
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	}
+}
 async function chooseDestination(env) {
 	if (!(await ui.requireTrust())) return;
 	try {

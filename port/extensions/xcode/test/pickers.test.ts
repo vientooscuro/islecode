@@ -125,3 +125,72 @@ test('toolbar rejects device IDs used as names and handles configured Mac varian
 	ui.refreshToolbar(env);
 	expect((toolbar() as any).destination).toBe('Mac Catalyst');
 });
+
+const command = require('../commands');
+const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+const list = (...schemes: string[]) => ok(JSON.stringify({ project: { schemes } }));
+const sweetpad = () => {
+	state.sweetpad = { isActive: true };
+	vscode.commands.getCommands = async () => ['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select'];
+};
+
+test('scheme picker resolves a renamed scheme by product and applies the SweetPad tree item with no prompt', async () => {
+	sweetpad();
+	const target = work.model().targets.find((entry: any) => entry.name === 'GroupsKit');
+	const xml = require('../lib/xcscheme').create({ container: 'GroupsApp.xcodeproj', targets: [{ ...target, product: 'GroupsKit.framework' }] });
+	work.write('GroupsApp.xcodeproj/xcshareddata/xcschemes/Ship.xcscheme', xml);
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	exec.capture = async () => list('GroupsApp', 'Ship', 'GroupsAppTests');
+	state.pick = () => { throw new Error('Unexpected fallback'); };
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'Ship');
+	const run = vscode.commands.executeCommand;
+	const sent: any[] = [];
+	vscode.commands.executeCommand = async (id, ...args) => {
+		if (id === 'sweetpad.build.setDefaultScheme') sent.push(args);
+		return run(id, ...args);
+	};
+	await command.chooseScheme(env);
+	expect(sent).toEqual([[{ scheme: 'Ship' }]]);
+	expect(picks[0].items).toContainEqual(expect.objectContaining({ label: 'GroupsApp', icon: 'app', active: true }));
+	expect(picks[0].items).toContainEqual(expect.objectContaining({ label: 'Ship', icon: 'framework' }));
+	expect(picks[0].items).toContainEqual(expect.objectContaining({ label: 'GroupsAppTests', icon: 'tests' }));
+	expect(picks[0].items.slice(-3).map((item: any) => item.icon)).toEqual(['edit', 'new', 'manage']);
+	expect(ui.currentSelection(env).scheme).toBe('Ship');
+	expect(toolbar()).toMatchObject({ scheme: 'Ship', schemeIcon: 'framework' });
+	expect(state.config).toEqual({});
+});
+
+test('scheme picker does not apply a selection after Escape, a workspace change, or loss of trust', async () => {
+	sweetpad();
+	const original = env.container;
+	exec.capture = async () => list('GroupsApp', 'GroupsKit');
+	for (const result of [() => null, () => { env.container = undefined; return 1; }, () => { state.trusted = false; return 1; }]) {
+		choose = result;
+		await command.chooseScheme(env);
+		env.container = original;
+	}
+	expect(picks).toHaveLength(3);
+	expect(saved.has('rscode.xcode.scheme')).toBe(false);
+	expect(state.executed).not.toContain('sweetpad.build.setDefaultScheme');
+	exec.capture = () => { throw new Error('Untrusted'); };
+	await command.chooseScheme(env);
+	expect(state.messages).toEqual([expect.stringContaining('Trust this workspace')]);
+});
+
+test('scheme picker Edit opens only an unambiguous scheme and keeps the current selection', async () => {
+	require('../schemes-commands').register(env);
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	exec.capture = async () => list('GroupsApp', 'GroupsAppTests');
+	choose = ({ items }) => items.findIndex((item: any) => item.icon === 'edit');
+	const run = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = async (id, ...args) => state.registered.has(id)
+		? state.registered.get(id)!(...args) : run(id, ...args);
+	const titles: string[] = [];
+	state.pick = (_items: any[], opts: any) => { titles.push(opts.title); };
+	await command.chooseScheme(env);
+	expect(titles).toEqual(['GroupsApp']);
+	expect(ui.currentSelection(env).scheme).toBe('GroupsApp');
+	work.write('GroupsApp.xcodeproj/xcuserdata/other.xcuserdatad/xcschemes/GroupsApp.xcscheme', '<Scheme/>');
+	await command.chooseScheme(env);
+	expect(titles[1]).toBe('Manage Schemes');
+});

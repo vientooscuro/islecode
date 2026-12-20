@@ -132,10 +132,26 @@ function settingsSelection(overrides = {}) {
 
 async function listContainer(env, signal) {
 	const result = await exec.capture(tool('xcodebuild'), ['-list', '-json', ...xcodebuild.containerArgs(env.container)], { cwd: env.root, signal });
+	signal?.throwIfAborted();
 	if (result.code !== 0) {
 		throw new Error(`xcodebuild -list failed: ${result.stderr.trim().split('\n').at(-1)}`);
 	}
 	return xcodebuild.parseList(result.stdout);
+}
+
+async function selectScheme(env, delegate) {
+	if (!env.container) return;
+	const current = stillCurrent(env);
+	const info = await listContainer(env);
+	if (!current()) return;
+	const active = currentSelection(env, info).scheme;
+	const valid = () => current() && currentSelection(env, info).scheme === active;
+	const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, active, undefined, true);
+	if (!scheme || !valid()) return;
+	if (await delegate(scheme, valid) && current()) {
+		await saveChoices(env, { scheme });
+		if (current()) selectionChanged(env);
+	}
 }
 
 async function compatibleDestinations(env, scheme, signal) {
@@ -252,9 +268,10 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 		return chosen;
 	}
 	if (!chosen.scheme) {
-		const scheme = await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme', placeHolder: 'Scheme to build' });
+		const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
 		if (!scheme || signal?.aborted || choose().scheme || !acceptChoice({ scheme })) return;
-		await state.update(KEY('scheme'), scheme);
+		await saveChoices(env, { scheme });
+		selectionChanged(env);
 		chosen = choose();
 		if (chosen.scheme !== scheme) return;
 	}
@@ -284,4 +301,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
