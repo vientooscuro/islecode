@@ -7,6 +7,7 @@ const { isId } = require('./format');
 const { classOf, SIZE_FIELDS } = require('./schema');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
+const { cellSections } = require('./cell-fields');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -76,26 +77,6 @@ function detailFields(el, field) {
 		}];
 	}
 	return [field];
-}
-
-// IB stores a built-in cell's text and image on the referenced subviews. Never follow a reference
-// outside the cell, even if a malformed file points at a valid object of the right type elsewhere.
-function cellSections(doc, entry) {
-	const content = entry.children.find(kid => kid.tag === 'tableViewCellContentView' && attr(kid.el, 'key') === 'contentView');
-	if (!content || (attr(content.el, 'tableViewCell') ?? entry.id) !== entry.id) return [];
-	const sections = [];
-	for (const [ref, title, prefix] of [['textLabel', 'Text Label', 'cell'], ['detailTextLabel', 'Detail Label', 'cellDetail'], ['imageView', 'Cell Image', 'cell']]) {
-		const id = attr(entry.el, ref);
-		const target = doc.objects.get(id);
-		const image = ref === 'imageView';
-		if (!target || target.parent !== content || target.tag !== (image ? 'imageView' : 'label') || doc.duplicates?.includes(id)) continue;
-		const names = image ? ['image', 'highlightedImage'] : ['text', 'font', 'textColor', 'textAlignment', 'numberOfLines', 'lineBreakMode', 'adjustsFontForContentSizeCategory'];
-		const fields = classOf(target.tag).sections[0].fields.filter(field => names.includes(field.id));
-		sections.push({ section: title, fields: fields.map(field => ({
-			...field, source: target.el, id: prefix + field.id[0].toUpperCase() + field.id.slice(1),
-		})) });
-	}
-	return sections;
 }
 
 function segments(el) {

@@ -7,6 +7,7 @@ const { frameOf, openDocument } = require('./model');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
+const { CELL_REFS, slotOf } = require('./cell-fields');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -240,6 +241,7 @@ function removeMany(doc, elements) {
 /** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
 	if (entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
@@ -274,6 +276,8 @@ function deleteObject(doc, id) {
 		}
 	}
 	const edits = removeMany(doc, doomed.filter(el => el !== target));
+	const slot = slotOf(entry);
+	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
 	edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
 	if (entry.kind === 'controller' && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
@@ -307,7 +311,8 @@ function cloneText(doc, el, offset) {
 		}
 		for (const a of current.attrs) {
 			const maskItem = a.n === 'reference' && ['include', 'exclude'].includes(current.name) && current.parent?.name === 'mask';
-			if ((maskItem || ['id', 'firstItem', 'secondItem', 'tableViewCell', 'textLabel', 'detailTextLabel'].includes(a.n)) && map.has(a.v)) {
+			const cellRef = current.name === 'tableViewCell' && CELL_REFS.includes(a.n);
+			if ((maskItem || cellRef || ['id', 'firstItem', 'secondItem', 'tableViewCell'].includes(a.n)) && map.has(a.v)) {
 				edits.push({ start: a.vs, end: a.ve, text: map.get(a.v) });
 			}
 		}
@@ -384,6 +389,7 @@ function embed(doc, ids, kind) {
 		throw new Error('Unknown container.');
 	}
 	const entries = ids.map(id => viewEntry(doc, id));
+	if (entries.some(slotOf)) throw new Error('A built-in cell view must stay in its content view.');
 	const holder = entries[0].el.parent;
 	if (holder.name !== 'subviews' || entries.some(entry => entry.el.parent !== holder)) {
 		throw new Error('The views must share one parent.');
@@ -422,6 +428,7 @@ function embed(doc, ids, kind) {
 /** Moves a view into another view's subviews (at the end), dropping the constraints that tied it to its old place. */
 function moveTo(doc, id, parentId, index) {
 	const entry = viewEntry(doc, id);
+	if (slotOf(entry)) throw new Error('A built-in cell view must stay in its content view.');
 	if (entry.el.parent.name !== 'subviews') throw new Error('Only a subview can be moved.');
 	const parent = containerOf(doc, parentId);
 	if (isInside(parent.el, entry.el)) {

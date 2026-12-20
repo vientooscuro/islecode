@@ -218,6 +218,29 @@ test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independ
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool keeps lazy text, detail and image slots in built-in table cells', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const row = () => {
+		const next = addObject(openDocument(text), 'Tbl-01-jkl', 'tableViewCell');
+		text = applyEdits(text, next.edits);
+		return next.id;
+	};
+	const basic = row();
+	const value = row();
+	const pair = row();
+	const doc = await roundTrip('storyboard', text, {
+		'Cel-01-pqr': {
+			style: 'IBUITableViewCellStyleSubtitle', cellText: 'Title', cellDetailText: 'Subtitle',
+			cellDetailTextColor: { kind: 'system', name: 'systemBlueColor' },
+			cellImage: 'heart', cellImageSource: 'system', cellImageSymbolScale: 'small',
+		},
+		[basic]: { style: 'IBUITableViewCellStyleDefault', cellText: 'Name', cellImage: 'Logo' },
+		[value]: { style: 'IBUITableViewCellStyleValue1', cellText: 'Count', cellDetailText: '12' },
+		[pair]: { style: 'IBUITableViewCellStyleValue2', cellText: 'Name', cellDetailText: 'Value' },
+	});
+	expect(doc.duplicates).toBeUndefined();
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool keeps an explicit initial scene and a storyboard without an entry point', async () => {
 	let source = newStoryboard();
 	const initial = openDocument(source);

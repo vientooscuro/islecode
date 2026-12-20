@@ -18,6 +18,7 @@ const color = (id, label, key = id, extra) => f(id, label, 'color', { key, ...ex
 
 const CONTENT_MODES = E('scaleToFill', 'scaleAspectFit', 'scaleAspectFill', 'redraw', 'center', 'top', 'bottom', 'left', 'right', 'topLeft', 'topRight', 'bottomLeft', 'bottomRight');
 const ALIGNMENTS = E('left', 'center', 'right', 'justified', 'natural');
+const CELL_STYLES = E('IBUITableViewCellStyleDefault', 'IBUITableViewCellStyleValue1', 'IBUITableViewCellStyleValue2', 'IBUITableViewCellStyleSubtitle');
 const BREAKS = E('wordWrap', 'characterWrap', 'clip', 'headTruncation', 'tailTruncation', 'middleTruncation');
 const HALIGN = E('center', 'left', 'right', 'fill', 'leading', 'trailing');
 const VALIGN = E('center', 'top', 'bottom', 'fill');
@@ -418,7 +419,7 @@ const CLASSES = {
 			int('indentationLevel', 'Indent Level', { min: 0, def: 0 }),
 			choice('focusStyle', 'Focus Style', E('default', 'custom'), { def: 'default' }),
 			f('separatorInset', 'Separator Insets', 'insets', { key: 'separatorInset', tag: 'inset' }),
-			choice('style', 'Style', E('IBUITableViewCellStyleDefault', 'IBUITableViewCellStyleValue1', 'IBUITableViewCellStyleValue2', 'IBUITableViewCellStyleSubtitle')),
+			choice('style', 'Style', CELL_STYLES),
 			num('rowHeight', 'Row Height', { min: -1 }),
 		] },
 		...VIEW,
@@ -747,4 +748,4 @@ function varyingFields(tag) {
 	return VARYING_BY_CLASS.get(cls);
 }
 
-module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, varyingFields };
+module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, CELL_STYLES, varyingFields };

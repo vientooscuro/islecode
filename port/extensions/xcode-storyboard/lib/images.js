@@ -60,6 +60,11 @@ function requireSymbol(name) {
 	if (name.length > 256 || !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(name)) throw new Error('Enter an SF Symbol name such as star.fill.');
 }
 
+function symbolSpec(key, name) {
+	requireSymbol(name);
+	return { name: 'imageReference', attrs: [['key', key], ['image', name], ['catalog', 'system']] };
+}
+
 function editImage(doc, holder, field, value, insert) {
 	const key = field.attr;
 	const matches = holder ? elements(holder).filter(kid => attr(kid, 'key') === key) : [];
@@ -83,11 +88,10 @@ function editImage(doc, holder, field, value, insert) {
 	}
 	const name = field.imageEdit === 'symbol' ? value : current?.image;
 	if (!name) return [];
-	requireSymbol(name);
+	const spec = symbolSpec(key, name);
 	if (ref) return [...xml.setAttr(doc.xml, ref, 'image', name), ...xml.setAttr(doc.xml, ref, 'catalog', 'system')];
 	const edits = holder ? xml.removeAttr(doc.xml, holder, key) : [];
-	const spec = { name: 'imageReference', attrs: [['key', key], ['image', name], ['catalog', 'system']] };
 	return [...edits, ...insert(spec)];
 }
 
-module.exports = { imageField, imageFields, imageValue, editImage };
+module.exports = { imageField, imageFields, imageValue, editImage, symbolSpec };
