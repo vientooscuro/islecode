@@ -138,6 +138,12 @@
 				"icon": "$(history)"
 			},
 			{
+				"command": "rscode.xcode.revealActiveFile",
+				"title": "Select Opened File",
+				"category": "Xcode Project",
+				"icon": "$(target)"
+			},
+			{
 				"command": "rscode.xcode.refreshProjectTree",
 				"title": "Refresh",
 				"category": "Xcode Project",
@@ -417,6 +423,10 @@
 				},
 				{
 					"command": "rscode.xcode.showArchives",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.revealActiveFile",
 					"when": "rscode.xcode.active"
 				},
 				{
