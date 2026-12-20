@@ -1,0 +1,19 @@
+{
+ "JourneyAppTests": {
+  "BlueprintName": "JourneyAppTests",
+  "IsAppHostedTestBundle": true,
+  "ProcessNamesForCrashReportCollection": [
+   "JourneyApp"
+  ],
+  "TestBundlePath": "__TESTHOST__/PlugIns/JourneyAppTests.xctest",
+  "TestHostBundleIdentifier": "dev.rscode.journey.app",
+  "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/JourneyApp.app"
+ },
+ "__xctestrun_metadata__": {
+  "ContainerInfo": {
+   "ContainerName": "JourneyApp",
+   "SchemeName": "JourneyApp"
+  },
+  "FormatVersion": 1
+ }
+}
