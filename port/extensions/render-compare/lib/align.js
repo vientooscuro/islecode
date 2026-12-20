@@ -1,7 +1,7 @@
 'use strict';
 // Time alignment of two videos. A is the timeline: each of its frames is paired with the frame of B nearest to it
-// in presentation time (an earlier one on a tie), both measured from their own first frame, as ffmpeg's framesync
-// pairs the frames of two inputs by timestamp. Frames of A after the end of B have no pair.
+// in presentation time (an earlier one on a tie), both measured from their own first frame, as ffmpeg's framesync does
+// with ts_sync_mode=nearest. Frames of A after the end of B have no pair (framesync's shortest=1).
 
 const EPSILON = 1e-6;
 

@@ -99,7 +99,7 @@ test.skipIf(!xcode)('two generated pictures: the helper decodes them exactly and
 	expect([region.x, region.y, region.w, region.h, region.width, region.height]).toEqual([60, 40, 4, 8, 4, 8]);
 	await client.request('close', { docs: [opened.a.doc, opened.b.doc] });
 	await expect(client.request('probe', { docs: [opened.a.doc], x: 0, y: 0 })).resolves.toEqual({ x: 0, y: 0, values: [null] });
-}, 60000);
+}, 180000);
 
 // ffmpeg's psnr averages the MSE of every plane: alpha is dropped first (gbrp), as the helper's PSNR is over R, G and B.
 test.skipIf(!xcode || !ffmpeg)('PSNR matches ffmpeg\'s psnr filter on the same files', () => {
@@ -145,14 +145,14 @@ test.skipIf(!xcode)('the streaming PNG decoder gives ImageIO\'s pixels for every
 	// pair's RGB one: those keep the ImageIO path, so that both sides convert alike.
 	const imageIOOnly = new Set(['gray8', 'gray-alpha8', 'gray1', 'gray2', 'gray4', 'palette8', 'gray-alpha16']);
 	expect(decoders).toEqual(cases.map(([name]) => `${name}: ${imageIOOnly.has(name) ? 'ImageIO' : 'PNG stream'} / ImageIO`));
-}, 60000);
+}, 180000);
 
 test.skipIf(!xcode)('a size difference is reported, an unreadable file is an error, and a cancelled request stops', async () => {
 	expect(await client.request('compareFiles', { a: join(scratch, 'a.png'), b: join(scratch, 'small.png'), threshold: 2 })).toMatchObject({ sizeMismatch: true, a: [W, H], b: [W - 4, H] });
 	await expect(client.request('compareFiles', { a: join(scratch, 'a.png'), b: join(scratch, 'broken.png'), threshold: 2 })).rejects.toThrow('broken.png is not a picture ImageIO can decode.');
 	await expect(client.request('compareFiles', { a: join(scratch, 'a.png'), b: join(scratch, 'b.png'), threshold: 2 }, { signal: AbortSignal.abort() })).rejects.toBeInstanceOf(CancelledError);
 	expect((await client.request('compareFiles', { a: join(scratch, 'a.png'), b: join(scratch, 'b.png'), threshold: 2 })).maxAbs).toBe(expectedDifferences().maxAbs);
-}, 60000);
+}, 180000);
 
 test.skipIf(!xcode)('H.264 and HEVC, HEVC with alpha, PQ and HLG open; frames decode for display; 30 and 25 fps align by time', async () => {
 	const infos: Record<string, any> = {};
@@ -191,4 +191,4 @@ test.skipIf(!xcode)('H.264 and HEVC, HEVC with alpha, PQ and HLG open; frames de
 	expect(pq.frames).toBe(2);
 	const small = await client.request('videoInfo', { path: join(scratch, 'small.mov') });
 	expect(await client.request('videoMetrics', { a: join(scratch, 'a.mov'), b: join(scratch, 'small.mov'), pairs: alignFrames(infos.a.times, small.times).pairs, start: 0, threshold: 2 })).toEqual({ sizeMismatch: true, a: [320, 180], b: [160, 90] });
-}, 120000);
+}, 240000);

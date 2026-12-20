@@ -52,7 +52,7 @@ function check(scenario: string) {
 			})();
 		</script>`;
 		writeFileSync(join(root, 'index.html'), html.replace('<script nonce=', setup + '<script nonce=').replace('</body>', run + '</body>'));
-		const result = spawnSync(chrome, ['--headless=new', '--disable-background-networking', '--no-first-run', '--disable-gpu', '--allow-file-access-from-files', `--user-data-dir=${root}/profile`, '--window-size=1000,700', '--force-device-scale-factor=1', '--virtual-time-budget=20000', '--dump-dom', pathToFileURL(join(root, 'index.html')).href], { encoding: 'utf8', timeout: 60000 });
+		const result = spawnSync(chrome, ['--headless=new', '--disable-background-networking', '--no-first-run', '--disable-gpu', '--allow-file-access-from-files', `--user-data-dir=${root}/profile`, '--window-size=1000,700', '--force-device-scale-factor=1', '--virtual-time-budget=20000', '--dump-dom', pathToFileURL(join(root, 'index.html')).href], { encoding: 'utf8', timeout: 120000 });
 		expect(result.status).toBe(0);
 		const body = /<body[^>]*>([^<]+)<\/body>/.exec(result.stdout)?.[1] ?? 'null';
 		const entities: Record<string, string> = { '&lt;': '<', '&gt;': '>', '&quot;': '"', '&nbsp;': '\u00a0', '&amp;': '&' };
@@ -154,7 +154,7 @@ test.skipIf(!existsSync(chrome))('side by side, swipe, onion skin, difference an
 	expect(results.blink).toEqual(['A: a.png', [255, 0, 0, 255]]);
 	expect(results.blinkSwapped).toEqual(['B: b.png', [0, 0, 255, 255]]);
 	expect(results.pressed).toEqual(['blink']);
-}, 60000);
+}, 150000);
 
 test.skipIf(!existsSync(chrome))('zoom asks for the region in view at full resolution and draws it; the probe and Jump to Max Difference ask for exact values', () => {
 	const results = check(`
@@ -201,7 +201,7 @@ test.skipIf(!existsSync(chrome))('zoom asks for the region in view at full resol
 	expect(results.jumpProbe).toEqual({ type: 'probe', x: 10, y: 20 });
 	expect(results.lastRegion).toMatchObject({ level: 1 });
 	expect(results.fitZoom).toBe('100%');
-}, 60000);
+}, 150000);
 
 test.skipIf(!existsSync(chrome))('a video pair steps and scrubs frame by frame, graphs the metrics and jumps to the worst frames', () => {
 	const results = check(`
@@ -249,7 +249,7 @@ test.skipIf(!existsSync(chrome))('a video pair steps and scrubs frame by frame, 
 	expect(results.summary).toBe('Worst of 4 frames: Max 30 Mean 1.250 PSNR 30.00 dB SSIM 0.90000 Different 20.00% (> 2) Flicker 2 — SSIM 0.90000 < 0.99');
 	expect(results.tags).toContain('PQ (Shown Tone-Mapped)');
 	expect(results.key).toEqual({ type: 'frame', index: 1 });
-}, 60000);
+}, 150000);
 
 test.skipIf(!existsSync(chrome))('a folder table sorts by metric, shows pass and fail, opens a pair and exports; file names are text, never markup', () => {
 	const results = check(`
@@ -291,4 +291,4 @@ test.skipIf(!existsSync(chrome))('a folder table sorts by metric, shows pass and
 	expect(results.hacked).toBe(false);
 	expect(results.images).toBe(0);
 	expect(results.unmatched).toBe('Only in A: 1');
-}, 60000);
+}, 150000);

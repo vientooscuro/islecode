@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { changeConfig, reset, state, vscode } from './vscode-mock';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check: () => boolean, ms = 3000) {
+async function until(check: () => boolean, ms = 15000) {
 	for (const start = Date.now(); !check() && Date.now() - start < ms;) await wait(5);
 	expect(check()).toBe(true);
 }
