@@ -79,10 +79,14 @@ test('popovers use the source view and allow moving between a view and a bar but
 	expect(attr(element(doc), 'identifier')).toBe('showDetail');
 });
 
-test('relationship and unwind targets stay locked and retain their structural attributes', () => {
+test('relationship targets can change while their roles and unwind destinations stay locked', () => {
 	const relation = 'Rl1-aa-bbb';
-	expect(connectionFields(main, relation).map((f: any) => f.id)).toEqual(['identifier']);
-	expect(() => setConnection(main, relation, 'destination', 'Det-a1-vc2')).toThrow();
+	expect(connectionFields(main, relation).map((f: any) => f.id)).toEqual(['identifier', 'destination']);
+	expect(field(main, relation, 'destination').values).toEqual(['Hom-e1-vc1', 'Det-a1-vc2']);
+	const replaced = change(main, relation, 'destination', 'Det-a1-vc2');
+	expect(attr(element(replaced, relation), 'relationship')).toBe('rootViewController');
+	expect(replaced.connections.get(relation).destination).toBe('Det-a1-vc2');
+	expect(() => setConnection(main, relation, 'relationship', 'viewControllers')).toThrow();
 	expect(attr(element(change(main, relation, 'identifier', 'root'), relation), 'relationship')).toBe('rootViewController');
 	const doc = openDocument(source.replace('kind="show"', 'kind="unwind" unwindAction="finish:"'));
 	expect(connectionFields(doc, segue).map((f: any) => f.id)).toEqual(['identifier', 'animates']);
@@ -92,6 +96,8 @@ test('relationship and unwind targets stay locked and retain their structural at
 
 test('action selectors and events are validated, with no event for a bar item or a gesture recognizer', () => {
 	expect(actionEvents({ tag: 'switch' })[0]).toBe('valueChanged');
+	expect(actionEvents({ tag: 'clLocationButton' })[0]).toBe('touchUpInside');
+	expect(actionEvents({ tag: 'pasteControl' })[0]).toBe('touchUpInside');
 	expect(actionEvents({ tag: 'textField' })[0]).toBe('editingChanged');
 	expect(actionEvents({ tag: 'barButtonItem' })).toEqual([]);
 	expect(actionEvents({ tag: 'tapGestureRecognizer' })).toEqual([]);

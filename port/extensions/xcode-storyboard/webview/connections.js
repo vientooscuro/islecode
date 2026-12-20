@@ -41,7 +41,7 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 	}
 
 	function newSegue(data) {
-		if (state.meta.kind !== 'storyboard' || state.meta.launchScreen || (data.kind !== 'controller' && data.kind !== 'view' && data.tag !== 'barButtonItem')) return;
+		if (state.meta.kind !== 'storyboard' || state.meta.launchScreen || data.tag === 'viewControllerPlaceholder' || (data.kind !== 'controller' && data.kind !== 'view' && data.tag !== 'barButtonItem')) return;
 		const targets = [...state.scenes.values()].flatMap(scene => scene.objects
 			.filter(o => o.kind === 'controller' && o.id !== data.connections.owner)
 			.map(o => option(o.id, scene.title)));
@@ -50,8 +50,23 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 		if (targets.some(option => option.value === state.linkTarget)) to.value = state.linkTarget;
 		const kind = h('select', { id: 'segue-kind' }, option('show'), option('showDetail'), option('presentation', 'Present Modally'),
 			data.connections.popover && option('popover', 'Present as Popover'));
+		const { roles = [], choices = [] } = data.connections.relationships ?? {};
+		const containment = () => roles.some(role => role.value === kind.value);
+		if (choices.length) {
+			kind.append(h('optgroup', { label: 'Relationship' }, ...roles.map(role => option(role.value, role.label))));
+			kind.onchange = () => {
+				const selected = to.value;
+				const items = containment() ? choices.map(item => option(item.value, item.label)) : targets;
+				to.replaceChildren(...items);
+				if (items.some(item => item.value === selected)) to.value = selected;
+			};
+		}
 		const identifier = h('input', { id: 'segue-id', type: 'text', placeholder: 'Optional', maxlength: 80 });
-		const add = h('button', { text: 'Add Segue', onclick: () => send({ type: 'addSegue', revision: data.revision, from: data.id, to: to.value, kind: kind.value, identifier: identifier.value.trim() || undefined }) });
+		const add = h('button', { text: 'Add Segue', onclick: () => {
+			const relationship = containment() && kind.value !== 'embed' ? kind.value : undefined;
+			send({ type: 'addSegue', revision: data.revision, from: data.id, to: to.value,
+				kind: relationship ? 'relationship' : kind.value, relationship, identifier: identifier.value.trim() || undefined });
+		} });
 		return section('New Segue', field('Kind', kind), field('Destination', to), field('Identifier', identifier), h('div', { class: 'link-end' }, add));
 	}
 
@@ -92,7 +107,7 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 		if (!items.length) return h('div', { class: 'hint', text: incoming ? 'Nothing refers to this object.' : 'No outlets, actions or segues.' });
 		return items.map(link => {
 			const open = link.id && link.id === data.connections.selected;
-			const summary = incoming ? `${link.property ?? link.selector ?? link.kind} ← ${link.from}` : link.label + (link.broken ? ' (missing)' : '');
+			const summary = incoming ? `${link.property ?? link.selector ?? (link.relationship && title(link.relationship)) ?? link.kind} ← ${link.from}` : link.label + (link.broken ? ' (missing)' : '');
 			const button = h('button', { class: 'link-summary', disabled: !link.id, 'aria-expanded': String(Boolean(open)),
 				onclick: () => send({ type: 'select', id: data.id, connection: open ? undefined : link.id }) },
 				h('span', { class: 'link-label', text: summary, title: summary }));

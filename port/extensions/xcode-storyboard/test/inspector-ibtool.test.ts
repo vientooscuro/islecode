@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { addSegue } from '../lib/codeconn.js';
+import { setConnection } from '../lib/connection-fields.js';
 import { setInitial } from '../lib/edit.js';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
@@ -767,4 +769,27 @@ test.skipIf(!hasIbtool)('ibtool preserves split columns, compact scenes and the 
 	});
 	expect(double.objects.get(id).connections.map(c => c.relationship).sort()).toEqual(['detailViewController', 'masterViewController']);
 	expect(double.scenes.map(s => s.controller?.id)).toEqual(triple.scenes.map(s => s.controller?.id));
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens custom containment after wiring an existing navigation scene to a tab and a split column', async () => {
+	let text = newStoryboard();
+	const scene = (kind: string) => {
+		const result = addScene(openDocument(text), kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const tabs = scene('tabBarController');
+	const split = scene('splitViewController');
+	const nav = scene('navigationController');
+	const navLink = openDocument(text).objects.get(nav).connections[0];
+	const oldRoot = navLink.destination;
+	const newRoot = scene('tableViewController');
+	text = applyEdits(text, setConnection(openDocument(text), navLink.id, 'destination', newRoot));
+	for (const [from, to, relationship] of [[tabs, split, 'viewControllers'], [split, nav, 'compactViewController'], [tabs, oldRoot, 'viewControllers']]) {
+		text = applyEdits(text, addSegue(openDocument(text), { from, to, kind: 'relationship', relationship }));
+	}
+	const doc = await roundTrip('storyboard', text, {});
+	expect(doc.objects.get(nav).connections[0].destination).toBe(newRoot);
+	expect(doc.objects.get(split).connections.find(c => c.relationship === 'compactViewController').destination).toBe(nav);
+	expect(doc.objects.get(tabs).connections.map(c => c.destination).slice(-2)).toEqual([split, oldRoot]);
 }, 30000);

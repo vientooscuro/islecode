@@ -22,7 +22,7 @@ const read = (connection, key) => xml.attr(connection.el, key) ?? '';
 function actionEvents(owner) {
 	const tag = owner?.tag;
 	const editing = tag === 'textField' || tag === 'control';
-	if (!editing && tag !== 'button' && !VALUE_CONTROLS.has(tag)) return [];
+	if (!editing && !['button', 'pasteControl', 'clLocationButton'].includes(tag) && !VALUE_CONTROLS.has(tag)) return [];
 	const events = [...TOUCH, 'primaryActionTriggered', 'valueChanged', ...(editing ? EDITING : [])];
 	const first = tag === 'textField' ? 'editingChanged' : VALUE_CONTROLS.has(tag) ? 'valueChanged' : 'touchUpInside';
 	return [first, ...events.filter(event => event !== first)];
@@ -75,6 +75,49 @@ function references(doc) {
 	return result;
 }
 
+const RELATIONSHIPS = {
+	navigationController: { rootViewController: 'Root View Controller' },
+	tabBarController: { viewControllers: 'View Controllers' },
+	splitViewController: {
+		masterViewController: 'Primary', detailViewController: 'Secondary',
+		supplementaryViewController: 'Supplementary', compactViewController: 'Compact',
+	},
+	containerView: { embed: 'Embed' },
+};
+const isRelationship = role => typeof role === 'string' && role !== 'embed' && Object.values(RELATIONSHIPS).some(roles => Object.hasOwn(roles, role));
+const slot = c => c.segueKind === 'embed' ? 'embed' : c.kind === 'relationship' ? c.relationship : undefined;
+
+// UIKit containment is a tree. A container view's embed belongs to its scene's controller,
+// including when the view sits several levels below that controller.
+function relationships(doc, owner, replacing) {
+	if (!Object.hasOwn(RELATIONSHIPS, owner.tag) || doc.kind !== 'storyboard' || !doc.supported || doc.launchScreen) return;
+	const controller = owner.scene?.controller;
+	if (!controller || (owner !== controller && owner.tag !== 'containerView') || xml.childrenNamed(owner.el, 'connections').length > 1) return;
+	const { controllers, duplicates } = references(doc);
+	if (duplicates.has(owner.id) || duplicates.has(controller.id)) return;
+	const roles = Object.entries(RELATIONSHIPS[owner.tag])
+		.filter(([key]) => key === 'viewControllers' || !owner.connections.some(c => c !== replacing && slot(c) === key))
+		.map(([value, label]) => ({ value, label }));
+	if (!roles.length) return;
+	const parents = new Map();
+	for (const link of doc.connections.values()) {
+		if (link === replacing || !slot(link)) continue;
+		let sources = parents.get(link.destination);
+		if (!sources) parents.set(link.destination, sources = []);
+		sources.push(link.owner.scene?.controller?.id);
+	}
+	const forbidden = new Set();
+	const pending = [controller.id];
+	while (pending.length) {
+		const id = pending.pop();
+		if (forbidden.has(id)) continue;
+		forbidden.add(id);
+		for (const parent of parents.get(id) ?? []) pending.push(parent);
+	}
+	const choices = controllers.filter(({ value }) => value !== doc.initialViewController && !parents.has(value) && !forbidden.has(value));
+	return { roles, choices };
+}
+
 function connectionFields(doc, id) {
 	const c = doc.connections.get(id);
 	if (!c || !validId(id) || !doc.supported || doc.launchScreen || xml.attr(doc.root, 'launchScreen') === 'YES') return [];
@@ -99,6 +142,11 @@ function connectionFields(doc, id) {
 		const kind = c.segueKind;
 		const tv = doc.platform === 'tvos';
 		text('identifier', 'Identifier');
+		if (kind === 'relationship' || kind === 'embed') {
+			const options = relationships(doc, c.owner, c);
+			if (options?.roles.some(role => role.value === slot(c))) target(options.choices);
+			return fields;
+		}
 		const kinds = ['show', 'showDetail', 'presentation', ...(tv ? [] : [POPOVER]), 'custom'];
 		if (['modal', 'push'].includes(kind)) kinds.push(kind);
 		if (kind !== 'unwind' && !kinds.includes(kind)) return fields;
@@ -209,4 +257,4 @@ function setConnection(doc, id, field, value) {
 	return edits;
 }
 
-module.exports = { connectionFields, setConnection, popoverAnchor, actionEvents };
+module.exports = { relationships, isRelationship, connectionFields, setConnection, popoverAnchor, actionEvents };

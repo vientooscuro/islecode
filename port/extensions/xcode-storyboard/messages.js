@@ -85,7 +85,7 @@ const SHAPES = {
 	moveTo: { id: isId, parent: isId, index: optional(isIndex) },
 	addConstraint: { revision: optional(isRevision), spec: value => isObject(value) },
 	connect: { kind: value => value === 'outlet' || value === 'action', source: isId, controller: isId, name: value => typeof value === 'string' && value.length <= 700, existing: optional(value => typeof value === 'boolean'), event: optional(value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value)), collection: optional(value => typeof value === 'boolean') },
-	addSegue: { revision: optional(isRevision), from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover'].includes(value), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
+	addSegue: { revision: optional(isRevision), from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover', 'relationship', 'embed'].includes(value), relationship: optional(value => require('./lib/connection-fields').isRelationship(value)), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
 	gotoCode: { id: isId, member: optional(value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_:]{0,80}$/.test(value)) },
 	validate: {},
 	render: rendering,
@@ -133,6 +133,7 @@ function validate(message) {
 			clean[field] = value;
 		}
 	}
+	if (clean.type === 'addSegue' && (clean.kind === 'relationship') !== (clean.relationship !== undefined)) return;
 	if (clean.type === 'connect') {
 		const { validIdent, validSelector } = require('./lib/codeconn');
 		if (!(clean.existing && clean.kind === 'action' ? validSelector : validIdent)(clean.name)) return;

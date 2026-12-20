@@ -551,3 +551,31 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('the New Segue menu restricts a container slot to unowned scenes and restores presentation targets', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-role-'));
+	try {
+		const fixture = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		const document = join(folder, 'Root.storyboard');
+		writeFileSync(document, fixture.replace('navigationController id=', 'navigationController userLabel="Books" id=').replace(/<segue .*relationship="rootViewController"[^>]*\/>/, ''));
+		const file = await build(document, folder, 'dark', { pick: 'Books', tab: 'connections' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const kind = document.getElementById('segue-kind');
+	const to = document.getElementById('segue-to');
+	const select = value => { kind.value = value; kind.dispatchEvent(new Event('change')); };
+	select('rootViewController');
+	to.value = 'Det-a1-vc2';
+	[...document.querySelectorAll('button')].find(el => el.textContent === 'Add Segue').click();
+	select('presentation');
+	document.title = JSON.stringify([to.value, to.options.length, window.__sent.find(item => item.type === 'addSegue')]);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1090,830', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['Det-a1-vc2', 2, {
+			type: 'addSegue', from: 'Nv1-aB-c2d', to: 'Det-a1-vc2', kind: 'relationship', relationship: 'rootViewController',
+		}]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

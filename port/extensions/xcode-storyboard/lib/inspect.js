@@ -3,7 +3,7 @@
 const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf, readColor } = require('./props');
-const { actionEvents, connectionFields, popoverAnchor } = require('./connection-fields');
+const { actionEvents, connectionFields, popoverAnchor, relationships } = require('./connection-fields');
 const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
@@ -116,10 +116,11 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
 	const events = actionEvents(entry);
 	out.connections = {
-		owner: owner?.id, events, action: Boolean(events.length || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
+		relationships: relationships(doc, entry),
+		owner: owner?.reference ? undefined : owner?.id, events, action: Boolean(events.length || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
 		popover: doc.platform !== 'tvos' && Boolean(popoverAnchor(entry)),
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),
-		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry && c.kind !== 'relationship').map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),
+		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry).map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),
 	};
 	if (selectedConnection && [out.connections.outgoing, out.connections.incoming].some(list => list.some(c => c.id === selectedConnection))) {
 		out.connections.selected = selectedConnection;

@@ -6,7 +6,7 @@ const xml = require('./xml');
 const { newId } = require('./format');
 const { uikitName } = require('./schema');
 const { need } = require('./edit');
-const { popoverAnchor, actionEvents } = require('./connection-fields');
+const { popoverAnchor, actionEvents, relationships } = require('./connection-fields');
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$/;
@@ -291,6 +291,7 @@ function connectionElement(doc, kind, { source, controller, name, event, collect
 	const owner = need(doc.objects.get(kind === 'outlet' ? controller : source), 'The object is gone.');
 	const dest = need(doc.objects.get(kind === 'outlet' ? source : controller), 'The object is gone.');
 	const id = newId(used);
+	if (owner.reference || dest.reference) throw new Error('A storyboard reference cannot connect to code.');
 	if (owner.scene !== dest.scene) throw new Error('Connections must stay in one scene.');
 	if (kind === 'outlet') {
 		if (owner.connections.some(c => c.property === name && (!collection || c.kind !== 'outletCollection' || c.destination === dest.id))) {
@@ -317,13 +318,14 @@ function addConnectionEdits(doc, owner, spec) {
 }
 
 /** A new segue from a view or controller to a controller. */
-function addSegue(doc, { from, to, kind, identifier }) {
+function addSegue(doc, { from, to, kind, identifier, relationship }) {
 	const source = need(doc.objects.get(from), 'The object is gone.');
 	const target = need(doc.objects.get(to), 'The object is gone.');
 	if (target.kind !== 'controller') {
 		throw new Error('A segue goes to a view controller.');
 	}
-	if (!['show', 'showDetail', 'presentation', 'popover'].includes(kind)) {
+	if (source.reference) throw new Error('A storyboard reference can only be a destination.');
+	if (!['show', 'showDetail', 'presentation', 'popover', 'relationship', 'embed'].includes(kind) || (kind !== 'relationship' && relationship !== undefined)) {
 		throw new Error('Unknown segue kind.');
 	}
 	if (identifier !== undefined && !/^[\w .-]{1,80}$/.test(identifier)) {
@@ -334,6 +336,14 @@ function addSegue(doc, { from, to, kind, identifier }) {
 	const used = new Set(doc.ids);
 	const popover = kind === 'popover';
 	const spec = { name: 'segue', attrs: [['destination', target.id], ['kind', popover ? 'popoverPresentation' : kind], ...(identifier ? [['identifier', identifier]] : []), ['id', newId(used)]] };
+	if (kind === 'relationship' || kind === 'embed') {
+		const options = relationships(doc, source);
+		const role = kind === 'embed' ? 'embed' : relationship;
+		if ((role === 'embed') !== (kind === 'embed') || !options?.roles.some(r => r.value === role) || !options.choices.some(item => item.value === target.id)) {
+			throw new Error('Choose a free controller and an available relationship.');
+		}
+		if (kind === 'relationship') spec.attrs.push(['relationship', role]);
+	}
 	if (popover) {
 		if (doc.platform === 'tvos') throw new Error('Popover presentations are not available on tvOS.');
 		spec.attrs.push(need(popoverAnchor(source), 'Choose a view or bar button to anchor this popover.'));
