@@ -11,7 +11,8 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 	function sync(explicit = false, schemes) {
 		if (disposed || !selection || !manager || !api?.syncBuildSelection || !vscode.workspace.isTrusted) return;
 		const value = scheme ? { scheme: manager.getDefaultSchemeForBuild() }
-			: { destination: manager.getSelectedXcodeDestinationForBuild(), ...(explicit && { explicit }) };
+			: { destination: manager.getSelectedXcodeDestinationForBuild() };
+		if (explicit) value.explicit = true;
 		if (manager.workspaceState) {
 			const pinned = vscode.workspace.getConfiguration?.('sweetpad.build').get('xcodeWorkspacePath');
 			if (!pinned) value.workspacePath = manager.workspaceState.get('build.xcodeWorkspacePath');
@@ -27,11 +28,11 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 	// Re-selecting the same simulator in SweetPad also replaces a Mac override.
 	// A status text refresh alone must preserve it.
 	const changes = manager?.emitter;
-	const selected = () => { if (selection?.mac) sync(true); };
 	const listeners = scheme ? {
+		defaultSchemeForBuildUpdated: () => sync(true),
 		refreshSchemesCompleted: schemes => sync(false, schemes),
 		defaultConfigurationForBuildUpdated: () => sync(),
-	} : { xcodeDestinationForBuildUpdated: selected };
+	} : { xcodeDestinationForBuildUpdated: () => sync(true) };
 	for (const [event, listener] of Object.entries(listeners)) changes?.on(event, listener);
 	function render() {
 		if (disposed) return;

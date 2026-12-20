@@ -7,7 +7,7 @@ const xcodebuild = require('./lib/xcodebuild');
 const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
 const { pick, stillCurrent } = require('./lib/picker');
-const { deviceIcon, destinationName } = require('./lib/destination-picker');
+const { deviceIcon, destinationName, supports } = require('./lib/destination-picker');
 const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
@@ -79,7 +79,7 @@ async function saveChoices(env, choices) {
 	const container = env.container?.path;
 	const prior = state.get(KEY('selectionContainer'));
 	if (prior && prior !== container) {
-		choices = { scheme: undefined, configuration: undefined, destination: undefined, macDestination: undefined, recent: undefined, ...choices };
+		choices = { scheme: undefined, configuration: undefined, destination: undefined, macDestination: undefined, recent: undefined, unavailable: undefined, ...choices };
 	}
 	if (Object.hasOwn(choices, 'scheme') && choices.scheme !== state.get(KEY('scheme'))) {
 		choices = { configuration: undefined, ...choices };
@@ -179,6 +179,9 @@ async function syncBuildSelection(env, update) {
 		if (!valid || !vscode.workspace.isTrusted || env.container?.path !== workspacePath || env.workspaceRequest !== workspacePath) return;
 	}
 	const current = stillCurrent(env);
+	const applying = env.applyingSelection?.value;
+	const external = explicit && (!applying || (scheme ? applying !== scheme
+		: !selection.sameDestination(applying, selection.normalizeDestination(destination))));
 	const choices = {};
 	if (typeof scheme === 'string' && scheme && scheme !== remembered(env, 'scheme')) choices.scheme = scheme;
 	if (scheme && Object.hasOwn(update, 'configuration')) {
@@ -200,10 +203,14 @@ async function syncBuildSelection(env, update) {
 	}
 	if (moved || Object.keys(choices).length) {
 		await saveChoices(env, choices);
-		if (current()) selectionChanged(env);
+		if (!current()) return;
+		if (external && (choices.scheme || choices.destination)) await validateExternalChoice(env);
+		if (!current()) return;
+		selectionChanged(env);
 	} else {
 		refreshToolbar(env);
 	}
+	if (Array.isArray(update.schemes)) reconcileSchemes(env, update.schemes);
 }
 
 function settingsSelection(overrides = {}) {
@@ -213,12 +220,49 @@ function settingsSelection(overrides = {}) {
 }
 
 async function listContainer(env, signal) {
+	const current = stillCurrent(env, signal);
 	const result = await exec.capture(tool('xcodebuild'), ['-list', '-json', ...xcodebuild.containerArgs(env.container)], { cwd: env.root, signal });
 	signal?.throwIfAborted();
 	if (result.code !== 0) {
 		throw new Error(`xcodebuild -list failed: ${result.stderr.trim().split('\n').at(-1)}`);
 	}
-	return xcodebuild.parseList(result.stdout);
+	const info = xcodebuild.parseList(result.stdout);
+	if (current()) reconcileSchemes(env, info.schemes);
+	return info;
+}
+
+// An explicit selection which disappeared must not silently become the only
+// remaining scheme. Keep the user's setting intact until a new choice is made.
+function reconcileSchemes(env, names) {
+	const scheme = settingsSelection().scheme || remembered(env, 'scheme');
+	const missing = scheme && !names.includes(scheme) ? scheme : undefined;
+	if (env.missingScheme?.name === missing && (!missing || env.missingScheme.path === env.container?.path)) return;
+	env.missingScheme = missing ? { path: env.container?.path, name: missing } : undefined;
+	selectionChanged(env);
+}
+
+async function applyChoice(env, delegate, value, valid) {
+	const pending = env.applyingSelection = { value };
+	try {
+		return await delegate(value, valid);
+	} finally {
+		if (env.applyingSelection === pending) env.applyingSelection = undefined;
+	}
+}
+
+async function changeScheme(env, scheme, delegate, valid, current, signal) {
+	const original = rawSelection(env).scheme;
+	const candidate = () => rawSelection(env, undefined, { scheme }).destination;
+	const previous = candidate();
+	const available = previous && await compatibleDestinations(env, scheme, signal);
+	if (!valid() || !selection.sameDestination(previous, candidate())) return;
+	if ((delegate && !await applyChoice(env, delegate, scheme, valid)) || !current()) return;
+	const latest = rawSelection(env).scheme;
+	if (latest !== original && latest !== scheme) return;
+	const unavailable = previous && !supports(available, previous) ? { scheme, destination: previous } : undefined;
+	await saveChoices(env, { scheme, unavailable });
+	if (current()) selectionChanged(env);
+	return current();
 }
 
 async function selectScheme(env, delegate, signal) {
@@ -230,10 +274,7 @@ async function selectScheme(env, delegate, signal) {
 	const valid = () => current() && currentSelection(env, info).scheme === active;
 	const scheme = await require('./lib/scheme-picker').choose(env, info.schemes, active, signal, true);
 	if (!scheme || !valid()) return;
-	if (await delegate(scheme, valid) && current()) {
-		await saveChoices(env, { scheme });
-		if (current()) selectionChanged(env);
-	}
+	await changeScheme(env, scheme, delegate, valid, current, signal);
 }
 
 async function compatibleDestinations(env, scheme, signal) {
@@ -242,6 +283,32 @@ async function compatibleDestinations(env, scheme, signal) {
 	const result = await exec.capture(tool('xcodebuild'), args, { cwd: env.root, signal });
 	signal?.throwIfAborted();
 	if (result.code === 0) return xcodebuild.schemeDestinations(result.stdout);
+}
+
+async function validateExternalChoice(env) {
+	const { scheme, destination } = rawSelection(env);
+	if (!scheme || !destination || !vscode.workspace.isTrusted) return;
+	const previous = env.checkingDestination;
+	if (previous?.scheme === scheme && previous.current() && selection.sameDestination(previous.destination, destination)) return previous.done;
+	previous?.controller.abort();
+	const controller = new AbortController();
+	const current = stillCurrent(env, controller.signal);
+	const request = env.checkingDestination = { scheme, destination, current, controller };
+	env.running?.add(controller);
+	request.done = (async () => {
+		try {
+			const available = await compatibleDestinations(env, scheme, controller.signal);
+			const latest = rawSelection(env);
+			if (!current() || scheme !== latest.scheme || !selection.sameDestination(destination, latest.destination)) return;
+			await saveChoices(env, { unavailable: supports(available, destination) ? undefined : { scheme, destination } });
+		} catch (error) {
+			if (current()) throw error;
+		} finally {
+			env.running?.delete(controller);
+			if (env.checkingDestination === request) env.checkingDestination = undefined;
+		}
+	})();
+	return request.done;
 }
 
 function recentChoices(env, destination) {
@@ -255,9 +322,13 @@ async function pickDestination(signal, env, scheme, compatible, allowGeneric) {
 	const current = stillCurrent(env, signal);
 	const available = compatible === undefined ? await compatibleDestinations(env, scheme, signal) : compatible;
 	if (!current()) return;
+	if (!available) {
+		vscode.window.showWarningMessage('Xcode could not list destinations for this scheme.');
+		return;
+	}
 	const [listed, devices] = await Promise.all([
-		!available || available.simulators.size ? exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined,
-		!available || available.devices.size ? require('./device-commands').destinationItems(runner(env, signal), signal) : [],
+		available.simulators.size ? exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined,
+		available.physical.size ? require('./device-commands').destinationItems(runner(env, signal), signal) : [],
 	]);
 	if (!current()) return;
 	const simulators = listed?.code === 0 ? simctl.parseDevices(listed.stdout, { includeDeviceType: true }) : [];
@@ -286,16 +357,30 @@ function watchDestination(env) {
 		}
 	};
 	invalidate();
+	const key = () => {
+		const { scheme, destination } = settingsSelection();
+		return JSON.stringify([vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath'), scheme, destination?.type, destination?.id]);
+	};
+	let previous = key();
 	return vscode.workspace.onDidChangeConfiguration(event => {
 		if (!event.affectsConfiguration('sweetpad.build')) return;
 		invalidate();
+		const next = key();
+		const changed = previous !== next;
+		previous = next;
+		if (changed && !env.applyingSelection && ['scheme', 'destination', 'xcodeWorkspacePath'].some(name => event.affectsConfiguration('sweetpad.build.' + name))) {
+			const current = stillCurrent(env);
+			const checked = validateExternalChoice(env);
+			selectionChanged(env);
+			return checked.then(() => { if (current()) selectionChanged(env); }, error => env.output.appendLine(error.message));
+		}
 		selectionChanged(env);
 	});
 }
 
 // SweetPad cannot represent the Catalyst variant. An explicit choice applies to this scheme
 // only, until the user selects another destination in SweetPad or supplies a launch override.
-function selectedMac(env, scheme) {
+function macChoice(env, scheme) {
 	const settings = settingsSelection();
 	const name = scheme ?? settings.scheme ?? remembered(env, 'scheme');
 	const stored = remembered(env, 'macDestination');
@@ -307,32 +392,45 @@ function selectedMac(env, scheme) {
 	if (selection.isMac(value)) return value;
 }
 
+function selectedMac(env, scheme) {
+	const { destination } = currentSelection(env, undefined, { scheme });
+	if (selection.isMac(destination)) return destination;
+}
+
 async function rememberMac(env, scheme, destination) {
 	const previous = settingsSelection().destination ?? remembered(env, 'destination');
 	const macDestination = { scheme, destination, previous: previous?.id, previousType: previous?.type };
-	await saveChoices(env, { scheme, macDestination, recent: recentChoices(env, destination) });
+	await saveChoices(env, { scheme, macDestination, recent: recentChoices(env, destination), unavailable: undefined });
 	selectionChanged(env);
 }
 
 async function rememberDevice(env, scheme, destination, icon) {
 	const recent = recentChoices(env, destination);
-	await saveChoices(env, { ...(scheme && { scheme }), destination: { ...destination, icon }, macDestination: undefined, recent });
+	await saveChoices(env, { ...(scheme && { scheme }), destination: { ...destination, icon }, macDestination: undefined, recent, unavailable: undefined });
 	selectionChanged(env);
 }
 
 async function selectDestination(env, delegate, chooseScheme, signal) {
 	if (!env.container) return;
 	const current = stillCurrent(env, signal);
-	const previous = currentSelection(env);
+	const previous = rawSelection(env);
 	const valid = () => {
-		const now = currentSelection(env);
+		const now = rawSelection(env);
 		return current() && previous.scheme === now.scheme && selection.sameDestination(previous.destination, now.destination);
 	};
 	// A valid known scheme needs just one xcodebuild. List schemes only when
 	// choosing one or recovering after a rename in the project.
-	let scheme = previous.scheme;
+	let scheme = currentSelection(env).scheme;
 	const available = await compatibleDestinations(env, scheme, signal);
 	if (!valid()) return;
+	if (available && previous.destination) {
+		const unavailable = supports(available, previous.destination) ? undefined : { scheme, destination: previous.destination };
+		if (unavailable || remembered(env, 'unavailable')) {
+			await saveChoices(env, { unavailable });
+			if (!valid()) return;
+			selectionChanged(env);
+		}
+	}
 	if (!available) {
 		const info = await listContainer(env, signal);
 		if (!valid()) return;
@@ -343,17 +441,17 @@ async function selectDestination(env, delegate, chooseScheme, signal) {
 	if (!picked || !valid()) return;
 	const { icon, ...destination } = picked;
 	if (scheme !== previous.scheme && chooseScheme) {
-		if (!await chooseScheme(scheme, valid) || !current()) return;
+		if (!await applyChoice(env, chooseScheme, scheme, valid) || !current()) return;
 	}
 	if (selection.isMac(destination)) {
 		await rememberMac(env, scheme, destination);
-	} else if (await delegate(destination, scheme === previous.scheme ? valid : current) && current()) {
+	} else if (await applyChoice(env, delegate, destination, scheme === previous.scheme ? valid : current) && current()) {
 		await rememberDevice(env, scheme, destination, icon);
 	}
 }
 
 // Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
-function currentSelection(env, container = { schemes: [], configurations: [] }, overrides) {
+function rawSelection(env, container = { schemes: [], configurations: [] }, overrides) {
 	const saved = { scheme: remembered(env, 'scheme'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
 	const chosen = selection.pick({ settings, remembered: saved, container });
@@ -365,12 +463,30 @@ function currentSelection(env, container = { schemes: [], configurations: [] }, 
 			(launch?.path === env.container?.path && launch?.scheme === chosen.scheme && launch.configuration);
 		if (configuration && (!container.configurations.length || container.configurations.includes(configuration))) chosen.configuration = configuration;
 	}
-	const mac = !overrides?.destination && selectedMac(env, chosen.scheme);
+	const mac = !overrides?.destination && macChoice(env, chosen.scheme);
 	if (mac) {
 		chosen.destination = mac;
 		chosen.missing = chosen.missing.filter(name => name !== 'destination');
 	}
 	return chosen;
+}
+
+function currentSelection(env, container, overrides) {
+	const chosen = rawSelection(env, container, overrides);
+	const missing = env.missingScheme;
+	if (missing && missing.path === env.container?.path && missing.name === (settingsSelection(overrides).scheme || remembered(env, 'scheme'))) {
+		return { ...chosen, scheme: undefined, destination: undefined, missing: ['scheme', 'destination'] };
+	}
+	const rejected = env.checkingDestination?.current() ? env.checkingDestination : remembered(env, 'unavailable');
+	if (!overrides?.destination && rejected && rejected.scheme === chosen.scheme && selection.sameDestination(rejected.destination, chosen.destination)) {
+		chosen.destination = undefined;
+		chosen.missing.push('destination');
+	}
+	return chosen;
+}
+
+function needsSelection(env) {
+	return currentSelection(env).missing.length > rawSelection(env).missing.length;
 }
 
 async function loadLaunchConfiguration(env, scheme, current) {
@@ -388,6 +504,8 @@ async function loadLaunchConfiguration(env, scheme, current) {
  */
 async function resolveSelection(env, { ask, overrides, signal, allowGeneric = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
 	const current = stillCurrent(env, signal);
+	if (!current()) return;
+	if (env.checkingDestination) await env.checkingDestination.done;
 	if (!current()) return;
 	const info = await listContainer(env, signal);
 	if (!current()) return;
@@ -414,15 +532,8 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 		if (!scheme || !current() || choose().scheme) return;
 		const { configuration } = currentSelection(env, info, { ...overrides, scheme });
 		if (!acceptChoice({ scheme, configuration })) return;
-		if (share) {
-			const valid = () => current() && !choose().scheme;
-			if (!await require('./commands').applyScheme(scheme, valid) || !current()) return;
-			const selected = choose().scheme;
-			if (selected && selected !== scheme) return;
-		}
-		await saveChoices(env, { scheme });
-		if (!current()) return;
-		selectionChanged(env);
+		const valid = () => current() && !choose().scheme;
+		if (!await changeScheme(env, scheme, share && require('./commands').applyScheme, valid, current, signal)) return;
 		chosen = choose();
 		if (chosen.scheme !== scheme) return;
 	}
@@ -445,7 +556,7 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 					const now = choose();
 					return current() && now.scheme === chosen.scheme && now.configuration === chosen.configuration && !now.destination;
 				};
-				if (!await require('./commands').applyDestination(destination, valid) || !current()) return;
+				if (!await applyChoice(env, require('./commands').applyDestination, destination, valid) || !current()) return;
 				const now = choose();
 				if (now.scheme !== chosen.scheme || now.configuration !== chosen.configuration
 					|| now.destination && !selection.sameDestination(now.destination, destination)) return;
@@ -465,4 +576,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };

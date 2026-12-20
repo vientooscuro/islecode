@@ -560,3 +560,89 @@ test('launch overrides and a superseded choice never rewrite the shared selectio
 	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual([]);
 	expect(saved.size).toBe(0);
 });
+
+test('a scheme change checks the previous device once and clears an incompatible selection without editing settings', async () => {
+	const phone = { type: 'iOSSimulator', id: 'Sim', name: 'Lab Sim' };
+	state.config['sweetpad.build.destination'] = phone;
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	let checked = 0;
+	exec.capture = async (_: string, args: string[]) => {
+		if (args.includes('-list')) return list('GroupsApp', 'GroupsKit');
+		if (args.includes('-showdestinations')) {
+			checked++;
+			return ok(' { platform:macOS, arch:arm64, id:local, name:My Mac }');
+		}
+		throw new Error('Unexpected discovery');
+	};
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'GroupsKit');
+	await command.chooseScheme(env);
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsKit', destination: 'Choose Destination' });
+	expect(ui.needsSelection(env)).toBe(true);
+	ui.refreshToolbar(env);
+	expect((await ui.resolveSelection(env, { ask: false, allowGeneric: true })).missing).toEqual(['destination']);
+	expect(checked).toBe(1);
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'My Mac');
+	await command.chooseDestination(env);
+	expect(ui.needsSelection(env)).toBe(false);
+	expect(ui.currentSelection(env).destination.type).toBe('macOS');
+	expect(state.config['sweetpad.build.destination']).toBe(phone);
+});
+
+test('a vanished scheme cannot silently redirect a build to the only remaining scheme', async () => {
+	saved.set('rscode.xcode.scheme', 'Removed');
+	saved.set('rscode.xcode.destination', { type: 'iOSSimulator', id: 'Old' });
+	exec.capture = async () => list('GroupsApp');
+	ui.refreshToolbar(env);
+	expect((await ui.resolveSelection(env, { ask: false })).missing).toContain('scheme');
+	expect(ui.needsSelection(env)).toBe(true);
+	expect(toolbar()).toMatchObject({ scheme: 'Choose Scheme', destination: 'Choose Destination' });
+	await ui.syncBuildSelection(env, { scheme: undefined, schemes: ['GroupsApp'] });
+	expect(await ui.resolveSelection(env, { ask: true })).toBeUndefined();
+	expect(picks[0]?.kind).toBe('scheme');
+});
+
+test('a missing device is retired on explicit refresh but compatible external scheme changes keep the device', async () => {
+	const calls = destinations();
+	const destination = { type: 'iOSSimulator', id: 'Sim', name: 'Lab Sim' };
+	await ui.syncBuildSelection(env, { scheme: 'GroupsApp', destination });
+	expect(calls).toEqual([]);
+	await ui.syncBuildSelection(env, { scheme: 'GroupsKit', explicit: true });
+	expect(calls).toHaveLength(1);
+	expect(ui.currentSelection(env).destination.id).toBe('Sim');
+	await ui.syncBuildSelection(env, { destination: { ...destination, id: 'Old' } });
+	await command.chooseDestination(env);
+	expect(ui.needsSelection(env)).toBe(true);
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsKit', destination: 'Choose Destination' });
+	expect((await ui.resolveSelection(env, { ask: false })).destination).toBeUndefined();
+});
+
+test('a pinned scheme switch validates the current device once and ignores a late response after a workspace switch', async () => {
+	let changed: any;
+	const subscribe = vscode.workspace.onDidChangeConfiguration;
+	vscode.workspace.onDidChangeConfiguration = ((fn: Function) => { changed = fn; return { dispose() {} }; }) as any;
+	try {
+		const calls = destinations();
+		state.config['sweetpad.build.scheme'] = 'GroupsApp';
+		state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'Old' };
+		ui.watchDestination(env);
+		state.config['sweetpad.build.scheme'] = 'GroupsKit';
+		const event = { affectsConfiguration: () => true };
+		await changed(event);
+		expect(ui.needsSelection(env)).toBe(true);
+		expect(calls).toHaveLength(1);
+		state.config['sweetpad.build.configuration'] = 'Release';
+		await changed(event);
+		expect(calls).toHaveLength(1);
+		const pending = Promise.withResolvers<any>();
+		exec.capture = async () => pending.promise;
+		state.config['sweetpad.build.scheme'] = 'GroupsApp';
+		const active = changed(event);
+		env.container = { ...env.container, path: work.dir + '/Other.xcodeproj' };
+		pending.resolve(ok(' { platform:macOS, arch:arm64, id:local, name:My Mac }'));
+		await active;
+		expect(saved.get('rscode.xcode.selectionContainer')).toBe(work.xcodeproj);
+		expect(ui.needsSelection(env)).toBe(false);
+	} finally {
+		vscode.workspace.onDidChangeConfiguration = subscribe;
+	}
+});
