@@ -9,7 +9,8 @@ const { absolutePath, projectPath } = require('./safe');
 
 const MAX_STEPS = 2000;
 const MAX_ISSUES = 500;
-const PRIVATE = /(?:authorization|bearer|password|passwd|passphrase|credential|cookie|(?:private|api|access)[ _-]?key|authenticationkey|(?:token|secret|udid)\b\s*[:= ]\s*\S|(?:https?|ssh|git|file):\/\/|[\w.+-]+@[\w.-]+|(?:^|\s)[\w-]+\s*=\s*\S|[a-z0-9+_-]{32,})/i;
+const PRIVATE = /(?:authorization|bearer|password|passwd|passphrase|credential|cookie|(?:private|api|access)[ _-]?key|authenticationkey|(?:token|secret|udid)\b\s*[:= ]\s*\S|(?:https?|ssh|git|file):\/\/|[\w.+-]+@[\w.-]+|(?:^|\s)[\w-]+\s*=\s*\S|(?:^|\s)--?[a-z][\w-]*\s+\S|[a-z0-9+_-]{32,})/i;
+const TARGET = / \(in target '([^']+)' from project '([^']+)'\)$/;
 const DEVICE = /\b(?:[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})|[0-9a-f]{40})\b/gi;
 
 function text(value, limit = 384) {
@@ -129,10 +130,13 @@ function createLog({ roots, cwd, project }) {
 	}
 	function addIssue(issue) {
 		if (!['error', 'warning'].includes(issue?.severity)) return;
-		const message = text(issue.message);
+		if (typeof issue.message !== 'string') return;
+		const suffix = TARGET.exec(issue.message);
+		const message = text(suffix ? issue.message.slice(0, suffix.index) : issue.message);
 		if (!message) return;
 		const source = sourceAt(roots, issue.file, issue.line, issue.column);
-		const group = issue.target ? { project: text(issue.project, 96) || project, target: text(issue.target, 96) } : current;
+		const target = text(issue.target ?? suffix?.[1], 96);
+		const group = target ? { project: text(issue.project ?? suffix?.[2], 96) || project, target } : current;
 		const value = { project, ...group, severity: issue.severity, message, source };
 		const key = issueKey(value);
 		if (issues.has(key)) return;
@@ -147,7 +151,7 @@ function createLog({ roots, cwd, project }) {
 		if (typeof raw !== 'string' || !raw) return;
 		const line = stripVTControlCharacters(raw.slice(0, 8192)).trim().replace(/^▸\s*/, '');
 		const heading = /^=== BUILD TARGET (.+?) OF PROJECT (.+?) WITH CONFIGURATION /.exec(line);
-		const suffix = / \(in target '([^']+)' from project '([^']+)'\)$/.exec(line);
+		const suffix = TARGET.exec(line);
 		const target = heading ?? suffix;
 		if (target) current = { target: text(target[1], 96), project: text(target[2], 96) };
 		if (heading) return add({ text: 'Build Target' });

@@ -40,6 +40,7 @@ test('messages omit home paths, device identifiers, injected controls and sensit
 		async ({ onStderr }: any) => {
 			onStderr('/w/Foo.swift:1:2: warning: HOME=/Users/example/private');
 			onStderr('error: Authorization: Bearer hidden');
+			onStderr('error: running xcodebuild -scheme hidden -destination hidden');
 			onStderr('error: found /Users/Some Name/private/file');
 			onStderr('error: failed at https://example.invalid/path?token=hidden');
 			onStderr(`error: ${device} missing\u202e`);
@@ -47,7 +48,7 @@ test('messages omit home paths, device identifiers, injected controls and sensit
 			return result;
 		});
 	expect(returned).toBe(result);
-	expect(output).toHaveLength(6);
+	expect(output).toHaveLength(7);
 	const [entry] = runs.entries;
 	expect(entry.info).toMatchObject({ status: 'failed', project: 'App', configuration: 'Debug' });
 	expect(entry.log.sources.size).toBe(1);
@@ -86,7 +87,8 @@ test('SweetPad events deduplicate structured diagnostics and ignore stale callba
 	const runs = history();
 	const session = runs.start({ action: 'run', scheme: 'App' });
 	session.line('[App] Compiling Main.swift');
-	session.line('/w/Main.swift:2:9: error: missing');
+	session.line("/w/Main.swift:2:9: error: missing (in target 'App' from project 'App')");
+	session.diagnostic({ file: '/w/Main.swift', line: 2, column: 9, severity: 'error', message: "missing (in target 'App' from project 'App')" });
 	session.diagnostic({ file: '/w/Main.swift', line: 2, column: 9, severity: 'error', message: 'missing' });
 	session.finish({ code: 1 });
 	session.line('error: stale');
