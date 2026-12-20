@@ -116,3 +116,40 @@ test('the canvas can read a keyed title, a plain string and the active fragment 
 	expect(textRuns(state, button, 'title')![1].text).toBe('Two & More');
 	expect(textValue(state, button, 'text')).toBeUndefined();
 });
+
+test('IB system fonts, kern, baseline, text decorations and paragraph attributes remain editable', () => {
+	const source = rich('<fragment content="Intro"><attributes><font key="NSFont" metaFont="system" size="17"/><real key="NSKern" value="0.75"/><paragraphStyle key="NSParagraphStyle" alignment="left" lineBreakMode="wordWrapping" baseWritingDirection="natural" future="keep"/></attributes></fragment>');
+	expect(textRuns(entry(source).el, source)![0].font).toEqual({ kind: 'system', size: 17 });
+	expect(value(source, 'textRun0FontName')).toBe('.AppleSystemUIFont');
+	expect(value(source, 'textRun0Kern')).toBe(0.75);
+	const replaced = edit(source, 'textRun0FontName', 'HelveticaNeue-Bold');
+	expect(replaced).not.toContain('metaFont=');
+	let text = edit(replaced, 'textRun0Alignment', 'right');
+	text = edit(text, 'textRun0Kern', 2);
+	text = edit(text, 'textRun0BaselineOffset', -3);
+	text = edit(text, 'textRun0Underline', true);
+	text = edit(text, 'textRun0Strikethrough', true);
+	text = edit(text, 'textRun0LineSpacing', 8);
+	text = edit(text, 'textRun0MinimumLineHeight', 14);
+	expect(value(text, 'textRun0BaselineOffset')).toBe(-3);
+	expect(value(text, 'textRun0Underline')).toBe(true);
+	expect(value(edit(text, 'textRun0Underline', false), 'textRun0Underline')).toBe(false);
+	expect(value(text, 'textRun0LineSpacing')).toBe(8);
+	expect(text.match(/<paragraphStyle /g)).toHaveLength(1);
+	expect(text).toContain('future="keep"');
+	expect(() => edit(text, 'textRun0MaximumLineHeight', 10)).toThrow();
+	expect(() => edit(text, 'textRun0LineBreakMode', 'unknown')).toThrow();
+	expect(() => edit(text, 'textRun0LineSpacing', -1)).toThrow();
+});
+
+test('a formatted label uses its runs, creates absent attributes and cannot make an attributed placeholder', () => {
+	const label = fixture('<label id="test"><fontDescription key="fontDescription" type="system" pointSize="12"/><attributedString key="attributedText"><fragment content="A"/></attributedString></label>');
+	expect(() => edit(label, 'font', { kind: 'system', size: 22 })).toThrow();
+	const created = edit(label, 'textRun0Alignment', 'center');
+	expect(created).toContain('usesAttributedText="YES"');
+	expect(value(created, 'textRun0Alignment')).toBe('center');
+	expect(value(created, 'textRun0LineBreakMode')).toBe('wordWrapping');
+	const input = fixture('<textField id="test" placeholder="Name"/>');
+	expect(() => edit(input, 'placeholderFormat', 'attributed')).toThrow();
+	expect(value(edit(input, 'textFormat', 'attributed'), 'placeholder')).toBe('Name');
+});

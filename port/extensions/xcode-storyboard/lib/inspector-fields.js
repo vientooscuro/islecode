@@ -220,9 +220,9 @@ function fieldsOf(tag, doc, entry) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length) sections[index] = { ...section, fields };
 	}
-	sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
+		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 		const actual = additionalFields(doc, entry, declared);
 		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });
 	}

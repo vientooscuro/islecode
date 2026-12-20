@@ -5,7 +5,19 @@ const xml = require('./xml');
 const { attr, elements, child, childrenNamed } = xml;
 const MAX_RUNS = 256;
 const TEXT_KEYS = { text: 'attributedText', title: 'attributedTitle', subtitle: 'attributedSubtitle', placeholder: 'attributedPlaceholder' };
-const SUPPORTED = { label: ['text'], textField: ['text', 'placeholder'], textView: ['text'], state: ['title'], buttonConfiguration: ['title', 'subtitle'], refreshControl: ['title'] };
+const SUPPORTED = { label: ['text'], textField: ['text'], textView: ['text'], state: ['title'], buttonConfiguration: ['title', 'subtitle'], refreshControl: ['title'] };
+const RUN_PROPERTIES = {
+	NSKern: 'Kern', NSBaselineOffset: 'Baseline Offset', NSUnderline: 'Underline', NSStrikethrough: 'Strikethrough',
+};
+const PARAGRAPH = {
+	alignment: ['natural', 'left', 'center', 'right', 'justified'],
+	lineBreakMode: ['wordWrapping', 'charWrapping', 'clipping', 'truncatingHead', 'truncatingTail', 'truncatingMiddle'],
+	baseWritingDirection: ['natural', 'leftToRight', 'rightToLeft'],
+	lineSpacing: null, paragraphSpacing: null, paragraphSpacingBefore: null, firstLineHeadIndent: null, headIndent: null,
+	tailIndent: null, minimumLineHeight: null, maximumLineHeight: null, lineHeightMultiple: null,
+};
+const systemFont = '.AppleSystemUIFont';
+const fontName = node => attr(node, 'metaFont') === 'system' ? systemFont : attr(node, 'name');
 const keyed = (el, key) => el?.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
 const hasReference = el => el.attrs.some(a => ['id', 'ref', 'reference', 'target', 'destination', 'source'].includes(a.n));
 const leaves = el => childrenNamed(el, 'fragment');
@@ -46,13 +58,25 @@ function textRuns(el, source, key = 'text', readColor) {
 		const font = keyed(attrs, 'NSFont');
 		const color = keyed(attrs, 'NSColor');
 		if (font?.name === 'font' && !hasReference(font)) {
-			const name = attr(font, 'name');
+			const name = fontName(font);
 			const size = Number(attr(font, 'size'));
 			if (name && size > 0 && size <= 1000) {
-				result.font = name === '.AppleSystemUIFont' ? { kind: 'system', size } : { kind: 'custom', name, size };
+				result.font = name === systemFont ? { kind: 'system', size } : { kind: 'custom', name, size };
 			}
 		}
 		if (color?.name === 'color' && !hasReference(color)) result.color = readColor(color);
+		const background = keyed(attrs, 'NSBackgroundColor');
+		if (background?.name === 'color' && !hasReference(background)) result.background = readColor(background);
+		for (const name of Object.keys(RUN_PROPERTIES)) {
+			const prop = keyed(attrs, name);
+			if (!prop || hasReference(prop)) continue;
+			const v = Number(attr(prop, 'value'));
+			if (!Number.isFinite(v)) continue;
+			if (name === 'NSUnderline') result.underline = v !== 0;
+			if (name === 'NSStrikethrough') result.strikethrough = v !== 0;
+			if (name === 'NSKern') result.kern = v;
+			if (name === 'NSBaselineOffset') result.baselineOffset = v;
+		}
 		return result;
 	});
 }
@@ -67,11 +91,12 @@ const valid = (holder, key, node) => !hasReference(node) && attr(holder, key) ==
 	elements(holder).filter(kid => attr(kid, 'key') === TEXT_KEYS[key]).length === 1 &&
 	elements(node).every(run => run.name === 'fragment' && !hasReference(run) && safeText(run, 'content') && childrenNamed(run, 'attributes').length <= 1);
 
-function runSection(run, index, field, section) {
+function runSections(run, index, field, section) {
 	const id = field.id + 'Run' + index;
 	const attrs = child(run, 'attributes');
 	const add = (name, label, type, extra) => ({ id: id + name, label, type, run, source: run, ...extra });
 	const fields = [add('Text', 'Text', 'text', { attr: 'content' })];
+	const paragraph = [];
 	if (!attrs || !hasReference(attrs)) {
 		fields.push(
 			add('FontName', 'Font Name', 'string', { key: 'NSFont', attr: 'name' }),
@@ -79,14 +104,28 @@ function runSection(run, index, field, section) {
 			add('Color', 'Color', 'color', { key: 'NSColor' }),
 			add('Background', 'Background', 'color', { key: 'NSBackgroundColor' }),
 		);
+		for (const [key, label] of Object.entries(RUN_PROPERTIES)) {
+			const numeric = key === 'NSKern' || key === 'NSBaselineOffset';
+			fields.push(add(key.slice(2), label, numeric ? 'number' : 'bool', { key, attr: 'value', tag: numeric ? 'real' : 'integer', def: numeric ? 0 : false }));
+		}
+		for (const [attr, values] of Object.entries(PARAGRAPH)) {
+			const name = attr[0].toUpperCase() + attr.slice(1);
+			const label = name.replace(/([a-z])([A-Z])/g, '$1 $2');
+			const extra = values ? { values, def: values[0] } : { min: attr === 'tailIndent' ? undefined : 0, def: 0 };
+			paragraph.push(add(name, label, values ? 'enum' : 'number', { attr, key: 'NSParagraphStyle', tag: 'paragraphStyle', ...extra }));
+		}
 	}
 	fields.push(add('Split', 'Split After Character', 'int', { split: true, min: 1 }));
-	return { section: section + ' · ' + field.label + ' ' + (index + 1), fields };
+	const name = section + ' · ' + field.label + ' ' + (index + 1);
+	const groups = [{ section: name, fields }];
+	if (paragraph.length) groups.push({ section: name + ' · Paragraph', fields: paragraph });
+	return groups;
 }
 
 function textSections(el, section, holderOf) {
 	const fields = [];
 	const runs = [];
+	const formatted = new Set();
 	for (const field of section.fields) {
 		const key = field.attr ?? field.childText;
 		if (!Object.hasOwn(TEXT_KEYS, key) || !['text', 'string'].includes(field.type)) {
@@ -96,7 +135,7 @@ function textSections(el, section, holderOf) {
 		const holder = holderOf(el, field);
 		const tag = holder?.name ?? (field.state ? 'state' : field.under === 'configuration' ? 'buttonConfiguration' : undefined);
 		const node = richNode(holder, key);
-		if (!node && (!Object.hasOwn(SUPPORTED, tag) || !SUPPORTED[tag].includes(key))) {
+		if (!Object.hasOwn(SUPPORTED, tag) || !SUPPORTED[tag].includes(key)) {
 			fields.push(field);
 			continue;
 		}
@@ -105,10 +144,17 @@ function textSections(el, section, holderOf) {
 		fields.push(node || only ? { ...base, type: 'text' } : field);
 		if (!only) fields.push({ ...base, id: field.id + 'Format', label: field.label + ' Format', type: 'enum', values: ['plain', 'attributed'], format: true });
 		if (node && valid(holder, key, node)) {
-			for (const [index, run] of leaves(node).slice(0, MAX_RUNS).entries()) runs.push(runSection(run, index, field, section.section));
+			if (key === 'text') formatted.add(holder);
+			for (const [index, run] of leaves(node).slice(0, MAX_RUNS).entries()) runs.push(...runSections(run, index, field, section.section));
 		}
 	}
-	return runs.length || fields.length !== section.fields.length || fields.some((f, i) => f !== section.fields[i]) ? [{ ...section, fields }, ...runs] : [section];
+	if (fields.length === section.fields.length && fields.every((f, i) => f === section.fields[i])) return [section];
+	// IB drops the plain font and color when writing a label or text input in attributed mode.
+	const visible = formatted.size ? fields.filter(field => {
+		if (field.fontWeight) return !formatted.has(field.source.parent);
+		return !['fontDescription', 'textColor'].includes(field.key) || !formatted.has(holderOf(el, field));
+	}) : fields;
+	return [{ ...section, fields: visible }, ...runs];
 }
 
 function readTextField(doc, holder, field, readColor) {
@@ -118,8 +164,11 @@ function readTextField(doc, holder, field, readColor) {
 	if (field.attr === 'content') return stringValue(field.run, doc.text, 'content') ?? '';
 	const property = keyed(child(field.run, 'attributes'), field.key);
 	if (field.type === 'color') return readColor(property);
+	if (field.key === 'NSFont' && field.attr === 'name') return property && fontName(property);
 	const raw = property && attr(property, field.attr);
-	if (field.type === 'number') return raw !== undefined && Number.isFinite(Number(raw)) ? Number(raw) : undefined;
+	if (raw === undefined) return field.def;
+	if (field.type === 'number') return Number.isFinite(Number(raw)) ? Number(raw) : undefined;
+	if (field.type === 'bool') return Number(raw) !== 0;
 	return raw;
 }
 
@@ -157,7 +206,8 @@ function editRuns(doc, node, value, editString) {
 function canFlatten(node) {
 	const names = {
 		attributedString: ['key'], fragment: ['content'], attributes: [], string: ['key'],
-		font: ['key', 'name', 'size'], color: ['key', 'red', 'green', 'blue', 'white', 'alpha', 'colorSpace', 'customColorSpace', 'systemColor', 'name'],
+		font: ['key', 'name', 'metaFont', 'size'], color: ['key', 'red', 'green', 'blue', 'white', 'alpha', 'colorSpace', 'customColorSpace', 'systemColor', 'name'],
+		real: ['key', 'value'], integer: ['key', 'value'], paragraphStyle: ['key', ...Object.keys(PARAGRAPH)],
 	};
 	const stack = [node];
 	while (stack.length) {
@@ -167,6 +217,8 @@ function canFlatten(node) {
 		if (item.name === 'font' && key !== 'NSFont') return false;
 		if (item.name === 'color' && !['NSColor', 'NSBackgroundColor'].includes(key)) return false;
 		if (item.name === 'string' && key !== 'content') return false;
+		if (item.name === 'paragraphStyle' && key !== 'NSParagraphStyle') return false;
+		if (['real', 'integer'].includes(item.name) && !Object.hasOwn(RUN_PROPERTIES, key)) return false;
 		for (const kid of item.kids) {
 			if (kid.t === 'e') stack.push(kid);
 			else if (kid.t !== 't') return false;
@@ -199,22 +251,42 @@ function editRun(doc, field, value, ops) {
 		const { spec, edits } = ops.propertyElement(doc, field, value);
 		return [...edits, ...(attrs ? ops.setKeyed(doc, attrs, key, spec) : spec ? insert(spec) : [])];
 	}
+	if (field.tag) {
+		if (property && (property.name !== field.tag || elements(property).length)) throw new Error('The run property has an unsupported representation.');
+		const next = field.type === 'bool' ? (value === 'YES' ? '1' : '0') : value || field.def;
+		if (key === 'NSParagraphStyle' && ['minimumLineHeight', 'maximumLineHeight'].includes(field.attr)) {
+			const height = name => Number(field.attr === name ? next : property && attr(property, name));
+			const max = height('maximumLineHeight');
+			if (max > 0 && height('minimumLineHeight') > max) throw new Error('Minimum line height cannot exceed maximum line height.');
+		}
+		if (property) return xml.setAttr(doc.xml, property, field.attr, next);
+		const values = key === 'NSParagraphStyle' ? { alignment: 'natural', lineBreakMode: 'wordWrapping', baseWritingDirection: 'natural' } : {};
+		values[field.attr] = next;
+		return insert({ name: field.tag, attrs: [['key', key], ...Object.entries(values)] });
+	}
 	if (field.attr === 'name' && !/^[A-Za-z0-9._-]{1,100}$/.test(value)) throw new Error('Enter a PostScript font name.');
 	if (property) {
 		if (property.name !== 'font' || elements(property).length) throw new Error('The font contains another object.');
-		return xml.setAttr(doc.xml, property, field.attr, value);
+		const edits = xml.setAttr(doc.xml, property, field.attr, value);
+		if (field.attr === 'name') edits.push(...xml.removeAttr(doc.xml, property, 'metaFont'));
+		return edits;
 	}
-	return insert({ name: 'font', attrs: [['key', key], ['size', field.attr === 'size' ? value : '17'], ['name', field.attr === 'name' ? value : '.AppleSystemUIFont']] });
+	return insert({ name: 'font', attrs: [['key', key], ['size', field.attr === 'size' ? value : '17'], ['name', field.attr === 'name' ? value : systemFont]] });
 }
 
 function editTextField(doc, el, holder, field, value, ops) {
-	if (field.run) return editRun(doc, field, value, ops);
+	if (field.run) {
+		const owner = field.run.parent.parent;
+		const active = flag(owner, 'text') ? xml.setAttr(doc.xml, owner, 'usesAttributedText', 'YES') : [];
+		return [...active, ...editRun(doc, field, value, ops)];
+	}
 	const { rich: node, textKey: key } = field;
 	if (node && !valid(holder, key, node)) throw new Error('The attributed string is ambiguous or contains an unsupported object.');
 	const fragment = content => ({ name: 'fragment', attrs: [['content', content]] });
 	if (node && !field.format) {
-		if (!leaves(node).length) return ops.addChild(doc, node, fragment(value));
-		return editRuns(doc, node, value, ops.editString);
+		const active = flag(holder, key) ? xml.setAttr(doc.xml, holder, 'usesAttributedText', 'YES') : [];
+		const edits = leaves(node).length ? editRuns(doc, node, value, ops.editString) : ops.addChild(doc, node, fragment(value));
+		return [...active, ...edits];
 	}
 	if (field.format && value !== 'attributed') {
 		if (!node) return [];

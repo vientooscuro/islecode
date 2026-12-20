@@ -164,10 +164,19 @@ test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independ
 			text: 'Hello World', textFormat: 'attributed', textRun0Text: 'Hello ', textRun1Text: 'World',
 			textRun0FontName: 'HelveticaNeue-Bold', textRun0FontSize: 19, textRun1FontName: 'HelveticaNeue', textRun1FontSize: 16,
 			textRun1Color: { kind: 'rgb', r: 0.25, g: 0.5, b: 1, a: 1, space: 'sRGB' },
+			textRun1Kern: 1.5, textRun1BaselineOffset: 3, textRun1Underline: true, textRun1Strikethrough: true,
+			textRun1Alignment: 'center', textRun1LineBreakMode: 'truncatingTail', textRun1BaseWritingDirection: 'leftToRight',
+			textRun1LineSpacing: 2, textRun1ParagraphSpacing: 3, textRun1ParagraphSpacingBefore: 4,
+			textRun1FirstLineHeadIndent: 4, textRun1HeadIndent: 1, textRun1TailIndent: -1,
+			textRun1MinimumLineHeight: 10, textRun1MaximumLineHeight: 30, textRun1LineHeightMultiple: 1.25,
 		},
-		[input]: { textFormat: 'attributed', text: 'User Name', textRun0FontName: 'HelveticaNeue', textRun0FontSize: 17 },
+		[input]: { textFormat: 'attributed', text: 'User Name', textRun0FontName: '.AppleSystemUIFont', textRun0FontSize: 17 },
 		[body]: { textFormat: 'attributed', text: 'A\nB', textRun0FontName: 'HelveticaNeue', textRun0FontSize: 15 },
-		[button]: { titleFormat: 'attributed', title: 'Button', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 16 },
+		[button]: {
+			titleFormat: 'attributed', title: 'Button', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 16,
+			configurationTitle: 'Primary', configurationTitleFormat: 'attributed', configurationTitleRun0FontSize: 18,
+			configurationSubtitle: 'Secondary', configurationSubtitleFormat: 'attributed', configurationSubtitleRun0FontSize: 13,
+		},
 		[refresh]: { title: 'Reload', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 14 },
 	});
 }, 30000);
