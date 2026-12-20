@@ -6,7 +6,7 @@ import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
-import { addObject } from '../lib/structure.js';
+import { addObject, addScene } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
 import { applyEdits } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
@@ -135,6 +135,41 @@ test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separ
 			configurationImage: 'heart', configurationImageSource: 'system', configurationImageSymbolScale: 'medium',
 			disabledImage: 'lock.fill', disabledImageSource: 'system', disabledImageSymbolScale: 'small',
 		},
+	});
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens bar appearances, collection selection and table index colors', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = (tag: string) => {
+		const added = addObject(openDocument(text), 'Hvw-01-abc', tag);
+		text = applyEdits(text, added.edits);
+		return added.id;
+	};
+	const toolbar = add('toolbar');
+	const item = openDocument(text).objects.get(toolbar).children[0].id;
+	const tabs = add('tabBar');
+	const controller = addScene(openDocument(text), 'collectionViewController');
+	text = applyEdits(text, controller.edits);
+	const color = { kind: 'rgb', r: 0.25, g: 0.5, b: 1, a: 1, space: 'sRGB' };
+	await roundTrip('storyboard', text, {
+		'Nbr-01-xyz': {
+			standardAppearanceBackgroundColor: color, standardAppearanceShadowImage: 'Divider',
+			scrollEdgeAppearanceBackgroundImage: 'hero', compactAppearanceShadowColor: color,
+			compactScrollEdgeAppearanceBackgroundImage: 'heart', compactScrollEdgeAppearanceBackgroundImageSource: 'system',
+			compactScrollEdgeAppearanceBackgroundImageSymbolScale: 'large',
+		},
+		[toolbar]: {
+			standardAppearanceShadowColor: color, scrollEdgeAppearanceShadowImage: 'Toolbar',
+			compactAppearanceBackgroundColor: color, compactScrollEdgeAppearanceBackgroundImage: 'Shadow',
+		},
+		[tabs]: {
+			backgroundImage: 'Tabs', shadowImage: 'Border', selectionIndicatorImage: 'star',
+			selectionIndicatorImageSource: 'system', selectedImageTintColor: color,
+			standardAppearanceBackgroundColor: color, scrollEdgeAppearanceShadowImage: 'Bottom',
+		},
+		[item]: { changesSelectionAsPrimaryAction: true, hidden: true },
+		[controller.id]: { clearsSelectionOnViewWillAppear: false },
+		'Tbl-01-jkl': { sectionIndexColor: color, sectionIndexBackgroundColor: color, sectionIndexTrackingBackgroundColor: color },
 	});
 }, 30000);
 

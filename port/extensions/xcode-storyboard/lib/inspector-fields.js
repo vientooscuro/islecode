@@ -29,9 +29,27 @@ const PARENT = { isElement: 'accessibilityConfiguration', traits: 'accessibility
 const KEYS = { webConfiguration: 'configuration', configurationBackground: 'background' };
 const propertyKey = key => KEYS[key] ?? key;
 const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === propertyKey(key) || attr(kid, 'key') === undefined));
+const hasReference = el => el.attrs.some(a => ['id', 'ref', 'reference', 'target', 'source', 'destination'].includes(a.n));
+
+// A missing suffix can be inserted. A different or ambiguous value at an existing key cannot.
+function pathParent(el, path) {
+	for (let index = 0; index < path.length; index++) {
+		const [tag, key] = path[index];
+		if (attr(el, key) !== undefined) return;
+		const matches = el.kids.filter(node => node.t === 'e' && attr(node, 'key') === key);
+		if (!matches.length) return { el, index };
+		el = matches[0];
+		if (matches.length !== 1 || el.name !== tag || hasReference(el)) return;
+	}
+	return { el, index: path.length };
+}
 
 function holderOf(el, field) {
 	el = field.source ?? el;
+	if (field.path) {
+		const parent = pathParent(el, field.path);
+		return parent?.index === field.path.length ? parent.el : undefined;
+	}
 	if (field.under) {
 		if (PARENT[field.under]) el = keyed(el, PARENT[field.under]);
 		if (field.under === 'blurEffect') el = child(el, 'vibrancyEffect') ?? el;
@@ -44,12 +62,13 @@ function holderOf(el, field) {
 }
 
 function detailFields(el, field) {
+	if (field.path && !pathParent(el, field.path)) return [];
 	if (field.type !== 'font' && field.type !== 'string') return [field];
 	const holder = holderOf(el, field);
 	if (field.type === 'string') return imageFields(holder, field);
 	if (!holder) return [field];
 	const source = byKey(holder, field.key);
-	if (!source || attr(source, 'id') !== undefined || xml.elements(source).length || attr(source, 'ref') !== undefined) return [field];
+	if (!source || hasReference(source) || xml.elements(source).length) return [field];
 	if (source.name === 'fontDescription' && ['system', 'boldSystem'].includes(attr(source, 'type')) && !attr(source, 'style') && !attr(source, 'name')) {
 		return [field, {
 			id: field.id + 'Weight', type: 'enum', label: field.label + ' Weight', values: FONT_WEIGHTS,
@@ -128,11 +147,12 @@ const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
 const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
-const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !['dataMode', 'usesAttributedText'].includes(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
+const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !['dataMode', 'usesAttributedText', 'modalInPopover'].includes(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
 // Only descend into property containers. Subviews, references, variations, runtime attributes and connections
 // have separate commands and must never become mutation targets of an extra field.
-const CONTAINERS = new Set([...Object.values(UNDER), 'state', 'imageReference', 'point', 'offsetWrapper', 'rect', 'real', 'integer', 'integerWrapper', 'double']);
+const CONTAINERS = new Set([...Object.values(UNDER), 'state', 'imageReference', 'point', 'offsetWrapper', 'rect', 'real', 'integer', 'integerWrapper', 'double',
+	'navigationBarAppearance', 'toolbarAppearance', 'tabBarAppearance', 'textAttributes']);
 const VALUES = new Set(['string', 'color', 'fontDescription', 'inset', 'directionalEdgeInsets']);
 function additionalFields(doc, entry, declared) {
 	const fields = [];
@@ -161,7 +181,7 @@ function additionalFields(doc, entry, declared) {
 		}
 		for (const node of source.kids) {
 			if (fields.length >= 512) return;
-			if (node.t !== 'e' || attr(node, 'id') !== undefined) continue;
+			if (node.t !== 'e' || hasReference(node)) continue;
 			const key = attr(node, 'key');
 			if (!key || counts.get(key) !== 1 || !forDisplay(doc, key, '')) continue;
 			const label = prefix + readable(key);
@@ -203,7 +223,8 @@ function fieldsOf(tag, doc, entry) {
 		const base = classOf(entry.kind === 'view' ? 'view' : 'viewController');
 		const present = field => {
 			const source = holderOf(entry.el, field);
-			return source && (field.attr ? attr(source, field.attr) !== undefined : !!byKey(source, field.key));
+			const key = field.key ?? field.childText;
+			return source && (field.attr ? attr(source, field.attr) !== undefined : key && byKey(source, key));
 		};
 		identity = base.identity.filter(present);
 		for (const section of base.sections) {
@@ -218,7 +239,7 @@ function fieldsOf(tag, doc, entry) {
 	if (entry.tag === 'tableViewCell') sections.splice(1, 0, ...cellSections(doc, entry));
 	for (const [index, section] of sections.entries()) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
-		if (fields.length !== section.fields.length) sections[index] = { ...section, fields };
+		if (fields.length !== section.fields.length || fields.some((field, i) => field !== section.fields[i])) sections[index] = { ...section, fields };
 	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
@@ -229,4 +250,4 @@ function fieldsOf(tag, doc, entry) {
 	return { identity, sections };
 }
 
-module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS };
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS };

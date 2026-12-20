@@ -6,12 +6,15 @@ const IMAGE_KEYS = new Map([
 	['imageView', ['image', 'highlightedImage']], ['state', ['image', 'backgroundImage']],
 	['buttonConfiguration', ['image']], ['backgroundConfiguration', ['image']], ['segment', ['image']],
 	['barButtonItem', ['image']], ['tabBarItem', ['image', 'selectedImage']], ['navigationBar', ['shadowImage']],
+	['tabBar', ['backgroundImage', 'selectionIndicatorImage', 'shadowImage']],
+	['navigationBarAppearance', ['backgroundImage', 'shadowImage']], ['toolbarAppearance', ['backgroundImage', 'shadowImage']],
+	['tabBarAppearance', ['backgroundImage', 'shadowImage']],
 	['textField', ['background', 'disabledBackground']], ['slider', ['minimumValueImage', 'maximumValueImage']],
 	['progressView', ['trackImage', 'progressImage']], ['searchBar', ['backgroundImage', 'scopeBarBackgroundImage']],
 ]);
 
 const imageField = field => field.attr && /(?:^image|Image|^background|^disabledBackground)$/.test(field.attr);
-const supported = (el, field) => IMAGE_KEYS.get(el?.name ?? (field.state ? 'state' : field.under === 'configuration' ? 'buttonConfiguration' :
+const supported = (el, field) => IMAGE_KEYS.get(el?.name ?? field.path?.at(-1)?.[0] ?? (field.state ? 'state' : field.under === 'configuration' ? 'buttonConfiguration' :
 	field.under === 'configurationBackground' ? 'backgroundConfiguration' : undefined))?.includes(field.attr);
 
 function reference(el, key) {

@@ -5,6 +5,7 @@
 //   attr: an XML attribute of the element             color / font: a child element with that key
 //   state: a `<state key=...>` of a button            text: a child `<string key=...>`
 //   under: the attribute lives on a child element with that key (textInputTraits, accessibility, ...)
+//   path: nested [element, key] pairs for containers that share keys but have class-specific tags
 
 const E = (...values) => values;
 const f = (id, label, type, extra = {}) => ({ id, label, type, ...extra });
@@ -136,6 +137,20 @@ const bar = [
 	bool('translucent', 'Translucent', { def: true }),
 	color('barTintColor', 'Bar Tint'),
 ];
+
+const appearances = tag => {
+	const modes = [['standardAppearance', 'Standard'], ['scrollEdgeAppearance', 'Scroll Edge']];
+	if (tag !== 'tabBar') modes.push(['compactAppearance', 'Compact'], ['compactScrollEdgeAppearance', 'Compact Scroll Edge']);
+	return modes.map(([key, name]) => {
+		const path = [[tag + 'Appearance', key]];
+		return { section: name + ' Appearance', fields: [
+			color(key + 'BackgroundColor', 'Background Color', 'backgroundColor', { path }),
+			str(key + 'BackgroundImage', 'Background Image', { path, attr: 'backgroundImage' }),
+			color(key + 'ShadowColor', 'Shadow Color', 'shadowColor', { path }),
+			str(key + 'ShadowImage', 'Shadow Image', { path, attr: 'shadowImage' }),
+		] };
+	});
+};
 
 const DETECTORS = { section: 'Data Detectors', fields: Object.entries({
 	phoneNumber: 'Phone Number', link: 'Link', address: 'Address', calendarEvent: 'Calendar Event',
@@ -357,6 +372,9 @@ const CLASSES = {
 			bool('allowsSelectionDuringEditing', 'Selection While Editing'),
 			bool('allowsMultipleSelectionDuringEditing', 'Multiple Selection While Editing'),
 			int('sectionIndexMinimumDisplayRowCount', 'Min Rows for Section Index', { min: 0 }),
+			color('sectionIndexColor', 'Section Index Color'),
+			color('sectionIndexBackgroundColor', 'Section Index Background'),
+			color('sectionIndexTrackingBackgroundColor', 'Section Index Tracking Background'),
 			color('separatorColor', 'Separator Color'),
 			num('estimatedSectionHeaderHeight', 'Estimated Header Height'),
 			num('estimatedSectionFooterHeight', 'Estimated Footer Height'),
@@ -465,14 +483,20 @@ const CLASSES = {
 		str('minimumDate', 'Minimum (ISO 8601)', { under: 'minimumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
 		str('maximumDate', 'Maximum (ISO 8601)', { under: 'maximumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
 	], ...CONTROL),
-	navigationBar: classInfo('Navigation Bar', 'UINavigationBar', [...bar, bool('largeTitles', 'Prefers Large Titles'), str('shadowImage', 'Shadow Image')]),
-	toolbar: classInfo('Toolbar', 'UIToolbar', bar),
+	navigationBar: classInfo('Navigation Bar', 'UINavigationBar', [
+		...bar, bool('largeTitles', 'Prefers Large Titles'), str('shadowImage', 'Shadow Image'),
+	], ...appearances('navigationBar')),
+	toolbar: classInfo('Toolbar', 'UIToolbar', bar, ...appearances('toolbar')),
 	tabBar: classInfo('Tab Bar', 'UITabBar', [
 		...bar,
+		str('backgroundImage', 'Background Image'),
+		str('selectionIndicatorImage', 'Selection Indicator Image'),
+		str('shadowImage', 'Shadow Image'),
+		color('selectedImageTintColor', 'Selected Image Tint'),
 		choice('itemPositioning', 'Positioning', E('automatic', 'fill', 'centered')),
 		num('itemWidth', 'Item Width', { min: 0 }),
 		num('itemSpacing', 'Item Spacing', { min: 0 }),
-	]),
+	], ...appearances('tabBar')),
 	searchBar: classInfo('Search Bar', 'UISearchBar', [
 		...bar,
 		choice('searchBarStyle', 'Style', E('default', 'prominent', 'minimal')),
@@ -540,7 +564,6 @@ const CLASSES = {
 			bool('hidesBottomBarWhenPushed', 'Hide Bottom Bar on Push'),
 			bool('extendedLayoutIncludesOpaqueBars', 'Extend Under Opaque Bars'),
 			bool('automaticallyAdjustsScrollViewInsets', 'Adjust Scroll View Insets'),
-			bool('modalInPopover', 'Modal in Popover'),
 			bool('wantsFullScreenLayout', 'Full-Screen Layout'),
 			...['Top', 'Bottom', 'Left', 'Right'].map(edge => bool('extend' + edge, 'Extend Under ' + edge, { attr: edge.toLowerCase(), under: 'edgesForExtendedLayout' })),
 		] },
@@ -570,7 +593,9 @@ const CLASSES = {
 			bool('presentsWithGesture', 'Present With Gesture', { def: true }),
 		] },
 	] },
-	collectionViewController: controller('Collection View Controller', 'UICollectionViewController'),
+	collectionViewController: controller('Collection View Controller', 'UICollectionViewController', [
+		bool('clearsSelectionOnViewWillAppear', 'Clear Selection on Appearance', { def: true }),
+	]),
 	pageViewController: controller('Page View Controller', 'UIPageViewController', [
 		choice('transitionStyle', 'Transition Style', E('pageCurl', 'scroll'), { def: 'pageCurl' }),
 		choice('navigationOrientation', 'Orientation', E('horizontal', 'vertical')),
@@ -641,6 +666,8 @@ const CLASSES = {
 			choice('style', 'Style', E('plain', 'done')),
 			int('tag', 'Tag', { def: 0 }),
 			num('width', 'Width', { min: 0, def: 0 }),
+			bool('changesSelectionAsPrimaryAction', 'Toggle Selection on Tap'),
+			bool('hidden', 'Hidden'),
 			color('tintColor', 'Tint'),
 			imageInsets,
 			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo', 'close')),
@@ -714,7 +741,7 @@ function varyingFields(tag) {
 		const fields = cls.sections.flatMap(section => section.fields);
 		const view = cls.sections.includes(VIEW[0]);
 		if (view) fields.push(...SIZE_FIELDS);
-		const supported = field => view ? VARYING.has(field.id) && !field.under && !field.state : cls.uikit === 'UIBarButtonItem' && field.id === 'tintColor';
+		const supported = field => view ? VARYING.has(field.id) && !field.under && !field.state && !field.path : cls.uikit === 'UIBarButtonItem' && field.id === 'tintColor';
 		VARYING_BY_CLASS.set(cls, fields.filter(supported));
 	}
 	return VARYING_BY_CLASS.get(cls);

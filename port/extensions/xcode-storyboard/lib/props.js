@@ -3,7 +3,7 @@
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
-const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS } = require('./inspector-fields');
+const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage } = require('./images');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -33,6 +33,17 @@ function findField(tag, id, doc, entry) {
 }
 
 function addHolder(doc, el, field, value, kids) {
+	if (field.path) {
+		const parent = pathParent(el, field.path);
+		if (!parent || parent.index === field.path.length) throw new Error('This property has an ambiguous representation.');
+		for (let i = field.path.length - 1; i >= parent.index; i--) {
+			const [name, key] = field.path[i];
+			const attrs = [['key', key]];
+			if (i === field.path.length - 1 && value !== undefined) attrs.push([field.attr, value]);
+			kids = [{ name, attrs, kids }];
+		}
+		return addChild(doc, parent.el, kids[0]);
+	}
 	const key = field.state ?? field.under;
 	const name = field.state ? 'state' : UNDER[key];
 	const attrs = [['key', propertyKey(key)]];

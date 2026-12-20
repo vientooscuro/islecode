@@ -20,6 +20,54 @@ const edit = (text: string, field: string, value: unknown, id = 'test') => {
 	return applyEdits(text, setField(doc, doc.objects.get(id), message.field, message.value));
 };
 
+test('bar appearances keep the standard, compact and scroll edge backgrounds independent', () => {
+	const shadow = { kind: 'system', name: 'systemRedColor' };
+	const bar = '<navigationBarAppearance key="standardAppearance" shadowImage="Keep" futureFlag="YES"><future key="style"/></navigationBarAppearance>';
+	let xml = fixture(`<navigationBar id="test">${bar}<connections/></navigationBar>`);
+	xml = edit(xml, 'scrollEdgeAppearanceShadowColor', shadow);
+	xml = edit(xml, 'compactAppearanceBackgroundImage', 'Nav');
+	xml = edit(xml, 'compactScrollEdgeAppearanceBackgroundImageSystemName', 'star.fill');
+	xml = edit(xml, 'compactScrollEdgeAppearanceBackgroundImageSymbolScale', 'large');
+	expect(xml).toContain(bar);
+	expect(value(xml, 'scrollEdgeAppearanceShadowColor')).toEqual(shadow);
+	expect(value(xml, 'standardAppearanceShadowImage')).toBe('Keep');
+	expect(value(xml, 'compactAppearanceBackgroundImageSource')).toBe('asset');
+	expect(value(xml, 'compactScrollEdgeAppearanceBackgroundImage')).toBe('star.fill');
+	expect(value(xml, 'compactScrollEdgeAppearanceBackgroundImageSource')).toBe('system');
+	expect(value(xml, 'compactScrollEdgeAppearanceBackgroundImageSymbolScale')).toBe('large');
+	expect(edit(xml, 'scrollEdgeAppearanceShadowColor', shadow)).toBe(xml);
+	xml = edit(xml, 'standardAppearanceBackgroundColor', shadow);
+	expect(xml).toContain('futureFlag="YES"');
+	expect(xml).toContain('<future key="style"/>');
+	expect(xml.match(/key="standardAppearance"/g)).toHaveLength(1);
+	expect(xml.lastIndexOf('</navigationBarAppearance>')).toBeLessThan(xml.indexOf('<connections/>'));
+});
+
+test('bar appearances reject references, other tags and ambiguous containers before writing', () => {
+	const base = '<toolbarAppearance key="compactAppearance"/>';
+	for (const inner of [base + base, '<toolbarAppearance key="compactAppearance" ref="a"/>', '<object key="compactAppearance"/>']) {
+		const xml = fixture(`<toolbar id="test">${inner}</toolbar>`);
+		expect(() => edit(xml, 'compactAppearanceShadowImage', 'New')).toThrow();
+	}
+	const tab = fixture('<tabBar id="test"/>');
+	expect(() => edit(tab, 'compactAppearanceShadowImage', 'New')).toThrow();
+	const xml = edit(edit(tab, 'selectionIndicatorImageSystemName', 'star'), 'standardAppearanceShadowImage', 'Shadow');
+	expect(value(xml, 'selectionIndicatorImage')).toBe('star');
+	expect(value(xml, 'standardAppearanceShadowImage')).toBe('Shadow');
+});
+
+test('table indexes and bar items use their own controls and collection selection defaults', () => {
+	const blue = { kind: 'system', name: 'systemBlueColor' };
+	const table = edit(story, 'sectionIndexTrackingBackgroundColor', blue, 'Tbl-01-jkl');
+	expect(value(table, 'sectionIndexTrackingBackgroundColor', 'Tbl-01-jkl')).toEqual(blue);
+	expect(value(table, 'sectionIndexColor', 'Tbl-01-jkl')).toEqual({ kind: 'default' });
+	const item = edit(fixture('<barButtonItem id="test"/>'), 'changesSelectionAsPrimaryAction', true);
+	expect(value(item, 'changesSelectionAsPrimaryAction')).toBe(true);
+	expect(value(item, 'hidden')).toBe(false);
+	expect(value(fixture('<collectionViewController id="test"/>'), 'clearsSelectionOnViewWillAppear')).toBe(true);
+	expect(() => edit(fixture('<viewController id="test"/>'), 'modalInPopover', true)).toThrow();
+});
+
 test('defaults and an unchanged value never rewrite a property or a keyed child', () => {
 	const text = fixture('<label id="test" alpha="1.000"><fontDescription key="fontDescription" type="system" pointSize="14.0" weight="semibold"/><color key="textColor" red="0.300" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="displayP3"/></label>');
 	expect(value(text, 'numberOfLines')).toBe(1);
