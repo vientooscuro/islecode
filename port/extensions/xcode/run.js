@@ -6,6 +6,7 @@ const { prepareSimulatorApp } = require('./lib/debug');
 const exec = require('./lib/exec');
 const { selectedScheme, withScheme } = require('./lib/run-scheme');
 const simctl = require('./lib/simctl');
+const simulatorUse = require('./lib/simulator-use');
 
 const simulatorRequired = 'Run with diagnostics needs an available iOS simulator. Choose one or turn off diagnostics.';
 
@@ -58,7 +59,7 @@ async function launch({ runner, container, selection, cwd, signal, options }) {
 	if (!result.aborted && result.code !== 0) throw new Error('The simulator run failed. See the Xcode output.');
 }
 
-async function runSelected(env, { cwd, container, scheme, initial, optionsFor, build }, signal) {
+async function runSelected(env, { cwd, container, scheme, initial, optionsFor, build, use }, signal) {
 	const runner = ui.runner(env, signal);
 	const selection = await choose({ container, context: env.context, root: cwd }, runner, signal);
 	if (!selection) return;
@@ -72,6 +73,8 @@ async function runSelected(env, { cwd, container, scheme, initial, optionsFor, b
 	}
 	simulators.add(udid);
 	try {
+		use.select(udid);
+		await use.ready(signal);
 		env.output.show(true);
 		if (build.get('args')?.length) runner.log('Run with diagnostics uses the simulator build settings and ignores sweetpad.build.args.');
 		await launch({ runner, container, selection, cwd, signal, options });
@@ -85,12 +88,24 @@ async function run(env, delegate) {
 	const settings = require('./diagnostics-commands').current();
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
 	const scheme = build.get('scheme') || env.context.workspaceState.get('rscode.xcode.scheme');
-	if (!scheme && !diagnostics.isActive(settings)) return delegate();
+	const use = simulatorUse.hold(env, simulatorUse.preferredSimulator(env));
+	async function sweetPadRun() {
+		const pending = new AbortController();
+		env.running.add(pending);
+		try {
+			await use.ready(pending.signal);
+			pending.signal.throwIfAborted();
+			return await delegate();
+		} finally {
+			env.running.delete(pending);
+		}
+	}
 	const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
 	const optionsFor = async name => withScheme(settings, await selectedScheme(container, name, folders));
 	try {
+		if (!scheme && !diagnostics.isActive(settings)) return await sweetPadRun();
 		const initial = await optionsFor(scheme);
-		if (!diagnostics.isActive(initial)) return delegate();
+		if (!diagnostics.isActive(initial)) return await sweetPadRun();
 		const invalid = diagnostics.validate(initial);
 		if (invalid) throw new Error(invalid);
 		if (!container || !env.root || vscode.env?.remoteName) throw new Error('Run with diagnostics needs a local Xcode project.');
@@ -99,7 +114,7 @@ async function run(env, delegate) {
 			const signals = env.runSignals ??= new Set();
 			signals.add(signal);
 			try {
-				await runSelected(env, { cwd, container, scheme, initial, optionsFor, build }, signal);
+				await runSelected(env, { cwd, container, scheme, initial, optionsFor, build, use }, signal);
 			} catch (error) {
 				if (!signal.aborted) throw error;
 			} finally {
@@ -107,7 +122,9 @@ async function run(env, delegate) {
 			}
 		});
 	} catch (error) {
-		vscode.window.showErrorMessage('Xcode: ' + error.message);
+		if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+	} finally {
+		use.dispose();
 	}
 }
 

@@ -10,6 +10,7 @@ const vscode = require('vscode');
 const xcodebuild = require('./lib/xcodebuild');
 const xctest = require('./lib/xctest-debug');
 const diagnostics = require('./lib/diagnostics');
+const simulatorUse = require('./lib/simulator-use');
 const { aliasSourceMap } = require('./lib/paths');
 const ui = require('./ui');
 
@@ -32,20 +33,29 @@ async function prepare(options) {
 		throw new Error('A run or debug session is using this simulator. Stop it or choose another simulator.');
 	}
 	simulators.add(udid);
+	const use = simulatorUse.hold(env, udid);
+	const release = () => {
+		simulators.delete(udid);
+		use.dispose();
+	};
 	try {
+		await use.ready(options.signal);
 		const session = await prepareRunner(options);
 		let released = false;
 		return {
 			...session,
-			stop() {
+			async stop() {
 				if (released) return;
 				released = true;
-				simulators.delete(udid);
-				return session.stop();
+				try {
+					await session.stop();
+				} finally {
+					release();
+				}
 			},
 		};
 	} catch (error) {
-		simulators.delete(udid);
+		release();
 		throw error;
 	}
 }
