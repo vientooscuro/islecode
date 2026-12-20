@@ -279,7 +279,8 @@ const sessionMetrics = require('../lib/metric-sessions');
 const iphone = require('../lib/iphone-metrics');
 const device = '00000000-0000000000000000';
 
-test('a prepared Mac launch consumes only its own local DAP process event and handles a restart', () => {
+test('a prepared Mac launch consumes only its own local DAP process event and handles a restart', async () => {
+	replace(metrics, 'identify', async () => '888');
 	const tracker = trackers();
 	const launch = { type: 'lldb-dap', request: 'launch', program: '/build/Trip.app/Contents/MacOS/Trip' };
 	sessionMetrics.trackLaunch(env, launch, 'macCatalyst');
@@ -292,6 +293,7 @@ test('a prepared Mac launch consumes only its own local DAP process event and ha
 	ours.onDidSendMessage(processEvent(0));
 	expect(view).toBeUndefined();
 	ours.onDidSendMessage(processEvent(900));
+	await Bun.sleep(0);
 	const pane = attach();
 	expect(pane.posted.at(-1).sessions).toEqual([{ id: 1, name: 'Trip', platform: 'macCatalyst', pid: 900 }]);
 	ours.onDidSendMessage(processEvent(900));
@@ -299,11 +301,41 @@ test('a prepared Mac launch consumes only its own local DAP process event and ha
 	ours.onDidSendMessage({ type: 'event', event: 'exited' });
 	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
 	ours.onDidSendMessage(processEvent(902));
+	await Bun.sleep(0);
 	expect(monitors.at(-1).pid).toBe(902);
 	end.emit({ id: 'launch' });
 	expect(monitors[1].dispose).toHaveBeenCalledTimes(1);
 	ours.onDidSendMessage(processEvent(903));
 	expect(monitors.length).toBe(2);
+});
+
+test('Mac metrics survive DAP restart on the existing adapter and its replacement, only for that session', async () => {
+	const tracker = trackers();
+	const launch = { type: 'lldb-dap', request: 'launch', program: '/build/Trip.app/Contents/MacOS/Trip' };
+	replace(metrics, 'identify', async (target: any) => target.pid === 202 ? undefined : String(target.pid + 1));
+	sessionMetrics.trackLaunch(env, launch, 'macOS');
+	const first = tracker(launch);
+	first.onDidSendMessage(processEvent(202));
+	await Bun.sleep(0);
+	expect(view).toBeUndefined();
+	first.onDidSendMessage(processEvent(203));
+	await Bun.sleep(0);
+	attach();
+	expect(monitors.at(-1).target.started).toBe('204');
+	first.onDidSendMessage({ type: 'event', event: 'terminated', body: { restart: true } });
+	first.onDidSendMessage(processEvent(204));
+	await Bun.sleep(0);
+	expect(monitors.at(-1).pid).toBe(204);
+	first.onWillStopSession();
+	expect(tracker(launch, 'other')).toBeUndefined();
+	const second = tracker(launch);
+	expect(second).toBeDefined();
+	first.onExit();
+	second.onDidSendMessage(processEvent(205));
+	await Bun.sleep(0);
+	expect(monitors.at(-1).pid).toBe(205);
+	end.emit({ id: 'launch' });
+	expect(tracker(launch)).toBeUndefined();
 });
 
 const iosApps = JSON.stringify({ result: { runningProcesses: [
@@ -312,20 +344,31 @@ const iosApps = JSON.stringify({ result: { runningProcesses: [
 	{ processIdentifier: 45, executable: 'not a file' },
 ] } });
 
+const iosSettings = JSON.stringify([{ buildSettings: {
+	PRODUCT_TYPE: 'com.apple.product-type.application', PLATFORM_NAME: 'iphoneos',
+	EXECUTABLE_NAME: 'Trip Map', PRODUCT_BUNDLE_IDENTIFIER: 'example.trip',
+} }]);
+const installed = JSON.stringify({ result: { apps: [{ bundleIdentifier: 'example.trip', url: 'file:///var/containers/Bundle/Application/TEST/Trip%20Map.app/' }] } });
+const iosReply = (args: string[]) => args.includes('-showBuildSettings') ? iosSettings : args.includes('apps') ? installed : iosApps;
+
 test('a device PID is looked up on its paired iPhone only and stays distinct from a Mac PID', async () => {
 	const tracker = trackers();
 	const config = { type: 'sweetpad-lldb', request: 'launch', destination: device, scheme: 'Trip' };
-	const capture = mock(async () => ({ code: 0, stdout: iosApps }));
+	const capture = mock(async (_: string, args: string[]) => ({ code: 0, stdout: iosReply(args) }));
 	replace(ui, 'runner', () => ({ capture }));
 	const phone = mock((_o: any) => ({ dispose: mock(() => {}) }));
 	replace(iphone, 'startMetrics', phone);
 	sessionMetrics.trackLaunch(env, config, 'iPhone', device);
 	expect(tracker({ ...config, destination: 'another' })).toBeUndefined();
 	const hook = tracker(config);
+	hook.onDidSendMessage(processEvent(41, true));
+	await Bun.sleep(0);
+	expect(capture).not.toHaveBeenCalled();
 	hook.onDidSendMessage(processEvent(41, false));
 	await Bun.sleep(0);
 	const pane = attach();
 	expect(capture).toHaveBeenCalledWith('xcrun', expect.arrayContaining(['--device', device, '--filter', 'processIdentifier == 41']));
+	expect(capture).toHaveBeenCalledWith('xcrun', expect.arrayContaining(['--device', device, '--bundle-id', 'example.trip']));
 	expect(pane.posted.at(-1).sessions).toEqual([{ id: 1, name: 'Trip Map', platform: 'iPhone', pid: 41 }]);
 	expect(phone.mock.calls[0][0].target.device).toBe(device);
 	expect(monitors.length).toBe(0);
@@ -335,6 +378,29 @@ test('a device PID is looked up on its paired iPhone only and stays distinct fro
 	expect(JSON.stringify(pane.posted)).not.toContain('private');
 	hook.onExit();
 	expect(phone.mock.results[0].value.dispose).toHaveBeenCalledTimes(1);
+});
+
+test('an iPhone lookup retries a pending launch and rejects the same binary from another app', async () => {
+	const tracker = trackers();
+	const config = { type: 'sweetpad-lldb', request: 'launch', destination: device, scheme: 'Trip' };
+	let attempts = 0;
+	let other = true;
+	const capture = mock(async (_: string, args: string[]) => {
+		if (args.includes('processes') && ++attempts === 1) return { code: 0, stdout: '{"result":{"runningProcesses":[]}}' };
+		return { code: 0, stdout: args.includes('apps') && other ? installed.replace('TEST', 'OTHER') : iosReply(args) };
+	});
+	replace(ui, 'runner', () => ({ capture }));
+	sessionMetrics.trackLaunch(env, config, 'iPhone', device);
+	const hook = tracker(config);
+	hook.onDidSendMessage(processEvent(41, false));
+	await Bun.sleep(380);
+	expect(attempts).toBe(2);
+	expect(view).toBeUndefined();
+	other = false;
+	hook.onDidSendMessage(processEvent(41, false));
+	await Bun.sleep(0);
+	expect(view).toBeDefined();
+	expect(monitors).toHaveLength(0);
 });
 
 test('a delayed iPhone process lookup cannot create a monitor after teardown or fall back to a local process', async () => {

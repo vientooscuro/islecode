@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -160,11 +161,31 @@ static int monitor(pid_t pid, mach_port_t host, pid_t parent, char *network_pid,
 	return 0;
 }
 
+// Pin a Mac selection before a hidden panel can delay sampling. Match files, not path spellings.
+static int identify(pid_t pid, const char *expected) {
+	char program[PROC_PIDPATHINFO_MAXSIZE];
+	struct proc_bsdshortinfo owner;
+	struct stat actual, wanted;
+	Usage before = {0}, after = {0};
+	if (*expected != '/' || read_usage(pid, &before) != 0 || !before.ri_proc_start_abstime ||
+		proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &owner, sizeof(owner)) != sizeof(owner) ||
+		owner.pbsi_uid != geteuid() || owner.pbsi_ruid != getuid() ||
+		proc_pidpath(pid, program, sizeof(program)) <= 0 ||
+		stat(program, &actual) != 0 || stat(expected, &wanted) != 0 ||
+		actual.st_dev != wanted.st_dev || actual.st_ino != wanted.st_ino ||
+		read_usage(pid, &after) != 0 || after.ri_proc_exit_abstime ||
+		before.ri_proc_start_abstime != after.ri_proc_start_abstime) return 2;
+	printf("%" PRIu64 "\n", after.ri_proc_start_abstime);
+	return 0;
+}
+
 int main(int argc, char **argv) {
-	if ((argc != 2 && !(argc == 3 && strcmp(argv[2], "--network") == 0)) || argv[1][0] < '1' || argv[1][0] > '9') return 1;
+	const int identity = argc == 4 && strcmp(argv[2], "--identify") == 0;
+	if ((!identity && argc != 2 && !(argc == 3 && strcmp(argv[2], "--network") == 0)) || argv[1][0] < '1' || argv[1][0] > '9') return 1;
 	char *end;
 	long pid = strtol(argv[1], &end, 10);
 	if (*end || pid <= 1 || pid > INT_MAX) return 1;
+	if (identity) return identify((pid_t)pid, argv[3]);
 	signal(SIGTERM, stop);
 	signal(SIGPIPE, stop);
 	signal(SIGCHLD, SIG_DFL);

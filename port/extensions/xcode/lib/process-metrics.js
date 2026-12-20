@@ -1,11 +1,21 @@
 'use strict';
 // The caller owns the lldb-dap session and passes its local PID. One sampler lives until the PID exits.
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const path = require('node:path');
 const { LineSplitter } = require('./exec');
 
 const HELPER = path.join(__dirname, '..', 'metrics', 'process-metrics');
 const NO_NETWORK = { networkInBps: null, networkOutBps: null };
+
+async function identify({ pid, program }, signal, helperPath = HELPER) {
+	if (process.platform !== 'darwin' || !Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff
+		|| !path.isAbsolute(program) || program.includes('\0') || !path.isAbsolute(helperPath) || signal?.aborted) return;
+	return new Promise(resolve => {
+		execFile(helperPath, [String(pid), '--identify', program], {
+			signal, timeout: 3000, maxBuffer: 64, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+		}, (error, data) => resolve(!error && /^[1-9]\d{0,19}\n$/.test(data) ? data.trim() : undefined));
+	});
+}
 
 function counters(line) {
 	const fields = line.split(' ');
@@ -176,4 +186,4 @@ function startMetrics({ pid, target, remote = false, helperPath = HELPER, networ
 	return { dispose };
 }
 
-module.exports = { startMetrics, counters, sample, NetworkRates, energySearch };
+module.exports = { startMetrics, identify, counters, sample, NetworkRates, energySearch };

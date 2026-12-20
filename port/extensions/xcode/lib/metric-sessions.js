@@ -77,6 +77,8 @@ async function monitor(env) {
 		const item = await vscode.window.showQuickPick(items, { title: 'Monitor Running App', placeHolder: 'Choose an application' });
 		if (!item || !local()) return;
 		if (item.target.platform === 'macOS') {
+			item.target.started = await require('./process-metrics').identify(item.target);
+			if (!item.target.started) throw new Error('The selected Mac process is unavailable. Choose the running app again.');
 			const info = await ui.runner(env).capture('xcrun', ['vtool', '-show-build', item.target.program]).catch(() => undefined);
 			if (info?.code === 0 && /\bplatform\s+MACCATALYST\b/.test(info.stdout)) item.target.platform = 'macCatalyst';
 		}
@@ -89,78 +91,129 @@ async function monitor(env) {
 	}
 }
 
-// Only a launch prepared here can claim a DAP process event. A device PID is never a Mac PID.
+// Confirm the installed bundle as well as the PID. A local LLDB process can have the
+// same PID as an unrelated device app, and different apps can share an executable name.
+async function phoneLaunch(env, entry, pid, signal) {
+	const runner = ui.runner(env, signal);
+	const xcode = require('./xcodebuild');
+	const settings = await runner.capture('xcodebuild', xcode.settingsArgs({
+		container: env.container, scheme: entry.scheme, configuration: entry.configuration,
+		destination: { type: 'iOSDevice', id: entry.device },
+	}), { cwd: env.root });
+	signal.throwIfAborted();
+	if (settings.code !== 0) return;
+	const { bundleId, executable } = xcode.parseAppSettings(settings.stdout);
+	if (!/^[a-z0-9.-]+$/i.test(bundleId ?? '') || !executable || /[/\0]/.test(executable)) return;
+	const normalize = file => file.replace(/^\/private\/var\//, '/var/');
+	for (const delay of [0, 250, 750]) {
+		if (delay) await require('node:timers/promises').setTimeout(delay, undefined, { signal });
+		signal.throwIfAborted();
+		const [app] = await iphoneProcesses(env, entry.device, signal, pid).catch(() => []);
+		if (!app) continue;
+		if (path.basename(app.program) !== executable) return;
+		const installed = await runner.capture('xcrun', [
+			'devicectl', 'device', 'info', 'apps', '--device', entry.device, '--bundle-id', bundleId,
+			'--quiet', '--timeout', '10', '--json-output', '-',
+		]);
+		if (installed.code !== 0) continue;
+		const product = JSON.parse(installed.stdout).result?.apps?.find(row => row.bundleIdentifier === bundleId);
+		if (!product?.url) continue;
+		const expected = path.join(fileURLToPath(product.url), executable);
+		return normalize(app.program) === normalize(expected) ? app : undefined;
+	}
+}
+
+async function launchedApp(env, entry, pid, signal) {
+	if (entry.device) return phoneLaunch(env, entry, pid, signal);
+	const target = { pid, platform: entry.platform, program: entry.program };
+	const started = await require('./process-metrics').identify(target, signal);
+	if (started) return { ...target, started };
+}
+
+// Only a launch prepared here can claim a DAP process event. An adapter replacement
+// during Restart retains its session ID and configuration, but gets a new tracker.
 function trackLaunch(env, config, platform, device) {
 	if (!local() || !vscode.window.registerWebviewViewProvider || !vscode.debug.registerDebugAdapterTrackerFactory) return;
 	if (platform === 'iPhone' && !validDevice(device)) return;
-	if (!env.launchMetrics) {
-		const pending = new Map();
-		const running = new Map();
-		env.launchMetrics = pending;
-		const factory = {
-			createDebugAdapterTracker(session) {
-				const c = session.configuration;
-				const entry = pending.get(c?.__isleLaunch);
-				if (!entry || !local() || !session.id || session.type !== entry.type || c.request !== 'launch'
-					|| (session.workspaceFolder && session.workspaceFolder.uri?.scheme !== 'file')) return;
-				if (entry.device ? c.destination !== entry.device || c.scheme !== entry.scheme
-					: c.program !== entry.program || c.gdbRemotePort || c.gdbRemoteHostname || c.attachCommands || c.launchCommands) return;
-				clearTimeout(entry.timeout);
-				pending.delete(c.__isleLaunch);
-				let lookup, current;
-				const stop = () => {
-					if (running.get(session.id) !== stop) return;
-					lookup?.abort();
-					running.delete(session.id);
-					env.metrics?.ended(session.id);
-				};
-				running.get(session.id)?.();
-				running.set(session.id, stop);
-				return {
-					onDidSendMessage(event) {
-						if (event.type !== 'event' || running.get(session.id) !== stop) return;
-						if (event.event === 'terminated') return stop();
-						if (event.event === 'exited') {
-							lookup?.abort();
-							current = undefined;
-							env.metrics?.ended(session.id);
-							return;
-						}
-						const pid = event.body?.systemProcessId;
-						if (!local() || event.event !== 'process' || !validPid(pid) || pid === current) return;
-						if (!entry.device && event.body.isLocalProcess === false) return;
-						if (current) env.metrics?.ended(session.id);
-						current = pid;
-						lookup?.abort();
-						const token = lookup = new AbortController();
-						const accept = target => {
-							if (target && local() && !token.signal.aborted) controller(env).launched(session, target);
-						};
-						if (entry.device) {
-							void iphoneProcesses(env, entry.device, token.signal, pid).then(rows => accept(rows[0]), () => {});
-						} else {
-							accept({ pid, platform: entry.platform, program: entry.program });
-						}
-					},
-					onWillStopSession: stop, onExit: stop, onError: stop,
-				};
-			},
-		};
-		env.context.subscriptions.push(
-			vscode.debug.registerDebugAdapterTrackerFactory('lldb-dap', factory),
-			vscode.debug.registerDebugAdapterTrackerFactory('sweetpad-lldb', factory),
-			vscode.debug.onDidTerminateDebugSession(session => running.get(session.id)?.()),
-			{ dispose() {
-				for (const stop of running.values()) stop();
-				for (const item of pending.values()) clearTimeout(item.timeout);
-				pending.clear();
-			} },
-		);
-	}
+	if (!env.launchMetrics) registerTrackers(env);
 	const key = config.__isleLaunch = randomUUID();
 	const timeout = setTimeout(() => env.launchMetrics.delete(key), 120000);
 	timeout.unref?.();
-	env.launchMetrics.set(key, { platform, device, type: config.type, program: config.program, scheme: config.scheme, timeout });
+	env.launchMetrics.set(key, {
+		platform, device, type: config.type, program: config.program, scheme: config.scheme,
+		configuration: config.configuration ?? 'Debug', timeout,
+	});
+}
+
+function registerTrackers(env) {
+	const pending = env.launchMetrics = new Map();
+	const running = new Map();
+	const factory = {
+		createDebugAdapterTracker(session) {
+			const c = session.configuration;
+			const key = c?.__isleLaunch;
+			const entry = pending.get(key);
+			if (!entry || !local() || !session.id || session.type !== entry.type || c.request !== 'launch'
+				|| (entry.sessionId && entry.sessionId !== session.id)
+				|| (session.workspaceFolder && session.workspaceFolder.uri?.scheme !== 'file')) return;
+			if (entry.device ? c.destination !== entry.device || c.scheme !== entry.scheme || (c.configuration ?? 'Debug') !== entry.configuration
+				: c.program !== entry.program || c.gdbRemotePort || c.gdbRemoteHostname || c.attachCommands || c.launchCommands) return;
+
+			running.get(session.id)?.();
+			clearTimeout(entry.timeout);
+			entry.sessionId = session.id;
+			let lookup, current;
+			const reset = () => {
+				lookup?.abort();
+				current = undefined;
+				env.metrics?.ended(session.id);
+			};
+			const stop = () => {
+				if (running.get(session.id) !== stop) return;
+				running.delete(session.id);
+				reset();
+				entry.timeout = setTimeout(() => pending.delete(key), 120000);
+				entry.timeout.unref?.();
+			};
+			running.set(session.id, stop);
+			return {
+				onDidSendMessage(event) {
+					if (event.type !== 'event' || running.get(session.id) !== stop) return;
+					if (event.event === 'terminated' && !event.body?.restart) return stop();
+					if (event.event === 'exited' || event.event === 'terminated') return reset();
+					const pid = event.body?.systemProcessId;
+					if (!local() || event.event !== 'process' || !validPid(pid) || pid === current) return;
+					if (event.body.isLocalProcess === Boolean(entry.device)) return;
+					if (current) reset();
+					current = pid;
+					const token = lookup = new AbortController();
+					void launchedApp(env, entry, pid, token.signal).catch(() => undefined).then(target => {
+						if (token.signal.aborted || !local()) return;
+						if (target) controller(env).launched(session, target);
+						else current = undefined;
+					});
+				},
+				onWillStopSession: stop, onExit: stop, onError: stop,
+			};
+		},
+	};
+	env.context.subscriptions.push(
+		vscode.debug.registerDebugAdapterTrackerFactory('lldb-dap', factory),
+		vscode.debug.registerDebugAdapterTrackerFactory('sweetpad-lldb', factory),
+		vscode.debug.onDidTerminateDebugSession(session => {
+			running.get(session.id)?.();
+			for (const [key, entry] of pending) {
+				if (entry.sessionId !== session.id) continue;
+				clearTimeout(entry.timeout);
+				pending.delete(key);
+			}
+		}),
+		{ dispose() {
+			for (const stop of running.values()) stop();
+			for (const entry of pending.values()) clearTimeout(entry.timeout);
+			pending.clear();
+		} },
+	);
 }
 
 module.exports = { trackLaunch, monitor, controller, iphoneApplications, macApplications };

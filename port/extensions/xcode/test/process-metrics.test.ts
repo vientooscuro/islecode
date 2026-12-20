@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-const { startMetrics, counters, sample, NetworkRates, energySearch } = require('../lib/process-metrics');
+const { startMetrics, identify, counters, sample, NetworkRates, energySearch } = require('../lib/process-metrics');
 
 test('rates use the elapsed time and count 100% for each fully occupied logical CPU', () => {
 	const first = counters('1000000 20000 100 1000 250 4 200 0 3 1000 90 20 0 40');
@@ -105,6 +105,13 @@ test('a missing helper reports one error and never starts network collection', a
 });
 
 const helperPath = process.env.RSCODE_TEST_METRICS_HELPER;
+test.skipIf(!helperPath || process.platform !== 'darwin')('a Mac PID must match the selected executable before the view is first opened', async () => {
+	const processInfo = { pid: process.pid, program: process.execPath };
+	const started = await identify(processInfo, undefined, helperPath);
+	expect(started).toMatch(/^[1-9]\d+$/);
+	expect(await identify({ ...processInfo, program: '/usr/bin/true' }, undefined, helperPath)).toBeUndefined();
+	expect(await identify(processInfo, undefined, helperPath)).toEqual(started);
+});
 test.skipIf(!helperPath || process.platform !== 'darwin')('the macOS sampler follows only its child fixture through run, pause and exit', async () => {
 	const child = spawn(process.execPath, ['-e', 'setInterval(() => { const end = performance.now() + 30; while (performance.now() < end) {} }, 100)'], { stdio: 'ignore' });
 	const finished = Promise.withResolvers<void>();
