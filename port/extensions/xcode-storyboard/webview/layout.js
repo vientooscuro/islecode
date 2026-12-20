@@ -165,7 +165,25 @@
 			const members = [];
 			for (const child of node.children ?? []) {
 				if (child.kind === 'guide') {
-					if (child.guide === 'safeArea') views.set(child.id, { ...view, guide: true, insets: parent ? {} : insets });
+					if (child.excluded) { excluded.add(child.id); continue; }
+					const guide = { ...view, guide: true };
+					if (child.guide === 'safeArea') guide.insets = parent ? {} : insets;
+					else if (child.guide === 'keyboard' && !parent) {
+						// Without a docked keyboard UIKit places this guide at the bottom safe area.
+						guide.h = scalar(insets.keyboard ?? insets.bottom);
+						guide.y = combine(view.h, guide.h, -1);
+					} else if (child.guide === 'contentLayoutGuide') {
+						if (count + 2 > 2048) throw BUDGET;
+						// The scrollable content may grow past the frame. Prefer the viewport
+						// only when its descendants do not determine a size.
+						guide.w = variable(count++);
+						guide.h = variable(count++);
+						for (const axis of ['w', 'h']) {
+							add(guide[axis], view[axis], 0, .01);
+							add(guide[axis], scalar(), 0, 1001, 'greaterThanOrEqual');
+						}
+					} else if (child.guide !== 'frameLayoutGuide') continue;
+					views.set(child.id, guide);
 					continue;
 				}
 				const subview = visit(child, view, depth + 1);
@@ -182,8 +200,16 @@
 					const parentDim = axis ? 3 : 2;
 					add(field, axis ? parent.h : parent.w, node.frame[dim] - share * parent.node.frame[parentDim], priority, 'equal', share);
 				};
-				stay(w, 2, 0, 1, .2);
-				stay(h, 3, 3, 1, .2);
+				if (node.draw?.intrinsic) {
+					for (const [axis, dimension] of [['horizontal', w], ['vertical', h]]) {
+						const intrinsic = node.draw.intrinsic[axis];
+						if (!intrinsic) continue;
+						add(dimension, scalar(), intrinsic.length, intrinsic.hugging, 'lessThanOrEqual');
+						add(dimension, scalar(), intrinsic.length, intrinsic.resistance, 'greaterThanOrEqual');
+					}
+				}
+				stay(w, 2, 0, 1, .2 / depth);
+				stay(h, 3, 3, 1, .2 / depth);
 				// Keep the ancestor still when a descendant is aligned to an item outside its container.
 				stay(x, 0, 0, 0, .1 / depth);
 				stay(y, 1, 3, 0, .1 / depth);
@@ -256,7 +282,13 @@
 			if (child.tag === 'tableViewSection') {
 				y += 16;
 				caption(child, child.draw?.header, false);
+				const first = rows.length;
 				for (const row of child.children) if (row.tag === 'tableViewCell') cell(row);
+				if (inset && !saved && rows.length > first) {
+					rows[first].roundTop = true;
+					rows.at(-1).roundBottom = true;
+					rows.at(-1).separator = false;
+				}
 				caption(child, child.draw?.footer, true);
 			} else if (child.tag === 'tableViewCell') cell(child);
 			else rows.push(child);
@@ -266,7 +298,7 @@
 	}
 
 	// Show one instance of each prototype. A real data source can supply different cells and sections.
-	function collectionRows(collection, width, height, top = 0) {
+	function collectionRows(collection, width, height, top = 0, safe = {}) {
 		const flow = collection.draw?.flow;
 		if (!flow) return collection.children;
 		const rows = [];
@@ -276,7 +308,14 @@
 		if (background) rows.push({ ...background, managed: true, frame: [0, 0, width, height] });
 		const across = flow.horizontal ? 1 : 0, along = 1 - across;
 		const span = flow.horizontal ? height - top : width;
-		const inset = flow.inset ?? [0, 0, 0, 0];
+		const inset = [...(flow.inset ?? [0, 0, 0, 0])];
+		if (flow.reference === 'layoutMargins' || flow.reference === 'safeArea') {
+			for (const index of [across, across + 2]) {
+				const edge = ['left', 'top', 'right', 'bottom'][index];
+				if (edge !== 'top') inset[index] += safe[edge] ?? 0;
+				if (flow.reference === 'layoutMargins') inset[index] += collection.draw.margins?.[edge] ?? 8;
+			}
+		}
 		const available = span - inset[across] - inset[across + 2];
 		let offset = 0;
 		const add = (node, start, length, depth) => {

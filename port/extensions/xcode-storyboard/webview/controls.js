@@ -9,6 +9,44 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 		d.systemItem?.replace(/([A-Z])/g, ' $1').replace(/^./, first => first.toUpperCase()));
 	const fill = () => isDark() ? '#76768052' : '#7676801f';
 
+	function listContent(div, d, safe) {
+		const c = d.content;
+		const secondary = isDark() ? '#aeaeb2' : '#68686d';
+		const header = /Header$/.test(c.style);
+		const caption = c.style === 'groupedHeader' || /Footer$/.test(c.style);
+		const side = c.prefersSideBySideTextAndSecondaryText || c.style === 'valueCell';
+		const sidebar = /sidebar/i.test(c.style);
+		const style = { color: caption ? secondary : label(), fontSize: caption ? '13px' : sidebar ? '16px' : '17px',
+			paddingLeft: `${16 + (safe.left ?? 0)}px`, paddingRight: `${(d.accessory && d.accessory !== 'none' ? 40 : 16) + (safe.right ?? 0)}px` };
+		const row = h('div', { class: 'cv-list-content', style });
+		const image = c.image && asset(c.image, true);
+		if (image) {
+			const style = { marginRight: `${c.imageToTextPadding}px`, color: colorOf(d.tint, accent()) };
+			row.append(h('span', { class: 'cv-list-image', style }, image));
+		}
+		const copy = h('div', { class: 'cv-list-copy', style: { flexDirection: side ? 'row' : 'column' } });
+		if (c.text) copy.append(h('span', { text: c.text, style: { fontWeight: header ? '600' : '400' } }));
+		if (c.secondaryText) {
+			const secondaryStyle = { color: secondary, fontSize: side ? '1em' : '13px' };
+			if (side) secondaryStyle.marginLeft = `${c.textToSecondaryTextHorizontalPadding}px`;
+			else secondaryStyle.marginTop = `${c.textToSecondaryTextVerticalPadding}px`;
+			if (c.style === 'valueCell') Object.assign(secondaryStyle, { flex: '1', textAlign: 'right' });
+			copy.append(h('span', { text: c.secondaryText, style: secondaryStyle }));
+		}
+		row.append(copy);
+		div.append(row);
+	}
+
+	function keyboard(height, bottom) {
+		const key = (text, flex = 1, modifier = false) => h('span', { text, class: modifier ? 'special' : '', style: { flex: String(flex) } });
+		const letters = row => Array.from(row, c => key(c));
+		return h('div', { class: 'cv-keyboard', 'aria-hidden': 'true', style: { height: `${height}px`, paddingBottom: `${Math.min(bottom, height / 6) + 6}px` } },
+			h('div', {}, letters('QWERTYUIOP')),
+			h('div', { style: { marginInline: '5%' } }, letters('ASDFGHJKL')),
+			h('div', {}, key('⇧', 1.4, true), letters('ZXCVBNM'), key('⌫', 1.4, true)),
+			h('div', {}, key('123', 2, true), key('space', 5), key('return', 2, true)));
+	}
+
 	function barItem(item, tint, tab = false, selected = false) {
 		const d = item.draw ?? {};
 		const space = d.systemItem === 'flexibleSpace' || d.systemItem === 'fixedSpace';
@@ -241,5 +279,5 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				break;
 		}
 	}
-	return { paint, navigation, bar };
+	return { paint, navigation, bar, listContent, keyboard };
 };

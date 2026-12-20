@@ -116,6 +116,21 @@
 
 		const fontStyle = (font, size) => fontCss(font, size).css + ' -apple-system, system-ui, sans-serif';
 
+		let textMeasure;
+		function fitLabel(element, d, width) {
+			if (!(d.minSize || d.minScale) || d.runs?.length || !d.text || width <= 0) return;
+			// Do not force DOM layout for every label while rebuilding a scene.
+			textMeasure ??= document.createElement('canvas').getContext('2d');
+			if (!textMeasure) return;
+			textMeasure.font = fontStyle(d.font, 17);
+			const natural = textMeasure.measureText(d.text.slice(0, 2048)).width;
+			if (natural > width) {
+				const size = fontCss(d.font, 17).size;
+				const minimum = d.minSize ?? size * d.minScale;
+				element.style.fontSize = `${Math.min(size, Math.max(minimum, size * width / natural))}px`;
+			}
+		}
+
 		function putText(element, text, runs) {
 			if (!runs?.length) { element.textContent = text ?? ''; return; }
 			for (const run of runs) {
@@ -141,7 +156,7 @@
 
 		const controls = globalThis.StoryboardControls({ h, asset, colorOf, fontStyle, embeddedView, accent: TINT, label: LABEL, isDark: () => dark });
 
-		function paintContent(div, node, d, w, hgt) {
+		function paintContent(div, node, d, w, hgt, safe) {
 			const text = h('div', { class: 'cv-t' });
 			const set = (value, f, size, color, align, runs = d.runs) => {
 				text.style.font = fontStyle(f, size);
@@ -160,7 +175,10 @@
 			switch (node.tag) {
 				case 'label':
 					set(d.text ?? '', d.font, 17, colorOf(d.color, LABEL()), d.align);
-					if (d.lines === 1 || d.lines === undefined) text.style.lineHeight = `${hgt}px`;
+					if (d.lines === 1 || d.lines === undefined) {
+						fitLabel(text, d, w);
+						text.style.lineHeight = `${hgt}px`;
+					}
 					if (d.lines !== 0) text.style.whiteSpace = d.lines === 1 || d.lines === undefined ? 'nowrap' : 'pre-wrap';
 					div.append(text);
 					break;
@@ -283,9 +301,18 @@
 					break;
 				}
 				case 'tableViewCell': {
-					if (node.separator) div.append(h('div', { class: 'cv-separator' }));
+					if (d.content) controls.listContent(div, d, safe);
+					if (node.roundTop || node.roundBottom) {
+						const top = node.roundTop ? '16px' : '0';
+						const bottom = node.roundBottom ? '16px' : '0';
+						div.style.borderRadius ||= `${top} ${top} ${bottom} ${bottom}`;
+					}
+					if (node.separator) {
+						const left = (safe.left ?? 0) + 16 + (d.content?.image ? 28 + d.content.imageToTextPadding : 0);
+						div.append(h('div', { class: 'cv-separator', style: { left: `${left}px` } }));
+					}
 					const accessory = { disclosureIndicator: '›', detailDisclosureButton: 'ⓘ  ›', detailButton: 'ⓘ', checkmark: '✓' }[d.accessory];
-					if (typeof accessory === 'string') div.append(h('span', { class: 'cv-accessory', text: accessory, style: { color: accessory === '›' ? '#8e8e93' : TINT() } }));
+					if (typeof accessory === 'string') div.append(h('span', { class: 'cv-accessory', text: accessory, style: { color: accessory === '›' ? '#8e8e93' : TINT(), right: `${14 + (safe.right ?? 0)}px` } }));
 					break;
 				}
 				case 'pageControl': {
@@ -332,7 +359,7 @@
 			return view;
 		}
 
-		function buildNode(node, frame, frames, parentOrig, parentSize, top = 0) {
+		function buildNode(node, frame, frames, parentOrig, parentSize, safe = {}) {
 			let [x, y, w, hgt] = frame;
 			const d = node.draw ?? {};
 			if (!node.managed && !frames && mode === 'approx' && parentOrig && d.ar && !d.al) [x, y, w, hgt] = reflow(frame, d.ar, parentOrig, parentSize);
@@ -341,16 +368,22 @@
 			if (d.disabled || d.alpha !== undefined) div.style.opacity = String((d.alpha ?? 1) * (d.disabled ? 0.45 : 1));
 			if (d.bg) div.style.background = colorOf(d.bg);
 			if (d.radius) div.style.borderRadius = `${d.radius}px`;
-			if (node.tag === 'tableView') div.style.background ||= dark ? '#000' : '#fff';
+			if (node.tag === 'tableView') div.style.background ||= dark ? '#000' : ['grouped', 'insetGrouped'].includes(d.style) ? '#f2f2f7' : '#fff';
 			if (d.cell) div.style.background ||= dark ? '#1c1c1e' : '#fff';
-			paintContent(div, node, d, w, hgt);
+			paintContent(div, node, d, w, hgt, safe);
 			if (node.managed) div.dataset.managed = 'true';
 			let children = node.children;
-			if (node.tag === 'tableView') children = globalThis.StoryboardLayout.tableRows(node, w, top, mode === 'frames');
-			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, top);
+			if (node.tag === 'tableView') children = globalThis.StoryboardLayout.tableRows(node, w, safe.top, mode === 'frames');
+			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, safe.top, safe);
 			for (const child of children) {
 				const rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
-				if (rect && !child.excluded) div.append(buildNode(child, rect, child.managed ? undefined : frames, node.frame.slice(2), [w, hgt]));
+				if (!rect || child.excluded) continue;
+				const [cx, cy, cw, ch] = rect;
+				const nested = mode === 'approx' && !d.edgeToEdge && (safe.left || safe.right || safe.top || safe.bottom) ? {
+					left: Math.max(0, (safe.left ?? 0) - cx), top: Math.max(0, (safe.top ?? 0) - cy),
+					right: Math.max(0, (safe.right ?? 0) - (w - cx - cw)), bottom: Math.max(0, (safe.bottom ?? 0) - (hgt - cy - ch)),
+				} : undefined;
+				div.append(buildNode(child, rect, child.managed ? undefined : frames, node.frame.slice(2), [w, hgt], nested));
 			}
 			return div;
 		}
@@ -395,9 +428,10 @@
 			const left = !custom && compact && long >= 812 ? inset : 0;
 			const home = custom ? 0 : tablet ? 20 : long < 812 ? 0 : compact ? 21 : 34;
 			const item = body?.children.find(node => node.tag === 'navigationItem');
-			let nav, lower;
+			let nav, lower, keyboardMode;
 			let parent = scene;
 			for (let i = 0; parent && i < 8; i++) {
+				if (parent.keyboard && parent.keyboard !== 'inferred') keyboardMode ??= parent.keyboard;
 				const controller = parent.objects.find(item => item.kind === 'controller');
 				const source = tag => controller?.children.find(node => node.tag === tag);
 				if (controller?.tag === 'navigationController') {
@@ -415,7 +449,8 @@
 			const prompt = nav && (top?.prompted ?? Boolean(item?.draw?.prompt));
 			const navHeight = nav ? (compact ? 32 : 44) + (prompt ? 30 : 0) + (large ? 52 : 0) : 0;
 			const lowerHeight = lower ? compact ? 32 : lower.tag === 'tabBar' ? 49 : 44 : 0;
-			return { top: statusHeight + navHeight, bottom: home + lowerHeight, left, right: left,
+			const keyboard = keyboardMode === 'on' ? Math.min(height * .6, tablet ? 320 : compact ? 162 : home ? 291 : 216) : undefined;
+			return { keyboard, top: statusHeight + navHeight, bottom: home + lowerHeight, left, right: left,
 				nav, item, navHeight, large, prompt, lower, lowerHeight, status, statusHeight, home };
 		}
 
@@ -439,6 +474,7 @@
 				controls.bar(bar, { children: buttons.length ? buttons : lower.children ?? [] }, { ...lower.draw, bar: lower.tag });
 				screen.append(bar);
 			}
+			if (bars.keyboard) screen.append(controls.keyboard(bars.keyboard, home));
 		}
 
 		function buildScene(scene, box) {
@@ -470,7 +506,7 @@
 					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
 					if (projection) box.issues.push(...projection.issues);
-					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets.top);
+					const div = buildNode(top, frame, projection?.frames.size ? projection.frames : undefined, undefined, undefined, insets);
 					div.dataset.root = 'true';
 					screen.append(div);
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);

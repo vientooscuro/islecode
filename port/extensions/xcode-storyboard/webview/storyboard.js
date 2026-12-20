@@ -158,7 +158,7 @@
 	function badge(row) {
 		const tag = row.node?.tag;
 		const kind = row.node?.kind ?? row.kind;
-		const glyph = ICONS[tag] ?? (/GestureRecognizer$/.test(tag) ? ICONS.gesture : /^text/.test(tag) ? ICONS.text : /^(table|collection)/.test(tag) ? ICONS.list : ICONS[kind] ?? ICONS.view);
+		const glyph = ICONS[tag] ?? (/[Gg]estureRecognizer$/.test(tag) ? ICONS.gesture : /^text/.test(tag) ? ICONS.text : /^(table|collection)/.test(tag) ? ICONS.list : ICONS[kind] ?? ICONS.view);
 		const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		icon.setAttribute('viewBox', '0 0 16 16');
 		icon.setAttribute('class', `badge ${kind}`);
@@ -763,7 +763,7 @@
 		} else if (state.tab === 'size') {
 			if (!data.size) out.push(h('div', { class: 'hint', text: 'This object has no size.' }));
 			else {
-				out.push(h('div', { class: 'section' }, h('h3', { text: 'Frame' }), frameEditor(data)));
+				if (data.size.frame) out.push(h('div', { class: 'section' }, h('h3', { text: 'Frame' }), frameEditor(data)));
 				if (data.size.fields.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Layout' }), ...data.size.fields.map(field => fieldRow(field, data.id))));
 				if (data.kind === 'view' && data.size.frame) out.push(h('div', { class: 'section' }, h('h3', { text: 'Add Constraint' }), constraintAdder(data)));
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Constraints' }), data.size.constraints.length ? data.size.constraints.map(constraintEditor) : h('div', { class: 'hint', text: 'No constraints of its own.' })));
@@ -977,7 +977,7 @@
 				if (message.id === state.selected) {
 					state.inspect = message.data ?? undefined;
 					canvas?.refreshLibrary();
-					if (message.data?.generic && state.tab === 'attributes' && !state.manualTab) state.tab = 'identity';
+					if ((message.data?.generic || message.data?.tag === 'gestureRecognizer' && !message.data.identity.some(f => f.id === 'customClass' && f.value)) && state.tab === 'attributes' && !state.manualTab) state.tab = 'identity';
 					if (!message.data) state.selected = undefined;
 					renderInspector(Boolean(message.reset), message.reset);
 				}

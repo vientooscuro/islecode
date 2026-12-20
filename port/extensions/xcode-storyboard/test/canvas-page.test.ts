@@ -177,6 +177,41 @@ window.addEventListener('load', () => {
 	}
 }, 25000);
 
+test.skipIf(!existsSync(chrome))('Design previews list row text, a bounded label and the simulated keyboard', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-rows-'));
+	try {
+		const file = join(folder, 'rows.storyboard');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(file, source.replace('Hello, Storyboard', 'Storyboard '.repeat(30))
+			.replace('adjustsFontSizeToFit="NO"', 'minimumScaleFactor="0.5"')
+			.replace('dataMode="prototypes"', 'dataMode="static"')
+			.replace('<prototypes>', '<sections><tableViewSection id="Section-1"><cells>')
+			.replace('</prototypes>', '</cells></tableViewSection></sections>')
+			.replace(/<tableViewCell [^>]+>[\s\S]+?<\/tableViewCell>/, `<tableViewCell id="Cel-01-pqr" accessoryType="disclosureIndicator">
+				<rect key="frame" x="0" y="0" width="393" height="58"/>
+				<listContentConfiguration key="contentConfiguration" style="subtitleCell" text="Contact" secondaryText="Home &amp; Office" textToSecondaryTextVerticalPadding="3"/>
+			</tableViewCell>`));
+		const page = await build(file, folder, 'light');
+		appendFileSync(join(folder, 'stub.js'), `
+window.__SB.messages.find(message => message.type === 'scenes').scenes[1].keyboard = 'on';
+window.addEventListener('load', () => setTimeout(() => {
+	const size = getComputedStyle(document.querySelector('.cv-v[data-id="Ttl-lb-001"] .cv-t')).fontSize;
+	const keyboard = document.querySelector('.cv-keyboard')?.getBoundingClientRect().height > 0;
+	[...document.querySelectorAll('.row .name')].find(name => name.textContent === 'Table View')?.click();
+	setTimeout(() => {
+		const content = document.querySelector('.cv-v[data-id="Cel-01-pqr"] .cv-list-copy');
+		document.title = JSON.stringify([size, content && Array.from(content.children, child => child.textContent.replace('&', '+')),
+			content && getComputedStyle(content).flexDirection, content?.lastElementChild.style.marginTop, keyboard]);
+	}, 450);
+}, 500));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1480,900', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(page).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['11px', ['Contact', 'Home + Office'], 'column', '3px', true]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
+
 test.skipIf(!existsSync(chrome))('a freeform controller paints rich runs and the active state, then respects a device override', async () => {
 	const folder = mkdtempSync(join(tmpdir(), 'storyboard-runs-'));
 	try {

@@ -76,6 +76,9 @@ test('table rows follow section order and the safe area even when the saved cell
 	const rows = tableRows(table, 390, 103);
 	const cells = rows.filter((row: any) => row.tag === 'tableViewCell');
 	expect(cells.map((row: any) => row.id)).toEqual(['a', 'b', 'c']);
+	expect(cells[0]).toMatchObject({ roundTop: true, separator: true });
+	expect(cells[1]).toMatchObject({ roundBottom: true, separator: false });
+	expect(cells[2]).toMatchObject({ roundTop: true, roundBottom: true, separator: false });
 	expect(cells[0].frame[1]).toBeGreaterThan(103);
 	expect(cells[0].frame[2]).toBeLessThan(390);
 	expect(cells[1].frame[1]).toBe(cells[0].frame[1] + 44);
@@ -116,6 +119,52 @@ test('collection flow projects both axes, background, supplementary views and in
 	expect(frames(xml.replace('id="flow"', 'id="flow" scrollDirection="horizontal"'))).toMatchObject({
 		header: [0,6,24,114], a: [32,10,85,44], b: [32,70,85,44], c: [129,10,85,44], footer: [224,6,16,114],
 	});
+});
+
+test('scroll content and keyboard guides constrain children independently of the scroll frame', () => {
+	const guide = (id: string, key: string) => ({ id, kind: 'guide', guide: key, children: [] });
+	const view = make('root', [0, 0, 360, 700], [
+		guide('keyboard', 'keyboard'), make('button', [12, 100, 50, 44]),
+		{ ...make('scroll', [10, 80, 340, 320], [
+			guide('frame', 'frameLayoutGuide'), guide('content', 'contentLayoutGuide'), make('body', [9, 3, 80, 680]),
+		], [
+			eq('body', 'leading', 10, 'content', 'leading'), eq('body', 'top', 0, 'content', 'top'),
+			eq('body', 'width', -20, 'frame', 'width'), eq('body', 'bottom', 0, 'content', 'bottom'),
+			eq('body', 'height', 680),
+		]), tag: 'scrollView' },
+	], [eq('button', 'bottom', -10, 'keyboard', 'top')]);
+	const open = layout(view, 360, 700, { bottom: 34, keyboard: 290 });
+	expect(open.issues).toEqual([]);
+	expect(open.frames.get('button')).toEqual([12, 356, 50, 44]);
+	expect(open.frames.get('body')).toEqual([10, 0, 320, 680]);
+	expect(open.frames.get('scroll')).toEqual([10, 80, 340, 320]);
+	expect(layout(view, 360, 700, { bottom: 34 }).frames.get('button')).toEqual([12, 612, 50, 44]);
+});
+
+test('placeholder dimensions compete with constraints by content hugging and compression priority', () => {
+	const doc = openDocument(`<document targetRuntime="iOS.CocoaTouch"><objects><view id="root">
+		<rect key="frame" width="300" height="540"/><subviews><view id="a" placeholderIntrinsicWidth="180" placeholderIntrinsicHeight="55">
+			<rect key="frame" x="10" y="60" width="10" height="20"/>
+		</view></subviews></view></objects></document>`);
+	const node = sceneOutline(doc, { id: 'scene', objects: doc.topLevel, xib: true }).objects[0];
+	const frame = () => layout(node, 300, 540).frames.get('a');
+	expect(frame()).toEqual([10, 60, 180, 55]);
+	node.constraints.push(eq('a', 'width', 100, undefined, undefined, { priority: 500 }), eq('a', 'height', 80, undefined, undefined, { priority: 500 }));
+	expect(frame()).toEqual([10, 60, 180, 80]);
+	node.constraints[0].priority = 1000;
+	expect(frame()).toEqual([10, 60, 100, 80]);
+});
+
+test('inset references affect collection cells across the scroll axis without shrinking the background', () => {
+	const cell = { ...make('cell', [0, 0, 20, 53]), tag: 'collectionViewCell' };
+	const bg = { ...make('bg', [0, 0, 30, 30]), slot: 'backgroundView' };
+	const row = (reference: string) => collectionRows(make('list', [0, 0, 600, 300], [cell, bg], [], {
+		flow: { reference, inset: [12, 4, 12, 4] }, margins: { left: 18, right: 18 },
+	}), 600, 300, 0, { left: 44, right: 44 });
+	expect(row('contentInset')[1].frame[0]).toBe(12);
+	expect(row('safeArea')[1].frame[0]).toBe(56);
+	expect(row('layoutMargins')[1].frame[0]).toBe(74);
+	expect(row('safeArea')[0].frame).toEqual([0,0,600,300]);
 });
 
 test('a conflict cannot collapse an otherwise selectable view to zero height', () => {

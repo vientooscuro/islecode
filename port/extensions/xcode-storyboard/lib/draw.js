@@ -2,6 +2,8 @@
 // What the canvas needs to draw a view as Interface Builder would show it: the text, font, colors, images and the few
 // attributes that change the picture. Small plain objects; the page turns them into HTML (webview/canvas.js).
 const xml = require('./xml');
+const { listContentOf } = require('./cell-fields');
+const { autoshrinkMode } = require('./text-sizing');
 const { symbolStyle } = require('./preferred-symbol');
 const { readColor, readFont, imageValue, textValue, textRuns } = require('./props');
 
@@ -121,6 +123,11 @@ function drawOf(entry) {
 			set('color', (yes(el, 'highlighted') ? keep(color(el, 'highlightedColor')) : undefined) ?? keep(color(el, 'textColor')));
 			set('align', d.runs?.[0]?.alignment ?? attr(el, 'textAlignment'));
 			set('lines', num(el, 'numberOfLines'));
+			if (entry.tag === 'label') {
+				const mode = autoshrinkMode(el);
+				if (mode === 'minimumScale') set('minScale', num(el, 'minimumScaleFactor'));
+				if (mode === 'minimumSize') set('minSize', num(el, 'minimumFontSize'));
+			}
 			if (entry.tag === 'textField') {
 				set('placeholder', textValue(el, entry.source, 'placeholder'));
 				set('placeholderRuns', textRuns(el, entry.source, 'placeholder'));
@@ -201,6 +208,7 @@ function drawOf(entry) {
 			const inset = keyed(flow, 'sectionInset');
 			d.flow = {
 				horizontal: attr(flow, 'scrollDirection') === 'horizontal',
+				reference: attr(flow, 'sectionInsetReference'),
 				spacing: num(flow, 'minimumInteritemSpacing'), line: num(flow, 'minimumLineSpacing'),
 				item: size('itemSize'), header: size('headerReferenceSize'), footer: size('footerReferenceSize'),
 				inset: inset && ['minX', 'minY', 'maxX', 'maxY'].map(axis => num(inset, axis) ?? 0),
@@ -211,6 +219,7 @@ function drawOf(entry) {
 			set('style', attr(el, 'style'));
 			set('rowHeight', num(el, 'rowHeight'));
 			set('separator', attr(el, 'separatorStyle'));
+			if (!yes(el, 'contentViewInsetsToSafeArea', true)) d.edgeToEdge = true;
 			break;
 		case 'tableViewSection':
 			set('header', attr(el, 'headerTitle'));
@@ -219,6 +228,7 @@ function drawOf(entry) {
 		case 'tableViewCell':
 			set('rowHeight', num(el, 'rowHeight'));
 			set('accessory', attr(el, 'accessoryType'));
+			set('content', listContentOf(el, entry.source));
 			d.cell = true;
 			break;
 		case 'colorWell':
@@ -321,6 +331,13 @@ function drawOf(entry) {
 	const mask = child(el, 'autoresizingMask');
 	if (mask) {
 		d.ar = ['flexibleMinX', 'widthSizable', 'flexibleMaxX', 'flexibleMinY', 'heightSizable', 'flexibleMaxY'].map(name => (attr(mask, name) === 'YES' ? 1 : 0)).join('');
+	}
+	for (const [key, axis] of [['horizontal', 'Width'], ['vertical', 'Height']]) {
+		const length = num(el, 'placeholderIntrinsic' + axis);
+		if (Number.isFinite(length) && length >= 0) {
+			d.intrinsic ??= {};
+			d.intrinsic[key] = { length, hugging: num(el, key + 'HuggingPriority') ?? 250, resistance: num(el, key + 'CompressionResistancePriority') ?? 750 };
+		}
 	}
 	const margins = keyed(el, 'directionalLayoutMargins') ?? keyed(el, 'layoutMargins');
 	if (margins) d.margins = margins.name === 'inset'
