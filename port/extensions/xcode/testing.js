@@ -194,6 +194,7 @@ function createController(env) {
 			if (finished.aborted) {
 				return;
 			}
+			debugSession?.check();
 			if (!fs.existsSync(resultBundlePath)) {
 				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The build failed before the tests ran. See the test output.')));
 				return;

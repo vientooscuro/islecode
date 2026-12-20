@@ -3,6 +3,9 @@
 // that waits for the host, and hand back the arguments of `test-without-building`. The logic is in lib/xctest-debug.js.
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { attach } = require('./lib/test-attach');
 const vscode = require('vscode');
 const xcodebuild = require('./lib/xcodebuild');
 const xctest = require('./lib/xctest-debug');
@@ -12,56 +15,108 @@ const ui = require('./ui');
 
 const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
 
-async function prepare({ env, runner, selection, testPlan, args, signal, output }) {
+async function prepare(options) {
+	const { env, selection } = options;
+	if (!vscode.workspace.isTrusted || vscode.env?.remoteName) {
+		throw new Error('Debugging tests needs a trusted local workspace.');
+	}
 	if (selection.destination.type !== 'iOSSimulator') {
 		throw new Error('Debugging tests works on an iOS simulator only.');
 	}
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		throw new Error('Debugging tests needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 	}
+	const udid = selection.destination.id.toUpperCase();
+	const simulators = env.runSimulators ??= new Set();
+	if (simulators.has(udid) || [...(env.simulators ?? [])].some(app => app.udid.toUpperCase() === udid)) {
+		throw new Error('A run or debug session is using this simulator. Stop it or choose another simulator.');
+	}
+	simulators.add(udid);
+	try {
+		const session = await prepareRunner(options);
+		let released = false;
+		return {
+			...session,
+			stop() {
+				if (released) return;
+				released = true;
+				simulators.delete(udid);
+				return session.stop();
+			},
+		};
+	} catch (error) {
+		simulators.delete(udid);
+		throw error;
+	}
+}
+
+async function prepareRunner({ env, runner, selection, testPlan, args, signal, output }) {
 	const scheme = require('./diagnostics-commands').current();
+	signal.throwIfAborted();
 	const target = { container: env.container, ...selection, derivedDataPath: ui.derivedDataPath(env) };
 	const built = await runner.stream('xcodebuild', diagnostics.withFlags([...xcodebuild.selectionArgs(target), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), ...(testPlan ? ['-testPlan', testPlan] : []), 'build-for-testing'], diagnostics.buildFlags(scheme)), { cwd: env.root, onStdout: output, onStderr: output });
-	if (built.aborted) {
+	if (built.aborted || signal.aborted) {
 		throw new Error('Cancelled');
 	}
 	if (built.code !== 0) {
 		throw new Error('Building the tests failed. See the test output.');
 	}
 	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs(target), { cwd: env.root });
-	const products = JSON.parse(settings.stdout || '[]')[0]?.buildSettings?.BUILD_DIR;
-	if (!products) {
+	signal.throwIfAborted();
+	const products = settings.code === 0 && JSON.parse(settings.stdout || '[]')[0]?.buildSettings?.BUILD_DIR;
+	if (!products || !path.isAbsolute(products)) {
 		throw new Error('xcodebuild did not report where it built the tests.');
 	}
-	const files = (await fs.promises.readdir(products)).filter(name => name.endsWith('.xctestrun'));
-	const found = xctest.pickXctestrun(await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))), selection.scheme);
+	const files = (await fs.promises.readdir(products, { withFileTypes: true }))
+		.filter(entry => entry.isFile() && entry.name.endsWith('.xctestrun')).map(entry => entry.name);
+	const found = xctest.pickXctestrun(await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))), selection.scheme, testPlan);
 	if (!found) {
 		throw new Error('The build wrote no xctestrun file.');
 	}
-	const host = xctest.chooseHost(await fs.promises.readFile(path.join(products, found), 'utf8'), products);
+	const text = await fs.promises.readFile(path.join(products, found), 'utf8');
+	const host = xctest.chooseHost(text, products, args, selection.scheme);
 	if (host.error) {
 		throw new Error(host.error);
 	}
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
-	const name = `Xcode Tests: ${selection.scheme} ${Date.now()}`;
-	const config = xctest.attachConfig({
-		name,
-		program: host.program,
-		adapterPath: adapter.code === 0 ? adapter.stdout.trim() || undefined : undefined,
-		cwd: env.root,
-		sourceMap: aliasSourceMap({ roots: [env.root].filter(Boolean) }),
-	});
-	let session;
-	const started = vscode.debug.onDidStartDebugSession(item => item.name === name && (session = item));
-	// The attach request waits for the host, so this does not settle before xcodebuild has started it.
-	void vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], config);
-	return {
-		args: xctest.withoutBuilding(args),
-		stop: () => {
-			started.dispose();
-			return session ? vscode.debug.stopDebugging(session) : undefined;
-		},
+	signal.throwIfAborted();
+	let temporary, session;
+	const stop = async () => {
+		session?.stop();
+		if (temporary) {
+			await fs.promises.rm(temporary, { recursive: true, force: true }).catch(() => output('Could not remove the temporary test runner.'));
+		}
 	};
+	try {
+		let program = host.program;
+		let file;
+		if (host.agent) {
+			// Waiting for "xctest" globally can catch someone else's tests. Give this run its own agent name
+			// without changing Xcode, the build products or the bundle, and keep Xcode's result collection.
+			const sdk = await runner.capture('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-platform-path'], { cwd: env.root, signal });
+			const platform = sdk.stdout.trim();
+			if (sdk.code !== 0 || !path.isAbsolute(platform) || path.basename(platform) !== 'iPhoneSimulator.platform') {
+				throw new Error('Could not find the iOS simulator test agent.');
+			}
+			temporary = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-tests-'));
+			program = path.join(temporary, 'rsx' + randomUUID().slice(0, 8));
+			file = path.join(temporary, 'Debug.xctestrun');
+			await fs.promises.copyFile(path.join(platform, 'Developer/Library/Xcode/Agents/xctest'), program, fs.constants.COPYFILE_EXCL);
+			await fs.promises.writeFile(file, xctest.privateRun(text, products, program), { mode: 0o600, flag: 'wx' });
+		}
+		const config = xctest.attachConfig({
+			name: 'Xcode Tests: ' + selection.scheme + ' ' + randomUUID().slice(0, 8),
+			program,
+			adapterPath: adapter.code === 0 ? adapter.stdout.trim() || undefined : undefined,
+			cwd: env.root,
+			sourceMap: aliasSourceMap({ roots: [env.root].filter(Boolean) }),
+		});
+		session = await attach({ debug: vscode.debug, folder: vscode.workspace.workspaceFolders?.[0], config, signal });
+		return { args: xctest.withoutBuilding(args, file), check: session.check, stop };
+	} catch (error) {
+		await stop();
+		throw error;
+	}
 }
 
 module.exports = { prepare };
