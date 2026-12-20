@@ -116,11 +116,10 @@ function register(env) {
 	// A save of project.pbxproj or contents.xcworkspacedata, and the files the workbench creates, renames or deletes.
 	let timer;
 	const changed = file => {
-		if (file) {
+		if (file?.endsWith('/project.pbxproj')) {
 			cache.invalidate(file.replace(/\/project\.pbxproj$/, ''));
-			if (file.endsWith('/contents.xcworkspacedata')) {
-				data.invalidate();
-			}
+		} else if (file) {
+			data.invalidate();
 		}
 		clearTimeout(timer);
 		timer = setTimeout(() => {
@@ -134,6 +133,13 @@ function register(env) {
 		watcher.onDidChange(uri => changed(uri.fsPath));
 		return watcher;
 	});
+
+	const resolved = vscode.workspace.createFileSystemWatcher('**/*.xcworkspace/xcshareddata/swiftpm/Package.resolved');
+	const refreshPins = uri => changed(uri.fsPath);
+	resolved.onDidCreate(refreshPins);
+	resolved.onDidChange(refreshPins);
+	resolved.onDidDelete(refreshPins);
+	watchers.push(resolved);
 
 	env.refreshTree = () => {
 		cache.invalidate();

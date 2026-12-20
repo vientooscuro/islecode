@@ -4,6 +4,7 @@
 // are read when the folder is opened, never before.
 const path = require('node:path');
 const { productTypeLabel } = require('./pbxproj');
+const { readPins, resolvedPackages } = require('./resolved-packages');
 const { projectsOf } = require('./xcworkspace');
 
 const POSIX = path.posix;
@@ -26,7 +27,11 @@ function pathOf(element) {
 	}
 }
 
-function createTree({ containers, loadProject, readDir, readText }) {
+function createTree({ containers, loadProject, readDir, readText = async () => '' }) {
+	async function pinsOf(workspace) {
+		return readPins(await readText(`${workspace}/xcshareddata/swiftpm/Package.resolved`));
+	}
+
 	let cached;
 	function roots() {
 		const all = containers();
@@ -43,7 +48,8 @@ function createTree({ containers, loadProject, readDir, readText }) {
 			const refs = projectsOf(await readText(`${container.path}/contents.xcworkspacedata`), container.path);
 			const projects = [...new Set(refs)].filter(project => !HIDDEN_PROJECTS.test(project) && !listed.has(project));
 			projects.forEach(project => listed.add(project));
-			workspaces.push({ type: 'workspace', path: container.path, name: container.name, projects });
+			const pins = await pinsOf(container.path);
+			workspaces.push({ type: 'workspace', path: container.path, name: container.name, projects, pins, shared: projects.length === 1 ? undefined : resolvedPackages([], pins) });
 		}
 		const standalone = all.filter(entry => entry.kind === 'project' && !listed.has(entry.path)).map(entry => ({ type: 'project', path: entry.path, name: entry.name }));
 		return [...workspaces, ...standalone];
@@ -59,8 +65,12 @@ function createTree({ containers, loadProject, readDir, readText }) {
 		if (project.targets.length > 0) {
 			out.push({ type: 'targets', project });
 		}
-		if (project.packages.length > 0) {
-			out.push({ type: 'packages', project });
+		const workspace = element.parent;
+		const pins = workspace?.pins ?? await pinsOf(`${element.path}/project.xcworkspace`);
+		// A shared lockfile cannot tell which project pulled in a transitive dependency.
+		const packages = resolvedPackages(project.packages, pins, !workspace?.pins || workspace.projects.length === 1);
+		if (packages.length > 0) {
+			out.push({ type: 'packages', project, packages, owner: project.path });
 		}
 		return out;
 	}
@@ -123,6 +133,7 @@ function createTree({ containers, loadProject, readDir, readText }) {
 	async function find(file, cancelled = () => false) {
 		for (const root of await children()) {
 			for (const item of root.type === 'workspace' ? await children(root) : [root]) {
+				if (item.type !== 'project') continue;
 				if (cancelled()) {
 					return;
 				}
@@ -155,8 +166,13 @@ function createTree({ containers, loadProject, readDir, readText }) {
 			return roots();
 		}
 		switch (element.type) {
-			case 'workspace':
-				return element.projects.map(project => ({ type: 'project', path: project, name: path.basename(project, '.xcodeproj') }));
+			case 'workspace': {
+				const items = element.projects.map(project => ({ type: 'project', path: project, name: path.basename(project, '.xcodeproj') }));
+				if (element.shared?.length) {
+					items.push({ type: 'packages', owner: element.path, packages: element.shared });
+				}
+				return items;
+			}
 			case 'project':
 				return projectChildren(element);
 			case 'node':
@@ -168,7 +184,7 @@ function createTree({ containers, loadProject, readDir, readText }) {
 			case 'targets':
 				return element.project.targets.map(target => ({ type: 'target', project: element.project, target }));
 			case 'packages':
-				return element.project.packages.map(pkg => ({ type: 'package', project: element.project, pkg }));
+				return element.packages.map(pkg => ({ type: 'package', owner: element.owner, project: element.project, pkg }));
 			case 'package':
 				return element.pkg.products.map(product => ({ type: 'product', project: element.project, pkg: element.pkg, product }));
 			default:
@@ -215,11 +231,11 @@ function createTree({ containers, loadProject, readDir, readText }) {
 			case 'target':
 				return { id: `${element.project.path}#target:${element.target.id}`, label: element.target.name, description: productTypeLabel(element.target.productType), icon: 'symbol-class', context: 'target', collapsible: 'none', project: element.project.path, targetName: element.target.name };
 			case 'packages':
-				return { id: `${element.project.path}#packages`, label: 'Package Dependencies', icon: 'package', context: 'packages', collapsible: 'collapsed', project: element.project.path };
+				return { id: `${element.owner}#packages`, label: 'Package Dependencies', icon: 'package', context: element.project ? 'packages' : 'packageOther', collapsible: 'expanded', project: element.project?.path };
 			case 'package': {
 				const { pkg } = element;
-				const description = pkg.kind === 'local' ? `Local · ${pkg.location}` : [pkg.requirement, pkg.location].filter(Boolean).join(' · ');
-				return { id: `${element.project.path}#package:${roleKey(element)}`, label: pkg.name, description, icon: 'package', context: pkg.kind === 'other' ? 'packageOther' : 'package', collapsible: pkg.products.length > 0 ? 'collapsed' : 'none', tooltip: pkg.location, project: element.project.path };
+				const fallback = pkg.kind === 'local' ? `Local · ${pkg.location}` : [pkg.requirement, pkg.location].filter(Boolean).join(' · ');
+				return { id: `${element.owner}#package:${roleKey(element)}`, label: pkg.name, description: pkg.version || fallback, icon: 'package', context: pkg.kind === 'other' || pkg.kind === 'resolved' ? 'packageOther' : 'package', collapsible: pkg.products.length > 0 ? 'collapsed' : 'none', tooltip: pkg.version ? fallback : pkg.location, project: element.project?.path };
 			}
 			case 'message':
 				return { id: `message:${element.text}`, label: element.text, icon: 'warning', context: 'message', collapsible: 'none' };

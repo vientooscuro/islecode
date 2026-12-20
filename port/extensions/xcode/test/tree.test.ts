@@ -14,7 +14,7 @@ test('registers the view, watches project files and answers from the fixture on 
 	const { register } = require('../tree');
 	const disposables = register(env());
 	expect(disposables.length).toBeGreaterThan(3);
-	expect(state.watchers).toEqual(['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata']);
+	expect(state.watchers).toEqual(['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata', '**/*.xcworkspace/xcshareddata/swiftpm/Package.resolved']);
 	const { treeDataProvider } = state.treeViews.get('rscode.xcode.project');
 	const [root] = await treeDataProvider.getChildren();
 	const item = treeDataProvider.getTreeItem(root);
