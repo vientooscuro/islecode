@@ -1,5 +1,7 @@
-// One already launched simulator process. No task port or debugger stop is needed to read these counters.
+// One already launched local process. No task port or debugger stop is needed to read these counters.
 #define _DARWIN_C_SOURCE 1
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -7,6 +9,7 @@
 #include <limits.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/task_policy.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -42,6 +45,42 @@ static void stop(int signum) {
 	stopping = 1;
 }
 
+static int prevents_sleep(CFArrayRef assertions) {
+	if (!assertions) return 0;
+	if (CFGetTypeID(assertions) != CFArrayGetTypeID()) return -1;
+	const CFIndex count = CFArrayGetCount(assertions);
+	// Bound work even if a process has leaked assertions. An incomplete negative is unknown.
+	int result = count > 256 ? -1 : 0;
+	for (CFIndex i = 0; i < count && i < 256; ++i) {
+		CFDictionaryRef item = CFArrayGetValueAtIndex(assertions, i);
+		if (!item || CFGetTypeID(item) != CFDictionaryGetTypeID()) return -1;
+		CFStringRef type = CFDictionaryGetValue(item, kIOPMAssertionTypeKey);
+		if (!type || CFGetTypeID(type) != CFStringGetTypeID()) return -1;
+		if (!CFEqual(type, kIOPMAssertionTypePreventUserIdleSystemSleep) &&
+			!CFEqual(type, kIOPMAssertionTypePreventUserIdleDisplaySleep) &&
+			!CFEqual(type, kIOPMAssertionTypePreventSystemSleep) &&
+			!CFEqual(type, kIOPMAssertionTypeNoIdleSleep) &&
+			!CFEqual(type, kIOPMAssertionTypeNoDisplaySleep)) continue;
+		CFNumberRef level = CFDictionaryGetValue(item, kIOPMAssertionLevelKey);
+		int value;
+		if (!level || CFGetTypeID(level) != CFNumberGetTypeID() || !CFNumberGetValue(level, kCFNumberIntType, &value)) {
+			result = -1;
+		} else if (value == kIOPMAssertionLevelOn) return 1;
+	}
+	return result;
+}
+
+static int sleep_assertion(pid_t pid) {
+	CFDictionaryRef by_pid = NULL;
+	if (IOPMCopyAssertionsByProcess(&by_pid) != kIOReturnSuccess || !by_pid) return -1;
+	// Only inspect the session PID's type and level. Never read assertion names or reasons.
+	CFNumberRef key = CFNumberCreate(NULL, kCFNumberIntType, &pid);
+	int result = key ? prevents_sleep(CFDictionaryGetValue(by_pid, key)) : -1;
+	if (key) CFRelease(key);
+	CFRelease(by_pid);
+	return result;
+}
+
 // Use stderr as a separate, optional CSV channel. Own the child here so an extension host crash stops it too.
 static pid_t start_network(char *pid) {
 	char *args[] = {"nettop", "-P", "-n", "-x", "-p", pid, "-J", "bytes_in,bytes_out", "-L", "0", "-s", "1", NULL};
@@ -75,6 +114,12 @@ static int monitor(pid_t pid, mach_port_t host, pid_t parent, char *network_pid,
 			return errno == ESRCH ? 0 : 2;
 		}
 		if (owner.pbsi_uid != geteuid() || owner.pbsi_ruid != getuid()) return 2;
+		int app_nap = -1;
+#ifdef PROC_FLAG_SUPPRESSED
+		// XNU proc_get_darwinbgstate reports the effective task suppression policy.
+		app_nap = (owner.pbsi_flags & PROC_FLAG_SUPPRESSED) != 0;
+#endif
+		const int idle_prevention = sleep_assertion(pid);
 		Usage usage = {0};
 		if (read_usage(pid, &usage) != 0) return errno == ESRCH ? 0 : 3;
 		// A PID can outlive its original process. Never emit a sample from its replacement.
@@ -103,11 +148,12 @@ static int monitor(pid_t pid, mach_port_t host, pid_t parent, char *network_pid,
 			usage.ri_phys_footprint, memory, free_bytes, cores,
 			usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten, usage.ri_interrupt_wkups, energy);
 		if (have_cpu) {
-			printf(" %u %u %u %u\n", cpu.cpu_ticks[CPU_STATE_USER], cpu.cpu_ticks[CPU_STATE_SYSTEM],
+			printf(" %u %u %u %u", cpu.cpu_ticks[CPU_STATE_USER], cpu.cpu_ticks[CPU_STATE_SYSTEM],
 				cpu.cpu_ticks[CPU_STATE_NICE], cpu.cpu_ticks[CPU_STATE_IDLE]);
 		} else {
-			printf(" -1 -1 -1 -1\n");
+			printf(" -1 -1 -1 -1");
 		}
+		printf(" %" PRIu64 " %d %d\n", usage.ri_pkg_idle_wkups, app_nap, idle_prevention);
 		if (fflush(stdout) != 0 || stopping) return 0;
 		sleep(1);
 	}
