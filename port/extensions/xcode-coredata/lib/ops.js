@@ -323,7 +323,9 @@ function addProperty(parsed, { kind, entity, composite, name, type, destination,
 			if (target === owner && pairName === name) {
 				throw new Error('The inverse needs a name of its own.');
 			}
+			edit.insert(owner, 'relationship', render({ name: 'relationship', attrs }));
 			edit.insert(target, 'relationship', render(inverseSpec));
+			return finish(edit);
 		}
 		edit.insert(owner, 'relationship', render({ name: 'relationship', attrs }));
 		return finish(edit);

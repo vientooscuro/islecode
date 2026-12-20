@@ -369,7 +369,14 @@ class Changes {
 						const at = first.start - lineIndent(text, first).length;
 						edits.push({ start: at, end: at, text: items.map(item => `${block(item)}${eol}`).join('') });
 					} else {
-						edits.push({ start: parent.openEnd, end: parent.openEnd, text: `${eol}${items.map(block).join(eol)}${eol}${own}` });
+						const gap = text.slice(parent.openEnd, parent.closeStart);
+						const newline = gap.indexOf('\n');
+						if (newline === -1) {
+							edits.push({ start: parent.openEnd, end: parent.openEnd, text: `${eol}${items.map(block).join(eol)}${eol}${own}` });
+						} else {
+							const at = parent.openEnd + newline + 1;
+							edits.push({ start: at, end: at, text: items.map(item => `${block(item)}${eol}`).join('') });
+						}
 					}
 				}
 			}
@@ -392,8 +399,14 @@ class Changes {
 
 function normalize(edits, text) {
 	const removes = edits.filter(edit => edit.removes);
-	// An edit inside a removed element is moot.
-	const kept = edits.filter(edit => edit.removes || !removes.some(r => edit.start >= r.start && edit.end <= r.end && !(edit.start === edit.end && (edit.start === r.start || edit.start === r.end))));
+	// An edit inside a removed element is moot, and so is a removal inside another removal.
+	const within = (a, b) => a.start >= b.start && a.end <= b.end;
+	const kept = edits.filter(edit => {
+		if (edit.removes) {
+			return !removes.some(other => other !== edit && within(edit, other) && (!within(other, edit) || removes.indexOf(other) < removes.indexOf(edit)));
+		}
+		return !removes.some(other => within(edit, other) && !(edit.start === edit.end && (edit.start === other.start || edit.start === other.end)));
+	});
 	kept.sort((a, b) => a.start - b.start || a.end - b.end);
 	for (let i = 1; i < kept.length; i++) {
 		if (kept[i].start < kept[i - 1].end) {

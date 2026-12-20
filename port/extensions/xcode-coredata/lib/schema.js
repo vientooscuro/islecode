@@ -232,6 +232,9 @@ function encodeField(kind, key, value, attrs) {
 	const entry = field(kind, key);
 	const stored = storageKey(kind, key, attrs);
 	const out = [];
+	if (entry.type !== 'text' && entry.type !== 'name' && readField(kind, key, attrs) === value && attrs[stored] !== undefined) {
+		return out;
+	}
 	switch (entry.type) {
 		case 'bool': {
 			const text = value ? 'YES' : 'NO';

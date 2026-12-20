@@ -37,7 +37,7 @@ function chainOf(entity, all) {
 
 function describeEntity(entity, all, composites) {
 	const attrs = entity.attrs;
-	const lines = [`entity ${entity.name} class=${attrs.representedClassName === undefined ? 'NSManagedObject' : attrs.representedClassName.replace(/^\./, '')} parent=${attrs.parentEntity ?? '-'} abstract=${flag(yes(attrs.isAbstract))}`];
+	const lines = [`entity ${entity.name} class=${attrs.representedClassName === undefined ? 'NSManagedObject' : attrs.representedClassName} parent=${attrs.parentEntity ?? '-'} abstract=${flag(yes(attrs.isAbstract))}`];
 	const chain = chainOf(entity, all);
 	const unique = new Set(chain.flatMap(item => item.constraints.map(group => `  unique ${[...group].sort().join(',')}`)));
 	lines.push(...[...unique].sort());
