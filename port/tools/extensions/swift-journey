@@ -5,7 +5,8 @@
 #   package -> fixtures/swift/package (sourcekit-lsp, swift tasks, lldb-dap on the executable)
 #   objc    -> fixtures/swift/objc-cli (clangd, lldb-dap; `make` runs first)
 #   ios     -> fixtures/swift/ios-app (SweetPad and attach on a simulator this run creates and deletes; slow)
-# APP=<binary> picks the app (default: the checkout's native/target/debug/rscode). JOURNEY_EXTENSIONS=<folder> holds the
+# APP=<binary> picks the app (default: the checkout's native/target/debug/rscode). Inside a packaged RSCode.app it runs
+# with the bundle's own extensions and needs no JOURNEY_EXTENSIONS. JOURNEY_EXTENSIONS=<folder> holds the
 # four extensions as unpacked folders (the fetched built-ins) or as *.vsix files; the runner makes its own built-ins
 # folder out of upstream's extensions plus those and points VSCODE_GPUI_EXTENSIONS at it, so nothing is written to
 # VSCODE_SRC. Everything else (user data, extensions dir, workspace, DerivedData, the simulator) is new and removed at
@@ -25,7 +26,9 @@ source port/tools/lib/vscode-src.sh
 app=${APP:-$root/native/target/debug/rscode}
 [[ -x $app ]] || { echo "no app at $app: build it (cd native && cargo gc build --locked -p app) or set APP" >&2; exit 2; }
 sources=${JOURNEY_EXTENSIONS:-}
-[[ -d $sources ]] || { echo "set JOURNEY_EXTENSIONS to a folder with the four extensions (unpacked or as .vsix)" >&2; exit 2; }
+packaged=
+[[ $app != *.app/Contents/MacOS/* ]] || packaged=1
+[[ -n $packaged || -d $sources ]] || { echo "set JOURNEY_EXTENSIONS to a folder with the four extensions (unpacked or as .vsix)" >&2; exit 2; }
 # A short path: user-data holds unix sockets, which have a length limit.
 # /tmp is a symlink: debug info records the real path, and a breakpoint must match it.
 work=$(mktemp -d "$(cd /tmp && pwd -P)/swift-journey.XXXXXX")
@@ -61,6 +64,7 @@ clone "port/fixtures/swift/$fixture" "$folder/workspace"
 
 # Built-ins: every folder of upstream's extensions, then the four (unpacked as-is or from a .vsix).
 mkdir "$work/builtins" "$work/unpacked"
+if [[ -z $packaged ]]; then
 for dir in "$VSCODE_SRC"/extensions/*/; do ln -s "${dir%/}" "$work/builtins/$(basename "$dir")"; done
 for entry in "$sources"/*; do
   if [[ $entry == *.vsix ]]; then
@@ -71,6 +75,7 @@ for entry in "$sources"/*; do
     ln -s "$(cd "$entry" && pwd)" "$work/builtins/$(basename "$entry")"
   fi
 done
+fi
 
 [[ $suite != objc ]] || make -C "$folder/workspace" >"$work/make.log" 2>&1 || { cat "$work/make.log"; exit 2; }
 if [[ $suite == ios ]]; then
@@ -84,7 +89,8 @@ if [[ -n ${SWEETPAD_CLI:-} ]]; then
   mkdir "$work/bin" && ln -s "$SWEETPAD_CLI" "$work/bin/sweetpad" && export PATH=$work/bin:$PATH
 fi
 : >"$work/report.txt"
-export VSCODE_GPUI_EXTENSIONS=$work/builtins SHELL=${SHELL:-/bin/zsh}
+export SHELL=${SHELL:-/bin/zsh}
+if [[ -n $packaged ]]; then unset VSCODE_GPUI_EXTENSIONS; else export VSCODE_GPUI_EXTENSIONS=$work/builtins; fi
 export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_DERIVED_DATA=$folder/derived-data JOURNEY_USER_DATA=$work/user-data
 tests=$root/port/fixtures/extensions/swift-journey-tests
 timeout "${JOURNEY_TIMEOUT:-1800}" "$app" "$folder/workspace" --user-data-dir "$work/user-data" --extensions-dir "$work/extensions" \
