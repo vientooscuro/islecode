@@ -12,6 +12,7 @@ use gpui::{
     ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
+use super::git_log_view::GitField;
 use super::Workbench;
 use super::search_editor_widget::SEARCH_EDITOR_FIELDS;
 use super::search_view::{SEARCH_FIELDS, SearchField};
@@ -58,12 +59,13 @@ pub enum InputId {
     DebugConsoleFilter,
     TestingFilter,
     PullRequestsSearch,
+    Git(GitField),
     TrustedPath,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 33] = [
+const INPUTS: [InputId; 36] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -96,6 +98,9 @@ const INPUTS: [InputId; 33] = [
     InputId::DebugConsoleFilter,
     InputId::TestingFilter,
     InputId::PullRequestsSearch,
+    InputId::Git(GitField::Log),
+    InputId::Git(GitField::Branches),
+    InputId::Git(GitField::Message),
     InputId::TrustedPath,
 ];
 
@@ -372,6 +377,7 @@ impl Workbench {
             InputId::CommentsFilter => &self.comments.view.filter_view,
             InputId::TestingFilter => &self.testing_view.filter.view,
             InputId::PullRequestsSearch => &self.pull_requests.search_view,
+            InputId::Git(field) => &self.git.field(field).view,
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
@@ -416,6 +422,7 @@ impl Workbench {
             InputId::CommentsFilter => &mut self.comments.view.filter_view,
             InputId::TestingFilter => &mut self.testing_view.filter.view,
             InputId::PullRequestsSearch => &mut self.pull_requests.search_view,
+            InputId::Git(field) => &mut self.git.field_mut(field).view,
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
@@ -460,6 +467,7 @@ impl Workbench {
             InputId::CommentsFilter => &self.comments.view.filter_focus,
             InputId::TestingFilter => &self.testing_view.filter.focus,
             InputId::PullRequestsSearch => &self.pull_requests.search_focus,
+            InputId::Git(field) => &self.git.field(field).focus,
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
@@ -501,6 +509,7 @@ impl Workbench {
             InputId::CommentsFilter => Some(&self.comments.view.filter),
             InputId::TestingFilter => Some(&self.testing_view.filter.input),
             InputId::PullRequestsSearch => Some(&self.pull_requests.search),
+            InputId::Git(field) => Some(&self.git.field(field).input),
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
@@ -641,6 +650,10 @@ impl Workbench {
                 self.edit_pull_requests_search(edit, cx);
                 Outcome::done()
             }
+            InputId::Git(field) => {
+                self.edit_git_field(field, edit, cx);
+                Outcome::done()
+            }
             InputId::DebugConsoleFilter => {
                 self.edit_debug_console_filter(edit, window, cx);
                 Outcome::done()
@@ -730,7 +743,7 @@ impl Workbench {
             "editor.action.clipboardCutAction" => input.insert(None, ""),
             // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
             // single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::ScmInput) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
+            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace | InputId::ScmInput | InputId::Git(GitField::Message)) => input.insert(None, &super::find_widget::textarea_value(&pasted)),
             "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
             _ => {}
         }))
@@ -748,7 +761,7 @@ impl Workbench {
         }
         // scmInput.ts: the input is a code editor, where Enter and Shift+Enter type a line break; Ctrl/Cmd+Enter
         // is `scm.acceptInput`.
-        if id == InputId::ScmInput && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
+        if matches!(id, InputId::ScmInput | InputId::Git(GitField::Message)) && keystroke.key == "enter" && !modifiers.control && !modifiers.platform && !modifiers.alt && self.input_view(id).marked.is_none() {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
@@ -916,6 +929,9 @@ impl Workbench {
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
     /// override sets it, else `on`. No other input wraps.
     pub(super) fn input_word_wrap(&self, id: InputId) -> WordWrap {
+        if id == InputId::Git(GitField::Message) {
+            return WordWrap::On;
+        }
         if id != InputId::ScmInput {
             return WordWrap::Off;
         }
@@ -1032,7 +1048,7 @@ impl Workbench {
         let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
-        let top_aligned = id == InputId::ScmInput;
+        let top_aligned = matches!(id, InputId::ScmInput | InputId::Git(GitField::Message));
         let word_wrap = self.input_word_wrap(id);
         let row_end = view.row_end;
         let layout = view.text.clone();
@@ -1068,6 +1084,7 @@ impl Workbench {
                 InputId::CommentsFilter => "comments-filter-text".into(),
                 InputId::TestingFilter => "testing-filter-text".into(),
                 InputId::PullRequestsSearch => "pull-requests-search-text".into(),
+                InputId::Git(field) => ("git-window-text", field as usize).into(),
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),
