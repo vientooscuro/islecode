@@ -3,6 +3,7 @@ const vscode = require('vscode');
 const { scanPreviews } = require('./lib/scan');
 
 const ACTIVE_KEY = 'rscode.xcodePreviews.active';
+let shutdown;
 
 async function xcodeApi() {
 	const extension = vscode.extensions.getExtension('rscode.xcode');
@@ -38,17 +39,21 @@ exports.activate = async context => {
 		hierarchy ??= require('./hierarchy-command');
 		return hierarchy;
 	};
+	let closing;
+	shutdown = () => closing ??= Promise.all([preview?.stop(), hierarchy?.dispose()]);
 	context.subscriptions.push(
 		vscode.commands.registerCommand('rscode.xcodePreviews.show', async (uri, line) => {
 			const document = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : undefined;
-			await panel().show({ document, line });
+			if (!closing) {
+				await panel().show({ document, line });
+			}
 		}),
 		vscode.commands.registerCommand('rscode.xcodePreviews.refresh', () => panel().refresh()),
 		vscode.commands.registerCommand('rscode.xcodePreviews.stop', () => preview?.stop()),
 		vscode.commands.registerCommand('rscode.xcodePreviews.viewHierarchy', () => hierarchies().run(context, api)),
 		vscode.languages.registerCodeLensProvider({ language: 'swift' }, new LensProvider()),
-		{ dispose: () => preview?.stop() },
+		{ dispose: shutdown },
 	);
 };
 
-exports.deactivate = () => {};
+exports.deactivate = () => shutdown?.();

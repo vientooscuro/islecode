@@ -25,6 +25,9 @@ class PreviewPanel {
 		this.error = undefined;
 		this.stale = false;
 		this.timer = undefined;
+		this.pendingRefresh = false;
+		this.closing = Promise.resolve();
+		this.generation = 0;
 		this.subscriptions = [];
 	}
 
@@ -33,13 +36,18 @@ class PreviewPanel {
 	}
 
 	async show({ document, line } = {}) {
+		const generation = this.generation;
 		const doc = document ?? vscode.window.activeTextEditor?.document;
-		if (doc?.languageId === 'swift') {
-			this.file = doc;
-			this.line = line;
-		}
 		if (!(await this.api.requireTrust())) {
 			return;
+		}
+		await this.closing;
+		if (generation !== this.generation) {
+			return;
+		}
+		if (doc) {
+			this.file = doc.languageId === 'swift' ? doc : undefined;
+			this.line = line;
 		}
 		if (!this.panel) {
 			this.create();
@@ -47,8 +55,10 @@ class PreviewPanel {
 		this.panel.reveal(vscode.ViewColumn.Beside, true);
 		if (!this.session) {
 			await this.startSession();
+		} else if (this.session.state === 'crashed' || this.session.state === 'failed') {
+			await this.refresh();
 		} else {
-			this.syncFile(true);
+			this.syncFile();
 		}
 	}
 
@@ -60,19 +70,31 @@ class PreviewPanel {
 		webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('preview.js'), styleUri: uri('preview.css'), title: 'Preview' });
 		this.subscriptions.push(
 			webview.onDidReceiveMessage(message => this.onPageMessage(validatePageMessage(message))),
-			this.panel.onDidChangeViewState(() => this.session?.setPaused(!this.panel.visible)),
+			this.panel.onDidChangeViewState(() => {
+				if (!this.panel?.visible) {
+					clearTimeout(this.timer);
+					this.session?.setPaused(true);
+				} else if (this.pendingRefresh) {
+					return this.refresh();
+				} else {
+					this.syncFile();
+				}
+			}),
 			this.panel.onDidDispose(() => this.dispose()),
 			vscode.window.onDidChangeActiveTextEditor(editor => {
-				if (editor?.document.languageId === 'swift') {
-					this.file = editor.document;
+				if (editor && editor.document !== this.file) {
+					this.file = editor.document.languageId === 'swift' ? editor.document : undefined;
 					this.line = undefined;
-					this.syncFile(false);
+					this.syncFile();
 				}
 			}),
 			vscode.workspace.onDidSaveTextDocument(document => {
 				if (document.languageId === 'swift' && this.session) {
 					clearTimeout(this.timer);
-					this.timer = setTimeout(() => this.refresh(), SAVE_DEBOUNCE_MS);
+					this.pendingRefresh = true;
+					if (this.panel?.visible) {
+						this.timer = setTimeout(() => this.refresh(), SAVE_DEBOUNCE_MS);
+					}
 				}
 			}),
 		);
@@ -89,49 +111,61 @@ class PreviewPanel {
 		});
 		this.session = session;
 		session.on('status', text => this.post(text));
-		session.on('frame', frame => this.panel?.webview.postMessage({ type: 'frame', format: frame.format, data: frame.image.toString('base64'), width: frame.width, height: frame.height }));
-		session.on('catalog', () => this.syncFile(true));
+		session.on('frame', frame => {
+			if (this.panel?.visible && this.selected && !this.stale && !session.paused) {
+				this.panel.webview.postMessage({ type: 'frame', format: frame.format, data: frame.image.toString('base64'), width: frame.width, height: frame.height });
+			}
+		});
 		session.on('error', message => this.fail({ message: message.message }));
 		session.on('crashed', diagnosis => this.fail(diagnosis));
 		session.on('failed', error => this.fail({ message: error.message, location: error.location }));
-		session.on('refreshed', () => {
+		session.on('catalog', () => {
 			this.error = undefined;
 			this.stale = false;
-			this.post('');
-			this.syncFile(true);
+			this.statusText = '';
+			this.syncFile();
 		});
 		this.post('Starting...');
 		try {
 			await session.start();
-			this.error = undefined;
-			this.post('');
-			this.syncFile(true);
-			session.setPaused(!this.panel?.visible);
 		} catch (error) {
 			if (this.session === session) {
 				this.fail({ message: error.message, location: error.location });
+				if (!session.dylib) {
+					await this.stopSession();
+				}
 			}
 		}
 	}
 
 	async findFile(name) {
+		if (typeof name !== 'string' || !/\.(?:swift|m|mm|h)$/i.test(name) || name.split('/').includes('..')) {
+			return undefined;
+		}
 		if (path.isAbsolute(name)) {
-			return name;
+			return await this.api.isWorkspaceFile(name) ? name : undefined;
 		}
 		const base = path.basename(name);
+		if (/[*?{}[\]\\]/.test(base)) {
+			return undefined;
+		}
 		const found = await vscode.workspace.findFiles(`**/${base}`, '**/{.build,DerivedData,Pods,node_modules}/**', 10);
 		const suffix = name.split('/').slice(-2).join('/');
-		return (found.find(uri => uri.fsPath.endsWith(suffix)) ?? found[0])?.fsPath;
+		const file = (found.find(uri => uri.fsPath.endsWith('/' + suffix)) ?? found[0])?.fsPath;
+		return file && path.basename(file) === base && await this.api.isWorkspaceFile(file) ? file : undefined;
 	}
 
 	// The previews of the file in the active editor, and the one to show.
-	syncFile(forceShow) {
+	syncFile() {
 		const session = this.session;
-		if (!session || !this.file) {
+		if (session?.state !== 'ready') {
 			return;
 		}
-		const declared = scanPreviews(this.file.getText());
-		this.items = previewsOfFile({ catalog: session.catalog, filePath: this.file.uri.fsPath, declared }).sort((a, b) => a.line - b.line);
+		if (!this.panel?.visible) {
+			session.setPaused(true);
+			return;
+		}
+		this.items = this.file ? previewsOfFile({ catalog: session.catalog, filePath: this.file.uri.fsPath, declared: scanPreviews(this.file.getText()) }).sort((a, b) => a.line - b.line) : [];
 		const inFile = this.items.find(item => item.id === this.selected);
 		let target = inFile;
 		if (this.line !== undefined) {
@@ -139,14 +173,16 @@ class PreviewPanel {
 			this.line = undefined;
 		}
 		target ??= this.items[0];
-		if (target && (target.id !== this.selected || forceShow)) {
-			this.selected = target.id;
+		if (target && (target.id !== this.selected || session.lastShow?.id !== target.id)) {
 			this.error = undefined;
+			this.stale = false;
 			session.show({ id: target.id, ...this.options });
 		}
+		this.selected = target?.id;
+		session.setPaused(!target);
 		this.post(this.statusText);
 		if (!target) {
-			this.panel?.webview.postMessage({ type: 'clear', text: this.items.length === 0 && session.catalog.length > 0 ? 'This file declares no previews.' : 'Waiting for the app...' });
+			this.panel.webview.postMessage({ type: 'clear', text: this.file ? 'This file declares no previews.' : 'Open a Swift file with a preview.' });
 		}
 	}
 
@@ -176,40 +212,67 @@ class PreviewPanel {
 		}
 		switch (message.type) {
 			case 'ready':
-				this.post(this.statusText);
+				if (this.session?.state === 'ready') {
+					this.syncFile();
+				} else {
+					this.post(this.statusText);
+				}
 				break;
 			case 'select':
+				if (!this.items.some(item => item.id === message.id)) {
+					break;
+				}
 				this.selected = message.id;
-				this.error = undefined;
-				this.session?.show({ id: message.id, ...this.options });
+				await this.showSelected();
 				break;
 			case 'options':
 				this.options = { scheme: message.scheme, orientation: message.orientation, category: message.category };
-				if (this.selected) {
-					this.session?.show({ id: this.selected, ...this.options });
-				}
+				await this.showSelected();
 				break;
 			case 'refresh':
 				await this.refresh();
 				break;
 			case 'touch':
 			case 'scroll':
-				this.session?.input(message);
+				if (this.panel?.visible && this.selected && !this.stale) {
+					this.session?.input(message);
+				}
 				break;
 			case 'openError': {
 				const location = this.error?.location;
-				if (location) {
+				const file = location && await this.findFile(location.file);
+				if (file && location === this.error?.location && Number.isSafeInteger(location.line)) {
 					const line = Math.max(location.line - 1, 0);
-					await vscode.window.showTextDocument(vscode.Uri.file(location.file), { selection: new vscode.Range(line, 0, line, 0), viewColumn: vscode.ViewColumn.One });
+					await vscode.window.showTextDocument(vscode.Uri.file(file), { selection: new vscode.Range(line, 0, line, 0), viewColumn: vscode.ViewColumn.One });
 				}
 				break;
 			}
 		}
 	}
 
-	async refresh() {
-		if (!this.session) {
+	async showSelected() {
+		if (!this.selected || !this.panel?.visible || !this.session) {
 			return;
+		}
+		if (this.session.state === 'crashed' || this.session.state === 'failed') {
+			await this.refresh();
+		} else if (this.session.state === 'ready') {
+			this.stale = false;
+			this.error = undefined;
+			this.session.show({ id: this.selected, ...this.options });
+			this.post(this.statusText);
+		}
+	}
+
+	async refresh() {
+		clearTimeout(this.timer);
+		if (!this.panel?.visible) {
+			this.pendingRefresh = Boolean(this.panel);
+			return;
+		}
+		this.pendingRefresh = false;
+		if (!this.session) {
+			return this.startSession();
 		}
 		this.stale = true;
 		this.post('Building...');
@@ -217,17 +280,40 @@ class PreviewPanel {
 	}
 
 	dispose() {
-		clearTimeout(this.timer);
+		this.generation++;
 		this.subscriptions.forEach(item => item.dispose());
 		this.subscriptions = [];
+		this.panel = undefined;
+		this.selected = this.file = this.error = this.line = undefined;
+		this.items = [];
+		this.stale = false;
+		this.stopSession();
+	}
+
+	stopSession() {
+		clearTimeout(this.timer);
+		this.pendingRefresh = false;
 		const session = this.session;
 		this.session = undefined;
-		this.panel = undefined;
-		session?.stop();
+		if (session) {
+			session.removeAllListeners();
+			this.closing = session.stop().catch(error => {
+				vscode.window.showErrorMessage(`Preview: ${error.message}`);
+			});
+		}
+		return this.closing;
 	}
 
 	stop() {
-		this.panel?.dispose();
+		if (this.panel) {
+			this.panel.dispose();
+			if (this.panel) {
+				this.dispose();
+			}
+		} else {
+			this.generation++;
+		}
+		return this.closing;
 	}
 }
 
