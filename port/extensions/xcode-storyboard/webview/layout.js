@@ -320,8 +320,8 @@
 		}
 		const available = span - inset[across] - inset[across + 2];
 		let offset = 0;
-		const add = (node, start, length, depth) => {
-			const frame = flow.horizontal ? [offset, top + start, depth, length] : [start, top + offset, length, depth];
+		const add = (node, start, length, depth, alignment = 0) => {
+			const frame = flow.horizontal ? [offset + alignment, top + start, depth, length] : [start, top + offset + alignment, length, depth];
 			rows.push({ ...node, managed: true, frame });
 		};
 		function boundary(node, size) {
@@ -333,22 +333,37 @@
 		}
 		boundary(slot('sectionHeaderView'), flow.header);
 		offset += inset[along];
-		const cells = visible.filter(child => child.tag === 'collectionViewCell');
-		if (cells.length) {
-			const dimension = axis => {
-				const length = flow.item?.[axis];
-				return Number.isFinite(length) && length > 0 ? length : Math.max(1, cells[0].frame[axis + 2]);
-			};
-			const length = dimension(across), depth = dimension(along);
-			const gap = Math.max(0, flow.spacing ?? 10);
-			const count = Math.max(1, Math.floor((available + gap) / (length + gap)));
-			const step = count > 1 ? (available - length) / (count - 1) : length;
-			for (const [index, cell] of cells.entries()) {
-				if (index && index % count === 0) offset += depth + (flow.line ?? 10);
-				add(cell, inset[across] + step * (index % count), length, depth);
+		const gap = Math.max(0, flow.spacing ?? 10);
+		const line = [];
+		let used = 0, maxDepth = 0;
+		function flush() {
+			if (!line.length) return;
+			const step = line.length > 1 ? Math.max(gap, (available - used) / (line.length - 1)) : 0;
+			let start = inset[across];
+			for (const { cell, length, depth } of line) {
+				add(cell, start, length, depth, (maxDepth - depth) / 2);
+				start += length + step;
 			}
-			offset += depth;
+			offset += maxDepth;
+			used = 0;
+			maxDepth = 0;
+			line.length = 0;
 		}
+		for (const cell of visible) {
+			if (cell.tag !== 'collectionViewCell') continue;
+			// A prototype has no data source here. For self-sizing use its estimate, then the saved bounds.
+			const size = cell.draw?.customSize ?? (cell.draw?.automatic || flow.automatic ? flow.estimated : flow.item);
+			const length = size?.[across] > 0 ? size[across] : Math.max(1, cell.frame[across + 2]);
+			const depth = size?.[along] > 0 ? size[along] : Math.max(1, cell.frame[along + 2]);
+			if (line.length && used + gap * line.length + length > available) {
+				flush();
+				offset += flow.line ?? 10;
+			}
+			line.push({ cell, length, depth });
+			used += length;
+			maxDepth = Math.max(maxDepth, depth);
+		}
+		flush();
 		offset += inset[along + 2];
 		boundary(slot('sectionFooterView'), flow.footer);
 		for (const child of visible) {

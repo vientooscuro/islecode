@@ -184,3 +184,18 @@ test('a conflict cannot collapse an otherwise selectable view to zero height', (
 	scene.constraints = [eq('title', 'height', 0)];
 	expect(layout(scene, 200, 300).frames.get('title')?.[3]).toBe(0);
 });
+
+test('collection prototypes wrap by individual sizes and the deepest cell controls the next row', () => {
+	const cell = (id: string, draw: any = {}) => ({ ...make(id, [0, 0, 72, 42], [], [], draw), tag: 'collectionViewCell' });
+	const children = [
+		cell('a', { customSize: [127, 48] }), cell('b', { automatic: true }), cell('c'),
+		{ ...make('footer', [0,0,140,16]), slot: 'sectionFooterView' },
+	];
+	const draw = { flow: { spacing: 8, line: 6, item: [64, 36], estimated: [90, 60] } };
+	const collection = make('collection', [0, 0, 205, 240], children, [], draw);
+	const rows = (width: number) => collectionRows(collection, width, 240).map((x: any) => x.frame);
+	expect(rows(205)).toEqual([[0, 0, 127, 48], [0, 54, 90, 60], [141, 66, 64, 36], [0, 114, 205, 16]]);
+	expect(rows(225)).toEqual([[0, 6, 127, 48], [135, 0, 90, 60], [0, 66, 64, 36], [0, 102, 225, 16]]);
+	Object.assign(draw.flow, { horizontal: true, automatic: true, estimated: undefined });
+	expect(rows(225)).toEqual([[0, 0, 127, 48], [27.5, 102, 72, 42], [27.5, 198, 72, 42], [127, 0, 140, 240]]);
+});

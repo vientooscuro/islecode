@@ -375,8 +375,13 @@
 			let children = node.children;
 			if (node.tag === 'tableView') children = globalThis.StoryboardLayout.tableRows(node, w, safe.top, mode === 'frames');
 			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, safe.top, safe);
-			for (const child of children) {
-				const rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
+			for (let child of children) {
+				let rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
+				if (mode === 'approx' && child.slot === 'contentView' && ['tableViewCell', 'collectionViewCell'].includes(node.tag)) {
+					const left = safe.left ?? 0, right = safe.right ?? 0;
+					rect = [left, 0, Math.max(1, w - left - right), hgt];
+					child = { ...child, managed: true };
+				}
 				if (!rect || child.excluded) continue;
 				const [cx, cy, cw, ch] = rect;
 				const nested = mode === 'approx' && !d.edgeToEdge && (safe.left || safe.right || safe.top || safe.bottom) ? {
