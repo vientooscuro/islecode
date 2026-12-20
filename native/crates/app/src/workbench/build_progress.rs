@@ -16,7 +16,7 @@ const KEY: &str = "rscode.xcode.buildProgress";
 const BUTTON: &str = "build-progress";
 const RING: f32 = 20.;
 const PAD: f32 = 7.;
-const MIN_WIDTH: f32 = RING + PAD * 2.;
+pub(super) const MIN_WIDTH: f32 = RING + PAD * 2.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Destination {
@@ -106,8 +106,10 @@ pub(super) fn classic_width(viewport: f32) -> f32 {
 
 impl Workbench {
     fn current_build(&self) -> Option<Build<'_>> {
+        // The Xcode pickers require Islands, but reports also run in Classic.
         if let Some(report) = self.context_keys.get(KEY).and_then(Build::report)
-            && self.xcode_title_enabled()
+            && self.context_keys.get("rscode.xcode.active") == Some(&Value::Bool(true))
+            && self.setting("rscode.xcode.titleBar") != false
         {
             return Some(report);
         }
