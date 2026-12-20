@@ -80,7 +80,7 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 				input = h('input', { ...props, type: 'checkbox', checked: property.value, onchange: () => commit(input.checked) });
 			} else if (property.type === 'enum') {
 				const options = property.choices?.map(item => option(item.value, item.label)) ?? property.values.map(value => option(value));
-				const optional = ['modalPresentationStyle', 'modalTransitionStyle'].includes(property.id);
+				const optional = ['modalPresentationStyle', 'modalTransitionStyle'].includes(property.commitKey ?? property.id);
 				if (optional) options.unshift(option('', 'Default'));
 				if (!property.values.includes(property.value) && (property.value || !optional)) {
 					options.unshift(h('option', { value: property.value ?? '', disabled: true, text: property.value || 'Select…' }));
@@ -91,6 +91,9 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 				input = h('input', { ...props, type: 'text', value: property.value, maxlength: 700, spellcheck: 'false', onchange: () => commit(input.value) });
 			}
 			controls.push(field(property.label, input));
+			if (property.id === 'previewAndCommit' && property.value) {
+				controls.push(h('div', { class: 'hint', text: 'Preview uses the Commit destination and identifier.' }));
+			}
 		}
 		if (!controls.length) controls.push(h('div', { class: 'hint', text: 'No editable properties for this connection.' }));
 		const other = link.fromId ?? link.destination;

@@ -4,6 +4,8 @@
 const xml = require('./xml');
 const { editableReference } = require('./model');
 const { nameOf, constraintLabel } = require('./outline');
+const { insertSpec } = require('./scenes');
+const { triggerState, commitConnection, togglePreview, changeCommitMode } = require('./segue-triggers');
 
 const TOUCH = ['touchUpInside', 'touchDown', 'touchDownRepeat', 'touchDragInside', 'touchDragOutside', 'touchDragEnter', 'touchDragExit', 'touchUpOutside', 'touchCancel'];
 const EDITING = ['editingChanged', 'editingDidBegin', 'editingDidEnd', 'editingDidEndOnExit'];
@@ -15,7 +17,12 @@ const ARROWS = 'popoverArrowDirection';
 const SIDES = ['up', 'down', 'left', 'right'];
 const PRESENTATION = 'modalPresentationStyle';
 const TRANSITION = 'modalTransitionStyle';
+const CREATOR = 'destinationCreationSelector';
+const SPLIT = 'splitViewControllerTargetIndex';
+const PASSTHROUGH = 'popoverPassthroughViews';
 const isModal = kind => kind === 'presentation' || kind === 'modal';
+const isPopover = kind => kind === POPOVER || kind === 'popover';
+const isSplit = kind => kind === 'push' || kind === 'replace';
 const validId = id => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(id);
 const read = (connection, key) => xml.attr(connection.el, key) ?? '';
 
@@ -41,10 +48,18 @@ const indexes = new WeakMap();
 function references(doc) {
 	if (indexes.has(doc)) return indexes.get(doc);
 	const duplicates = new Set(doc.duplicates);
+	const nestedIds = new Set();
 	// Object lookup keeps the first id. Connection and constraint maps keep the last.
 	for (const owner of doc.objects.values()) {
 		for (const c of owner.connections) {
 			if (c.id && (doc.connections.get(c.id) !== c || doc.objects.has(c.id) || doc.constraints.has(c.id))) duplicates.add(c.id);
+			if (c.el.name === 'segue') {
+				for (const nested of xml.childrenNamed(c.el, 'segue')) {
+					const id = xml.attr(nested, 'id');
+					if (!validId(id) || nestedIds.has(id) || doc.ids.has(id) || doc.connections.has(id) || doc.constraints.has(id)) duplicates.add(id);
+					if (id) nestedIds.add(id);
+				}
+			}
 		}
 		for (const c of owner.constraints) {
 			if (c.id && (doc.constraints.get(c.id) !== c || doc.objects.has(c.id))) duplicates.add(c.id);
@@ -72,7 +87,7 @@ function references(doc) {
 	for (const c of doc.constraints.values()) {
 		if (validId(c.id) && !duplicates.has(c.id)) sceneOf(c.owner.scene).outlets.push(choice(c.id, constraintLabel(doc, c)));
 	}
-	const result = { controllers, sceneOf, duplicates };
+	const result = { controllers, sceneOf, duplicates, nestedIds };
 	indexes.set(doc, result);
 	return result;
 }
@@ -151,17 +166,23 @@ function editPasteTarget(doc, entry, field, value) {
 	return addConnectionEdits(doc, owner, spec);
 }
 
-function connectionFields(doc, id) {
-	const c = doc.connections.get(id);
-	if (!c || !validId(id) || !doc.supported || doc.launchScreen || xml.attr(doc.root, 'launchScreen') === 'YES') return [];
-	const { controllers, sceneOf, duplicates } = references(doc);
-	if (duplicates.has(id) || duplicates.has(c.owner.id)) return [];
+function editors(c) {
 	const fields = [];
 	const text = (id, label) => fields.push({ id, label, type: 'string', value: read(c, id) });
 	const list = (id, label, values) => fields.push({ id, label, type: 'enum', values, value: read(c, id) });
 	const target = (choices, id = 'destination', label = 'Destination', value = c.destination) => {
 		fields.push({ id, label, type: 'enum', value: value ?? '', values: choices.map(item => item.value), choices: choices.slice() });
 	};
+	return { fields, text, list, target };
+}
+
+function connectionFields(doc, id) {
+	const c = doc.connections.get(id);
+	if (!c || !validId(id) || !doc.supported || doc.launchScreen || xml.attr(doc.root, 'launchScreen') === 'YES') return [];
+	const { sceneOf, duplicates } = references(doc);
+	if (duplicates.has(id) || duplicates.has(c.owner.id)) return [];
+	if (c.el.name === 'segue') return doc.kind === 'storyboard' && c.owner.scene ? segueFields(doc, c, false) : [];
+	const { fields, text, list, target } = editors(c);
 	if (c.kind === 'action') {
 		text('selector', 'Selector');
 		target(sceneOf(c.owner.scene).actions);
@@ -171,37 +192,104 @@ function connectionFields(doc, id) {
 	} else if (c.kind === 'outlet' || c.kind === 'outletCollection') {
 		text('property', 'Property');
 		target(c.owner.tag === 'pasteControl' && c.property === 'target' ? pasteTargets(doc, c.owner) : sceneOf(c.owner.scene).outlets);
-	} else if (c.el.name === 'segue') {
-		const kind = c.segueKind;
-		const tv = doc.platform === 'tvos';
-		text('identifier', 'Identifier');
-		if (kind === 'relationship' || kind === 'embed') {
-			const options = relationships(doc, c.owner, c);
-			if (options?.roles.some(role => role.value === slot(c))) target(options.choices);
-			return fields;
-		}
-		const kinds = ['show', 'showDetail', 'presentation', ...(tv ? [] : [POPOVER]), 'custom'];
-		if (['modal', 'push'].includes(kind)) kinds.push(kind);
-		if (kind !== 'unwind' && !kinds.includes(kind)) return fields;
-		fields.push({ id: 'animates', label: 'Animated', type: 'bool', value: read(c, 'animates') !== 'NO' });
-		if (kind === 'unwind') return fields;
-		list('kind', 'Kind', kinds);
-		target(controllers.filter(item => doc.objects.get(item.value).scene !== c.owner.scene));
-		if (isModal(kind)) {
-			list(PRESENTATION, 'Presentation', ['automatic', 'fullScreen', 'currentContext', 'custom', 'overFullScreen', 'overCurrentContext', ...(tv ? ['blurOverFullScreen'] : ['pageSheet', 'formSheet'])]);
-			list(TRANSITION, 'Transition', ['coverVertical', 'crossDissolve', ...(tv ? [] : ['flipHorizontal', 'partialCurl'])]);
-		} else if (kind === POPOVER) {
-			target(sceneOf(c.owner.scene).anchors, 'popoverAnchor', 'Anchor', read(c, BAR) || read(c, VIEW));
-			const arrows = xml.child(c.el, ARROWS);
-			for (const side of SIDES) {
-				const label = side[0].toUpperCase() + side.slice(1);
-				fields.push({ id: 'arrow' + label, label: 'Arrow ' + label, type: 'bool', value: !!arrows && xml.attr(arrows, side) === 'YES' });
-			}
-		}
-		text('customClass', 'Custom Class');
-		if (read(c, 'customClass')) text('customModule', 'Module');
 	}
 	return fields;
+}
+
+function segueKinds(doc, current) {
+	const kinds = ['show', 'showDetail', 'presentation', ...(doc.platform === 'tvos' ? [] : [POPOVER]), 'custom'];
+	// Outside legacy iPad documents, ibtool rewrites Replace and Popover to Push.
+	const ipad = doc.runtime === 'iOS.CocoaTouch.iPad' && xml.attr(doc.root, 'useTraitCollections') !== 'YES';
+	if (['modal', 'push'].includes(current) || ipad && ['replace', 'popover'].includes(current)) kinds.push(current);
+	return kinds;
+}
+
+function segueFields(doc, c, commit) {
+	const { fields, text, list, target } = editors(c);
+	const { controllers, sceneOf, duplicates } = references(doc);
+	const kind = c.segueKind;
+	const tv = doc.platform === 'tvos';
+	const customClass = () => {
+		text('customClass', 'Custom Class');
+		if (read(c, 'customClass')) text('customModule', 'Module');
+	};
+	text('identifier', 'Identifier');
+	if (kind === 'relationship' || kind === 'embed') {
+		const options = relationships(doc, c.owner, c);
+		if (options?.roles.some(role => role.value === slot(c))) {
+			target(options.choices);
+			if (kind === 'relationship') text(CREATOR, 'Child Creator');
+		}
+		return fields;
+	}
+	const kinds = segueKinds(doc, kind);
+	if (kind !== 'unwind' && !kinds.includes(kind)) return fields;
+	if (!commit) fields.push({ id: 'animates', label: 'Animated', type: 'bool', value: read(c, 'animates') !== 'NO' });
+	if (kind === 'unwind') {
+		const exit = doc.objects.get(c.destination);
+		if (exit?.tag === 'exit' && !exit.parent && exit.scene === c.owner.scene && !duplicates.has(exit.id)) {
+			text('unwindAction', 'Unwind Action');
+			customClass();
+		}
+		return fields;
+	}
+	list('kind', 'Kind', kinds);
+	const destinations = controllers.filter(item => doc.objects.get(item.value).scene !== c.owner.scene);
+	target(destinations);
+	if (!commit) text(CREATOR, 'Creator');
+	if (isModal(kind)) {
+		list(PRESENTATION, 'Presentation', ['automatic', 'fullScreen', 'currentContext', 'custom', 'overFullScreen', 'overCurrentContext', ...(tv ? ['blurOverFullScreen'] : ['pageSheet', 'formSheet'])]);
+		list(TRANSITION, 'Transition', ['coverVertical', 'crossDissolve', ...(tv ? [] : ['flipHorizontal', 'partialCurl'])]);
+	} else if (isPopover(kind)) {
+		const anchors = sceneOf(c.owner.scene).anchors;
+		target(anchors, 'popoverAnchor', 'Anchor', read(c, BAR) || read(c, VIEW));
+		const arrows = xml.child(c.el, ARROWS);
+		for (const side of SIDES) {
+			const label = side[0].toUpperCase() + side.slice(1);
+			fields.push({ id: 'arrow' + label, label: 'Arrow ' + label, type: 'bool', value: !!arrows && xml.attr(arrows, side) === 'YES' });
+		}
+		passthroughFields(doc, c, anchors, target);
+	} else if (!tv && isSplit(kind)) {
+		const push = kind === 'push';
+		const choices = [{ value: '0', label: push ? 'Master Split' : 'Primary Split' }, { value: '1', label: push ? 'Detail Split' : 'Secondary Split' }];
+		if (push) choices.unshift({ value: '', label: 'Current' });
+		target(choices, SPLIT, 'Split Target', read(c, SPLIT));
+	}
+	customClass();
+	const source = c.owner;
+	if (commit || tv || source.kind !== 'view' || (!actionEvents(source).length && !['tableViewCell', 'collectionViewCell'].includes(source.tag)) ||
+		!['', 'selection', 'action'].includes(read(c, 'trigger')) || !destinations.some(d => d.value === c.destination)) return fields;
+	const state = triggerState(c, duplicates);
+	if (!state) return fields;
+	const child = state.custom && commitConnection(c);
+	if (child && !segueKinds(doc, child.segueKind).includes(child.segueKind)) return fields;
+	fields.push({ id: 'previewAndCommit', label: 'Preview & Commit', type: 'bool', value: state.enabled });
+	if (state.enabled) {
+		target([{ value: 'parent', label: state.custom ? 'Same as Action (Reset Commit)' : 'Same as Action' },
+			{ value: 'custom', label: 'Custom' }], 'commitMode', 'Commit', state.custom ? 'custom' : 'parent');
+		if (child) {
+			for (const field of segueFields(doc, child, true)) {
+				fields.push({ ...field, commitKey: field.id, id: 'commit' + field.id[0].toUpperCase() + field.id.slice(1), label: 'Commit ' + field.label });
+			}
+		}
+	}
+	return fields;
+}
+
+function passthroughFields(doc, c, anchors, target) {
+	const lists = xml.childrenNamed(c.el, PASSTHROUGH);
+	if (lists.length > 1) return;
+	const available = new Map(anchors.filter(a => doc.objects.get(a.value).kind === 'view').map(a => [a.value, a]));
+	const items = lists.length ? xml.elements(lists[0]) : [];
+	for (const [i, node] of items.entries()) {
+		const id = xml.attr(node, 'reference');
+		const choice = available.get(id);
+		available.delete(id);
+		if (choice && node.attrs.length === 1 && (node.self || !doc.text.slice(node.oe, node.cs).trim()) && [doc.objects.get(id).tag, 'view'].includes(node.name)) {
+			target([choice, { value: '', label: 'Remove' }], 'passthrough' + i, 'Passthrough ' + (i + 1), id);
+		}
+	}
+	if (available.size) target([...available.values()], 'addPassthrough', 'Add Passthrough', '');
 }
 
 function validateText(c, field, value) {
@@ -211,6 +299,10 @@ function validateText(c, field, value) {
 	}
 	if (field === 'property' && !validIdent(value)) throw new Error('Enter a valid outlet property name.');
 	if (field === 'selector' && (!validSelector(value) || value.split(':').length > 3)) throw new Error('Enter an action selector with up to two arguments.');
+	if (field === CREATOR && value && (!validSelector(value) || !value.endsWith(':') || value.split(':').length > 4)) {
+		throw new Error('Enter a creator selector with one to three arguments, starting with the coder.');
+	}
+	if (field === 'unwindAction' && (!validSelector(value) || value.split(':').length !== 2)) throw new Error('Enter an unwind selector with one argument.');
 	if (field === 'customClass') {
 		if (!value && c.segueKind === 'custom') throw new Error('A custom segue requires a class.');
 		if (value && !validClass(value)) throw new Error('Enter a valid class name.');
@@ -242,18 +334,36 @@ function changeAnchor(doc, c, anchor) {
 function changeKind(doc, c, kind) {
 	if (kind === 'custom' && !validCustomClass(c)) throw new Error('Set Custom Class before choosing a custom segue.');
 	const edits = xml.setAttr(doc.xml, c.el, 'kind', kind);
+	if (isSplit(c.segueKind) && !isSplit(kind)) edits.push(...xml.removeAttr(doc.xml, c.el, SPLIT));
 	if (isModal(c.segueKind) && !isModal(kind)) {
 		for (const key of [PRESENTATION, TRANSITION]) edits.push(...xml.removeAttr(doc.xml, c.el, key));
 	}
 	const arrows = xml.child(c.el, ARROWS);
-	if (kind === POPOVER) {
+	if (isPopover(kind) && !isPopover(c.segueKind)) {
 		edits.push(...changeAnchor(doc, c, popoverAnchor(c.owner)));
-		if (!arrows) edits.push(...xml.insertChild(doc.xml, c.el, { name: ARROWS, attrs: [['key', ARROWS], ...SIDES.map(side => [side, 'YES'])] }));
-	} else if (c.segueKind === POPOVER) {
+		if (!arrows) edits.push(...insertSpec(doc, c.el, { name: ARROWS, attrs: [['key', ARROWS], ...SIDES.map(side => [side, 'YES'])] }, 0));
+	} else if (isPopover(c.segueKind) && !isPopover(kind)) {
+		for (const list of xml.childrenNamed(c.el, PASSTHROUGH)) {
+			if (list.attrs.length || (!list.self && doc.text.slice(list.oe, list.cs).trim())) {
+				throw new Error('Remove the passthrough views before changing the popover kind. Keep extra XML data in Source.');
+			}
+			edits.push(...xml.removeElement(doc.xml, list));
+		}
 		for (const key of [VIEW, BAR]) edits.push(...xml.removeAttr(doc.xml, c.el, key));
 		if (arrows) edits.push(...xml.removeElement(doc.xml, arrows));
 	}
 	return edits;
+}
+
+function changePassthrough(doc, c, field, value) {
+	const list = xml.child(c.el, PASSTHROUGH);
+	if (field === 'addPassthrough') {
+		const item = { name: doc.objects.get(value).tag, attrs: [['reference', value]] };
+		return insertSpec(doc, list ?? c.el, list ? item : { name: PASSTHROUGH, kids: [item] });
+	}
+	const node = xml.elements(list)[Number(field.slice('passthrough'.length))];
+	const empty = !list.attrs.length && list.kids.every(kid => kid === node || kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim());
+	return xml.removeElement(doc.xml, empty ? list : node);
 }
 
 function validCustomClass(c) {
@@ -263,7 +373,9 @@ function validCustomClass(c) {
 function setConnection(doc, id, field, value) {
 	const spec = connectionFields(doc, id).find(item => item.id === field);
 	if (!spec) throw new Error('This connection field is no longer editable.');
-	const c = doc.connections.get(id);
+	const parent = doc.connections.get(id);
+	const c = spec.commitKey ? commitConnection(parent) : parent;
+	field = spec.commitKey ?? field;
 	if (typeof value !== (spec.type === 'bool' ? 'boolean' : 'string')) throw new Error('The connection value has the wrong type.');
 	if (value === spec.value) return [];
 	if (spec.type === 'enum' && !spec.values.includes(value) && !(value === '' && [PRESENTATION, TRANSITION].includes(field))) {
@@ -272,11 +384,14 @@ function setConnection(doc, id, field, value) {
 	if (spec.type === 'string') validateText(c, field, value);
 	if (c.el.name !== 'segue') checkBinding(c, field, value);
 	if (field === 'kind') return changeKind(doc, c, value);
+	if (field === 'previewAndCommit') return togglePreview(doc, c, value, references(doc).nestedIds);
+	if (field === 'commitMode') return changeCommitMode(doc, c, value);
+	if (field === 'addPassthrough' || field.startsWith('passthrough')) return changePassthrough(doc, c, field, value);
 	if (field === 'popoverAnchor') return changeAnchor(doc, c, popoverAnchor(doc.objects.get(value)));
 	if (field.startsWith('arrow')) {
 		const side = field.slice(5).toLowerCase();
 		const arrows = xml.child(c.el, ARROWS);
-		if (!arrows) return xml.insertChild(doc.xml, c.el, { name: ARROWS, attrs: [['key', ARROWS], [side, 'YES']] });
+		if (!arrows) return insertSpec(doc, c.el, { name: ARROWS, attrs: [['key', ARROWS], [side, 'YES']] }, 0);
 		return value ? xml.setAttr(doc.xml, arrows, side, 'YES') : xml.removeAttr(doc.xml, arrows, side);
 	}
 	if (field === 'animates') return value ? xml.removeAttr(doc.xml, c.el, field) : xml.setAttr(doc.xml, c.el, field, 'NO');

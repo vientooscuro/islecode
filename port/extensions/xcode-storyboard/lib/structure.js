@@ -305,6 +305,10 @@ function externalConstraints(doc, target, ids) {
 	return [...doc.constraints.values()].filter(c => !isInside(c.el, target) && (ids.has(c.first) || ids.has(c.second)));
 }
 
+function segueAndTriggers(el) {
+	return [el, ...xml.childrenNamed(el, 'segue').filter(kid => ['commit', 'preview'].includes(attr(kid, 'key')))];
+}
+
 // A constraint can be referenced both by its owner's Installed masks and by outlets elsewhere.
 // Batch removals so the last two references in one container remove that container just once.
 function removeReferences(doc, constraints, { gone = new Set(), target, moving } = {}) {
@@ -326,8 +330,18 @@ function removeReferences(doc, constraints, { gone = new Set(), target, moving }
 		if (gone.has(connection.destination)) {
 			if (moving && isInside(connection.el, moving)) throw new Error('Remove the outlet to the external constraint before moving this view.');
 			doomed.push(connection.el);
-		} else if (['popoverAnchorView', 'popoverAnchorBarButtonItem'].some(key => gone.has(attr(connection.el, key)))) {
-			throw new Error('Change the popover anchor in Connections before deleting this object.');
+		} else if (connection.el.name === 'segue') {
+			for (const el of segueAndTriggers(connection.el)) {
+				if (gone.has(attr(el, 'destination'))) throw new Error('Change the Preview or Commit destination before deleting this scene.');
+				if (['popoverAnchorView', 'popoverAnchorBarButtonItem'].some(key => gone.has(attr(el, key)))) {
+					throw new Error('Change the popover anchor in Connections before deleting this object.');
+				}
+				for (const list of xml.childrenNamed(el, 'popoverPassthroughViews')) {
+					if (xml.elements(list).some(kid => gone.has(attr(kid, 'reference')))) {
+						throw new Error('Remove the passthrough view in Connections before deleting this object.');
+					}
+				}
+			}
 		}
 	}
 	return removeMany(doc, doomed);
@@ -623,8 +637,10 @@ function embedInNavigation(doc, controllerId) {
 	}
 	// What led to the controller now leads to the navigation controller that holds it.
 	for (const connection of doc.connections.values()) {
-		if (connection.el.name === 'segue' && connection.destination === controllerId && connection.kind !== 'relationship') {
-			edits.push(...xml.setAttr(doc.xml, connection.el, 'destination', navId));
+		if (connection.el.name === 'segue' && connection.kind !== 'relationship') {
+			for (const el of segueAndTriggers(connection.el)) {
+				if (attr(el, 'destination') === controllerId) edits.push(...xml.setAttr(doc.xml, el, 'destination', navId));
+			}
 		}
 	}
 	if (!child(entry.el, 'navigationItem')) {

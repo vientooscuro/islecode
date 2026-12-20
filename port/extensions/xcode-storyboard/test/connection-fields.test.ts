@@ -81,7 +81,7 @@ test('popovers use the source view and allow moving between a view and a bar but
 
 test('relationship targets can change while their roles and unwind destinations stay locked', () => {
 	const relation = 'Rl1-aa-bbb';
-	expect(connectionFields(main, relation).map((f: any) => f.id)).toEqual(['identifier', 'destination']);
+	expect(connectionFields(main, relation).map((f: any) => f.id)).toEqual(['identifier', 'destination', 'destinationCreationSelector']);
 	expect(field(main, relation, 'destination').values).toEqual(['Hom-e1-vc1', 'Det-a1-vc2']);
 	const replaced = change(main, relation, 'destination', 'Det-a1-vc2');
 	expect(attr(element(replaced, relation), 'relationship')).toBe('rootViewController');
