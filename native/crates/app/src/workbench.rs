@@ -10,6 +10,7 @@ mod actions;
 mod part_navigation;
 mod activity_bar_menu;
 mod breakpoint_widget;
+mod build_progress;
 mod inline_breakpoints;
 mod islands;
 mod run_widget;
@@ -1609,12 +1610,16 @@ impl Workbench {
             && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
+        let mut progress = (!auxiliary && (islands || command_center_visible)).then(|| self.build_progress_title(foreground, cx)).flatten();
+        // In classic mode the indicator shares the command center's 38vw, leaving navigation and window controls in place.
+        let progress_width = if !islands && progress.is_some() { build_progress::classic_width(viewport_width) } else { 0. };
+        let center_width = viewport_width * 0.38 + 2. - progress_width;
         let command_center = div()
             .id("command-center-center")
             .flex()
             .items_center()
             // .command-center-center is 38vw wide plus its border (titlebarpart.css).
-            .w(px(viewport_width * 0.38 + 2.))
+            .w(px(center_width))
             .relative()
             .cursor_pointer()
             .h(px(24.))
@@ -1630,7 +1635,7 @@ impl Workbench {
             // share the width (`flex: 1`) around commandCenterControl.ts's `circleSmallFilled` spacer.
             .map(|center| match self.command_center_debug_actions(window, cx) {
                 Some(actions) => center
-                    .w(px(viewport_width * 0.38 + 2. + 24.))
+                    .w(px(center_width + 24.))
                     .pl(px(12.))
                     .pr(px(12.))
                     .child(actions.flex_1().min_w_0().overflow_hidden())
@@ -1665,7 +1670,9 @@ impl Workbench {
                     items.push(title_item(command_center_bar, "forward", forward, cx));
                 }
                 items.push(title_item(command_center_bar, "center", command_center, cx));
-                title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
+                title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx))
+                    .when_some(progress.take(), |title, progress| title.child(progress.flex_none().w(px(progress_width)).h(px(33.))))
+                    .child(div().w(px(6.)))
             }
             false if native_title || islands => title,
             false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(self.window_title()),
@@ -1853,7 +1860,7 @@ impl Workbench {
                 // macOS: after the traffic lights, which full screen hides.
                 let mac = OS == Os::Macintosh;
                 let left = if mac { div().flex() } else { self.title_bar_left(auxiliary, foreground, global_context, window, cx) };
-                let left = left.when(islands, |left| left.flex_1().min_w_0().overflow_hidden().pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)));
+                let left = left.when(islands, |left| left.flex_1().min_w_0().overflow_hidden().pl(px(if mac && !window.is_fullscreen() { 86. } else { 8. })).child(self.islands_title_left(foreground, cx)).children(progress));
                 bar.child(left.when(!islands, |left| left.absolute().left_0().top_0()).h_full().opacity(opacity))
             })
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
