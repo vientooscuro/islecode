@@ -748,6 +748,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn symbolic_exited_during_a_pause_discards_the_stop_but_keeps_the_adapter(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.focus.session = Some("test".into()));
+        adapter.stop_at_function();
+        adapter.send(json!({ "type": "event", "event": "exited", "body": { "exitCode": 0 } }));
+        adapter.cx.executor().advance_clock(Duration::from_secs(61));
+        adapter.cx.run_until_parked();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            let session = wb.debug.session("test").unwrap();
+            let thread = session.thread(7).unwrap();
+            assert!(thread.frames.is_empty());
+            assert!(!thread.stopped);
+            assert_eq!(wb.debug.focus.frame, None);
+            assert!(!session.exited);
+        });
+        assert!(adapter.requests().is_empty());
+        adapter.send(json!({ "type": "event", "event": "terminated" }));
+        adapter.request("disconnect");
+    }
+
+    #[gpui::test]
     fn a_changed_breakpoint_aborts_a_long_pause_before_the_next_action(cx: &mut TestAppContext) {
         let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Evaluate, "n")]);
         adapter.stop_at_function();
@@ -793,6 +814,25 @@ mod tests {
         assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_some()));
         adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
         assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_none()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn symbolic_exited_between_confirmation_and_dispatch_cancels_the_script(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::ShellScript, "printf unexpected")]);
+        adapter.stop_at_function();
+        adapter.workbench.update_in(adapter.cx, |wb, window, cx| {
+            assert!(wb.dialog_texts().is_some());
+            wb.close_custom_dialog(1, cx);
+            wb.accept_adapter_event("test", &json!({ "event": "exited", "body": { "exitCode": 0 } }), window, cx);
+        });
+        adapter.cx.run_until_parked();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert!(wb.dialog_texts().is_none());
+            assert!(wb.debug.session("test").unwrap().thread(7).unwrap().frames.is_empty());
+        });
+        assert!(adapter.transcript().is_empty());
+        assert!(adapter.requests().is_empty());
     }
 
     #[cfg(target_os = "macos")]

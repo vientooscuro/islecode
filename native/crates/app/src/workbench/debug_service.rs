@@ -575,6 +575,11 @@ impl Workbench {
     /// rawDebugSession.ts's event switch with debugSession.ts's listeners.
     fn accept_adapter_event(&mut self, session_id: &str, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let body = &event["body"];
+        // The debuggee is gone, but the adapter must still receive disconnect after terminated.
+        if event["event"] == "exited" && self.debug.session(session_id).is_some_and(|session| session.session_type() == "lldb-dap") {
+            self.threads_continued(session_id, None, cx);
+            return;
+        }
         if matches!(event["event"].as_str(), Some("breakpoint" | "invalidated" | "thread" | "module" | "capabilities" | "terminated" | "exited"))
             && let Some(session) = self.debug.session_mut(session_id)
         {
