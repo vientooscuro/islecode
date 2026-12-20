@@ -505,3 +505,37 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('editing multiline strings keeps label, state title and XML property line endings', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-multiline-'));
+	try {
+		const doc = join(folder, 'Labels.storyboard');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8')
+			.replace('text="Hello, Storyboard"', 'text="First&#10;Second" numberOfLines="0" userLabel="Hello, Storyboard" customNote="Note&#13;&#10;Two"')
+			.replace('title="Button"', 'title="Next&#10;Step"')
+			.replace('title="Go"', 'title="Click&#10;Here"');
+		writeFileSync(doc, source);
+		const file = await build(doc, folder, 'light', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const edit = el => { el.value += '!'; el.dispatchEvent(new Event('change')); };
+	edit(document.getElementById('f-text'));
+	edit([...document.querySelectorAll('.field')].find(row => /Custom Note/i.test(row.querySelector('label').textContent)).querySelector('input, textarea'));
+	const canvas = document.querySelector('.cv-root');
+	canvas.setPointerCapture = () => {};
+	document.querySelector('.cv-v[data-id="Btn-01-xyz"]').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+	canvas.dispatchEvent(new PointerEvent('pointerup'));
+	setTimeout(() => {
+		edit(document.getElementById('f-title'));
+		edit(document.getElementById('f-configurationTitle'));
+		document.title = JSON.stringify(window.__sent.filter(m => m.type === 'setField').map(m => m.value));
+	}, 100);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1340,890', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const values = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(values).toEqual(['First\nSecond!', 'Note\r\nTwo!', 'Next\nStep!', 'Click\nHere!']);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

@@ -509,7 +509,7 @@
 
 	function fieldControl(field, id) {
 		const base = { id: `f-${field.id}`, 'aria-label': field.label };
-		switch (field.type) {
+		switch (field.multiline ? 'text' : field.type) {
 			case 'bool': {
 				const input = h('input', { ...base, type: 'checkbox', onchange: () => send({ ...editFor(field, id), value: input.checked }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.checked = Boolean(value); }, focusable: input };
@@ -524,8 +524,18 @@
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value === undefined ? '' : String(value); }, focusable: input };
 			}
 			case 'text': {
-				const input = h('textarea', { ...base, rows: 3, maxlength: 100000, onchange: () => send({ ...editFor(field, id), value: input.value }) });
-				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
+				let endings;
+				const input = h('textarea', { ...base, rows: field.multiline ? 2 : 3, maxlength: 100000, onchange: () => {
+					// HTML normalizes CR and CRLF, including XML character references, to LF.
+					let i = 0;
+					const value = endings ? input.value.replace(/\n/g, () => endings[i++] ?? endings[0]) : input.value;
+					send({ ...editFor(field, id), value });
+				} });
+				const set = value => {
+					input.value = value ?? '';
+					endings = value?.includes('\r') ? value.match(/\r\n?|\n/g) : undefined;
+				};
+				return { node: h('div', { class: 'value' }, input), set, focusable: input };
 			}
 			case 'color': return colorControl(field, id);
 			case 'font': return fontControl(field, id);
@@ -554,7 +564,7 @@
 			control.node.append(h('button', { class: 'quiet', text: '+', title: 'Add a Button', 'aria-label': `Add to ${field.label}`,
 				disabled: field.value >= field.max, onclick: () => send({ ...editFor(field, id), value: Number(element.value) + 1 }) }));
 		}
-		const row = h('div', { class: `field ${field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
+		const row = h('div', { class: `field ${field.multiline ? 'text' : field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
 		row.dataset.field = field.id;
 		return row;
 	}
@@ -695,7 +705,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 

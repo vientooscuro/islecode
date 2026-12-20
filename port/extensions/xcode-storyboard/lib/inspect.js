@@ -19,6 +19,10 @@ function describeField(doc, entry, field) {
 	}
 	if (field.configurationMode || field.viewSlot) out.required = true;
 	out.value = readField(doc, entry, field);
+	if (field.type === 'string' && ((entry.tag === 'label' && field.id === 'text') ||
+		(entry.tag === 'button' && ['title', 'subtitle'].includes(field.attr)) || /[\r\n]/.test(out.value ?? ''))) {
+		out.multiline = true;
+	}
 	return out;
 }
 
