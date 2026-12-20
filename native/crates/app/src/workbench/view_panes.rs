@@ -362,7 +362,7 @@ impl Workbench {
     /// compact activity bar.
     pub(super) fn layout_view_panes(&mut self, side_bar_height: f32, cx: &mut Context<Self>) {
         let compact = if self.compact_activity_bar_location().is_some() { 32. } else { 0. };
-        let height = side_bar_height - 2. - 32. - compact;
+        let height = side_bar_height - 2. - self.side_bar_title_height() - compact;
         self.layout_container_panes(height, cx);
     }
 

@@ -36,6 +36,14 @@ impl Workbench {
         let activity_bar_visible = self.is_part_visible(super::layout::Part::ActivityBar);
         let left = self.arrangement().side_bar == super::layout::Position::Left;
         let compact = self.compact_activity_bar_location();
+        if self.islands_design() {
+            return self
+                .island_card("sideBar.background")
+                .when(compact == Some(false), |card| card.child(self.compact_activity_bar(false, cx)))
+                .child(self.side_bar_view(window, cx))
+                .when(compact == Some(true), |card| card.child(self.compact_activity_bar(true, cx)))
+                .child(self.island_bottom_corners(window));
+        }
         // floatingPanels.css (1.150.0): the part takes `surface.background`, its `.content` the side bar's color, so the
         // transparent 1px edge at the activity bar shows the surface (white in Light Modern).
         let part_background = self.theme.modern_side_bar_background().unwrap_or_else(|| self.color("surface.background"));

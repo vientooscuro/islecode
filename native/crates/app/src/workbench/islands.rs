@@ -1,0 +1,478 @@
+//! The islands design (`rscode.design`), RSCode's own look after PyCharm's Islands themes: rounded cards on a tinted
+//! window, a tool window stripe, and the project and branch in the title bar. Sizes are points measured on PyCharm.
+
+use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Rgba, Stateful, Window, canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, rgb};
+use serde_json::json;
+
+use super::activity::BadgeContent;
+use super::hover::{HoverContent, HoverOptions, HoverPosition};
+use super::layout::{ISLANDS_STRIPE_WIDTH, ISLANDS_TOP_GAP, Part, Position};
+use super::part_navigation::FocusPart;
+use super::view_panes::SCM_HISTORY_VIEW;
+use super::{ACTIVITY_ITEM_GROUP, Workbench};
+use crate::commands::Outcome;
+use crate::theme::{color_mix, make_opaque};
+
+const DESIGN_SETTING: &str = "rscode.design";
+pub(super) const TITLE_BAR_HEIGHT: f32 = 40.;
+pub(super) const STATUS_BAR_HEIGHT: f32 = 30.;
+pub(super) const CARD_RADIUS: f32 = 10.;
+pub(super) const TAB_STRIP_HEIGHT: f32 = 40.;
+pub(super) const TAB_HEIGHT: f32 = 28.;
+/// A tool window's header: the side bar's and the panel's title.
+pub(super) const HEADER_HEIGHT: f32 = 40.;
+const CELL_SIZE: f32 = 30.;
+const CELL_RADIUS: f32 = 6.;
+const CELL_GAP: f32 = 10.;
+const ICON_SIZE: f32 = 18.;
+/// Where the project's color is strongest, the right end of its glow and how far it runs down the stripe.
+const GLOW_PEAK: f32 = 110.;
+const GLOW_END: f32 = 650.;
+const GLOW_DEPTH: f32 = 160.;
+/// The bar of the stripe's panel buttons.
+pub(super) const PANEL_STRIPE: &str = "islands-panel-stripe";
+
+/// editorStatus.ts's entries: text, tooltip, command and status bar id.
+type EditorStatusItem = (String, &'static str, &'static str, &'static str);
+
+/// The badge colors of projects; the white initials read on each.
+const PROJECT_COLORS: [u32; 9] = [0x5a9148, 0x2f9080, 0x3b87b8, 0x5b7bdb, 0x8564d1, 0xb354b0, 0xbf5a7c, 0xbf6a45, 0x9a7b2e];
+
+/// Whether a stripe button's tool window shows, and whether it has the focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StripeState {
+    Closed,
+    Open,
+    Focused,
+}
+
+/// A button of the tool window stripe. A click runs `command`; the tooltip shows the keybinding of `keybinding`.
+pub(super) struct StripeButton {
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub command: &'static str,
+    pub keybinding: &'static str,
+    pub state: StripeState,
+    pub badge: Option<BadgeContent>,
+}
+
+/// The stripe's bottom buttons: command, icon, title, panel container and the command whose keybinding shows.
+const PANEL_BUTTONS: [(&str, &str, &str, &str, &str); 3] = [
+    ("rscode.toolWindow.run", "run", "Run", super::debug_console::DEBUG_PANEL_ID, "workbench.debug.action.toggleRepl"),
+    ("rscode.toolWindow.terminal", "terminal", "Terminal", super::terminal_view::TERMINAL_VIEW_ID, "workbench.action.terminal.toggleTerminal"),
+    ("rscode.toolWindow.problems", "warning", "Problems", super::problems_view::MARKERS_CONTAINER_ID, "workbench.actions.view.problems"),
+];
+const GIT_COMMAND: &str = "rscode.toolWindow.git";
+
+/// FNV-1a: the same name has the same color in every window and version.
+fn project_color(name: &str) -> Rgba {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    rgb(PROJECT_COLORS[(hash % PROJECT_COLORS.len() as u64) as usize])
+}
+
+/// The first letters of the name's first two words; a capital after a lowercase letter starts a word too.
+fn project_initials(name: &str) -> String {
+    let mut initials = String::new();
+    let mut previous: Option<char> = None;
+    for letter in name.chars() {
+        let starts = match previous {
+            Some(before) if before.is_alphanumeric() => letter.is_uppercase() && before.is_lowercase(),
+            _ => true,
+        };
+        if letter.is_alphanumeric() && starts {
+            initials.extend(letter.to_uppercase());
+            if initials.chars().count() >= 2 {
+                break;
+            }
+        }
+        previous = Some(letter);
+    }
+    initials
+}
+
+/// The branch of a checkout command's title, `$(git-branch) main*`, without its icon and dirty marks.
+fn branch_name(title: &str) -> &str {
+    let name = title.trim_start();
+    let name = name.strip_prefix("$(").and_then(|rest| rest.split_once(')')).map_or(name, |(_, name)| name);
+    name.trim().trim_end_matches(['*', '+', '!'])
+}
+
+impl Workbench {
+    /// `rscode.design` is `islands`. The setting comes from a built-in extension: without it the look is upstream's.
+    /// The only reader of the setting. One lookup in the merged settings, never stale, so nothing caches it.
+    pub(super) fn islands_design(&self) -> bool {
+        self.setting(DESIGN_SETTING) == "islands"
+    }
+
+    pub(super) fn register_islands_commands(&mut self) {
+        for (command, _, _, container, _) in PANEL_BUTTONS {
+            self.commands.register(command, move |workbench, _, window, cx| {
+                match workbench.panel_view_visible(container) {
+                    true => workbench.close_panel_view(container, cx),
+                    false => {
+                        let open = workbench.panel.views.iter().find(|view| view.id == container).map(|view| view.open);
+                        match open {
+                            Some(open) => open(workbench, window, cx),
+                            None => workbench.show_view_container(container, cx),
+                        }
+                    }
+                }
+                Outcome::done()
+            });
+        }
+        self.commands.register(GIT_COMMAND, |workbench, _, window, cx| {
+            let Some(view) = workbench.movable_view(SCM_HISTORY_VIEW) else { return Outcome::done() };
+            let part = workbench.container_location(workbench.view_container(&view));
+            if part == Part::SideBar {
+                // The Git tool window is the Graph at the bottom; Reset Location puts it back in Source Control.
+                workbench.drop_view_on_location(SCM_HISTORY_VIEW, Part::Panel, None, cx);
+            } else if workbench.is_view_visible(SCM_HISTORY_VIEW) {
+                workbench.set_part_hidden(part, true, cx);
+            } else {
+                return workbench.execute_command("workbench.scm.history.focus", Vec::new(), window, cx);
+            }
+            Outcome::done()
+        });
+    }
+
+    /// The traffic lights center in the title bar of the design; upstream's sit 10px from the corner.
+    pub(super) fn sync_traffic_lights(&mut self, window: &Window) {
+        let islands = self.islands_design();
+        if self.islands_traffic_lights != islands {
+            self.islands_traffic_lights = islands;
+            let inset = if islands { 13. } else { 10. };
+            window.set_traffic_light_position(point(px(inset), px(inset)));
+        }
+    }
+
+    /// The card's border: none to see on a shell of another color, as the cards stand apart by the shell between them.
+    fn island_border(&self, background: Rgba) -> Rgba {
+        if self.theme.kind.is_high_contrast() {
+            return self.theme.color("contrastBorder").unwrap_or_else(|| self.color("surface.border"));
+        }
+        let shell = self.shell_background(true);
+        let distance = (shell.r - background.r).abs().max((shell.g - background.g).abs()).max((shell.b - background.b).abs());
+        if distance < 3. / 255. { self.color("surface.border") } else { background }
+    }
+
+    pub(super) fn island_card_border(&self, background: &str) -> Rgba {
+        self.island_border(make_opaque(self.color(background), self.color("editor.background")))
+    }
+
+    pub(super) fn island_card(&self, background: &str) -> Div {
+        div().flex_1().min_w_0().relative().overflow_hidden().flex().flex_col().border_1().rounded(px(CARD_RADIUS)).bg(self.color(background)).border_color(self.island_card_border(background))
+    }
+
+    /// The shell over the content's square bottom corners: GPUI clips to rectangles only. The last child of a card.
+    pub(super) fn island_bottom_corners(&self, window: &Window) -> impl IntoElement + use<> {
+        let shell = self.shell_background(window.is_window_active());
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let radius = px(CARD_RADIUS);
+                for (edge, inward) in [(bounds.left(), radius), (bounds.right(), -radius)] {
+                    let mut path = gpui::PathBuilder::fill();
+                    path.move_to(point(edge, bounds.bottom() - radius));
+                    path.line_to(point(edge, bounds.bottom()));
+                    path.line_to(point(edge + inward, bounds.bottom()));
+                    path.arc_to(point(radius, radius), px(0.), false, inward > px(0.), point(edge, bounds.bottom() - radius));
+                    path.close();
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, shell);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset(px(-1.))
+    }
+
+    /// The glow of the project's color behind the title bar and the top of the stripe.
+    pub(super) fn islands_backdrop(&self, width: f32, window: &Window) -> Option<Div> {
+        if !self.islands_design() || self.theme.kind.is_high_contrast() {
+            return None;
+        }
+        let color = project_color(&self.workspace()?.label());
+        let shell = self.shell_background(window.is_window_active());
+        let tint = |amount: f32| linear_color_stop(color_mix(color, amount, shell), 0.);
+        let end = |amount: f32| linear_color_stop(color_mix(color, amount, shell), 1.);
+        let height = TITLE_BAR_HEIGHT + ISLANDS_TOP_GAP;
+        let stripe_left = self.arrangement().side_bar == Position::Left && self.is_part_visible(Part::ActivityBar);
+        let backdrop = div().debug_selector(|| "islands-backdrop".into()).absolute().top_0().left_0().w(px(width)).h(px(height + GLOW_DEPTH));
+        Some(
+            backdrop
+                .child(div().absolute().top_0().left_0().w(px(GLOW_PEAK)).h(px(height)).bg(linear_gradient(90., tint(0.05), end(0.35))))
+                .child(div().absolute().top_0().left(px(GLOW_PEAK)).w(px(GLOW_END - GLOW_PEAK)).h(px(height)).bg(linear_gradient(90., tint(0.35), end(0.))))
+                .when(stripe_left, |backdrop| backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., tint(0.1), end(0.))))),
+        )
+    }
+
+    pub(super) fn stripe_state(&self, open: bool, window: &Window, cx: &gpui::App) -> StripeState {
+        match open {
+            true if self.focused_part(window, cx) == Some(FocusPart::SideBar) => StripeState::Focused,
+            true => StripeState::Open,
+            false => StripeState::Closed,
+        }
+    }
+
+    /// The color of a stripe icon in `state`.
+    pub(super) fn stripe_foreground(&self, state: StripeState) -> Rgba {
+        match state {
+            StripeState::Focused if !self.theme.kind.is_high_contrast() => self.color("button.foreground"),
+            StripeState::Closed => self.color("activityBar.inactiveForeground"),
+            _ => self.color("modernActivityBarItem.activeForeground"),
+        }
+    }
+
+    /// The rounded cell of a stripe button around its 18px icon, inside an `ACTIVITY_ITEM_GROUP` element.
+    pub(super) fn stripe_cell(&self, state: StripeState, icon: impl IntoElement) -> Div {
+        let cell = div().relative().size(px(CELL_SIZE)).flex_none().rounded(px(CELL_RADIUS)).flex().items_center().justify_center();
+        let cell = if self.theme.kind.is_high_contrast() {
+            let outline = self.color("contrastActiveBorder");
+            match state {
+                StripeState::Closed => cell.border_1().border_dashed().border_color(gpui::transparent_black()).group_hover(ACTIVITY_ITEM_GROUP, move |cell| cell.border_color(outline)),
+                _ => cell.border_1().border_color(outline),
+            }
+        } else {
+            let hover = self.color("modernActivityBarItem.hoverBackground");
+            match state {
+                StripeState::Closed => cell.group_hover(ACTIVITY_ITEM_GROUP, move |cell| cell.bg(hover)),
+                StripeState::Open => cell.bg(self.color("modernActivityBarItem.activeBackground")),
+                StripeState::Focused => cell.bg(self.color("button.background")),
+            }
+        };
+        cell.child(icon)
+    }
+
+    pub(super) fn stripe_icon(&self, name: &str, state: StripeState) -> Div {
+        // The design's own choice of codicons, which a product icon theme overrules.
+        let name = match name {
+            _ if self.product_icons.is_some() => name,
+            "explorer-view-icon" => "folder",
+            "source-control-view-icon" => "git-commit",
+            _ => name,
+        };
+        // The commit lies on a line from left to right.
+        let turns = if name == "git-commit" { 0.25 } else { 0. };
+        self.stripe_cell(state, self.turned_icon(name, ICON_SIZE, ICON_SIZE, self.stripe_foreground(state), turns))
+    }
+
+    /// An item of the action bar `bar`; the caller adds it to the bar's container.
+    pub(super) fn stripe_button(&self, bar: &'static str, button: StripeButton, cx: &mut Context<Self>) -> Stateful<Div> {
+        let StripeButton { icon, title, command, keybinding, state, badge } = button;
+        let side = if self.arrangement().side_bar == Position::Left { HoverPosition::Right } else { HoverPosition::Left };
+        let item = self.stripe_icon(icon, state).id(command).debug_selector(move || command.to_owned()).group(ACTIVITY_ITEM_GROUP);
+        self.action_bar_item(bar, command, item, cx)
+            .role(gpui::Role::Button)
+            .aria_label(title)
+            .aria_expanded(state != StripeState::Closed)
+            .cursor_pointer()
+            .children(badge.map(|badge| self.activity_badge(badge, true).debug_selector(move || format!("badge-{command}"))))
+            .child(self.hover_target(command, HoverContent::Action { title, command: keybinding }, HoverOptions::composite_bar(side)))
+            .on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
+    }
+
+    /// The activity bar of the design: the side bar's containers at the top, the panel's tool windows at the bottom.
+    pub(super) fn islands_stripe(&self, items: Vec<(&'static str, Stateful<Div>)>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let column = || div().flex().flex_col().items_center().gap(px(CELL_GAP));
+        let focused = self.focused_part(window, cx);
+        let state = |open: bool, part: Part| match open {
+            true if matches!((part, focused), (Part::Panel, Some(FocusPart::Panel)) | (Part::AuxiliaryBar, Some(FocusPart::AuxiliaryBar))) => StripeState::Focused,
+            true => StripeState::Open,
+            false => StripeState::Closed,
+        };
+        let mut buttons = Vec::new();
+        for (command, icon, title, container, keybinding) in PANEL_BUTTONS {
+            let part = self.container_location(container);
+            // Moved to the side bar it is one of the stripe's top items.
+            if part == Part::SideBar {
+                continue;
+            }
+            let button = StripeButton { icon, title, command, keybinding, state: state(self.panel_view_visible(container), part), badge: self.panel_container_badge(container) };
+            buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
+        }
+        if let Some(view) = self.movable_view(SCM_HISTORY_VIEW).filter(|view| self.movable_view_shown(view, &self.view_when_context())) {
+            let part = self.container_location(self.view_container(&view));
+            let open = part != Part::SideBar && self.is_view_visible(SCM_HISTORY_VIEW);
+            let button = StripeButton { icon: "git-branch", title: "Git", command: GIT_COMMAND, keybinding: GIT_COMMAND, state: state(open, part), badge: None };
+            buttons.push(self.stripe_button(PANEL_STRIPE, button, cx).into_any_element());
+        }
+        let stripe = div()
+            .debug_selector(|| "islands-stripe".into())
+            .w(px(ISLANDS_STRIPE_WIDTH))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .pt(px(6.))
+            .pb(px(3.))
+            .child(self.action_bar("activity", true, column().children(items.into_iter().map(|(_, item)| item)), cx));
+        self.with_bar_end_drop("activity", stripe, Part::SideBar, cx)
+            .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
+            .child(self.action_bar(PANEL_STRIPE, true, column().children(buttons), cx))
+    }
+
+    /// The run widget's place in the title bar, before the search icon.
+    pub(super) fn islands_title_bar_widget(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        None
+    }
+
+    /// The title bar's left: the project with its badge and the branch, each opening its picker.
+    pub(super) fn islands_title_left(&self, foreground: Rgba, cx: &mut Context<Self>) -> Div {
+        let chevron = || self.icon("chevron-down", 16., 14., foreground);
+        let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
+        let project = self.title_widget("islands-project", "Open Recent", cx).pl(px(6.)).pr(px(4.)).map(|widget| match &name {
+            Some(name) => {
+                let badge = div().debug_selector(|| "islands-project-badge".into()).size(px(20.)).flex_none().rounded(px(4.)).flex().items_center().justify_center().bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name));
+                widget.child(badge).child(div().ml(px(6.)).max_w(px(240.)).truncate().child(name.clone()))
+            }
+            None => widget.child(crate::product::name_long().to_string()),
+        });
+        let project = project
+            .child(chevron())
+            .child(self.action_hover("Open Recent", "workbench.action.openRecent", HoverOptions::instant()))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))));
+        let checkout = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).filter(|command| command["title"].as_str().is_some_and(|title| !branch_name(title).is_empty()));
+        let branch = checkout.map(|command| {
+            let title = branch_name(command["title"].as_str().unwrap_or_default()).to_owned();
+            let tooltip = command["tooltip"].as_str().unwrap_or(&title).to_owned();
+            let (id, arguments) = (command["id"].as_str().unwrap_or_default().to_owned(), command["arguments"].as_array().cloned().unwrap_or_default());
+            self.title_widget("islands-branch", "Branch", cx)
+                .aria_description(title.clone())
+                .px(px(6.))
+                .child(self.icon("git-branch", 16., 16., foreground))
+                .child(div().ml(px(6.)).max_w(px(240.)).truncate().child(title))
+                .child(chevron())
+                .child(self.hover_target("islands-branch", HoverContent::Text(tooltip), HoverOptions::instant()))
+                // Git empties the command while an operation runs.
+                .when(!id.is_empty(), |widget| {
+                    widget.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                        let outcome = workbench.execute_command(&id, arguments.clone(), window, cx);
+                        super::quick_access::show_failure(id.clone(), outcome, window, cx);
+                    }))
+                })
+        });
+        self.action_bar("islands-title", false, div().h_full().flex().items_center().gap(px(10.)).text_size(px(13.)).text_color(foreground).child(project).children(branch), cx)
+    }
+
+    /// A 30px button of the title bar's left, which keeps the press from dragging the window.
+    fn title_widget(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let hover = self.color("toolbar.hoverBackground");
+        self.action_bar_item("islands-title", id, div().id(id), cx)
+            .debug_selector(move || id.to_owned())
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .h(px(CELL_SIZE))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .rounded(px(CELL_RADIUS))
+            .cursor_pointer()
+            .occlude()
+            .hover(move |widget| widget.bg(hover))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    /// A button at the title bar's right: an 18px icon in a 30px cell.
+    pub(super) fn title_icon_button(&self, id: &'static str, icon: &str, foreground: Rgba) -> Stateful<Div> {
+        let hover = self.color("toolbar.hoverBackground");
+        self.icon(icon, CELL_SIZE, ICON_SIZE, foreground).id(id).debug_selector(move || id.to_owned()).rounded(px(CELL_RADIUS)).cursor_pointer().hover(move |button| button.bg(hover))
+    }
+
+    /// In place of the command center: the search of everything.
+    pub(super) fn title_search_button(&self, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.title_icon_button("islands-search", "search", foreground)
+            .role(gpui::Role::Button)
+            .aria_label("Search")
+            .child(self.hover_target("islands-search", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
+            .on_mouse_down(MouseButton::Right, cx.listener(super::show_command_center_context_menu))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.quickOpenWithModes", Vec::new(), window, cx))))
+    }
+
+    /// The status bar's left: the project and the active file's path, each part revealed in the Explorer by a click.
+    pub(super) fn islands_path(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let label = self.workspace().map(|workspace| workspace.label()).filter(|label| !label.is_empty());
+        let editor = self.active_text_editor_control().or(self.editors.active()).filter(|editor| self.editor_has_breadcrumbs(editor));
+        let file = editor.map(|editor| {
+            let (scheme, path) = self.breadcrumbs_resource(editor, None);
+            let (segments, relative, has_root) = self.breadcrumb_file_segments(&scheme, &path);
+            (editor, scheme, path, segments, relative && !has_root)
+        });
+        let in_folder = file.as_ref().is_none_or(|(.., in_folder)| *in_folder);
+        let root = label.filter(|_| in_folder);
+        if root.is_none() && file.is_none() {
+            return None;
+        }
+        let hover = self.color("statusBarItem.hoverForeground");
+        let chevron = || self.icon("chevron-right", 16., 12., foreground);
+        let mut items = Vec::new();
+        if let Some(label) = root {
+            let mark = div().size(px(8.)).flex_none().mr(px(4.)).rounded(px(2.)).border_1().border_color(self.color("textLink.foreground"));
+            items.push(div().flex_none().flex().items_center().child(mark).child(label).into_any_element());
+        }
+        if let Some((editor, scheme, path, segments, _)) = file {
+            let last = segments.len().saturating_sub(1);
+            for (index, segment) in segments.into_iter().enumerate() {
+                if !items.is_empty() {
+                    items.push(chevron().into_any_element());
+                }
+                let target = path.ancestors().nth(last - index).unwrap_or(&path).to_path_buf();
+                let scheme = scheme.clone();
+                let icon = (index == last).then(|| self.document_icon(editor, 22., foreground)).flatten();
+                let item = div()
+                    .id(("islands-path", index))
+                    .debug_selector(move || format!("islands-path-{index}"))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |item| item.text_color(hover))
+                    .children(icon.map(|icon| icon.mr(px(4.))))
+                    .child(segment)
+                    .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("revealInExplorer", vec![json!({ "scheme": scheme, "path": target })], window, cx))));
+                items.push(item.into_any_element());
+            }
+        }
+        // The end of a path too long for its half of the bar is the part to read.
+        let room = window.viewport_size().width * 0.5;
+        Some(div().id("islands-path").debug_selector(|| "islands-path".into()).h_full().max_w(room).overflow_hidden().mx(px(3.)).px(px(5.)).flex().items_center().justify_end().whitespace_nowrap().children(items))
+    }
+
+    /// The editor's entries in the design's order after the `prominent` ones, the caret as `line:column`.
+    pub(super) fn islands_editor_items(&self, mut items: Vec<EditorStatusItem>, prominent: usize) -> Vec<EditorStatusItem> {
+        items[prominent..].sort_by_key(|(.., id)| editor_entry_rank(id));
+        let caret = self.active_text_editor_control().and_then(|editor| match editor.selections.as_slice() {
+            [selection] if selection.is_empty() => {
+                let document = editor.document();
+                let column = crate::editor::logical_visible_column(&document.lines[selection.head.line], selection.head.column, document.indentation.tab_size);
+                Some(format!("{}:{}", selection.head.line + 1, column + 1))
+            }
+            _ => None,
+        });
+        if let Some((entry, caret)) = items.iter_mut().find(|(.., id)| *id == "status.editor.selection").zip(caret) {
+            entry.0 = caret;
+        }
+        items
+    }
+
+    /// Whether a status entry of the left side has its place elsewhere in the design: the branch in the title bar.
+    pub(super) fn islands_moves_entry(entry: &str) -> bool {
+        entry == "status.scm.0"
+    }
+}
+
+/// The order of the editor's status entries in the design: caret, line ending, encoding, indentation.
+pub(super) fn editor_entry_rank(id: &str) -> u8 {
+    match id {
+        "status.editor.selection" => 1,
+        "status.editor.eol" => 2,
+        "status.editor.encoding" => 3,
+        "status.editor.indentation" | "notebook.status.indentation" => 4,
+        "status.editor.mode" => 5,
+        _ => 6,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -534,17 +534,18 @@ impl Workbench {
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
             }));
         let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
+        let corners = self.islands_design().then(|| self.island_bottom_corners(window));
         if self.composite_bar_auto_hidden(part) {
-            return card.child(self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx)).child(content);
+            return card.child(self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx)).child(content).children(corners);
         }
         let Some(footer) = icon_bar else {
-            return card.child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx)).child(content);
+            return card.child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx)).child(content).children(corners);
         };
         let strip = self.with_bar_end_drop(title_bars(part)[0], self.icon_composite_strip(part, tabs, footer, cx), part, cx);
         let title = self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx);
         match footer {
-            false => card.child(strip).child(title).child(content),
-            true => card.child(title).child(content).child(strip),
+            false => card.child(strip).child(title).child(content).children(corners),
+            true => card.child(title).child(content).child(strip).children(corners),
         }
     }
 
@@ -671,6 +672,16 @@ impl Workbench {
         }
     }
 
+    fn title_height(&self) -> f32 {
+        if self.islands_design() { super::islands::HEADER_HEIGHT } else { TITLE_HEIGHT }
+    }
+
+    /// The badge of a panel container on the islands stripe, as its tab shows it.
+    pub(super) fn panel_container_badge(&self, container: &str) -> Option<BadgeContent> {
+        let tab = self.part_tabs(self.container_location(container)).into_iter().find(|tab| tab.id == container)?;
+        self.tab_status_badge(&tab).or_else(|| self.painted_tab_badge(&tab).map(|badge| BadgeContent::Text(badge.number.to_string())))
+    }
+
     fn composite_bar(&self, part: Part) -> &CompositeBar {
         match part {
             Part::AuxiliaryBar => &self.panel.auxiliary_bar,
@@ -679,6 +690,9 @@ impl Workbench {
     }
 
     fn pane_composite_card(&self, part: Part, background: &str) -> Div {
+        if self.islands_design() {
+            return self.island_card(background);
+        }
         let card = div().flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
         if !self.compact_density() {
             return card.rounded(px(8.)).border_color(self.color(if part == Part::Panel { "surface.border" } else { self.theme.side_bar_card_border() }));
@@ -691,9 +705,14 @@ impl Workbench {
     /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right: three tab stops.
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let tabs_bar = title_bars(part)[0];
-        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part));
+        let islands = self.islands_design();
+        let bottom_line = (!islands).then(|| div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part)));
         let bar = self.composite_bar(part);
-        let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
+        let background = match (drop_feedback, islands) {
+            (true, _) => self.color("editorGroup.dropBackground"),
+            (false, true) => gpui::transparent_black().into(),
+            (false, false) => self.tab_strip_background(),
+        };
         // auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` share the room beside the global
         // actions; the panel's hugs its tabs.
         let grows = part == Part::AuxiliaryBar;
@@ -702,7 +721,7 @@ impl Workbench {
         let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).children(tabs), cx);
         div()
             .relative()
-            .h(px(TITLE_HEIGHT))
+            .h(px(self.title_height()))
             .flex_none()
             .flex()
             .pr(px(4.))
@@ -711,8 +730,8 @@ impl Workbench {
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_bar_context_menu(part, event.position, window, cx)))
             // connectedPaneTabs.css: the title inherits the part's 8px radius inside its 1px border, which leaves a
             // dark sliver between the two arcs; the card clips at its border box (overflow-clip-margin), not tighter.
-            .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
-            .child(bottom_line)
+            .when(!self.compact_density(), |title| title.rounded_t(px(self.card_radius())))
+            .children(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
             .child(self.with_bar_end_drop(tabs_bar, tab_bar, part, cx))
             .child(view_actions)
@@ -799,11 +818,11 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .text_color(foreground)
-            .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, part)))
+            .when(active, |tab| tab.child(if self.islands_design() { self.island_pane_tab_fill() } else { self.connected_pane_tab_fill(first, false, part) }))
             .when(!active, |tab| tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone()))
             // connectedPaneTabs.css `.tab-divider`: 1x16px between two inactive tabs, transparent without `tab.divider`.
             .when_some(self.theme.tab_divider().filter(|_| divider), |tab, color| {
-                tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((TITLE_HEIGHT - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
+                tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((self.title_height() - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
             })
             .child(div().flex_none().w(px(text_width(&label, 13., window))).whitespace_nowrap().line_height(px(24.)).child(label))
             .children(status_badge)
@@ -816,6 +835,14 @@ impl Workbench {
             }))
     }
 
+    /// The islands design's active tab: the pill of the editor tabs.
+    fn island_pane_tab_fill(&self) -> Div {
+        let high_contrast = self.theme.kind.is_high_contrast();
+        let border = self.color(if high_contrast { "contrastActiveBorder" } else { "widget.border" });
+        let fill = island_pane_tab().debug_selector(|| "active-composite-tab".into()).border_1().border_color(border);
+        if high_contrast { fill } else { fill.bg(self.color("modernTab.activeBackground")) }
+    }
+
     pub(super) fn connected_pane_tab_border(&self, part: Part) -> Rgba {
         self.theme.connected_pane_tab_border(part == Part::Panel).unwrap_or(gpui::transparent_black().into())
     }
@@ -824,7 +851,12 @@ impl Workbench {
     /// modernTab.hoverBackground; a dashed contrastActiveBorder outline in high contrast. An icon tab's is 24px square
     /// and centered (connectedPaneTabs.css).
     pub(super) fn inactive_pane_tab_hover(&self, group: &SharedString, icon: bool) -> Div {
-        let indicator = div().absolute().top(px((TITLE_HEIGHT - 24.) / 2.)).h(px(24.)).rounded(px(4.));
+        if !icon && self.islands_design() && !self.theme.kind.is_high_contrast() {
+            let background = self.color("modernTab.hoverBackground");
+            return island_pane_tab().group_hover(group.clone(), move |indicator| indicator.bg(background));
+        }
+        let height = if icon { TITLE_HEIGHT } else { self.title_height() };
+        let indicator = div().absolute().top(px((height - 24.) / 2.)).h(px(24.)).rounded(px(4.));
         let indicator = if icon { indicator.left(px((ICON_TAB_WIDTH - 24.) / 2.)).w(px(24.)) } else { indicator.left(px(2.)).right(px(2.)) };
         if self.theme.kind.is_high_contrast() {
             let border = self.color("contrastActiveBorder");
@@ -1068,6 +1100,11 @@ fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
         Some(badge) => crate::nls::localize_args("vs/workbench/browser/parts/compositeBarActions#numberBadge", "{0} ({1})", &[view.title, &badge.number.to_string()]),
         None => view.title.to_string(),
     }
+}
+
+fn island_pane_tab() -> Div {
+    use super::islands::{HEADER_HEIGHT, TAB_HEIGHT};
+    div().absolute().left(px(2.)).right(px(2.)).top(px((HEADER_HEIGHT - TAB_HEIGHT) / 2.)).h(px(TAB_HEIGHT)).rounded(px(6.))
 }
 
 /// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.

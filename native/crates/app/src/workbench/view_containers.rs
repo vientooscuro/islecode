@@ -510,8 +510,13 @@ impl Workbench {
             let active = self.side_bar_view == SideBarView::Contributed(id) && self.is_part_visible(Part::SideBar);
             let inactive = self.activity_item_foreground("activity", id, window, cx);
             let icon = match (&container.icon, active) {
-                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
+                (ContainerIcon::Codicon(name), true) => self.active_view_icon(name, window, cx),
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
+                (icon, _) if self.islands_design() => {
+                    let state = self.stripe_state(active, window, cx);
+                    let mask = icon.file_svg().expect("a file icon").mask();
+                    self.stripe_cell(state, mask.size(px(18.)).text_color(self.stripe_foreground(state)))
+                }
                 (icon, _) => {
                     let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
                     let mask = icon.file_svg().expect("a file icon").mask();

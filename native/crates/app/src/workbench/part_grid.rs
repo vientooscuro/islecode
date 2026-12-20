@@ -12,7 +12,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, Surroundings, card_margins};
+use super::layout::{Alignment, Arrangement, CardStyle, Grid, Part, PartSizes, Position, Sash, Surroundings, card_margins, island_margins};
 use super::part_view::CachedPart;
 use super::transition::{Transition, ease_out, next_frame, toggle};
 use crate::commands::Outcome;
@@ -429,7 +429,8 @@ impl Workbench {
 
     /// layoutService.ts `isModernUICompact`: `window.density.layout` is `compact` (the modern UI is always on).
     pub(super) fn compact_density(&self) -> bool {
-        self.setting("window.density.layout") == "compact"
+        // The islands design has its own geometry at either density.
+        self.setting("window.density.layout") == "compact" && !self.islands_design()
     }
 
     /// floatingPanels.css `.floating-part-outer-left`: the part meets the window's left edge.
@@ -457,12 +458,18 @@ impl Workbench {
 
     /// statusbarPart.ts: the 22px bar plus `FLOATING_BOTTOM_PADDING`, or `COMPACT_DENSITY_FLOATING_BOTTOM_PADDING`.
     pub(super) fn status_bar_height(&self) -> f32 {
+        if self.islands_design() {
+            return super::islands::STATUS_BAR_HEIGHT;
+        }
         if self.compact_density() { 26. } else { 28. }
     }
 
     /// floatingPanels.css `--modern-ui-statusbar-inline-inset`: 12px beside the activity bar, 8px beside a compact
     /// one or in compact density, 4px without an activity bar or with a compact one in compact density.
     pub(super) fn status_bar_inline_inset(&self) -> f32 {
+        if self.islands_design() {
+            return 5.;
+        }
         if !self.is_part_visible(Part::ActivityBar) {
             return 4.;
         }
@@ -535,7 +542,8 @@ impl Workbench {
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
     pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let above = TITLE_BAR_HEIGHT + self.banner_height();
+        let islands = self.islands_design();
+        let above = if islands { super::islands::TITLE_BAR_HEIGHT } else { TITLE_BAR_HEIGHT } + self.banner_height();
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
@@ -554,8 +562,13 @@ impl Workbench {
         }
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let compact = self.compact_density();
+        let style = match (islands, compact) {
+            (true, _) => CardStyle::Islands,
+            (false, true) => CardStyle::Compact,
+            (false, false) => CardStyle::Floating,
+        };
         let grid = self.part_grid.grid.as_mut().expect("laid out above");
-        grid.set_compact(compact);
+        grid.set_style(style);
         grid.layout(width, height);
         grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: window.is_fullscreen() });
         grid.set_visible(Part::ActivityBar, activity_bar_visible);
@@ -564,13 +577,22 @@ impl Workbench {
         let sashes = grid.sashes();
         let dragging = grid.dragged_sash().is_some();
         if self.is_part_visible(Part::SideBar) {
-            let bottom_gap = if compact { 0. } else { super::layout::CARD_MARGIN };
+            let bottom_gap = match style {
+                CardStyle::Compact => 0.,
+                CardStyle::Floating => super::layout::CARD_MARGIN,
+                // The gaps above and, without a status bar, below the card.
+                CardStyle::Islands => super::layout::ISLANDS_TOP_GAP + if status_bar_height > 0. { 0. } else { super::layout::ISLANDS_GAP },
+            };
             self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
         }
         self.sync_tree_views(cx);
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
-            let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
+            let [left, top, right, bottom] = match style {
+                CardStyle::Compact => [0.; 4],
+                CardStyle::Floating => card_margins(part, rect, &parts, arrangement, width, height, false),
+                CardStyle::Islands => island_margins(part, rect, &parts, width, height, status_bar_height > 0.),
+            };
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
@@ -580,7 +602,7 @@ impl Workbench {
         let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
         let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
         if let Some((top, bottom)) = span {
-            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
+            let gutter = if compact { 1. } else { style.gap() + 1. };
             section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
         let section = section
@@ -659,7 +681,8 @@ impl Workbench {
         let active = self.part_grid.hovered == Some(sash) || grid.dragged_sash() == Some(sash);
         // floatingPanels.css: a vertical sash's highlight stops `--modern-ui-floating-card-statusbar-margin` above the status bar.
         let compact = grid.is_compact();
-        let highlight_inset = if vertical && !compact { super::layout::CARD_MARGIN } else { 0. };
+        let islands = self.islands_design();
+        let highlight_inset = if vertical && !compact && !islands { super::layout::CARD_MARGIN } else { 0. };
         let element = div()
             .id(id)
             .absolute()
@@ -668,7 +691,7 @@ impl Workbench {
             .w(px(width))
             .h(px(height))
             // sashHandles.css: compact cards meet edge to edge, without grips.
-            .when(!active && !compact && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
+            .when(!active && !compact && !islands && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
             .children(self.sash_highlight(id, active, div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).rounded(px(self.sash_hover_size() / 2.))));
         let cursor = match (vertical, state) {
             (true, SashState::AtMinimum) => CursorStyle::ResizeRight,

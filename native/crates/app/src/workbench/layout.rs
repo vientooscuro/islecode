@@ -12,6 +12,10 @@ pub const CARD_MARGIN: f32 = 4.;
 pub const ACTIVITY_BAR_WIDTH: f32 = 48.;
 /// activitybarPart.ts with `window.density.layout: compact`: the 36px items and the 4px lane, without an outer margin.
 pub const COMPACT_ACTIVITY_BAR_WIDTH: f32 = 40.;
+/// The islands design, measured on PyCharm: the tool window stripe, the shell between two cards and above them.
+pub const ISLANDS_STRIPE_WIDTH: f32 = 40.;
+pub const ISLANDS_GAP: f32 = 5.;
+pub const ISLANDS_TOP_GAP: f32 = 2.;
 /// sidebarPart.ts and auxiliaryBarPart.ts `minimumWidth`.
 const SIDE_BAR_MINIMUM_WIDTH: f32 = 170.;
 /// panelPart.ts `minimumWidth` and `minimumHeight`.
@@ -152,6 +156,23 @@ impl PartSizes {
     }
 }
 
+/// How the cards sit in the grid: upstream's floating cards, `window.density.layout: compact` (layoutService.ts
+/// `isModernUICompact`), whose cards meet without gaps, or the islands design.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardStyle {
+    #[default]
+    Floating,
+    Compact,
+    Islands,
+}
+
+impl CardStyle {
+    /// The shell between two cards; compact cards have a sash of upstream's width over the line they meet at.
+    pub fn gap(self) -> f32 {
+        if self == CardStyle::Islands { ISLANDS_GAP } else { CARD_MARGIN }
+    }
+}
+
 enum Node {
     Leaf(Part),
     Branch(Branch),
@@ -178,8 +199,7 @@ pub struct Grid {
     height: f32,
     surroundings: Surroundings,
     dragged: Option<usize>,
-    /// `window.density.layout: compact` (layoutService.ts `isModernUICompact`): the cards meet without gaps.
-    compact: bool,
+    style: CardStyle,
 }
 
 impl Grid {
@@ -253,7 +273,7 @@ impl Grid {
         }
         let (children, views) = row.into_iter().unzip();
         let root = Branch { split: SplitView::with_priorities(width, views), children };
-        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false };
+        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, style: CardStyle::default() };
         grid.refresh();
         grid
     }
@@ -267,13 +287,13 @@ impl Grid {
     }
 
     pub fn is_compact(&self) -> bool {
-        self.compact
+        self.style == CardStyle::Compact
     }
 
-    /// A changed `window.density.layout` resizes the activity bar (`ModernUIContribution` relayouts).
-    pub fn set_compact(&mut self, compact: bool) {
-        if self.compact != compact {
-            self.compact = compact;
+    /// A changed `window.density.layout` (`ModernUIContribution` relayouts) or design resizes the activity bar.
+    pub fn set_style(&mut self, style: CardStyle) {
+        if self.style != style {
+            self.style = style;
             self.refresh();
         }
     }
@@ -339,7 +359,7 @@ impl Grid {
     /// meet without a gap, so the sash is splitview's own, centered on the boundary.
     pub fn sashes(&self) -> Vec<(Sash, SashState, [f32; 4])> {
         let mut sashes = Vec::new();
-        self.root.sashes(true, [0., 0., self.width, self.height], self.compact, &mut 0, &mut sashes);
+        self.root.sashes(true, [0., 0., self.width, self.height], self.style, &mut 0, &mut sashes);
         sashes
     }
 
@@ -396,8 +416,10 @@ impl Grid {
 
     /// activitybarPart.ts `floatingHorizontalGutter`: a right rail with no side bar before it adds the gap it needs.
     fn activity_bar_width(&self) -> f32 {
-        if self.compact {
-            return COMPACT_ACTIVITY_BAR_WIDTH;
+        match self.style {
+            CardStyle::Compact => return COMPACT_ACTIVITY_BAR_WIDTH,
+            CardStyle::Islands => return ISLANDS_STRIPE_WIDTH,
+            CardStyle::Floating => {}
         }
         let leading_gap = self.arrangement.side_bar == Position::Right && !self.is_visible(Part::SideBar);
         ACTIVITY_BAR_WIDTH + if leading_gap { CARD_MARGIN } else { 0. }
@@ -615,7 +637,7 @@ impl Branch {
         }
     }
 
-    fn sashes(&self, horizontal: bool, [x, y, width, height]: [f32; 4], compact: bool, counter: &mut usize, out: &mut Vec<(Sash, SashState, [f32; 4])>) {
+    fn sashes(&self, horizontal: bool, [x, y, width, height]: [f32; 4], style: CardStyle, counter: &mut usize, out: &mut Vec<(Sash, SashState, [f32; 4])>) {
         let id = *counter;
         *counter += 1;
         let sizes = self.split.sizes();
@@ -625,12 +647,12 @@ impl Branch {
         let along = if horizontal { width } else { height };
         for (index, state) in self.split.sash_states().into_iter().enumerate() {
             offset += sizes[index];
-            let start = if compact { offset - CARD_MARGIN / 2. } else { offset }.min(along - CARD_MARGIN).max(0.);
+            let (compact, gap) = (style == CardStyle::Compact, style.gap());
+            let start = if compact { offset - gap / 2. } else { offset }.min(along - gap).max(0.);
             let rect = match (horizontal, compact) {
-                (true, false) => [x + start, y, CARD_MARGIN, height],
-                (false, false) => [x + CARD_MARGIN / 2., y + start, width - CARD_MARGIN / 2., CARD_MARGIN],
-                (true, true) => [x + start, y, CARD_MARGIN, height],
-                (false, true) => [x, y + start, width, CARD_MARGIN],
+                (true, _) => [x + start, y, gap, height],
+                (false, false) => [x + gap / 2., y + start, width - gap / 2., gap],
+                (false, true) => [x, y + start, width, gap],
             };
             out.push((Sash { branch: id, index, vertical: horizontal }, state, rect));
         }
@@ -639,7 +661,7 @@ impl Branch {
             let rect = if horizontal { [x + offset, y, size, height] } else { [x, y + offset, width, size] };
             offset += size;
             if let Node::Branch(branch) = child {
-                branch.sashes(!horizontal, rect, compact, counter, out);
+                branch.sashes(!horizontal, rect, style, counter, out);
             }
         }
     }
@@ -669,6 +691,23 @@ pub fn card_margins(part: Part, rect: [f32; 4], parts: &[(Part, [f32; 4])], arra
     let top = if y > 0.5 || top_exposed { CARD_MARGIN } else { 0. };
     let bottom = if y + h >= height - 0.5 { CARD_MARGIN } else { 0. };
     [left, top, right, bottom]
+}
+
+/// `card_margins` of the islands design: the stripe lies on the shell and gives the cards beside it their gap, a
+/// status bar under the grid gives them the one below.
+pub fn island_margins(part: Part, rect: [f32; 4], parts: &[(Part, [f32; 4])], width: f32, height: f32, status_bar: bool) -> [f32; 4] {
+    if part == Part::ActivityBar {
+        return [0.; 4];
+    }
+    let [x, y, w, h] = rect;
+    let stripe = parts.iter().find(|(shown, _)| *shown == Part::ActivityBar).map(|(_, rect)| rect);
+    let after_stripe = stripe.is_some_and(|stripe| (stripe[0] + stripe[2] - x).abs() < 0.5);
+    [
+        if after_stripe { 0. } else { ISLANDS_GAP },
+        if y > 0.5 { ISLANDS_GAP } else { ISLANDS_TOP_GAP },
+        if x + w >= width - 0.5 { ISLANDS_GAP } else { 0. },
+        if y + h >= height - 0.5 && !status_bar { ISLANDS_GAP } else { 0. },
+    ]
 }
 
 #[cfg(test)]
