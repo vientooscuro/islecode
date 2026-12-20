@@ -2478,12 +2478,12 @@ impl Workbench {
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the RSCode logo
-    /// in place of upstream's, in the fill and opacity of upstream's letterpress-*.svg for the theme kind.
+    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): IsleCode's coast
+    /// in a single low-contrast fill, like the masks in upstream's letterpress-*.svg.
     fn watermark(&self, size: f32) -> Div {
         let color = match self.theme.kind {
-            ThemeKind::Dark => gpui::black().opacity(0.3),
-            ThemeKind::Light => gpui::black().opacity(0.1),
+            ThemeKind::Dark => gpui::white().opacity(0.065),
+            ThemeKind::Light => gpui::black().opacity(0.09),
             ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
             ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
         };
@@ -2681,8 +2681,7 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's cursor in one fill, its eyes cut out, cropped to the logo) is
-/// written once to the temporary folder.
+/// GPUI draws SVGs from paths. The empty group and the Release Notes tab share the same mask.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let path = std::env::temp_dir().join(format!("rscode-letterpress-{}.svg", std::process::id()));
