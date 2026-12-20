@@ -205,6 +205,12 @@ impl Workbench {
         let request = self.provide_locations(DEFINITION, editor, dto, false, cx);
         self.definition_link._request = Some(cx.spawn(async move |workbench, cx| {
             let links = request.await;
+            // `createModelReference` of the only result, for its preview.
+            if let [link] = links.as_slice()
+                && let Ok(Some(model)) = workbench.update(cx, |workbench, cx| workbench.resolve_text_model(&link.resource, cx))
+            {
+                let _ = model.await;
+            }
             let _ = workbench.update(cx, |workbench, cx| workbench.definitions_found(state, line, word, links, cx));
         }));
         cx.notify();
@@ -295,9 +301,10 @@ impl Workbench {
     /// be read or the range starts outside it.
     fn definition_preview(&self, link: &Location) -> Option<Option<String>> {
         let open = self.editors.all_editors().find(|editor| editor.document().uri_string() == link.uri);
-        let (_, path) = super::host_requests::uri_parts(&link.resource).ok()?;
+        let (scheme, path) = super::host_requests::uri_parts(&link.resource).ok()?;
         let lines: Vec<String> = match open {
             Some(editor) => editor.document().lines.clone(),
+            None if !crate::editor::on_disk(scheme) => return None,
             None => std::fs::read_to_string(&path).ok()?.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect(),
         };
         let range = link.range;

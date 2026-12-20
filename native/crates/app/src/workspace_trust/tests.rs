@@ -505,3 +505,23 @@ fn trusting_a_local_path_stores_the_path_as_named() {
     let reopened = open(shared_with_entries(stored["uriTrustInfo"].clone()), None, &mut Storage::in_memory(), true);
     assert_eq!(reopened.trusted_paths().collect::<Vec<_>>(), [path]);
 }
+
+/// extensionManifestPropertiesService.ts `getExtensionUntrustedWorkspaceSupportType`: a built-in extension is no
+/// exception. One with code that declares nothing stays disabled until the workspace is trusted.
+#[test]
+fn a_built_in_extension_with_code_and_no_untrusted_workspaces_support_is_disabled() {
+    let built_in = |manifest: Value| {
+        let mut description = json!({ "isBuiltin": true, "isUserBuiltin": false, "isUnderDevelopment": false });
+        description.as_object_mut().unwrap().extend(manifest.as_object().unwrap().clone());
+        exthost::scan::ScannedExtension { id: "rscode.swift".into(), location: PathBuf::from("/Applications/RSCode.app/extensions/swift"), description: description.into() }
+    };
+    let supported = |supported: Value| json!({ "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": supported } } });
+    for workspace in [None, Some(Workspace::folder(PathBuf::from("/Folder")))] {
+        let disabled = |manifest: Value| super::disabled_when_untrusted(&built_in(manifest), workspace.as_ref(), &Value::Null);
+        assert!(disabled(json!({ "main": "./extension.js" })));
+        assert!(disabled(json!({ "browser": "./extension.js", "capabilities": { "virtualWorkspaces": true } })));
+        assert!(disabled(supported(json!(false))));
+        assert!(!disabled(supported(json!("limited"))) && !disabled(supported(json!(true))));
+        assert!(!disabled(json!({ "contributes": { "grammars": [] } })), "a declarative extension runs no code");
+    }
+}

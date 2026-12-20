@@ -1,0 +1,306 @@
+{
+	"name": "xcode",
+	"displayName": "Xcode",
+	"description": "Run bar, simulator debugging and Instruments for Xcode projects. Builds and runs through SweetPad.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"workspaceContains:**/project.pbxproj",
+		"workspaceContains:**/contents.xcworkspacedata"
+	],
+	"enabledApiProposals": [
+		"contribTitleBar"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.xcode.run",
+				"title": "Run",
+				"category": "Xcode",
+				"icon": "$(play)"
+			},
+			{
+				"command": "rscode.xcode.build",
+				"title": "Build",
+				"category": "Xcode",
+				"icon": "$(tools)"
+			},
+			{
+				"command": "rscode.xcode.stop",
+				"title": "Stop",
+				"category": "Xcode",
+				"icon": "$(debug-stop)"
+			},
+			{
+				"command": "rscode.xcode.clean",
+				"title": "Clean",
+				"category": "Xcode",
+				"icon": "$(trash)"
+			},
+			{
+				"command": "rscode.xcode.debug",
+				"title": "Debug",
+				"category": "Xcode",
+				"icon": "$(debug-alt)"
+			},
+			{
+				"command": "rscode.xcode.test",
+				"title": "Test",
+				"category": "Xcode",
+				"icon": "$(beaker)"
+			},
+			{
+				"command": "rscode.xcode.chooseScheme",
+				"title": "Choose Scheme",
+				"category": "Xcode",
+				"icon": "$(list-selection)"
+			},
+			{
+				"command": "rscode.xcode.chooseDestination",
+				"title": "Choose Destination",
+				"category": "Xcode",
+				"icon": "$(device-mobile)"
+			},
+			{
+				"command": "rscode.xcode.openInXcode",
+				"title": "Open in Xcode",
+				"category": "Xcode",
+				"icon": "$(link-external)"
+			},
+			{
+				"command": "rscode.xcode.openSimulator",
+				"title": "Open Simulator",
+				"category": "Xcode",
+				"icon": "$(vm)"
+			},
+			{
+				"command": "rscode.xcode.pairDevice",
+				"title": "Pair Device",
+				"category": "Xcode",
+				"icon": "$(plug)"
+			},
+			{
+				"command": "rscode.xcode.profileInstruments",
+				"title": "Profile with Instruments",
+				"category": "Xcode",
+				"icon": "$(graph-line)"
+			}
+		],
+		"submenus": [
+			{
+				"id": "rscode.xcode.product",
+				"label": "Product",
+				"icon": "$(package)"
+			}
+		],
+		"menus": {
+			"titleBar": [
+				{
+					"command": "rscode.xcode.run",
+					"group": "navigation@1",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				},
+				{
+					"command": "rscode.xcode.stop",
+					"group": "navigation@2",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				},
+				{
+					"command": "rscode.xcode.test",
+					"group": "navigation@3",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				},
+				{
+					"submenu": "rscode.xcode.product",
+					"group": "navigation@4",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				}
+			],
+			"rscode.xcode.product": [
+				{
+					"command": "rscode.xcode.build",
+					"group": "1_build@1"
+				},
+				{
+					"command": "rscode.xcode.clean",
+					"group": "1_build@2"
+				},
+				{
+					"command": "rscode.xcode.debug",
+					"group": "1_build@3"
+				},
+				{
+					"command": "rscode.xcode.chooseScheme",
+					"group": "2_choose@1"
+				},
+				{
+					"command": "rscode.xcode.chooseDestination",
+					"group": "2_choose@2"
+				},
+				{
+					"command": "rscode.xcode.openInXcode",
+					"group": "3_tools@1"
+				},
+				{
+					"command": "rscode.xcode.openSimulator",
+					"group": "3_tools@2"
+				},
+				{
+					"command": "rscode.xcode.pairDevice",
+					"group": "3_tools@3"
+				},
+				{
+					"command": "rscode.xcode.profileInstruments",
+					"group": "3_tools@4"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.xcode.run",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.build",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.stop",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.clean",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.debug",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.test",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.chooseScheme",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.chooseDestination",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.openInXcode",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.openSimulator",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.pairDevice",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.profileInstruments",
+					"when": "rscode.xcode.active"
+				}
+			]
+		},
+		"keybindings": [
+			{
+				"command": "rscode.xcode.run",
+				"key": "cmd+r",
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+			},
+			{
+				"command": "rscode.xcode.build",
+				"key": "cmd+b",
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+			},
+			{
+				"command": "rscode.xcode.test",
+				"key": "cmd+u",
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+			},
+			{
+				"command": "rscode.xcode.stop",
+				"key": "cmd+.",
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+			},
+			{
+				"command": "rscode.xcode.clean",
+				"key": "cmd+shift+k",
+				"when": "rscode.xcode.active && config.rscode.xcode.keymap == xcode"
+			}
+		],
+		"debuggers": [
+			{
+				"type": "rscode-xcode",
+				"label": "Xcode Simulator",
+				"configurationAttributes": {
+					"launch": {
+						"properties": {
+							"scheme": {
+								"type": "string",
+								"description": "Scheme to build. Defaults to sweetpad.build.scheme, else asked once."
+							},
+							"configuration": {
+								"type": "string",
+								"description": "Build configuration. Defaults to sweetpad.build.configuration, else Debug."
+							},
+							"destination": {
+								"type": "object",
+								"description": "Simulator to run on. Defaults to sweetpad.build.destination, else asked once."
+							}
+						}
+					}
+				}
+			}
+		],
+		"configuration": {
+			"title": "Xcode",
+			"properties": {
+				"rscode.xcode.titleBar": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show Run, Stop, Test and the Product menu in the title bar of an Xcode project window."
+				},
+				"rscode.xcode.keymap": {
+					"type": "string",
+					"enum": [
+						"vscode",
+						"xcode"
+					],
+					"enumDescriptions": [
+						"Keep the editor key bindings.",
+						"Use Xcode key bindings: Cmd+R run, Cmd+B build, Cmd+U test, Cmd+. stop, Cmd+Shift+K clean."
+					],
+					"default": "vscode",
+					"description": "Key bindings of the Xcode commands."
+				},
+				"rscode.xcode.tests": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the Xcode Tests controller: tests found by xcodebuild, with failures and coverage read from the result bundle. SweetPad registers its own test controller, which this setting does not turn off."
+				},
+				"rscode.xcode.testPlan": {
+					"type": "string",
+					"default": "",
+					"description": "Test plan for Xcode Tests. Empty uses the scheme's default plan, or asks once when the scheme has several."
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,47 @@
+'use strict';
+
+const PLATFORMS = { iOS: 'iOS', tvOS: 'tvOS', watchOS: 'watchOS', xrOS: 'visionOS', visionOS: 'visionOS' };
+
+// com.apple.CoreSimulator.SimRuntime.iOS-27-3 -> { platform: 'iOS', label: 'iOS 27.3' }
+function runtimeName(identifier) {
+	const match = /SimRuntime\.([A-Za-z]+)-([\d-]+)$/.exec(identifier);
+	if (!match) {
+		return { platform: '', label: identifier };
+	}
+	const platform = PLATFORMS[match[1]] ?? match[1];
+	return { platform, label: `${platform} ${match[2].replaceAll('-', '.')}` };
+}
+
+function parseDevices(text) {
+	const json = JSON.parse(text);
+	const devices = [];
+	for (const [runtime, list] of Object.entries(json.devices ?? {})) {
+		const { platform, label } = runtimeName(runtime);
+		for (const device of list) {
+			if (device.isAvailable !== false) {
+				devices.push({ udid: device.udid, name: device.name, state: device.state, runtime: label, platform });
+			}
+		}
+	}
+	return devices;
+}
+
+function toDestination(device) {
+	return { id: device.udid, type: `${device.platform}Simulator`, name: device.name };
+}
+
+// `simctl launch` prints "<bundle id>: <pid>" on success and a multi-line error otherwise.
+function parseLaunch(text) {
+	const match = /^(.+): (\d+)\s*$/m.exec(text);
+	if (!match) {
+		throw new Error(text.split('\n').filter(line => line.trim()).slice(0, 3).join(' ').trim() || 'simctl launch failed');
+	}
+	return { bundleId: match[1], pid: Number(match[2]) };
+}
+
+const launchArgs = (udid, bundleId, appArgs = []) => ['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', udid, bundleId, ...appArgs];
+const installArgs = (udid, appPath) => ['simctl', 'install', udid, appPath];
+const bootArgs = udid => ['simctl', 'boot', udid];
+const listArgs = () => ['simctl', 'list', 'devices', 'available', '-j'];
+
+module.exports = { runtimeName, parseDevices, toDestination, parseLaunch, launchArgs, installArgs, bootArgs, listArgs };

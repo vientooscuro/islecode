@@ -1,0 +1,52 @@
+{
+  "errors" : [
+
+  ],
+  "values" : [
+    {
+      "children" : [
+        {
+          "children" : [
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testEmptyName()"
+                },
+                {
+                  "disabled" : true,
+                  "kind" : "test",
+                  "name" : "testFailing()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testGreeting()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "GreeterTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "greetsParameterized(name:)"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "greetsWithName()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "SwiftTestingSuite"
+            }
+          ],
+          "kind" : "target",
+          "name" : "ProbeTests"
+        }
+      ],
+      "kind" : "plan",
+      "name" : "Probe"
+    }
+  ]
+}

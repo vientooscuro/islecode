@@ -151,7 +151,7 @@ impl Workbench {
                 let start = &location["range"];
                 let selection = json!({ "startLineNumber": start["startLineNumber"], "startColumn": start["startColumn"], "endLineNumber": start["startLineNumber"], "endColumn": start["startColumn"] });
                 let pinned = in_background || workbench.setting("workbench.editor.enablePreviewFromQuickOpen") != true || workbench.setting("workbench.editor.enablePreview") == false;
-                let _ = workbench.try_show_text_document(&location["uri"], &json!({ "selection": selection, "pinned": pinned, "preserveFocus": in_background }), window, cx);
+                workbench.open_code_editor(&location["uri"], json!({ "selection": selection, "pinned": pinned, "preserveFocus": in_background }), window, cx, |_, _, _, _| {});
             });
         })
         .detach();

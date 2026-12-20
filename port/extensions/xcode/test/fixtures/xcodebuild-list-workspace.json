@@ -1,0 +1,9 @@
+{
+  "workspace" : {
+    "name" : "Probe",
+    "schemes" : [
+      "Probe",
+      "ProbePlan"
+    ]
+  }
+}

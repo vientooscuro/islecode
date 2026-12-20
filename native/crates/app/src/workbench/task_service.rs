@@ -103,6 +103,13 @@ pub struct TaskService {
     requested: HashMap<String, bool>,
 }
 
+impl TaskService {
+    /// mainThreadTask.ts `dispose`: the next host numbers its providers from 0 again.
+    pub(super) fn dispose_host_providers(&mut self) {
+        self.providers.clear();
+    }
+}
+
 /// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
 struct TaskTerminal {
     group: Option<String>,

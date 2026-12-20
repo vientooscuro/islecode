@@ -1,0 +1,171 @@
+{
+ "coveredLines": 32,
+ "executableLines": 35,
+ "lineCoverage": 0.9142857142857143,
+ "targets": [
+  {
+   "buildProductPath": "/work/DD/Build/Products/Debug-iphonesimulator/Probe.app/Probe",
+   "coveredLines": 11,
+   "executableLines": 14,
+   "files": [
+    {
+     "coveredLines": 11,
+     "executableLines": 14,
+     "functions": [
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 5,
+       "name": "ProbeApp.body.getter"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 6,
+       "name": "closure #1 in ProbeApp.body.getter"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 11,
+       "name": "ContentView.body.getter"
+      },
+      {
+       "coveredLines": 6,
+       "executableLines": 6,
+       "executionCount": 7,
+       "lineCoverage": 1,
+       "lineNumber": 15,
+       "name": "static Greeter.greeting(for:)"
+      },
+      {
+       "coveredLines": 0,
+       "executableLines": 3,
+       "executionCount": 0,
+       "lineCoverage": 0,
+       "lineNumber": 22,
+       "name": "static Greeter.unused()"
+      }
+     ],
+     "lineCoverage": 0.7857142857142857,
+     "name": "App.swift",
+     "path": "/work/Probe/App/App.swift"
+    }
+   ],
+   "lineCoverage": 0.7857142857142857,
+   "name": "Probe.app"
+  },
+  {
+   "buildProductPath": "/work/DD/Build/Products/Debug-iphonesimulator/Probe.app/PlugIns/ProbeTests.xctest/ProbeTests",
+   "coveredLines": 21,
+   "executableLines": 21,
+   "files": [
+    {
+     "coveredLines": 21,
+     "executableLines": 21,
+     "functions": [
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 6,
+       "name": "GreeterTests.testGreeting()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 7,
+       "name": "implicit closure #1 in GreeterTests.testGreeting()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 7,
+       "name": "implicit closure #2 in GreeterTests.testGreeting()"
+      },
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 10,
+       "name": "GreeterTests.testEmptyName()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 11,
+       "name": "implicit closure #1 in GreeterTests.testEmptyName()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 11,
+       "name": "implicit closure #2 in GreeterTests.testEmptyName()"
+      },
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 14,
+       "name": "GreeterTests.testFailing()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 15,
+       "name": "implicit closure #1 in GreeterTests.testFailing()"
+      },
+      {
+       "coveredLines": 1,
+       "executableLines": 1,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 15,
+       "name": "implicit closure #2 in GreeterTests.testFailing()"
+      },
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 1,
+       "lineCoverage": 1,
+       "lineNumber": 20,
+       "name": "SwiftTestingSuite.greetsWithName()"
+      },
+      {
+       "coveredLines": 3,
+       "executableLines": 3,
+       "executionCount": 2,
+       "lineCoverage": 1,
+       "lineNumber": 24,
+       "name": "SwiftTestingSuite.greetsParameterized(name:)"
+      }
+     ],
+     "lineCoverage": 1,
+     "name": "GreeterTests.swift",
+     "path": "/work/Probe/Tests/GreeterTests.swift"
+    }
+   ],
+   "lineCoverage": 1,
+   "name": "ProbeTests.xctest"
+  }
+ ]
+}

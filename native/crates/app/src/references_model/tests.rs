@@ -40,3 +40,13 @@ fn next_and_previous_cycle_in_the_file_then_cross_files() {
     assert_eq!(model.next_or_previous(0, false), 2);
     assert_eq!(model.next_or_previous(2, false), 1);
 }
+
+/// `URI.toString()` keeps the query, so locations in two documents of one path stay apart and each finds its open model.
+#[test]
+fn a_provider_s_location_has_the_uri_of_its_model() {
+    let uri = json!({ "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": "/Ui Kit.swiftinterface", "query": "moduleName=UIKit" });
+    let (scheme, path) = crate::workbench::host_requests::uri_parts(&uri).unwrap();
+    let key = uri_key(&uri).unwrap();
+    assert_eq!(key, crate::editor::uri_string(scheme, &path));
+    assert_eq!(key, "sourcekit-lsp://generated-swift-interface/Ui%20Kit.swiftinterface?moduleName%3DUIKit");
+}

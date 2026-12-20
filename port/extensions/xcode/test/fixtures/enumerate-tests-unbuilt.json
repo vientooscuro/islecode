@@ -1,0 +1,17 @@
+{
+  "errors" : [
+    "Probe encountered an error. (Underlying Error: Failed to install or launch the test runner. (Underlying Error: Cannot launch simulated executable: no file found at /work/DD-empty/Build/Products/Debug-iphonesimulator/Probe.app))"
+  ],
+  "values" : [
+    {
+      "children" : [
+        {
+          "kind" : "target",
+          "name" : "ProbeTests"
+        }
+      ],
+      "kind" : "plan",
+      "name" : "Probe"
+    }
+  ]
+}

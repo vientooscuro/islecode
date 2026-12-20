@@ -152,16 +152,7 @@ impl Workbench {
                     }
                 }
             }
-            "$unregisterTestController" => {
-                let id = text(0);
-                testing.controllers.remove(&id);
-                testing.profiles.retain(|profile| profile.controller_id != id);
-                let diff = [json!({ "op": 3, "itemId": id })];
-                testing.collection.apply(&diff);
-                if testing.subscribed {
-                    self.host.send("ExtHostTesting", "$acceptDiff", vec![json!(diff)]);
-                }
-            }
+            "$unregisterTestController" => self.unregister_test_controller(&text(0)),
             "$subscribeToDiffs" => {
                 testing.subscribed = true;
                 let diff = testing.collection.reviver_diff();
@@ -257,6 +248,27 @@ impl Workbench {
         }
         cx.notify();
         Outcome::done()
+    }
+
+    /// `$unregisterTestController`: the controller goes with its run profiles and its tests.
+    fn unregister_test_controller(&mut self, id: &str) {
+        let testing = &mut self.testing;
+        testing.controllers.remove(id);
+        testing.profiles.retain(|profile| profile.controller_id != id);
+        let diff = [json!({ "op": 3, "itemId": id })];
+        testing.collection.apply(&diff);
+        if testing.subscribed {
+            self.host.send("ExtHostTesting", "$acceptDiff", vec![json!(diff)]);
+        }
+    }
+
+    /// mainThreadTesting.ts `dispose`: the host's `diffListener` goes first, then its controllers.
+    pub(super) fn dispose_host_testing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.testing.subscribed = false;
+        for id in self.testing.controllers.keys().cloned().collect::<Vec<_>>() {
+            self.unregister_test_controller(&id);
+        }
+        self.continuous_profiles_changed(window, cx);
     }
 
     /// `TestRunUpdate`s of a run: tests added, a state, messages or output.
