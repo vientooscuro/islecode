@@ -393,6 +393,21 @@
 			return div;
 		}
 
+		function simulatedSurface(scene, width, height) {
+			// A projection of the presentation, never used by Update Frames. Compact devices adapt to full screen.
+			if (mode !== 'approx' || Math.min(width, height) < 600) return;
+			const primary = Math.min(400, Math.max(320, Math.round(width / 3)));
+			switch (scene.sizeMode) {
+				case 'formSheet': {
+					const size = scene.preferred;
+					return [Math.min(width - 40, size?.width > 0 ? size.width : 540), Math.min(height - 40, size?.height > 0 ? size.height : 620)];
+				}
+				case 'pageSheet': return [Math.min(width - 40, 768), Math.min(height - 40, 1024)];
+				case 'primary': return [primary, height];
+				case 'secondary': return [width - primary, height];
+			}
+		}
+
 		function sceneSize(scene) {
 			if (scene.objects?.some(node => node.reference)) return [290, 146];
 			if (scene.xib) {
@@ -400,7 +415,7 @@
 				if (!owner) return [320, 120];
 				const frame = owner.frame ?? owner.children.find(c => c.frame && !c.draw?.bar)?.frame;
 				if (scene.freeform) return [scene.freeform.width, scene.freeform.height];
-				if (frame && frame[2] > 0 && frame[3] > 0) return frame.slice(2);
+				if (frame && frame[2] > 0 && frame[3] > 0) return simulatedSurface(scene, frame[2], frame[3]) ?? frame.slice(2);
 			}
 			if (!deviceId && scene.freeform) {
 				const { width, height } = scene.freeform;
@@ -408,8 +423,8 @@
 			}
 			const device = deviceId || state().meta?.device?.id || 'retina6_12';
 			const base = SIZES[device] ?? SIZES.retina6_12;
-			const orientation = landscape;
-			return orientation ? [base[1], base[0]] : base;
+			const size = landscape ? [base[1], base[0]] : base;
+			return simulatedSurface(scene, ...size) ?? size;
 		}
 		const state = () => api.state;
 
@@ -430,8 +445,9 @@
 		// Safe areas are a design-time estimate. Only the simulator knows actual device and controller bar geometry.
 		function safeInsets(scene, width, height, body) {
 			if (state().meta.platform !== 'ios' || !body) return {};
-			const custom = scene.xib || scene.freeform && !deviceId;
-			const tablet = Math.min(width, height) >= 600;
+			const projected = !scene.xib && Boolean(simulatedSurface(scene, ...sceneSize({})));
+			const custom = scene.xib || Boolean(scene.freeform && !deviceId) || (projected && ['formSheet', 'pageSheet'].includes(scene.sizeMode));
+			const tablet = projected || Math.min(width, height) >= 600;
 			const compact = !tablet && width > height;
 			const long = Math.max(width, height);
 			const inset = tablet ? 24 : long < 812 ? 20 : long >= 852 && long !== 896 ? 59 : long === 844 ? 47 : 44;
@@ -645,6 +661,7 @@
 		}
 
 		function relayout() {
+			const prior = autoFit && boxes.get(fittedScene)?.rect;
 			parents.clear();
 			for (const arrow of state().meta?.arrows ?? []) {
 				if (arrow.relationship) parents.set(arrow.to, state().scenes.get(arrow.from));
@@ -659,7 +676,9 @@
 			scenes.forEach((scene, index) => placeScene(scene, index));
 			for (const [id, box] of boxes) if (!state().scenes.has(id)) { box.node.remove(); boxes.delete(id); }
 			redrawArrows();
-			apply();
+			const next = prior && boxes.get(fittedScene)?.rect;
+			if (next && (next.x !== prior.x || next.y !== prior.y || next.w !== prior.w || next.h !== prior.h)) fit(fittedScene);
+			else apply();
 		}
 
 		function contact(event) {
@@ -948,7 +967,17 @@
 				if (message.text === 'Rendering...') rendered.clear();
 				status.textContent = message.text || `${Math.round(view.zoom * 100)}%`;
 			},
-			rendered(message) { rendered.set(message.scene, { png: message.png, frames: message.frames }); stale = false; if (mode !== 'rendered') { mode = 'rendered'; modeSelect.value = 'rendered'; } const box = boxes.get(message.scene); if (box) { box.built = false; apply(); } },
+			rendered(message) {
+				rendered.set(message.scene, { png: message.png, frames: message.frames });
+				stale = false;
+				if (mode !== 'rendered') {
+					modeSelect.value = mode = 'rendered';
+					relayout();
+				} else {
+					const box = boxes.get(message.scene);
+					if (box) { box.built = false; apply(); }
+				}
+			},
 			fit,
 			hasDevice: bgDefault,
 		};

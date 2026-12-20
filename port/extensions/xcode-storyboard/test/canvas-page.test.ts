@@ -779,3 +779,36 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('Design applies an iPad sheet preference and split widths without changing Frames', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-sheet-'));
+	try {
+		const doc = join(folder, 'Sheet.storyboard');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(doc, source.replace('id="retina6_12"', 'id="ipad11_0"')
+			.replace('<view key="view"', '<modalFormSheetSimulatedSizeMetrics key="simulatedDestinationMetrics"/><value key="contentSizeForViewInPopover" type="size" width="420" height="520"/><view key="view"')
+			.replace('<tableView key="view"', '<splitViewDetailSimulatedSizeMetrics key="simulatedDestinationMetrics"/><tableView key="view"')
+			.replace('<navigationBar key=', '<splitViewMasterSimulatedSizeMetrics key="simulatedDestinationMetrics"/><navigationBar key='));
+		const file = await build(doc, folder, 'light', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const bounds = () => Array.from(document.querySelectorAll('.cv-screen'), s => [s.offsetWidth, s.offsetHeight]);
+	const before = bounds();
+	const mode = document.querySelector('[aria-label="Drawing"]');
+	mode.value = 'frames';
+	mode.dispatchEvent(new Event('change'));
+	const root = document.querySelector('.cv-root').getBoundingClientRect();
+	const sheet = document.querySelectorAll('.cv-screen')[1].getBoundingClientRect();
+	document.title = JSON.stringify([before, bounds(), sheet.top >= root.top && sheet.bottom <= root.bottom + 1]);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1280,850', '--virtual-time-budget=1600', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const [before, after, fits] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(fits).toBe(true);
+		expect(before[1]).toEqual([420, 520]);
+		expect(before[0][0] + before[2][0]).toBe(834);
+		expect(after).toEqual([[834, 1194], [834, 1194], [834, 1194]]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

@@ -160,8 +160,10 @@ function sceneOutline(doc, scene, traits) {
 	const roots = scene.xib && scene.objects.filter(entry => entry.kind === 'view' || entry.kind === 'controller');
 	const owner = scene.controller ?? (roots?.length === 1 ? roots[0] : undefined);
 	const keyboard = keyboardField(doc, owner);
+	const preferred = owner?.el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === 'contentSizeForViewInPopover');
 	return {
 		id: scene.id, title: sceneTitle(scene), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y },
+		preferred: preferred && { width: Number(attr(preferred, 'width')), height: Number(attr(preferred, 'height')) },
 		sizeMode: simulatedSizeMode(owner?.el), freeform: simulatedSize(owner?.el), bars: owner && simulatedBars(owner.el),
 		keyboard: keyboard && (attr(owner.el, keyboard.attr) ?? keyboard.def),
 		initial: Boolean(scene.controller && scene.controller.id === doc.initialViewController), xib: scene.xib || undefined, objects: scene.objects.map(node),
