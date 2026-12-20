@@ -21,7 +21,7 @@ test('an outlet or action missing from the class is a warning', () => {
 	const doc = openDocument(text);
 	const swift = 'class HomeViewController: UIViewController {\n    @IBOutlet weak var titleLabel: UILabel!\n}\n';
 	const problems = codeProblems(doc, (name: string) => (name === 'HomeViewController' ? swift : undefined), codeconn);
-	expect(problems.map((p: any) => p.message)).toEqual(['The outlet "rows" is not declared in HomeViewController.', 'The outlet "rows" is not declared in HomeViewController.']);
+	expect(problems.map((p: any) => p.message)).toEqual(['The outlet "rows" is not declared in HomeViewController.', 'The outlet "rows" is not declared in HomeViewController.', 'The action "goTapped:" is not declared in HomeViewController.']);
 	expect(codeProblems(doc, () => undefined, codeconn)).toEqual([]);
 });
 

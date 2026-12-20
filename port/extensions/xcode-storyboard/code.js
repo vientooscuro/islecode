@@ -2,7 +2,7 @@
 // The workspace side of connections to code: finding a class in Swift and Objective-C files (through the language
 // server's workspace symbols, with a text scan as the fallback) and writing the document and the code in one edit.
 const vscode = require('vscode');
-const { declaresClass } = require('./lib/codeconn');
+const { declaresClass, validClass, locate } = require('./lib/codeconn');
 
 const EXCLUDE = '**/{node_modules,Pods,.build,build,DerivedData,Carthage,.git}/**';
 const MAX_FILES = 4000;
@@ -22,6 +22,9 @@ async function read(uri) {
 
 /** { files: [{ path, text }] } for the files that declare the class, with the header or implementation beside an Objective-C one. */
 async function classSource(className) {
+	if (!validClass(className)) {
+		return { files: [] };
+	}
 	const short = className.split('.').pop();
 	const found = new Map();
 	const add = async uri => {
@@ -66,20 +69,16 @@ async function classSource(className) {
 }
 
 async function gotoCode(className, member) {
+	if (!validClass(className)) {
+		throw new Error('The class name is not valid.');
+	}
 	const { files } = await classSource(className);
 	const file = files.find(item => declaresClass(item.text, className));
 	if (!file) {
 		throw new Error(`The class ${className} was not found in the workspace.`);
 	}
 	const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file.path));
-	let offset = new RegExp(`\\b(?:class|@interface|@implementation)\\s+${className.split('.').pop()}\\b`).exec(file.text)?.index ?? 0;
-	if (member) {
-		const base = member.replace(/:$/, '');
-		const at = new RegExp(`\\b${base}\\b`).exec(file.text.slice(offset));
-		if (at) {
-			offset += at.index;
-		}
-	}
+	const offset = locate(file.text, className, member) ?? 0;
 	const position = document.positionAt(offset);
 	await vscode.window.showTextDocument(document, { selection: new vscode.Range(position, position), viewColumn: vscode.ViewColumn.Beside });
 }

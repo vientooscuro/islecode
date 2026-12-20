@@ -123,6 +123,9 @@ function createSession(host) {
 		const controller = entryOf(m.controller);
 		const source = entryOf(m.source);
 		const className = attr(controller.el, 'customClass');
+		if (className && !codeconn.validClass(className)) {
+			throw new Error('The class name of the view controller is not a valid name.');
+		}
 		if (controller.kind !== 'controller' || !className) {
 			throw new Error('Set the Class of the view controller in the Identity inspector first.');
 		}
@@ -264,8 +267,8 @@ function createSession(host) {
 			} else if (message.type === 'gotoCode') {
 				const entry = entryOf(message.id);
 				const className = attr((entry.kind === 'controller' ? entry : entry.scene?.controller ?? entry).el, 'customClass');
-				if (!className) {
-					throw new Error('This object has no custom class.');
+				if (!className || !codeconn.validClass(className)) {
+					throw new Error('This object has no valid custom class.');
 				}
 				await host.gotoCode?.(className, message.member);
 			} else if (message.type === 'render') {

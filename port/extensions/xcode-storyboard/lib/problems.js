@@ -17,10 +17,19 @@ function structuralProblems(doc) {
 function codeProblems(doc, lookup, codeconn) {
 	const out = [];
 	for (const connection of doc.connections.values()) {
-		const controller = connection.owner;
+		const isOutletKind = connection.kind === 'outlet' || connection.kind === 'outletCollection';
+		const controller = isOutletKind ? connection.owner : doc.objects.get(connection.destination);
+		if (!controller) {
+			continue;
+		}
 		const custom = controller.el.attrs.find(a => a.n === 'customClass')?.v;
 		const isOutlet = connection.kind === 'outlet' || connection.kind === 'outletCollection';
 		if (!custom || !(isOutlet || connection.kind === 'action') || controller.kind !== 'controller') {
+			continue;
+		}
+		const name = isOutlet ? connection.property : connection.selector;
+		if (!codeconn.validClass(custom) || !(isOutlet ? codeconn.validIdent(name) : codeconn.validSelector(name))) {
+			out.push({ severity: 'warning', message: `The name "${String(name ?? custom).slice(0, 40)}" is not a valid name; it was not looked up in code.`, start: connection.el.s, end: connection.el.e, id: connection.id });
 			continue;
 		}
 		const text = lookup(custom);

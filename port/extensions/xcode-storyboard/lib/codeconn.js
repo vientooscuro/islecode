@@ -8,7 +8,24 @@ const { uikitName } = require('./schema');
 const { need } = require('./edit');
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_.]{0,127}$/;
+const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$/;
+const SELECTOR = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?::(?:[A-Za-z_][A-Za-z0-9_]{0,63}:){0,7})?$/;
+const EVENT = /^[A-Za-z]{1,32}$/;
+const WORD = /[A-Za-z_][A-Za-z0-9_]*/g;
+
+// Names from a document are data: they are checked against these fixed patterns and compared as strings; no pattern is
+// ever built from one.
+const validIdent = name => typeof name === 'string' && IDENT.test(name);
+const validClass = name => typeof name === 'string' && CLASS_NAME.test(name);
+const validSelector = name => typeof name === 'string' && name.length <= 700 && SELECTOR.test(name);
+const requireValid = (ok, what) => {
+	if (!ok) {
+		throw new Error(`${what} is not a valid name.`);
+	}
+};
+const shortName = name => name.split('.').pop();
+/** Identifier tokens of (blanked) text with their offsets. */
+const words = clean => [...clean.matchAll(WORD)].map(m => ({ w: m[0], at: m.index, end: m.index + m[0].length }));
 const EVENTS = { button: 'touchUpInside', switch: 'valueChanged', slider: 'valueChanged', segmentedControl: 'valueChanged', textField: 'editingChanged', pageControl: 'valueChanged', stepper: 'valueChanged', datePicker: 'valueChanged' };
 
 /** A copy of `text` with comments and string contents blanked (same length), so braces and names can be matched safely. */
@@ -61,20 +78,28 @@ function closeOf(clean, open) {
 	return -1;
 }
 
-/** Finds `class Name` in Swift text: { open, close, bodyStart } offsets of the braces, or undefined. */
+/** Finds `class Name` in Swift text: { open, close, clean } offsets of the braces, or undefined. */
 function findSwiftClass(text, name) {
-	if (!CLASS_NAME.test(name)) {
+	if (!validClass(name)) {
 		return undefined;
 	}
 	const clean = blank(text);
-	const short = name.split('.').pop();
-	const match = new RegExp(`\\b(?:final\\s+)?class\\s+${short}\\b[^{;]*\\{`).exec(clean);
-	if (!match) {
-		return undefined;
+	const short = shortName(name);
+	const list = words(clean);
+	for (let i = 0; i + 1 < list.length; i++) {
+		if (list[i].w === 'class' && list[i + 1].w === short && clean[list[i].at - 1] !== '.') {
+			let open = list[i + 1].end;
+			while (open < clean.length && clean[open] !== '{' && clean[open] !== ';') {
+				open++;
+			}
+			if (clean[open] !== '{') {
+				continue;
+			}
+			const close = closeOf(clean, open);
+			return close === -1 ? undefined : { open, close, clean };
+		}
 	}
-	const open = match.index + match[0].length - 1;
-	const close = closeOf(clean, open);
-	return close === -1 ? undefined : { open, close, clean };
+	return undefined;
 }
 
 const lineStart = (text, offset) => text.lastIndexOf('\n', offset - 1) + 1;
@@ -102,7 +127,21 @@ function anchor(text, cls, pattern) {
 	return { at: lineEnd(text, cls.open), indent: `${indentOfLine(text, cls.open)}    ` };
 }
 
+function checkSpec(spec) {
+	requireValid(validIdent(spec.name), `The name "${String(spec.name).slice(0, 40)}"`);
+	if (spec.type !== undefined) {
+		requireValid(validClass(spec.type), `The type "${String(spec.type).slice(0, 40)}"`);
+	}
+	if (spec.sender !== undefined) {
+		requireValid(validClass(spec.sender), 'The sender type');
+	}
+	if (spec.storage !== undefined) {
+		requireValid(spec.storage === 'weak' || spec.storage === 'strong', 'The storage');
+	}
+}
+
 function swiftOutline(text, className, kind, spec) {
+	checkSpec(spec);
 	const cls = findSwiftClass(text, className);
 	if (!cls) {
 		return undefined;
@@ -121,19 +160,26 @@ function swiftOutline(text, className, kind, spec) {
 /** Finds `@interface Name` (or a `()` extension) and `@implementation Name` in Objective-C text. */
 function objcRanges(text, name) {
 	const clean = blank(text);
-	const short = name.split('.').pop();
+	const short = shortName(name);
+	const list = words(clean);
 	const out = { interfaces: [], implementation: undefined };
-	for (const m of clean.matchAll(new RegExp(`@interface\\s+${short}\\b[^\\n]*`, 'g'))) {
-		const end = clean.indexOf('@end', m.index);
-		if (end !== -1) {
-			out.interfaces.push({ start: m.index, headEnd: m.index + m[0].length, end, extension: /@interface\s+\w+\s*\(\s*\)/.test(m[0]), brace: /\{\s*$/.test(m[0]) });
+	for (let i = 0; i + 1 < list.length; i++) {
+		const isAt = clean[list[i].at - 1] === '@';
+		if (!isAt || list[i + 1].w !== short) {
+			continue;
 		}
-	}
-	const impl = new RegExp(`@implementation\\s+${short}\\b`).exec(clean);
-	if (impl) {
-		const end = clean.indexOf('@end', impl.index);
-		if (end !== -1) {
-			out.implementation = { start: impl.index, end };
+		if (list[i].w === 'interface') {
+			const end = clean.indexOf('@end', list[i].at);
+			const headEnd = lineEnd(clean, list[i + 1].end);
+			const rest = clean.slice(list[i + 1].end, headEnd).trim();
+			if (end !== -1) {
+				out.interfaces.push({ start: list[i].at - 1, headEnd, end, extension: rest.startsWith('(') && rest.slice(1).trim().startsWith(')'), brace: rest.endsWith('{') });
+			}
+		} else if (list[i].w === 'implementation' && !out.implementation) {
+			const end = clean.indexOf('@end', list[i].at);
+			if (end !== -1) {
+				out.implementation = { start: list[i].at - 1, end };
+			}
 		}
 	}
 	return out;
@@ -141,6 +187,8 @@ function objcRanges(text, name) {
 
 /** The edits for an Objective-C class: [{ part: 'h' | 'm', ... }] by the files given ({ h, m } texts). */
 function objcEdits(files, className, kind, spec) {
+	checkSpec(spec);
+	requireValid(validClass(className), 'The class name');
 	const eol = '\n';
 	const edits = [];
 	const sources = { h: files.h, m: files.m };
@@ -177,36 +225,66 @@ function objcEdits(files, className, kind, spec) {
 
 /** Does the class declare `name` as a property, outlet or var (Swift or Objective-C text)? */
 function hasMember(text, className, name) {
-	if (!IDENT.test(name)) {
+	if (!validIdent(name) || !validClass(className)) {
 		return false;
 	}
 	const clean = blank(text);
 	const swift = findSwiftClass(text, className);
 	if (swift) {
-		return new RegExp(`\\b(?:var|let)\\s+${name}\\b`).test(clean.slice(swift.open, swift.close));
+		const list = words(clean.slice(swift.open, swift.close));
+		return list.some((entry, i) => i > 0 && entry.w === name && (list[i - 1].w === 'var' || list[i - 1].w === 'let'));
 	}
-	return new RegExp(`\\b${name}\\s*;`).test(clean) && new RegExp(`@interface\\s+${className.split('.').pop()}\\b`).test(clean);
+	const ranges = objcRanges(text, className);
+	return ranges.interfaces.some(range => words(clean.slice(range.start, range.end)).some(entry => entry.w === name && clean.slice(range.start + entry.end, range.start + entry.end + 8).trimStart().startsWith(';')));
 }
 
 /** Does text declare the class at all (Swift class or Objective-C interface/implementation)? */
 function declaresClass(text, className) {
-	if (!CLASS_NAME.test(className)) {
+	if (!validClass(className)) {
 		return false;
 	}
 	const clean = blank(text);
-	const short = className.split('.').pop();
-	return new RegExp(`\\bclass\\s+${short}\\b`).test(clean) || new RegExp(`@(?:interface|implementation)\\s+${short}\\b`).test(clean);
+	const short = shortName(className);
+	const list = words(clean);
+	return list.some((entry, i) => i + 1 < list.length && list[i + 1].w === short && (entry.w === 'class' || ((entry.w === 'interface' || entry.w === 'implementation') && clean[entry.at - 1] === '@')));
 }
 
 /** Does a Swift or Objective-C text have an action with this selector? */
 function hasAction(text, selector) {
+	if (!validSelector(selector)) {
+		return false;
+	}
+	const base = selector.split(':')[0];
 	const clean = blank(text);
-	const base = selector.replace(/:$/, '');
-	return new RegExp(`\\bfunc\\s+${base}\\s*\\(`).test(clean) || new RegExp(`\\(IBAction\\)\\s*${base}\\b`).test(clean);
+	const list = words(clean);
+	return list.some((entry, i) => i + 1 < list.length && list[i + 1].w === base && (entry.w === 'func' || entry.w === 'IBAction'));
+}
+
+/** The offset of a class declaration and, when given, of a member of it: plain string search, for Go to Class. */
+function locate(text, className, member) {
+	if (!validClass(className) || (member !== undefined && !validSelector(member) && !validIdent(member))) {
+		return undefined;
+	}
+	const clean = blank(text);
+	const short = shortName(className);
+	const list = words(clean);
+	const index = list.findIndex((entry, i) => i + 1 < list.length && list[i + 1].w === short && (entry.w === 'class' || entry.w === 'interface' || entry.w === 'implementation'));
+	if (index === -1) {
+		return undefined;
+	}
+	let offset = list[index].at;
+	if (member) {
+		const base = member.split(':')[0];
+		const found = list.slice(index).find(entry => entry.w === base);
+		offset = found ? found.at : offset;
+	}
+	return offset;
 }
 
 /** The element a connection adds to the document, and the owner it belongs under. */
 function connectionElement(doc, kind, { source, controller, name, event, collection }) {
+	requireValid(validIdent(name), `The name "${String(name).slice(0, 40)}"`);
+	requireValid(event === undefined || (typeof event === 'string' && EVENT.test(event)), 'The event');
 	const used = new Set(doc.ids);
 	const owner = need(doc.objects.get(kind === 'outlet' ? controller : source), 'The object is gone.');
 	const dest = need(doc.objects.get(kind === 'outlet' ? source : controller), 'The object is gone.');
@@ -263,4 +341,4 @@ function launchScreenIssues(doc) {
 
 const outletType = entry => xml.attr(entry.el, 'customClass') ?? uikitName(entry.tag);
 
-module.exports = { findSwiftClass, swiftOutline, objcEdits, hasMember, hasAction, declaresClass, connectionElement, addConnectionEdits, addSegue, launchScreenIssues, outletType, IDENT, CLASS_NAME, EVENTS, blank };
+module.exports = { validIdent, validClass, validSelector, locate, findSwiftClass, swiftOutline, objcEdits, hasMember, hasAction, declaresClass, connectionElement, addConnectionEdits, addSegue, launchScreenIssues, outletType, IDENT, CLASS_NAME, EVENTS, blank };
