@@ -104,7 +104,7 @@ targets:
           UISceneConfigurations:
             UIWindowSceneSessionRoleApplication:
               - UISceneConfigurationName: Default
-                UISceneStoryboardFile: Main
+                UISceneDelegateClassName: Fire.SceneDelegate
 `;
 
 test.skipIf(mode !== 'build')('the generated outlet and action build with xcodegen and xcodebuild', async () => {
@@ -128,7 +128,19 @@ test.skipIf(mode !== 'build')('the generated outlet and action build with xcodeg
 	expect(text).toContain('<action selector="tapped:" destination="Vc1-aa-bbb" eventType="touchUpInside"');
 	writeFileSync(join(dir, 'Sources/ViewController.swift'), swift);
 	writeFileSync(join(dir, 'Sources/Main.storyboard'), text);
-	writeFileSync(join(dir, 'Sources/AppDelegate.swift'), 'import UIKit\n@main final class AppDelegate: UIResponder, UIApplicationDelegate {}\n');
+	writeFileSync(join(dir, 'Sources/AppDelegate.swift'), `import UIKit
+@main final class AppDelegate: UIResponder, UIApplicationDelegate {}
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = UIStoryboard(name: "Main", bundle: nil).instantiateInitialViewController()
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+}
+`);
 	writeFileSync(join(dir, 'project.yml'), yml);
 	const gen = await capture('xcodegen', ['generate', '--spec', join(dir, 'project.yml'), '--project', dir], { maxBytes: 1 << 20 });
 	expect(gen.code, gen.stdout + gen.stderr).toBe(0);
@@ -147,7 +159,8 @@ test.skipIf(mode !== 'run')('on a simulator the outlet is connected and the acti
 		const marker = join(dir, 'marker');
 		rmSync(`${marker}.label`, { force: true });
 		expect((await simulator.simctl(['install', udid, app])).code).toBe(0);
-		await simulator.simctl(['launch', '--console', '--terminate-running-process', udid, 'com.rscode.fire', marker]);
+		const limit = AbortSignal.timeout(90000);
+		await simulator.simctl(['launch', '--console', '--terminate-running-process', udid, 'com.rscode.fire', marker], { signal: limit }).catch(() => undefined);
 		expect(readFileSync(`${marker}.label`, 'utf8')).toBe('label=fired');
 	} finally {
 		await simulator.shutdown(udid);
