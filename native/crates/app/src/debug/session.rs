@@ -178,6 +178,17 @@ pub enum ReplElement {
 /// A pending DAP request: what answers it.
 pub type Pending = oneshot::Sender<Result<Value, Value>>;
 
+/// Per adapter, including when a restart reuses the workbench session id.
+#[derive(Default)]
+pub(crate) struct SymbolicState {
+    pub stop: u64,
+    pub paused: bool,
+    pub revision: u64,
+    pub functions_sent: u64,
+    pub functions_bound: u64,
+    pub hits: HashMap<String, u64>,
+}
+
 /// debugSession.ts `DebugSession` with its raw session's request state.
 pub struct Session {
     pub id: String,
@@ -204,6 +215,7 @@ pub struct Session {
     pub loaded_sources: Vec<Value>,
     /// `_waitToResume`: the dependent breakpoints of the last stop, still being sent.
     pub wait_to_resume: Option<futures::future::Shared<gpui::Task<()>>>,
+    pub(crate) symbolic: SymbolicState,
     seq: i64,
     pending: HashMap<i64, Pending>,
 }
@@ -228,6 +240,7 @@ impl Session {
             threads: Vec::new(),
             loaded_sources: Vec::new(),
             wait_to_resume: None,
+            symbolic: SymbolicState::default(),
             seq: 1,
             pending: HashMap::new(),
         }
@@ -274,6 +287,21 @@ impl Session {
 
     /// rawDebugSession.ts `send`: the request message with the next sequence number; its answer goes to `reply`.
     pub fn request(&mut self, command: &str, arguments: Value, reply: Pending) -> Value {
+        if self.session_type() == "lldb-dap" {
+            if command == "setFunctionBreakpoints" {
+                self.symbolic.functions_sent += 1;
+            }
+            // A late modules response must not resume a user pause, a step, or a changed breakpoint.
+            if matches!(command, "setFunctionBreakpoints" | "setBreakpoints" | "setExceptionBreakpoints" | "setInstructionBreakpoints" | "setDataBreakpoints"
+                | "continue" | "pause" | "stepIn" | "stepOut" | "next" | "stepBack" | "reverseContinue" | "goto" | "restartFrame" | "restart" | "disconnect" | "terminate") {
+                self.symbolic.revision += 1;
+            }
+            if command == "restart" {
+                self.symbolic.hits.clear();
+                self.symbolic.paused = false;
+                self.symbolic.stop += 1;
+            }
+        }
         let seq = self.seq;
         self.seq += 1;
         self.pending.insert(seq, reply);
@@ -342,6 +370,8 @@ impl Session {
 
     /// `continued` event or a step: the thread (or all) runs again and forgets its frames.
     pub fn continue_threads(&mut self, thread_id: Option<i64>) {
+        self.symbolic.stop += 1;
+        self.symbolic.paused = false;
         for thread in self.threads.iter_mut().filter(|thread| thread_id.is_none_or(|id| id == thread.id)) {
             thread.stopped = false;
             thread.frames.clear();

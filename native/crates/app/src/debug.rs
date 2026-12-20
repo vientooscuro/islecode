@@ -288,10 +288,34 @@ impl Breakpoint {
     }
 }
 
+/// Options of a symbolic breakpoint created in the workbench. These stay in workspace storage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SymbolicOptions {
+    pub label: String,
+    pub module: String,
+    pub message: Option<String>,
+    pub auto_continue: bool,
+}
+
+impl SymbolicOptions {
+    fn from_storage(value: &Value) -> Option<Self> {
+        Some(Self {
+            label: value["label"].as_str()?.to_owned(),
+            module: value["module"].as_str()?.to_owned(),
+            message: match &value["message"] {
+                Value::Null => None,
+                message => Some(message.as_str()?.to_owned()),
+            },
+            auto_continue: value["autoContinue"].as_bool()?,
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FunctionBreakpoint {
     pub base: BaseBreakpoint,
     pub name: String,
+    pub symbolic: Option<SymbolicOptions>,
 }
 
 impl FunctionBreakpoint {
@@ -597,7 +621,7 @@ impl DebugModel {
 
     pub fn add_function_breakpoint(&mut self, name: &str, options: &Value, id: Option<String>) -> BreakpointsChange {
         let id = id.unwrap_or_else(generate_uuid);
-        self.function_breakpoints.push(FunctionBreakpoint { base: BaseBreakpoint::new(id.clone(), options), name: name.to_owned() });
+        self.function_breakpoints.push(FunctionBreakpoint { base: BaseBreakpoint::new(id.clone(), options), name: name.to_owned(), symbolic: None });
         BreakpointsChange { added: vec![id], ..Default::default() }
     }
 
@@ -645,7 +669,21 @@ impl DebugModel {
     pub fn set_exception_breakpoints_for_session(&mut self, session_id: &str, filters: &[Value]) -> bool {
         let mut added = false;
         for filter in filters {
-            let index = match self.exception_breakpoints.iter().rposition(|breakpoint| breakpoint.matches(filter)) {
+            // The user may select a throw filter before the first LLDB session supplies its descriptions.
+            let preset = self.exception_breakpoints.iter().rposition(|breakpoint| {
+                breakpoint.fallback && breakpoint.supports_condition && breakpoint.supported_sessions.is_empty()
+                    && breakpoint.description.is_none() && breakpoint.condition_description.is_none()
+                    && filter["filter"] == breakpoint.filter
+                    && matches!((breakpoint.filter.as_str(), breakpoint.label.as_str()), ("swift_throw", "Swift Throw") | ("objc_throw", "Objective-C Throw"))
+            });
+            if let Some(index) = preset {
+                let breakpoint = &mut self.exception_breakpoints[index];
+                breakpoint.label = filter["label"].as_str().unwrap_or_default().to_owned();
+                breakpoint.supports_condition = filter["supportsCondition"] == true;
+                breakpoint.description = filter["description"].as_str().map(str::to_owned);
+                breakpoint.condition_description = filter["conditionDescription"].as_str().map(str::to_owned);
+            }
+            let index = match preset.or_else(|| self.exception_breakpoints.iter().rposition(|breakpoint| breakpoint.matches(filter))) {
                 Some(index) => index,
                 None => {
                     added = true;
@@ -748,6 +786,9 @@ impl DebugModel {
         let functions = self.function_breakpoints.iter().map(|breakpoint| {
             let mut object = breakpoint.base.to_json();
             object.insert("name".into(), json!(breakpoint.name));
+            if let Some(options) = &breakpoint.symbolic {
+                object.insert("symbolic".into(), json!({ "label": options.label, "module": options.module, "message": options.message, "autoContinue": options.auto_continue }));
+            }
             Value::Object(object)
         });
         let data = self.data_breakpoints.iter().filter(|breakpoint| breakpoint.can_persist).map(|breakpoint| {
@@ -803,7 +844,11 @@ impl DebugModel {
                 sessions_did_trigger: Vec::new(),
             })
             .collect();
-        let function_breakpoints = list(FUNCTION_BREAKPOINTS_KEY).iter().map(|value| FunctionBreakpoint { base: BaseBreakpoint::new(id(value), value), name: text(value, "name").unwrap_or_default() }).collect();
+        let function_breakpoints = list(FUNCTION_BREAKPOINTS_KEY).iter().map(|value| FunctionBreakpoint {
+            base: BaseBreakpoint::new(id(value), value),
+            name: text(value, "name").unwrap_or_default(),
+            symbolic: SymbolicOptions::from_storage(&value["symbolic"]),
+        }).collect();
         let data_breakpoints = list(DATA_BREAKPOINTS_KEY)
             .iter()
             .map(|value| DataBreakpoint {

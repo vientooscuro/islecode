@@ -22,6 +22,8 @@ use crate::debug::{BreakpointData, BreakpointsChange, DataBreakpoint, DebugModel
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
+mod symbolic;
+
 type Reply = oneshot::Receiver<Result<Value, Value>>;
 
 /// The DAP `disconnect` request's `terminateDebuggee` and `suspendDebuggee`.
@@ -392,6 +394,12 @@ impl Workbench {
     pub(crate) fn breakpoints_changed(&mut self, change: BreakpointsChange, send_to_sessions: bool, cx: &mut Context<Self>) {
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
+            for session in &mut self.debug.sessions {
+                session.symbolic.revision += 1;
+                for id in change.changed.iter().chain(&change.removed) {
+                    session.symbolic.hits.remove(id);
+                }
+            }
             let mut delta = Map::new();
             if !change.added.is_empty() {
                 delta.insert("added".into(), json!(self.debug.model.dtos(&change.added)));
@@ -559,6 +567,11 @@ impl Workbench {
     /// rawDebugSession.ts's event switch with debugSession.ts's listeners.
     fn accept_adapter_event(&mut self, session_id: &str, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let body = &event["body"];
+        if matches!(event["event"].as_str(), Some("breakpoint" | "invalidated" | "thread" | "module" | "capabilities" | "terminated" | "exited"))
+            && let Some(session) = self.debug.session_mut(session_id)
+        {
+            session.symbolic.revision += 1;
+        }
         match event["event"].as_str().unwrap_or_default() {
             // An `initialized` event in the same batch as the initialize response waits for the launch request, which
             // upstream sends in the response's continuation, before any other message.
@@ -645,6 +658,7 @@ impl Workbench {
             return Vec::new();
         }
         let capabilities = session.capabilities.clone();
+        let lldb = session.session_type() == "lldb-dap";
         let activated = self.debug.model.breakpoints_activated;
         let mut uris = cleared.to_vec();
         for breakpoint in &self.debug.model.breakpoints {
@@ -657,7 +671,7 @@ impl Workbench {
             replies.push(self.send_breakpoints(session_id, &uri, false, cx));
         }
         if capabilities["supportsFunctionBreakpoints"] == true {
-            let breakpoints: Vec<Value> = self.debug.model.function_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).map(|breakpoint| breakpoint.to_dap()).collect();
+            let breakpoints: Vec<Value> = self.debug.model.function_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).map(|breakpoint| symbolic::for_adapter(breakpoint, lldb)).collect();
             let ids: Vec<String> = self.debug.model.function_breakpoints.iter().filter(|breakpoint| breakpoint.base.enabled && activated).map(|breakpoint| breakpoint.base.id.clone()).collect();
             replies.push(self.send_breakpoint_request(session_id, "setFunctionBreakpoints", json!({ "breakpoints": breakpoints }), ids, cx));
         }
@@ -739,14 +753,26 @@ impl Workbench {
     /// Sends one of the `set*Breakpoints` requests; the answer's breakpoints match `ids` by position.
     fn send_breakpoint_request(&mut self, session_id: &str, command: &str, arguments: Value, ids: Vec<String>, cx: &mut Context<Self>) -> Reply {
         let reply = self.dap_request(session_id, command, arguments);
+        let functions = self.debug.session(session_id).filter(|session| command == "setFunctionBreakpoints" && session.session_type() == "lldb-dap")
+            .map(|session| (session.handle, session.symbolic.functions_sent));
         let (sender, receiver) = oneshot::channel();
         let session_id = session_id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = reply.await.unwrap_or(Err(Value::Null));
             if let Ok(body) = &result {
+                let complete = body["breakpoints"].as_array().is_some_and(|rows| rows.len() == ids.len());
                 let answered: Vec<(String, Value)> = ids.into_iter().zip(body["breakpoints"].as_array().cloned().unwrap_or_default()).collect();
                 let _ = this.update(cx, |workbench, cx| {
-                    let capabilities = workbench.debug.session(&session_id).map(|session| session.capabilities.clone()).unwrap_or_default();
+                    let Some(session) = workbench.debug.session_mut(&session_id) else { return };
+                    if let Some((handle, sent)) = functions {
+                        if handle != session.handle || sent != session.symbolic.functions_sent {
+                            return;
+                        }
+                        if complete {
+                            session.symbolic.functions_bound = sent;
+                        }
+                    }
+                    let capabilities = session.capabilities.clone();
                     for (id, breakpoint) in answered {
                         set_one_session_data(&mut workbench.debug.model, &session_id, &capabilities, &id, &breakpoint);
                     }
@@ -821,6 +847,7 @@ impl Workbench {
 
     /// debugSession.ts `handleStop` and debugService.ts's focus: threads, the top frame, focus, then the rest.
     fn session_stopped(&mut self, session_id: String, body: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let symbolic = symbolic::Hit::begin(&mut self.debug, &session_id, &body);
         self.remove_run_to_cursor_breakpoint(cx);
         // Sent at once with `hitBreakpointIds`, as the dependent breakpoints may take a moment to set.
         if let Some(hit) = body["hitBreakpointIds"].as_array() {
@@ -833,6 +860,9 @@ impl Workbench {
             let thread_id = body["threadId"].as_i64();
             let ids = on_workbench(&this, cx, |workbench, _, _| {
                 let session = workbench.debug.session_mut(&session_id)?;
+                if symbolic.as_ref().is_some_and(|hit| !hit.current(session)) {
+                    return None;
+                }
                 session.set_threads(threads["threads"].as_array().map_or(&[], Vec::as_slice));
                 session.stop_threads(&body);
                 Some(session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>())
@@ -842,11 +872,23 @@ impl Workbench {
             let mut ordered: Vec<i64> = thread_id.into_iter().filter(|id| ids.contains(id)).collect();
             ordered.extend(ids.iter().filter(|id| Some(**id) != thread_id));
             for (index, id) in ordered.into_iter().enumerate() {
-                let reply = on_workbench(&this, cx, |workbench, _, _| workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": 20 })));
-                let Ok(reply) = reply else { return };
+                let reply = on_workbench(&this, cx, |workbench, _, _| {
+                    if let Some(hit) = &symbolic && !hit.current(workbench.debug.session(&session_id)?) {
+                        return None;
+                    }
+                    Some(workbench.dap_request(&session_id, "stackTrace", json!({ "threadId": id, "startFrame": 0, "levels": 20 })))
+                });
+                let Ok(Some(reply)) = reply else { return };
                 let frames = answer(reply).await.unwrap_or_default();
                 let focus_now = index == 0;
+                if focus_now && Some(id) == thread_id && let Some(hit) = &symbolic
+                    && hit.handle(&this, cx, &session_id, &frames).await {
+                    return;
+                }
                 let _ = on_workbench(&this, cx, |workbench, window, cx| {
+                    if let Some(hit) = &symbolic && !workbench.debug.session(&session_id).is_some_and(|session| hit.current(session)) {
+                        return;
+                    }
                     workbench.accept_stack_trace(&session_id, id, &frames);
                     if focus_now && Some(id) == thread_id && body["hitBreakpointIds"].is_null() && body["reason"] == "breakpoint" {
                         let hit = workbench.breakpoints_at_top_frame(&session_id, id);
@@ -1369,6 +1411,9 @@ impl Workbench {
     /// session ends and, 300 ms later, launches again with a new adapter, keeping its id and Debug Console.
     /// `restart_data` (a `terminated` event's `restart`) disconnects instead of terminating and runs no tasks.
     pub(super) fn restart_session(&mut self, session_id: String, restart_data: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Reply {
+        if let Some(session) = self.debug.session_mut(&session_id) {
+            session.symbolic.revision += 1;
+        }
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {
             let result = match restart_flow(&this, cx, &session_id, restart_data).await {
@@ -1652,6 +1697,8 @@ fn set_one_session_data(model: &mut DebugModel, session_id: &str, capabilities: 
 fn clear_one_session_data(model: &mut DebugModel, session_id: &str, id: &str) {
     if let Some(found) = model.breakpoint_mut(id) {
         found.set_session_data(session_id, None);
+    } else if let Some(found) = model.function_breakpoints.iter_mut().find(|point| point.base.id == id) {
+        found.base.set_session_data(session_id, None);
     }
 }
 
