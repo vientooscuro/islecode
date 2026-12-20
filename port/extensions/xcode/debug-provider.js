@@ -13,11 +13,63 @@ const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
 // The folders debug info can name by another spelling than the editor does: the workspace folder and the project.
 const sourceRoots = env => [env.root, env.container?.path && require('node:path').dirname(env.container.path)].filter(Boolean);
 
+// Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
+function simulatorSessions(env) {
+	if (!env.simulators) {
+		const sessions = new Set();
+		env.simulators = sessions;
+		env.context.subscriptions.push(
+			vscode.debug.onDidStartDebugSession(session => {
+				const config = session.configuration;
+				if (session.type !== 'lldb-dap' || config?.request !== 'attach') {
+					return;
+				}
+				for (const app of sessions) {
+					if (!app.session && app.attach && app.attach.pid === config.pid && app.attach.program === config.program) {
+						clearTimeout(app.timeout);
+						app.session = session;
+						break;
+					}
+				}
+			}),
+			vscode.debug.onDidTerminateDebugSession(session => {
+				for (const app of sessions) {
+					if (app.session?.id === session.id) {
+						sessions.delete(app);
+					}
+				}
+			}),
+			{ dispose: () => {
+				for (const app of sessions) {
+					clearTimeout(app.timeout);
+				}
+				sessions.clear();
+			} },
+		);
+	}
+	return env.simulators;
+}
+
 async function resolveSimulator(env, folder, chosen, signal) {
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		vscode.window.showErrorMessage('Debugging a simulator needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 		return undefined;
 	}
+	const sessions = simulatorSessions(env);
+	const app = { udid: chosen.destination.id.replace(/^iossimulator-/i, '') };
+	sessions.add(app);
+	try {
+		app.attach = await prepareAttach(env, folder, chosen, signal, app);
+		// A cancelled attach has no termination event.
+		app.timeout = setTimeout(() => sessions.delete(app), 60_000).unref();
+		return app.attach;
+	} catch (error) {
+		sessions.delete(app);
+		throw error;
+	}
+}
+
+async function prepareAttach(env, folder, chosen, signal, app) {
 	const runner = ui.runner(env, signal);
 	const lines = [];
 	const adapter = await runner.capture('xcrun', ['-f', 'lldb-dap'], { signal });
@@ -39,6 +91,10 @@ async function resolveSimulator(env, folder, chosen, signal) {
 			runner.log(line);
 		},
 		lastError: () => xcodebuild.firstError(lines),
+		onBuildSettings: text => {
+			const settings = JSON.parse(text).find(entry => entry.buildSettings?.PRODUCT_TYPE === 'com.apple.product-type.application').buildSettings;
+			app.inspectable = chosen.configuration === 'Debug' && settings.CONFIGURATION === 'Debug' && settings.PLATFORM_NAME === 'iphonesimulator';
+		},
 	});
 }
 

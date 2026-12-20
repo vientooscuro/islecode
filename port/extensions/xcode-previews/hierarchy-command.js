@@ -20,11 +20,6 @@ async function privateDir() {
 	return dir;
 }
 
-function debugSession() {
-	const session = vscode.debug.activeDebugSession;
-	return session && /lldb/i.test(session.type) ? session : undefined;
-}
-
 async function kitPath(context, api) {
 	const runner = api.runner();
 	return ensureKit({ kitDir: path.join(context.extensionPath, 'kit'), storageDir: context.globalStorageUri.fsPath, run: (file, args, options) => runner.capture(file, args, options) });
@@ -34,10 +29,14 @@ async function run(context, api) {
 	if (!(await api.requireTrust())) {
 		return;
 	}
+	const session = vscode.debug.activeDebugSession;
+	if (session && !api.isSimulatorDebugSession(session)) {
+		vscode.window.showErrorMessage('Start a Debug session on an iOS simulator with Xcode to inspect the view hierarchy.');
+		return;
+	}
 	const dir = await privateDir();
 	try {
 		let file;
-		const session = debugSession();
 		if (session) {
 			const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Reading the view hierarchy...' }, () =>
 				dumpThroughDebugger(session, dir, {

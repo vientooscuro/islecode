@@ -65,7 +65,7 @@ function aborted() {
 }
 
 // xcodebuild build, simctl install, simctl launch --wait-for-debugger; the result attaches lldb-dap to the paused process.
-async function prepareSimulatorSession({ runner, container, selection, adapterPath, cwd, derivedDataPath, signal, log, lastError, diagnostics = diagnosticsLib.fromSettings(() => undefined), sourceMap = [] }) {
+async function prepareSimulatorSession({ runner, container, selection, adapterPath, cwd, derivedDataPath, signal, log, lastError, onBuildSettings, diagnostics = diagnosticsLib.fromSettings(() => undefined), sourceMap = [] }) {
 	const { scheme, configuration, destination } = selection;
 	const invalid = diagnosticsLib.validate(diagnostics);
 	if (invalid) {
@@ -87,6 +87,7 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 		throw aborted();
 	}
 	const app = xcodebuild.parseAppSettings(settings.stdout);
+	onBuildSettings?.(settings.stdout);
 	const udid = destination.id;
 	// 149: already booted.
 	const boot = await runner.capture('xcrun', simctl.bootArgs(udid), options);

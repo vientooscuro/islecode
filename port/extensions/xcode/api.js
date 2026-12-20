@@ -23,6 +23,16 @@ exports.create = env => ({
 	},
 	/** { stream, capture, log } as the commands use them; `signal` stops every child. */
 	runner: signal => require('./ui').runner(env, signal),
+	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
+	isDebuggingSimulator: udid => [...(env.simulators ?? [])].some(app => app.udid === udid),
+	isSimulatorDebugSession: session => Boolean(session && [...(env.simulators ?? [])].some(app => app.inspectable && app.session === session)),
+	async isWorkspaceFile(file) {
+		try {
+			return await require('./lib/safe').insideWorkspace(file, require('./project-edit').folders()) && (await require('node:fs/promises').stat(file)).isFile();
+		} catch {
+			return false;
+		}
+	},
 	/** The tool paths ('xcodebuild', 'xcrun') the way the commands resolve them. */
 	tool: name => require('./ui').tool(name),
 });
