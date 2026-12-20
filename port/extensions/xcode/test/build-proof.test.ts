@@ -37,6 +37,23 @@ describe.skipIf(!run)('xcodebuild sees what the file commands did', () => {
 		expect(withMembership.tail).toContain('BUILD SUCCEEDED');
 	}, 240000);
 
+	test('a project made without XcodeGen is edited without force: add, rename and remove', async () => {
+		const w = workCopy({ plain: true });
+		const use = (text: string) => writeFileSync(`${w.dir}/App/Views/ContentView.swift`, `import SwiftUI\n\nstruct ContentView: View {\n    var body: some View {\n        Text("\\(${text})")\n    }\n}\n`);
+		const file = w.write('App/Models/Extra.swift', 'struct Extra { let n = 1 }\n');
+		use('Extra().n');
+		await w.apply((ctx: any) => plans.addFiles({ ...ctx, project: w.model() }, [file], ['GroupsApp']));
+		const renamed = `${w.dir}/App/Models/Other.swift`;
+		renameSync(file, renamed);
+		await w.apply((ctx: any) => plans.renameFile({ ...ctx, project: w.model() }, file, renamed));
+		expect((await build(w, 'GroupsApp')).tail).toContain('BUILD SUCCEEDED');
+		rmSync(renamed);
+		use('1');
+		await w.apply((ctx: any) => plans.forgetFile({ ...ctx, project: w.model() }, renamed));
+		expect((await build(w, 'GroupsApp')).tail).toContain('BUILD SUCCEEDED');
+		expect(w.text()).not.toMatch(/Extra\.swift|Other\.swift/);
+	}, 240000);
+
 	test('classic group: rename keeps it compiled; a rename of the file alone breaks the build', async () => {
 		const w = workCopy();
 		const from = `${w.dir}/App/Models/Item.swift`;

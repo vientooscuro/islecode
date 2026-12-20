@@ -8,11 +8,14 @@ const { load } = require('../lib/pbxproj');
 const exec = require('../lib/exec');
 
 export const FIXTURE = resolve(import.meta.dir, '../../../fixtures/swift/ios-groups');
-export const CLI = [process.env.SWEETPAD_CLI, '/private/tmp/claude-501/s/667339747991/scratchpad/product/integrated/sweetpad.sweetpad/cli/sweetpad'].find(candidate => candidate && existsSync(candidate));
+// SWEETPAD_CLI, else the one port/tools/package fetched for a package; the tests that need it are skipped without one.
+const FETCHED = resolve(import.meta.dir, `../../../../native/target/builtInExtensions-darwin-${process.arch}/sweetpad.sweetpad/cli/sweetpad`);
+export const CLI = [process.env.SWEETPAD_CLI, FETCHED].find(candidate => candidate && existsSync(candidate));
 
-export function workCopy() {
+/** With `plain` the project is as one made in Xcode: nothing of XcodeGen beside it, and edits are not forced. */
+export function workCopy({ plain = false } = {}) {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'xc-groups-')));
-	cpSync(FIXTURE, dir, { recursive: true, filter: source => !/\/(build|DerivedData)(\/|$)/.test(source) });
+	cpSync(FIXTURE, dir, { recursive: true, filter: source => !/\/(build|DerivedData)(\/|$)/.test(source) && !(plain && source.endsWith('/project.yml')) });
 	const xcodeproj = join(dir, 'GroupsApp.xcodeproj');
 	const file = `${xcodeproj}/project.pbxproj`;
 	const editor = createEditor({
@@ -28,7 +31,7 @@ export function workCopy() {
 		writeFileSync(join(dir, rel), content);
 		return join(dir, rel);
 	};
-	const apply = (work: any) => editor.apply(model(), work, { force: true });
+	const apply = (work: any) => editor.apply(model(), work, { force: !plain });
 	return { dir, xcodeproj, file, editor, model, write, apply, text: () => readFileSync(file, 'utf8') };
 }
 void copyFileSync;
