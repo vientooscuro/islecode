@@ -58,6 +58,7 @@ test('segments keep their own titles, widths, images and enabled states after re
 	text = edit(text, 'segment2Width', 35.5);
 	text = edit(text, 'segment0Image', 'Bookmark');
 	expect(value(text, 'segment0Image')).toBe('Bookmark');
+	expect(value(text, 'segment0Title')).toBe('');
 	expect(value(text, 'segment1Title')).toBe('Two');
 	expect(value(text, 'segment2Title')).toBe('Third & Last');
 	expect(value(text, 'segment2Width')).toBe(35.5);
@@ -240,9 +241,14 @@ test('adding the first symbol creates the exact missing holder and preserves con
 	expect(() => edit(button, 'configurationImageSystemName', 'stale')).toThrow();
 	const input = fixture('<segmentedControl id="test"><segments><segment title="First"/><segment title="Other"/></segments></segmentedControl>');
 	const segmented = edit(input, 'segment0ImageSystemName', 'star');
-	expect(value(segmented, 'segment0Title')).toBeUndefined();
+	expect(value(segmented, 'segment0Title')).toBe('');
 	expect(value(segmented, 'segment0Image')).toBe('star');
 	expect(value(segmented, 'segment1Title')).toBe('Other');
+	const restored = edit(segmented, 'segment0Title', 'First');
+	expect(value(restored, 'segment0Image')).toBeUndefined();
+	expect(value(edit(restored, 'segment0Title', ''), 'segment0Title')).toBe('');
+	const imported = input.replace('title="First"', 'image="First"');
+	expect(value(edit(imported, 'segment0Image', ''), 'segment0Title')).toBe('');
 });
 
 test('image edits reject ambiguous representations, object references and destructive conversions', () => {

@@ -535,6 +535,7 @@ function editsFor(doc, entry, field, coerced) {
 		return clear ? [] : addHolder(doc, el, field, coerced);
 	}
 	if (clear) {
+		if (holder.name === 'segment' && field.attr === 'title') return xml.setAttr(doc.xml, holder, 'title', '');
 		const left = holder.attrs.filter(a => a.n !== field.attr && a.n !== 'key');
 		if ((field.date || field.under === 'locale' || field.under === 'isElement' || field.under === 'accessibilityConfiguration') && left.length === 0 && holder.kids.length === 0) {
 			return xml.removeElement(doc.xml, holder);
@@ -642,10 +643,15 @@ function setField(doc, entry, fieldId, value) {
 		const other = field.attr === 'title' ? 'image' : 'title';
 		const old = byKey(field.source, other);
 		if (old) {
-			if (!['string', 'imageReference'].includes(old.name) || attr(old, 'id') !== undefined || xml.elements(old).length) throw new Error('The segment contains another object.');
-			edits.push(...xml.removeElement(doc.xml, old));
+			const allowed = old.name === 'string' ? ['key'] : ['key', 'catalog', 'image', 'symbolScale'];
+			if (!['string', 'imageReference'].includes(old.name) || old.attrs.some(a => !allowed.includes(a.n)) || old.kids.some(kid => kid.t !== 't')) throw new Error('The segment contains another object.');
+			edits.push({ start: old.s, end: old.e, text: '' });
 		}
-		edits.push(...xml.removeAttr(doc.xml, field.source, other));
+		// The IB compiler reads every segment title as NSString, even for image-only segments.
+		// A missing title survives --write but makes --compile fail with an NSNull cast.
+		edits.push(...(other === 'title' ? xml.setAttr(doc.xml, field.source, other, '') : xml.removeAttr(doc.xml, field.source, other)));
+	} else if (field.source?.name === 'segment' && field.attr === 'image' && !field.imageEdit && attr(field.source, 'title') === undefined && !byKey(field.source, 'title')) {
+		edits.push(...xml.setAttr(doc.xml, field.source, 'title', ''));
 	}
 	if (field.date && field.id === 'date') {
 		edits.push(...(coerced ? xml.setAttr(doc.xml, entry.el, 'useCurrentDate', 'NO') : xml.removeAttr(doc.xml, entry.el, 'useCurrentDate')));

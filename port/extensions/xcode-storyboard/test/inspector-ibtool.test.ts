@@ -130,7 +130,7 @@ test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separ
 	set(button, 'disabledImageSystemName', 'lock.fill');
 	await roundTrip('storyboard', text, {
 		[picture]: { image: 'star', imageSource: 'system', imageSymbolScale: 'small', highlightedImage: 'Highlight', highlightedImageSource: 'asset' },
-		[segmented]: { segment0Image: 'square.and.arrow.up', segment0ImageSource: 'system', segment0ImageSymbolScale: 'large' },
+		[segmented]: { segment0Title: '', segment0Image: 'square.and.arrow.up', segment0ImageSource: 'system', segment0ImageSymbolScale: 'large', segment1Image: 'Other' },
 		[button]: {
 			configurationImage: 'heart', configurationImageSource: 'system', configurationImageSymbolScale: 'medium',
 			disabledImage: 'lock.fill', disabledImageSource: 'system', disabledImageSymbolScale: 'small',
