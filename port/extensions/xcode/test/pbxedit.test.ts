@@ -100,3 +100,10 @@ test('edits to one project run one after another', async () => {
 	await Promise.all([slow, fast]);
 	expect(order).toEqual(['a-start', 'a-end', 'b']);
 });
+
+test('a text-only edit does not need the CLI', async () => {
+	const { editor, project, disk } = harness({ cli: undefined });
+	await editor.apply(project, async ({ editText }: any) => editText((t: string) => t.replace('archiveVersion = 1;', 'archiveVersion = 1; /* x */')), { needsCli: false });
+	expect(disk.text).toContain('/* x */');
+	await expect(editor.apply(load(disk.text, PROJECT), async ({ cli }: any) => cli(['a'], {}, []), { needsCli: false })).rejects.toMatchObject({ code: 'missing' });
+});

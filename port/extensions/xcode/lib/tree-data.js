@@ -9,6 +9,22 @@ const { projectsOf } = require('./xcworkspace');
 const POSIX = path.posix;
 const HIDDEN_PROJECTS = /(^|\/)(Pods|Carthage|\.build|DerivedData)\//;
 
+/** The path an element stands for, if any. */
+function pathOf(element) {
+	switch (element?.type) {
+		case 'workspace':
+		case 'project':
+			return element.path;
+		case 'node':
+			return element.node.path;
+		case 'dir':
+		case 'entry':
+			return element.dir;
+		default:
+			return undefined;
+	}
+}
+
 function createTree({ containers, loadProject, readDir, readText }) {
 	async function roots() {
 		const all = containers();
@@ -146,4 +162,4 @@ function createTree({ containers, loadProject, readDir, readText }) {
 	};
 }
 
-module.exports = { createTree };
+module.exports = { createTree, pathOf };

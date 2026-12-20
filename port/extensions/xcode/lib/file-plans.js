@@ -245,7 +245,7 @@ async function moveFile(ctx, from, to) {
 	if (loc?.kind === 'classic') {
 		const names = loc.targets.map(target => target.name);
 		const destination = project.locate(to);
-		if (destination?.kind !== 'synced') {
+		if (destination?.kind !== 'synced' && project.groupFor(posix.dirname(to))) {
 			await addFiles(ctx, [to], names);
 		}
 		await removeFile(ctx, loc);

@@ -12,6 +12,12 @@ export const state = {
 	found: [] as { fsPath: string }[],
 	files: new Map<string, string>(),
 	watchers: [] as string[],
+	folders: undefined as any,
+	answer: undefined as any,
+	pick: undefined as any,
+	input: undefined as any,
+	opened: [] as string[],
+	deleted: [] as string[],
 	treeViews: new Map<string, any>(),
 	fileEvents: { create: [] as any[], delete: [] as any[], rename: [] as any[] },
 };
@@ -29,6 +35,8 @@ export function reset() {
 	state.found = [];
 	state.files.clear();
 	state.watchers.length = 0;
+	state.folders = state.answer = state.pick = state.input = undefined;
+	state.opened.length = state.deleted.length = 0;
 	state.treeViews.clear();
 	state.fileEvents.create.length = state.fileEvents.delete.length = state.fileEvents.rename.length = 0;
 }

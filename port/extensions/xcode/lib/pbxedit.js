@@ -18,9 +18,9 @@ function createEditor({ cliPath, capture, readFile, writeFile, isDirty }) {
 	const queues = new Map();
 	let last;
 
-	async function run(project, work, { force }) {
+	async function run(project, work, { force, needsCli }) {
 		const exe = await cliPath();
-		if (!exe) {
+		if (!exe && needsCli) {
 			throw new EditError('missing', 'The sweetpad command line tool is not available. Enable the SweetPad extension (sweetpad.sweetpad), which ships it, to edit project files.');
 		}
 		const file = `${project.path}/project.pbxproj`;
@@ -34,6 +34,9 @@ function createEditor({ cliPath, capture, readFile, writeFile, isDirty }) {
 		}
 		const cli = async (command, options, positionals) => {
 			const args = cliArgs(command, { ...options, '--project': project.path, '--output': 'json', '--non-interactive': true, ...(force ? { '--force': true } : {}) }, positionals);
+			if (!exe) {
+				throw new EditError('missing', 'The sweetpad command line tool is not available.');
+			}
 			const result = await capture(exe, args, { cwd: project.dir });
 			let envelope;
 			try {
@@ -72,8 +75,8 @@ function createEditor({ cliPath, capture, readFile, writeFile, isDirty }) {
 
 	return {
 		/** Runs `work({ cli, editText })` on one project; edits to the same project run one after another. */
-		apply(project, work, { force = false } = {}) {
-			const queued = (queues.get(project.path) ?? Promise.resolve()).catch(() => {}).then(() => run(project, work, { force }));
+		apply(project, work, { force = false, needsCli = true } = {}) {
+			const queued = (queues.get(project.path) ?? Promise.resolve()).catch(() => {}).then(() => run(project, work, { force, needsCli }));
 			queues.set(project.path, queued);
 			return queued;
 		},

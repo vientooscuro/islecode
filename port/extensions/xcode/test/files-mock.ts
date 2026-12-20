@@ -16,14 +16,34 @@ export function extend(vscode: any, state: any) {
 		onDidDeleteFiles: (listener: any) => (state.fileEvents.delete.push(listener), { dispose() {} }),
 		onDidRenameFiles: (listener: any) => (state.fileEvents.rename.push(listener), { dispose() {} }),
 		textDocuments: [],
+		applyEdit: async (edit: any) => { for (const [from, to] of edit.renames) require('node:fs').renameSync(from.fsPath, to.fsPath); return true; },
 	});
+	Object.defineProperty(vscode.workspace, 'workspaceFolders', { get: () => (state.folders ?? [{ uri: { fsPath: '/w' } }]).map((fsPath: any) => (typeof fsPath === 'string' ? { uri: { fsPath } } : fsPath)), configurable: true });
+	// Prompts answer from `state.answer(kind, text, buttons)`; unset, they answer nothing (a dismissed notification).
+	const ask = (kind: string) => async (text: string, ...rest: any[]) => {
+		state.messages.push(text);
+		const buttons = rest.filter(item => typeof item === 'string');
+		return state.answer?.(kind, text, buttons);
+	};
 	Object.assign(vscode.window, {
+		showWarningMessage: ask('warning'),
+		showErrorMessage: ask('error'),
+		showInformationMessage: ask('info'),
+		showQuickPick: async (items: any[], options: any) => (state.pick ? state.pick(items, options) : options?.canPickMany ? items.filter(item => item.picked) : items[0]),
+		showInputBox: async (options: any) => state.input?.(options),
+		showTextDocument: async (uri: any) => state.opened.push(uri.fsPath),
 		createTreeView: (id: string, options: any) => (state.treeViews.set(id, options), { dispose() {} }),
 	});
 	Object.assign(vscode, {
 		EventEmitter,
+		ConfigurationTarget: { Global: 1 },
+		WorkspaceEdit: class { renames: any[] = []; renameFile(from: any, to: any) { this.renames.push([from, to]); } },
 		TreeItem: class { constructor(readonly label: string, readonly collapsibleState: number) {} },
 		ThemeIcon: Object.assign(class { constructor(readonly id: string) {} }, { Folder: { id: 'folder' } }),
+	});
+	Object.assign(vscode.workspace.fs, {
+		writeFile: async (uri: any, data: Uint8Array) => require('node:fs').writeFileSync(uri.fsPath, data),
+		delete: async (uri: any) => { state.deleted.push(uri.fsPath); require('node:fs').rmSync(uri.fsPath, { recursive: true }); },
 	});
 	vscode.Uri.file = (fsPath: string) => ({ fsPath, scheme: 'file', path: fsPath, toString: () => `file://${fsPath}` });
 }
