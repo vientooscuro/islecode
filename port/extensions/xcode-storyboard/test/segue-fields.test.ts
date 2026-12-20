@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { addSegue } from '../lib/codeconn';
+import { inspect } from '../lib/inspect';
+import { validate } from '../messages';
 import { connectionFields, setConnection } from '../lib/connection-fields';
 import { openDocument } from '../lib/model';
 import { addScene, deleteObject, duplicate, embedInNavigation } from '../lib/structure';
@@ -43,6 +46,53 @@ test('an unwind action can change selector and class only for a unique Exit in t
 	expect(() => edit(doc, 'destination', 'Det-a1-vc2')).toThrow();
 	expect(() => edit(openDocument(text.replace('</objects>', exit + '</objects>')), 'unwindAction', 'cancel:')).toThrow();
 	expect(() => edit(openDocument(doc.text.replace(exit, exit + exit)), 'unwindAction', 'cancel:')).toThrow();
+});
+
+test('new unwind segues share the local Exit, reject ambiguous targets and require one selector argument', () => {
+	const options = { type: 'addSegue', from: 'Hom-e1-vc1', kind: 'unwind', unwindAction: 'backToHome:', identifier: 'return' };
+	const create = (doc, changes = {}) => openDocument(applyEdits(doc.text, addSegue(doc, { ...options, ...changes })));
+	expect(validate(options)).toEqual(options);
+	for (const changes of [{ unwindAction: 'done' }, { unwindAction: 'a:b:' }, { to: 'Det-a1-vc2' }, { unwindAction: undefined },
+		{ kind: 'show', to: 'Det-a1-vc2' }, { kind: 'custom', to: 'Det-a1-vc2' }, { customClass: 'MySegue' }]) {
+		expect(validate({ ...options, ...changes })).toBeUndefined();
+		expect(() => create(main, changes)).toThrow();
+	}
+	const home = main.objects.get(options.from)!;
+	expect(inspect(main, options.from)!.connections.unwind).toEqual([]);
+	for (const from of ['Btn-01-xyz', 'Ttl-lb-001', 'Fr2-st-rsp']) {
+		expect(inspect(main, from)!.connections.unwind).toBeUndefined();
+		expect(() => create(main, { from })).toThrow();
+	}
+	const first = create(main);
+	const exit = first.objects.get(home.id)!.scene.objects.find(item => item.tag === 'exit');
+	expect(attr(exit.el, 'sceneMemberID')).toBe('exit');
+	const second = create(first, { identifier: 'save', unwindAction: 'finish:' });
+	const third = create(second, { from: 'Det-a1-vc2', identifier: 'dismiss' });
+	expect([...third.objects.values()].filter(item => item.tag === 'exit')).toHaveLength(2);
+	expect(third.objects.get(home.id).connections.filter(c => c.segueKind === 'unwind').map(c => c.destination)).toEqual([exit.id, exit.id]);
+	expect(inspect(third, options.from)!.connections.unwind).toEqual(['backToHome:', 'finish:']);
+	const substring = first.text.slice(exit.el.s, exit.el.e);
+	for (const replacement of [substring + substring.replace(exit.id, 'ext-01-xyz'), substring.replace('exit"', 'other"'),
+		substring.replace(exit.id, home.id), '<placeholder placeholderIdentifier="IBUnwindPlaceholder" id="ext-01-xyz"/>']) {
+		expect(() => create(openDocument(first.text.replace(substring, replacement)), { identifier: 'second' })).toThrow();
+	}
+	expect(() => create(openDocument(source.replace('<document ', '<document launchScreen="YES" ')))).toThrow();
+	expect(() => create(first)).toThrow();
+});
+
+test('custom segue creation validates the class and optional module independently from the source identifier', () => {
+	const options = { type: 'addSegue', from: 'Hom-e1-vc1', kind: 'custom', to: 'Det-a1-vc2', customClass: 'Slide', customModule: 'Demo' };
+	expect(validate(options)).toEqual(options);
+	const doc = openDocument(applyEdits(source, addSegue(main, options)));
+	const link = doc.objects.get(options.from).connections.find(c => c.segueKind === 'custom');
+	expect(field(doc, 'customClass', link.id).value).toBe('Slide');
+	expect(field(doc, 'customModule', link.id).value).toBe('Demo');
+	for (const changes of [{ customClass: undefined }, { customClass: 'name()' }, { customModule: 'Bad Module' },
+		{ kind: 'presentation' }, { to: undefined }, { to: options.from }]) {
+		const invalid = { ...options, ...changes };
+		if (changes.to !== options.from) expect(validate(invalid)).toBeUndefined();
+		expect(() => addSegue(main, invalid)).toThrow();
+	}
 });
 
 test('legacy split targets use Current only on Push and iPad-only kinds stay gated by the document runtime', () => {

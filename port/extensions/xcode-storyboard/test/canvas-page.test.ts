@@ -657,13 +657,29 @@ window.addEventListener('load', () => setTimeout(() => {
 	select('rootViewController');
 	to.value = 'Det-a1-vc2';
 	[...document.querySelectorAll('button')].find(el => el.textContent === 'Add Segue').click();
+	const add = [...document.querySelectorAll('button')].find(el => el.textContent === 'Add Segue');
+	select('unwind');
+	add.click();
+	if (document.activeElement?.id !== 'segue-unwind' || !document.querySelector('[role="alert"]:not([hidden])')) return;
+	document.getElementById('segue-unwind').value = 'close:';
+	add.click();
+	const noTarget = !to.getClientRects().length;
+	select('custom');
+	document.getElementById('segue-class').value = 'Slide';
+	document.getElementById('segue-module').value = 'Demo';
+	add.click();
 	select('presentation');
-	document.title = JSON.stringify([to.value, to.options.length, window.__sent.find(item => item.type === 'addSegue')]);
+	const restored = to.getClientRects().length && !document.getElementById('segue-unwind').getClientRects().length && !document.getElementById('segue-class').getClientRects().length;
+	document.title = JSON.stringify([to.value, to.options.length, noTarget, restored, ...window.__sent.filter(item => item.type === 'addSegue')]);
 }, 500));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1090,830', '--virtual-time-budget=1400', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['Det-a1-vc2', 2, {
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['Det-a1-vc2', 2, true, true, {
 			type: 'addSegue', from: 'Nv1-aB-c2d', to: 'Det-a1-vc2', kind: 'relationship', relationship: 'rootViewController',
+		}, {
+			type: 'addSegue', from: 'Nv1-aB-c2d', kind: 'unwind', unwindAction: 'close:',
+		}, {
+			type: 'addSegue', from: 'Nv1-aB-c2d', to: 'Det-a1-vc2', kind: 'custom', customClass: 'Slide', customModule: 'Demo',
 		}]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });

@@ -3,7 +3,7 @@
 const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf, readColor } = require('./props');
-const { actionEvents, connectionFields, popoverAnchor, relationships } = require('./connection-fields');
+const { actionEvents, unwindContext, connectionFields, popoverAnchor, relationships } = require('./connection-fields');
 const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
 const { editableReference, frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { layoutFields, pinGuides } = require('./layout-guides');
@@ -133,6 +133,7 @@ function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 	out.connections = {
 		responder: action && !doc.launchScreen ? responderId(doc, entry) : undefined,
 		relationships: relationships(doc, entry),
+		unwind: unwindContext(doc, entry)?.actions,
 		owner: owner?.reference ? undefined : owner?.id, events, action,
 		popover: doc.platform !== 'tvos' && Boolean(popoverAnchor(entry)),
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),

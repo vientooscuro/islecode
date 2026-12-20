@@ -8,7 +8,8 @@ const { newId } = require('./format');
 const { uikitName } = require('./schema');
 const { responderId, systemItem } = require('./main-menu');
 const { need } = require('./edit');
-const { popoverAnchor, actionEvents, relationships } = require('./connection-fields');
+const { idFactory, insertSpec } = require('./scenes');
+const { popoverAnchor, actionEvents, relationships, unwindContext } = require('./connection-fields');
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const CLASS_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$/;
@@ -21,6 +22,7 @@ const WORD = /[A-Za-z_][A-Za-z0-9_]*/g;
 const validIdent = name => typeof name === 'string' && IDENT.test(name);
 const validClass = name => typeof name === 'string' && CLASS_NAME.test(name);
 const validSelector = name => typeof name === 'string' && name.length <= 700 && SELECTOR.test(name);
+const validUnwindAction = value => validSelector(value) && value.split(':').length === 2;
 const requireValid = (ok, what) => {
 	if (!ok) {
 		throw new Error(`${what} is not a valid name.`);
@@ -326,26 +328,52 @@ function addConnectionEdits(doc, owner, spec) {
 	return xml.insertChild(doc.xml, owner.el, { name: 'connections', kids: [spec] }, index === -1 ? undefined : index);
 }
 
-/** A new segue from a view or controller to a controller. */
-function addSegue(doc, { from, to, kind, identifier, relationship }) {
-	const source = need(doc.objects.get(from), 'The object is gone.');
-	const target = need(doc.objects.get(to), 'The object is gone.');
-	if (target.kind !== 'controller' || (target.reference && !editableReference(doc, target))) {
-		throw new Error('A segue goes to a view controller.');
+function validSegueOptions({ kind, to, relationship, unwindAction, customClass, customModule }) {
+	if ((kind === 'relationship') !== (relationship !== undefined)) return false;
+	if (kind === 'custom') {
+		if (!validClass(customClass) || (customModule !== undefined && !validIdent(customModule))) return false;
+	} else if (customClass !== undefined || customModule !== undefined) return false;
+	if (kind === 'unwind') return to === undefined && validUnwindAction(unwindAction);
+	return unwindAction === undefined && to !== undefined && ['show', 'showDetail', 'presentation', 'popover', 'custom', 'relationship', 'embed'].includes(kind);
+}
+
+function addUnwind(doc, source, { identifier, unwindAction }) {
+	const context = need(unwindContext(doc, source), 'Choose a controller or a control with an available Exit.');
+	if (source.connections.some(c => c.segueKind === 'unwind' && xml.attr(c.el, 'unwindAction') === unwindAction && c.identifier === identifier)) {
+		throw new Error('This unwind action is already connected.');
 	}
+	const next = idFactory(doc);
+	const exit = context.id ?? next();
+	const attrs = [['destination', exit], ['kind', 'unwind'], ['unwindAction', unwindAction], ['identifier', identifier], ['id', next()]];
+	const edits = addConnectionEdits(doc, source, { name: 'segue', attrs });
+	if (!context.id) edits.push(...insertSpec(doc, context.objects, {
+		name: 'exit', attrs: [['id', exit], ['userLabel', 'Exit'], ['sceneMemberID', 'exit']],
+	}));
+	return edits;
+}
+
+/** A new segue to a controller or to the source scene's Exit. */
+function addSegue(doc, options) {
+	const { from, to, kind, identifier, relationship, customClass, customModule } = options;
+	const source = need(doc.objects.get(from), 'The object is gone.');
 	if (source.scene?.menu) throw new Error('A menu cannot start a segue.');
 	if (source.reference) throw new Error('A storyboard reference can only be a destination.');
-	if (!['show', 'showDetail', 'presentation', 'popover', 'relationship', 'embed'].includes(kind) || (kind !== 'relationship' && relationship !== undefined)) {
+	if (!validSegueOptions(options)) {
 		throw new Error('Unknown segue kind.');
 	}
 	if (identifier !== undefined && !/^[\w .-]{1,80}$/.test(identifier)) {
 		throw new Error('The identifier may hold letters, digits, spaces, dots, dashes and underscores.');
 	}
 	if (doc.launchScreen || doc.kind !== 'storyboard') throw new Error('Add segues to a storyboard, outside the launch screen.');
+	if (kind === 'unwind') return addUnwind(doc, source, options);
+	const target = need(doc.objects.get(to), 'The object is gone.');
+	if (target.kind !== 'controller' || (target.reference && !editableReference(doc, target))) {
+		throw new Error('A segue goes to a view controller.');
+	}
 	if (source.scene === target.scene) throw new Error('Select another scene.');
-	const used = new Set(doc.ids);
 	const popover = kind === 'popover';
-	const spec = { name: 'segue', attrs: [['destination', target.id], ['kind', popover ? 'popoverPresentation' : kind], ...(identifier ? [['identifier', identifier]] : []), ['id', newId(used)]] };
+	const spec = { name: 'segue', attrs: [['destination', target.id], ['kind', popover ? 'popoverPresentation' : kind], ['identifier', identifier], ['id', idFactory(doc)()]] };
+	if (kind === 'custom') spec.attrs.push(['customClass', customClass], ['customModule', customModule]);
 	if (kind === 'relationship' || kind === 'embed') {
 		const options = relationships(doc, source);
 		const role = kind === 'embed' ? 'embed' : relationship;
@@ -380,4 +408,4 @@ function launchScreenIssues(doc) {
 
 const outletType = entry => xml.attr(entry.el, 'customClass') ?? uikitName(entry.tag);
 
-module.exports = { validIdent, validClass, validSelector, locate, findSwiftClass, swiftOutline, objcEdits, hasMember, hasAction, declaresClass, connectionElement, addConnectionEdits, addSegue, launchScreenIssues, outletType, IDENT, CLASS_NAME, EVENTS, blank };
+module.exports = { validIdent, validClass, validSelector, validUnwindAction, validSegueOptions, locate, findSwiftClass, swiftOutline, objcEdits, hasMember, hasAction, declaresClass, connectionElement, addConnectionEdits, addSegue, launchScreenIssues, outletType, IDENT, CLASS_NAME, EVENTS, blank };

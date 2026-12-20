@@ -49,29 +49,65 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 		const targets = [...state.scenes.values()].flatMap(scene => scene.objects
 			.filter(o => o.kind === 'controller' && o.id !== data.connections.owner)
 			.map(o => option(o.id, scene.title)));
-		if (!targets.length) return;
+		const unwind = data.connections.unwind;
+		if (!targets.length && !unwind) return;
 		const to = h('select', { id: 'segue-to' }, ...targets);
 		if (targets.some(option => option.value === state.linkTarget)) to.value = state.linkTarget;
-		const kind = h('select', { id: 'segue-kind' }, option('show'), option('showDetail'), option('presentation', 'Present Modally'),
-			data.connections.popover && option('popover', 'Present as Popover'));
+		const kinds = targets.length ? [option('show'), option('showDetail'), option('presentation', 'Present Modally'),
+			data.connections.popover && option('popover', 'Present as Popover'), option('custom')] : [];
+		const kind = h('select', { id: 'segue-kind' }, ...kinds, unwind && option('unwind', 'Unwind to Exit'));
 		const { roles = [], choices = [] } = data.connections.relationships ?? {};
 		const containment = () => roles.some(role => role.value === kind.value);
-		if (choices.length) {
-			kind.append(h('optgroup', { label: 'Relationship' }, ...roles.map(role => option(role.value, role.label))));
-			kind.onchange = () => {
-				const selected = to.value;
-				const items = containment() ? choices.map(item => option(item.value, item.label)) : targets;
-				to.replaceChildren(...items);
-				if (items.some(item => item.value === selected)) to.value = selected;
-			};
-		}
+		if (choices.length) kind.append(h('optgroup', { label: 'Relationship' }, ...roles.map(role => option(role.value, role.label))));
 		const identifier = h('input', { id: 'segue-id', type: 'text', placeholder: 'Optional', maxlength: 80 });
+		const action = h('input', { id: 'segue-unwind', type: 'text', placeholder: 'backToList:', list: 'unwind-names', maxlength: 65, spellcheck: 'false' });
+		const names = h('datalist', { id: 'unwind-names' }, ...(unwind ?? []).map(value => h('option', { value })));
+		const cls = h('input', { id: 'segue-class', type: 'text', placeholder: 'CustomSegue', maxlength: 259, spellcheck: 'false' });
+		const module = h('input', { id: 'segue-module', type: 'text', placeholder: 'Optional', maxlength: 64, spellcheck: 'false' });
+		const destination = field('Destination', to);
+		const selector = field('Unwind Action', action);
+		const hint = h('div', { class: 'hint', text: 'Use a one-argument action on the receiving controller. UIKit finds it through the Exit in this scene.' });
+		const error = h('div', { class: 'message error', role: 'alert', hidden: true });
+		const fail = (input, message) => {
+			error.textContent = message;
+			error.hidden = false;
+			input.focus();
+		};
+		const classRow = field('Custom Class', cls);
+		const moduleRow = field('Module', module);
+		kind.onchange = () => {
+			error.hidden = true;
+			const selected = to.value;
+			const items = containment() ? choices.map(item => option(item.value, item.label)) : targets;
+			to.replaceChildren(...items);
+			if (items.some(item => item.value === selected)) to.value = selected;
+			destination.hidden = kind.value === 'unwind';
+			selector.hidden = hint.hidden = !destination.hidden;
+			classRow.hidden = moduleRow.hidden = kind.value !== 'custom';
+		};
+		kind.onchange();
 		const add = h('button', { text: 'Add Segue', onclick: () => {
-			const relationship = containment() && kind.value !== 'embed' ? kind.value : undefined;
-			send({ type: 'addSegue', revision: data.revision, from: data.id, to: to.value,
-				kind: relationship ? 'relationship' : kind.value, relationship, identifier: identifier.value.trim() || undefined });
+			error.hidden = true;
+			const msg = { type: 'addSegue', revision: data.revision, from: data.id, kind: kind.value, identifier: identifier.value.trim() || undefined };
+			if (kind.value === 'unwind') {
+				msg.unwindAction = action.value.trim();
+				if (!/^[A-Za-z_]\w*:$/.test(msg.unwindAction)) return fail(action, 'Enter a selector with one argument, for example "backToList:".');
+			} else {
+				msg.to = to.value;
+				if (kind.value === 'custom') {
+					msg.customClass = cls.value.trim();
+					msg.customModule = module.value.trim() || undefined;
+					if (!/^[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}$/.test(msg.customClass)) return fail(cls, 'Enter a valid segue class name.');
+					if (msg.customModule && !/^[A-Za-z_]\w{0,63}$/.test(msg.customModule)) return fail(module, 'Enter a valid module name.');
+				} else if (containment() && kind.value !== 'embed') {
+					msg.kind = 'relationship';
+					msg.relationship = kind.value;
+				}
+			}
+			send(msg);
 		} });
-		return section('New Segue', field('Kind', kind), field('Destination', to), field('Identifier', identifier), h('div', { class: 'link-end' }, add));
+		return section('New Segue', field('Kind', kind), destination, selector, hint, names, classRow, moduleRow,
+			field('Identifier', identifier), error, h('div', { class: 'link-end' }, add));
 	}
 
 	function edit(data, link) {

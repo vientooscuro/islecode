@@ -111,6 +111,10 @@ function connectionLabel(doc, connection) {
 		case 'relationship':
 			return `${connection.relationship ?? 'relationship'} → ${to}`;
 		case 'segue':
+			if (connection.segueKind === 'unwind') {
+				const action = attr(connection.el, 'unwindAction') || '?';
+				return `Unwind${connection.identifier ? ` "${connection.identifier}"` : ''} → ${to} (${action})`;
+			}
 			return `${connection.segueKind ?? 'segue'}${connection.identifier ? ` "${connection.identifier}"` : ''} → ${to}`;
 		default:
 			return `${connection.kind} → ${to}`;

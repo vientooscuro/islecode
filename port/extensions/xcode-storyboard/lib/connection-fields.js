@@ -68,6 +68,7 @@ function references(doc) {
 	}
 	const scenes = new Map();
 	const controllers = [];
+	const unwindActions = new Set();
 	const sceneOf = scene => {
 		if (!scenes.has(scene)) scenes.set(scene, { outlets: [], actions: [], anchors: [] });
 		return scenes.get(scene);
@@ -77,6 +78,10 @@ function references(doc) {
 		if (!validId(entry.id) || duplicates.has(entry.id) || entry.tag === 'exit') continue;
 		const placeholder = xml.attr(entry.el, 'placeholderIdentifier');
 		if (placeholder && !['IBFilesOwner', 'IBFirstResponder'].includes(placeholder)) continue;
+		for (const c of entry.connections) {
+			const action = c.segueKind === 'unwind' && read(c, 'unwindAction');
+			if (action && require('./codeconn').validUnwindAction(action)) unwindActions.add(action);
+		}
 		const item = choice(entry.id, nameOf(entry));
 		const targets = sceneOf(entry.scene);
 		if (entry.kind === 'controller' && entry.scene && !entry.parent && (!entry.reference || editableReference(doc, entry))) controllers.push(item);
@@ -88,9 +93,34 @@ function references(doc) {
 	for (const c of doc.constraints.values()) {
 		if (validId(c.id) && !duplicates.has(c.id)) sceneOf(c.owner.scene).outlets.push(choice(c.id, constraintLabel(doc, c)));
 	}
-	const result = { controllers, sceneOf, duplicates, nestedIds };
+	const result = { controllers, sceneOf, duplicates, nestedIds, unwindActions: [...unwindActions].sort() };
 	indexes.set(doc, result);
 	return result;
+}
+
+// UIKit resolves an unwind by selector at runtime. Its XML destination is the Exit
+// in the source scene, even when the receiving controller lives in another file.
+function unwindContext(doc, owner) {
+	const scene = owner?.scene;
+	if (!doc.supported || doc.launchScreen || doc.kind !== 'storyboard' || !scene?.controller || scene.controller.reference || scene.menu) return;
+	if (scene.controller !== owner) {
+		if (!actionEvents(owner).length && !['barButtonItem', 'tableViewCell', 'collectionViewCell', 'collectionViewFullScreenCell'].includes(owner.tag)) return;
+		if (owner.connections.some(c => c.el.name === 'segue')) return;
+	}
+	const { duplicates, unwindActions } = references(doc);
+	const direct = node => node.attrs.every(a => !['reference', 'ref', 'source', 'target', 'destination'].includes(a.n));
+	const lists = xml.childrenNamed(scene.el, 'objects');
+	const links = xml.childrenNamed(owner.el, 'connections');
+	if (!validId(owner.id) || duplicates.has(owner.id) || duplicates.has(scene.controller.id) || !direct(owner.el) ||
+		lists.length !== 1 || lists[0].attrs.length || links.length > 1 || links[0]?.attrs.length ||
+		xml.attr(owner.el, 'connections') !== undefined || xml.elements(owner.el).some(kid => xml.attr(kid, 'key') === 'connections')) return;
+	const exits = xml.elements(lists[0]).filter(el => el.name === 'exit' || xml.attr(el, 'sceneMemberID') === 'exit' ||
+		xml.attr(el, 'placeholderIdentifier') === 'IBUnwindPlaceholder');
+	const exit = exits[0];
+	const id = exit && xml.attr(exit, 'id');
+	if (exit && (exits.length !== 1 || exit.name !== 'exit' || !direct(exit) || xml.attr(exit, 'sceneMemberID') !== 'exit' ||
+		!validId(id) || duplicates.has(id) || doc.objects.get(id)?.el !== exit)) return;
+	return { objects: lists[0], id, actions: unwindActions };
 }
 
 const RELATIONSHIPS = {
@@ -296,7 +326,7 @@ function passthroughFields(doc, c, anchors, target) {
 }
 
 function validateText(c, field, value) {
-	const { validClass, validIdent, validSelector } = require('./codeconn');
+	const { validClass, validIdent, validSelector, validUnwindAction } = require('./codeconn');
 	if (field === 'identifier' && (value.length > 256 || (value && !value.trim()) || /[\x00-\x1f\ud800-\udfff\ufffe\uffff]/u.test(value))) {
 		throw new Error('Use a segue identifier of up to 256 printable characters.');
 	}
@@ -305,7 +335,7 @@ function validateText(c, field, value) {
 	if (field === CREATOR && value && (!validSelector(value) || !value.endsWith(':') || value.split(':').length > 4)) {
 		throw new Error('Enter a creator selector with one to three arguments, starting with the coder.');
 	}
-	if (field === 'unwindAction' && (!validSelector(value) || value.split(':').length !== 2)) throw new Error('Enter an unwind selector with one argument.');
+	if (field === 'unwindAction' && !validUnwindAction(value)) throw new Error('Enter an unwind selector with one argument.');
 	if (field === 'customClass') {
 		if (!value && c.segueKind === 'custom') throw new Error('A custom segue requires a class.');
 		if (value && !validClass(value)) throw new Error('Enter a valid class name.');
@@ -408,4 +438,4 @@ function setConnection(doc, id, field, value) {
 	return edits;
 }
 
-module.exports = { pasteTargetField, editPasteTarget, relationships, isRelationship, connectionFields, setConnection, popoverAnchor, actionEvents };
+module.exports = { unwindContext, pasteTargetField, editPasteTarget, relationships, isRelationship, connectionFields, setConnection, popoverAnchor, actionEvents };

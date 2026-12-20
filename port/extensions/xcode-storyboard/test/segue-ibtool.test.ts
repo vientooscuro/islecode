@@ -1,6 +1,9 @@
 import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { addSegue } from '../lib/codeconn';
+import { newStoryboard } from '../lib/templates';
+import { addObject, addScene } from '../lib/structure';
 import { setConnection } from '../lib/connection-fields';
 import { capture } from '../lib/exec';
 import { readReport } from '../lib/ibtool';
@@ -34,6 +37,32 @@ async function reopen(name: string, doc, fields: Record<string, string[]>) {
 	expect(exported.code, exported.stdout + exported.stderr).toBe(0);
 	return { values: parsePlist(exported.stdout)['com.apple.ibtool.document.export'], saved: openDocument(readFileSync(written, 'utf8')) };
 }
+
+test.skipIf(!hasIbtool)('ibtool retains a newly created Exit shared by a button and controller, and a custom segue', async () => {
+	let doc = openDocument(newStoryboard());
+	const next = edits => { doc = openDocument(applyEdits(doc.text, edits)); };
+	const home = doc.initialViewController!;
+	const detail = addScene(doc, 'viewController');
+	next(detail.edits);
+	const button = addObject(doc, detail.id, 'button');
+	next(button.edits);
+	for (const [from, identifier] of [[button.id, 'save'], [detail.id, 'cancel']]) {
+		next(addSegue(doc, { from, kind: 'unwind', unwindAction: 'finish:', identifier }));
+	}
+	next(addSegue(doc, { kind: 'custom', from: home, to: detail.id, customClass: 'Slide', customModule: 'Demo', identifier: 'open' }));
+	const { saved } = await reopen('Created', doc, { IBCocoaTouchStoryboardUnwindSegue: ['unwindAction'] });
+	const targets = saved.objects.get(detail.id).scene.objects.filter(item => item.tag === 'exit');
+	expect(targets).toHaveLength(1);
+	for (const id of [button.id, detail.id]) {
+		const link = saved.objects.get(id).connections.find(c => c.segueKind === 'unwind');
+		expect(link.destination).toBe(targets[0].id);
+		expect(attr(link.el, 'unwindAction')).toBe('finish:');
+	}
+	const custom = saved.objects.get(home).connections.find(c => c.identifier === 'open');
+	expect(custom.segueKind).toBe('custom');
+	expect(attr(custom.el, 'customClass')).toBe('Slide');
+	expect(attr(custom.el, 'customModule')).toBe('Demo');
+}, 30000);
 
 test.skipIf(!hasIbtool)('ibtool reopens action and child creators, unwind, and the custom Commit behind an inherited Preview', async () => {
 	const connection = `<segue destination="Ext-00-abc" kind="unwind" unwindAction="done:" identifier="return" id="${unwind}"/>`;
