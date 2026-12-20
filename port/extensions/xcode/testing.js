@@ -145,7 +145,7 @@ function createController(env) {
 		return bundleFolder;
 	}
 
-	async function run(request, token, withCoverage) {
+	async function run(request, token, withCoverage, debugging = false) {
 		const testRun = controller.createTestRun(request);
 		const controllerAbort = new AbortController();
 		env.running.add(controllerAbort);
@@ -156,6 +156,7 @@ function createController(env) {
 		const collect = item => (item.children.size === 0 ? leaves.push(item) : item.children.forEach(collect));
 		(request.include ?? [...controller.items].map(([, item]) => item)).filter(item => !excluded.has(item.id)).forEach(collect);
 		leaves.forEach(item => testRun.enqueued(item));
+		let debugSession;
 		try {
 			if (!(await ui.requireTrust())) {
 				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The workspace is not trusted.')));
@@ -176,7 +177,11 @@ function createController(env) {
 				throw new Error(invalid);
 			}
 			const environment = diagnostics.prefixed(diagnostics.launchEnvironment(scheme), 'TEST_RUNNER_');
-			const args = diagnostics.withFlags(tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), diagnostics.buildFlags(scheme));
+			let args = diagnostics.withFlags(tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), diagnostics.buildFlags(scheme));
+			if (debugging) {
+				debugSession = await require('./test-debug').prepare({ env, runner, selection, testPlan, args, signal: controllerAbort.signal, output: line => testRun.appendOutput(`${line}\r\n`) });
+				args = debugSession.args;
+			}
 			// xcodebuild refuses to write over the result bundle of the attempt before.
 			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
 			const finished = await ui.waitForBuilds(env, options => exec.run(ui.tool('xcodebuild'), args, options), {
@@ -201,6 +206,7 @@ function createController(env) {
 		} catch (error) {
 			leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
 		} finally {
+			await debugSession?.stop();
 			env.running.delete(controllerAbort);
 			testRun.end();
 		}
@@ -258,6 +264,7 @@ function createController(env) {
 	controller.resolveHandler = item => (item ? undefined : discover({ ask: false, build: false }));
 	controller.refreshHandler = () => discover({ ask: true, build: true });
 	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => run(request, token, false), true);
+	controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (request, token) => run(request, token, false, true), false);
 	const coverageProfile = controller.createRunProfile('Coverage', vscode.TestRunProfileKind.Coverage, (request, token) => run(request, token, true), false);
 	coverageProfile.loadDetailedCoverage = async (_testRun, fileCoverage, token) => {
 		const source = reportPaths.get(fileCoverage);
