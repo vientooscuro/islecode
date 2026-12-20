@@ -526,7 +526,7 @@
 	}
 
 	function fieldControl(field, id) {
-		const base = { id: `f-${field.id}`, 'aria-label': field.label };
+		const base = { id: `f-${field.id}`, 'aria-label': field.label, disabled: field.disabled, title: field.reason };
 		switch (field.multiline ? 'text' : field.type) {
 			case 'bool': {
 				const input = h('input', { ...base, type: 'checkbox', onchange: () => send({ ...editFor(field, id), value: input.checked }) });
@@ -612,6 +612,7 @@
 				disabled: field.value >= field.max, onclick: () => send({ ...editFor(field, id), value: Number(element.value) + 1 }) }));
 		}
 		const row = h('div', { class: `field ${field.multiline ? 'text' : field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
+		if (field.reason) row.append(h('span', { class: 'hint', text: field.reason }));
 		row.dataset.field = field.id;
 		return row;
 	}
@@ -775,7 +776,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
@@ -804,7 +805,7 @@
 
 	const folded = new Set();
 	let currentPanel, currentRevision;
-	function renderInspector(force) {
+	function renderInspector(force, reset) {
 		canvas?.highlightConstraint();
 		const data = state.inspect;
 		if (!data || data.id !== state.selected) {
@@ -887,7 +888,8 @@
 		if (active && !state.focus && !state.addFocus) {
 			const next = active.classList.contains('property-search') ? search : active.id && document.getElementById(active.id);
 			if (next && next.tagName === active.tagName && (sameRevision || next === search || canKeepDraft(previous, fieldSetters.get(focusedId)?.field, data.revision))) {
-				if (next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
+				const rejected = reset === true || (reset && reset === focusedId);
+				if ((!rejected || next === search) && next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
 					next.value = active.value;
 					if (active.selectionStart !== null) next.setSelectionRange(active.selectionStart, active.selectionEnd);
 				}
@@ -977,7 +979,7 @@
 					canvas?.refreshLibrary();
 					if (message.data?.generic && state.tab === 'attributes' && !state.manualTab) state.tab = 'identity';
 					if (!message.data) state.selected = undefined;
-					renderInspector();
+					renderInspector(Boolean(message.reset), message.reset);
 				}
 				break;
 			case 'issues': {

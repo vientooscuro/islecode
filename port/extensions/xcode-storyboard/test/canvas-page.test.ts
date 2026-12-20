@@ -383,12 +383,20 @@ window.addEventListener('load', () => setTimeout(() => {
 	field(saved, 'text').value = 'New draft';
 	window.dispatchEvent(new MessageEvent('message', { data: { type: 'inspect', id: saved.id, data: saved } }));
 	lines.dispatchEvent(new Event('change'));
-	document.title = JSON.stringify([current, window.__sent.filter(message => message.type === 'setField')]);
+	const reset = field => window.dispatchEvent(new MessageEvent('message', { data: { type: 'inspect', id: saved.id, data: saved, reset: field } }));
+	reset('text');
+	const draft = document.getElementById('f-numberOfLines').value;
+	reset('numberOfLines');
+	const restored = document.getElementById('f-numberOfLines').value;
+	document.title = JSON.stringify([current, window.__sent.filter(message => message.type === 'setField'), draft, restored, String(field(saved, 'numberOfLines').value ?? '')]);
 }, 700));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1340,890', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		const [current, commands] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		const [current, commands, draft, restored, expected] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
 		expect(current).toBe('Updated on disk');
+		expect(draft).toBe('27');
+		expect(restored).toBe(expected);
+		expect(restored).not.toBe('27');
 		expect(commands).toEqual([
 			{ type: 'setField', id: 'Ttl-lb-001', revision: 11, field: 'textColor', value: {kind: 'rgb', r: 0.3, g: 0, b: 0.2345678912345, a: 0.45} },
 			{ type: 'setField', id: 'Ttl-lb-001', revision: 12, field: 'text', value: 'New draft' },

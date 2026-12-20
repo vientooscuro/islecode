@@ -113,6 +113,20 @@ test('a bad message, a gone object and a rejected edit report an error and write
 	expect(text()).toBe(fixture);
 });
 
+test('a refused edit refreshes the selected field even when the document version did not change', async () => {
+	const { session, posted, reject, text } = setup();
+	const id = 'Ttl-lb-001';
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id });
+	const original = posted.at(-1).data;
+	await session.onMessage({ type: 'setField', id, field: 'alpha', value: 5 });
+	expect(posted.at(-1)).toEqual({ type: 'inspect', id, data: original, reset: 'alpha' });
+	reject();
+	await session.onMessage({ type: 'setField', id, field: 'text', value: 'Invalid' });
+	expect(posted.at(-1)).toEqual({ type: 'inspect', id, data: original, reset: 'text' });
+	expect(text()).toBe(fixture);
+});
+
 test('reveal passes the element range to the host', async () => {
 	const { session, reveals } = setup();
 	await session.onMessage({ type: 'ready' });

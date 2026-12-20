@@ -86,7 +86,7 @@ function createSession(host) {
 
 	const classes = new Map();
 	let loading;
-	function sendInspect() {
+	function sendInspect(reset) {
 		const data = selected && doc ? inspect(doc, selected, selectedConnection, selectedConstraint, selectedBar) ?? null : null;
 		const name = data?.canHaveRuntime && !doc.launchScreen && attr(doc.objects.get(selected).el, 'customClass');
 		if (data) data.revision = version;
@@ -113,7 +113,7 @@ function createSession(host) {
 				void host.inspectables(name, request.abort.signal).then(done, () => done([]));
 			}
 		}
-		host.post({ type: 'inspect', id: selected, data });
+		host.post({ type: 'inspect', id: selected, data, ...(reset ? { reset } : {}) });
 	}
 
 	function refreshClasses() {
@@ -188,8 +188,7 @@ function createSession(host) {
 			return;
 		}
 		if (!(await host.applyEdits(edits, version))) {
-			host.showError('The file changed while it was edited. Try again.');
-			return false;
+			throw new Error('The file changed while it was edited. Try again.');
 		}
 		return true;
 	}
@@ -257,8 +256,7 @@ function createSession(host) {
 		const { owner, spec: element } = codeconn.connectionElement(doc, m.kind, { source: m.source, controller: m.controller, name: m.name, event: m.event, collection: m.collection });
 		const docEdits = codeconn.addConnectionEdits(doc, owner, element);
 		if (!(await host.applyAll(docEdits, code, version, found.files))) {
-			host.showError('The file changed while it was edited. Try again.');
-			return false;
+			throw new Error('The file changed while it was edited. Try again.');
 		}
 		return true;
 	}
@@ -364,16 +362,13 @@ function createSession(host) {
 			host.openText();
 			return;
 		}
-		if (version !== host.getVersion()) {
-			parse();
-		}
+		documentChanged();
 		if (!doc) {
 			host.showError(`The file is not valid and was left as it is: ${error}`);
 			return;
 		}
 		try {
 			if (message.revision !== undefined && message.revision !== version) {
-				sendInspect();
 				throw new Error('The attributes have changed. Review the current values and try again.');
 			}
 			if (message.type === 'select') {
@@ -430,6 +425,10 @@ function createSession(host) {
 				await apply(operations[message.type](message));
 			}
 		} catch (caught) {
+			if (!disposed && selected && Object.hasOwn(operations, message.type)) {
+				documentChanged();
+				if (doc) sendInspect(message.type === 'setField' && message.id === selected ? message.field : true);
+			}
 			host.showError(caught.message);
 		}
 	}

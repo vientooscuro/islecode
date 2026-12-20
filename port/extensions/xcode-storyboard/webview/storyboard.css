@@ -84,6 +84,7 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #inspector [role="tablist"] { width: 100%; flex: none; }
 #inspector [role="tab"] { font-size: 11px; flex: 1 0 auto; padding: 3px 4px; }
 .traits select { width: 100%; }
+.field > .hint { grid-column: 1 / -1; margin: 0 0 4px; }
 .field.overridden > label { color: var(--vscode-textLink-foreground, var(--accent)); font-weight: 600; }
 .field.overridden .reset { grid-column: 2; justify-self: start; font-size: var(--small); min-height: 20px; padding: 0 4px; }
 #inspector-panel { overflow: auto; padding: 3px 2px 16px; min-height: 0; scrollbar-width: thin; }
