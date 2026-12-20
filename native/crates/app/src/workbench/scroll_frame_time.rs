@@ -497,7 +497,8 @@ fn swift_editor(styled: bool) {
 
     let mut fixture = fixture(if styled { "swift-styled" } else { "swift-plain" }, "{}");
     let file = fixture.dir.join("folder/Large.swift");
-    let text: String = (0..20_000).map(|line| format!("let sample{line:05} = RGBColor(red: {line}, green: 128, blue: 32)\\n")).collect();
+    let text: String = (0..20_000).map(|line| format!("let sample{line:05} = RGBColor(red: {line}, green: 128, blue: 32)\n")).collect();
+    assert_eq!(text.lines().count(), 20_000);
     std::fs::write(&file, text).unwrap();
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
