@@ -21,15 +21,16 @@ pub(super) struct Key {
 
 #[derive(Default)]
 pub(in crate::workbench::debug_console) struct Trees {
-    pub entries: HashMap<u64, Tree>,
+    pub(super) entries: HashMap<u64, Tree>,
     pub folded: std::collections::HashSet<u64>,
-    pub focus: Option<Key>,
+    pub(super) focus: Option<Key>,
     pub reveal: std::cell::Cell<bool>,
 }
 
 pub(super) struct Tree {
     pub nodes: Vec<Node>,
     pub raw: bool,
+    pub has_output: bool,
 }
 
 #[derive(Default)]
@@ -86,13 +87,13 @@ impl Tree {
                     format!("{} = {}", snapshot.name, snapshot.summary)
                 };
             }
-            return Some(Self { nodes: vec![Node { value: root, state: Children::Fetch, ..Default::default() }], raw: false });
+            return Some(Self { nodes: vec![Node { value: root, state: Children::Fetch, ..Default::default() }], raw: false, has_output: !value.value.trim().is_empty() });
         }
         if value.value.len() > snapshot::MAX_BYTES {
             return None;
         }
         let snapshot = snapshot::parse(&super::super::strip_ansi(&value.value))?;
-        let mut tree = Tree { nodes: Vec::new(), raw: false };
+        let mut tree = Tree { nodes: Vec::new(), raw: false, has_output: true };
         tree.add_snapshot(snapshot, None, expression);
         tree.nodes[0].open = tree.nodes[0].children.len() <= 16;
         Some(tree)
@@ -209,7 +210,10 @@ impl Tree {
 /// implicit Watch expressions or guessed child evaluations.
 pub(super) fn expression_path(input: &str) -> Option<&str> {
     let input = input.trim();
-    let path = ["p ", "po ", "v ", "frame variable ", "expr -- ", "expression -- "]
+    if super::syntax::command(input) {
+        return None;
+    }
+    let path = ["p ", "po ", "p\n", "po\n", "v ", "frame variable ", "expr -- ", "expression -- "]
         .into_iter().find_map(|prefix| input.strip_prefix(prefix)).unwrap_or(input).trim();
     (path.len() <= 512 && !path.is_empty() && path.split('.').all(|part| {
         let mut chunks = part.split('[');
@@ -258,9 +262,11 @@ mod tests {
         view.nodes[0].open = false;
         assert_eq!(view.visible(), [(0, 0)]);
         assert_eq!(view.request(0, true), None);
-        for input in ["po fetchObject()", "expr -- obj.next()", "p a; p b", "p ++i", "p obj[func()]"] {
+        for input in ["bt", "v", "frame", "po fetchObject()", "expr -- obj.next()", "p a; p b", "p ++i", "p obj[func()]"] {
             assert_eq!(expression_path(input), None);
         }
+        assert_eq!(expression_path("po bt"), Some("bt"));
+        assert_eq!(expression_path("p\nbt"), Some("bt"));
         assert_eq!(expression_path("expr -- self.items[0].child"), Some("self.items[0].child"));
     }
 

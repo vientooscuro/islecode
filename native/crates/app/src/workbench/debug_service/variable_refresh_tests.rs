@@ -241,3 +241,19 @@ fn an_inactive_console_cannot_evaluate_or_copy_through_the_focused_session(cx: &
     assert_eq!(calls[0].args[0], 1);
     assert_eq!(calls[0].args[1]["arguments"], json!({ "expression": "child", "frameId": 9, "context": "repl" }));
 }
+
+#[gpui::test]
+fn empty_or_unrecognized_invalidation_and_process_exit_expire_repl_objects(cx: &mut TestAppContext) {
+    let (wb, cx, _host) = stopped_session(cx, json!({}));
+    wb.update_in(cx, |wb, window, cx| {
+        for event in [
+            json!({"event":"invalidated","body":{"areas":[]}}),
+            json!({"event":"invalidated","body":{"areas":["adapterSpecificArea"]}}),
+            json!({"event":"exited","body":{"exitCode":0}}),
+        ] {
+            let last = session::next_repl_id();
+            wb.accept_adapter_event("s", &event, window, cx);
+            assert!(wb.debug.session("s").unwrap().repl_references_from > last);
+        }
+    });
+}

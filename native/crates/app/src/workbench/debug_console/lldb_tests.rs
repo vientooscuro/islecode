@@ -134,6 +134,11 @@ fn lldb_output_reference_can_be_cleared_while_loading(cx: &mut TestAppContext) {
         cx.notify();
     });
     cx.run_until_parked();
+    wb.update_in(cx, |wb, window, cx| {
+        let args = wb.lldb_row(0, false).args();
+        drop(wb.execute_command("islecode.lldb.toggleRaw", args, window, cx));
+    });
+    cx.run_until_parked();
     click(cx, "lldb-toggle-0-0");
     let request = adapter_traffic(&receiver).0.remove(0);
     wb.update(cx, |wb, cx| {
@@ -143,4 +148,23 @@ fn lldb_output_reference_can_be_cleared_while_loading(cx: &mut TestAppContext) {
     answer(&wb, cx, &request, json!({"variables":[{"name":"stale","value":"0"}]}));
     assert!(cx.debug_bounds("lldb-node-0-1").is_none());
     assert_eq!(wb.read_with(cx, |wb, _| wb.repl_visible_content()), "new output\n");
+}
+
+#[gpui::test]
+fn lldb_lazy_evaluations_wait_for_expansion_and_do_not_survive_clear(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    let lazy = json!({"result":"","type":"Item","variablesReference":8,"presentationHint":{"lazy":true}});
+    wb.update_in(cx, |wb, window, cx| wb.evaluate_in_repl("item".into(), window, cx));
+    let request = adapter_traffic(&receiver).0.remove(0);
+    wb.update(cx, |wb, _| wb.clear_repl());
+    answer(&wb, cx, &request, lazy.clone());
+    assert!(adapter_traffic(&receiver).0.is_empty());
+    wb.update_in(cx, |wb, window, cx| wb.evaluate_in_repl("other".into(), window, cx));
+    let request = adapter_traffic(&receiver).0.remove(0);
+    answer(&wb, cx, &request, lazy);
+    assert!(adapter_traffic(&receiver).0.is_empty());
+    click(cx, "lldb-toggle-0-0");
+    let requests = adapter_traffic(&receiver).0;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["arguments"]["variablesReference"], 8);
 }

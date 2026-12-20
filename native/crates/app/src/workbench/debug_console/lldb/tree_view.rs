@@ -1,7 +1,7 @@
 //! REPL rows share the console selection and the adapter's original Copy All text.
 //! Find temporarily displays the raw reply, including text hidden by collapsed nodes.
 
-use gpui::{Bounds, ClickEvent, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Role, SharedString, StyledText, Window, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, Role, SharedString, StyledText, div, prelude::*, px};
 use super::inspector::{COPY_VALUE, FOLD, INSERT, MODE, Row};
 use super::tree::{Children, Node, Tree};
 use super::{HoverContent, HoverOptions, REPL_TEXTS, View, Workbench, syntax};
@@ -24,7 +24,7 @@ impl Workbench {
         } else if row.key().node == 0 && !self.debug_console.find.open {
             match tree {
                 Some(tree) if tree.raw => Some((MODE, "list-tree", "Show Tree")),
-                Some(_) => Some((MODE, "code", "Show Raw Output")),
+                Some(tree) if tree.has_output => Some((MODE, "code", "Show Raw Output")),
                 None if row.multiline(self) => Some((FOLD, "fold", "Collapse or Expand Output")),
                 _ => None,
             }

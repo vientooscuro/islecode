@@ -532,7 +532,8 @@ impl Workbench {
             cx.notify();
             return;
         };
-        if self.debug.focused_session().is_some_and(|session| self.lldb_session(session)) {
+        let inspector = self.debug.focused_session().is_some_and(|session| self.lldb_session(session));
+        if inspector {
             self.scrollable_handle("repl-tree").scroll_to_bottom();
         }
         let index = self.debug.repl.len();
@@ -548,7 +549,8 @@ impl Workbench {
                 Err(_) => return,
             };
             // debugModel.ts `evaluateExpression` without `keepLazyVars`.
-            if result.is_lazy() && super::debug_service::current_variables(&this, cx, revision) {
+            // The LLDB tree dereferences lazy variables on expansion, while its pause is still current.
+            if !inspector && result.is_lazy() && super::debug_service::current_variables(&this, cx, revision) {
                 super::debug_service::evaluate_lazy(&this, cx, &session_id, &mut result).await;
             }
             let _ = this.update_in(cx, |workbench, window, cx| {

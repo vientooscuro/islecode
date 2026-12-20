@@ -579,6 +579,10 @@ impl Workbench {
             && let Some(session) = self.debug.session_mut(session_id)
         {
             session.symbolic.revision += 1;
+            // An invalidation without known areas invalidates all objects. Exit may precede termination.
+            if matches!(event["event"].as_str(), Some("invalidated" | "terminated" | "exited")) {
+                session.repl_references_from = session::next_repl_id();
+            }
         }
         match event["event"].as_str().unwrap_or_default() {
             // An `initialized` event in the same batch as the initialize response waits for the launch request, which
@@ -626,11 +630,6 @@ impl Workbench {
                 cx.notify();
             }
             "invalidated" => {
-                if let Some(session) = self.debug.session_mut(session_id)
-                    && body["areas"].as_array().is_none_or(|areas| areas.iter().any(|area| matches!(area.as_str(), Some("all" | "stacks" | "threads" | "variables"))))
-                {
-                    session.repl_references_from = session::next_repl_id();
-                }
                 let focus = &self.debug.focus;
                 if focus.session.as_deref() == Some(session_id)
                     && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))

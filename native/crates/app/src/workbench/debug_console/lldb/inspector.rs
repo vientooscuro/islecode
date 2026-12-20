@@ -57,7 +57,7 @@ impl Row {
         Some(self)
     }
 
-    pub fn key(self) -> Key {
+    pub(super) fn key(self) -> Key {
         Key { id: self.id, node: self.node.unwrap_or_default() }
     }
 
@@ -217,7 +217,7 @@ impl Workbench {
                 }
             }
             if !command && !self.debug_console.find.open {
-                if let Some(tree) = self.debug_console.trees.entries.get(&row.id) {
+                if let Some(tree) = self.debug_console.trees.entries.get(&row.id).filter(|tree| tree.has_output) {
                     item(MODE, if tree.raw { "Show Tree" } else { "Show Raw Output" });
                 } else if row.multiline(self) {
                     item(FOLD, if self.debug_console.trees.folded.contains(&row.id) { "Expand Output" } else { "Collapse Output" });
@@ -267,7 +267,7 @@ impl Workbench {
             MODE | FOLD if !self.debug_console.find.open => {
                 let multiline = row.multiline(self);
                 let trees = &mut self.debug_console.trees;
-                if command == MODE && let Some(tree) = trees.entries.get_mut(&row.id) {
+                if command == MODE && let Some(tree) = trees.entries.get_mut(&row.id).filter(|tree| tree.has_output) {
                     tree.raw = !tree.raw;
                 }
                 if command == FOLD && multiline && !trees.folded.remove(&row.id) {

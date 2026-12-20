@@ -32,7 +32,7 @@ pub(super) type Tokens = Vec<(Range<usize>, Kind)>;
 pub(super) const MAX_BYTES: usize = 8192;
 const MAX_TOKENS: usize = 384;
 
-fn command(word: &str) -> bool {
+pub(super) fn command(word: &str) -> bool {
     matches!(word,
         "p" | "po" | "v" | "e" | "expr" | "expression" | "print" | "parray" | "poarray" | "dwim-print"
         | "bt" | "btall" | "up" | "down" | "f" | "fr" | "frame" | "thread" | "t" | "thread-list"
