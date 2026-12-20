@@ -39,6 +39,7 @@ async function discover(env) {
 
 async function refresh(env) {
 	env.containers = await discover(env);
+	env.destinationChanged?.fire();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
 }
 
@@ -94,6 +95,7 @@ exports.activate = async context => {
 };
 
 function stopAll(env) {
+	env.destinationChanged?.dispose();
 	for (const controller of env.running) {
 		controller.abort();
 	}

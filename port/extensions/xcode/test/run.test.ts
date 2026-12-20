@@ -310,3 +310,55 @@ test('a Catalyst build and clean select the variant without handing it to SweetP
 	expect(calls.filter(c => c.args.includes('platform=macOS,variant=Mac Catalyst')).map(c => c.args.at(-1))).toEqual(['build', 'clean']);
 	expect(state.executed).toEqual([]);
 });
+
+test('the bundled destination item follows Catalyst, scheme changes and a return to a simulator', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(' { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		: previous(file, args, options);
+	const status = require('../../../tools/build/sweetpad-destination');
+	const api = require('../api').create(env);
+	const item = { text: '', command: '', dispose: mock(() => {}) };
+	let changed: any;
+	const listen = vscode.workspace.onDidChangeConfiguration;
+	vscode.workspace.onDidChangeConfiguration = ((fn: any) => {
+		changed = fn;
+		return { dispose() { changed = undefined; } };
+	}) as any;
+	try {
+		const bridge = status({ ...vscode, extensions: { getExtension: () => ({ activate: async () => api }) } }, item);
+		bridge.command = 'sweetpad.destinations.select';
+		bridge.text = 'Phone Simulator';
+		await Promise.resolve();
+		expect(item.command).toBe('rscode.xcode.chooseDestination');
+		expect(item.text).toBe('Phone Simulator');
+		await commands.chooseDestination(env);
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		bridge.text = 'Reloaded Simulator';
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		const update = () => changed({ affectsConfiguration: (key: string) => key === 'sweetpad.build' });
+		state.config['sweetpad.build.scheme'] = 'Other';
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.scheme'] = 'Probe';
+		update();
+		expect(item.text).toBe('$(device-desktop) Mac Catalyst');
+		state.config['sweetpad.build.destination'] = { id: 'second', type: 'iOSSimulator' };
+		update();
+		expect(item.text).toBe('Reloaded Simulator');
+		state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
+		update();
+		expect(item.text).toBe('$(device-desktop) My Mac');
+		bridge.dispose();
+		expect(changed).toBeUndefined();
+		expect(item.dispose).toHaveBeenCalledTimes(1);
+	} finally {
+		vscode.workspace.onDidChangeConfiguration = listen;
+	}
+});
+
+test('the original destination item survives when the Xcode extension is unavailable', () => {
+	const status = require('../../../tools/build/sweetpad-destination');
+	const original = {};
+	expect(status(vscode, original)).toBe(original);
+});

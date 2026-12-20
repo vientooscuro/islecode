@@ -112,6 +112,7 @@ async function rememberMac(env, scheme, destination) {
 	const state = env.context.workspaceState;
 	const { destination: previous } = settingsSelection();
 	await state.update(KEY('macDestination'), destination && { scheme, destination, previous: previous?.id, previousType: previous?.type });
+	env.destinationChanged?.fire();
 }
 
 async function selectDestination(env, delegate) {

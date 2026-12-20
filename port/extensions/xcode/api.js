@@ -4,6 +4,19 @@
 // the Xcode output channel). Methods are bound to one activation; nothing here runs on its own.
 exports.create = env => ({
 	version: 1,
+	/** Share only the effective Mac selection with the bundled SweetPad status item. */
+	observeDestination(listener) {
+		if (!env.container) return;
+		const vscode = require('vscode');
+		const update = () => listener(env.container ? { mac: require('./ui').selectedMac(env)?.type } : undefined);
+		env.destinationChanged ??= new vscode.EventEmitter();
+		const selection = env.destinationChanged.event(update);
+		const settings = vscode.workspace.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration('sweetpad.build')) update();
+		});
+		update();
+		return { dispose() { settings.dispose(); selection.dispose(); } };
+	},
 	/** Resolves true when the workspace is trusted (asks otherwise). */
 	requireTrust: () => require('./ui').requireTrust(),
 	/**
