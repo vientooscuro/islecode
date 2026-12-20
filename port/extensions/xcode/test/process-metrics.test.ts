@@ -1,0 +1,100 @@
+import { expect, test } from 'bun:test';
+import { spawn } from 'node:child_process';
+const { startMetrics, counters, sample, NetworkRates } = require('../lib/process-metrics');
+
+test('rates use the elapsed time and count 100% for each fully occupied logical CPU', () => {
+	const first = counters('1000000 20000 100 1000 250 4 200 0 3 1000 90 20 0 40');
+	const second = counters('3000000 3020000 150 1000 275 4 700 600 8 4001000 100 25 5 100');
+	expect(sample(undefined, first)).toMatchObject({
+		cpuPercent: null, systemCpuPercent: null, diskReadBps: null, diskWriteBps: null, wakeupsPerSec: null,
+		footprintBytes: 100, otherMemoryBytes: 650, totalMemoryBytes: 1000, freeMemoryBytes: 250, logicalCores: 4,
+		powerMilliwatts: null, energyImpact: null, networkInBps: null, networkOutBps: null,
+	});
+	expect(sample(first, second)).toMatchObject({
+		cpuPercent: 150, systemCpuPercent: 25, diskReadBps: 250, diskWriteBps: 300, wakeupsPerSec: 2.5,
+		powerMilliwatts: 2, energyImpact: null, otherMemoryBytes: 575,
+	});
+});
+
+test('missing and reset counters stay unavailable and host CPU ticks can wrap', () => {
+	const first = counters('1000000 100 123 1000 500 4 500 100 20 0 4294967294 0 0 4');
+	const second = counters('2000000 100 123 1000 -1 4 499 100 20 0 2 0 0 8');
+	expect(sample(first, second)).toMatchObject({
+		cpuPercent: 0, systemCpuPercent: 50, otherMemoryBytes: null, freeMemoryBytes: null,
+		diskReadBps: null, diskWriteBps: 0, wakeupsPerSec: 0, powerMilliwatts: null,
+	});
+	expect(sample(second, second).cpuPercent).toBeNull();
+	expect(counters('1000000 100 -1')).toBeUndefined();
+	expect(counters('1000000 100 NaN 1000 -1 4 499 100 20 0 2 0 0 8')).toBeUndefined();
+});
+
+test('network samples use only the requested PID and expire when there is no more data', () => {
+	const rates = new NetworkRates(42);
+	rates.push('time,,bytes_in,bytes_out,', 0);
+	rates.push('09:00:00.000001,Demo.42,500,100,', 0);
+	expect(rates.values(1)).toMatchObject({ networkInBps: null, networkOutBps: null });
+	rates.push('09:00:00.500001,Other.142,800,200,', 500);
+	rates.push('09:00:01.000001,Demo.42,1500,200,', 1000);
+	expect(rates.values(1500)).toEqual({ networkInBps: 1000, networkOutBps: 100 });
+	expect(rates.values(4500)).toMatchObject({ networkInBps: null, networkOutBps: null });
+	rates.push('09:00:05.000001,Demo.42,40,50,', 5000);
+	expect(rates.values(5001)).toMatchObject({ networkInBps: null, networkOutBps: null });
+});
+
+test('remote and invalid PIDs cannot start a local monitor', async () => {
+	for (const spec of [{ pid: 0 }, { pid: -1 }, { pid: 1 }, { pid: '42' }, { pid: 2.5 }, { pid: 42, remote: true }]) {
+		const failure = Promise.withResolvers<Error>();
+		const disposable = startMetrics({ ...spec, onSample: failure.reject, onError: failure.resolve });
+		expect(await failure.promise).toBeInstanceOf(Error);
+		disposable.dispose();
+		disposable.dispose();
+	}
+});
+
+test('a missing helper reports one error and never starts network collection', async () => {
+	const failure = Promise.withResolvers<Error>();
+	let count = 0;
+	const disposable = startMetrics({
+		pid: process.pid, helperPath: import.meta.dir + '/missing-metrics-helper',
+		onSample: failure.reject, onExit: failure.reject,
+		onError: (error: Error) => { count++; failure.resolve(error); },
+	});
+	expect(await failure.promise).toBeInstanceOf(Error);
+	await Bun.sleep(5);
+	expect(count).toBe(1);
+	disposable.dispose();
+});
+
+const helperPath = process.env.RSCODE_TEST_METRICS_HELPER;
+test.skipIf(!helperPath || process.platform !== 'darwin')('the macOS sampler follows only its child fixture through run, pause and exit', async () => {
+	const child = spawn(process.execPath, ['-e', 'setInterval(() => { const end = performance.now() + 30; while (performance.now() < end) {} }, 100)'], { stdio: 'ignore' });
+	const finished = Promise.withResolvers<void>();
+	const samples: any[] = [];
+	const monitor = startMetrics({
+		pid: child.pid, helperPath, onError: finished.reject, onExit: finished.resolve,
+		onSample: (value: any) => {
+			samples.push(value);
+			if (samples.length === 2) child.kill('SIGSTOP');
+			if (samples.length === 4) {
+				child.kill('SIGCONT');
+				child.kill('SIGTERM');
+			}
+		},
+	});
+	try {
+		await finished.promise;
+		expect(samples.length).toBeGreaterThanOrEqual(4);
+		expect(samples[0].cpuPercent).toBeNull();
+		expect(samples[1].cpuPercent).toBeGreaterThan(1);
+		expect(samples[1].cpuPercent).toBeLessThan(110);
+		expect(samples[1].systemCpuPercent).toBeWithin(0, 101);
+		expect(samples[1].footprintBytes).toBeGreaterThan(0);
+		expect(samples[1].logicalCores).toBeGreaterThan(0);
+		expect(samples[1].totalMemoryBytes).toBeGreaterThan(samples[1].freeMemoryBytes);
+		expect(samples[3].cpuPercent).toBeLessThan(2);
+		expect(samples[3].footprintBytes).toBeGreaterThan(0);
+	} finally {
+		monitor.dispose();
+		child.kill('SIGKILL');
+	}
+}, 10000);
