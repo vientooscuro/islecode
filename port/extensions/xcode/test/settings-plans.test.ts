@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -60,6 +60,36 @@ test('package requirements: flags, and what is refused', async () => {
 });
 
 describe.skipIf(!CLI)('with the real sweetpad CLI on a copy of the fixture', () => {
+	test('Mac Catalyst writes only to the chosen app, keeps iOS families and restores inheritance', async () => {
+		const w = workCopy({ plain: true });
+		try {
+			const model = w.model();
+			const app = model.targets.find((t: any) => t.name === 'GroupsApp');
+			const settings = () => w.model().configurations(app.id).map((c: any) => c.settings);
+			const original = settings();
+			const set = (id: string, value: string) => w.apply((ctx: any) =>
+				plans.setField(ctx, app, fields.readFields(w.model(), app, {}).find((f: any) => f.id === id), value));
+			const key = 'TARGETED_DEVICE_FAMILY[sdk=macosx*]';
+			await set('macCatalyst', 'YES');
+			expect(settings()).toEqual(original.map((s: any) => ({ ...s, SUPPORTS_MACCATALYST: 'YES' })));
+			await set('macCatalystInterface', '6');
+			expect(settings()).toEqual(original.map((s: any) => ({ ...s, SUPPORTS_MACCATALYST: 'YES', [key]: '6' })));
+			for (const id of [model.rootId, ...model.targets.map((t: any) => t.id)].filter(id => id !== app.id)) {
+				expect(w.model().configurations(id)).toEqual(model.configurations(id));
+			}
+			await set('macCatalyst', 'NO');
+			expect(settings().map((s: any) => s[key])).toEqual(['6', '6']);
+			await w.editor.undo();
+			await set('macCatalystInterface', '2');
+			expect(settings().map((s: any) => s[key])).toEqual(['2', '2']);
+			await set('macCatalystInterface', '');
+			await set('macCatalyst', '');
+			expect(settings()).toEqual(original);
+		} finally {
+			rmSync(w.dir, { recursive: true, force: true });
+		}
+	});
+
 	test('set the common fields, read them back, and the project still loads', async () => {
 		const w = workCopy();
 		const target = () => w.model().targets.find((t: any) => t.name === 'GroupsApp');

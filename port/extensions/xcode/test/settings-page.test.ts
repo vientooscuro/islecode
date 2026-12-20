@@ -20,13 +20,70 @@ const acquireVsCodeApi = () => ({ postMessage: message => sent.push(message), se
 ${script}
 ${scenario}
 </script>`);
-		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--dump-dom', pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000 });
+		const result = spawnSync(chrome, ['--headless=new', '--force-dark-mode', '--disable-background-networking', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--dump-dom', pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		return JSON.parse(/<body>([^<]+)<\/body>/.exec(result.stdout)?.[1] ?? 'null');
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }
+
+test.skipIf(!existsSync(chrome))('Mac Catalyst renders inherited and mixed values and submits only deliberate changes', () => {
+	const { load } = require('../lib/pbxproj');
+	const { readFields } = require('../lib/target-fields');
+	const model = load(readFileSync(join(import.meta.dir, 'fixtures/pbx/groups.pbxproj'), 'utf8'), '/w/GroupsApp.xcodeproj');
+	const app = model.targets.find((target: any) => target.name === 'GroupsApp');
+	const fields = () => readFields(model, app, {});
+	const initial = fields();
+	for (const config of model.configurations()) config.settings.SUPPORTS_MACCATALYST = 'YES';
+	const inherited = fields();
+	const configs = model.configurations(app.id);
+	for (const config of configs) config.settings.TARGETED_DEVICE_FAMILY = '1';
+	const phone = fields();
+	for (const config of configs) config.settings.TARGETED_DEVICE_FAMILY = '1,2';
+	configs[0].settings['TARGETED_DEVICE_FAMILY[sdk=macosx*]'] = '6';
+	const mixed = fields();
+	configs[1].settings['TARGETED_DEVICE_FAMILY[sdk=macosx*]'] = '$(UNKNOWN)';
+	const unresolved = fields();
+	configs[1].settings['TARGETED_DEVICE_FAMILY[arch=arm64]'] = '2';
+	expect(runPage(`
+const render = fields => window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state: {
+	target: { name: 'GroupsApp', productType: 'Application' }, configurations: ['Debug', 'Release'], teams: [], fields, resolvedLoaded: [],
+	settings: { Debug: [{ key: 'TARGETED_DEVICE_FAMILY', level: 'target', source: 'target', value: '1,2' }] }
+} } }));
+const control = id => document.querySelector('section[aria-label="Deployment"] #field-' + id);
+const choose = (id, value) => {
+	const input = control(id);
+	input.value = value;
+	input.dispatchEvent(new Event('change'));
+};
+render(${JSON.stringify(initial)});
+const hidden = !control('macCatalystInterface');
+choose('macCatalyst', 'YES');
+render(${JSON.stringify(inherited)});
+const label = control('macCatalyst').selectedOptions[0].textContent;
+const mode = control('macCatalystInterface').selectedOptions[0].textContent;
+control('macCatalystInterface').closest('.field').querySelector('.origin').click();
+const origin = document.activeElement.getAttribute('aria-label');
+document.querySelector('#tab-general').click();
+render(${JSON.stringify(phone)});
+const phone = control('macCatalystInterface').selectedOptions[0].textContent;
+const enabled = !control('macCatalystInterface').disabled;
+choose('macCatalystInterface', '6');
+render(${JSON.stringify(mixed)});
+const mixed = control('macCatalystInterface').selectedOptions[0].textContent;
+choose('macCatalystInterface', '');
+render(${JSON.stringify(unresolved)});
+const disabled = control('macCatalystInterface').disabled;
+render(${JSON.stringify(fields())});
+const conditional = control('macCatalystInterface').closest('.field').querySelector('.hint').textContent;
+document.body.textContent = JSON.stringify([hidden, label, mode, origin, phone, enabled, mixed, disabled, conditional, sent.slice(1)]);
+`)).toEqual([true, 'Inherited (On)', 'Inherited (Scale to Match iPad)', 'Value of TARGETED_DEVICE_FAMILY', 'Inherited (Device Family 1)', true, 'Mixed', true, expect.stringMatching(/Debug  Optimize for Mac.*Release  Unavailable/), [
+		{ type: 'setField', id: 'macCatalyst', value: 'YES' },
+		{ type: 'setField', id: 'macCatalystInterface', value: '6' },
+		{ type: 'setField', id: 'macCatalystInterface', value: '' },
+	]]);
+}, 25000);
 
 test.skipIf(!existsSync(chrome))('General and Capabilities render editable fields and retain existing values', () => {
 	expect(runPage(`

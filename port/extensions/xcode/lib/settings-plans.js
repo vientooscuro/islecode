@@ -32,7 +32,7 @@ async function unsetBuildSetting({ cli }, { target, configuration, key }) {
 
 /** Sets a common field in every configuration of the target; an empty value removes the target's own setting. */
 async function setField(ctx, target, field, value) {
-	const error = validateField(field.id, value);
+	const error = field.readOnly || validateField(field.id, value);
 	if (error) {
 		throw new Error(error);
 	}
