@@ -477,9 +477,14 @@ fn lldb_multiline_enter_submits_the_block_unless_a_suggestion_was_selected(cx: &
             { "label": "islet", "start": 18, "length": 2 }
         ])).unwrap();
         assert_eq!(args, json!({ "text": block, "line": 2, "column": 11 }));
+        assert!(cx.debug_bounds("lldb-enter-Run Block").is_some());
+        assert!(cx.debug_bounds("lldb-insert-Tab").is_some());
         if navigate {
             assert_eq!(labels(&wb, cx), ["island", "islet"]);
-            cx.simulate_keystrokes("down enter");
+            cx.simulate_keystrokes("down");
+            assert!(cx.debug_bounds("lldb-enter-Run Block").is_none());
+            assert!(cx.debug_bounds("lldb-insert-Tab / Enter").is_some());
+            cx.simulate_keystrokes("enter");
             wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "let a = 1\npo 🌊 + islet + 1"));
             assert!(requests(&host).is_empty());
         } else {
@@ -591,5 +596,16 @@ fn lldb_suggestion_survives_a_shorter_panel_before_tab(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("repl-suggest-row-7").is_some(), "Tab should accept a visible row");
     cx.simulate_keystrokes("tab");
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value.trim_end(), label));
+    assert!(requests(&host).is_empty());
+}
+
+#[gpui::test]
+fn lldb_footer_inserts_the_suggestion_without_running_the_draft(cx: &mut TestAppContext) {
+    let (wb, host, cx) = lldb_console(cx, json!({}));
+    type_text(&wb, cx, "po\nlet harborCount = 5\nprint(har");
+    cx.simulate_keystrokes("ctrl-space");
+    let insert = cx.debug_bounds("lldb-insert-Tab").expect("Tab inserts an item when Enter runs a block");
+    cx.simulate_click(insert.center(), gpui::Modifiers::none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po\nlet harborCount = 5\nprint(harborCount"));
     assert!(requests(&host).is_empty());
 }

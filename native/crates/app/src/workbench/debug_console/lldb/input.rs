@@ -11,7 +11,7 @@ use crate::contextkey::{Expr, KeyContext};
 use crate::debug::session::Session;
 use crate::keybindings::{Item, parse_keybinding, primary_keys};
 
-const NEW_LINE: &str = "islecode.lldb.insertLineBreak";
+pub(in crate::workbench::debug_console) const NEW_LINE: &str = "islecode.lldb.insertLineBreak";
 const FOCUS_RESULT: &str = "islecode.lldb.focusResult";
 const LINE: f32 = 19.;
 
@@ -24,7 +24,7 @@ pub(in crate::workbench) fn lldb_input_keys() -> Vec<Item> {
     ].into_iter().map(|(keys, command, when)| Item::new(parse_keybinding(&primary_keys(keys)), command, None, Expr::deserialize(when), true)).collect()
 }
 
-fn block_command(session: &Session, head: &str) -> bool {
+pub(in crate::workbench::debug_console) fn block_command(session: &Session, head: &str) -> bool {
     let escape = session.configuration["commandEscapePrefix"].as_str().unwrap_or("`");
     let head = head.trim();
     matches!(head.strip_prefix(escape).unwrap_or(head).trim_start(), "po" | "p" | "expr" | "expression")

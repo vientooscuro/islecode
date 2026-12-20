@@ -20,6 +20,7 @@ mod tree;
 mod tree_view;
 
 pub(in crate::workbench) use input::lldb_input_keys;
+pub(super) use input::{NEW_LINE, block_command};
 pub(super) use inspector::Row;
 pub(super) use syntax::block_names;
 pub(super) use tree::Trees;

@@ -708,6 +708,18 @@ impl Resolver {
         &self.keybindings
     }
 
+    fn active_binding(&self, context: &dyn Context, candidates: &[usize]) -> Option<usize> {
+        candidates.iter().rev().copied().find(|&index| self.keybindings[index].when.as_ref().is_none_or(|when| when.evaluate(context)))
+    }
+
+    /// Hint a single keystroke in the current context without allocating a dispatch log.
+    /// A winning chord prefix or unbinding hides the lower-priority shortcut.
+    pub(crate) fn single_key_command(&self, context: &dyn Context, keypress: Chord) -> Option<&str> {
+        let index = self.active_binding(context, self.map.get(&keypress.dispatch()?)?)?;
+        let command = self.keybindings[index].command.as_str();
+        (self.dispatch[index].len() == 1 && !command.is_empty()).then_some(command)
+    }
+
     /// Keybindings of a command, the one that wins first.
     pub fn lookup_keybindings(&self, command: &str) -> Vec<&Item> {
         self.lookup.get(command).map(|entries| entries.iter().rev().map(|&index| &self.keybindings[index]).collect()).unwrap_or_default()
@@ -778,7 +790,7 @@ impl Resolver {
             })
             .collect();
         let entries = candidates.len();
-        let Some(index) = candidates.into_iter().rev().find(|&index| self.keybindings[index].when.as_ref().is_none_or(|when| when.evaluate(context))) else {
+        let Some(index) = self.active_binding(context, &candidates) else {
             log.push(format!("\\ From {entries} keybinding entries, no when clauses matched the context."));
             return (Resolution::NoMatchingKb, None);
         };

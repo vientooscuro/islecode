@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{Context, MouseButton, ScrollEvent, Subscription, Window, div, prelude::*, px};
+use gpui::{Context, Div, MouseButton, ScrollEvent, Subscription, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::super::Workbench;
@@ -397,11 +397,67 @@ impl Workbench {
                 }))
                 .children(rows)
                 // repl.ts `options.suggest = { showStatusBar: true }`.
-                .when(status, |widget| {
-                    let bar = self.suggest_status_bar(12., row_height, window, cx);
-                    widget.child(bar.when(lldb && width >= 180., |bar| bar.px(px(8.)).child(format!("{} / {}", suggest.selected + 1, suggest.items.len()))))
-                }),
+                .when(status, |widget| widget.child(if lldb {
+                    self.lldb_suggest_status(suggest, width, window, cx)
+                } else {
+                    self.suggest_status_bar(12., row_height, window, cx)
+                })),
         )
+    }
+
+    fn lldb_suggest_status(&self, suggest: &ReplSuggest, width: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        use crate::keybindings::{Chord, parse_keybinding};
+        use std::sync::LazyLock;
+        static KEYS: LazyLock<[Chord; 3]> = LazyLock::new(|| ["tab", "enter", "shift+enter"].map(|s| parse_keybinding(s)[0]));
+        let context = self.key_context(window);
+        let [tab, enter, newline] = KEYS.map(|key| self.keybindings.resolver.single_key_command(&context, key));
+        let inserts = |command| matches!(command, Some("acceptSelectedSuggestion" | "acceptAlternativeSelectedSuggestion"));
+        let insert_key = match (inserts(tab), inserts(enter)) {
+            (true, true) if width > 240. => "Tab / Enter",
+            (true, _) => "Tab",
+            (_, true) => "Enter",
+            _ => "",
+        };
+        let draft = &suggest.request.text;
+        let submit = if enter != Some("repl.action.acceptInput") || draft.trim().is_empty() {
+            None
+        } else if self.debug.focused_session().is_some_and(|s| super::lldb::block_command(s, draft)) {
+            (!draft.contains('\n')).then_some("Start Block")
+        } else if draft.contains('\n') {
+            Some("Run Block")
+        } else {
+            Some("Run")
+        };
+        let ink = self.foreground_or("editorSuggestWidget.foreground");
+        let hint = |key: &'static str, title: &'static str| {
+            div().flex().flex_none().items_center().gap(px(5.))
+                .when(!key.is_empty(), |hint| hint.child(div().text_color(ink).font_weight(gpui::FontWeight::SEMIBOLD).child(key)))
+                .child(title)
+        };
+        let selected = &suggest.items[suggest.selected];
+        let id = selected.id;
+        let border = self.color("editorSuggestWidget.border");
+        let hover = self.color("list.hoverBackground");
+        div().debug_selector(|| "suggest-status-bar".into()).h(px(LLDB_ROW)).w_full().flex_none().flex().items_center()
+            .px(px(7.)).gap(px(13.)).border_t_1().border_color(border).whitespace_nowrap().overflow_hidden()
+            .text_size(px(10.5)).text_color(self.foreground_or("descriptionForeground"))
+            .when(selected.makes_edit, |bar| {
+                bar.child(hint(insert_key, "Insert").id("lldb-complete").debug_selector(move || format!("lldb-insert-{insert_key}"))
+                    .role(gpui::Role::Button).aria_label("Insert Suggestion").cursor_pointer().rounded(px(4.)).px(px(3.))
+                    .hover(move |item| item.bg(hover))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |wb, _, window, cx| {
+                        cx.stop_propagation();
+                        wb.accept_repl_suggestion(Some(id), window, cx);
+                        wb.notify_repl_suggest(cx);
+                    })))
+            })
+            .when_some(submit.filter(|_| width >= 265.), |bar, label| {
+                bar.child(hint("Enter", label).debug_selector(move || format!("lldb-enter-{label}")))
+            })
+            .when(newline == Some(super::lldb::NEW_LINE) && width >= if submit.is_some() { 400. } else { 340. },
+                |bar| bar.child(hint("Shift+Enter", "New Line")))
+            .when(width >= 178., |bar| bar.child(div().ml_auto().child(format!("{} / {}", suggest.selected + 1, suggest.items.len()))))
     }
 }
 

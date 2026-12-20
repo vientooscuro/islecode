@@ -43,6 +43,27 @@ fn resolve_key() {
 }
 
 #[test]
+fn shortcut_hints_respect_overrides_chord_prefixes_and_unbound_keys() {
+    let resolver = Resolver::new(
+        vec![kb_item("tab", "insert", None, None, true)],
+        vec![
+            kb_item("tab", "other", None, equals("mode", "override"), false),
+            kb_item("tab tab", "double", None, equals("mode", "prefix"), false),
+            kb_item("tab", "", None, equals("mode", "unbound"), false),
+        ],
+    );
+    for (mode, command) in [("normal", Some("insert")), ("override", Some("other")), ("prefix", None), ("unbound", None)] {
+        let keys = context(&[("mode", json!(mode))]);
+        assert_eq!(resolver.single_key_command(&keys, chord("tab")), command, "{mode}");
+        match resolver.resolve(&keys, &[], chord("tab")) {
+            Resolution::KbFound { command: found, .. } => assert_eq!(found, command.unwrap_or_default()),
+            Resolution::MoreChordsNeeded => assert_eq!(mode, "prefix"),
+            Resolution::NoMatchingKb => panic!("expected a binding for {mode}"),
+        }
+    }
+}
+
+#[test]
 fn resolve_key_with_arguments() {
     let args = json!({ "text": "no" });
     let item = kb_item("cmd+shift+z", "yes", Some(args.clone()), equals("bar", "baz"), true);
