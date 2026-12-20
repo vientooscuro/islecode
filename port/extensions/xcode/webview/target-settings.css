@@ -209,6 +209,7 @@ td.key, .plist-key { font: var(--small)/1.5 var(--mono); }
 .plist .draft-review td:last-child:not(.empty) { grid-column: 1 / -1; width: auto; white-space: normal; text-align: left; }
 .draft-review .toolbar { margin: 0; padding-block: 4px; justify-content: space-between; }
 .draft-review .toolbar span { flex: 1 1 220px; }
+.draft-review [role="alert"], .editor [role="alert"] { color: color-mix(in srgb, var(--ink) 33%, var(--error)); }
 .draft td:nth-child(2) { min-width: 8em; }
 .plist .row-actions { flex-wrap: nowrap; gap: 2px; }
 .editor { padding: 14px var(--pad); margin: 12px 0; }
@@ -259,6 +260,9 @@ td.key, .plist-key { font: var(--small)/1.5 var(--mono); }
 	.content table tbody tr > td { border: none; padding: 0; }
 	thead + tbody tr:first-child td:first-child { border-radius: 0; }
 	td:last-child:not(.empty) { grid-column: 2; grid-row: 1; }
+	.plist .draft { background: var(--tint); }
+	.draft td { background: transparent; }
+	.draft td:first-child { grid-column: 1 / -1; }
 	.draft td:last-child { grid-column: 1 / -1; grid-row: 4; }
 	td:nth-child(2):not(:last-child), .plist td:nth-child(3) { grid-column: 1 / -1; }
 	.source { grid-row: 3; }
