@@ -98,3 +98,45 @@ impl InputDocument for Document {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_runs_cover_only_visible_utf8_and_leave_task_markers_outside_the_caret() {
+        let doc = std::rc::Rc::new(Document::parse("# Заголовок\n\n**📐** _тест_ ~~x~~ `π` [Go](https://example.org)\n\n- [x] Done"));
+        let theme = RichInput {
+            content: doc.clone(),
+            link: gpui::rgb(0x0066cc),
+            muted: gpui::rgb(0x666666),
+            surface: gpui::rgb(0xf1f1f1),
+            border: gpui::rgb(0xaaaaaa),
+        };
+        let paragraph = |row| doc.paragraph(row, TextRun::default(), px(14.), &theme);
+        let heading = paragraph(0);
+        assert!(heading.size > px(14.));
+        assert_eq!(heading.runs[0].font.weight, FontWeight::BOLD);
+        let body = paragraph(2);
+        let text = "📐 тест x π Go";
+        assert_eq!(body.runs.iter().map(|run| run.len).sum::<usize>(), text.len());
+        let mut start = 0;
+        for run in &body.runs {
+            let content = &text[start..start + run.len];
+            match content {
+                "📐" => assert_eq!(run.font.weight, FontWeight::BOLD),
+                "тест" => assert_eq!(run.font.style, FontStyle::Italic),
+                "x" => assert!(run.strikethrough.is_some()),
+                "π" => assert_eq!(run.font.family, gpui::font("Menlo").family),
+                "Go" => assert!(run.underline.is_some()),
+                " " => {}
+                unexpected => panic!("unexpected visible run {unexpected:?}"),
+            }
+            start += run.len;
+        }
+        let task = paragraph(4);
+        assert_eq!(task.marker.as_deref(), Some("☑"));
+        assert!(task.indent > 0. && task.runs[0].strikethrough.is_some());
+        assert_eq!(task.runs[0].len, "Done".len());
+    }
+}
