@@ -29,3 +29,9 @@ export function bigModel(count: number): string {
 	}
 	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25533" systemVersion="25A354" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">\n${entities.join('\n')}\n    <elements>\n${elements.join('\n')}\n    </elements>\n</model>`;
 }
+
+/** One entity with `count` attributes, for the check that the table draws the rows in view only. */
+export function wideModel(count: number): string {
+	const rows = Array.from({ length: count }, (_, i) => `        <attribute name="a${i}" optional="YES" attributeType="String" defaultValueString="v${i}"/>`).join('\n');
+	return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="25533" systemVersion="25A354" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">\n    <entity name="Wide" representedClassName="Wide" syncable="YES" codeGenerationType="class">\n${rows}\n    </entity>\n    <elements/>\n</model>`;
+}

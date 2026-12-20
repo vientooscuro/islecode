@@ -3,7 +3,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { bigModel, sessionMessages } from './support/messages';
+import { bigModel, sessionMessages, wideModel } from './support/messages';
 import { haveChrome, pageHtml, runScenario, screenshot } from './support/page';
 
 const fixtures = join(import.meta.dir, 'fixtures');
@@ -85,4 +85,23 @@ test.skipIf(!haveChrome)('the graph moves with the keyboard, opens an entity and
 	expect(run.result[1]).toBe('focused Leaf');
 	expect(run.sent[0]).toMatchObject({ type: 'move', items: [{ name: 'Leaf', x: 188, y: -18 }] });
 	expect(run.result[2]).toBe('view false Leaf');
+}, 120000);
+
+test.skipIf(!haveChrome)('5000 attributes draw only the rows in view and keep their place when one changes', async () => {
+	const messages = await sessionMessages(wideModel(5000));
+	const run = runScenario(pageHtml({ messages, theme: 'dark', scenario: `
+		const rows = () => document.querySelectorAll('.table .vl-spacer .row').length;
+		window.__result.push('rows ' + rows());
+		const scroller = document.querySelector('.table');
+		scroller.scrollTop = 30 * 2500;
+		scroller.dispatchEvent(new Event('scroll'));
+		await new Promise(r => setTimeout(r, 100));
+		window.__result.push('after ' + rows());
+		window.__result.push('has a2500 ' + Boolean(document.querySelector('[data-cell="attribute:Wide:a2500:name"]')));
+		window.__result.push('count ' + document.querySelector('.bar .dim').textContent);
+	` }), 'coredata-wide-scenario');
+	expect(Number(run.result[0].split(' ')[1])).toBeLessThan(80);
+	expect(Number(run.result[1].split(' ')[1])).toBeLessThan(80);
+	expect(run.result[2]).toBe('has a2500 true');
+	expect(run.result[3]).toBe('count 5000 of 5000');
 }, 120000);

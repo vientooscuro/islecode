@@ -20,7 +20,7 @@
 		const value = CD.read(kind, field, attrs);
 		switch (field.type) {
 			case 'name': {
-				const input = h('input', { ...base, type: 'text', value: ctx.name, spellcheck: 'false' });
+				const input = h('input', { ...base, type: 'text', value: ctx.name, spellcheck: 'false', readonly: ctx.composite !== undefined, title: ctx.composite !== undefined ? 'Rename a composite attribute in the text' : undefined });
 				input.addEventListener('change', () => {
 					if (input.value !== ctx.name) send({ type: 'rename', kind, entity: ctx.entity, name: ctx.name, to: input.value.trim() });
 				});
@@ -70,6 +70,13 @@
 		}
 	}
 
+	// XML attributes no column shows: kept in the file, listed read-only.
+	const HIDDEN = new Set(['syncable', 'inverseName', 'inverseEntity', 'minDateTimeInterval', 'maxDateTimeInterval', 'defaultDateTimeInterval', 'representedClassName']);
+	function extraAttributes(kind, attrs) {
+		const known = new Set(CD.fields(kind).map(field => field.key));
+		return Object.entries(attrs).filter(([key]) => !known.has(key) && !HIDDEN.has(key)).map(([key, value]) => `${key}="${value}"`);
+	}
+
 	function ancestors(name) {
 		const out = [];
 		for (let parent = CD.entity(name)?.attrs.parentEntity; parent && out.length < 50 && !out.includes(parent); parent = CD.entity(parent)?.attrs.parentEntity) out.push(parent);
@@ -87,7 +94,8 @@
 				const ctx = { kind, entity: entityName, composite, name: item.name, attrs: item.attrs };
 				const row = h('div', { class: 'row', role: 'row', style: `grid-template-columns:${columns(fields)}` }, ...fields.map(field => h('div', { role: 'gridcell', class: 'gc' }, cell(ctx, field))));
 				row.append(h('div', { class: 'cell', role: 'gridcell' }, h('button', { class: 'icon', 'aria-label': `Delete ${kind} ${item.name}`, title: 'Delete', text: '\u00d7', onclick: () => send({ type: 'remove', kind, entity: entityName, composite, name: item.name }) })));
-				if (item.unknown?.length) row.title = `Unknown XML kept as it is: ${item.unknown.map(u => u.name).join(', ')}`;
+				const extras = extraAttributes(kind, item.attrs);
+				if (item.unknown?.length || extras.length) row.title = `Kept as it is, not editable here: ${[...extras, ...(item.unknown ?? []).map(u => `<${u.name}>`)].join(', ')}`;
 				return row;
 			},
 		});
@@ -154,6 +162,8 @@
 			}
 			form.append(h('div', { class: 'field' }, h('label', { for: id, text: field.label }), control));
 		}
+		const extras = extraAttributes('entity', entity.attrs);
+		if (extras.length) form.append(h('p', { class: 'dim extra', text: `Other attributes, kept as they are: ${extras.join(', ')}` }));
 		return form;
 	}
 

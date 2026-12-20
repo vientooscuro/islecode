@@ -29,12 +29,7 @@ const steps: Step[] = [
 	['simple', 'scalar off', attr('Author', 'born', 'usesScalarValueType', false)],
 	['simple', 'transient', attr('Book', 'title', 'transient', true)],
 	['simple', 'add attribute', parsed => ops.addProperty(parsed, { kind: 'attribute', entity: 'Book', name: 'pages', type: 'Integer 64' })],
-	['simple', 'add every type', parsed => {
-		const types = ['Integer 16', 'Integer 32', 'Decimal', 'Float', 'Boolean', 'Date', 'Binary', 'UUID', 'URI', 'Transformable'];
-		let text = '';
-		void types;
-		return ops.addProperty(parsed, { kind: 'attribute', entity: 'Book', name: 'bytes', type: 'Binary' }) ?? text;
-	}],
+	['simple', 'add binary attribute', parsed => ops.addProperty(parsed, { kind: 'attribute', entity: 'Book', name: 'bytes', type: 'Binary' })],
 	['simple', 'remove attribute', parsed => ops.removeProperty(parsed, { kind: 'attribute', entity: 'Book', name: 'published' })],
 	['simple', 'delete rule', rel('Author', 'books', 'deletionRule', 'Deny')],
 	['simple', 'to many ordered', rel('Author', 'books', 'ordered', true)],
