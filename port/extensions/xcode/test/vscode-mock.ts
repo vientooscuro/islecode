@@ -57,6 +57,7 @@ class Items {
 class Position { constructor(readonly line: number, readonly character: number) {} }
 
 export const vscode = {
+	QuickPickItemKind: { Separator: -1 },
 	commands: {
 		registerCommand: (id: string, handler: any) => (state.registered.set(id, handler), { dispose() {} }),
 		executeCommand: async (id: string, ...args: any[]) => {

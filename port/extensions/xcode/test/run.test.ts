@@ -243,6 +243,36 @@ test('Choose Destination remembers Catalyst for one scheme and allows explicit s
 	expect(ui.selectedMac(env)).toBeUndefined();
 });
 
+test('cancelling a device choice keeps Catalyst and a confirmed simulator goes to SweetPad', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(' { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		: previous(file, args, options);
+	const ui = require('../ui');
+	await commands.chooseDestination(env);
+	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+	const originalPicker = vscode.window.showQuickPick;
+	const originalCommands = { ...vscode.commands };
+	let selected: any;
+	try {
+		vscode.window.showQuickPick = async () => undefined;
+		await commands.chooseDestination(env);
+		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+		vscode.window.showQuickPick = async (items: any[]) => items.find(item => item.destination?.type === 'iOSSimulator');
+		await commands.chooseDestination(env);
+		expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
+		vscode.commands.getCommands = async () => ['sweetpad.destinations.select'];
+		vscode.commands.executeCommand = async (_: string, arg: any) => { selected = arg.destination; };
+		await commands.chooseDestination(env);
+		expect(selected.type).toBe('iOSSimulator');
+		expect(selected.id).toMatch(/^iossimulator-/);
+		expect(ui.selectedMac(env)).toBeUndefined();
+	} finally {
+		vscode.window.showQuickPick = originalPicker;
+		Object.assign(vscode.commands, originalCommands);
+	}
+});
+
 test('Run on Mac passes arguments directly to the executable, keeps private options out of logs and owns Stop', async () => {
 	state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
 	diagnose({ launchArguments: ['--region', 'Private Region'], environment: { REGION: 'Private Region' } });

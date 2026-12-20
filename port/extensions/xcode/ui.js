@@ -82,8 +82,8 @@ function macItems(destinations) {
 	return destinations.map(destination => ({ label: `$(device-desktop) ${destination.name}`, description: 'macOS', destination }));
 }
 
-async function pickDestination(signal, env, scheme) {
-	const macs = await compatibleMacs(env, scheme, signal);
+async function pickDestination(signal, env, scheme, compatible) {
+	const macs = compatible ?? await compatibleMacs(env, scheme, signal);
 	const result = await exec.capture(tool('xcrun'), simctl.listArgs(), { signal });
 	const devices = result.code ? [] : simctl.parseDevices(result.stdout).sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
 	const items = devices.map(device => ({ label: device.name, description: `${device.runtime}${device.state === 'Booted' ? ' (Booted)' : ''}`, destination: simctl.toDestination(device) }));
@@ -91,7 +91,7 @@ async function pickDestination(signal, env, scheme) {
 	const all = macItems(macs);
 	if (items.length) all.push({ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items);
 	if (physical.length) all.push({ label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical);
-	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: 'Mac, simulator or device to run on' }))?.destination;
+	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: scheme }))?.destination;
 }
 
 // SweetPad cannot represent the Catalyst variant. An explicit choice applies to this scheme
@@ -122,18 +122,17 @@ async function selectDestination(env, delegate) {
 		: await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme' });
 	if (!scheme) return;
 	const macs = await compatibleMacs(env, scheme);
-	if (macs.length) {
-		const items = [...macItems(macs), { label: '$(device-mobile) Simulators and Devices…' }];
-		const selected = await vscode.window.showQuickPick(items, { title: 'Choose Destination', placeHolder: scheme });
-		if (!selected) return;
-		if (selected.destination) {
-			await state.update(KEY('scheme'), scheme);
-			await rememberMac(env, scheme, selected.destination);
-			return;
-		}
+	if (!macs.length) return delegate();
+	const picked = await pickDestination(undefined, env, scheme, macs);
+	if (!picked) return;
+	if (selection.isMac(picked)) {
+		await state.update(KEY('scheme'), scheme);
+		await rememberMac(env, scheme, picked);
+	} else if (await delegate(picked)) {
+		await state.update(KEY('scheme'), scheme);
+		await state.update(KEY('destination'), picked);
+		await rememberMac(env, scheme, undefined);
 	}
-	await rememberMac(env, scheme, undefined);
-	return delegate();
 }
 
 /**
