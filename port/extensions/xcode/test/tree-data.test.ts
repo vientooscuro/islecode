@@ -23,6 +23,53 @@ function tree(overrides: any = {}) {
 }
 const labels = (items: any[]) => items.map(item => item.label);
 
+function chain(tree: any, item: any) {
+	const result = [];
+	for (; item; item = tree.parent(item)) result.unshift(tree.describe(item));
+	return result;
+}
+
+test('reveal returns the same parent chain before and after loading classic and synchronized groups', async () => {
+	const { instance, reads } = tree();
+	const classic = chain(instance, await instance.find('/w/App/Views/ContentView.swift'));
+	const synced = chain(instance, await instance.find('/w/Kit/Sub/Deep.swift'));
+	expect(labels(classic)).toEqual(['GroupsApp', 'App', 'Views', 'ContentView.swift']);
+	expect(labels(synced)).toEqual(['GroupsApp', 'Kit', 'Sub', 'Deep.swift']);
+	expect(await instance.find('/w/Kit/.hidden/Deep.swift')).toBeUndefined();
+	expect(await instance.find('/w/App/Views/Unlisted.swift')).toBeUndefined();
+	expect(reads).toEqual([]);
+	for (const expected of [classic, synced]) {
+		let item;
+		for (const { id } of expected) {
+			item = (await instance.children(item)).find((child: any) => instance.describe(child).id === id);
+		}
+		expect(chain(instance, item)).toEqual(expected);
+	}
+	expect(reads).toEqual(['/w/Kit', '/w/Kit/Sub']);
+});
+
+test('reveal follows the PBX groups of a custom editor inside a referenced asset catalog', async () => {
+	const { instance } = tree({ text: text.replace('path = ContentView.swift;', 'name = Icons; path = ../Assets.xcassets;') });
+	const catalog = await instance.find('/w/App/Assets.xcassets/Accent.colorset/Contents.json');
+	expect(labels(chain(instance, catalog))).toEqual(['GroupsApp', 'App', 'Views', 'Icons']);
+});
+
+test('two projects referencing the same synchronized folder have distinct child handles', async () => {
+	const instance = createTree({
+		containers: () => [PROJECT, '/w/Other.xcodeproj'].map(path => ({ kind: 'project', path })),
+		loadProject: async (path: string) => ({ project: load(text, path) }),
+		readDir: async (dir: string) => dirs[dir],
+	});
+	const handles = new Set();
+	for (const owner of await instance.children()) {
+		const kit = (await instance.children(owner))[1];
+		for (const child of await instance.children(kit)) {
+			handles.add(instance.describe(child).id);
+		}
+	}
+	expect(handles.size).toBe(6);
+});
+
 test('the root lists the project; the project lists groups, then targets and packages', async () => {
 	const { instance } = tree();
 	const roots = await instance.children(undefined);
@@ -98,17 +145,27 @@ test('a project that cannot be read shows why as its only child', async () => {
 });
 
 test('a workspace lists its projects, and a project it lists is not shown twice', async () => {
+	let reads = 0;
+	const containers = [
+		{ kind: 'workspace', path: '/w/Main.xcworkspace', name: 'Main' },
+		{ kind: 'project', path: '/w/GroupsApp.xcodeproj', name: 'GroupsApp' },
+		{ kind: 'project', path: '/w/Other.xcodeproj', name: 'Other' },
+	];
 	const instance = createTree({
-		containers: () => [
-			{ kind: 'workspace', path: '/w/Main.xcworkspace', name: 'Main' },
-			{ kind: 'project', path: '/w/GroupsApp.xcodeproj', name: 'GroupsApp' },
-			{ kind: 'project', path: '/w/Other.xcodeproj', name: 'Other' },
-		],
+		containers: () => containers,
 		loadProject: async (path: string) => ({ project: load(text, path) }),
 		readDir: async () => [],
-		readText: async () => '<Workspace><FileRef location = "group:GroupsApp.xcodeproj"></FileRef><FileRef location = "group:Pods/Pods.xcodeproj"></FileRef></Workspace>',
+		readText: async () => {
+			reads++;
+			return '<Workspace><FileRef location = "group:GroupsApp.xcodeproj"/><FileRef location = "group:GroupsApp.xcodeproj"/><FileRef location = "group:Pods/Pods.xcodeproj"/></Workspace>';
+		},
 	});
 	const roots = await instance.children(undefined);
 	expect(roots.map(instance.describe).map((d: any) => d.label)).toEqual(['Main', 'Other']);
 	expect((await instance.children(roots[0])).map(instance.describe).map((d: any) => d.label)).toEqual(['GroupsApp']);
+	expect(labels(chain(instance, await instance.find('/w/App/GroupsApp.swift')))).toEqual(['Main', 'GroupsApp', 'App', 'GroupsApp.swift']);
+	expect(reads).toBe(1);
+	instance.invalidate();
+	await instance.children();
+	expect(reads).toBe(2);
 });

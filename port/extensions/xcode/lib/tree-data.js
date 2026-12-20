@@ -26,12 +26,21 @@ function pathOf(element) {
 }
 
 function createTree({ containers, loadProject, readDir, readText }) {
-	async function roots() {
+	let cached;
+	function roots() {
 		const all = containers();
+		if (cached?.all !== all) {
+			cached = { all, items: readRoots(all) };
+		}
+		return cached.items;
+	}
+
+	async function readRoots(all) {
 		const listed = new Set();
 		const workspaces = [];
 		for (const container of all.filter(entry => entry.kind === 'workspace')) {
-			const projects = projectsOf(await readText(`${container.path}/contents.xcworkspacedata`), container.path).filter(project => !HIDDEN_PROJECTS.test(project));
+			const refs = projectsOf(await readText(`${container.path}/contents.xcworkspacedata`), container.path);
+			const projects = [...new Set(refs)].filter(project => !HIDDEN_PROJECTS.test(project) && !listed.has(project));
 			projects.forEach(project => listed.add(project));
 			workspaces.push({ type: 'workspace', path: container.path, name: container.name, projects });
 		}
@@ -57,21 +66,90 @@ function createTree({ containers, loadProject, readDir, readText }) {
 
 	const nodeElement = (project, node) => ({ type: 'node', project, node });
 
+	function syncedChild(project, synced, rel, directory) {
+		const excluded = directory ? [] : synced.targets.filter(target => synced.exceptions.get(target.id)?.has(rel)).map(target => target.name);
+		return { type: directory ? 'dir' : 'entry', project, dir: POSIX.join(synced.dir, rel), root: synced.id, rel, excluded };
+	}
+
 	async function directory(element) {
 		const { project, dir, root, rel } = element;
 		const synced = project.synced.find(entry => entry.id === root);
+		if (!synced) {
+			return [];
+		}
 		const entries = await readDir(dir);
 		entries.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
 		return entries
 			.filter(entry => !entry.name.startsWith('.'))
-			.map(entry => {
-				const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-				const excluded = entry.dir ? [] : (synced?.targets ?? []).filter(target => synced.exceptions.get(target.id)?.has(childRel)).map(target => target.name);
-				return { type: entry.dir ? 'dir' : 'entry', project, dir: `${dir}/${entry.name}`, root, rel: childRel, excluded };
-			});
+			.map(entry => syncedChild(project, synced, rel ? `${rel}/${entry.name}` : entry.name, entry.dir));
+	}
+
+	// extHostTreeViews.ts resolves a previously unseen element by id through getParent. Use the
+	// project's existing path index so only the host reads directories as it opens those parents.
+	function fileElement(owner, project, file) {
+		let hit = project.locate(file);
+		if (!hit) {
+			// Catalogs and versioned models are often single references to the bundle.
+			const bundle = /^(.+\.(?:xcassets|xcdatamodeld?))\//.exec(file)?.[1];
+			hit = bundle && project.locate(bundle);
+		}
+		if (!hit || hit.kind === 'group') {
+			return;
+		}
+		const trail = [];
+		for (let id = (hit.ref ?? hit.root).id; id !== project.mainGroup; id = project.parents.get(id)) {
+			trail.push(project.node(id));
+		}
+		let item = owner;
+		for (const node of trail.reverse()) {
+			item = { ...nodeElement(project, node), parent: item };
+		}
+		if (hit.kind === 'synced' && hit.rel) {
+			const parts = hit.rel.split('/');
+			if (parts.some(part => part.startsWith('.'))) {
+				return;
+			}
+			const synced = project.synced.find(entry => entry.id === hit.root.id);
+			let rel = '';
+			for (const part of parts) {
+				rel = rel ? `${rel}/${part}` : part;
+				item = { ...syncedChild(project, synced, rel, rel !== hit.rel), parent: item };
+			}
+		}
+		return item;
+	}
+
+	async function find(file, cancelled = () => false) {
+		for (const root of await children()) {
+			for (const item of root.type === 'workspace' ? await children(root) : [root]) {
+				if (cancelled()) {
+					return;
+				}
+				const { project } = await loadProject(item.path);
+				if (cancelled()) {
+					return;
+				}
+				const found = project && fileElement(item, project, file);
+				if (found) {
+					return found;
+				}
+			}
+		}
 	}
 
 	async function children(element) {
+		const result = await loadChildren(element);
+		if (!element) {
+			single = result.length === 1;
+		} else {
+			for (const child of result) {
+				child.parent = element;
+			}
+		}
+		return result;
+	}
+
+	async function loadChildren(element) {
 		if (!element) {
 			return roots();
 		}
@@ -99,6 +177,7 @@ function createTree({ containers, loadProject, readDir, readText }) {
 
 	let single = false;
 	const roleKey = element => (element.type === 'node' ? element.node.id : element.type === 'target' ? element.target.id : (element.pkg?.id ?? element.pkg?.name));
+	const syncedId = element => `${element.project.path}#${element.root}/${element.rel}`;
 
 	function describe(element) {
 		switch (element.type) {
@@ -113,15 +192,15 @@ function createTree({ containers, loadProject, readDir, readText }) {
 					return { id, label: node.name, path: node.path, openable: Boolean(node.path), icon: node.path ? undefined : 'package', context: 'file', collapsible: 'none', tooltip: node.path, project: project.path };
 				}
 				if (node.kind === 'synced') {
-					return { id, label: node.name, path: node.path, icon: 'folder', context: 'synced', collapsible: 'collapsed', tooltip: node.path, description: 'Folder', project: project.path };
+					return { id, label: node.name, path: node.path, folder: true, context: 'synced', collapsible: 'collapsed', tooltip: node.path, description: 'Folder', project: project.path };
 				}
 				return { id, label: node.name, path: node.path, folder: true, context: 'group', collapsible: 'collapsed', tooltip: node.path, project: project.path };
 			}
 			case 'dir':
-				return { id: element.dir, label: POSIX.basename(element.dir), path: element.dir, folder: true, context: 'syncedDir', collapsible: 'collapsed', tooltip: element.dir, project: element.project.path };
+				return { id: syncedId(element), label: POSIX.basename(element.dir), path: element.dir, folder: true, context: 'syncedDir', collapsible: 'collapsed', tooltip: element.dir, project: element.project.path };
 			case 'entry':
 				return {
-					id: element.dir,
+					id: syncedId(element),
 					label: POSIX.basename(element.dir),
 					path: element.dir,
 					openable: true,
@@ -151,13 +230,10 @@ function createTree({ containers, loadProject, readDir, readText }) {
 	}
 
 	return {
-		children: async element => {
-			const result = await children(element);
-			if (!element) {
-				single = result.length === 1;
-			}
-			return result;
-		},
+		children,
+		parent: element => element.parent,
+		find,
+		invalidate() { cached = undefined; },
 		describe,
 	};
 }
