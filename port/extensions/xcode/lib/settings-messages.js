@@ -8,7 +8,7 @@ const revision = value => Number.isSafeInteger(value) && value > 0;
 const text = (value, max = 4096) => typeof value === 'string' && value.length <= max;
 const nameList = value => Array.isArray(value) && value.length <= 64 && value.every(item => text(item, 256));
 const level = value => value === 'target' || value === 'project';
-const configuration = value => value === null || text(value, 256);
+const configuration = value => value === null || (text(value, 256) && value.length > 0);
 const requirement = value => value === undefined || (isObject(value) && text(value.kind, 32) && ['version', 'to', 'branch', 'revision'].every(key => value[key] === undefined || text(value[key], 256)));
 
 const SHAPES = {
@@ -28,12 +28,18 @@ const SHAPES = {
 	listIdentities: {},
 };
 
+const isEdit = type => typeof type === 'string' && Object.hasOwn(SHAPES, type) && !['ready', 'listIdentities', 'loadResolved'].includes(type);
+
 function validate(message) {
 	if (!isObject(message) || !Object.hasOwn(message, 'type') || typeof message.type !== 'string' || !Object.hasOwn(SHAPES, message.type)) {
 		return undefined;
 	}
 	const shape = SHAPES[message.type];
 	const out = { type: message.type };
+	if (isEdit(message.type) && Object.hasOwn(message, 'requestId')) {
+		if (!revision(message.requestId)) return undefined;
+		out.requestId = message.requestId;
+	}
 	for (const [field, check] of Object.entries(shape)) {
 		const value = Object.hasOwn(message, field) ? message[field] : undefined;
 		if (!check(value)) {
@@ -46,4 +52,4 @@ function validate(message) {
 	return out;
 }
 
-module.exports = { validate };
+module.exports = { validate, isEdit };

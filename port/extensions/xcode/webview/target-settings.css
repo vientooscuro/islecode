@@ -206,6 +206,9 @@ td.key, .plist-key { font: var(--small)/1.5 var(--mono); }
 }
 .disclosure[aria-expanded="true"]::before { transform: translateY(-2px) rotate(135deg); }
 .draft td { background: var(--tint); }
+.plist .draft-review td:last-child:not(.empty) { grid-column: 1 / -1; width: auto; white-space: normal; text-align: left; }
+.draft-review .toolbar { margin: 0; padding-block: 4px; justify-content: space-between; }
+.draft-review .toolbar span { flex: 1 1 220px; }
 .draft td:nth-child(2) { min-width: 8em; }
 .plist .row-actions { flex-wrap: nowrap; gap: 2px; }
 .editor { padding: 14px var(--pad); margin: 12px 0; }

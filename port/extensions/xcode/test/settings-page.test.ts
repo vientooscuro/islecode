@@ -45,7 +45,7 @@ document.body.textContent = JSON.stringify([...initial, text?.value, sent.slice(
 `)).toEqual([
 		'FIRST', 'FIRST', 'group.example', [
 			{ type: 'setField', id: 'team', value: 'SECOND' },
-			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'] },
+			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'], requestId: expect.any(Number) },
 		],
 	]);
 }, 25000);
@@ -79,7 +79,7 @@ click('Remove Links / 0 / Enabled');
 document.body.textContent = JSON.stringify(sent.slice(1));
 `)).toEqual([
 		{ type: 'setInfoValue', path: ['Links', 0, 'Enabled'], revision: 12, kind: 'bool', value: 'true', add: false },
-		{ type: 'setInfoValue', path: ['Links', 1], revision: 12, kind: 'dict', value: '', add: true },
+		{ type: 'setInfoValue', path: ['Links', 1], revision: 12, kind: 'dict', value: '', add: true, requestId: expect.any(Number) },
 		{ type: 'removeInfoValue', path: ['Links', 0, 'Enabled'], revision: 12 },
 	]);
 }, 25000);
@@ -148,7 +148,7 @@ document.querySelector('.cap-values button')?.click();
 document.body.textContent = JSON.stringify([original, focused, draft, sent.slice(1)]);
 `)).toEqual([0, '1,2', 'group.unapplied', [
 		{ type: 'setField', id: 'devices', value: '1,2' },
-		{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.unapplied'] },
+		{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.unapplied'], requestId: expect.any(Number) },
 	]]);
 }, 25000);
 
@@ -190,8 +190,8 @@ tab('settings');
 document.querySelector('.editor .row-actions button:last-child').click();
 document.body.textContent = JSON.stringify([retry, sent.slice(1)]);
 `)).toEqual(['42', [
-		{ type: 'setInfoValue', path: ['Links', 'Callback'], revision: 13, kind: 'integer', value: '42', add: true },
-		{ type: 'setBuildSetting', key: 'OTHER_SWIFT_FLAGS', level: 'project', configuration: 'Release', value: '-DDEMO' },
+		{ type: 'setInfoValue', path: ['Links', 'Callback'], revision: 13, kind: 'integer', value: '42', add: true, requestId: expect.any(Number) },
+		{ type: 'setBuildSetting', key: 'OTHER_SWIFT_FLAGS', level: 'project', configuration: 'Release', value: '-DDEMO', requestId: expect.any(Number) },
 	]]);
 }, 25000);
 
@@ -216,4 +216,123 @@ document.body.textContent = JSON.stringify([visible.includes('Shared'), visible.
 `, 'signing')).toEqual([false, true, true, [
 		{ type: 'ready' }, { type: 'readProfiles' }, { type: 'readProfiles' }, { type: 'openLink', key: 'keys' }, { type: 'openSettings' },
 	]]);
+}, 25000);
+
+const draftPage = `
+const state = {
+	target: {name:'App'}, targets:['App'], fields:[], configurations:['Debug','Release'],
+	settings:{Debug:[], Release:[]}, resolvedLoaded:[], packages:[]
+};
+const post = data => window.dispatchEvent(new MessageEvent('message', {data}));
+const refresh = () => post({type:'state',state});
+const tab = name => document.getElementById('tab-' + name).click();
+const control = name => document.querySelector('[aria-label="' + name + '"]');
+const type = (name, value) => {
+	const input = control(name);
+	input.value = value;
+	input.dispatchEvent(new Event('input'));
+	input.dispatchEvent(new Event('change'));
+};
+const add = () => document.querySelector('.toolbar button').click();
+const submit = () => document.querySelector('.editor .row-actions button:last-child')?.click();
+const report = (...items) => document.body.textContent = JSON.stringify(items);
+refresh();
+`;
+
+test.skipIf(!existsSync(chrome))('a removed build configuration cannot silently expand a draft to all configurations', () => {
+	expect(runPage(draftPage + `
+tab('settings');
+add();
+const config = 'Configuration of the new setting';
+type('New setting name','SOME_FLAG');
+type(config, 'Release');
+state.configurations = ['Debug'];
+refresh();
+const blocked = [control(config).value,document.querySelector('.editor .row-actions button:last-child').disabled];
+submit();
+type(config,'Debug');
+submit();
+report(blocked, sent.slice(1).map(item => item.configuration));
+`)).toEqual([['Release', true], ['Debug']]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('only a successful matching request clears its submitted draft version', () => {
+	expect(runPage(draftPage + `
+tab('packages');
+add();
+const url = 'Package URL or folder';
+const products = 'Products to link, separated by commas';
+const read = () => control(products)?.value ?? null;
+type(url,'./Local');
+type(products,'First');
+submit();
+const first = sent.at(-1).requestId;
+refresh();
+post({type:'notice',text:'Cannot add package'});
+refresh();
+const failed = read();
+if (failed === null) add();
+type(url,'./Local');
+type(products,'Second');
+submit();
+const second = sent.at(-1).requestId;
+post({type:'applied',requestId:first});
+const late = read();
+type(products,'Third');
+post({type:'applied',requestId:second});
+refresh();
+const typed = read();
+submit();
+const third = sent.at(-1).requestId;
+post({type:'applied',requestId:third});
+report(failed,late,typed,read(),new Set([first,second,third]).size);
+`)).toEqual(['First','Second','Third',null,3]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('draft insertions into a changed plist array item require an explicit review of the destination', () => {
+	expect(runPage(draftPage + `
+const name = {key:'Name',kind:'string',editable:true,value:'Old'};
+state.info = {mode:'file',file:'App.plist',revision:4,rows:[
+	{key:'Links',kind:'array',editable:true,children:[{key:0,kind:'dict',editable:true,children:[name]}]}
+]};
+tab('info');
+control('Expand Links').click();
+control('Add to Links / 0').click();
+type('New key','URL');
+type('New item value','before');
+tab('general');
+name.value = 'Replacement';
+state.info.revision = 5;
+refresh();
+tab('info');
+control('Insert Item').click();
+control('New item value').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
+const before = [sent.length,control('New key').value,control('New item value').value];
+control('Confirm Destination')?.click();
+control('Insert Item').click();
+report(before,sent.slice(1).map(({path,value,revision})=>[path,value,revision]));
+`)).toEqual([[1,'URL','before'], [[['Links',0,'URL'],'before',5]]]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Show More retains the edited setting and focus across reloads, then resets on a filter or configuration change', () => {
+	expect(runPage(draftPage + `
+state.settings.Debug = state.settings.Release = Array.from({length:404}, (_, i) => ({
+	key:'FLAG_' + (i + 1),value:'A',level:'target',source:'target'
+}));
+tab('settings');
+const more = () => document.querySelector('.more').click();
+const count = () => document.querySelectorAll('tbody tr').length;
+more();
+const input = control('Value of FLAG_401');
+input.focus();
+type('Value of FLAG_401','B');
+state.settings.Debug[400].value='B';
+refresh();
+const edited = [count(),document.activeElement === control('Value of FLAG_401')];
+type('Configuration','Release');
+const configured = count();
+more();
+type('Search build settings','FLAG');
+report(edited,configured,count(),sent.at(-1).configuration);
+`)).toEqual([[404,true],400,400,'Debug']);
 }, 25000);

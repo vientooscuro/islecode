@@ -9,14 +9,16 @@
 	const ui = {
 		tab: TABS.some(([id]) => id === saved.tab) ? saved.tab : 'general',
 		config: saved.config, search: saved.search ?? '', adding: saved.adding ?? {},
+		limit: saved.limit ?? MAX_ROWS, sequence: saved.sequence ?? 0,
 		state: undefined, identities: undefined,
 	};
 	// A hidden panel releases its webview. Preserve its navigation and unsubmitted form entries only.
 	const expanded = new Set(saved.expanded ?? []);
 	const drafts = new Map(saved.drafts ?? []);
+	const pending = new Map(saved.pending ?? []);
 	function save() {
-		const { tab, config, search, adding } = ui;
-		vscode.setState?.({ tab, config, search, adding, expanded: [...expanded], drafts: [...drafts] });
+		const { tab, config, search, adding, limit, sequence } = ui;
+		vscode.setState?.({ tab, config, search, adding, limit, sequence, expanded: [...expanded], drafts: [...drafts], pending: [...pending] });
 	}
 	function draft(id, control) {
 		const prop = control.type === 'checkbox' ? 'checked' : 'value';
@@ -26,6 +28,8 @@
 			if (control.selectedIndex === -1) control[prop] = original;
 		}
 		const remember = () => {
+			// An edit starts a new draft version. A reply for the submitted version no longer owns it.
+			pending.delete(id.split('/', 1)[0]);
 			if (control[prop] === original) drafts.delete(id);
 			else drafts.set(id, control[prop]);
 			save();
@@ -35,13 +39,17 @@
 		return control;
 	}
 	function forget(prefix) {
+		pending.delete(prefix);
+		if (prefix === 'plist') ui.indexedParent = undefined;
 		for (const id of drafts.keys()) if (id.startsWith(prefix + '/')) drafts.delete(id);
 		delete ui.adding[prefix];
 		save();
 	}
 	function submit(prefix, message) {
-		ui.pending = prefix;
-		send(message);
+		const requestId = ++ui.sequence;
+		pending.set(prefix, requestId);
+		save();
+		send({ ...message, requestId });
 	}
 
 	const glyphs = {
@@ -230,7 +238,14 @@
 		const pathId = path => JSON.stringify(path);
 		const addRow = (parent, path, after, restoring = false) => {
 			const location = pathId([file, ...path]);
-			if (ui.adding.plist !== location) forget('plist');
+			// A numeric path can refer to a different object after a reorder. Keep the comparison in
+			// memory only. Restoring a released webview without that comparison also requires review.
+			const indexed = path.some(Number.isInteger);
+			const current = indexed ? JSON.stringify(parent) : undefined;
+			if (ui.adding.plist !== location) {
+				forget('plist');
+				ui.indexedParent = current;
+			}
 			ui.adding.plist = location;
 			save();
 			const array = parent.kind === 'array';
@@ -245,6 +260,7 @@
 			kind.addEventListener('change', update);
 			update();
 			const insert = () => {
+				if (add.disabled) return confirm.focus();
 				if (key && !key.value.trim()) {
 					key.focus();
 					key.setAttribute('aria-invalid', 'true');
@@ -254,18 +270,27 @@
 				expanded.add(pathId(path));
 				submit('plist', { type: 'setInfoValue', revision, path: child, kind: kind.value, value: cell.firstChild.value ?? '', add: true });
 			};
-			const cancel = () => { forget('plist'); insertRow.remove(); };
+			const add = h('button', { 'aria-label': 'Insert Item', disabled: indexed && ui.indexedParent !== current, onclick: insert }, 'Add');
+			const confirm = h('button', { class: 'secondary', 'aria-label': 'Confirm Destination', onclick: () => {
+				ui.indexedParent = current;
+				add.disabled = false;
+				review.remove();
+				add.focus();
+			} }, 'Confirm Destination');
+			const review = h('tr', { class: 'draft-review' }, h('td', { colspan: '4' },
+				h('div', { class: 'toolbar' }, h('span', { role: 'alert' }, `Check ${path.join(' / ')} before adding this entry. The array item may have changed.`), confirm)));
+			const cancel = () => { forget('plist'); review.remove(); insertRow.remove(); };
 			const insertRow = h('tr', { class: 'draft' }, h('td', null, key ?? `Item ${index}`), h('td', null, kind), cell,
-				h('td', null, h('div', { class: 'row-actions' },
-					h('button', { 'aria-label': 'Insert Item', onclick: insert }, 'Add'),
+				h('td', null, h('div', { class: 'row-actions' }, add,
 					h('button', { class: 'quiet', onclick: cancel }, 'Cancel'))));
 			insertRow.addEventListener('keydown', event => {
 				if (event.key === 'Escape') cancel();
 				if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing) insert();
 			});
-			body.querySelector('.draft')?.remove();
+			body.querySelectorAll('.draft,.draft-review').forEach(row => row.remove());
 			if (after) after.after(insertRow);
 			else body.prepend(insertRow);
+			if (add.disabled) insertRow.before(review);
 			if (!restoring) (key ?? kind).focus();
 		};
 
@@ -369,25 +394,44 @@
 	}
 
 	function settings(state) {
-		if (!state.configurations.includes(ui.config)) ui.config = state.configurations[0];
+		if (!state.configurations.includes(ui.config)) {
+			ui.config = state.configurations[0];
+			ui.limit = MAX_ROWS;
+		}
 		const addKey = draft('settings/name', h('input', { type: 'text', 'aria-label': 'New setting name', placeholder: 'SETTING_NAME', autocomplete: 'off', spellcheck: false }));
 		const addValue = draft('settings/value', h('input', { type: 'text', 'aria-label': 'New setting value', placeholder: 'Value', autocomplete: 'off' }));
 		const addLevel = draft('settings/level', h('select', { 'aria-label': 'Level' }, h('option', { value: 'target' }, 'Target'), h('option', { value: 'project' }, 'Project')));
-		const addConfig = draft('settings/config', h('select', { 'aria-label': 'Configuration of the new setting' }, h('option', { value: '' }, 'All configurations'),
-			state.configurations.map(name => h('option', { value: name }, name))));
+		const selected = drafts.get('settings/config');
+		const removed = selected && !state.configurations.includes(selected);
+		const addConfig = draft('settings/config', h('select', { 'aria-label': 'Configuration of the new setting' },
+			h('option', { value: '' }, 'All configurations'),
+			removed && h('option', { value: selected, disabled: true }, `${selected} (unavailable)`),
+			state.configurations.filter(Boolean).map(name => h('option', { value: name }, name))));
+		const warning = h('p', { role: 'alert', class: 'hint' }, removed ? `${selected} is no longer available. Choose a configuration.` : 'Choose a configuration.');
+		const available = () => addConfig.selectedOptions[0]?.disabled === false;
 		const create = h('button', { onclick: () => {
+			if (!available()) return addConfig.focus();
 			if (!addKey.value.trim()) return addKey.focus();
 			submit('settings', { type: 'setBuildSetting', key: addKey.value.trim(), value: addValue.value, level: addLevel.value, configuration: addConfig.value || null });
 		} }, 'Add Setting');
+		const validate = () => {
+			create.disabled = !available();
+			warning.hidden = !create.disabled;
+			addConfig.setAttribute('aria-invalid', String(create.disabled));
+		};
+		addConfig.addEventListener('change', validate);
+		validate();
 		const rows = h('tbody');
 		const count = h('span', { class: 'hint', role: 'status' });
-		let limit = MAX_ROWS;
 		const more = h('button', { class: 'quiet more', onclick: () => {
-			limit += MAX_ROWS;
+			const first = ui.limit;
+			ui.limit += MAX_ROWS;
+			save();
 			drawRows();
-			rows.children[limit - MAX_ROWS]?.focus();
+			rows.children[first]?.focus();
 		} }, 'Show More Settings');
 		function drawRows() {
+			const { limit } = ui;
 			const needle = ui.search.trim().toLowerCase();
 			const all = (state.settings[ui.config] ?? []).filter(row => !needle || row.key.toLowerCase().includes(needle) || row.value.toLowerCase().includes(needle));
 			const shown = all.slice(0, limit);
@@ -406,9 +450,10 @@
 		}
 		drawRows();
 		const filter = h('input', { type: 'search', 'aria-label': 'Search build settings', placeholder: 'Filter Settings', value: ui.search, spellcheck: false,
-			oninput: event => { ui.search = event.target.value; limit = MAX_ROWS; panel.scrollTop = 0; drawRows(); save(); } });
+			oninput: event => { ui.search = event.target.value; ui.limit = MAX_ROWS; panel.scrollTop = 0; drawRows(); save(); } });
 		const config = h('select', { 'aria-label': 'Configuration', onchange: event => {
 			ui.config = event.target.value;
+			ui.limit = MAX_ROWS;
 			save();
 			renderBody(true);
 			panel.scrollTop = 0;
@@ -417,7 +462,7 @@
 			icon('reload'), state.resolvedLoaded.includes(ui.config) ? 'Reload Resolved Values' : 'Load Resolved Values');
 		return [
 			heading('Build Settings', 'settings', count, addButton('settings', 'Add Setting', ui.adding.settings === true)),
-			ui.adding.settings && editor('settings', create, addKey, addValue, addLevel, addConfig),
+			ui.adding.settings && editor('settings', create, addKey, addValue, addLevel, addConfig, warning),
 			h('div', { class: 'toolbar filters' }, config, h('div', { class: 'search' }, icon('search'), filter), resolve),
 			h('table', null, columns(['Setting', 'Value', 'Source', 'Actions']), rows), more,
 		];
@@ -507,6 +552,7 @@
 		if (tab === 'settings') {
 			ui.config = config;
 			ui.search = key;
+			ui.limit = MAX_ROWS;
 		} else if (tab === 'info') {
 			for (let i = 1; i < key.length; i++) expanded.add(JSON.stringify(key.slice(0, i)));
 		}
@@ -649,18 +695,20 @@
 		if (message?.type === 'state') {
 			if (!ui.state) build();
 			ui.state = message.state ?? message;
-			if (ui.pending) {
-				forget(ui.pending);
-				ui.pending = undefined;
-			}
 			picker.replaceChildren(targetTitle(ui.state));
 			panel.inert = false;
 			renderBody(true);
+		} else if (message?.type === 'applied') {
+			for (const [prefix, id] of pending) {
+				if (id !== message.requestId) continue;
+				forget(prefix);
+				renderBody(true);
+				break;
+			}
 		} else if (message?.type === 'identities') {
 			ui.identities = Array.isArray(message.lines) ? message.lines.map(String) : [];
 			renderBody(true);
 		} else if (message?.type === 'notice' || message?.type === 'gone') {
-			ui.pending = undefined;
 			const notice = document.getElementById('notice') ?? app.appendChild(h('div', { id: 'notice', role: 'status' }));
 			const text = String(message.text ?? message.message ?? '');
 			notice.replaceChildren(h('span', null, text));
