@@ -76,7 +76,7 @@ function inspect(doc, id) {
 		generic: sections.length === 0,
 		identity: identity.map(field => describeField(doc, entry, field)),
 		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),
-		initial: entry.kind === 'controller' ? doc.initialViewController === id : undefined,
+		initial: doc.kind === 'storyboard' && entry.scene?.controller === entry && !doc.duplicates?.includes(id) ? doc.initialViewController === id : undefined,
 	};
 	if (entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'guide') {
 		const frame = frameOf(el);

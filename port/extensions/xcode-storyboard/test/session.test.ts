@@ -31,6 +31,20 @@ function setup(initial = fixture) {
 	return { session, posted, errors, reveals, text: () => text, setText: (next: string) => { text = next; version++; session.documentChanged(); }, reject: () => (rejectEdits = true) };
 }
 
+test('the initial scene can be reassigned and cleared without removing another selection', async () => {
+	const { session, posted, text, errors } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'setInitial', id: 'Hom-e1-vc1' });
+	expect(text()).toContain('initialViewController="Hom-e1-vc1"');
+	await session.onMessage({ type: 'setInitial', id: 'Nv1-aB-c2d', initial: false });
+	expect(text()).toContain('initialViewController="Hom-e1-vc1"');
+	await session.onMessage({ type: 'setInitial', id: 'Hom-e1-vc1', initial: false });
+	expect(text()).not.toContain('initialViewController=');
+	await session.onMessage({ type: 'select', id: 'Hom-e1-vc1' });
+	expect(posted.at(-1).data.initial).toBe(false);
+	expect(errors).toEqual([]);
+});
+
 test('ready sends the header, then the scenes in chunks', async () => {
 	const { session, posted } = setup();
 	await session.onMessage({ type: 'ready' });

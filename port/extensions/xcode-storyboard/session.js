@@ -285,7 +285,7 @@ function createSession(host) {
 		addRuntime: m => edit.addRuntime(doc, m.id, m.spec),
 		setRuntime: m => edit.setRuntime(doc, m.id, m.index, m.spec),
 		removeRuntime: m => edit.removeRuntime(doc, m.id, m.index),
-		setInitial: m => edit.setInitial(doc, m.id),
+		setInitial: m => edit.setInitial(doc, m.id, m.initial),
 	};
 
 	async function onMessage(raw) {

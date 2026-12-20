@@ -684,7 +684,13 @@
 		if (state.tab === 'identity') {
 			out.push(h('div', { class: 'section' }, h('h3', { text: 'Identity' }), ...data.identity.map(field => fieldRow(field, data.id))));
 			const actions = [h('button', { text: 'Show in Text', onclick: () => send({ type: 'reveal', id: data.id }) })];
-			if (data.kind === 'controller') actions.unshift(h('label', {}, h('input', { type: 'checkbox', checked: data.initial, 'aria-label': 'Is Initial View Controller', onchange: event => { if (event.target.checked) send({ type: 'setInitial', id: data.id }); else event.target.checked = true; } }), ' Is Initial View Controller'));
+			if (data.initial !== undefined) {
+				const fixed = state.meta.launchScreen && data.initial;
+				actions.unshift(h('label', { title: fixed ? 'A launch screen needs an initial controller.' : undefined }, h('input', {
+					type: 'checkbox', checked: data.initial, disabled: fixed, 'aria-label': 'Is Initial View Controller',
+					onchange: event => send({ type: 'setInitial', id: data.id, initial: event.target.checked }),
+				}), ' Is Initial View Controller'));
+			}
 			out.push(h('div', { class: 'section' }, h('div', { class: 'field' }, h('span'), h('div', { class: 'value' }, ...actions))));
 			if (data.canHaveRuntime) out.push(...runtimeEditor(data));
 		} else if (state.tab === 'attributes') {
