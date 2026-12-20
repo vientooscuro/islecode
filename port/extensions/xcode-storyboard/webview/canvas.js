@@ -44,6 +44,28 @@
 		let mode = 'approx';
 		const rendered = new Map();
 		let stale = false;
+		const images = new Map(), colors = new Map();
+		const variant = item => dark && item?.dark ? item.dark : item?.light;
+		function asset(d, button) {
+			const image = !d.symbol && images.get(d.image);
+			const src = variant(image);
+			if (!src) return;
+			const scale = dark && image.dark ? image.darkScale ?? image.scale : image.scale;
+			const fit = d.mode === 'scaleAspectFit' ? 'contain' : d.mode === 'scaleAspectFill' ? 'cover' : 'fill';
+			const style = button ? { maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' } : { width: '100%', height: '100%', objectFit: fit };
+			const img = h('img', { class: 'cv-art', src, alt: d.image, draggable: 'false', style });
+			if (button || /^(center|left|right|top|bottom|topLeft|topRight|bottomLeft|bottomRight)$/.test(d.mode)) {
+				img.addEventListener('load', () => {
+					img.style.width = `${img.naturalWidth / scale}px`;
+					img.style.height = `${img.naturalHeight / scale}px`;
+					if (button) return;
+					const x = /left/i.test(d.mode) ? 0 : /right/i.test(d.mode) ? 100 : 50;
+					const y = /top/i.test(d.mode) ? 0 : /bottom/i.test(d.mode) ? 100 : 50;
+					Object.assign(img.style, { position: 'absolute', left: `${x}%`, top: `${y}%`, transform: `translate(-${x}%, -${y}%)` });
+				});
+			}
+			return img;
+		}
 
 		root.style.setProperty('--title-height', `${TITLE_H}px`);
 
@@ -52,9 +74,10 @@
 			const table = globalThis.StoryboardColors?.table ?? {};
 			let rgba;
 			if (c.kind === 'system' && table[c.name]) rgba = table[c.name][dark ? 1 : 0];
+			else if (c.kind === 'named') rgba = variant(colors.get(c.name));
 			else if (c.kind === 'rgb') rgba = [c.r, c.g, c.b, c.a];
 			else if (c.kind === 'gray') rgba = [c.w, c.w, c.w, c.a];
-			else return fallback;
+			if (!rgba) return fallback;
 			return `rgba(${Math.round(rgba[0] * 255)},${Math.round(rgba[1] * 255)},${Math.round(rgba[2] * 255)},${rgba[3]})`;
 		};
 		const TINT = () => colorOf({ kind: 'system', name: 'systemBlueColor' });
@@ -113,6 +136,11 @@
 					text.style.alignItems = 'center';
 					text.style.justifyContent = 'center';
 					set(d.text ?? '', d.font, style ? 17 : 15, filled ? '#fff' : colorOf(d.color, tint));
+					const image = asset(d, true);
+					if (image) {
+						text.prepend(image);
+						text.style.gap = '6px';
+					}
 					if (filled) div.style.background = tint;
 					else if (style === 'gray') div.style.background = dark ? '#3a3a3c' : '#e5e5ea';
 					else if (style === 'tinted') div.style.background = tint.replace(/rgba\((.+),[\d.]+\)/, 'rgba($1,0.15)');
@@ -159,10 +187,16 @@
 					for (let i = 0; i < Math.min(d.pages ?? 3, 30); i++) div.append(h('div', { class: 'cv-page', style: { background: i === (d.page ?? 0) ? LABEL() : '#8e8e9388' } }));
 					break;
 				}
-				case 'imageView':
+				case 'imageView': {
+					const image = asset(d, false);
+					if (image) {
+						div.append(image);
+						break;
+					}
 					div.classList.add('cv-ph');
 					div.append(h('span', { text: d.image ? `${d.symbol ? '◇ ' : ''}${d.image}` : 'Image' }));
 					break;
+				}
 				default:
 					if (d.bar) {
 						div.style.background = dark ? '#1c1c1ecc' : '#f9f9f9cc';
@@ -192,7 +226,7 @@
 			const d = node.draw ?? {};
 			if (parentOrig && (parentOrig[0] !== parentSize[0] || parentOrig[1] !== parentSize[1]) && d.ar && !d.al) [x, y, w, hgt] = reflow(node.frame, d.ar, parentOrig, parentSize);
 			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
-			if (d.hidden) div.style.display = 'none';
+			if (d.hidden || node.excluded) div.style.display = 'none';
 			if (d.alpha !== undefined) div.style.opacity = String(d.alpha);
 			if (d.bg) div.style.background = colorOf(d.bg);
 			if (d.radius) div.style.borderRadius = `${d.radius}px`;
@@ -466,7 +500,13 @@
 			const first = scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.frame);
 			if (first?.id) api.choose(first.id);
 		}
+		function deviceTraits() {
+			const [w, h] = sceneSize({});
+			const tablet = Math.min(w, h) >= 600;
+			api.deviceTraits(`heightClass=${tablet || h > w ? 'regular' : 'compact'}-widthClass=${tablet || (w > h && h >= 414) ? 'regular' : 'compact'}`);
+		}
 		function refreshDevice() {
+			deviceTraits();
 			mode = 'approx';
 			modeSelect.value = mode;
 			relayout();
@@ -505,13 +545,23 @@
 			button('Fit', 'Fit selected scene', () => fit(selectedSceneId ?? firstScene()?.id)), button('All', 'Fit all scenes', () => fit()));
 
 		return {
+			setAssets(message) {
+				images.clear();
+				colors.clear();
+				for (const image of message.images) images.set(image.name, image);
+				for (const color of message.colors) colors.set(color.name, color);
+				if (mode !== 'rendered') relayout();
+			},
 			init() {
+				images.clear();
+				colors.clear();
 				for (const box of boxes.values()) box.node.remove();
 				boxes.clear();
 				rendered.clear();
 				stale = false;
 				this.fitted = false;
 				landscape = state().meta?.device?.orientation === 'landscape';
+				deviceTraits();
 			},
 			update() {
 				stale = rendered.size > 0;

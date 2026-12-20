@@ -166,3 +166,51 @@ test('connect writes the class line and the document element together, and refus
 	await session.onMessage({ type: 'connect', kind: 'outlet', source: 'Lb2-01-stu', controller: 'Det-a1-vc2', name: 'third' });
 	expect(errors).toEqual(['The class HomeViewController was not found in the Swift or Objective-C files of the workspace.', 'Set the Class of the view controller in the Identity inspector first.']);
 });
+
+test('launch screens identify disallowed classes and the owner of each connection', async () => {
+	const { session, posted } = setup(fixture.replace('<document ', '<document launchScreen="YES" '));
+	await session.onMessage({ type: 'ready' });
+	expect(posted[0].launchScreen).toBe(true);
+	expect(posted[0].limitations).toContainEqual({ id: 'Hom-e1-vc1', message: 'A launch screen cannot use a custom class.' });
+	expect(posted[0].limitations.some((issue: any) => issue.message.includes('outlet') && issue.id === 'Hom-e1-vc1')).toBe(true);
+});
+
+test('the size class of the canvas changes rendering without changing the document', async () => {
+	const { session, posted, errors, text } = setup();
+	await session.onMessage({ type: 'ready' });
+	const id = 'Ttl-lb-001', key = 'widthClass=regular', field = 'hidden';
+	await session.onMessage({ type: 'setVariation', id, key, field, value: true });
+	expect(text()).toContain('widthClass=regular');
+	const snapshot = text();
+	posted.length = 0;
+	await session.onMessage({ type: 'traits', widthClass: 'regular', heightClass: 'regular' });
+	expect(text()).toBe(snapshot);
+	const root = posted.find(message => message.type === 'patch').scenes.find((scene: any) => scene.id === 'Hsc-02-def').objects[0].children[0];
+	expect(root.children.find((view: any) => view.id === id).draw.hidden).toBe(true);
+	await session.onMessage({ type: 'removeVariation', id, key, field });
+	expect(text()).not.toContain('widthClass=regular');
+	expect(errors).toEqual([]);
+});
+
+test('resolves only document asset names, rejects stale replies and reuses unchanged images', async () => {
+	const requests: any[] = [], responses: any[] = [], sent: any[] = [];
+	let version = 1;
+	let text = '<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB"><objects><imageView id="im" image="Harbor"><color key="backgroundColor" name="Foam"/></imageView><button id="bn"><state key="normal"><imageReference key="image" image="star" catalog="system"/></state></button></objects></document>';
+	const session = createSession({
+		getText: () => text, getVersion: () => version, post: (message: any) => sent.push(message),
+		loadAssets: (names: any) => { requests.push(names); return new Promise(done => responses.push(done)); },
+	});
+	await session.onMessage({ type: 'ready' });
+	expect(requests).toEqual([{ images: ['Harbor'], colors: ['Foam'], scale: 2 }]);
+	text = text.replace('Harbor', 'Cliff');
+	version++;
+	session.documentChanged();
+	text = text.replace('id="im"', 'id="im" alpha="0.5"');
+	version++;
+	session.documentChanged();
+	expect(requests.length).toBe(2);
+	responses[1]({ images: [{ name: 'Cliff' }], colors: [] });
+	responses[0]({ images: [{ name: 'Harbor' }], colors: [] });
+	await Promise.resolve();
+	expect(sent.filter(m => m.type === 'assets')).toEqual([{ type: 'assets', images: [{ name: 'Cliff' }], colors: [] }]);
+});

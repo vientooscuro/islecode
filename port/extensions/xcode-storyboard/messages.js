@@ -47,12 +47,18 @@ const isValue = (value, message) => {
 	return checked.ok;
 };
 
+const { isVariationKey } = require('./lib/variations');
+const isField = value => typeof value === 'string' && FIELD.test(value);
+const isSize = value => value === 'any' || value === 'compact' || value === 'regular';
 const SHAPES = {
 	ready: {},
 	openText: {},
 	select: { id: optional(isId) },
 	reveal: { id: isId },
-	setField: { id: isId, field: value => typeof value === 'string' && FIELD.test(value), value: isValue },
+	setField: { id: isId, field: isField, value: isValue },
+	traits: { widthClass: isSize, heightClass: isSize },
+	setVariation: { id: isId, key: isVariationKey, field: isField, value: isValue },
+	removeVariation: { id: isId, key: isVariationKey, field: isField },
 	setFrame: { id: isId, x: optional(isNumber), y: optional(isNumber), width: optional(isNumber), height: optional(isNumber) },
 	setConstraint: { id: isId, field: value => ['constant', 'multiplier', 'priority', 'relation', 'isActive'].includes(value), value: isValue },
 	removeConstraint: { id: isId },

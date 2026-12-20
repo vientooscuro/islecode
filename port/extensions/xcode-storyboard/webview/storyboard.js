@@ -228,7 +228,7 @@
 			}
 			node.hidden = false;
 			node.style.top = `${(top + index) * ROW}px`;
-			node.className = `row ${row.kind}${isSelected(row) ? ' selected' : ''}${row.link?.broken || row.constraint?.broken ? ' broken' : ''}`;
+			node.className = `row ${row.kind}${row.node?.excluded || row.constraint?.isActive === false ? ' excluded' : ''}${isSelected(row) ? ' selected' : ''}${row.link?.broken || row.constraint?.broken ? ' broken' : ''}`;
 			node.dataset.index = String(top + index);
 			node.setAttribute('aria-level', String(row.depth + 1));
 			node.setAttribute('aria-selected', String(isSelected(row)));
@@ -380,9 +380,11 @@
 
 	// Inspector
 
-	const TABS = [['identity', 'Identity'], ['attributes', 'Attributes'], ['size', 'Size'], ['connections', 'Connections']];
+	const TABS = [['identity', 'Identity'], ['attributes', 'Attributes'], ['size', 'Size'], ['traits', 'Traits'], ['connections', 'Connections']];
 	let inspectorSignature = '';
 	const fieldSetters = new Map();
+
+	const editFor = (field, id) => field.variation ? { type: 'setVariation', id, field: field.id, key: field.variation } : { type: 'setField', id, field: field.id };
 
 	function hex(color) {
 		const part = value => Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0');
@@ -409,7 +411,7 @@
 				const m = /^#(..)/.exec(picker.value);
 				value = { kind: 'gray', w: parseInt(m[1], 16) / 255, a: Number(alpha.value || 1) };
 			} else value = { kind: 'default' };
-			send({ type: 'setField', id, field: field.id, value });
+			send({ ...editFor(field, id), value });
 		};
 		const show = () => {
 			name.hidden = kind.value !== 'system';
@@ -445,7 +447,7 @@
 			if (['system', 'boldSystem', 'italicSystem'].includes(kind.value)) value.size = Number(size.value || 17);
 			if (kind.value === 'style') value.style = style.value;
 			if (kind.value === 'custom') { value.name = custom.value; value.size = Number(size.value || 17); }
-			send({ type: 'setField', id, field: field.id, value });
+			send({ ...editFor(field, id), value });
 		};
 		const show = () => {
 			size.hidden = !['system', 'boldSystem', 'italicSystem', 'custom'].includes(kind.value);
@@ -473,20 +475,20 @@
 		const base = { id: `f-${field.id}`, 'aria-label': field.label };
 		switch (field.type) {
 			case 'bool': {
-				const input = h('input', { ...base, type: 'checkbox', onchange: () => send({ type: 'setField', id, field: field.id, value: input.checked }) });
+				const input = h('input', { ...base, type: 'checkbox', onchange: () => send({ ...editFor(field, id), value: input.checked }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.checked = Boolean(value); }, focusable: input };
 			}
 			case 'enum': {
-				const input = h('select', { ...base, onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) }, h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
+				const input = h('select', { ...base, onchange: () => send({ ...editFor(field, id), value: input.value }) }, h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'number':
 			case 'int': {
-				const input = h('input', { ...base, type: 'number', step: field.type === 'int' ? '1' : field.step ?? 'any', min: field.min, max: field.max, onchange: () => { if (input.value !== '') send({ type: 'setField', id, field: field.id, value: Number(input.value) }); } });
+				const input = h('input', { ...base, type: 'number', step: field.type === 'int' ? '1' : field.step ?? 'any', min: field.min, max: field.max, onchange: () => { if (input.value !== '') send({ ...editFor(field, id), value: Number(input.value) }); } });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value === undefined ? '' : String(value); }, focusable: input };
 			}
 			case 'text': {
-				const input = h('textarea', { ...base, rows: 3, maxlength: 100000, onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) });
+				const input = h('textarea', { ...base, rows: 3, maxlength: 100000, onchange: () => send({ ...editFor(field, id), value: input.value }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'color': return colorControl(field, id);
@@ -494,11 +496,11 @@
 			case 'insets': {
 				const sides = ['top', 'leading', 'bottom', 'trailing'];
 				const inputs = sides.map(side => h('input', { type: 'number', class: 'n', 'aria-label': side, placeholder: side[0].toUpperCase(), style: { width: '3.6em' }, onchange: commit }));
-				function commit() { send({ type: 'setField', id, field: field.id, value: Object.fromEntries(sides.map((side, i) => [side, Number(inputs[i].value || 0)])) }); }
+				function commit() { send({ ...editFor(field, id), value: Object.fromEntries(sides.map((side, i) => [side, Number(inputs[i].value || 0)])) }); }
 				return { node: h('div', { class: 'value' }, ...inputs), set: value => sides.forEach((side, i) => { inputs[i].value = value ? String(value[side]) : ''; }), focusable: inputs[0] };
 			}
 			default: {
-				const input = h('input', { ...base, type: 'text', list: /image$/i.test(field.id) ? 'image-names' : undefined, maxlength: '10000', onchange: () => send({ type: 'setField', id, field: field.id, value: input.value }) });
+				const input = h('input', { ...base, type: 'text', list: /image$/i.test(field.id) ? 'image-names' : undefined, maxlength: '10000', onchange: () => send({ ...editFor(field, id), value: input.value }) });
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 		}
@@ -507,9 +509,9 @@
 	function fieldRow(field, id) {
 		const control = fieldControl(field, id);
 		control.set(field.value);
-		fieldSetters.set(field.id, control);
+		if (!field.variation) fieldSetters.set(field.id, control);
 		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
-		element.id = `f-${field.id}`;
+		element.id = field.variation ? `variant-${id}-${field.id}` : `f-${field.id}`;
 		const row = h('div', { class: `field ${field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
 		row.dataset.field = field.id;
 		return row;
@@ -607,6 +609,59 @@
 		return [h('div', { class: 'section' }, h('h3', { text: 'User Defined Runtime Attributes' }), list, h('div', { class: 'runtime-add' }, key, type, value, add))];
 	}
 
+	const className = (key, axis) => key.includes(axis + 'Class=compact') ? 'compact' : key.includes(axis + 'Class=regular') ? 'regular' : 'any';
+	const classLabel = key => ['width', 'height'].map(axis => {
+		const value = className(key, axis);
+		return `${value[0].toUpperCase() + value.slice(1)} ${axis[0].toUpperCase() + axis.slice(1)}`;
+	}).join(' · ');
+
+	function refreshTraits() {
+		const key = state.previewKey || state.deviceKey;
+		if (key && key !== state.activeKey) {
+			state.activeKey = key;
+			send({ type: 'traits', widthClass: className(key, 'width'), heightClass: className(key, 'height') });
+		}
+		if (state.tab === 'traits') renderInspector(true);
+	}
+
+	function traitSections(data) {
+		if (!data.variationKeys?.length) return [h('div', { class: 'hint', text: 'This document does not use size classes.' })];
+		const key = state.activeKey || 'default';
+		const owners = [data, ...(data.size?.constraints ?? []), ...(data.size?.referencing ?? [])];
+		const fields = owners.flatMap(owner => owner.variationFields ?? []);
+		const count = key => fields.filter(f => f.overrides.some(o => o.key === key)).length;
+		const picker = h('select', { 'aria-label': 'Size Class', onchange: () => {
+			state.previewKey = picker.value;
+			refreshTraits();
+			inspectorPane.querySelector('[aria-label="Size Class"]')?.focus();
+		} }, h('option', { value: '', text: 'Follow Device' }), ...['default', ...data.variationKeys].map(value => {
+			const n = count(value);
+			return h('option', { value, text: classLabel(value) + (n ? ` (${n})` : '') });
+		}));
+		picker.value = state.previewKey ?? '';
+		const out = [h('div', { class: 'section traits' }, h('h3', { text: 'Size Class' }), picker,
+			h('div', { class: 'hint', text: key === 'default' ? 'Base values are in Attributes and Size.' : classLabel(key) + ' · ' + (count(key) === 1 ? '1 override' : count(key) + ' overrides') }))];
+		for (const owner of owners) {
+			const rows = [];
+			for (const field of owner.variationFields ?? []) {
+				if (key === 'default' && field.id !== 'installed') continue;
+				const exact = field.overrides.find(o => o.key === key);
+				const inherited = key.includes('-') ? key.split('-').reverse().map(k => field.overrides.find(o => o.key === k)).find(Boolean) : null;
+				const value = (exact ?? inherited)?.value ?? field.value;
+				const row = fieldRow({ ...field, value, variation: key }, owner.id);
+				if (exact) {
+					row.classList.add('overridden');
+					row.append(h('button', { class: 'quiet reset', text: 'Reset', title: 'Remove This Override', 'aria-label': `Reset ${field.label}`,
+						onclick: () => send({ type: 'removeVariation', id: owner.id, key, field: field.id }) }));
+				} else if (inherited) row.title = 'Inherited from ' + classLabel(inherited.key);
+				rows.push(row);
+			}
+			if (rows.length) out.push(h('div', { class: 'section', 'data-id': owner.id }, h('h3', { text: owner === data ? data.cls : owner.label }), ...rows));
+		}
+		if (!fields.length) out.push(h('div', { class: 'hint', text: 'No size-dependent attributes for this object.' }));
+		return out;
+	}
+
 	function renderTab(data) {
 		const out = [];
 		if (state.tab === 'identity') {
@@ -618,6 +673,8 @@
 		} else if (state.tab === 'attributes') {
 			if (data.generic) out.push(h('div', { class: 'hint', text: `${data.cls} has no editable attributes here. Edit it in the text editor.` }));
 			for (const section of data.sections) out.push(h('div', { class: 'section' }, h('h3', { text: section.name }), ...section.fields.map(field => fieldRow(field, data.id))));
+		} else if (state.tab === 'traits') {
+			out.push(...traitSections(data));
 		} else if (state.tab === 'size') {
 			if (!data.size) out.push(h('div', { class: 'hint', text: 'This object has no size.' }));
 			else {
@@ -636,7 +693,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
+		return JSON.stringify([state.tab, data.id, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
 	}
 
 	function applyValues(data) {
@@ -765,12 +822,16 @@
 				state.scenes.clear();
 				state.order = [];
 				state.meta = message;
+				state.activeKey = undefined;
 				globalThis.StoryboardColors = { names: Object.keys(message.colors), table: message.colors };
 				setTitle();
 				main.classList.toggle('no-canvas', !message.supported);
 				canvas?.init?.(state, { send, choose });
 				break;
 			}
+			case 'assets':
+				canvas?.setAssets(message);
+				break;
 			case 'scenes': {
 				for (const scene of message.scenes) {
 					state.scenes.set(scene.id, scene);
@@ -837,6 +898,11 @@
 	const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView']);
 	const api = {
 		state, tools, send, choose: id => choose(id),
+		deviceTraits: key => {
+			if (key !== state.deviceKey) state.previewKey = undefined;
+			state.deviceKey = key;
+			refreshTraits();
+		},
 		secondary: id => { state.second = id; renderInspector(true); },
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
 		containerOf: id => {

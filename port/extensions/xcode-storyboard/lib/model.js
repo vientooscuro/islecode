@@ -270,7 +270,7 @@ function variationsOf(el) {
 /** `widthClass=compact,heightClass=regular` -> { widthClass: 'compact', heightClass: 'regular' }; `default` -> {}. */
 function parseTraits(key) {
 	const out = {};
-	for (const part of (key ?? '').split(/\s+|-(?=[a-zA-Z]+=)/)) {
+	for (const part of (key ?? '').split(/\s+|,\s*|-(?=[a-zA-Z]+=)/)) {
 		const [name, value] = part.split('=');
 		if (value !== undefined && /^[A-Za-z]+$/.test(name)) {
 			out[name] = value;

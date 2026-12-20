@@ -82,7 +82,10 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .head strong, .head .cls { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .head .cls { margin-left: auto; color: var(--muted); font-size: var(--small); flex-shrink: 0; max-width: 46%; }
 #inspector [role="tablist"] { width: 100%; flex: none; }
-#inspector [role="tab"] { font-size: var(--small); flex: 1 0 auto; padding: 3px 6px; }
+#inspector [role="tab"] { font-size: 11px; flex: 1 0 auto; padding: 3px 4px; }
+.traits select { width: 100%; }
+.field.overridden > label { color: var(--vscode-textLink-foreground, var(--accent)); font-weight: 600; }
+.field.overridden .reset { grid-column: 2; justify-self: start; font-size: var(--small); min-height: 20px; padding: 0 4px; }
 #inspector-panel { overflow: auto; padding: 3px 2px 16px; min-height: 0; scrollbar-width: thin; }
 .section { border: 1px solid var(--edge); background: var(--panel); border-radius: var(--radius); padding: 0 9px 8px; margin-top: 6px; }
 .section:not(:has(h3)) { padding-top: 8px; }
@@ -183,3 +186,6 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 	#main #outline { left: 0; }
 	#main #inspector { right: 0; }
 }
+
+.row.excluded:not(.selected) { opacity: .55; }
+.cv-art { display: block; pointer-events: none; flex: 0 1 auto; }

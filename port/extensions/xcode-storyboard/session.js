@@ -5,21 +5,49 @@
 const { openDocument } = require('./lib/model');
 const { documentScenes, sceneOutline, segueArrows } = require('./lib/outline');
 const { inspect } = require('./lib/inspect');
+const { setVariation, removeVariation } = require('./lib/variations');
 const { setField } = require('./lib/props');
 const edit = require('./lib/edit');
 const structure = require('./lib/structure');
 const codeconn = require('./lib/codeconn');
-const { attr } = require('./lib/xml');
+const { attr, elements } = require('./lib/xml');
 const { validate } = require('./messages');
 const { SYSTEM_COLORS } = require('./lib/colors');
 
 const CHUNK = 8;
 
+function requestedAssets(doc) {
+	const images = new Set(), colors = new Set();
+	const visit = node => {
+		if (node.name === 'resources') return;
+		const image = attr(node, 'image');
+		if (image && attr(node, 'catalog') !== 'system' && images.size < 48) images.add(image);
+		if (node.name === 'color' && attr(node, 'name') && colors.size < 128) colors.add(attr(node, 'name'));
+		for (const child of elements(node)) visit(child);
+	};
+	visit(doc.root);
+	return { images: [...images], colors: [...colors], scale: 2 };
+}
+
 function createSession(host) {
+	let lastAssets;
+	function refreshAssets(reset = false) {
+		if (!host.loadAssets || !doc) return;
+		const request = requestedAssets(doc);
+		const key = JSON.stringify(request);
+		if (!reset && lastAssets?.key === key) return;
+		const token = { key };
+		lastAssets = token;
+		const post = assets => {
+			if (lastAssets === token) host.post({ type: 'assets', ...assets });
+		};
+		void host.loadAssets(request).then(post, () => post({ images: [], colors: [] }));
+	}
 	let doc;
 	let version = -1;
 	let error;
 	let selected;
+	let traits;
 	let started = false;
 	// The outline of each scene as last sent (its JSON), to find the scenes an edit or another writer changed.
 	let sent = new Map();
@@ -55,7 +83,7 @@ function createSession(host) {
 		}
 		const scenes = documentScenes(doc);
 		host.post({ type: 'init', ...meta(), colors: SYSTEM_COLORS, count: scenes.length });
-		const outlines = scenes.map(scene => sceneOutline(doc, scene));
+		const outlines = scenes.map(scene => sceneOutline(doc, scene, traits));
 		outlines.forEach((outline, index) => {
 			sent.set(keyOf(scenes[index], index), JSON.stringify(outline));
 			order.push(keyOf(scenes[index], index));
@@ -64,6 +92,7 @@ function createSession(host) {
 			host.post({ type: 'scenes', scenes: outlines.slice(i, i + CHUNK) });
 		}
 		sendInspect();
+		refreshAssets(true);
 	}
 
 	function sendDelta() {
@@ -71,7 +100,7 @@ function createSession(host) {
 		const next = new Map();
 		const changed = [];
 		scenes.forEach((scene, index) => {
-			const outline = sceneOutline(doc, scene);
+			const outline = sceneOutline(doc, scene, traits);
 			const json = JSON.stringify(outline);
 			next.set(keyOf(scene, index), json);
 			if (sent.get(keyOf(scene, index)) !== json) {
@@ -87,6 +116,7 @@ function createSession(host) {
 			host.post({ type: 'patch', ...meta(), scenes: changed.slice(i, i + CHUNK), remove: i === 0 ? remove : [], ...(sameOrder ? {} : { order: nextOrder }) });
 		}
 		sendInspect();
+		refreshAssets();
 	}
 
 	function documentChanged() {
@@ -221,6 +251,8 @@ function createSession(host) {
 		addSegue: m => codeconn.addSegue(doc, m),
 		addConstraint: m => structure.addConstraint(doc, m.spec).edits,
 		setField: m => setField(doc, entryOf(m.id), m.field, m.value),
+		setVariation: m => setVariation(doc, m.id, m.key, m.field, m.value),
+		removeVariation: m => removeVariation(doc, m.id, m.key, m.field),
 		setFrame: m => edit.setFrame(doc, m.id, m),
 		setConstraint: m => edit.setConstraint(doc, m.id, m.field, m.value),
 		removeConstraint: m => edit.removeConstraint(doc, m.id),
@@ -258,6 +290,11 @@ function createSession(host) {
 			if (message.type === 'select') {
 				selected = message.id;
 				sendInspect();
+			} else if (message.type === 'traits') {
+				if (traits?.widthClass !== message.widthClass || traits?.heightClass !== message.heightClass) {
+					traits = { widthClass: message.widthClass, heightClass: message.heightClass };
+					sendDelta();
+				}
 			} else if (message.type === 'reveal') {
 				const entry = entryOf(message.id);
 				host.reveal(entry.el.s, entry.el.e);
@@ -296,7 +333,7 @@ function createSession(host) {
 		}
 	}
 
-	return { onMessage, documentChanged, get doc() { return doc; } };
+	return { onMessage, documentChanged, refreshAssets: () => refreshAssets(true), dispose: () => { lastAssets = undefined; }, get doc() { return doc; } };
 }
 
 module.exports = { createSession };

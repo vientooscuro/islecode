@@ -24,7 +24,12 @@ function resolve(context, document, panel) {
 	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
+	const assets = require('./lib/assets').createAssetLoader({
+		root: vscode.workspace.getWorkspaceFolder?.(document.uri)?.uri, document: document.uri,
+		isTrusted: () => vscode.workspace.isTrusted,
+	});
 	const session = createSession({
+		loadAssets: request => assets.load(request),
 		getText: () => document.getText(),
 		getVersion: () => document.version,
 		post: message => void webview.postMessage(message),
@@ -58,8 +63,20 @@ function resolve(context, document, panel) {
 			session.documentChanged();
 		}
 	});
+	const invalidate = () => {
+		assets.invalidate();
+		session.refreshAssets();
+	};
+	const trusted = vscode.workspace.onDidGrantWorkspaceTrust?.(invalidate);
+	const saved = vscode.workspace.onDidSaveTextDocument?.(file => {
+		if (/\.xcassets\/.*\/Contents\.json$/i.test(file.uri.path)) invalidate();
+	});
 	const messages = webview.onDidReceiveMessage(message => session.onMessage(message).catch(error => vscode.window.showErrorMessage(String(error?.message ?? error))));
 	panel.onDidDispose(() => {
+		trusted?.dispose();
+		saved?.dispose();
+		session.dispose();
+		assets.dispose();
 		changes.dispose();
 		messages.dispose();
 	});

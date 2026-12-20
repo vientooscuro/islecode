@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -61,6 +61,43 @@ window.addEventListener('load', () => setTimeout(() => {
 			{ type: 'setFrame', id: 'Ttl-lb-001', x: expect.any(Number), y: expect.any(Number) },
 			{ type: 'setFrame', id: 'Ttl-lb-001', width: expect.any(Number), height: expect.any(Number) },
 			{ type: 'setConstraint', id: 'Cn1-01-yza', field: 'constant', value: 30 },
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('uses the matching image and color and scopes overrides to a size class', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-traits-'));
+	try {
+		const document = join(folder, 'test.storyboard');
+		const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+		writeFileSync(document, source.replace('<subviews>', '<subviews><imageView id="im" image="Coast" contentMode="scaleAspectFit"><rect key="frame" x="20" y="450" width="120" height="64"/><color key="backgroundColor" name="Sea"/></imageView>')
+			.replace('id="Ttl-lb-001">', 'id="Ttl-lb-001"><variation key="widthClass=regular" hidden="YES"/>'));
+		const file = await build(document, folder, 'dark', { pick: 'Hello, Storyboard', tab: 'traits' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const light = 'data:image/png;base64,AA==';
+	const dark = 'data:image/png;base64,AQ==';
+	window.dispatchEvent(new MessageEvent('message', { data: { type: 'assets', images: [{ name: 'Coast', light, dark, scale: 2 }], colors: [{ name: 'Sea', light: [1,1,1,1], dark: [0,0,0,1] }] } }));
+	const node = document.querySelector('.cv-v[data-id="im"]');
+	const image = node.querySelector('img');
+	const traits = document.querySelector('[aria-label="Size Class"]');
+	traits.value = 'widthClass=regular';
+	traits.dispatchEvent(new Event('change'));
+	document.querySelector('[aria-label="Reset Hidden"]').click();
+	const field = document.querySelector('[data-id="Cn1-01-yza"] [aria-label="Constant"]');
+	field.value = '29';
+	field.dispatchEvent(new Event('change'));
+	document.title = JSON.stringify([image.src === dark, image.style.objectFit, node.style.backgroundColor, ...window.__sent.filter(m => ['traits', 'removeVariation', 'setVariation'].includes(m.type)).slice(-3)]);
+}, 800));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1220,900', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([
+			true, 'contain', 'rgb(0, 0, 0)',
+			{ type: 'traits', widthClass: 'regular', heightClass: 'any' },
+			{ type: 'removeVariation', id: 'Ttl-lb-001', key: 'widthClass=regular', field: 'hidden' },
+			{ type: 'setVariation', id: 'Cn1-01-yza', key: 'widthClass=regular', field: 'constant', value: 29 },
 		]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });

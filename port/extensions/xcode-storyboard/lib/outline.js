@@ -4,6 +4,7 @@
 const { attr } = require('./xml');
 const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
+const { effectiveEntry, effectiveConstraint } = require('./variations');
 const { drawOf } = require('./draw');
 
 const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
@@ -99,19 +100,29 @@ function sceneTitle(scene) {
 }
 
 /** The outline tree under one scene; every node carries only what the page needs. */
-function sceneOutline(doc, scene) {
-	const node = entry => {
+function sceneOutline(doc, scene, traits) {
+	const node = source => {
+		const entry = effectiveEntry(source, traits);
 		const frame = entry.kind === 'view' || entry.kind === 'item' ? frameOf(entry.el) : undefined;
 		return {
 			id: entry.id,
 			tag: entry.tag,
 			parent: entry.parent?.id,
+			excluded: !entry.installed || undefined,
+			guide: entry.kind === 'guide' ? attr(entry.el, 'key') : undefined,
 			kind: entry.kind,
 			name: nameOf(entry),
 			cls: uikitName(entry.tag),
 			frame: frame && [frame.x, frame.y, frame.width, frame.height],
 			draw: frame ? drawOf(entry) : undefined,
-			constraints: entry.constraints.map(c => ({ id: c.id, label: constraintLabel(doc, c), broken: Boolean(c.first && !doc.objects.has(c.first)) })),
+			constraints: entry.constraints.map(original => {
+				const c = effectiveConstraint(original, traits);
+				return {
+					id: c.id, label: constraintLabel(doc, c), broken: Boolean((c.first && !doc.objects.has(c.first)) || (c.second && !doc.objects.has(c.second))),
+					first: c.first ?? entry.id, firstAttribute: c.firstAttribute, second: c.second, secondAttribute: c.secondAttribute,
+					relation: c.relation, multiplier: c.multiplier, priority: c.priority, constant: c.constant, isActive: c.isActive,
+				};
+			}),
 			links: entry.connections.filter(c => c.kind === 'segue' || c.kind === 'relationship').map(c => ({ id: c.id, label: connectionLabel(doc, c), kind: c.segueKind, broken: c.destination !== undefined && !doc.objects.has(c.destination) })),
 			children: entry.children.map(node),
 		};
