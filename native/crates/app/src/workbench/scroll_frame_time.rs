@@ -533,6 +533,44 @@ fn swift_styled_scroll_frame_time() {
     swift_editor(true);
 }
 
+/// A paused LLDB session after a burst of log messages and repeated REPL evaluations.
+#[test]
+#[ignore]
+fn lldb_console_scroll_frame_time() {
+    use super::debug_service::DebugFocus;
+    use crate::debug::session::{ReplElement, Session, Severity, Variable};
+
+    let mut fixture = fixture("lldb-console", r#"{ "rscode.design": "islands" }"#);
+    fixture.window.update(&mut fixture.cx, |wb, window, cx| {
+        let config = json!({"name": "Itinerary", "type": "lldb-dap", "request": "launch"});
+        let mut session = Session::new("swift".into(), 1, config.clone(), config, None, json!({}));
+        session.initialized = true;
+        wb.debug.sessions.push(session);
+        wb.debug.focus = DebugFocus { session: Some("swift".into()), thread: Some(1), frame: Some(9) };
+        wb.debug.repl = (0..1000).map(|i| {
+            if i % 20 == 0 {
+                ReplElement::Evaluation {
+                    session_id: "swift".into(),
+                    input: format!("po stops[{i}].name"),
+                    result: Some(Variable { value: format!("(String) $R{i} = \"Tórshavn\""), ..Default::default() }),
+                }
+            } else {
+                ReplElement::Output { session_id: "swift".into(), value: format!("[Route] stop[{i}] = 0x{i:08x}\n"), severity: Severity::Ignore, source: None, count: 1 }
+            }
+        }).collect();
+        wb.open_debug_console(true, window, cx);
+    }).unwrap();
+    fixture.cx.run_until_parked();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |wb, _, _| {
+        let handle = wb.scrollable_handle("repl-tree");
+        handle.set_offset(Default::default());
+        handle.bounds().center()
+    }).unwrap();
+    fixture.frame(None);
+    fixture.measure("LLDB, 1000 messages", position, 5000., |wb| f32::from(-wb.scrollable_handle("repl-tree").offset().y));
+}
+
 /// Scroll the same Locals tree and redraw it after each new frame's decoded DAP reply.
 #[test]
 #[ignore]
