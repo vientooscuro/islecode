@@ -165,6 +165,7 @@ function additionalFields(doc, entry, declared) {
 		if (!el) continue;
 		if (!known.has(el)) known.set(el, new Set());
 		known.get(el).add(name);
+		if (field.legacyKey) known.get(el).add(field.legacyKey);
 	}
 	const id = path => 'property' + createHash('sha256').update(JSON.stringify([entry.id, entry.tag, ...path])).digest('hex').slice(0, 24);
 	const visit = (source, path, prefix) => {

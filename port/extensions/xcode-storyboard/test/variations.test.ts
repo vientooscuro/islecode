@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setField } from '../lib/props.js';
 import { drawOf } from '../lib/draw.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
@@ -165,4 +166,27 @@ test('bar item variations expose only fields retained by Interface Builder', () 
 	expect(inspect(doc, 'button')!.variationFields.map(field => field.id)).toEqual(['tintColor']);
 	expect(inspect(doc, 'tab')!.variationFields).toEqual([]);
 	expect(() => set(text, 'button', width, 'image', 'icon')).toThrow();
+});
+
+test('legacy layout margins have one editor and change to directional insets without duplicating overrides', () => {
+	const legacy = '<inset key="layoutMargins" minX="17" minY="13" maxX="7" maxY="8"/>';
+	const regular = '<directionalEdgeInsets key="directionalLayoutMargins" top="1" leading="2" bottom="3" trailing="4"/>';
+	const original = fragment(`<view id="v">${legacy}<variation key="${width}">${legacy}</variation></view>`);
+	const base = openDocument(original);
+	const data = inspect(base, 'v')!;
+	const value = { top: 13, leading: 17, bottom: 8, trailing: 7 };
+	expect(data.sections.flatMap(s => s.fields).filter(f => /layout margins/i.test(f.label))).toHaveLength(0);
+	expect(data.size!.fields.find(f => f.id === 'layoutMargins')?.value).toEqual(value);
+	expect(data.variationFields.find(f => f.id === 'layoutMargins')?.overrides).toEqual([{ key: width, value }]);
+	expect(drawOf(object(original, 'v')).margins).toEqual({ left: 17, right: 7, top: 13, bottom: 8 });
+	const next = { top: 1, leading: 2, bottom: 3, trailing: 4 };
+	const edited = applyEdits(original, setField(base, base.objects.get('v'), 'layoutMargins', next));
+	expect(edited).toBe(original.replace(legacy, regular));
+	expect(drawOf(effectiveEntry(object(edited, 'v'), landscape)).margins?.left).toBe(17);
+	expect(set(edited, 'v', width, 'layoutMargins', next)).toBe(edited.replace(legacy, regular));
+	expect(remove(edited, 'v', width, 'layoutMargins')).toBe(fragment(`<view id="v">${regular}</view>`));
+	for (const data of [legacy + regular, legacy + legacy, legacy.replace('/>', ' reserved="yes"/>')]) {
+		const malformed = openDocument(fragment(`<view id="v">${data}</view>`));
+		expect(() => setField(malformed, malformed.objects.get('v'), 'layoutMargins', { ...next, top: 23 })).toThrow();
+	}
 });

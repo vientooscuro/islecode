@@ -223,8 +223,8 @@ function readField(doc, entry, field) {
 	if (string) return textValue(holder, doc.text, field.childText ?? field.attr) ?? xml.textOf(doc.xml, string);
 	if (field.childText) return holder ? attr(holder, field.childText) ?? '' : '';
 	if (field.type === 'insets') {
-		const insets = holder && byKey(holder, field.key);
-		return insets && Object.fromEntries(Object.entries(insetKeys(field)).map(([key, side]) => [side, Number(attr(insets, key) ?? 0)]));
+		const insets = holder && (byKey(holder, field.key) ?? (field.legacyKey && byKey(holder, field.legacyKey)));
+		return insets && Object.fromEntries(Object.entries(insetKeys({ tag: insets.name })).map(([key, side]) => [side, Number(attr(insets, key) ?? 0)]));
 	}
 	if (field.imageEdit === 'source') return imageValue(holder, field.attr)?.symbol ? 'system' : 'asset';
 	if (field.imageEdit === 'symbol') return undefined;
@@ -564,6 +564,17 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color' || field.type === 'font' || field.type === 'insets') {
 		const { spec, edits } = propertyElement(doc, field, coerced);
+		if (holder && field.legacyKey) {
+			const matches = xml.elements(holder).filter(k => [field.key, field.legacyKey].includes(attr(k, 'key')));
+			if (matches.length > 1) throw new Error('There are conflicting layout margins.');
+			const legacy = matches[0];
+			if (legacy && attr(legacy, 'key') === field.legacyKey) {
+				if (legacy.name !== 'inset' || legacy.kids.length || legacy.attrs.some(a => !['key', 'minX', 'minY', 'maxX', 'maxY'].includes(a.n))) {
+					throw new Error('These legacy margins contain additional properties.');
+				}
+				return setKeyed(doc, holder, field.legacyKey, spec);
+			}
+		}
 		if (holder) return [...edits, ...setKeyed(doc, holder, field.key, spec)];
 		return spec ? [...edits, ...addHolder(doc, el, field, undefined, [spec])] : [];
 	}

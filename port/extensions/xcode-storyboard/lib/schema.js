@@ -792,7 +792,7 @@ const SIZE_FIELDS = [
 	{ id: 'preservesSuperviewLayoutMargins', label: 'Preserve Superview Margins', type: 'bool', attr: 'preservesSuperviewLayoutMargins', def: false },
 	{ id: 'insetsLayoutMarginsFromSafeArea', label: 'Safe Area Relative Margins', type: 'bool', attr: 'insetsLayoutMarginsFromSafeArea', def: true },
 	{ id: 'layoutMarginsFollowReadableWidth', label: 'Readable Width Margins', type: 'bool', attr: 'layoutMarginsFollowReadableWidth', def: false },
-	{ id: 'layoutMargins', label: 'Layout Margins', type: 'insets', key: 'directionalLayoutMargins', tag: 'directionalEdgeInsets' },
+	{ id: 'layoutMargins', label: 'Layout Margins', type: 'insets', key: 'directionalLayoutMargins', tag: 'directionalEdgeInsets', legacyKey: 'layoutMargins' },
 	...Object.entries({
 		flexibleMinX: 'Flexible Left Margin', widthSizable: 'Flexible Width', flexibleMaxX: 'Flexible Right Margin',
 		flexibleMinY: 'Flexible Top Margin', heightSizable: 'Flexible Height', flexibleMaxY: 'Flexible Bottom Margin',

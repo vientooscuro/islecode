@@ -2,6 +2,9 @@
 // Typed, read-only access to an Interface Builder document over the lossless XML layer (xml.js). Nothing is copied out of
 // the tree and nothing unknown is dropped: an element this file has no word for is an object with its tag, id and elements.
 const xml = require('./xml');
+const { VIEW_KINDS } = require('./library');
+
+const VIEW_TAGS = new Set([...VIEW_KINDS, 'tableViewCell', 'collectionViewCell', 'collectionReusableView', 'refreshControl']);
 
 const { attr, child, childrenNamed, elements } = xml;
 
@@ -128,8 +131,7 @@ const KIND_OF = (el, parent) => {
 	}
 	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command', 'keyCommand'].includes(el.name)) return 'item';
 	if (el.name === 'tableViewSection') return 'object';
-	if (el.name === 'tableViewCell' && parent?.tag === 'tableViewSection') return 'view';
-	if (['navigationBar', 'tabBar', 'toolbar'].includes(el.name)) return 'view';
+	if (VIEW_TAGS.has(el.name)) return 'view';
 	if (el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
 	return frameOf(el) || attr(el, 'key') === 'view' || parent?.kind === 'view' ? 'view' : 'object';
 };
