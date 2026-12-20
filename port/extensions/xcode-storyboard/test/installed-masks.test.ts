@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { removeConstraint } from '../lib/edit.js';
 import * as structure from '../lib/structure.js';
 import { openDocument } from '../lib/model.js';
 import { applyEdits, attr, childrenNamed, elements } from '../lib/xml.js';
@@ -24,7 +25,7 @@ test('deleting a constraint removes its masks and outlet but keeps sibling refer
 	const withOutlet = story.replace('<outlet property="titleLabel"', `<outlet property="top" destination="${first}" id="Out-02-zab"/><outlet property="titleLabel"`);
 	let text = change(change(withOutlet, first, 'default', false), first, width, true);
 	text = change(text, second, width, false).replace(`<include reference="${first}"`, `<!-- keep --><include reference="${first}"`);
-	const next = reopen(text, doc => structure.removeConstraint(doc, first));
+	const next = reopen(text, doc => removeConstraint(doc, first));
 	expect(next.text).not.toContain(first);
 	expect(next.text).toContain('<!-- keep -->');
 	expect(next.connections.has('Out-02-zab')).toBeFalse();

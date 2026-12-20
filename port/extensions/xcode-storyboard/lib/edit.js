@@ -90,7 +90,7 @@ function removeFromContainer(doc, el) {
 	return xml.removeElement(doc.xml, el);
 }
 
-const removeConstraint = (doc, id) => removeFromContainer(doc, need(doc.constraints.get(id), 'The constraint is gone.').el);
+const removeConstraint = (doc, id) => require('./structure').removeConstraint(doc, id);
 const removeConnection = (doc, id) => removeFromContainer(doc, need(doc.connections.get(id), 'The connection is gone.').el);
 
 const KEY_PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,8}$/;
