@@ -5,6 +5,7 @@ const { attr } = require('./xml');
 const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
 const { effectiveEntry, effectiveConstraint } = require('./variations');
+const { readModifier } = require('./key-commands');
 const { drawOf } = require('./draw');
 const { simulatedBars } = require('./simulated-bars');
 const { simulatedSize } = require('./simulated-size');
@@ -45,6 +46,13 @@ function nameOf(entry) {
 		return 'View';
 	}
 	const base = classLabel(entry.tag);
+	if (entry.tag === 'keyCommand') {
+		const title = attr(el, 'discoverabilityTitle') || attr(el, 'actionName') || base;
+		const modifiers = [[21, 'Num '], [16, '⇪'], [18, '⌃'], [19, '⌥'], [17, '⇧'], [20, '⌘']];
+		const prefix = modifiers.map(([bit, symbol]) => readModifier(el, bit) ? symbol : '').join('');
+		const input = attr(el, 'input');
+		return input ? `${title} · ${prefix}${input === ' ' ? 'Space' : input.toUpperCase()}` : title;
+	}
 	const text = contentText(el, entry.source);
 	return text ? `${base} - ${text.length > 40 ? `${text.slice(0, 40)}…` : text}` : base;
 }

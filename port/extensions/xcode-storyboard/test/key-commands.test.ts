@@ -26,6 +26,8 @@ test('controller key commands never replace standard shortcuts or another author
 	const first = add(source);
 	const second = add(first.text);
 	const doc = openDocument(second.text);
+	expect(inspect(doc, 'original')!.name).toBe('Copy · ⌘C');
+	expect(inspect(doc, first.id)!.name).not.toBe(inspect(doc, second.id)!.name);
 	expect(second.text).toContain(copy);
 	expect(second.text).toContain(custom);
 	expect(doc.objects.get(first.id).parent.id).toBe('vc');
