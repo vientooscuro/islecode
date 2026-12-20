@@ -126,6 +126,10 @@ In the Islands design, View Memory uses the installed Hex Editor if available. O
 
 Open Breakpoints and select + for Swift Error, Exception, Symbolic, Runtime Issue, Constraint Error or Test Failure. For a symbolic breakpoint, specify the symbol and optionally restrict it to a module, add a condition or ignore the first hits. Add actions to log a message, run an LLDB command, evaluate an expression, play a sound, pause, run AppleScript or run a shell script. Alt+Up and Alt+Down move an action. Debugger commands and expressions run in the stopped context and can have side effects. Script actions ask for confirmation each time. Automatic continuation requires an unambiguous stop and successful actions. Editing the breakpoint or moving to another stop cancels remaining actions.
 
+### Read a crash report
+
+Open a macOS or iOS `.ips` crash report to see the exception, termination reason and process details. The faulting thread opens automatically. Expand another thread to compare stacks, or open Binary Images to check the architecture and UUID. Symbolicate looks for matching dSYMs. Use Choose dSYM... to select a dSYM, an archive or a build folder. Select a linked file and line to open the local source beside the report. Open as Text shows the original JSON, including when the report cannot be read.
+
 ### Monitor a running process
 
 Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. The device picker also matches the model name. Search for the app by name or PID. You can use this command in a trusted local window without an Xcode project. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.

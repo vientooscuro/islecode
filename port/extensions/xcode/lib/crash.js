@@ -34,7 +34,7 @@ function operatingSystem(header, report) {
 	return typeof os === 'object' && os ? `${os.train ?? ''} (${os.build ?? ''})`.trim() : (os ?? '');
 }
 
-function frameLine(report, images, thread, frame, index, symbols) {
+function stackFrame(images, frame, index, symbols) {
 	const image = images[frame.imageIndex];
 	const name = image?.name ?? '???';
 	const address = (image?.base ?? 0) + (frame.imageOffset ?? 0);
@@ -42,37 +42,51 @@ function frameLine(report, images, thread, frame, index, symbols) {
 	const symbol = found?.symbol ?? frame.symbol;
 	const where = symbol ? `${symbol}${frame.symbolLocation !== undefined ? ` + ${frame.symbolLocation}` : ''}` : `${name} + ${frame.imageOffset}`;
 	const source = found?.file ? ` (${found.file}:${found.line})` : frame.sourceFile ? ` (${frame.sourceFile}:${frame.sourceLine})` : '';
-	return `${String(index).padEnd(4)}${name.padEnd(24)}  ${hex(address, 16)} ${where}${source}`;
+	return { index, name, address: hex(address, 16), where, source };
 }
 
-// The text of a .crash file; `symbols` maps image index -> offset -> {symbol, file, line} from a symbolication.
-function render({ header, report }, { symbols } = {}) {
+// Keep the plain crash log and the editor on the same symbolicated frame data.
+function sections({ header, report }, { symbols } = {}) {
 	const images = report.usedImages ?? [];
 	const exception = report.exception ?? {};
 	const termination = report.termination;
-	const lines = [
-		`Process:             ${report.procName ?? header.app_name ?? ''} [${report.pid ?? ''}]`,
-		`Path:                ${report.procPath ?? ''}`,
-		...(report.codeSigningID ? [`Identifier:          ${report.codeSigningID}`] : []),
-		...(header.app_version ? [`Version:             ${header.app_version}${header.build_version ? ` (${header.build_version})` : ''}`] : []),
-		`Date/Time:           ${report.captureTime ?? header.timestamp ?? ''}`,
-		`OS Version:          ${operatingSystem(header, report)}`,
-		...(report.parentProc ? [`Parent Process:      ${report.parentProc} [${report.parentPid ?? ''}]`] : []),
-		'',
-		`Exception Type:      ${exception.type ?? ''}${exception.signal ? ` (${exception.signal})` : ''}`,
-		...(exception.codes ? [`Exception Codes:     ${exception.codes}`] : []),
-		...(termination ? [`Termination Reason:  ${termination.namespace ?? ''} ${termination.code ?? ''} ${termination.indicator ?? ''}`.trimEnd()] : []),
-		`Triggered by Thread: ${report.faultingThread ?? ''}`,
+	const name = report.procName ?? header.app_name ?? '';
+	const identity = [
+		['Process', `${name} [${report.pid ?? ''}]`],
+		['Path', report.procPath ?? ''],
+		...(report.codeSigningID ? [['Identifier', report.codeSigningID]] : []),
+		...(header.app_version ? [['Version', `${header.app_version}${header.build_version ? ` (${header.build_version})` : ''}`]] : []),
+		['Date/Time', report.captureTime ?? header.timestamp ?? ''],
+		['OS Version', operatingSystem(header, report)],
+		...(report.parentProc ? [['Parent Process', `${report.parentProc} [${report.parentPid ?? ''}]`]] : []),
 	];
-	(report.threads ?? []).forEach((thread, index) => {
-		lines.push('', `Thread ${index}${thread.name ? ` name: ${thread.name}` : ''}${thread.triggered ? ' Crashed' : ''}:${thread.queue ? `: Dispatch queue: ${thread.queue}` : ''}`);
-		(thread.frames ?? []).forEach((frame, frameIndex) => lines.push(frameLine(report, images, thread, frame, frameIndex, symbols)));
-	});
-	lines.push('', 'Binary Images:');
-	for (const image of images.filter(item => item.name)) {
-		lines.push(`${hex(image.base)} - ${hex(image.base + image.size - 1)} ${image.name} ${image.arch ?? ''} <${dashless(image.uuid)}> ${image.path ?? ''}`.replace(/ {2,}/g, ' '));
+	const cause = [
+		['Exception Type', `${exception.type ?? ''}${exception.signal ? ` (${exception.signal})` : ''}`],
+		...(exception.codes ? [['Exception Codes', exception.codes]] : []),
+		...(termination ? [['Termination Reason', `${termination.namespace ?? ''} ${termination.code ?? ''} ${termination.indicator ?? ''}`.trimEnd()]] : []),
+		['Triggered by Thread', report.faultingThread ?? ''],
+	];
+	const threads = (report.threads ?? []).map((thread, index) => ({
+		index, name: thread.name, queue: thread.queue, crashed: !!thread.triggered || index === report.faultingThread,
+		frames: (thread.frames ?? []).map((frame, i) => stackFrame(images, frame, i, symbols)),
+	}));
+	const binaries = images.filter(item => item.name).map(image =>
+		`${hex(image.base)} - ${hex(image.base + image.size - 1)} ${image.name} ${image.arch ?? ''} <${dashless(image.uuid ?? '')}> ${image.path ?? ''}`.replace(/ {2,}/g, ' '));
+	return { name, identity, cause, threads, binaries };
+}
+
+// The text of a .crash file; symbols maps image index -> offset -> {symbol, file, line}.
+function render(parsed, options) {
+	const { identity, cause, threads, binaries } = sections(parsed, options);
+	const field = ([key, value]) => `${(key + ':').padEnd(21)}${value}`;
+	const lines = [...identity.map(field), '', ...cause.map(field)];
+	for (const { index, name, queue, crashed, frames } of threads) {
+		lines.push('', `Thread ${index}${name ? ` name: ${name}` : ''}${crashed ? ' Crashed' : ''}:${queue ? `: Dispatch queue: ${queue}` : ''}`);
+		for (const frame of frames) {
+			lines.push(`${String(frame.index).padEnd(4)}${frame.name.padEnd(24)}  ${frame.address} ${frame.where}${frame.source}`);
+		}
 	}
-	return `${lines.join('\n')}\n`;
+	return lines.concat('', 'Binary Images:', binaries, '').join('\n');
 }
 
 // The images of the user's own code with a frame in the report, and the offsets of those frames.
@@ -134,4 +148,4 @@ function findLinks(text) {
 	return links;
 }
 
-module.exports = { parseIps, render, imagesToSymbolicate, atosArgs, parseAtos, spotlightArgs, parseDwarfUuids, pickDwarf, findLinks };
+module.exports = { parseIps, sections, render, imagesToSymbolicate, atosArgs, parseAtos, spotlightArgs, parseDwarfUuids, pickDwarf, findLinks };

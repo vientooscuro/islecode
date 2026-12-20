@@ -2,7 +2,7 @@
 // The editor of *.ips crash reports: the report as readable text with file:line links, symbolicated on request with
 // the dSYM found by UUID. Reopen Editor With... opens the JSON as text. It works without an Xcode project; the
 // parsing and the symbolication are in lib/crash.js and lib/crash-symbolicate.js.
-const crypto = require('node:crypto');
+const { makeNonce } = require('./lib/webview-page');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -42,44 +42,65 @@ async function dsymsIn(target) {
 	return found;
 }
 
-function resolve(context, document, panel) {
-	const { parseIps, render, findLinks } = require('./lib/crash');
+async function resolve(context, document, panel) {
+	const { parseIps, sections } = require('./lib/crash');
 	const { symbolicate } = require('./lib/crash-symbolicate');
 	const { page } = require('./lib/crash-html');
 	const exec = require('./lib/exec');
 	const webview = panel.webview;
-	webview.options = { enableScripts: true };
+	webview.options = { enableScripts: true, enableForms: false, localResourceRoots: [] };
+	let disposed = false;
+	panel.onDidDispose(() => { disposed = true; });
+	const style = (await Promise.all(['ui/islands.css', 'crash.css'].map(file =>
+		fs.promises.readFile(path.join(context.extensionPath, 'webview', file), 'utf8')))).join('\n');
+	if (disposed) return;
+	let busy = false;
 	let parsed;
 	let symbols;
 	let status = '';
 	const picked = [];
 	const show = () => {
+		let report;
 		let text;
 		try {
 			parsed ??= parseIps(document.getText());
-			text = render(parsed, { symbols });
+			report = sections(parsed, { symbols });
 		} catch (error) {
+			parsed = undefined;
 			text = error.message;
 		}
-		webview.html = page({ nonce: crypto.randomBytes(16).toString('base64'), cspSource: webview.cspSource, text, links: findLinks(text), status });
+		webview.html = page({ nonce: makeNonce(), style, report, text, invalid: !report, busy, status });
 	};
 	const run = (file, args) => exec.capture(file, args, {});
 	const work = async () => {
+		if (busy || !parsed || disposed) return;
+		const current = parsed;
+		busy = true;
 		status = 'Symbolicating...';
 		show();
-		const result = await symbolicate({ report: parsed.report, run, picked, archiveDsyms });
-		symbols = result.symbols;
-		status = result.missing.length === 0 ? 'Symbolicated.' : `No dSYM found for ${result.missing.map(item => `${item.name} (${item.uuid})`).join(', ')}. Choose one.`;
-		show();
+		try {
+			const result = await symbolicate({ report: current.report, run, picked, archiveDsyms });
+			if (current !== parsed || disposed) return;
+			symbols = result.symbols;
+			status = result.missing.length === 0 ? 'Symbolicated.' : `No dSYM found for ${result.missing.map(item => `${item.name} (${item.uuid})`).join(', ')}. Choose one.`;
+		} catch (error) {
+			if (current === parsed) status = error.message;
+		} finally {
+			busy = false;
+			if (!disposed) show();
+		}
 	};
 	const messages = webview.onDidReceiveMessage(async message => {
 		try {
 			if (message.type === 'symbolicate' && parsed) {
 				await work();
 			} else if (message.type === 'chooseDsym' && parsed) {
+				const current = parsed;
 				const [folder] = (await vscode.window.showOpenDialog({ canSelectFiles: true, canSelectFolders: true, canSelectMany: false, title: 'Choose a dSYM, an Archive or a Build Folder', openLabel: 'Choose' })) ?? [];
 				if (folder) {
-					picked.push(...(await dsymsIn(folder.fsPath)));
+					const choices = await dsymsIn(folder.fsPath);
+					if (disposed || current !== parsed) return;
+					picked.push(...choices);
 					await work();
 				}
 			} else if (message.type === 'openText') {
@@ -96,6 +117,7 @@ function resolve(context, document, panel) {
 		if (event.document.uri.toString() === document.uri.toString()) {
 			parsed = undefined;
 			symbols = undefined;
+			status = '';
 			show();
 		}
 	});
