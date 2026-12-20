@@ -1,5 +1,5 @@
 'use strict';
-// Import Trace or Log: a saved file read into samples. An xctrace export (XML) gives signposts; NDJSON from `log show`
+// Import Trace or Log: a saved file read into samples. An xctrace export (XML) gives signposts and log messages; NDJSON from `log show`
 // or `log stream` gives signposts and log messages; any other line, a JSON line of the app's own included, is matched
 // against the patterns.
 const { parseLine } = require('./patterns');
@@ -40,9 +40,17 @@ async function importText(text, { patterns, filter = {}, add, pause = () => new 
 	};
 	const pairer = new SignpostPairer(interval, { maxAgeMs: Infinity });
 	if (kind === 'xml') {
-		const { events, intervals } = await readSignposts(text, { pause });
+		const { events, intervals, messages } = await readSignposts(text, { pause });
 		for (const item of intervals) interval(item);
 		for (const event of events.sort((a, b) => a.time - b.time)) pairer.push(event);
+		for (const item of messages) {
+			if ((filter.subsystem && item.subsystem !== filter.subsystem) || (filter.category && item.category !== filter.category)) continue;
+			counts.lines++;
+			const samples = parseLine(patterns, item.text);
+			if (!samples.length) continue;
+			counts.samples += samples.length;
+			add(samples, item.time);
+		}
 	} else {
 		let begin = 0;
 		while (begin < text.length) {

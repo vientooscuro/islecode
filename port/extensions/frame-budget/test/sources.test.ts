@@ -29,6 +29,22 @@ const intervalsXml = `<?xml version="1.0"?>
 <row><start-time id="7" fmt="00:00.033">33000000</start-time><duration id="8" fmt="11.50 ms">11500000</duration><signpost-name ref="3"/><category ref="4"/><subsystem ref="5"/><os-log-metadata id="9" fmt="frame=2"/></row>
 </node></trace-query-result>`;
 
+// The os-log table of `xctrace record --instrument os_log`, as exported.
+const logXml = `<?xml version="1.0"?>
+<trace-query-result>
+<node xpath='//trace-toc[1]/run[1]/data[1]/table[1]'><schema name="os-log"><col><mnemonic>time</mnemonic></col><col><mnemonic>thread</mnemonic></col><col><mnemonic>process</mnemonic></col><col><mnemonic>message-type</mnemonic></col><col><mnemonic>format-string</mnemonic></col><col><mnemonic>backtrace</mnemonic></col><col><mnemonic>subsystem</mnemonic></col><col><mnemonic>category</mnemonic></col><col><mnemonic>message</mnemonic></col><col><mnemonic>emit-location</mnemonic></col></schema>
+<row><event-time id="1" fmt="00:00.853.864">853864333</event-time><thread id="2" fmt="Main Thread (0x1) (Probe, pid: 7)"><tid id="3" fmt="0x1">1</tid><process id="4" fmt="Probe (7)"><pid id="5" fmt="7">7</pid></process></thread><process ref="4"/><event-type id="7" fmt="Info">Info</event-type><format-string id="8" fmt="%{public}@">%{public}@</format-string><sentinel/><subsystem id="9" fmt="dev.example.probe">dev.example.probe</subsystem><category id="10" fmt="report">report</category><os-log-metadata id="11" fmt="[perf] frame=146 detector: 11.00ms"><string id="12" fmt="[perf] frame=146 detector: 11.00ms">[perf] frame=146 detector: 11.00ms</string></os-log-metadata><return-location id="13" fmt="main  Probe"/></row>
+<row><event-time id="14" fmt="00:00.878">878000000</event-time><thread ref="2"/><process ref="4"/><event-type ref="7"/><format-string ref="8"/><sentinel/><subsystem id="15" fmt="com.example.other">com.example.other</subsystem><category ref="10"/><os-log-metadata id="16" fmt="[perf] frame=147 detector: 99ms"/><return-location ref="13"/></row>
+</node></trace-query-result>`;
+
+test('an exported os-log table gives its messages to the patterns, filtered by subsystem', async () => {
+	const added: any[] = [];
+	const { patterns } = compilePatterns([{ pattern: '\\[perf\\] frame=(?<frame>\\d+) (?<stage>\\w+): (?<ms>[\\d.]+)ms' }]);
+	const counts = await importText(logXml, { patterns, filter: { subsystem: 'dev.example.probe', names: new Set(['ignored for messages']) }, add: (samples: any[], t: number) => added.push([samples, t]), pause: immediate });
+	expect(counts).toMatchObject({ kind: 'xml', lines: 1, samples: 1 });
+	expect(added).toEqual([[[{ stage: 'detector', ms: 11, frame: '146' }], 853.864333]]);
+});
+
 test('an exported os-signpost table resolves refs at any depth and pairs begin and end rows', async () => {
 	const { events, intervals } = await readSignposts(eventsXml, { pause: immediate, chunk: 3 });
 	expect(intervals).toEqual([]);
@@ -94,7 +110,7 @@ test('devicectl and xctrace: devices, apps and the arguments of a console launch
 	expect(device.consoleLaunchArgs('AAAA-1', 'dev.example.probe')).toEqual(['devicectl', 'device', 'process', 'launch', '--console', '--terminate-existing', '--device', 'AAAA-1', 'dev.example.probe']);
 	expect(() => device.consoleLaunchArgs('AAAA-1', 'a b')).toThrow();
 	expect(() => device.consoleLaunchArgs('AAAA-1', 'a.b', ['x\0'])).toThrow();
-	expect(device.recordArgs('0001-AB', 'Probe App', '/t/r.trace')).toEqual(['xctrace', 'record', '--device', '0001-AB', '--instrument', 'os_signpost', '--attach', 'Probe App', '--output', '/t/r.trace', '--no-prompt']);
+	expect(device.recordArgs('0001-AB', 'Probe App', '/t/r.trace')).toEqual(['xctrace', 'record', '--device', '0001-AB', '--instrument', 'os_signpost', '--instrument', 'os_log', '--attach', 'Probe App', '--output', '/t/r.trace', '--no-prompt']);
 	expect(parseBooted(JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-1': [{ udid: 'U1', name: 'iPhone', state: 'Booted' }, { udid: 'U2', name: 'Off', state: 'Shutdown' }] } }))).toEqual([{ udid: 'U1', name: 'iPhone', runtime: 'iOS 26.1' }]);
 	expect(parseSimulatorApps(JSON.stringify({ 'dev.example.probe': { ApplicationType: 'User', CFBundleExecutable: 'Probe', CFBundleDisplayName: 'Probe' }, 'com.apple.x': { ApplicationType: 'System', CFBundleExecutable: 'X' } }))).toEqual([{ bundleId: 'dev.example.probe', executable: 'Probe', name: 'Probe' }]);
 });
@@ -189,7 +205,8 @@ test.skipIf(process.platform !== 'darwin')('Record Device Signposts records unti
 			capture: async (file: string, args: string[]) => {
 				calls.push(args);
 				if (args[0] === 'xctrace') {
-					writeFileSync(args[args.indexOf('--output') + 1], eventsXml);
+					const xpath = args[args.indexOf('--xpath') + 1];
+					writeFileSync(args[args.indexOf('--output') + 1], xpath.includes('os-log') ? logXml : eventsXml);
 					return { code: 0, stdout: '', stderr: '' };
 				}
 				const output = args[args.indexOf('--json-output') + 1];
@@ -204,7 +221,7 @@ test.skipIf(process.platform !== 'darwin')('Record Device Signposts records unti
 		};
 		const model = new FrameBudgetModel({ capacity: 10 });
 		const imported: any[] = [];
-		const sources = new Sources({ vscode: fakeVscode([], 'Probe'), model, exec, tmp: root, settings: () => ({ patterns: [], filter: {}, launchArguments: [] }), importTrace: async (file: string, source: any) => imported.push([require('node:fs').readFileSync(file, 'utf8').length, source]) });
+		const sources = new Sources({ vscode: fakeVscode([], 'Probe'), model, exec, tmp: root, settings: () => ({ patterns: [], filter: {}, launchArguments: [] }), importTrace: async (files: string[], source: any) => imported.push([files.map(file => require('node:fs').readFileSync(file, 'utf8').length), source]) });
 		const recording = sources.recordDevice();
 		for (let index = 0; index < 50 && !sources.current; index++) await new Promise(resolve => setTimeout(resolve, 5));
 		expect(sources.current.label).toBe('Device Recording: Probe');
@@ -212,10 +229,10 @@ test.skipIf(process.platform !== 'darwin')('Record Device Signposts records unti
 		await recording;
 		expect(stopped).toBe(true);
 		const record = calls.find(args => args[1] === 'record')!;
-		expect(record.slice(0, 8)).toEqual(['xctrace', 'record', '--device', '0001', '--instrument', 'os_signpost', '--attach', 'Probe']);
-		const exported = calls.find(args => args[1] === 'export')!;
-		expect(exported[exported.indexOf('--xpath') + 1]).toBe('/trace-toc/run[@number="1"]/data/table[@schema="os-signpost"]');
-		expect(imported).toEqual([[eventsXml.length, { label: 'Device Recording: Probe', device: 'Phone' }]]);
+		expect(record.slice(0, 10)).toEqual(['xctrace', 'record', '--device', '0001', '--instrument', 'os_signpost', '--instrument', 'os_log', '--attach', 'Probe']);
+		const exported = calls.filter(args => args[1] === 'export').map(args => args[args.indexOf('--xpath') + 1]);
+		expect(exported).toEqual(['/trace-toc/run[@number="1"]/data/table[@schema="os-signpost"]', '/trace-toc/run[@number="1"]/data/table[@schema="os-log"]']);
+		expect(imported).toEqual([[[eventsXml.length, logXml.length], { label: 'Device Recording: Probe', device: 'Phone' }]]);
 		expect(require('node:fs').readdirSync(root)).toEqual([]);
 	} finally {
 		rmSync(root, { recursive: true, force: true });

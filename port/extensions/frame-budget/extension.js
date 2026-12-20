@@ -9,13 +9,11 @@ const fsp = require('node:fs/promises');
 const { compilePatterns } = require('./lib/patterns');
 const { FrameBudgetModel } = require('./lib/model');
 const { FrameBudgetView, VIEW } = require('./lib/view');
-const { Sources } = require('./lib/sources');
+const { Sources, exportTables } = require('./lib/sources');
 const { DEBUG_TYPES, createTracker } = require('./lib/dap');
 const { importText } = require('./lib/importer');
 const { makeBaseline, parseBaseline, compare } = require('./lib/baseline');
 const { report } = require('./lib/report');
-const { tableXpath } = require('./lib/trace-xml');
-const deviceTools = require('./lib/device');
 
 const SECTION = 'rscode.frameBudget';
 const RUNNING = 'rscode.frameBudget.running';
@@ -162,42 +160,50 @@ async function exportReport(model) {
 	}
 }
 
-/** Reads a saved file into a cleared model: an exported trace, NDJSON or a text log. */
-async function importFile(model, file, source) {
-	let text;
-	try {
-		const stat = await fsp.stat(file);
-		if (stat.size > MAX_IMPORT) throw new Error('the file is larger than 512 MB');
-		text = await fsp.readFile(file, 'utf8');
-	} catch (error) {
-		await vscode.window.showErrorMessage(`Frame Budget: could not read ${path.basename(file)}: ${error.message}`);
-		return;
+/** Reads saved files into a cleared model: tables exported from a trace, NDJSON or a text log. */
+async function importFiles(model, files, source) {
+	const texts = [];
+	for (const file of files) {
+		try {
+			const stat = await fsp.stat(file);
+			if (stat.size > MAX_IMPORT) throw new Error('the file is larger than 512 MB');
+			texts.push(await fsp.readFile(file, 'utf8'));
+		} catch (error) {
+			await vscode.window.showErrorMessage(`Frame Budget: could not read ${path.basename(file)}: ${error.message}`);
+			return;
+		}
 	}
 	model.setPaused(false);
 	model.clear();
 	model.setSource(source);
-	const counts = await importText(text, { patterns: patterns().patterns, filter: settings().filter, add: (samples, t) => model.add(samples, t) });
+	const total = { samples: 0, unmatched: 0, kind: 'text' };
+	for (const text of texts) {
+		const counts = await importText(text, { patterns: patterns().patterns, filter: settings().filter, add: (samples, t) => model.add(samples, t) });
+		total.samples += counts.samples;
+		total.unmatched += counts.unmatched;
+		if (counts.kind !== 'text') total.kind = counts.kind;
+	}
 	model.flush();
 	model.snapshot();
-	if (!counts.samples) {
-		const hint = counts.kind === 'text' ? 'No line matches rscode.frameBudget.patterns.' : 'No signpost interval passes the signpost settings.';
-		await vscode.window.showWarningMessage(`Frame Budget: ${path.basename(file)} has no frame times. ${hint}`);
+	const name = source.label.replace(/^[^:]*: /, '');
+	if (!total.samples) {
+		const hint = total.kind === 'text' ? 'No line matches rscode.frameBudget.patterns.' : 'No signpost interval or log message passes the signpost settings and the patterns.';
+		await vscode.window.showWarningMessage(`Frame Budget: ${name} has no frame times. ${hint}`);
 		return;
 	}
-	vscode.window.setStatusBarMessage?.(`Frame Budget: imported ${counts.samples} samples into ${model.stats().sessionFrames} frames${counts.unmatched ? `, ${counts.unmatched} signposts without an end` : ''}.`, 8000);
+	vscode.window.setStatusBarMessage?.(`Frame Budget: imported ${total.samples} samples into ${model.stats().sessionFrames} frames${total.unmatched ? `, ${total.unmatched} signposts without an end` : ''}.`, 8000);
 }
 
-/** An xctrace .trace bundle: its os-signpost table exported to a temporary file, then imported. */
+/** An xctrace .trace bundle: its os-signpost and os-log tables exported to a temporary folder, then imported. */
 async function importTraceBundle(model, sources, trace) {
 	const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'rscode-frame-budget-'));
 	try {
-		const exported = path.join(dir, 'signposts.xml');
-		const result = await sources.exec.capture('/usr/bin/xcrun', deviceTools.exportArgs(trace, tableXpath('os-signpost'), exported));
-		if (result.code !== 0) {
-			await vscode.window.showErrorMessage(`Frame Budget: xctrace could not export ${path.basename(trace)}: ${result.stderr.trim().split('\n').at(-1) ?? ''}`);
+		const files = await exportTables(sources.exec, trace, dir);
+		if (!files.length) {
+			await vscode.window.showErrorMessage(`Frame Budget: xctrace could not export ${path.basename(trace)}.`);
 			return;
 		}
-		await importFile(model, exported, { label: `Trace: ${path.basename(trace)}` });
+		await importFiles(model, files, { label: `Trace: ${path.basename(trace)}` });
 	} finally {
 		await fsp.rm(dir, { recursive: true, force: true });
 	}
@@ -212,7 +218,7 @@ async function chooseImport(model, sources) {
 	if (!file) return;
 	await vscode.commands.executeCommand(`${VIEW}.focus`);
 	if (file.endsWith('.trace')) await importTraceBundle(model, sources, file);
-	else await importFile(model, file, { label: `File: ${path.basename(file)}` });
+	else await importFiles(model, [file], { label: `File: ${path.basename(file)}` });
 }
 
 /** Subscribes to the simulator Runs and debug sessions of rscode.xcode when it is installed. */
@@ -238,7 +244,7 @@ exports.activate = context => {
 		model.running = label;
 		model.snapshot();
 	};
-	const sources = new Sources({ vscode, model, settings, setRunning, importTrace: (file, source) => importFile(model, file, source) });
+	const sources = new Sources({ vscode, model, settings, setRunning, importTrace: (files, source) => importFiles(model, files, source) });
 	const actions = {
 		clear: () => model.clear(),
 		saveBaseline: () => saveBaseline(context, model),

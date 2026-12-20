@@ -1,7 +1,7 @@
 'use strict';
 // The live sources the user starts: the signposts and log messages of a simulator app (`log stream` inside the
 // simulator), the console of an app launched on a device (devicectl), and an os_signpost recording on a device
-// (xctrace, read when it stops). One runs at a time; Stop ends it.
+// (xctrace, os_signpost and os_log, read when it stops). One runs at a time; Stop ends it.
 const path = require('node:path');
 const os = require('node:os');
 const fsp = require('node:fs/promises');
@@ -36,10 +36,21 @@ function parseSimulatorApps(text) {
 	return apps.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The os-signpost and os-log tables of a trace exported into `dir`: the files that were written. */
+async function exportTables(exec, trace, dir) {
+	const files = [];
+	for (const schema of ['os-signpost', 'os-log']) {
+		const output = path.join(dir, `${schema}.xml`);
+		const result = await exec.capture(XCRUN, device.exportArgs(trace, tableXpath(schema), output));
+		if (result.code === 0 && await fsp.stat(output).then(() => true, () => false)) files.push(output);
+	}
+	return files;
+}
+
 class Sources {
 	/**
 	 * model: the FrameBudgetModel; settings(): { patterns, filter, launchArguments }; setRunning(label|undefined) mirrors
-	 * the context key; importTrace(file, label) reads an exported trace.
+	 * the context key; importTrace(files, source) reads the tables exported from a trace.
 	 */
 	constructor({ vscode, model, settings, setRunning = () => {}, importTrace, exec = require('./process'), tmp = os.tmpdir() }) {
 		this.vscode = vscode;
@@ -185,13 +196,12 @@ class Sources {
 		const errors = [];
 		await this.run(label, signal => this.exec.stream(XCRUN, device.recordArgs(chosen.device.udid, name, trace), { signal, onLine: (text, stream) => stream === 'stderr' && errors.length < 20 && errors.push(text) }));
 		try {
-			const exported = path.join(dir, 'signposts.xml');
-			const result = await this.exec.capture(XCRUN, device.exportArgs(trace, tableXpath('os-signpost'), exported));
-			if (result.code !== 0) {
-				await window.showErrorMessage(`Frame Budget: the recording could not be read. ${(errors.at(-1) ?? result.stderr.trim().split('\n').at(-1) ?? '').trim()}`);
+			const files = await exportTables(this.exec, trace, dir);
+			if (!files.length) {
+				await window.showErrorMessage(`Frame Budget: the recording could not be read. ${(errors.at(-1) ?? '').trim()}`);
 				return;
 			}
-			await this.importTrace(exported, { label, device: deviceLabel });
+			await this.importTrace(files, { label, device: deviceLabel });
 		} finally {
 			await fsp.rm(dir, { recursive: true, force: true });
 		}
@@ -229,4 +239,4 @@ class Sources {
 	}
 }
 
-module.exports = { Sources, parseBooted, parseSimulatorApps, ANY_APP };
+module.exports = { Sources, parseBooted, parseSimulatorApps, exportTables, ANY_APP };

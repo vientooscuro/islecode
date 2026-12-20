@@ -1,6 +1,6 @@
 'use strict';
 // Physical devices through the tools Xcode ships: devicectl lists devices and their apps and launches an app with its
-// stdout and stderr bridged to ours (`process launch --console`); xctrace records os_signpost on a device into a trace
+// stdout and stderr bridged to ours (`process launch --console`); xctrace records os_signpost and os_log on a device into a trace
 // that is exported when the recording stops. `log stream` has no device option, so os_log and signposts of a device
 // are not readable live.
 
@@ -52,11 +52,11 @@ function consoleLaunchArgs(device, bundleId, args = []) {
 	return ['devicectl', 'device', 'process', 'launch', '--console', '--terminate-existing', '--device', device, bundleId, ...(args.length ? ['--', ...args] : [])];
 }
 
-/** An os_signpost recording of one running process on the device, until the recording is interrupted. */
+/** An os_signpost and os_log recording of one running process on the device, until the recording is interrupted. */
 function recordArgs(device, processName, output) {
 	if (!validDeviceId(device)) throw new Error('Not a device identifier.');
 	if (typeof processName !== 'string' || !/^[^\0\n\r]{1,255}$/.test(processName)) throw new Error('Not a process name.');
-	return ['xctrace', 'record', '--device', device, '--instrument', 'os_signpost', '--attach', processName, '--output', output, '--no-prompt'];
+	return ['xctrace', 'record', '--device', device, '--instrument', 'os_signpost', '--instrument', 'os_log', '--attach', processName, '--output', output, '--no-prompt'];
 }
 
 const exportArgs = (trace, xpath, output) => ['xctrace', 'export', '--input', trace, '--xpath', xpath, '--output', output];

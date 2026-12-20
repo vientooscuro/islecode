@@ -101,17 +101,24 @@ const number = value => {
 const message = value => value?.fmt ?? value?.text ?? '';
 
 /**
- * The signposts of an exported table: { events } for the os-signpost table (begin, end and event rows to pair), and
- * { intervals } for an interval table (rows with a start and a duration). Times are milliseconds from the trace's start.
+ * The rows of an exported table: { events } for the os-signpost table (begin, end and event rows to pair),
+ * { intervals } for an interval table (rows with a start and a duration) and { messages } for the os-log table. Times
+ * are milliseconds from the trace's start.
  */
 async function readSignposts(text, options) {
 	const events = [];
 	const intervals = [];
+	const messages = [];
 	await readTraceXml(text, (schema, row) => {
-		const name = row.name?.text ?? row.name?.fmt;
-		if (!name) return;
 		const subsystem = row.subsystem?.fmt ?? row.subsystem?.text ?? '';
 		const category = row.category?.fmt ?? row.category?.text ?? '';
+		if (row['message-type'] && row.message && row.time) {
+			const time = number(row.time);
+			if (time !== undefined) messages.push({ time: time / 1e6, text: message(row.message), subsystem, category });
+			return;
+		}
+		const name = row.name?.text ?? row.name?.fmt;
+		if (!name) return;
 		if (row.start && row.duration) {
 			const start = number(row.start);
 			const duration = number(row.duration);
@@ -124,7 +131,7 @@ async function readSignposts(text, options) {
 			events.push({ kind: 'signpost', type, id: row.identifier?.text ?? '', name, time: time / 1e6, pid: row.process?.fmt ?? '', message: message(row.message), subsystem, category });
 		}
 	}, options);
-	return { events, intervals };
+	return { events, intervals, messages };
 }
 
 /** The xpath of a table of one schema in the first run of an exported trace. */
