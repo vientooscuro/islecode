@@ -77,6 +77,124 @@ test('plain and attributed conversions work on text attributes, keyed strings an
 	}
 });
 
+const red = { kind: 'rgb', r: 1, g: 0, b: 0, a: 1, space: 'sRGB' };
+const semibold = { kind: 'system', size: 23, weight: 'semibold' };
+const font = '<fontDescription key="fontDescription" type="system" weight="semibold" pointSize="23"/>';
+const color = '<color key="textColor" red="1" green="0" blue="0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>';
+
+test('a styled label transfers its font, color, alignment and line break in both directions', () => {
+	const source = fixture(`<label id="test" textAlignment="right" lineBreakMode="headTruncation" text="One &amp; Two">${font}${color}<nil key="highlightedColor"/></label>`);
+	const styled = edit(source, 'textFormat', 'attributed');
+	expect(value(styled, 'textRun0FontSize')).toBe(23);
+	expect(value(styled, 'textRun0FontName')).toBe('.AppleSystemUIFontDemi');
+	expect(value(styled, 'textRun0Color')).toEqual(red);
+	expect(value(styled, 'textRun0Alignment')).toBe('right');
+	expect(value(styled, 'textRun0LineBreakMode')).toBe('truncatingHead');
+	expect(textRuns(entry(styled).el, styled)).toEqual([{ text: 'One & Two', font: semibold, color: red, alignment: 'right' }]);
+	expect(styled).not.toContain('fontDescription');
+	expect(styled).not.toContain('key="textColor"');
+	expect(edit(styled, 'textFormat', 'attributed')).toBe(styled);
+	const plain = edit(edit(styled, 'textRun0Split', 3), 'textFormat', 'plain');
+	expect(value(plain, 'text')).toBe('One & Two');
+	expect(value(plain, 'font')).toEqual(semibold);
+	expect(value(plain, 'textColor')).toEqual(red);
+	expect(value(plain, 'textAlignment')).toBe('right');
+	expect(value(plain, 'lineBreakMode')).toBe('headTruncation');
+	expect(plain).toContain('<nil key="highlightedColor"/>');
+	expect(plain).not.toContain('usesAttributedText');
+});
+
+test('text inputs carry a custom font, a named color and multiline edits back to plain text', () => {
+	for (const tag of ['textView', 'textField']) {
+		const source = fixture(`<${tag} id="test" textAlignment="center"><string key="text">About &amp; Help</string><fontDescription key="fontDescription" name="HelveticaNeue-Bold" family="Helvetica Neue" pointSize="21"/><color key="textColor" name="Ink"/><textInputTraits key="textInputTraits"/></${tag}>`);
+		let styled = edit(source, 'textFormat', 'attributed');
+		expect(value(styled, 'textRun0FontName')).toBe('HelveticaNeue-Bold');
+		expect(value(styled, 'textRun0Color')).toEqual({ kind: 'named', name: 'Ink' });
+		styled = edit(styled, 'textRun0Alignment', 'right');
+		styled = edit(styled, 'textRun0FontSize', 20);
+		styled = edit(styled, 'textRun0Text', 'One\nTwo & More');
+		const plain = edit(styled, 'textFormat', 'plain');
+		expect(value(plain, 'text')).toBe('One\nTwo & More');
+		expect(value(plain, 'font')).toEqual({ kind: 'custom', name: 'HelveticaNeue-Bold', size: 20 });
+		expect(value(plain, 'textAlignment')).toBe('right');
+		expect(value(plain, 'textColor')).toEqual({ kind: 'named', name: 'Ink' });
+		expect(plain).toContain('<textInputTraits key="textInputTraits"/>');
+	}
+});
+
+test('button states share a font but retain separate title colors across format changes', () => {
+	const normal = '<state key="normal" title="Main"/>';
+	const source = fixture(`<button id="test">${font}${normal}<state key="selected" title="Select">${color.replace('textColor', 'titleColor')}</state></button>`);
+	const styled = edit(source, 'selectedTitleFormat', 'attributed');
+	expect(value(styled, 'selectedTitleRun0Color')).toEqual(red);
+	expect(value(styled, 'selectedTitleRun0FontSize')).toBe(23);
+	expect(styled).toContain(font + normal);
+	const plain = edit(styled, 'selectedTitleFormat', 'plain');
+	expect(value(plain, 'selectedTitleColor')).toEqual(red);
+	expect(value(plain, 'font')).toEqual(semibold);
+	expect(plain).toContain(normal);
+	expect(() => edit(edit(styled, 'selectedTitleRun0FontSize', 16), 'selectedTitleFormat', 'plain')).toThrow(/share.*font/i);
+	const single = fixture('<button id="test"><state key="normal" title="Save"/></button>');
+	const rendered = edit(edit(single, 'titleFormat', 'attributed'), 'titleRun0FontSize', 21);
+	expect(value(edit(rendered, 'titleFormat', 'plain'), 'font')).toEqual({ kind: 'system', size: 21 });
+});
+
+test('plain text rejects independent run styles, unsupported typography, effects and metadata', () => {
+	const styled = edit(fixture(`<label id="test" text="One Two">${font}${color}</label>`), 'textFormat', 'attributed');
+	const split = edit(styled, 'textRun0Split', 4);
+	for (const [field, next, reason] of [
+		['FontSize', 19, /different.*font/i], ['Color', { kind: 'system', name: 'systemRedColor' }, /different.*color/i],
+		['Alignment', 'center', /different.*alignment/i], ['Underline', true, /underline/i], ['LineSpacing', 3, /line spacing/i],
+	] as const) expect(() => edit(edit(split, 'textRun1' + field, next), 'textFormat', 'plain')).toThrow(reason);
+	for (const fragment of [
+		'<fragment content="A"><attributes><font key="NSFont" metaFont="system"/><font key="NSFont" metaFont="systemBold"/></attributes></fragment>',
+		'<fragment content="A"><attributes><font key="NSFont" metaFont="future"/></attributes></fragment>',
+		'<fragment content="A"><attributes><color key="NSColor" id="external"/></attributes></fragment>',
+		'<fragment content="A"><font key="NSFont" metaFont="system"/></fragment>',
+		'<fragment content="A"><!--keep--></fragment>',
+	]) expect(() => edit(rich(fragment), 'textFormat', 'plain')).toThrow();
+});
+
+test('converting fonts and traits with no lossless run representation explains what must change', () => {
+	for (const [style, reason] of [
+		['<fontDescription key="fontDescription" style="UICTFontTextStyleTitle2"/>', /dynamic type/i],
+		['<fontDescription key="fontDescription" type="italicSystem" pointSize="16"/>', /italic/i],
+		['<fontDescription key="fontDescription" type="system" pointSize="0.0"/>', /size/i],
+		[font + font, /ambiguous/i], [color.replace('red=', 'ref="other" red='), /color/i],
+		['<variation key="heightClass=compact">' + font + '</variation>', /size.class/i],
+	] as const) expect(() => edit(fixture(`<label id="test" text="Title">${style}</label>`), 'textFormat', 'attributed')).toThrow(reason);
+	expect(() => edit(fixture(`<label id="test" text="">${font}</label>`), 'textFormat', 'attributed')).toThrow(/empty/i);
+});
+
+test('legacy attributed XML can restore an untouched plain style but cannot overwrite a conflicting one', () => {
+	const legacy = '<fontDescription key="fontDescription" style="UICTFontTextStyleTitle2"/>';
+	const original = rich('<fragment content="Title"/>').replace('<attributedString', legacy + '<attributedString');
+	expect(edit(original, 'textFormat', 'plain')).toContain(legacy);
+	const aligned = rich('<fragment content="Title"><attributes><paragraphStyle key="NSParagraphStyle" alignment="center"/></attributes></fragment>')
+		.replace('<label ', '<label textAlignment="right" ');
+	expect(() => edit(aligned, 'textFormat', 'plain')).toThrow(/alignment/i);
+	const duplicate = fixture('<button id="test"><state key="normal" title="A"/><state key="normal" title="B"/></button>');
+	expect(() => edit(duplicate, 'titleFormat', 'attributed')).toThrow(/ambiguous/i);
+});
+
+test('reopened runs retain Display P3 and normalize equivalent numeric encodings', () => {
+	const p3 = color.replace('textColor', 'NSColor').replace('sRGB', 'displayP3');
+	const part = (text: string, style: string) => `<fragment content="${text}"><attributes>${style}<font key="NSFont" metaFont="systemBold"/></attributes></fragment>`;
+	const source = rich(part('A', p3) + part('B', p3.replace('red="1"', 'red="1.0"')));
+	const plain = edit(source, 'textFormat', 'plain');
+	expect(value(plain, 'textColor')).toEqual({ ...red, space: 'displayP3' });
+	expect(value(plain, 'font')).toEqual({ kind: 'boldSystem', size: 13 });
+	expect(value(plain, 'text')).toBe('AB');
+});
+
+test('a missing font descriptor uses the plain control default that Interface Builder writes', () => {
+	for (const [tag, size] of [['label', 17], ['textField', 12], ['textView', 17]] as const) {
+		const styled = edit(fixture(`<${tag} id="test" text="Title"/>`), 'textFormat', 'attributed');
+		expect(value(styled, 'textRun0FontSize')).toBe(size);
+		expect(value(styled, 'textRun0FontName')).toBe('.AppleSystemUIFont');
+	}
+});
+
 test('splitting a run duplicates its formatting and keeps both fragments independently editable', () => {
 	const source = rich('<fragment content="A💡BC"><attributes><font key="NSFont" size="18" name="HelveticaNeue"/></attributes></fragment>');
 	const split = edit(source, 'textRun0Split', 2);
@@ -145,7 +263,7 @@ test('a run stores stroke and decoration colors, spacing, ligature and slant wit
 	expect(textRuns(entry(text).el, text)![1]).toMatchObject({
 		strokeColor: red, underlineColor: red, strikethroughColor: red, strokeWidth: -2.5, expansion: 0.2, obliqueness: 0.4, ligature: false,
 	});
-	expect(edit(text, 'textFormat', 'plain')).toContain('text="AB"');
+	expect(() => edit(text, 'textFormat', 'plain')).toThrow(/stroke color/i);
 });
 
 test('IB system fonts, kern, baseline, text decorations and paragraph attributes remain editable', () => {

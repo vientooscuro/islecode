@@ -411,6 +411,56 @@ test.skipIf(!hasIbtool)('ibtool reopens bar appearances, collection selection an
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool preserves the original typography across plain and attributed format changes', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+	const label = 'Xlb-01-def';
+	const add = (kind: string) => {
+		const result = addObject(openDocument(text), 'Xvw-01-abc', kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const input = add('textField'), body = add('textView'), button = add('button');
+	const red = { kind: 'rgb', r: 1, g: 0, b: 0, a: 1, space: 'sRGB' };
+	const green = { kind: 'system', name: 'systemGreenColor' };
+	const semibold = { kind: 'system', size: 23, weight: 'semibold' };
+	const plain = {
+		[label]: { text: 'Name', font: semibold, textColor: red, textAlignment: 'right', lineBreakMode: 'tailTruncation' },
+		[input]: { text: 'Search', font: { kind: 'boldSystem', size: 13 }, textColor: green, textAlignment: 'center' },
+		[body]: { text: 'One\nTwo & More', font: { kind: 'custom', name: 'HelveticaNeue', size: 16 }, textColor: red, textAlignment: 'right' },
+		[button]: {
+			title: 'Continue', titleColor: green, font: semibold, configurationStyle: 'plain',
+			configurationTitle: 'Go', configurationTitleFont: { kind: 'system', size: 18, weight: 'medium' },
+			configurationSubtitle: 'Details', configurationSubtitleFont: { kind: 'boldSystem', size: 13 }, configurationBaseForeground: red,
+		},
+	};
+	for (const [id, properties] of Object.entries(plain)) {
+		for (const [key, value] of Object.entries(properties)) {
+			const doc = openDocument(text);
+			text = applyEdits(text, setField(doc, doc.objects.get(id), key, value));
+		}
+	}
+	const formats = (format: string) => ({
+		[label]: { textFormat: format }, [input]: { textFormat: format }, [body]: { textFormat: format },
+		[button]: { titleFormat: format, configurationTitleFormat: format, configurationSubtitleFormat: format },
+	});
+	const fields = (doc: ReturnType<typeof openDocument>, id: string) =>
+		Object.fromEntries(inspect(doc, id)!.sections.flatMap(section => section.fields.map(field => [field.id, field.value])));
+	const styled = await roundTrip('xib', text, formats('attributed'));
+	expect(fields(styled, label)).toMatchObject({
+		textRun0Text: 'Name', textRun0FontName: '.AppleSystemUIFontDemi', textRun0FontSize: 23,
+		textRun0Color: red, textRun0Alignment: 'right', textRun0LineBreakMode: 'truncatingTail',
+	});
+	expect(fields(styled, input)).toMatchObject({ textRun0FontName: '.AppleSystemUIFontBold', textRun0FontSize: 13, textRun0Color: green, textRun0Alignment: 'center' });
+	expect(fields(styled, body)).toMatchObject({ textRun0Text: 'One\nTwo & More', textRun0FontName: 'HelveticaNeue', textRun0FontSize: 16, textRun0Color: red, textRun0Alignment: 'right' });
+	expect(fields(styled, button)).toMatchObject({
+		titleRun0Text: 'Continue', titleRun0Color: green, titleRun0FontName: '.AppleSystemUIFontDemi', titleRun0FontSize: 23,
+		configurationTitleRun0FontName: '.AppleSystemUIFontMedium', configurationTitleRun0FontSize: 18, configurationTitleRun0Color: red,
+		configurationSubtitleRun0FontName: '.AppleSystemUIFontBold', configurationSubtitleRun0FontSize: 13,
+	});
+	const restored = await roundTrip('xib', styled.text, formats('plain'));
+	for (const [id, properties] of Object.entries(plain)) expect(fields(restored, id)).toMatchObject(properties);
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independently edited text runs', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, parent = 'Hvw-01-abc') => {
