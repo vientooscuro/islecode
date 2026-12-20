@@ -117,6 +117,37 @@ test('the canvas can read a keyed title, a plain string and the active fragment 
 	expect(textValue(state, button, 'text')).toBeUndefined();
 });
 
+test('a 13 pt system font reopens after IB omits its default size and preserves the stored form', () => {
+	const source = rich('<fragment content="Body"><attributes><font key="NSFont" metaFont="system"/></attributes></fragment>');
+	expect(value(source, 'textRun0FontSize')).toBe(13);
+	expect(textRuns(entry(source).el, source)![0].font).toEqual({ kind: 'system', size: 13 });
+	expect(edit(source, 'textRun0FontSize', 13)).toBe(source);
+	expect(edit(source, 'textRun0FontSize', 15)).toContain('metaFont="system" size="15"');
+	const named = edit(source, 'textRun0FontName', 'HelveticaNeue');
+	expect(value(named, 'textRun0FontSize')).toBe(13);
+	expect(named).not.toContain('metaFont');
+});
+
+test('a run stores stroke and decoration colors, spacing, ligature and slant without affecting adjacent runs', () => {
+	let text = rich('<fragment content="A"/><fragment content="B"/>');
+	const red = { kind: 'system', name: 'systemRedColor' };
+	const changes = {
+		StrokeColor: red, UnderlineColor: red, StrikethroughColor: red, StrokeWidth: -2.5,
+		Expansion: 0.2, Obliqueness: 0.4, Ligature: false,
+	};
+	for (const [key, next] of Object.entries(changes)) {
+		text = edit(text, 'textRun1' + key, next);
+		expect(value(text, 'textRun1' + key)).toEqual(next);
+		expect(edit(text, 'textRun1' + key, next)).toBe(text);
+	}
+	expect(text).toContain('<fragment content="A"/>');
+	expect(text).toContain('<integer key="NSLigature" value="0"/>');
+	expect(textRuns(entry(text).el, text)![1]).toMatchObject({
+		strokeColor: red, underlineColor: red, strikethroughColor: red, strokeWidth: -2.5, expansion: 0.2, obliqueness: 0.4, ligature: false,
+	});
+	expect(edit(text, 'textFormat', 'plain')).toContain('text="AB"');
+});
+
 test('IB system fonts, kern, baseline, text decorations and paragraph attributes remain editable', () => {
 	const source = rich('<fragment content="Intro"><attributes><font key="NSFont" metaFont="system" size="17"/><real key="NSKern" value="0.75"/><paragraphStyle key="NSParagraphStyle" alignment="left" lineBreakMode="wordWrapping" baseWritingDirection="natural" future="keep"/></attributes></fragment>');
 	expect(textRuns(entry(source).el, source)![0].font).toEqual({ kind: 'system', size: 17 });
@@ -145,6 +176,7 @@ test('IB system fonts, kern, baseline, text decorations and paragraph attributes
 test('a formatted label uses its runs, creates absent attributes and cannot make an attributed placeholder', () => {
 	const label = fixture('<label id="test"><fontDescription key="fontDescription" type="system" pointSize="12"/><attributedString key="attributedText"><fragment content="A"/></attributedString></label>');
 	expect(() => edit(label, 'font', { kind: 'system', size: 22 })).toThrow();
+	expect(() => edit(label, 'textAlignment', 'center')).toThrow();
 	const created = edit(label, 'textRun0Alignment', 'center');
 	expect(created).toContain('usesAttributedText="YES"');
 	expect(value(created, 'textRun0Alignment')).toBe('center');

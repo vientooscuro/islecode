@@ -7,8 +7,17 @@ const MAX_RUNS = 256;
 const TEXT_KEYS = { text: 'attributedText', title: 'attributedTitle', subtitle: 'attributedSubtitle', placeholder: 'attributedPlaceholder' };
 const SUPPORTED = { label: ['text'], textField: ['text'], textView: ['text'], state: ['title'], buttonConfiguration: ['title', 'subtitle'], refreshControl: ['title'] };
 const RUN_PROPERTIES = {
-	NSKern: 'Kern', NSBaselineOffset: 'Baseline Offset', NSUnderline: 'Underline', NSStrikethrough: 'Strikethrough',
+	NSKern: ['Kern', 'number', 0], NSBaselineOffset: ['Baseline Offset', 'number', 0],
+	NSUnderline: ['Underline', 'bool', false], NSStrikethrough: ['Strikethrough', 'bool', false],
+	NSLigature: ['Ligatures', 'bool', true], NSExpansion: ['Expansion', 'number', 0],
+	NSObliqueness: ['Obliqueness', 'number', 0], NSStrokeWidth: ['Stroke Width', 'number', 0],
 };
+const RUN_COLORS = {
+	NSColor: ['Color', 'Color'], NSBackgroundColor: ['Background', 'Background'],
+	NSStrokeColor: ['StrokeColor', 'Stroke Color'], NSUnderlineColor: ['UnderlineColor', 'Underline Color'],
+	NSStrikethroughColor: ['StrikethroughColor', 'Strikethrough Color'],
+};
+const lowerFirst = name => name[0].toLowerCase() + name.slice(1);
 const PARAGRAPH = {
 	alignment: ['natural', 'left', 'center', 'right', 'justified'],
 	lineBreakMode: ['wordWrapping', 'charWrapping', 'clipping', 'truncatingHead', 'truncatingTail', 'truncatingMiddle'],
@@ -18,6 +27,8 @@ const PARAGRAPH = {
 };
 const systemFont = '.AppleSystemUIFont';
 const fontName = node => attr(node, 'metaFont') === 'system' ? systemFont : attr(node, 'name');
+// IB omits size specifically for its 13 pt system meta font. Named fonts retain a size.
+const fontSize = node => attr(node, 'size') ?? (attr(node, 'metaFont') === 'system' ? '13' : undefined);
 const keyed = (el, key) => el?.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
 const hasReference = el => el.attrs.some(a => ['id', 'ref', 'reference', 'target', 'destination', 'source'].includes(a.n));
 const leaves = el => childrenNamed(el, 'fragment');
@@ -56,26 +67,23 @@ function textRuns(el, source, key = 'text', readColor) {
 		const result = { text: stringValue(run, source, 'content') ?? '' };
 		const attrs = child(run, 'attributes');
 		const font = keyed(attrs, 'NSFont');
-		const color = keyed(attrs, 'NSColor');
 		if (font?.name === 'font' && !hasReference(font)) {
 			const name = fontName(font);
-			const size = Number(attr(font, 'size'));
+			const size = Number(fontSize(font));
 			if (name && size > 0 && size <= 1000) {
 				result.font = name === systemFont ? { kind: 'system', size } : { kind: 'custom', name, size };
 			}
 		}
-		if (color?.name === 'color' && !hasReference(color)) result.color = readColor(color);
-		const background = keyed(attrs, 'NSBackgroundColor');
-		if (background?.name === 'color' && !hasReference(background)) result.background = readColor(background);
-		for (const name of Object.keys(RUN_PROPERTIES)) {
+		for (const [key, [name]] of Object.entries(RUN_COLORS)) {
+			const color = keyed(attrs, key);
+			if (color?.name === 'color' && !hasReference(color)) result[lowerFirst(name)] = readColor(color);
+		}
+		for (const [name, [, type]] of Object.entries(RUN_PROPERTIES)) {
 			const prop = keyed(attrs, name);
 			if (!prop || hasReference(prop)) continue;
 			const v = Number(attr(prop, 'value'));
 			if (!Number.isFinite(v)) continue;
-			if (name === 'NSUnderline') result.underline = v !== 0;
-			if (name === 'NSStrikethrough') result.strikethrough = v !== 0;
-			if (name === 'NSKern') result.kern = v;
-			if (name === 'NSBaselineOffset') result.baselineOffset = v;
+			result[lowerFirst(name.slice(2))] = type === 'bool' ? v !== 0 : v;
 		}
 		return result;
 	});
@@ -101,12 +109,10 @@ function runSections(run, index, field, section) {
 		fields.push(
 			add('FontName', 'Font Name', 'string', { key: 'NSFont', attr: 'name' }),
 			add('FontSize', 'Font Size', 'number', { key: 'NSFont', attr: 'size', min: 0.1, max: 1000 }),
-			add('Color', 'Color', 'color', { key: 'NSColor' }),
-			add('Background', 'Background', 'color', { key: 'NSBackgroundColor' }),
 		);
-		for (const [key, label] of Object.entries(RUN_PROPERTIES)) {
-			const numeric = key === 'NSKern' || key === 'NSBaselineOffset';
-			fields.push(add(key.slice(2), label, numeric ? 'number' : 'bool', { key, attr: 'value', tag: numeric ? 'real' : 'integer', def: numeric ? 0 : false }));
+		for (const [key, [name, label]] of Object.entries(RUN_COLORS)) fields.push(add(name, label, 'color', { key }));
+		for (const [key, [label, type, def]] of Object.entries(RUN_PROPERTIES)) {
+			fields.push(add(key.slice(2), label, type, { key, attr: 'value', tag: type === 'number' ? 'real' : 'integer', def }));
 		}
 		for (const [attr, values] of Object.entries(PARAGRAPH)) {
 			const name = attr[0].toUpperCase() + attr.slice(1);
@@ -149,9 +155,10 @@ function textSections(el, section, holderOf) {
 		}
 	}
 	if (fields.length === section.fields.length && fields.every((f, i) => f === section.fields[i])) return [section];
-	// IB drops the plain font and color when writing a label or text input in attributed mode.
+	// IB drops the plain font, color and alignment when writing a label or text input in attributed mode.
 	const visible = formatted.size ? fields.filter(field => {
 		if (field.fontWeight) return !formatted.has(field.source.parent);
+		if (field.attr === 'textAlignment') return !formatted.has(holderOf(el, field));
 		return !['fontDescription', 'textColor'].includes(field.key) || !formatted.has(holderOf(el, field));
 	}) : fields;
 	return [{ ...section, fields: visible }, ...runs];
@@ -165,7 +172,7 @@ function readTextField(doc, holder, field, readColor) {
 	const property = keyed(child(field.run, 'attributes'), field.key);
 	if (field.type === 'color') return readColor(property);
 	if (field.key === 'NSFont' && field.attr === 'name') return property && fontName(property);
-	const raw = property && attr(property, field.attr);
+	const raw = property && (field.key === 'NSFont' && field.attr === 'size' ? fontSize(property) : attr(property, field.attr));
 	if (raw === undefined) return field.def;
 	if (field.type === 'number') return Number.isFinite(Number(raw)) ? Number(raw) : undefined;
 	if (field.type === 'bool') return Number(raw) !== 0;
@@ -215,7 +222,7 @@ function canFlatten(node) {
 		if (!Object.hasOwn(names, item.name) || item.attrs.some(a => !names[item.name].includes(a.n))) return false;
 		const key = attr(item, 'key');
 		if (item.name === 'font' && key !== 'NSFont') return false;
-		if (item.name === 'color' && !['NSColor', 'NSBackgroundColor'].includes(key)) return false;
+		if (item.name === 'color' && !Object.hasOwn(RUN_COLORS, key)) return false;
 		if (item.name === 'string' && key !== 'content') return false;
 		if (item.name === 'paragraphStyle' && key !== 'NSParagraphStyle') return false;
 		if (['real', 'integer'].includes(item.name) && !Object.hasOwn(RUN_PROPERTIES, key)) return false;
@@ -268,7 +275,10 @@ function editRun(doc, field, value, ops) {
 	if (property) {
 		if (property.name !== 'font' || elements(property).length) throw new Error('The font contains another object.');
 		const edits = xml.setAttr(doc.xml, property, field.attr, value);
-		if (field.attr === 'name') edits.push(...xml.removeAttr(doc.xml, property, 'metaFont'));
+		if (field.attr === 'name') {
+			if (attr(property, 'size') === undefined && fontSize(property)) edits.push(...xml.setAttr(doc.xml, property, 'size', fontSize(property)));
+			edits.push(...xml.removeAttr(doc.xml, property, 'metaFont'));
+		}
 		return edits;
 	}
 	return insert({ name: 'font', attrs: [['key', key], ['size', field.attr === 'size' ? value : '17'], ['name', field.attr === 'name' ? value : systemFont]] });
