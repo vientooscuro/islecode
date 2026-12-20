@@ -1,13 +1,87 @@
 'use strict';
-// The Target Settings page. It builds every element with createElement and textContent: a value from a project file is
-// never parsed as HTML. Tabs follow the ARIA tabs pattern (arrow keys, Home, End); every control is a native element.
+// Project values stay text. Every control sends a typed message for the target that owns this panel.
 (function () {
 	const vscode = acquireVsCodeApi();
 	const TABS = [['general', 'General'], ['capabilities', 'Capabilities'], ['info', 'Info'], ['settings', 'Build Settings'], ['packages', 'Packages']];
 	const MAX_ROWS = 400;
 	const app = document.getElementById('app');
-	const ui = { tab: 'general', config: undefined, search: '', state: undefined, identities: undefined, armed: undefined };
+	const saved = vscode.getState?.() ?? {};
+	const ui = {
+		tab: TABS.some(([id]) => id === saved.tab) ? saved.tab : 'general',
+		config: saved.config, search: saved.search ?? '', adding: saved.adding ?? {},
+		state: undefined, identities: undefined,
+	};
+	// A hidden panel releases its webview. Preserve its navigation and unsubmitted form entries only.
+	const expanded = new Set(saved.expanded ?? []);
+	const drafts = new Map(saved.drafts ?? []);
+	function save() {
+		const { tab, config, search, adding } = ui;
+		vscode.setState?.({ tab, config, search, adding, expanded: [...expanded], drafts: [...drafts] });
+	}
+	function draft(id, control) {
+		const prop = control.type === 'checkbox' ? 'checked' : 'value';
+		const original = control[prop];
+		if (drafts.has(id)) {
+			control[prop] = drafts.get(id);
+			if (control.selectedIndex === -1) control[prop] = original;
+		}
+		const remember = () => {
+			if (control[prop] === original) drafts.delete(id);
+			else drafts.set(id, control[prop]);
+			save();
+		};
+		control.addEventListener('input', remember);
+		control.addEventListener('change', remember);
+		return control;
+	}
+	function forget(prefix) {
+		for (const id of drafts.keys()) if (id.startsWith(prefix + '/')) drafts.delete(id);
+		delete ui.adding[prefix];
+		save();
+	}
+	function submit(prefix, message) {
+		ui.pending = prefix;
+		send(message);
+	}
 
+	const glyphs = {
+		general: 'M4 3h5v6H3V4a1 1 0 0 1 1-1ZM15 3h5a1 1 0 0 1 1 1v5h-6ZM3 15h6v6H4a1 1 0 0 1-1-1ZM15 15h6v5a1 1 0 0 1-1 1h-5Z',
+		capabilities: 'M13 2 4 14h7l-1 8 10-13h-8Z',
+		info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM11 11h1v5m-1.5 0h3M12 8v-.4',
+		settings: 'M3 5h8m4 0h6M3 12h2m4 0h12M3 19h11m4 0h3M15 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM9 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm9 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z',
+		packages: 'M3 7l9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+		identity: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM11 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM5 16.5c.7-3.5 6.3-3.5 7 0M15 10h4m-4 4h3',
+		signing: 'M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5ZM9 12l2 2 4-5',
+		deployment: 'M13 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M4 7h6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1ZM6.5 18.5h1',
+		phone: 'M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm3 17h2',
+		tablet: 'M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm4 17h4',
+		search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM15.5 15.5 21 21',
+		arrow: 'M5 12h14m-6-6 6 6-6 6',
+		plus: 'M5 12h14M12 5v14',
+		close: 'M6 6l12 12M6 18 18 6',
+		trash: 'M3 6h18M9 6V3h6v3M6 6l1 14q0 1 1 1h8q1 0 1-1l1-14M10 10v7m4-7v7',
+		reload: 'M20 5v5h-5M20 10a8 8 0 1 0-.8 6',
+		keychain: 'M15 11a5 5 0 1 0-2-2L3 19v2h4v-3h3v-3h3Z M17 7h.2',
+		push: 'M10 20a2 2 0 0 0 4 0M4 17c1-1 2-3 2-7a6 6 0 0 1 12 0c0 4 1 6 2 7ZM12 2v2',
+		appGroups: 'M3 5h7v5H3ZM14 5h7v5h-7ZM3 14h7v5H3ZM14 14h7v5h-7Z',
+		associatedDomains: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM3 12h18M12 3q-8 9 0 18 8-9 0-18Z',
+		backgroundModes: 'M2 12h5l3-8 4 16 3-8h5',
+		icloudKit: 'M6 18a4 4 0 0 1-.5-8 7 7 0 0 1 13.2 0 4 4 0 0 1-.7 8H6Z',
+		icloudDocuments: 'M6 18a4 4 0 0 1-.5-8 7 7 0 0 1 13.2 0 4 4 0 0 1-.7 8h-2m-8 0H6m6 3V11m-3 3 3-3 3 3',
+		folder: 'M2 6q0-2 2-2h5l2 2h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2ZM2 9h20',
+		file: 'M6 2h8l5 5v15H5V2ZM13 2v6h6M8 12h8m-8 4h6',
+	};
+	function icon(name) {
+		const ns = 'http://www.w3.org/2000/svg';
+		const svg = document.createElementNS(ns, 'svg');
+		const path = document.createElementNS(ns, 'path');
+		path.setAttribute('d', Object.hasOwn(glyphs, name) ? glyphs[name] : glyphs.general);
+		svg.setAttribute('class', 'icon');
+		svg.setAttribute('viewBox', '0 0 24 24');
+		svg.setAttribute('aria-hidden', 'true');
+		svg.append(path);
+		return svg;
+	}
 	function h(tag, attributes, ...children) {
 		const element = document.createElement(tag);
 		for (const [name, value] of Object.entries(attributes ?? {})) {
@@ -18,6 +92,8 @@
 				element.className = value;
 			} else if (name.startsWith('on')) {
 				element.addEventListener(name.slice(2), value);
+			} else if (name === 'value' && (tag === 'textarea' || tag === 'input')) {
+				element.defaultValue = value;
 			} else if (name in element && (name === 'value' || typeof value !== 'string')) {
 				element[name] = value;
 			} else {
@@ -25,7 +101,7 @@
 			}
 		}
 		for (const child of children.flat()) {
-			if (child !== undefined && child !== null) {
+			if (child !== undefined && child !== null && child !== false) {
 				element.append(child instanceof Node ? child : document.createTextNode(String(child)));
 			}
 		}
@@ -33,63 +109,107 @@
 	}
 	const send = message => vscode.postMessage(message);
 
-	let counter = 0;
-	const labelled = (text, control, hint) => {
-		const id = `c${counter++}`;
-		control.id = id;
-		return h('div', { class: 'field' }, h('label', { for: id }, text), control, h('span', { class: 'hint' }, hint ?? ''));
-	};
+	const action = (label, glyph, onclick, cls = 'quiet') => h('button', { class: cls, title: label, 'aria-label': label, onclick }, icon(glyph));
+	const heading = (name, glyph, ...actions) => h('div', { class: 'toolbar' }, h('h2', null, icon(glyph), name), actions);
+	const settingLabel = source => source[0].toUpperCase() + source.slice(1);
+	const jumpKey = (tab, key) => JSON.stringify([tab, key]);
+	const marker = (tab, key) => ({ 'data-jump': jumpKey(tab, key) });
+	const platform = { IPHONEOS: 'iOS', MACOSX: 'macOS', WATCHOS: 'watchOS', TVOS: 'tvOS', XROS: 'visionOS' };
+
+	// Keep the key intact when copied, but allow breaks at word boundaries in narrow columns.
+	function keyText(text) {
+		const words = text.split(/(?=[A-Z][a-z])|(?<=[_./])/);
+		return h('span', { class: 'key-text', title: text }, words.flatMap((word, i) => i ? [h('wbr'), word] : [word]));
+	}
+
+	function generalField(state, field) {
+		const cid = 'field-' + field.id;
+		const sendValue = value => send({ type: 'setField', id: field.id, value });
+		const focused = { 'aria-label': field.label, id: cid, spellcheck: false, autocomplete: 'off' };
+		const isGroup = field.options && (field.mixed || field.options.some(option => field.value === option.value));
+		const family = { '1': 'phone', '2': 'tablet', '1,2': 'deployment' };
+		let control;
+		if (isGroup) {
+			control = h('div', { class: 'choices', id: cid, role: 'radiogroup', 'aria-label': field.label },
+				field.options.map(option => h('label', null,
+					h('input', { type: 'radio', name: cid, value: option.value, checked: !field.mixed && field.value === option.value,
+						onchange: () => sendValue(option.value) }),
+					field.id === 'devices' ? icon(family[option.value]) : undefined, option.label)));
+		} else if (field.options) {
+			control = h('select', { ...focused, onchange: event => sendValue(event.target.value) },
+				h('option', { selected: true, disabled: true }, field.value || 'Not Set'),
+				field.options.map(option => h('option', { value: option.value }, option.label)));
+		} else {
+			const team = field.id === 'team';
+			control = h('input', { ...focused, type: 'text', value: field.value, placeholder: field.mixed ? 'Mixed' : 'Not set',
+				list: team ? 'teams' : undefined, onchange: event => sendValue(event.target.value.trim()) });
+		}
+		const config = state.configurations.find(name => field.sources[name]);
+		const source = field.sources[config];
+		const mixed = field.mixed || state.configurations.some(name => field.sources[name] !== source);
+		const os = field.id === 'deployment' && platform[field.key?.split('_')[0]];
+		const title = mixed ? 'View per-configuration values' : `Open ${field.key} in Build Settings`;
+		const details = mixed ? state.configurations.map(name => `${name}  ${field.perConfiguration[name] || '(none)'}`).join('   ·   ') : undefined;
+		const origin = source && field.key ? h('button', { class: 'quiet origin', title, 'aria-label': title,
+			onclick: () => jump({ tab: 'settings', key: field.key, config }) }, mixed ? 'Mixed' : settingLabel(source), icon('arrow')) : undefined;
+		return h('div', { class: 'field', ...marker('general', field.id) },
+			h(isGroup ? 'span' : 'label', { class: 'caption', for: isGroup ? undefined : cid, title: field.key }, field.label),
+			h('div', { class: 'entry' }, os ? h('span', { class: 'platform' }, os) : undefined, control,
+				field.id === 'team' ? h('datalist', { id: 'teams' }, state.teams.map(team => h('option', { value: team }))) : undefined),
+			origin, details && h('span', { class: 'mixed hint' }, details));
+	}
 
 	function general(state) {
-		const sections = { Identity: [], Deployment: [], Signing: [] };
+		const groups = { Identity: [], Deployment: [], Signing: [] };
 		for (const field of state.fields) {
 			const group = ['team', 'profile', 'signingStyle'].includes(field.id) ? 'Signing'
 				: ['deployment', 'devices'].includes(field.id) ? 'Deployment' : 'Identity';
-			const hint = field.mixed ? `Differs per configuration: ${Object.entries(field.perConfiguration).map(([name, value]) => `${name} ${value || '(none)'}`).join(', ')}` : field.sources[state.configurations[0]] ? `Set in ${field.sources[state.configurations[0]]}` : 'Not set';
-			let control, list;
-			const commit = value => send({ type: 'setField', id: field.id, value });
-			if (field.options) {
-				control = h('select', { onchange: event => commit(event.target.value) },
-					field.mixed || !field.options.some(option => option.value === field.value) ? h('option', { value: field.value, selected: true }, field.mixed ? 'Mixed' : field.value || '(not set)') : undefined,
-					field.options.map(option => h('option', { value: option.value, selected: option.value === field.value && !field.mixed }, option.label)));
-			} else {
-				control = h('input', { type: 'text', value: field.value, placeholder: field.mixed ? 'Mixed' : '', autocomplete: 'off', spellcheck: false, onchange: event => commit(event.target.value.trim()) });
-				if (field.id === 'team') {
-					list = h('datalist', { id: 'teams' }, state.teams.map(team => h('option', { value: team })));
-					control.setAttribute('list', 'teams');
-				}
-			}
-			control.setAttribute('aria-label', field.label);
-			sections[group].push(labelled(field.label, control, hint), list);
+			groups[group].push(generalField(state, field));
 		}
+		const names = new Intl.ListFormat('en').format(state.configurations);
+		const scope = names && h('span', { class: 'hint' }, 'Applies to ', names);
+		const signing = h('button', { class: 'quiet', onclick: () => send({ type: 'openSigning' }) }, 'Open Signing', icon('arrow'));
 		const identities = h('div', { class: 'identity-actions' },
-			h('button', { class: 'secondary', onclick: () => send({ type: 'listIdentities' }) }, 'Show Signing Identities'),
-			ui.identities ? h('pre', { 'aria-label': 'Signing identities' }, ui.identities.length > 0 ? ui.identities.join('\n') : 'No code signing identities found.') : undefined);
-		return [
-			h('p', { class: 'hint' }, `Applies to all configurations (${state.configurations.join(', ')}).`),
-			...Object.entries(sections).filter(([, rows]) => rows.length).map(([name, rows]) =>
-				h('section', { class: 'group', 'aria-label': name }, h('h2', null, name),
-					h('div', { class: 'fields' }, rows, name === 'Signing' ? identities : undefined))),
-		];
+			h('button', { class: 'quiet', onclick: () => send({ type: 'listIdentities' }) }, icon('keychain'), 'Show Signing Identities'),
+			ui.identities ? h('pre', { 'aria-label': 'Signing identities' }, ui.identities.length ? ui.identities.join('\n') : 'No code signing identities found.') : undefined);
+		return Object.entries(groups).filter(([, rows]) => rows.length).map(([name, rows], index) =>
+			h('section', { 'aria-label': name }, heading(name, name.toLowerCase(), index === 0 ? scope : undefined, name === 'Signing' ? signing : undefined),
+				h('div', { class: 'sheet fields' }, rows, name === 'Signing' ? identities : undefined)));
 	}
 
 	function capabilities(state) {
 		const place = state.capabilityFiles;
+		const rows = state.capabilities.map(cap => {
+			const apply = (enabled, values) => submit('cap-' + cap.id, { type: 'setCapability', id: cap.id, enabled, values });
+			const unavailable = cap.file === 'info' && !place.info && !cap.enabled;
+			const box = h('input', { class: 'switch', type: 'checkbox', role: 'switch', checked: cap.enabled, id: 'cap-' + cap.id, disabled: unavailable || !!place.error,
+				onchange: event => apply(event.target.checked, cap.options ? [] : cap.values) });
+			let values;
+			if (cap.enabled && !cap.flag) {
+				if (cap.options) {
+					const checks = cap.options.map(option => h('label', null, h('input', { type: 'checkbox', checked: cap.values.includes(option),
+						onchange: event => apply(true, cap.options.filter(name => name === option ? event.target.checked : cap.values.includes(name))) }), option));
+					values = h('div', { class: 'cap-values modes', role: 'group', 'aria-label': `${cap.label} modes` }, checks);
+				} else {
+					const input = draft(`cap-${cap.id}/values`, h('textarea', { 'aria-label': `${cap.label} values, one per line`, spellcheck: false, value: cap.values.join('\n') }));
+					values = h('div', { class: 'cap-values' }, input,
+						h('div', { class: 'row-actions' }, h('span', { class: 'hint' }, cap.expects ? `One per line: ${cap.expects}` : 'One per line'),
+							h('button', { onclick: () => apply(true, input.value.split('\n').map(line => line.trim()).filter(Boolean)) }, 'Apply')));
+				}
+			}
+			return h('div', { class: 'cap', ...marker('capabilities', cap.id), tabindex: '-1' }, h('div', { class: 'cap-head' },
+				h('label', { for: 'cap-' + cap.id }, icon(cap.id), cap.label),
+				unavailable ? h('span', { class: 'hint' }, 'Requires an Info.plist file') : undefined, box), values);
+		});
 		return [
-			h('p', { class: 'hint' }, `Entitlements: ${place.entitlements ?? 'a new file is created when you turn on a capability'}. Info.plist: ${place.info ?? 'none, its keys are build settings'}.`),
-			place.error ? h('p', { class: 'hint', role: 'alert' }, place.error) : undefined,
-			h('div', { class: 'fields' }, state.capabilities.map(cap => {
-				const apply = (enabled, values) => send({ type: 'setCapability', id: cap.id, enabled, values });
-				const box = h('input', { type: 'checkbox', checked: cap.enabled, id: `cap-${cap.id}`, onchange: event => apply(event.target.checked, cap.options ? [] : cap.values) });
-				const values = cap.flag || !cap.enabled ? undefined : cap.options
-					? h('div', { class: 'cap-values', role: 'group', 'aria-label': `${cap.label} modes` }, cap.options.map(option => h('label', null, h('input', { type: 'checkbox', checked: cap.values.includes(option), onchange: () => apply(true, cap.options.filter(name => (name === option ? !cap.values.includes(option) : cap.values.includes(name)))) }), ` ${option}`)))
-					: h('div', { class: 'cap-values' }, h('textarea', { 'aria-label': `${cap.label} values, one per line`, spellcheck: false, value: cap.values.join('\n') }), h('button', { onclick: event => apply(true, event.target.parentElement.querySelector('textarea').value.split('\n').map(line => line.trim()).filter(Boolean)) }, 'Apply'), h('span', { class: 'hint' }, cap.expects ? `One per line: ${cap.expects}` : ''));
-				return h('div', { class: 'cap' }, h('div', { class: 'cap-head' }, box, h('label', { for: `cap-${cap.id}` }, cap.label)), values);
-			})),
+			h('section', null, heading('Capabilities', 'capabilities', h('span', { class: 'hint' }, `${state.capabilities.filter(cap => cap.enabled).length} enabled`)),
+				place.error && h('p', { role: 'alert' }, place.error), h('div', { class: 'sheet' }, rows)),
+			h('section', null, heading('Files', 'folder'), h('div', { class: 'sheet' },
+				h('div', { class: 'file-row' }, 'Entitlements', h('span', { class: 'muted' }, place.entitlements ?? 'Created when a capability needs it')),
+				h('div', { class: 'file-row' }, 'Info.plist', h('span', { class: 'muted' }, place.info ?? 'Generated from Build Settings')))),
 		];
 	}
 
-	const expanded = new Set();
 	const valueKinds = { string: 'String', bool: 'Boolean', integer: 'Integer', real: 'Real', dict: 'Dictionary', array: 'Array' };
 
 	function plistControl(kind, value, label, commit) {
@@ -108,15 +228,19 @@
 		if (error) return [h('p', { role: 'alert' }, error)];
 		const body = h('tbody');
 		const pathId = path => JSON.stringify(path);
-		const addRow = (parent, path, after) => {
+		const addRow = (parent, path, after, restoring = false) => {
+			const location = pathId([file, ...path]);
+			if (ui.adding.plist !== location) forget('plist');
+			ui.adding.plist = location;
+			save();
 			const array = parent.kind === 'array';
 			const index = parent.children.length;
-			const key = array ? undefined : h('input', { placeholder: 'Key', 'aria-label': 'New key', class: 'wide', spellcheck: false });
-			const kind = h('select', { 'aria-label': 'New item type' }, Object.entries(valueKinds).map(([value, label]) => h('option', { value }, label)));
+			const key = array ? undefined : draft('plist/key', h('input', { placeholder: 'Key', 'aria-label': 'New key', class: 'wide', spellcheck: false }));
+			const kind = draft('plist/kind', h('select', { 'aria-label': 'New item type' }, Object.entries(valueKinds).map(([value, label]) => h('option', { value }, label))));
 			const cell = h('td');
 			const update = () => {
 				const input = plistControl(kind.value, '', 'New item value');
-				cell.replaceChildren(input ?? h('span', { class: 'hint' }, 'Empty'));
+				cell.replaceChildren(input ? draft('plist/' + kind.value, input) : h('span', { class: 'hint' }, 'Empty'));
 			};
 			kind.addEventListener('change', update);
 			update();
@@ -128,20 +252,21 @@
 				}
 				const child = path.concat(array ? index : key.value.trim());
 				expanded.add(pathId(path));
-				send({ type: 'setInfoValue', revision, path: child, kind: kind.value, value: cell.firstChild.value ?? '', add: true });
+				submit('plist', { type: 'setInfoValue', revision, path: child, kind: kind.value, value: cell.firstChild.value ?? '', add: true });
 			};
-			const draft = h('tr', { class: 'draft' }, h('td', null, key ?? `Item ${index}`), h('td', null, kind), cell,
+			const cancel = () => { forget('plist'); insertRow.remove(); };
+			const insertRow = h('tr', { class: 'draft' }, h('td', null, key ?? `Item ${index}`), h('td', null, kind), cell,
 				h('td', null, h('div', { class: 'row-actions' },
 					h('button', { 'aria-label': 'Insert Item', onclick: insert }, 'Add'),
-					h('button', { class: 'quiet', onclick: () => draft.remove() }, 'Cancel'))));
-			draft.addEventListener('keydown', event => {
-				if (event.key === 'Escape') draft.remove();
-				if (event.key === 'Enter' && event.target.tagName !== 'SELECT' && !event.isComposing) insert();
+					h('button', { class: 'quiet', onclick: cancel }, 'Cancel'))));
+			insertRow.addEventListener('keydown', event => {
+				if (event.key === 'Escape') cancel();
+				if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing) insert();
 			});
 			body.querySelector('.draft')?.remove();
-			if (after) after.after(draft);
-			else body.prepend(draft);
-			(key ?? kind).focus();
+			if (after) after.after(insertRow);
+			else body.prepend(insertRow);
+			if (!restoring) (key ?? kind).focus();
 		};
 
 		function addRows(children, path) {
@@ -153,7 +278,7 @@
 				const open = expanded.has(id);
 				const key = h('div', { class: 'plist-key' });
 				key.style.paddingInlineStart = `${Math.min(12, path.length) * 16}px`;
-				const row = h('tr');
+				const row = h('tr', { ...marker('info', current), tabindex: '-1' });
 				const actions = h('div', { class: 'row-actions' });
 				let value;
 				if (item.children) {
@@ -162,91 +287,149 @@
 						onclick: () => {
 							if (open) expanded.delete(id);
 							else expanded.add(id);
+							save();
 							renderBody(true);
 							const target = `${open ? 'Expand' : 'Collapse'} ${name}`;
 							panel.querySelector(`[aria-label="${CSS.escape(target)}"]`)?.focus({ preventScroll: true });
-						} }, label));
+						} }, keyText(label)));
 					const count = item.children.length;
 					value = h('span', { class: 'hint' }, `${count} ${count === 1 ? 'item' : 'items'}`);
-					if (item.editable) actions.append(h('button', { 'aria-label': `Add to ${name}`, class: 'secondary', onclick: () => addRow(item, current, row) }, 'Add'));
+					if (item.editable) actions.append(action(`Add to ${name}`, 'plus', () => addRow(item, current, row)));
 				} else {
-					key.append(h('span', null, label));
+					key.append(keyText(label));
 					value = item.editable ? plistControl(item.kind, item.value, `Value of ${name}`,
 						next => send({ type: 'setInfoValue', path: current, revision, kind: item.kind, value: next, add: false }))
 						: h('span', { class: 'hint' }, item.value);
 				}
 				if (item.editable) {
-					const remove = h('button', { 'aria-label': `Remove ${name}`, class: 'quiet', onclick: () => {
+					const remove = action(`Remove ${name}`, 'trash', () => {
 						if (item.children?.length && !remove.classList.contains('danger')) {
 							remove.className = 'danger';
 							remove.textContent = 'Confirm';
+							remove.setAttribute('aria-label', `Confirm removal of ${name}`);
 							return;
 						}
 						send({ type: 'removeInfoValue', path: current, revision });
-					} }, 'Remove');
+					}, 'quiet remove');
 					actions.append(remove);
 				}
 				row.append(h('td', null, key), h('td', { class: 'hint' }, valueKinds[item.kind] ?? item.kind),
 					h('td', null, value), h('td', null, actions));
 				body.append(row);
+				if (item.children && item.editable && ui.adding.plist === pathId([file, ...current])) addRow(item, current, row, true);
 				if (item.children && open) addRows(item.children, current);
 			}
 		}
 		addRows(rows, []);
+		const root = { kind: 'dict', children: rows };
+		if (ui.adding.plist === pathId([file])) addRow(root, [], null, true);
 		return [
-			h('div', { class: 'toolbar' }, h('h2', null, file), h('button', { onclick: () => addRow({ kind: 'dict', children: rows }, []) }, 'Add Key')),
-			h('table', { class: 'plist', 'aria-label': 'Property List' },
-				h('thead', null, h('tr', null, ['Key', 'Type', 'Value', 'Actions'].map(name => h('th', null, name)))), body),
+			heading(file, 'file', h('button', { onclick: () => addRow(root, []) }, icon('plus'), 'Add Key')),
+			h('table', { class: 'plist', 'aria-label': 'Property List' }, columns(['Key', 'Type', 'Value', 'Actions']), body),
 		];
+	}
+
+	function addButton(id, label, show) {
+		return h('button', { 'aria-expanded': String(show), onclick: () => {
+			ui.adding[id] = !show;
+			save();
+			renderBody(true);
+			if (!show) panel.querySelector('.editor input')?.focus();
+		} }, icon(show ? 'close' : 'plus'), show ? 'Close' : label);
+	}
+
+	function editor(id, submitButton, ...fields) {
+		const cancel = h('button', { class: 'secondary', onclick: () => { forget(id); renderBody(true); } }, 'Cancel');
+		return h('div', { class: 'sheet editor' }, h('div', { class: 'controls' }, fields, h('div', { class: 'row-actions' }, cancel, submitButton)));
 	}
 
 	function info(state) {
 		if (state.info.mode === 'file') return fileInfo(state.info);
-		const key = h('input', { type: 'text', 'aria-label': 'Key', placeholder: 'Key', autocomplete: 'off', spellcheck: false });
-		const value = h('input', { type: 'text', 'aria-label': 'Value', placeholder: 'Value', autocomplete: 'off' });
+		const key = draft('info/key', h('input', { type: 'text', 'aria-label': 'Key', placeholder: 'Key', autocomplete: 'off', spellcheck: false }));
+		const value = draft('info/value', h('input', { type: 'text', 'aria-label': 'Value', placeholder: 'Value', autocomplete: 'off' }));
+		const add = h('button', { onclick: () => {
+			if (!key.value.trim()) return key.focus();
+			submit('info', { type: 'setInfoKey', key: key.value.trim(), value: value.value });
+		} }, 'Add Key');
+		const rows = state.info.rows.map(row => h('tr', { ...marker('info', [row.key]), tabindex: '-1' },
+			h('td', { class: 'key' }, keyText(row.key)),
+			h('td', null, row.editable ? h('input', { class: 'wide', type: 'text', 'aria-label': `Value of ${row.key}`, value: row.value,
+				onchange: event => send({ type: 'setInfoKey', key: row.key, value: event.target.value }) }) : row.value),
+			h('td', null, row.editable ? action(`Remove ${row.key}`, 'trash', () => send({ type: 'removeInfoKey', key: row.key }), 'quiet remove') : undefined)));
 		return [
-			h('p', { class: 'hint' }, 'Xcode generates Info.plist from these INFOPLIST_KEY_ build settings.'),
-			h('table', null, h('thead', null, h('tr', null, h('th', null, 'Key'), h('th', null, 'Value'), h('th', null, 'Actions'))),
-				h('tbody', null, state.info.rows.map(row => h('tr', null, h('td', { class: 'key' }, row.key),
-					h('td', null, row.editable ? h('input', { class: 'wide', type: 'text', 'aria-label': `Value of ${row.key}`, value: row.value, onchange: event => send({ type: 'setInfoKey', key: row.key, value: event.target.value }) }) : row.value),
-					h('td', null, row.editable ? h('button', { class: 'secondary', 'aria-label': `Remove ${row.key}`, onclick: () => send({ type: 'removeInfoKey', key: row.key }) }, 'Remove') : undefined))))),
-			h('div', { class: 'toolbar' }, key, value, h('button', { onclick: () => key.value.trim() && send({ type: 'setInfoKey', key: key.value.trim(), value: value.value }) }, 'Add Key')),
+			heading('Info.plist', 'file', addButton('info', 'Add Key', ui.adding.info === true)),
+			h('p', { class: 'hint intro' }, 'Xcode generates Info.plist from these INFOPLIST_KEY_ build settings.'),
+			ui.adding.info && editor('info', add, key, value),
+			rows.length ? h('table', null, columns(['Key', 'Value', 'Actions']), h('tbody', null, rows)) : h('p', { class: 'sheet empty' }, 'No custom Info.plist keys.'),
 		];
+	}
+
+	function columns(labels) {
+		return h('thead', null, h('tr', null, labels.map(label => h('th', { scope: 'col' }, label))));
 	}
 
 	function settings(state) {
-		ui.config ??= state.configurations[0];
-		if (!state.configurations.includes(ui.config)) {
-			ui.config = state.configurations[0];
+		if (!state.configurations.includes(ui.config)) ui.config = state.configurations[0];
+		const addKey = draft('settings/name', h('input', { type: 'text', 'aria-label': 'New setting name', placeholder: 'SETTING_NAME', autocomplete: 'off', spellcheck: false }));
+		const addValue = draft('settings/value', h('input', { type: 'text', 'aria-label': 'New setting value', placeholder: 'Value', autocomplete: 'off' }));
+		const addLevel = draft('settings/level', h('select', { 'aria-label': 'Level' }, h('option', { value: 'target' }, 'Target'), h('option', { value: 'project' }, 'Project')));
+		const addConfig = draft('settings/config', h('select', { 'aria-label': 'Configuration of the new setting' }, h('option', { value: '' }, 'All configurations'),
+			state.configurations.map(name => h('option', { value: name }, name))));
+		const create = h('button', { onclick: () => {
+			if (!addKey.value.trim()) return addKey.focus();
+			submit('settings', { type: 'setBuildSetting', key: addKey.value.trim(), value: addValue.value, level: addLevel.value, configuration: addConfig.value || null });
+		} }, 'Add Setting');
+		const rows = h('tbody');
+		const count = h('span', { class: 'hint', role: 'status' });
+		let limit = MAX_ROWS;
+		const more = h('button', { class: 'quiet more', onclick: () => {
+			limit += MAX_ROWS;
+			drawRows();
+			rows.children[limit - MAX_ROWS]?.focus();
+		} }, 'Show More Settings');
+		function drawRows() {
+			const needle = ui.search.trim().toLowerCase();
+			const all = (state.settings[ui.config] ?? []).filter(row => !needle || row.key.toLowerCase().includes(needle) || row.value.toLowerCase().includes(needle));
+			const shown = all.slice(0, limit);
+			count.textContent = `${all.length} ${all.length === 1 ? 'setting' : 'settings'}${all.length > limit ? ` · First ${limit} shown` : ''}`;
+			more.hidden = all.length <= limit;
+			rows.replaceChildren(...shown.map(row => {
+				const source = row.source === 'resolved' ? 'Xcode default or inherited' : settingLabel(row.source);
+				const input = row.level ? h('input', { class: 'wide', type: 'text', 'aria-label': `Value of ${row.key}`, value: row.value, spellcheck: false,
+					onchange: event => send({ type: 'setBuildSetting', key: row.key, value: event.target.value, level: row.level, configuration: ui.config }) }) : row.value;
+				const remove = row.level && action(`Remove ${row.key} from ${row.level}`, 'trash',
+					() => send({ type: 'unsetBuildSetting', key: row.key, level: row.level, configuration: ui.config }), 'quiet remove');
+				return h('tr', { ...marker('settings', row.key), tabindex: '-1' }, h('td', { class: 'key' }, keyText(row.key)),
+					h('td', { class: 'value' }, input), h('td', { class: 'source' }, source), h('td', null, remove));
+			}));
+			if (!all.length) rows.append(h('tr', null, h('td', { colspan: '4', class: 'empty' }, needle ? 'No matching build settings.' : 'No build settings.')));
 		}
-		const needle = ui.search.trim().toLowerCase();
-		const all = (state.settings[ui.config] ?? []).filter(row => needle === '' || row.key.toLowerCase().includes(needle) || row.value.toLowerCase().includes(needle));
-		const shown = all.slice(0, MAX_ROWS);
-		const search = h('input', { type: 'search', 'aria-label': 'Search build settings', placeholder: 'Search build settings', value: ui.search, oninput: event => { ui.search = event.target.value; renderBody(true); } });
-		const addKey = h('input', { type: 'text', 'aria-label': 'New setting name', placeholder: 'SETTING_NAME', autocomplete: 'off', spellcheck: false });
-		const addValue = h('input', { type: 'text', 'aria-label': 'New setting value', placeholder: 'Value', autocomplete: 'off' });
-		const addLevel = h('select', { 'aria-label': 'Level' }, h('option', { value: 'target' }, 'Target'), h('option', { value: 'project' }, 'Project'));
-		const addConfig = h('select', { 'aria-label': 'Configuration of the new setting' }, h('option', { value: '' }, 'All configurations'), state.configurations.map(name => h('option', { value: name }, name)));
+		drawRows();
+		const filter = h('input', { type: 'search', 'aria-label': 'Search build settings', placeholder: 'Filter Settings', value: ui.search, spellcheck: false,
+			oninput: event => { ui.search = event.target.value; limit = MAX_ROWS; panel.scrollTop = 0; drawRows(); save(); } });
+		const config = h('select', { 'aria-label': 'Configuration', onchange: event => {
+			ui.config = event.target.value;
+			save();
+			renderBody(true);
+			panel.scrollTop = 0;
+		} }, state.configurations.map(name => h('option', { value: name, selected: name === ui.config }, name)));
+		const resolve = h('button', { class: 'secondary', onclick: () => send({ type: 'loadResolved', configuration: ui.config }) },
+			icon('reload'), state.resolvedLoaded.includes(ui.config) ? 'Reload Resolved Values' : 'Load Resolved Values');
 		return [
-			h('div', { class: 'toolbar' },
-				h('select', { 'aria-label': 'Configuration', onchange: event => { ui.config = event.target.value; renderBody(); } }, state.configurations.map(name => h('option', { value: name, selected: name === ui.config }, name))),
-				search,
-				h('button', { class: 'secondary', onclick: () => send({ type: 'loadResolved', configuration: ui.config }) }, state.resolvedLoaded.includes(ui.config) ? 'Reload Resolved Values' : 'Load Resolved Values'),
-				h('span', { class: 'hint' }, `${all.length} settings${all.length > shown.length ? `, first ${shown.length} shown` : ''}`)),
-			h('table', null, h('thead', null, h('tr', null, h('th', null, 'Setting'), h('th', null, 'Value'), h('th', null, 'Source'), h('th', null, 'Actions'))),
-				h('tbody', null, shown.map(row => h('tr', null,
-					h('td', { class: 'key' }, row.key),
-					h('td', null, row.level ? h('input', { class: 'wide', type: 'text', 'aria-label': `Value of ${row.key}`, value: row.value, onchange: event => send({ type: 'setBuildSetting', key: row.key, value: event.target.value, level: row.level, configuration: ui.config }) }) : row.value),
-					h('td', null, h('span', { class: row.source === 'resolved' ? 'badge resolved' : 'badge' }, row.source === 'resolved' ? 'Xcode default or inherited' : row.source)),
-					h('td', null, row.level ? h('button', { class: 'secondary', 'aria-label': `Remove ${row.key} from ${row.level}`, onclick: () => send({ type: 'unsetBuildSetting', key: row.key, level: row.level, configuration: ui.config }) }, 'Remove') : undefined))))),
-			h('fieldset', null, h('legend', null, 'Add Setting'), h('div', { class: 'toolbar' }, addKey, addValue, addLevel, addConfig,
-				h('button', { onclick: () => addKey.value.trim() && send({ type: 'setBuildSetting', key: addKey.value.trim(), value: addValue.value, level: addLevel.value, configuration: addConfig.value || null }) }, 'Add'))),
+			heading('Build Settings', 'settings', count, addButton('settings', 'Add Setting', ui.adding.settings === true)),
+			ui.adding.settings && editor('settings', create, addKey, addValue, addLevel, addConfig),
+			h('div', { class: 'toolbar filters' }, config, h('div', { class: 'search' }, icon('search'), filter), resolve),
+			h('table', null, columns(['Setting', 'Value', 'Source', 'Actions']), rows), more,
 		];
 	}
 
-	function requirementControls(prefix) {
-		const kind = h('select', { 'aria-label': `${prefix} requirement` }, [['from', 'Up to Next Major'], ['upToNextMinor', 'Up to Next Minor'], ['exact', 'Exact'], ['branch', 'Branch'], ['revision', 'Commit']].map(([value, label]) => h('option', { value }, label)));
-		const value = h('input', { type: 'text', 'aria-label': `${prefix} version, branch or commit`, placeholder: '1.0.0', autocomplete: 'off', spellcheck: false });
+	function requirementControls(prefix, key) {
+		const kinds = [['from', 'Up to Next Major'], ['upToNextMinor', 'Up to Next Minor'], ['exact', 'Exact'], ['branch', 'Branch'], ['revision', 'Commit']];
+		const kind = draft(key + '/kind', h('select', { 'aria-label': `${prefix} requirement` }, kinds.map(([value, label]) => h('option', { value }, label))));
+		const value = draft(key + '/version', h('input', { type: 'text', 'aria-label': `${prefix} version, branch or commit`, autocomplete: 'off', spellcheck: false }));
+		const placeholder = () => { value.placeholder = kind.value === 'branch' ? 'Branch' : kind.value === 'revision' ? 'Commit' : '1.0.0'; };
+		kind.addEventListener('change', placeholder);
+		placeholder();
 		const read = () => {
 			const text = value.value.trim();
 			return kind.value === 'branch' ? { kind: 'branch', branch: text } : kind.value === 'revision' ? { kind: 'revision', revision: text } : { kind: kind.value, version: text };
@@ -255,70 +438,201 @@
 	}
 
 	function packages(state) {
-		const url = h('input', { type: 'text', 'aria-label': 'Package URL or folder', placeholder: 'Package URL or a folder with Package.swift', autocomplete: 'off', spellcheck: false });
-		const products = h('input', { type: 'text', 'aria-label': 'Products to link, separated by commas', placeholder: 'Products, separated by commas', autocomplete: 'off', spellcheck: false });
-		const add = requirementControls('New package');
-		const targets = state.targets.map(name => ({ name, box: h('input', { type: 'checkbox', checked: name === state.target.name }) }));
+		const url = draft('package/url', h('input', { type: 'text', 'aria-label': 'Package URL or folder', placeholder: 'Package URL or folder with Package.swift', autocomplete: 'off', spellcheck: false }));
+		const products = draft('package/products', h('input', { type: 'text', 'aria-label': 'Products to link, separated by commas', placeholder: 'Products, separated by commas', autocomplete: 'off', spellcheck: false }));
+		const add = requirementControls('New package', 'package');
+		const targets = state.targets.map(name => ({ name, box: draft('package/target/' + name, h('input', { type: 'checkbox', checked: name === state.target.name })) }));
+		const local = () => /^(\/|\.)/.test(url.value.trim());
+		const version = h('div', { class: 'pair', hidden: local() }, add.kind, add.value);
+		url.addEventListener('input', () => { version.hidden = local(); });
+		const create = h('button', { onclick: () => {
+			if (!url.value.trim()) return url.focus();
+			submit('package', { type: 'addPackage', url: url.value.trim(), requirement: local() ? undefined : add.read(),
+				products: products.value.split(',').map(item => item.trim()).filter(Boolean), targets: targets.filter(entry => entry.box.checked).map(entry => entry.name) });
+		} }, 'Add Package');
+		const items = state.packages.filter(pkg => pkg.id).map(pkg => {
+			const key = pkg.location || pkg.name;
+			const id = 'update-' + pkg.id;
+			const controls = requirementControls(pkg.name, id);
+			const update = h('details', { class: 'update', open: !!(controls.value.value || drafts.has(id + '/kind')) },
+				h('summary', null, 'Change Requirement'),
+				h('div', { class: 'toolbar' }, controls.kind, controls.value, h('button', { class: 'secondary',
+					onclick: () => submit(id, { type: 'updatePackage', package: key, requirement: controls.read() }) }, 'Update')));
+			const remove = action(`Remove ${pkg.name}`, 'trash', () => {
+				remove.hidden = true;
+				confirm.hidden = false;
+				confirm.querySelector('button').focus();
+			}, 'quiet remove');
+			const confirm = h('div', { class: 'row-actions', hidden: true },
+				h('button', { class: 'quiet', onclick: () => { confirm.hidden = true; remove.hidden = false; remove.focus(); } }, 'Cancel'),
+				h('button', { class: 'danger', onclick: () => send({ type: 'removePackage', package: key }) }, 'Confirm Removal'));
+			return h('div', { class: 'package', ...marker('packages', pkg.id), tabindex: '-1' },
+				h('div', { class: 'package-top' }, icon(pkg.kind === 'local' ? 'folder' : 'packages'), h('h3', null, pkg.name),
+					h('span', { class: 'hint' }, pkg.kind === 'local' ? 'Local' : pkg.requirement), remove, confirm),
+				h('p', { class: 'location' }, pkg.location),
+				pkg.products.map(product => h('div', { class: 'product' }, h('span', null, product.name), icon('arrow'), product.targets.join(', '))),
+				pkg.kind === 'remote' ? update : undefined);
+		});
 		return [
-			h('table', null, h('thead', null, h('tr', null, h('th', null, 'Package'), h('th', null, 'Requirement'), h('th', null, 'Products'), h('th', null, 'Actions'))),
-				h('tbody', null, state.packages.filter(pkg => pkg.id).map(pkg => {
-					const update = requirementControls(pkg.name);
-					const key = pkg.location || pkg.name;
-					return h('tr', null,
-						h('td', null, h('div', null, pkg.name), h('div', { class: 'hint' }, pkg.location)),
-						h('td', null, pkg.kind === 'local' ? 'Local' : pkg.requirement),
-						h('td', null, pkg.products.map(product => `${product.name} (${product.targets.join(', ')})`).join('; ')),
-						h('td', null,
-							pkg.kind === 'remote' ? h('div', { class: 'toolbar' }, update.kind, update.value, h('button', { class: 'secondary', onclick: () => send({ type: 'updatePackage', package: key, requirement: update.read() }) }, 'Update')) : undefined,
-							h('button', { class: ui.armed === key ? 'danger' : 'secondary', onclick: () => { if (ui.armed === key) { ui.armed = undefined; send({ type: 'removePackage', package: key }); } else { ui.armed = key; renderBody(true); } } }, ui.armed === key ? 'Click Again to Remove' : 'Remove')));
-				}))),
-			h('fieldset', null, h('legend', null, 'Add Package Dependency'),
-				h('div', { class: 'toolbar' }, url),
-				h('div', { class: 'toolbar' }, add.kind, add.value, products),
-				h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Targets to link' }, targets.map(entry => h('label', null, entry.box, ` ${entry.name}`))),
-				h('p', { class: 'hint' }, 'The next build downloads remote sources. A local folder needs no version requirement.'),
-				h('button', { onclick: () => send({ type: 'addPackage', url: url.value.trim(), requirement: /^(\/|\.)/.test(url.value.trim()) ? undefined : add.read(), products: products.value.split(',').map(item => item.trim()).filter(Boolean), targets: targets.filter(entry => entry.box.checked).map(entry => entry.name) }) }, 'Add Package')),
+			heading('Package Dependencies', 'packages', addButton('package', 'Add Package', ui.adding.package === true)),
+			ui.adding.package && editor('package', create, url, version, products,
+				h('div', { class: 'targets', role: 'group', 'aria-label': 'Targets to link' }, h('strong', null, 'Link to'),
+					targets.map(entry => h('label', null, entry.box, entry.name))),
+				h('p', { class: 'hint' }, 'The next build downloads remote sources. Local folders need no version requirement.')),
+			items.length ? h('div', { class: 'sheet' }, items) : h('p', { class: 'empty sheet' }, 'No package dependencies.'),
 		];
 	}
 
 	const BODY = { general, capabilities, info, settings, packages };
-	let panel;
-
+	let panel, picker, selectTab;
 	function renderBody(keepFocus) {
-		if (!ui.state || !panel) {
-			return;
-		}
+		if (!ui.state || !panel) return;
 		const active = document.activeElement;
 		const focused = keepFocus && panel.contains(active) ? active.getAttribute('aria-label') : undefined;
 		const scrollTop = keepFocus ? panel.scrollTop : 0;
 		const selection = focused && active.selectionStart != null ? [active.selectionStart, active.selectionEnd] : undefined;
-		panel.replaceChildren(h('main', { class: ui.tab }, ...BODY[ui.tab](ui.state).filter(Boolean)));
+		panel.replaceChildren(h('main', { class: 'frame ' + ui.tab }, ...BODY[ui.tab](ui.state)));
 		panel.scrollTop = scrollTop;
-		if (focused) {
-			const next = [...panel.querySelectorAll('[aria-label]')].find(element => element.getAttribute('aria-label') === focused);
-			next?.focus({ preventScroll: true });
-			if (selection && next?.selectionStart != null) next.setSelectionRange(...selection);
+		if (!keepFocus) return;
+		const next = focused ? panel.querySelector(`[aria-label="${CSS.escape(focused)}"]`)
+			: active.id ? panel.querySelector(`#${CSS.escape(active.id)}`) : null;
+		next?.focus({ preventScroll: true });
+		if (selection && next?.selectionStart != null) {
+			if (active.value !== active.defaultValue && !active.readOnly) next.value = active.value;
+			next.setSelectionRange(...selection);
 		}
 	}
 
+	function jump({ tab, key, config }) {
+		if (tab === 'settings') {
+			ui.config = config;
+			ui.search = key;
+		} else if (tab === 'info') {
+			for (let i = 1; i < key.length; i++) expanded.add(JSON.stringify(key.slice(0, i)));
+		}
+		selectTab(tab);
+		const row = panel.querySelector(`[data-jump="${CSS.escape(jumpKey(tab, key))}"]`);
+		if (!row) return;
+		const control = row.querySelector('input:checked') ?? row.querySelector('input:enabled, textarea:enabled, select:enabled, .disclosure');
+		(control ?? row).focus({ preventScroll: true });
+		row.scrollIntoView({ block: 'center' });
+	}
+
+	// Search the snapshot already on screen; never resolve the project or read a profile for a search.
+	function* index(state) {
+		for (const field of state.fields) yield { tab: 'general', key: field.id, label: field.label, alias: field.key };
+		for (const cap of state.capabilities ?? []) yield { tab: 'capabilities', key: cap.id, label: cap.label };
+		function* properties(rows, parent) {
+			for (const item of rows) {
+				const key = parent.concat(item.key);
+				yield { tab: 'info', key, label: key.join(' / ') };
+				if (item.children) yield* properties(item.children, key);
+			}
+		}
+		yield* properties(state.info?.rows ?? [], []);
+		for (const pkg of state.packages ?? []) {
+			if (pkg.id) yield { tab: 'packages', key: pkg.id, label: pkg.name };
+		}
+		for (const config of state.configurations) {
+			for (const row of state.settings?.[config] ?? []) yield { tab: 'settings', key: row.key, label: row.key, config };
+		}
+	}
+
+	function searchBox() {
+		const input = h('input', { type: 'search', role: 'combobox', 'aria-label': 'Jump to Setting', 'aria-expanded': 'false',
+			'aria-autocomplete': 'list', 'aria-controls': 'results', autocomplete: 'off', spellcheck: false, placeholder: 'Jump to Setting' });
+		const list = h('div', { id: 'results', role: 'listbox', 'aria-label': 'Matching settings', hidden: true });
+		const sections = new Map(TABS);
+		let matches = [], selected = 0;
+		function close() {
+			list.hidden = true;
+			input.setAttribute('aria-expanded', 'false');
+			input.removeAttribute('aria-activedescendant');
+		}
+		function choose(match) {
+			input.value = '';
+			close();
+			jump(match);
+		}
+		function highlight(at) {
+			if (!matches.length) return;
+			list.children[selected].setAttribute('aria-selected', 'false');
+			selected = (at + matches.length) % matches.length;
+			const item = list.children[selected];
+			item.setAttribute('aria-selected', 'true');
+			input.setAttribute('aria-activedescendant', item.id);
+			item.scrollIntoView({ block: 'nearest' });
+		}
+		function search() {
+			close();
+			if (!input.value.trim()) return;
+			const terms = input.value.toLowerCase().trim().split(/\s+/);
+			matches = [];
+			for (const entry of index(ui.state)) {
+				const detail = [sections.get(entry.tab), entry.config].filter(Boolean).join(' · ');
+				const text = [entry.label, entry.alias, detail].join(' ').toLowerCase();
+				if (terms.every(term => text.includes(term))) matches.push({ ...entry, detail });
+				if (matches.length === 20) break;
+			}
+			list.replaceChildren(...matches.map((match, i) => h('div', { role: 'option', id: 'result-' + i, 'aria-selected': 'false',
+				onmousedown: event => event.preventDefault(), onclick: () => choose(match) },
+				icon(match.tab), keyText(match.label), h('span', { class: 'hint' }, match.detail))));
+			if (!matches.length) list.append(h('div', { class: 'empty', role: 'status' }, 'No matching settings.'));
+			list.hidden = false;
+			input.setAttribute('aria-expanded', 'true');
+			selected = 0;
+			highlight(0);
+		}
+		input.addEventListener('input', search);
+		input.addEventListener('focus', search);
+		input.addEventListener('blur', close);
+		input.addEventListener('keydown', event => {
+			if (list.hidden || event.isComposing) return;
+			if (event.key === 'Escape') {
+				close();
+				input.value = '';
+			} else if (event.key === 'Enter' && matches.length) choose(matches[selected]);
+			else if (event.key === 'ArrowDown') highlight(selected + 1);
+			else if (event.key === 'ArrowUp') highlight(selected - 1);
+			else return;
+			event.preventDefault();
+		});
+		return h('div', { class: 'jump search' }, icon('search'), input, list);
+	}
+
+	function targetTitle(state) {
+		const name = state.target.name;
+		const select = state.targets?.length > 1 && h('select', { 'aria-label': 'Target', onchange: event => {
+			const target = event.target.value;
+			event.target.value = name;
+			if (target !== name) send({ type: 'switchTarget', target });
+		} }, state.targets.map(target => h('option', { value: target, selected: target === name }, target)));
+		return h('div', null,
+			h('h1', null, h('span', { class: 'picker', title: name }, h('span', null, name), select)),
+			h('div', { class: 'project' }, h('span', { class: 'kind' }, [state.target.productType, 'Target'].filter(Boolean).join(' ')),
+				state.project && h('span', { class: 'file', title: state.project }, state.project)));
+	}
+
 	function build() {
-		const title = h('h1', null, ui.state.target.name, h('span', { class: 'sub' }, [ui.state.target.productType, 'Target'].filter(Boolean).join(' ')));
-		const notice = h('div', { id: 'notice', role: 'status', hidden: true });
+		picker = h('div', { class: 'target' });
 		const list = h('div', { role: 'tablist', 'aria-label': 'Target settings' });
-		const buttons = TABS.map(([id, label]) => h('button', { role: 'tab', id: `tab-${id}`, 'aria-controls': 'panel', 'aria-selected': String(id === ui.tab), tabindex: id === ui.tab ? '0' : '-1', onclick: () => select(id) }, label));
+		const buttons = TABS.map(([id, label]) => h('button', { role: 'tab', id: `tab-${id}`, 'aria-label': label, title: label,
+			'aria-controls': 'panel', 'aria-selected': String(id === ui.tab), tabindex: id === ui.tab ? '0' : '-1',
+			onclick: () => selectTab(id) }, icon(id), h('span', null, label)));
 		list.addEventListener('keydown', event => {
 			const at = TABS.findIndex(([id]) => id === ui.tab);
 			const to = { ArrowRight: (at + 1) % TABS.length, ArrowLeft: (at + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 }[event.key];
 			if (to !== undefined) {
 				event.preventDefault();
-				select(TABS[to][0]);
+				selectTab(TABS[to][0]);
 				buttons[to].focus();
 			}
 		});
 		list.append(...buttons);
-		panel = h('div', { role: 'tabpanel', id: 'panel', tabindex: '-1' });
-		app.replaceChildren(h('header', null, h('div', { class: 'heading' }, title, list)), notice, panel);
-		function select(id) {
+		panel = h('div', { class: 'content', role: 'tabpanel', id: 'panel', tabindex: '-1', 'aria-labelledby': `tab-${ui.tab}` });
+		const header = h('header', null, h('div', { class: 'frame' }, h('div', { class: 'heading' }, picker, searchBox()), list));
+		app.replaceChildren(header, h('div', { id: 'notice', role: 'status', class: 'frame', hidden: true }), panel);
+		selectTab = id => {
 			ui.tab = id;
 			buttons.forEach((button, index) => {
 				button.setAttribute('aria-selected', String(TABS[index][0] === id));
@@ -326,26 +640,33 @@
 			});
 			panel.setAttribute('aria-labelledby', `tab-${id}`);
 			renderBody();
-		}
-		panel.setAttribute('aria-labelledby', `tab-${ui.tab}`);
+			save();
+		};
 	}
 
 	window.addEventListener('message', event => {
 		const message = event.data;
 		if (message?.type === 'state') {
-			const first = !ui.state;
+			if (!ui.state) build();
 			ui.state = message.state ?? message;
-			if (first) {
-				build();
+			if (ui.pending) {
+				forget(ui.pending);
+				ui.pending = undefined;
 			}
+			picker.replaceChildren(targetTitle(ui.state));
+			panel.inert = false;
 			renderBody(true);
 		} else if (message?.type === 'identities') {
 			ui.identities = Array.isArray(message.lines) ? message.lines.map(String) : [];
-			renderBody();
+			renderBody(true);
 		} else if (message?.type === 'notice' || message?.type === 'gone') {
+			ui.pending = undefined;
 			const notice = document.getElementById('notice') ?? app.appendChild(h('div', { id: 'notice', role: 'status' }));
-			notice.textContent = String(message.text ?? message.message ?? '');
-			notice.hidden = notice.textContent === '';
+			const text = String(message.text ?? message.message ?? '');
+			notice.replaceChildren(h('span', null, text));
+			if (message.type === 'gone' && panel) panel.inert = true;
+			else notice.append(action('Dismiss', 'close', () => { notice.hidden = true; }));
+			notice.hidden = !text;
 		}
 	});
 	send({ type: 'ready' });

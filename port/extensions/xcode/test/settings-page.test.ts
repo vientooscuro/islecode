@@ -7,15 +7,16 @@ import { pathToFileURL } from 'node:url';
 
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-function runPage(scenario: string) {
+function runPage(scenario: string, name = 'target-settings') {
 	const folder = mkdtempSync(join(tmpdir(), 'target-settings-'));
 	try {
-		const script = readFileSync(join(import.meta.dir, '../webview/target-settings.js'), 'utf8');
+		const script = readFileSync(join(import.meta.dir, `../webview/${name}.js`), 'utf8');
 		const html = join(folder, 'index.html');
 		writeFileSync(html, `<!doctype html><div id="app"></div>
 <script>
 const sent = [];
-const acquireVsCodeApi = () => ({ postMessage: message => sent.push(message) });
+let saved;
+const acquireVsCodeApi = () => ({ postMessage: message => sent.push(message), setState: data => saved = data, getState: () => saved });
 ${script}
 ${scenario}
 </script>`);
@@ -81,4 +82,111 @@ document.body.textContent = JSON.stringify(sent.slice(1));
 		{ type: 'setInfoValue', path: ['Links', 1], revision: 12, kind: 'dict', value: '', add: true },
 		{ type: 'removeInfoValue', path: ['Links', 0, 'Enabled'], revision: 12 },
 	]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Jump to Setting finds nested properties and a configuration without changing any other setting', () => {
+	expect(runPage(`
+const setting = { key: 'SWIFT_OPTIMIZATION_LEVEL', value: '-O', level: 'project', source: 'project' };
+const state = {
+	target: { name: 'App', productType: 'Application' }, project: 'Example.xcodeproj', configurations: ['Debug', 'Release'],
+	fields: [{ id: 'version', label: 'Version', value: '1.0', key: 'MARKETING_VERSION', sources: {} }],
+	info: { mode: 'file', file: 'Info.plist', revision: 12, rows: [{ key: 'Links', kind: 'dict', editable: true, children: [
+		{key:'CallbackURL', kind: 'string', editable: true, value: 'test'}
+	] }] },
+	settings: { Debug: [{ ...setting, value: '-Onone' }], Release: [setting] }, resolvedLoaded: [],
+	targets: ['App', 'Kit'], packages: []
+};
+window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state } }));
+const find = document.querySelector('[role="combobox"]');
+const jump = query => {
+	find.focus(); find.value = query; find.dispatchEvent(new Event('input'));
+	find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+	return document.activeElement.getAttribute('aria-label');
+};
+if (find) {
+	const focus = [jump('marketing version'), jump('callback'), jump('release swift optimization')];
+	const value = document.activeElement;
+	value.value = '-Osize'; value.dispatchEvent(new Event('change'));
+	const target = document.querySelector('select[aria-label="Target"]');
+	target.value = 'Kit'; target.dispatchEvent(new Event('change'));
+	document.body.textContent = JSON.stringify([focus, target.value, sent.slice(1)]);
+}
+`)).toEqual([
+		['Version', 'Value of Links / CallbackURL', 'Value of SWIFT_OPTIMIZATION_LEVEL'], 'App', [
+			{ type: 'setBuildSetting', key: 'SWIFT_OPTIMIZATION_LEVEL', value: '-Osize', level: 'project', configuration: 'Release' },
+			{ type: 'switchTarget', target: 'Kit' },
+		],
+	]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('device controls use stored family values, and an unapplied capability survives a tab change and refresh', () => {
+	expect(runPage(`
+const state = {
+	target: { name: 'App', productType: 'Application' }, configurations: ['Debug', 'Release'],
+	fields: [{ id: 'devices', label: 'Devices', mixed: true, value: '', sources: {}, perConfiguration: {Debug: '1', Release: '2'},
+		options: [{ value:'1', label:'iPhone' }, { value:'2', label:'iPad' }, { value:'1,2', label:'iPhone and iPad' }] }],
+	capabilityFiles: {}, capabilities: [{ id:'appGroups', label:'App Groups', enabled:true, values:['group.one'] }]
+};
+const refresh = () => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state } }));
+refresh();
+const choice = document.querySelector('input[type="radio"][value="1,2"]');
+const original = document.querySelectorAll('input[type="radio"]:checked').length;
+choice?.click();
+document.querySelector('#tab-capabilities').click();
+const input = document.querySelector('textarea');
+input.value = 'group.unapplied';
+input.dispatchEvent(new Event('input', { bubbles: true }));
+document.querySelector('#tab-general').click();
+document.querySelector('#tab-capabilities').click();
+refresh();
+const draft = document.querySelector('textarea').value;
+document.querySelector('.cap-values button')?.click();
+document.body.textContent = JSON.stringify([original, draft, sent.slice(1)]);
+`)).toEqual([0, 'group.unapplied', [
+		{ type: 'setField', id: 'devices', value: '1,2' },
+		{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.unapplied'] },
+	]]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('property list additions and build overrides keep independent drafts when the project refreshes', () => {
+	expect(runPage(`
+const state = {
+	target: { name:'App' }, configurations:['Debug','Release'], fields: [], settings:{}, resolvedLoaded:[],
+	info: { mode:'file', file:'Info.plist', revision:12, rows: [{ key:'Links', kind:'dict', editable:true, children:[] }] },
+};
+const refresh = () => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state } }));
+const tab = id => document.querySelector('#tab-' + id).click();
+const control = name => document.querySelector('[aria-label="' + name + '"]');
+const type = (name, value) => {
+	const field = control(name);
+	field.value = value;
+	field.dispatchEvent(new Event('input'));
+	field.dispatchEvent(new Event('change'));
+};
+refresh();
+tab('info');
+control('Add to Links').click();
+type('New key', 'Callback');
+type('New item type', 'integer');
+type('New item value', '42');
+tab('settings');
+document.querySelector('.toolbar button').click();
+type('New setting name', 'OTHER_SWIFT_FLAGS');
+type('New setting value', '-DDEMO');
+type('Level', 'project');
+type('Configuration of the new setting', 'Release');
+tab('info');
+state.info.revision++;
+refresh();
+control('Insert Item').click();
+window.dispatchEvent(new MessageEvent('message', { data: { type:'notice', text:'Conflict' } }));
+refresh();
+const retry = control('New item value')?.value;
+tab('settings');
+document.querySelector('.editor .row-actions button:last-child').click();
+document.body.textContent = JSON.stringify([retry, sent.slice(1)]);
+`)).toEqual(['42', [
+		{ type: 'setInfoValue', path: ['Links', 'Callback'], revision: 13, kind: 'integer', value: '42', add: true },
+		{ type: 'setBuildSetting', key: 'OTHER_SWIFT_FLAGS', level: 'project', configuration: 'Release', value: '-DDEMO' },
+	]]);
 }, 25000);
