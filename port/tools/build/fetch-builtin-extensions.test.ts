@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -65,11 +65,15 @@ const lookup = [
 	'async function Ef(){try{let e=(await q({command:`which`,args:[`sweetpad`],cwd:null})).trim();return e.length>0?e:void 0}catch{return}}\n',
 	'async function tools(e){return await q({command:e.check.command,args:e.check.args,cwd:null}),!0}\n',
 ].join('');
+// What it writes to bsp.json for the build server, and its test controller.
+const config = 'function jd(e){return{workspacePath:e.workspacePath,projectPath:Md(e.workspacePath,e.xcworkspace),developerDir:e.developerDir,scheme:e.scheme,configuration:e.configuration,destinationPlatform:e.destinationPlatform,derivedDataPath:e.derivedDataPath,logPath:Id(e.workspacePath),buildArgs:e.buildArgs}}\n';
+const manager = 'var Tw=class{controller;constructor(e){this.controller=f.tests.createTestController(`sweetpad`,`SweetPad`)}};\n';
+const rest = config + manager;
 const dsn = 'this.dsn=`https://0a1b@o12.ingest.us.sentry.io/345`;';
 
 test("SweetPad's error reporting endpoint is removed, and a bundle without it is refused", () => {
 	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
-	const bundle = (dsn: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': `this.dsn=\`${dsn}\`,run()${lookup}` });
+	const bundle = (dsn: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': `this.dsn=\`${dsn}\`,run()${lookup}${rest}` });
 	const known = checkout([extension], bundle('https://0a1b@o12.ingest.us.sentry.io/345'));
 	for (const _ of [1, 2]) {
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
@@ -144,7 +148,7 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 
 test('the CLI lookup of SweetPad asks for the configured and the bundled CLI before PATH, and a bundle where it moved is refused', async () => {
 	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
-	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + code });
+	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + rest + code });
 	const known = checkout([extension], files(lookup));
 	for (const _ of [1, 2]) {
 		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
@@ -182,6 +186,43 @@ test('the CLI lookup of SweetPad asks for the configured and the bundled CLI bef
 		const changed = checkout([extension], files(moved));
 		const run = changed.fetch('darwin-arm64');
 		expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining('CLI lookup')]);
+		expect(existsSync(join(changed.out, 'sweetpad.sweetpad'))).toBe(false);
+		changed.remove();
+	}
+});
+
+test("SweetPad's build server gets its own derived data folder and its test controller asks the port's, and a bundle where either moved is refused", () => {
+	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
+	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + lookup + code });
+	const known = checkout([extension], files(rest));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+	}
+	const out = join(known.out, 'sweetpad.sweetpad/out');
+	for (const helper of ['sweetpad-index.js', 'sweetpad-tests.js']) {
+		expect(readFileSync(join(out, helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
+	}
+	const helpers: Record<string, unknown> = {
+		'./sweetpad-index.js': (path: string | null, container: string) => `index of ${path} ${container}`,
+		'./sweetpad-tests.js': (vscode: string, manager: object) => [vscode, manager],
+	};
+	const { jd, Tw } = new Function('Md', 'Id', 'f', 'require', `${readFileSync(join(out, 'extension.js'), 'utf8')};return{jd,Tw}`)
+		.call({}, (workspace: string, container: string) => `${workspace}/${container}`, () => 'log', 'vscode', (name: string) => helpers[name]);
+	const written = { workspacePath: '/w', projectPath: '/w/App.xcodeproj', developerDir: '/x', scheme: 'App', configuration: 'Debug', destinationPlatform: null, derivedDataPath: 'index of /dd /w/App.xcodeproj', logPath: 'log', buildArgs: [] };
+	expect(jd({ ...written, xcworkspace: 'App.xcodeproj', derivedDataPath: '/dd' })).toEqual(written);
+	const made = new Tw({});
+	expect(made.controller).toEqual(['vscode', made]);
+	known.remove();
+
+	for (const [helper, moved] of [
+		['sweetpad-index.js', config.replace('derivedDataPath:e.', 'derivedData:e.') + manager],
+		['sweetpad-index.js', config + rest],
+		['sweetpad-tests.js', config + manager.replace('`SweetPad`', '`Tests`')],
+		['sweetpad-tests.js', rest + manager.replace('Tw', 'Tx')],
+	]) {
+		const changed = checkout([extension], files(moved));
+		const run = changed.fetch('darwin-arm64');
+		expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining(`the text to patch for ${helper} moved`)]);
 		expect(existsSync(join(changed.out, 'sweetpad.sweetpad'))).toBe(false);
 		changed.remove();
 	}

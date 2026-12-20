@@ -114,6 +114,39 @@ patch_cli_lookup() {
   mv "$bundle.tmp" "$bundle"
 }
 
+# Replaces the one match of an extended regular expression in SweetPad's bundle and copies the helper its replacement
+# requires beside it. A bundle that does not match exactly once is refused.
+patch_sweetpad() {
+  local extension=$1 label=$2 helper=$3 expression=$4 replacement=$5 bundle=$1/out/extension.js
+  cp "$tools/$helper" "$extension/out/"
+  if grep -qF "\`./$helper\`" "$bundle"; then
+    return
+  fi
+  if [[ $(LC_ALL=C grep -oE "$expression" "$bundle" | wc -l) -ne 1 ]]; then
+    echo "$label: the text to patch for $helper moved, no single match of $expression" >&2
+    rm -rf "$extension"
+    exit 1
+  fi
+  LC_ALL=C sed -E "s#$expression#$replacement#" "$bundle" >"$bundle.tmp"
+  mv "$bundle.tmp" "$bundle"
+}
+
+# The build server's derived data folder: SweetPad writes it to bsp.json in one function (src/bsp), from the folder Run
+# uses. sweetpad-index.js answers with the build server's own.
+own_index_folder() {
+  local name='[A-Za-z_$][A-Za-z0-9_$]*'
+  patch_sweetpad "$1" "$2" sweetpad-index.js \
+    "projectPath:($name\($name\.workspacePath,$name\.xcworkspace\)),(developerDir:[^{}()]*),derivedDataPath:($name\.derivedDataPath)," \
+    'projectPath:\1,\2,derivedDataPath:require(`./sweetpad-index.js`)(\3,\1),'
+}
+
+# SweetPad's test controller: sweetpad-tests.js leaves it out while the port's extension shows the project's tests.
+share_tests() {
+  patch_sweetpad "$1" "$2" sweetpad-tests.js \
+    'this\.controller=([A-Za-z_$][A-Za-z0-9_$]*)\.tests\.createTestController\(`sweetpad`,`SweetPad`\)' \
+    'this.controller=require(`./sweetpad-tests.js`)(\1,this)'
+}
+
 # Puts the named files of port/product.json's `download` of an extension into <destination>, and its links.
 fetch_download() {
   local label=$1 destination=$2 sha256=$3 url=$4 files=$5 links=$6 archive link
@@ -178,6 +211,8 @@ jq -r --arg target "$target" --arg platform "${target%%-*}" '(.builtInExtensions
     sweetpad.sweetpad)
       strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+'
       patch_cli_lookup "$folder/$name" "$name $version"
+      own_index_folder "$folder/$name" "$name $version"
+      share_tests "$folder/$name" "$name $version"
       ;;
   esac
   if [[ $downloaded == true && $has_download == true ]]; then
