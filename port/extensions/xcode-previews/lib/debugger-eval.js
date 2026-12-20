@@ -13,9 +13,10 @@ function assertPath(value) {
 	return value;
 }
 
-const loadedExpression = () => lldb('-- (int)(NSClassFromString(@"RSInspectorEntry") != nil)');
+// RTLD_DEFAULT is -2 on Darwin. Symbols without debug info need their types cast.
+const loadedExpression = () => lldb('-- (int)((void *)dlsym((void *)-2, "RSInspectorDump") != 0)');
 const dlopenExpression = dylib => lldb(`-- (void *)dlopen("${assertPath(dylib)}", 2)`);
-const dumpExpression = dir => lldb(`-O -- (id)[RSInspectorEntry dumpTo:@"${assertPath(dir)}"]`);
+const dumpExpression = dir => lldb(`-- (const char *)RSInspectorDump("${assertPath(dir)}")`);
 
 /** The last integer of lldb's "(int) $0 = 1" style answer. */
 function resultNumber(text) {
@@ -29,7 +30,8 @@ function resultNumber(text) {
  */
 async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
 	const { threads } = await session.customRequest('threads');
-	const main = threads.find(thread => /main/i.test(thread.name)) ?? threads[0];
+	// lldb-dap names threads by index: "Thread 1" is the main thread.
+	const main = threads.find(thread => /main|^Thread 1\b/i.test(thread.name)) ?? threads[0];
 	if (!main) {
 		throw new Error('The debugger reports no threads.');
 	}
@@ -72,7 +74,7 @@ async function dumpThroughDebugger(session, dir, { loadKit, ...options } = {}) {
 			}
 		}
 		const answer = (await evaluate(session, frameId, dumpExpression(dir))).trim();
-		const file = /(\/[^\s"]+hierarchy\.json)/.exec(answer)?.[1];
+		const file = /"(\/[^"]+hierarchy\.json)"/.exec(answer)?.[1];
 		if (!file) {
 			throw new Error(`The inspector did not answer: ${answer.slice(0, 200)}`);
 		}

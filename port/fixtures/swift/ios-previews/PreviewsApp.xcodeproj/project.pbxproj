@@ -9,6 +9,8 @@
 /* Begin PBXBuildFile section */
 		66E9756EEA1F3A0CE5A986F6 /* GreetingCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A05B0E3B2EB85C6B3C60D379 /* GreetingCard.swift */; };
 		6BA84FD09D95227D01481E76 /* CrashingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 287042679015D1334A7ABBE6 /* CrashingView.swift */; };
+		94CA4EDF469C4FE74A16D071 /* ScrollList.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9DBEC966E101C9A7AB23431 /* ScrollList.swift */; };
+		B84B9937DE32F87B8771BC38 /* Heartbeat.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6C17E3FAB506FD1F2F37457 /* Heartbeat.swift */; };
 		CC1357EEBECD7274F010D5A8 /* CounterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1442EF9F797E33B06139FFF /* CounterView.swift */; };
 		D09AAC4B7F43FB01C8A5D7A7 /* PreviewsApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A18EDFCAD8C328ADA9773170 /* PreviewsApp.swift */; };
 		D95CCDE14790EA29FDA51A7F /* UIKitCounter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C0815D95638BCCC4A8479C5 /* UIKitCounter.swift */; };
@@ -24,9 +26,11 @@
 		9AAE07175764A76BCE4D270B /* Badges */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Badges; path = Packages/Badges; sourceTree = SOURCE_ROOT; };
 		A05B0E3B2EB85C6B3C60D379 /* GreetingCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GreetingCard.swift; sourceTree = "<group>"; };
 		A18EDFCAD8C328ADA9773170 /* PreviewsApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewsApp.swift; sourceTree = "<group>"; };
+		A9DBEC966E101C9A7AB23431 /* ScrollList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollList.swift; sourceTree = "<group>"; };
 		B63ACD94D76F0B7F00661448 /* PreviewsApp.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = PreviewsApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1442EF9F797E33B06139FFF /* CounterView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CounterView.swift; sourceTree = "<group>"; };
 		C3374061473F6AE81CDC2F48 /* UIKitBadges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIKitBadges.swift; sourceTree = "<group>"; };
+		D6C17E3FAB506FD1F2F37457 /* Heartbeat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Heartbeat.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,8 +51,10 @@
 				C1442EF9F797E33B06139FFF /* CounterView.swift */,
 				287042679015D1334A7ABBE6 /* CrashingView.swift */,
 				A05B0E3B2EB85C6B3C60D379 /* GreetingCard.swift */,
+				D6C17E3FAB506FD1F2F37457 /* Heartbeat.swift */,
 				4CBBF16898FA076B6398D775 /* LegacyProvider.swift */,
 				A18EDFCAD8C328ADA9773170 /* PreviewsApp.swift */,
+				A9DBEC966E101C9A7AB23431 /* ScrollList.swift */,
 				C3374061473F6AE81CDC2F48 /* UIKitBadges.swift */,
 				8C0815D95638BCCC4A8479C5 /* UIKitCounter.swift */,
 			);
@@ -146,8 +152,10 @@
 				CC1357EEBECD7274F010D5A8 /* CounterView.swift in Sources */,
 				6BA84FD09D95227D01481E76 /* CrashingView.swift in Sources */,
 				66E9756EEA1F3A0CE5A986F6 /* GreetingCard.swift in Sources */,
+				B84B9937DE32F87B8771BC38 /* Heartbeat.swift in Sources */,
 				F09B8A904B9B38CB786363F8 /* LegacyProvider.swift in Sources */,
 				D09AAC4B7F43FB01C8A5D7A7 /* PreviewsApp.swift in Sources */,
+				94CA4EDF469C4FE74A16D071 /* ScrollList.swift in Sources */,
 				F96EB133B461A75D14818F58 /* UIKitBadges.swift in Sources */,
 				D95CCDE14790EA29FDA51A7F /* UIKitCounter.swift in Sources */,
 			);

@@ -181,6 +181,8 @@ class PreviewSession extends EventEmitter {
 	/** What killed the app: the runtime's message with file and line, else the first frame in the workspace. */
 	async diagnose() {
 		const read = file => fs.promises.readFile(file, 'utf8').catch(() => '');
+		// simctl copies stderr to its file a moment after the process ended.
+		await new Promise(resolve => setTimeout(resolve, 300));
 		const [stderr, frames] = await Promise.all([read(this.stderrPath), read(this.crashPath)]);
 		const runtime = crash.parseStderr(stderr.slice(-20_000));
 		const parsed = crash.parseCrashFile(frames);

@@ -14,9 +14,15 @@ import UIKit
     }
 }
 
-@objc(RSInspectorEntry) final class RSInspectorEntry: NSObject {
+/// The debugger's way in: `(const char *)RSInspectorDump("/folder")` is an expression lldb can evaluate on a stopped
+/// thread. The answer is the JSON file's path, or "error:" and a message; the string lives for the process (a few bytes).
+@_cdecl("RSInspectorDump") public func inspectorDump(_ path: UnsafePointer<CChar>) -> UnsafePointer<CChar>? {
+    UnsafePointer(strdup(RSInspectorEntry.dump(to: String(cString: path))))
+}
+
+enum RSInspectorEntry {
     /// Writes hierarchy.json and the images into `path`; returns the JSON file's path, or "error:..." text.
-    @objc static func dump(to path: String) -> String {
+    static func dump(to path: String) -> String {
         if Thread.isMainThread {
             return MainActor.assumeIsolated { Snapshot(directory: path).write() }
         }
@@ -176,9 +182,10 @@ import UIKit
     // The elements SwiftUI exposes to accessibility: what can be seen of its views beyond the hosting view's own layers.
     private func accessibilityElements(of view: UIView, window: UIWindow) -> [[String: Any]] {
         var result: [[String: Any]] = []
+        var seen = Set<ObjectIdentifier>()
         func walk(_ element: Any, depth: Int) {
-            guard depth < 12, result.count < 400 else { return }
-            guard let object = element as? NSObject else { return }
+            guard depth < 12, result.count < 400, seen.count < 3000 else { return }
+            guard let object = element as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
             let frame = object.accessibilityFrame
             let local = window.convert(window.screen.coordinateSpace.convert(frame, to: window.coordinateSpace), to: window)
             let id = nextID

@@ -30,7 +30,7 @@ test('hostile input is bounded', () => {
 });
 
 test('expressions refuse paths that could break out', () => {
-	expect(dumpExpression('/tmp/rsh-abc')).toBe('`expression -l objc -O -- (id)[RSInspectorEntry dumpTo:@"/tmp/rsh-abc"]');
+	expect(dumpExpression('/tmp/rsh-abc')).toBe('`expression -l objc -- (const char *)RSInspectorDump("/tmp/rsh-abc")');
 	for (const bad of ['/tmp/a"b', '/tmp/../x', 'rel', '/tmp/a\nb', '/tmp/a";system("x")']) {
 		expect(() => assertPath(bad)).toThrow();
 	}
@@ -47,7 +47,7 @@ function fakeSession(answers: string[], stopped: boolean) {
 		calls,
 		async customRequest(command: string, args: any) {
 			calls.push(command);
-			if (command === 'threads') return { threads: [{ id: 2, name: 'worker' }, { id: 1, name: 'com.apple.main-thread' }] };
+			if (command === 'threads') return { threads: [{ id: 2, name: 'Thread 2' }, { id: 1, name: 'Thread 1' }] };
 			if (command === 'stackTrace') { if (running) throw new Error('running'); return { stackFrames: [{ id: 77 }] }; }
 			if (command === 'pause') { running = false; return {}; }
 			if (command === 'continue') { running = true; return {}; }
@@ -58,7 +58,7 @@ function fakeSession(answers: string[], stopped: boolean) {
 }
 
 test('a paused app is evaluated on the main thread and left paused', async () => {
-	const session = fakeSession(['(int) $0 = 1', '/tmp/rsh-1/hierarchy.json'], true);
+	const session = fakeSession(['(int) $0 = 1', '(const char *) $1 = 0x0000000100000010 "/tmp/rsh-1/hierarchy.json"'], true);
 	const result = await dumpThroughDebugger(session, '/tmp/rsh-1');
 	expect(result).toEqual({ file: '/tmp/rsh-1/hierarchy.json' });
 	expect(session.calls).not.toContain('pause');
@@ -67,7 +67,7 @@ test('a paused app is evaluated on the main thread and left paused', async () =>
 });
 
 test('a running app is paused, evaluated and resumed; a missing kit is loaded after asking', async () => {
-	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '/tmp/rsh-2/hierarchy.json'], false);
+	const session = fakeSession(['(int) $0 = 0', '(void *) $1 = 0x0000000100000001', '(const char *) $2 = 0x0000000100000020 "/tmp/rsh-2/hierarchy.json"'], false);
 	const result = await dumpThroughDebugger(session, '/tmp/rsh-2', { loadKit: async () => '/s/kit.dylib', wait: async () => {} });
 	expect(result.file).toBe('/tmp/rsh-2/hierarchy.json');
 	expect(session.calls.filter(call => call === 'pause' || call === 'continue')).toEqual(['pause', 'continue']);

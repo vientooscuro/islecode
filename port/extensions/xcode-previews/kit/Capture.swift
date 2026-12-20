@@ -15,6 +15,7 @@ import UIKit
     private var interval: CFTimeInterval = 0.05
     private var settledSent = false
     private var sequence: UInt32 = 0
+    private var quietUntil: CFTimeInterval = 0
 
     init() {
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 2_000_001) { [weak self] _, _ in
@@ -34,6 +35,7 @@ import UIKit
 
     /// Input arrived: the answer takes a few run loop turns.
     func activity() {
+        quietUntil = CACurrentMediaTime() + 0.4
         interval = 0.05
         settledSent = false
         arm(after: 0.05)
@@ -57,6 +59,11 @@ import UIKit
         guard let image = snapshot() else { return }
         let hash = Self.hash(image)
         if hash == lastHash {
+            // An answer to input can take a few turns: do not call the frame settled before the quiet period ends.
+            if now < quietUntil {
+                arm(after: 0.1)
+                return
+            }
             interval = min(interval * 2, 1)
             if !settledSent {
                 settledSent = true

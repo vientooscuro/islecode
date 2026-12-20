@@ -12,8 +12,10 @@ import UIKit
     static func activate(at point: CGPoint, in window: UIWindow) -> String {
         let screenPoint = window.convert(point, to: window.screen.coordinateSpace)
         var best: NSObject?
+        // Accessibility trees share elements between parents; the set and the budget keep the walk finite.
+        var seen = Set<ObjectIdentifier>()
         func walk(_ element: NSObject, depth: Int) {
-            guard depth < 16 else { return }
+            guard depth < 16, seen.count < 3000, seen.insert(ObjectIdentifier(element)).inserted else { return }
             if element.isAccessibilityElement, element.accessibilityFrame.contains(screenPoint) { best = element }
             let count = element.accessibilityElementCount()
             if count != NSNotFound, count > 0 {

@@ -62,7 +62,6 @@ private let categories: [String: UIContentSizeCategory] = [
         channel.start()
         capture.target = { Presenter.stage }
         if environment["RSPREVIEW_MODE"] == "host" {
-            Accessibility.enable()
             catalog = loadCatalog()
             sendCatalog()
         }
@@ -98,6 +97,7 @@ private let categories: [String: UIContentSizeCategory] = [
             sendTouch(phase: ["down": 0, "move": 1, "up": 2][phase], x: x, y: y)
         case "activate":
             guard let x = message["x"] as? Double, let y = message["y"] as? Double, let window else { return }
+            Accessibility.enable()
             let activated = Accessibility.activate(at: Presenter.windowPoint(CGPoint(x: x, y: y), in: window), in: window)
             channel?.send(["type": "warning", "message": "activate \(activated)"])
             capture.activity()
@@ -121,12 +121,34 @@ private let categories: [String: UIContentSizeCategory] = [
         channel?.send(["type": "error", "message": text])
     }
 
+    // SwiftUI does not act on the synthesized touches of a plain tap (its gestures need what only the system's
+    // digitizer delivers), but it answers accessibility activation: a short press on a SwiftUI view also activates the
+    // element under the finger. UIKit controls and scroll views get the touches only.
+    private var press: (start: CGPoint, time: TimeInterval, travel: CGFloat, swiftUI: Bool)?
+
     private func sendTouch(phase: Int?, x: Double, y: Double) {
         guard let phase, let window else { return }
         let point = Presenter.windowPoint(CGPoint(x: x, y: y), in: window)
-        if !RSSendTouch(window, point, Int32(phase), ProcessInfo.processInfo.systemUptime) {
+        let now = ProcessInfo.processInfo.systemUptime
+        switch phase {
+        case 0:
+            let hit = window.hitTest(point, with: nil)
+            press = (point, now, 0, hit.map { String(describing: type(of: $0)).contains("HostingView") } ?? false)
+        case 1:
+            if var current = press {
+                current.travel = max(current.travel, hypot(point.x - current.start.x, point.y - current.start.y))
+                press = current
+            }
+        default: break
+        }
+        if !RSSendTouch(window, point, Int32(phase), now) {
             channel?.send(["type": "warning", "message": "UIKit did not accept a synthesized touch."])
         }
+        if phase == 2, let tapped = press, tapped.swiftUI, tapped.travel < 12, now - tapped.time < 0.7 {
+            Accessibility.enable()
+            _ = Accessibility.activate(at: point, in: window)
+        }
+        if phase == 2 { press = nil }
         capture.activity()
     }
 
