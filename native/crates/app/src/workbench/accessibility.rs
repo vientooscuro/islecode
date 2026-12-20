@@ -283,7 +283,7 @@ impl Workbench {
         }
     }
 
-    fn play_signal_sound(&mut self, file_name: &'static str) {
+    pub(super) fn play_signal_sound(&mut self, file_name: &'static str) {
         let volume = volume_percent(&self.setting("accessibility.signalOptions.volume"));
         self.accessibility.sounds.play(file_name, volume);
     }

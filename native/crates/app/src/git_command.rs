@@ -206,32 +206,53 @@ pub fn prepare(command: &mut Command) {
 /// call ends soon after the command does, or after `timeout`, whatever its children do: one that still holds a pipe
 /// makes the output incomplete, which is an error too. So is printing more than `limit` bytes; a command with a
 /// timeout is then stopped, and another one runs to its end.
-pub fn run_to_end(mut command: Command, name: &str, input: Vec<u8>, timeout: Option<Duration>, limit: usize) -> Result<(Vec<u8>, String), GitError> {
+pub fn run_to_end(command: Command, name: &str, input: Vec<u8>, timeout: Option<Duration>, limit: usize) -> Result<(Vec<u8>, String), GitError> {
+    run_to_end_cancellable(command, name, input, timeout, limit, None)
+}
+
+pub(crate) fn run_to_end_cancellable(
+    mut command: Command, name: &str, input: Vec<u8>, timeout: Option<Duration>, limit: usize, cancel: Option<futures::future::AbortHandle>,
+) -> Result<(Vec<u8>, String), GitError> {
     let failed = |message: String| GitError { code: None, message };
+    let canceled = || cancel.as_ref().is_some_and(|token| token.is_aborted());
+    let cancellation = || failed(format!("{name} canceled."));
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A group of its own, so that a stop reaches git's children.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     exthost::hide_console(&mut command);
+    if canceled() {
+        return Err(cancellation());
+    }
     let mut child = command.spawn().map_err(|error| failed(format!("{}: {error}", command.get_program().display())))?;
     let mut stdin = child.stdin.take().expect("piped");
     // Its own thread: git may print before it has read all of its input.
-    std::thread::spawn(move || drop(stdin.write_all(&input)));
+    // An action can be canceled between spawning the interpreter and supplying its script.
+    let writer = cancel.clone();
+    std::thread::spawn(move || {
+        if !writer.is_some_and(|token| token.is_aborted()) {
+            let _ = stdin.write_all(&input);
+        }
+    });
     let mut stdout = PipeReader::new(child.stdout.take().expect("piped"), limit);
     let mut stderr = PipeReader::new(child.stderr.take().expect("piped"), limit);
     let too_much = || failed(format!("{name} printed more than {limit} bytes."));
     let status = match timeout {
-        None => child.wait().map_err(|error| failed(error.to_string()))?,
-        Some(timeout) => {
-            let deadline = Instant::now() + timeout;
+        None if cancel.is_none() => child.wait().map_err(|error| failed(error.to_string()))?,
+        timeout => {
+            let deadline = timeout.map(|timeout| Instant::now() + timeout);
             loop {
+                if canceled() {
+                    stop(&mut child, &mut [&mut stdout, &mut stderr]);
+                    return Err(cancellation());
+                }
                 match child.try_wait() {
                     Ok(Some(status)) => break status,
                     Ok(None) if stdout.over_limit() || stderr.over_limit() => {
                         stop(&mut child, &mut [&mut stdout, &mut stderr]);
                         return Err(too_much());
                     }
-                    Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                    Ok(None) if deadline.is_none_or(|deadline| Instant::now() < deadline) => std::thread::sleep(Duration::from_millis(5)),
                     _ => {
                         stop(&mut child, &mut [&mut stdout, &mut stderr]);
                         return Err(failed(format!("{name} took too long.")));

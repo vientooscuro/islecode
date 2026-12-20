@@ -1,8 +1,14 @@
 //! LLDB DAP binds function names and evaluates conditions. The workbench owns module filtering,
-//! per-session counts and literal messages: LLDB ignores `module` and `logMessage` on a function.
+//! per-session counts and ordered actions: LLDB ignores `module` and `logMessage` on a function.
 
-use super::{AsyncWindowContext, Context, DebugService, Session, Severity, Value, WeakEntity, Workbench, answer, json, on_workbench};
+use super::{AsyncWindowContext, Context, DebugService, Reply, Session, Severity, Value, WeakEntity, Workbench, answer, json, on_workbench, oneshot};
 use crate::debug::{DebugModel, FunctionBreakpoint, SymbolicOptions};
+use crate::debug::symbolic::{Action, ActionKind};
+use futures::future::{AbortHandle, Abortable, Either, select};
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+mod scripts;
 
 pub(super) fn for_adapter(point: &FunctionBreakpoint, lldb: bool) -> Value {
     let mut dap = point.to_dap();
@@ -11,6 +17,37 @@ pub(super) fn for_adapter(point: &FunctionBreakpoint, lldb: bool) -> Value {
         fields.remove("hitCondition");
     }
     dap
+}
+
+impl Workbench {
+    /// Retire a timed-out or abandoned action's request on its original adapter, even after a restart.
+    fn breakpoint_request(&mut self, id: &str, command: &'static str, args: Value, limit: Duration, cx: &mut Context<Self>) -> Reply {
+        let (sender, response) = oneshot::channel();
+        let Some((handle, seq)) = self.send_dap_request(id, command, args, sender) else { return response };
+        let (mut sender, reply) = oneshot::channel();
+        let timer = cx.background_executor().timer(limit);
+        cx.spawn(async move |this, cx| {
+            let received = match select(response, select(timer, sender.cancellation())).await {
+                Either::Left((result, _)) => Some(result),
+                Either::Right(_) => None,
+            };
+            if let Some(result) = received {
+                if let Ok(result) = result {
+                    let _ = sender.send(result);
+                }
+                return;
+            }
+            let _ = this.update(cx, |wb, _| {
+                if let Some(session) = wb.debug.sessions.iter_mut().find(|s| s.handle == handle)
+                    && let Some(cancel) = session.cancel_request(seq)
+                {
+                    wb.host.send("ExtHostDebugService", "$sendDAMessage", vec![json!(handle), cancel]);
+                }
+            });
+            let _ = sender.send(Err(json!({ "message": format!("LLDB took too long to answer {command}.") })));
+        }).detach();
+        reply
+    }
 }
 
 #[derive(PartialEq)]
@@ -33,6 +70,7 @@ impl Hit {
         if !session.uses_lldb_dap() {
             return None;
         }
+        session.symbolic.invalidate();
         session.symbolic.stop += 1;
         let already_paused = std::mem::replace(&mut session.symbolic.paused, true);
         if already_paused || session.threads.iter().any(|thread| thread.stopped) {
@@ -94,32 +132,86 @@ impl Hit {
         self.current(session) && Self::resolve(session, &debug.model, &thread.stopped_details).as_ref() == Some(self)
     }
 
-    fn record(&self, workbench: &mut Workbench, session_id: &str, in_module: bool, cx: &mut Context<Workbench>) -> bool {
-        if !self.can_act(&workbench.debug, session_id) {
-            return false;
-        }
-        if !in_module {
-            return true;
-        }
-        let session = workbench.debug.session_mut(session_id).expect("checked above");
-        let skipped_by_adapter = if self.options.module.is_empty() { self.first_hit - 1 } else { 0 };
-        let count = session.symbolic.hits.entry(self.id.clone()).or_insert(skipped_by_adapter);
-        *count = count.saturating_add(1);
-        if *count < self.first_hit {
-            return true;
-        }
-        if let Some(message) = &self.options.message {
-            let name = if self.options.label.trim().is_empty() { &self.name } else { &self.options.label };
-            let line = format_message(message, name, self.thread, *count);
-            workbench.append_to_repl(session_id, &line, Severity::Info, None, cx);
-        }
-        self.options.auto_continue
+    /// The stop and its binding must still be ours after every await, including a script confirmation.
+    fn while_paused<R>(
+        &self, this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: &str,
+        step: impl FnOnce(&mut Workbench, &mut Context<Workbench>) -> R,
+    ) -> Result<R, String> {
+        on_workbench(this, cx, |wb, _, cx| {
+            if !self.can_act(&wb.debug, id) || !wb.workspace_trust.is_trusted() {
+                return Err("Breakpoint action canceled.".to_owned());
+            }
+            Ok(step(wb, cx))
+        })?
     }
 
-    /// Before revealing the stop, consult the top frame already fetched by `handleStop`. Any failed lookup
-    /// falls through to the regular pause. A changed session or stop must not be resumed by an earlier lookup.
+    async fn evaluate(
+        &self, this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: &str, frame: i64, action: &Action,
+    ) -> Result<String, String> {
+        let command = action.kind == ActionKind::DebuggerCommand;
+        let reply = self.while_paused(this, cx, id, |wb, cx| {
+            let config = &wb.debug.session(id).expect("checked above").configuration;
+            let prefix = config["commandEscapePrefix"].as_str().unwrap_or("`");
+            let expression = if command && !action.value.starts_with(prefix) {
+                format!("{prefix}{}", action.value)
+            } else {
+                action.value.clone()
+            };
+            let context = if command { "repl" } else { "watch" };
+            let args = json!({ "expression": expression, "frameId": frame, "context": context });
+            wb.breakpoint_request(id, "evaluate", args, Duration::from_secs(10), cx)
+        })?;
+        let body = answer(reply).await?;
+        let result = body["result"].as_str().ok_or("LLDB returned no evaluation result.")?;
+        // lldb-dap reports some invalid commands as successful replies, sometimes after a note.
+        if command && command_failed(result) {
+            return Err(result.to_owned());
+        }
+        Ok(result.to_owned())
+    }
+
+    async fn run_actions(
+        &self, this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: &str, frame: i64, count: u64,
+    ) -> Result<(), String> {
+        for action in self.options.actions.iter() {
+            let line = match action.kind {
+                ActionKind::Log => {
+                    let name = if self.options.label.trim().is_empty() { &self.name } else { &self.options.label };
+                    format_message(&action.value, name, self.thread, count)
+                }
+                ActionKind::DebuggerCommand | ActionKind::Evaluate => self.evaluate(this, cx, id, frame, action).await?,
+                ActionKind::Sound => {
+                    let file = action.sound().ok_or("Unknown breakpoint sound.")?;
+                    self.while_paused(this, cx, id, |wb, _| wb.play_signal_sound(file))?;
+                    continue;
+                }
+                ActionKind::Pause => {
+                    let delay = action.pause().ok_or("Invalid breakpoint pause.")?;
+                    self.while_paused(this, cx, id, |_, cx| cx.notify())?;
+                    cx.background_executor().timer(delay).await;
+                    continue;
+                }
+                ActionKind::AppleScript | ActionKind::ShellScript => {
+                    #[cfg(target_os = "macos")]
+                    { self.confirm_script(this, cx, id, action).await? }
+                    #[cfg(not(target_os = "macos"))]
+                    return Err("Script actions require macOS.".into());
+                }
+            };
+            if !line.is_empty() {
+                self.while_paused(this, cx, id, |wb, cx| {
+                    let line = if line.ends_with('\n') { line } else { line + "\n" };
+                    wb.append_to_repl(id, &line, Severity::Info, None, cx);
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Consult the top frame already fetched by handleStop. Failed or ambiguous lookups keep the regular pause.
     pub(super) async fn handle(&self, this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, id: &str, frames: &Value) -> bool {
-        let Some(frame) = frames["stackFrames"].as_array().and_then(|frames| frames.first()).filter(|frame| frame["id"].is_i64()) else { return false };
+        let Some(frame) = frames["stackFrames"].as_array().and_then(|frames| frames.first()) else { return false };
+        let Some(frame_id) = frame["id"].as_i64() else { return false };
         let in_module = if self.options.module.is_empty() {
             true
         } else {
@@ -127,22 +219,54 @@ impl Hit {
             if !module.is_i64() && module.as_str().is_none_or(str::is_empty) {
                 return false;
             }
-            let reply = on_workbench(this, cx, |workbench, _, _| {
-                if !self.can_act(&workbench.debug, id) || workbench.debug.session(id)?.capabilities["supportsModulesRequest"] != true {
-                    return None;
-                }
-                Some(workbench.dap_request(id, "modules", json!({ "startModule": 0 })))
+            let reply = self.while_paused(this, cx, id, |wb, cx| {
+                (wb.debug.session(id)?.capabilities["supportsModulesRequest"] == true)
+                    .then(|| wb.breakpoint_request(id, "modules", json!({ "startModule": 0 }), Duration::from_secs(3), cx))
             });
             let Ok(Some(reply)) = reply else { return false };
-            let timeout = cx.background_executor().timer(std::time::Duration::from_secs(3));
-            let futures::future::Either::Left((Ok(body), _)) = futures::future::select(Box::pin(answer(reply)), timeout).await else { return false };
+            let Ok(body) = answer(reply).await else { return false };
             let Some(name) = module_name(&body, module) else { return false };
             name == self.options.module
         };
-        let resume = on_workbench(this, cx, |workbench, _, cx| {
-            self.record(workbench, id, in_module, cx).then(|| workbench.dap_request(id, "continue", json!({ "threadId": self.thread })))
+        let record = self.while_paused(this, cx, id, |wb, _| {
+            if !in_module {
+                return None;
+            }
+            let state = &mut wb.debug.session_mut(id).expect("checked above").symbolic;
+            let skipped = if self.options.module.is_empty() { self.first_hit - 1 } else { 0 };
+            let count = state.hits.entry(self.id.clone()).or_insert(skipped);
+            *count = count.saturating_add(1);
+            (*count >= self.first_hit).then_some(*count)
         });
-        let Ok(Some(resume)) = resume else { return false };
+        let Ok(count) = record else { return false };
+        if let Some(count) = count {
+            let (abort, registration) = AbortHandle::new_pair();
+            let installed = self.while_paused(this, cx, id, |wb, _| {
+                wb.debug.session_mut(id).expect("checked above").symbolic.pending_action = Some(abort);
+            });
+            if installed.is_err() {
+                return false;
+            }
+            let actions = self.run_actions(this, cx, id, frame_id, count);
+            let Ok(result) = Abortable::new(actions, registration).await else {
+                #[cfg(target_os = "macos")]
+                self.dismiss_script(this, cx);
+                return false;
+            };
+            let finished = self.while_paused(this, cx, id, |wb, cx| {
+                wb.debug.session_mut(id).expect("checked above").symbolic.pending_action = None;
+                if let Err(error) = result {
+                    wb.append_to_repl(id, &format!("Breakpoint action stopped: {}\n", error.trim_end()), Severity::Error, None, cx);
+                    return false;
+                }
+                self.options.auto_continue
+            });
+            if !matches!(finished, Ok(true)) {
+                return false;
+            }
+        }
+        let resume = self.while_paused(this, cx, id, |wb, _| wb.dap_request(id, "continue", json!({ "threadId": self.thread })));
+        let Ok(resume) = resume else { return false };
         let Ok(response) = answer(resume).await else { return false };
         let _ = on_workbench(this, cx, |workbench, _, cx| {
             if workbench.debug.session(id).is_some_and(|session| self.current(session)) {
@@ -151,6 +275,20 @@ impl Hit {
         });
         true
     }
+}
+
+fn command_failed(result: &str) -> bool {
+    let plain;
+    let text = if result.contains('\x1b') {
+        plain = crate::debug::ansi::parse(result, None).into_iter().map(|(text, _)| text).collect::<String>();
+        &plain
+    } else {
+        result
+    };
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("error:") || line.starts_with("fatal error:")
+    })
 }
 
 fn module_name<'a>(body: &'a Value, module: &Value) -> Option<&'a str> {
@@ -198,7 +336,7 @@ mod tests {
         model.function_breakpoints[0].symbolic = Some(SymbolicOptions {
             label: "Value %T".into(),
             module: "Probe".into(),
-            message: Some("%B %H thread %T {n} $(x)".into()),
+            actions: [Action::new(ActionKind::Log, "%B %H thread %T {n} $(x)")].into(),
             auto_continue: true,
         });
         model
@@ -411,7 +549,7 @@ mod tests {
             assert_eq!(request["arguments"]["breakpoints"], expected);
         };
         check(adapter.edit(|model| {
-            model.function_breakpoints[0].symbolic.as_mut().unwrap().message = Some("Changed %H".into());
+            model.function_breakpoints[0].symbolic.as_mut().unwrap().actions = [Action::new(ActionKind::Log, "Changed %H")].into();
             BreakpointsChange { changed: vec!["point".into()], ..Default::default() }
         }), true);
         assert!(adapter.edit(|_| BreakpointsChange::default()).is_empty(), "do not resend an in-flight binding");
@@ -438,7 +576,7 @@ mod tests {
         adapter.workbench.update(adapter.cx, |workbench, cx| {
             workbench.send_all_breakpoints("test", &[], cx);
             let point = &mut workbench.debug.model.function_breakpoints[0];
-            point.symbolic = Some(SymbolicOptions { message: Some("%B #%H".into()), ..Default::default() });
+            point.symbolic = Some(SymbolicOptions { actions: [Action::new(ActionKind::Log, "%B #%H")].into(), ..Default::default() });
             workbench.send_all_breakpoints("test", &[], cx);
         });
         let old = adapter.request("setFunctionBreakpoints");
@@ -511,5 +649,290 @@ mod tests {
             assert_eq!(thread.stopped_details["reason"], "exception");
             assert_eq!(thread.frames[0].name, "swift_willThrow");
         });
+    }
+
+    #[test]
+    fn symbolic_storage_upgrades_literals_and_rejects_unknown_actions_without_resuming() {
+        let read = |options: Value| {
+            let raw = json!([{ "name": "f", "id": "bp", "symbolic": options }]);
+            DebugModel::from_storage(|key| (key == FUNCTION_BREAKPOINTS_KEY).then(|| raw.to_string()))
+        };
+        let mut options = json!({ "label": "legacy", "module": "", "message": "literal {n} @n@ %H", "autoContinue": true });
+        let old = read(options.clone());
+        let actions = &old.function_breakpoints[0].symbolic.as_ref().unwrap().actions;
+        assert_eq!(&**actions, &[Action::new(ActionKind::Log, "literal {n} @n@ %H")]);
+        let invalid = [
+            json!([{"kind":"unknown","value":"run"}]),
+            json!([{"kind":"pause","value":"NaN"}]),
+            json!([{"kind":"sound","value":"../external"}]),
+            json!([{"kind":"debuggerCommand","value":"two\nlines"}]),
+        ];
+        for actions in invalid {
+            options["actions"] = actions;
+            assert!(read(options.clone()).function_breakpoints[0].symbolic.is_none());
+        }
+        options["actions"] = json!([
+            {"kind":"log","value":"one"}, {"kind":"debuggerCommand","value":"bt"}, {"kind":"evaluate","value":"n"},
+            {"kind":"sound","value":"Bell"}, {"kind":"pause","value":"0.25"}, {"kind":"shellScript","value":"echo 42"},
+            {"kind":"appleScript","value":"return 42"}
+        ]);
+        let model = read(options);
+        let actions = &model.function_breakpoints[0].symbolic.as_ref().unwrap().actions;
+        assert_eq!(actions[3].sound(), Some("terminalBell.mp3"));
+        let entries = model.storage_entries();
+        let restored = DebugModel::from_storage(|key| entries.iter().find(|item| item.0 == key)?.1.clone());
+        assert_eq!(model.function_breakpoints, restored.function_breakpoints);
+    }
+
+    impl<'a> Adapter<'a> {
+        fn with_actions(cx: &'a mut TestAppContext, actions: Vec<Action>) -> Self {
+            let mut adapter = Self::new(cx);
+            let requests = adapter.edit(|model| {
+                let bp = &mut model.function_breakpoints[0];
+                bp.base.hit_condition = None;
+                bp.symbolic = Some(SymbolicOptions { actions: actions.into(), auto_continue: true, ..Default::default() });
+                BreakpointsChange { changed: vec!["point".into()], ..Default::default() }
+            });
+            let [request] = requests.as_slice() else { panic!("one function binding") };
+            adapter.reply(request, json!({ "breakpoints": [{ "id": 41, "verified": true }] }));
+            adapter
+        }
+
+        fn transcript(&self) -> Vec<String> {
+            self.workbench.read_with(self.cx, |wb, _| wb.debug.repl.iter().map(|line| {
+                let ReplElement::Output { session_id, value, .. } = line else { panic!("action output") };
+                assert_eq!(session_id, "test");
+                value.clone()
+            }).collect())
+        }
+    }
+
+    #[gpui::test]
+    fn actions_use_the_stopped_frame_in_order_and_only_continue_after_the_last_reply(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![
+            Action::new(ActionKind::Log, "start #%H"),
+            Action::new(ActionKind::DebuggerCommand, "frame variable n"),
+            Action::new(ActionKind::Pause, "0.25"),
+            Action::new(ActionKind::Evaluate, "n + 1"),
+            Action::new(ActionKind::Log, "end %B"),
+        ]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.session_mut("test").unwrap().configuration["commandEscapePrefix"] = json!("!"));
+        adapter.stop_at_function();
+        assert_eq!(adapter.transcript(), ["start #1\n"]);
+        let command = adapter.request("evaluate");
+        assert_eq!(command["arguments"], json!({ "expression": "!frame variable n", "frameId": 1, "context": "repl" }));
+        adapter.reply(&command, json!({ "result": "(int) n = 41\n" }));
+        adapter.cx.executor().advance_clock(Duration::from_millis(249));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().is_empty());
+        adapter.cx.executor().advance_clock(Duration::from_millis(1));
+        adapter.cx.run_until_parked();
+        let expression = adapter.request("evaluate");
+        assert_eq!(expression["arguments"], json!({ "expression": "n + 1", "frameId": 1, "context": "watch" }));
+        adapter.reply(&expression, json!({ "result": "42" }));
+        assert_eq!(adapter.transcript(), ["start #1\n", "(int) n = 41\n", "42\n", "end marker_hit\n"]);
+        assert_eq!(adapter.request("continue")["arguments"], json!({ "threadId": 7 }));
+    }
+
+    #[gpui::test]
+    fn a_command_diagnostic_in_a_successful_reply_keeps_the_stop(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::DebuggerCommand, "expression missing"), Action::new(ActionKind::Log, "unexpected")]);
+        adapter.stop_at_function();
+        let request = adapter.request("evaluate");
+        let result = "note: using C++\n\x1b[31merror: use of undeclared identifier\x1b[0m\n";
+        adapter.reply(&request, json!({ "result": result }));
+        assert!(adapter.requests().iter().all(|request| request["command"] != "continue"));
+        assert!(matches!(&adapter.transcript()[..], [line] if line.contains("undeclared identifier")));
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert_eq!(wb.debug.session("test").unwrap().thread(7).unwrap().frames[0].id, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn symbolic_step_uses_the_breakpoint_thread_during_a_pause(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Log, "unexpected")]);
+        adapter.workbench.update(adapter.cx, |wb, _| {
+            wb.debug.focus.session = Some("test".into());
+            wb.debug.focus.thread = Some(1);
+            wb.debug.session_mut("test").unwrap().set_threads(&[json!({ "id": 1 }), json!({ "id": 7 })]);
+        });
+        adapter.send(json!({ "type": "event", "event": "stopped", "body": stopped() }));
+        let threads = adapter.request("threads");
+        adapter.reply(&threads, json!({ "threads": [{ "id": 1 }, { "id": 7 }] }));
+        let stack = adapter.request("stackTrace");
+        assert_eq!(stack["arguments"]["threadId"], 7);
+        adapter.reply(&stack, json!({ "stackFrames": [{ "id": 42, "name": "marker_hit" }] }));
+        adapter.workbench.update_in(adapter.cx, |wb, window, cx| {
+            assert_eq!(wb.context_thread(&[]), Some(("test".into(), 7)));
+            drop(wb.execute_command("workbench.action.debug.stepOver", vec![], window, cx));
+        });
+        adapter.cx.run_until_parked();
+        assert_eq!(adapter.request("next")["arguments"]["threadId"], 7);
+        adapter.cx.executor().advance_clock(Duration::from_secs(61));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().is_empty());
+        assert!(adapter.transcript().is_empty());
+    }
+
+    #[gpui::test]
+    fn symbolic_exited_during_a_pause_discards_the_stop_but_keeps_the_adapter(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.focus.session = Some("test".into()));
+        adapter.stop_at_function();
+        adapter.send(json!({ "type": "event", "event": "exited", "body": { "exitCode": 0 } }));
+        adapter.cx.executor().advance_clock(Duration::from_secs(61));
+        adapter.cx.run_until_parked();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            let session = wb.debug.session("test").unwrap();
+            let thread = session.thread(7).unwrap();
+            assert!(thread.frames.is_empty());
+            assert!(!thread.stopped);
+            assert_eq!(wb.debug.focus.frame, None);
+            assert!(!session.exited);
+        });
+        assert!(adapter.requests().is_empty());
+        adapter.send(json!({ "type": "event", "event": "terminated" }));
+        adapter.request("disconnect");
+    }
+
+    #[gpui::test]
+    fn symbolic_evaluation_timeout_cancels_only_the_expired_request(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Evaluate, "n")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.session_mut("test").unwrap().capabilities["supportsCancelRequest"] = json!(true));
+        adapter.stop_at_function();
+        let pending = adapter.request("evaluate");
+        adapter.cx.executor().advance_clock(Duration::from_secs(11));
+        adapter.cx.run_until_parked();
+        let cancel = adapter.request("cancel");
+        assert_eq!(cancel["arguments"]["requestId"], pending["seq"]);
+        adapter.reply(&pending, json!({ "result": "late" }));
+        adapter.reply(&cancel, json!({}));
+        assert!(matches!(&adapter.transcript()[..], [line] if line.contains("too long")));
+        assert!(adapter.requests().is_empty());
+    }
+
+    #[gpui::test]
+    fn symbolic_module_timeout_retires_the_request_without_cancel_support(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::new(cx);
+        let pending = adapter.stop();
+        adapter.cx.executor().advance_clock(Duration::from_secs(4));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().is_empty());
+        adapter.workbench.update(adapter.cx, |wb, _| {
+            let session = wb.debug.session_mut("test").unwrap();
+            session.capabilities["supportsCancelRequest"] = json!(true);
+            assert!(session.cancel_request(pending["seq"].as_i64().unwrap()).is_none());
+        });
+        adapter.reply(&pending, json!({ "modules": [{ "id": "image", "name": "ProbeKit" }] }));
+        adapter.expect_pause();
+    }
+
+    #[gpui::test]
+    fn a_changed_breakpoint_aborts_a_long_pause_before_the_next_action(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Pause, "60"), Action::new(ActionKind::Evaluate, "n")]);
+        adapter.stop_at_function();
+        adapter.edit(|model| model.set_enablement("point", false));
+        adapter.cx.run_until_parked();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert_eq!(wb.debug.session("test").unwrap().thread(7).unwrap().frames[0].id, 1);
+        });
+        adapter.cx.executor().advance_clock(Duration::from_secs(61));
+        adapter.cx.run_until_parked();
+        assert!(adapter.requests().iter().all(|request| !matches!(request["command"].as_str(), Some("evaluate" | "continue"))));
+    }
+
+    #[gpui::test]
+    fn a_late_evaluation_cannot_write_to_a_new_stop_or_resume_it(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::Evaluate, "n")]);
+        adapter.workbench.update(adapter.cx, |wb, _| wb.debug.session_mut("test").unwrap().capabilities["supportsCancelRequest"] = json!(true));
+        adapter.stop_at_function();
+        let pending = adapter.request("evaluate");
+        adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
+        assert_eq!(adapter.request("cancel")["arguments"]["requestId"], pending["seq"]);
+        adapter.send(json!({ "type": "event", "event": "stopped", "body": { "threadId": 7, "reason": "exception", "allThreadsStopped": true } }));
+        let threads = adapter.request("threads");
+        adapter.reply(&threads, json!({ "threads": [{ "id": 7 }] }));
+        let stack = adapter.request("stackTrace");
+        adapter.reply(&stack, json!({ "stackFrames": [{ "id": 12, "name": "other" }] }));
+        adapter.reply(&pending, json!({ "result": "late" }));
+        adapter.expect_pause();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn script_confirmation_defaults_to_cancel_and_expires_on_resume(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::ShellScript, "echo 42"), Action::new(ActionKind::Log, "unexpected")]);
+        adapter.stop_at_function();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert!(wb.dialog_texts().unwrap().1.ends_with("echo 42"));
+        });
+        adapter.cx.simulate_keystrokes("enter");
+        adapter.cx.run_until_parked();
+        assert!(matches!(&adapter.transcript()[..], [line] if line.contains("Script canceled")));
+        assert!(adapter.requests().iter().all(|request| request["command"] != "continue"));
+        adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
+        adapter.stop_at_function();
+        assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_some()));
+        adapter.send(json!({ "type": "event", "event": "continued", "body": { "allThreadsContinued": true } }));
+        assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_none()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn symbolic_exited_between_confirmation_and_dispatch_cancels_the_script(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::ShellScript, "printf unexpected")]);
+        adapter.stop_at_function();
+        adapter.workbench.update_in(adapter.cx, |wb, window, cx| {
+            assert!(wb.dialog_texts().is_some());
+            wb.close_custom_dialog(1, cx);
+            wb.accept_adapter_event("test", &json!({ "event": "exited", "body": { "exitCode": 0 } }), window, cx);
+        });
+        adapter.cx.run_until_parked();
+        adapter.workbench.read_with(adapter.cx, |wb, _| {
+            assert!(wb.dialog_texts().is_none());
+            assert!(wb.debug.session("test").unwrap().thread(7).unwrap().frames.is_empty());
+        });
+        assert!(adapter.transcript().is_empty());
+        assert!(adapter.requests().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn adapter_exit_dismisses_the_unanswered_script_without_a_resume(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![Action::new(ActionKind::ShellScript, "echo unexpected")]);
+        adapter.stop_at_function();
+        assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_some()));
+        adapter.workbench.update_in(adapter.cx, |wb, window, cx| wb.adapter_exited(9, None, window, cx));
+        adapter.cx.run_until_parked();
+        assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().is_none()));
+        assert!(adapter.transcript().is_empty());
+        assert!(adapter.requests().iter().all(|request| request["command"] != "continue"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn each_local_script_needs_its_own_confirmation_and_trust_is_rechecked(cx: &mut TestAppContext) {
+        let mut adapter = Adapter::with_actions(cx, vec![
+            Action::new(ActionKind::ShellScript, "printf 41"),
+            Action::new(ActionKind::AppleScript, "return 42"),
+            Action::new(ActionKind::ShellScript, "printf unexpected"),
+        ]);
+        adapter.stop_at_function();
+        for expected in ["printf 41", "return 42"] {
+            assert!(adapter.workbench.read_with(adapter.cx, |wb, _| wb.dialog_texts().unwrap().1.ends_with(expected)));
+            adapter.cx.simulate_keystrokes("tab enter");
+            adapter.cx.run_until_parked();
+        }
+        assert_eq!(adapter.transcript(), ["41\n", "42\n"]);
+        adapter.workbench.update(adapter.cx, |wb, _| {
+            assert!(wb.dialog_texts().unwrap().1.ends_with("printf unexpected"));
+            wb.workspace_trust.enabled = true;
+            wb.workspace_trust.set_workspace_trust(false, &mut wb.workspace_storage.lock().unwrap(), false).unwrap();
+            assert!(!wb.workspace_trust.is_trusted());
+        });
+        adapter.cx.simulate_keystrokes("tab enter");
+        adapter.cx.run_until_parked();
+        assert_eq!(adapter.transcript(), ["41\n", "42\n"]);
+        assert!(adapter.requests().iter().all(|request| request["command"] != "continue"));
     }
 }

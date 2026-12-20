@@ -403,7 +403,7 @@ impl Workbench {
         self.store_debug_model();
         if !change.session_only && !change.is_empty() {
             for session in self.debug.sessions.iter_mut().filter(|session| session.uses_lldb_dap()) {
-                session.symbolic.revision += 1;
+                session.symbolic.invalidate();
             }
             let mut delta = Map::new();
             if !change.added.is_empty() {
@@ -499,14 +499,19 @@ impl Workbench {
     /// rawDebugSession.ts `send`: a request to the session's adapter; the answer is its body or the adapter's error.
     pub(crate) fn dap_request(&mut self, session_id: &str, command: &str, arguments: Value) -> Reply {
         let (sender, receiver) = oneshot::channel();
+        let _ = self.send_dap_request(session_id, command, arguments, sender);
+        receiver
+    }
+
+    fn send_dap_request(&mut self, session_id: &str, command: &str, arguments: Value, sender: session::Pending) -> Option<(u32, i64)> {
         let Some(session) = self.debug.session_mut(session_id).filter(|session| !session.exited) else {
             let _ = sender.send(Err(json!({ "message": crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugSession#noDebugAdapter", "No debugger available, can not send '{0}'", &[command]) })));
-            return receiver;
+            return None;
         };
         let message = session.request(command, arguments, sender);
         let handle = session.handle;
         self.host.send("ExtHostDebugService", "$sendDAMessage", vec![json!(handle), session::to_adapter_paths(&message)]);
-        receiver
+        Some((handle, message["seq"].as_i64().expect("numbered DAP request")))
     }
 
     fn send_response(&mut self, session_id: &str, request: &Value, result: Result<Value, String>) {
@@ -575,10 +580,15 @@ impl Workbench {
     /// rawDebugSession.ts's event switch with debugSession.ts's listeners.
     fn accept_adapter_event(&mut self, session_id: &str, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let body = &event["body"];
+        // The debuggee is gone, but the adapter must still receive disconnect after terminated.
+        if event["event"] == "exited" && self.debug.session(session_id).is_some_and(|session| session.uses_lldb_dap()) {
+            self.threads_continued(session_id, None, cx);
+            return;
+        }
         if matches!(event["event"].as_str(), Some("breakpoint" | "invalidated" | "thread" | "module" | "capabilities" | "terminated" | "exited"))
             && let Some(session) = self.debug.session_mut(session_id)
         {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
             // An invalidation without known areas invalidates all objects. Exit may precede termination.
             if matches!(event["event"].as_str(), Some("invalidated" | "terminated" | "exited")) {
                 session.repl_references_from = session::next_repl_id();
@@ -902,14 +912,22 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let threads = answer(threads).await.unwrap_or_default();
             let thread_id = body["threadId"].as_i64();
-            let ids = on_workbench(&this, cx, |workbench, _, _| {
+            let ids = on_workbench(&this, cx, |workbench, window, cx| {
                 let session = workbench.debug.session_mut(&session_id)?;
                 if symbolic.as_ref().is_some_and(|hit| !hit.current(session)) {
                     return None;
                 }
                 session.set_threads(threads["threads"].as_array().map_or(&[], Vec::as_slice));
                 session.stop_threads(&body);
-                Some(session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>())
+                let ids = session.threads.iter().filter(|thread| thread.stopped).map(|thread| thread.id).collect::<Vec<i64>>();
+                // Step commands can arrive during an action, before its frame is ready to reveal.
+                if symbolic.is_some() && workbench.debug.focus.session.as_deref() == Some(&session_id)
+                    && thread_id.is_some_and(|id| ids.contains(&id)) && (workbench.debug.focus.thread != thread_id || workbench.debug.focus.frame.is_some())
+                {
+                    let target = workbench.debug.focus_target(Some(&session_id), thread_id);
+                    workbench.set_debug_focus(target, Reveal::No, window, cx);
+                }
+                Some(ids)
             });
             let Ok(Some(ids)) = ids else { return };
             // The stopped thread first, as handleStop fetches its call stack before the others'.
@@ -1502,7 +1520,7 @@ impl Workbench {
     /// `restart_data` (a `terminated` event's `restart`) disconnects instead of terminating and runs no tasks.
     pub(super) fn restart_session(&mut self, session_id: String, restart_data: Option<Value>, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         if let Some(session) = self.debug.session_mut(&session_id) {
-            session.symbolic.revision += 1;
+            session.symbolic.invalidate();
         }
         let (sender, receiver) = oneshot::channel();
         cx.spawn_in(window, async move |this, cx| {
