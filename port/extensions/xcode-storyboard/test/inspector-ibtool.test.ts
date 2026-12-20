@@ -218,6 +218,27 @@ test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independ
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool reopens navigation items, back titles and controller presentation', async () => {
+	let text = newStoryboard();
+	const home = openDocument(text).initialViewController!;
+	const changes: Record<string, Record<string, unknown>> = {
+		[home]: { modalPresentationStyle: 'pageSheet', modalTransitionStyle: 'crossDissolve', definesPresentationContext: true },
+	};
+	for (const tag of ['viewController', 'tableViewController', 'collectionViewController']) {
+		const scene = addScene(openDocument(text), tag);
+		text = applyEdits(text, scene.edits);
+		const item = addObject(openDocument(text), scene.id, 'navigationItem');
+		text = applyEdits(text, item.edits);
+		changes[scene.id] = { modalPresentationStyle: tag === 'viewController' ? 'custom' : 'automatic', modalTransitionStyle: 'coverVertical' };
+		changes[item.id] = {
+			title: 'Details', prompt: 'Prompt', largeTitleDisplayMode: 'always', leftItemsSupplementBackButton: true,
+			backButtonTitle: 'Previous', customClass: 'ProjectItem', customModule: 'Demo', customModuleProvider: 'target',
+		};
+	}
+	const doc = await roundTrip('storyboard', text, changes);
+	expect(doc.duplicates).toBeUndefined();
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool keeps lazy text, detail and image slots in built-in table cells', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const row = () => {

@@ -79,6 +79,24 @@ function detailFields(el, field) {
 	return [field];
 }
 
+// Interface Builder ignores the SDK's backButtonTitle attribute. It stores a separate keyed item.
+function backButtonTitle(doc, entry) {
+	const key = 'backBarButtonItem';
+	if (doc.duplicates?.includes(entry.id) || attr(entry.el, key) !== undefined || attr(entry.el, 'backButtonTitle') !== undefined) return;
+	const items = xml.elements(entry.el).filter(item => attr(item, 'key') === key);
+	const field = { id: 'backButtonTitle', type: 'string', label: 'Back Button Title' };
+	if (items.length === 0) return { ...field, newBackButton: true };
+	const source = items[0];
+	const id = attr(source, 'id');
+	if (items.length !== 1 || source.name !== 'barButtonItem' || !id || doc.duplicates?.includes(id)) return;
+	if (doc.objects.get(id)?.parent !== entry || attr(source, 'systemItem') !== undefined || byKey(source, 'customView')) return;
+	if (source.attrs.some(a => ['ref', 'reference', 'source', 'destination', 'target'].includes(a.n))) return;
+	const title = xml.elements(source).filter(item => attr(item, 'key') === 'title');
+	if (title.length && (title.length !== 1 || attr(source, 'title') !== undefined || title[0].name !== 'string' ||
+		hasReference(title[0]) || title[0].kids.some(kid => kid.t !== 't'))) return;
+	return { ...field, attr: 'title', source };
+}
+
 function segments(el) {
 	const holder = child(el, 'segments');
 	return holder ? childrenNamed(holder, 'segment') : [];
@@ -218,6 +236,10 @@ function fieldsOf(tag, doc, entry) {
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
 	if (entry.tag === 'tableViewCell') sections.splice(1, 0, ...cellSections(doc, entry));
+	if (entry.tag === 'navigationItem') {
+		const title = backButtonTitle(doc, entry);
+		if (title) sections[0] = { ...sections[0], fields: [...sections[0].fields, title] };
+	}
 	for (const [index, section] of sections.entries()) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length || fields.some((field, i) => field !== section.fields[i])) sections[index] = { ...section, fields };

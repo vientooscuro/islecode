@@ -6,6 +6,7 @@ const { SIZE_FIELDS } = require('./schema');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage } = require('./images');
 const { addCellSlot } = require('./cell-fields');
+const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { textValue } = richText;
@@ -187,7 +188,7 @@ function readFont(el) {
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
 	const el = entry.el;
-	if (field.newSlot) return;
+	if (field.newSlot || field.newBackButton) return;
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.simulatedMode) return simulatedSizeMode(el);
@@ -516,6 +517,12 @@ function propertyElement(doc, field, coerced) {
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
+	if (field.newBackButton) {
+		if (!coerced) return [];
+		return addChild(doc, el, { name: 'barButtonItem', attrs: [
+			['key', 'backBarButtonItem'], ['title', coerced], ['id', idFactory(doc)()],
+		] });
+	}
 	const holder = holderOf(el, field);
 	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, { addChild, addHolder, editString, propertyElement, setKeyed });
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));

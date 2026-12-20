@@ -91,6 +91,11 @@ function kindsFor(doc, id) {
 		}
 	}
 	if (doc.launchScreen) return result;
+	if (doc.kind === 'storyboard' && selected.scene?.controller === selected &&
+		['viewController', 'tableViewController', 'collectionViewController'].includes(selected.tag) &&
+		!child(selected.el, 'navigationItem') && !named(selected.el, 'navigationItem') && attr(selected.el, 'navigationItem') === undefined) {
+		result.push('navigationItem');
+	}
 	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...GESTURE_KINDS);
 	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
 		if (prototypeHost(doc, entry)) {
@@ -164,6 +169,11 @@ function addObject(doc, parentId, kind, at = {}) {
 	const entry = rootOf(selected);
 	const nextId = idFactory(doc);
 	const id = nextId();
+	if (kind === 'navigationItem' && selected.kind === 'controller') {
+		const spec = titleItem(kind, attr(selected.el, 'title') || 'Title', id);
+		spec.attrs.unshift(['key', kind]);
+		return { edits: before(doc, selected.el, spec), id };
+	}
 	if (GESTURE_KINDS.includes(kind)) return { edits: insertGesture(doc, entry, kind, id, nextId), id };
 	if (ACCESSORIES.includes(kind)) return { edits: insertAccessory(doc, entry, kind, id, nextId), id };
 	if (kind === 'tableViewSection') return { edits: insertIn(doc, entry.el, 'sections', { name: kind, attrs: [['id', id]] }), id };

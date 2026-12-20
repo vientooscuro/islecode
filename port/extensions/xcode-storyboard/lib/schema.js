@@ -558,8 +558,8 @@ const CLASSES = {
 	viewController: { label: 'View Controller', uikit: 'UIViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'View Controller', fields: [
 			str('title', 'Title'),
-			choice('modalPresentationStyle', 'Presentation', E('automatic', 'fullScreen', 'pageSheet', 'formSheet', 'currentContext', 'overFullScreen', 'overCurrentContext', 'popover')),
-			choice('modalTransitionStyle', 'Transition', E('coverVertical', 'flipHorizontal', 'crossDissolve', 'partialCurl')),
+			choice('modalPresentationStyle', 'Presentation', E('automatic', 'fullScreen', 'pageSheet', 'formSheet', 'currentContext', 'custom', 'overFullScreen', 'overCurrentContext', 'popover'), { def: 'automatic' }),
+			choice('modalTransitionStyle', 'Transition', E('coverVertical', 'flipHorizontal', 'crossDissolve', 'partialCurl'), { def: 'coverVertical' }),
 			bool('definesPresentationContext', 'Defines Context'),
 			bool('providesPresentationContextTransitionStyle', 'Provides Context'),
 			bool('hidesBottomBarWhenPushed', 'Hide Bottom Bar on Push'),
@@ -624,11 +624,11 @@ const CLASSES = {
 		num('minimumPressDuration', 'Minimum Duration', { min: 0, def: 0.5 }),
 		num('allowableMovement', 'Allowable Movement', { min: 0, def: 10 }),
 	]),
-	navigationItem: { label: 'Navigation Item', uikit: 'UINavigationItem', identity: [str('userLabel', 'Label')], sections: [
+	navigationItem: { label: 'Navigation Item', uikit: 'UINavigationItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Navigation Item', fields: [
 			str('title', 'Title'),
 			str('prompt', 'Prompt'),
-			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never')),
+			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never'), { def: 'automatic' }),
 			bool('leftItemsSupplementBackButton', 'Supplement Back Button'),
 		] },
 	] },
