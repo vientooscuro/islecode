@@ -4,6 +4,20 @@ function parseTemplates(text) {
 	return text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('=='));
 }
 
+// `xctrace list templates` prints "== Group ==" headings; a name can occur in two groups.
+function groupTemplates(text) {
+	const groups = [];
+	for (const line of text.split('\n').map(item => item.trim()).filter(Boolean)) {
+		const heading = /^== (.+) ==$/.exec(line);
+		if (heading) {
+			groups.push({ group: heading[1], names: [] });
+		} else {
+			groups.at(-1)?.names.push(line);
+		}
+	}
+	return groups;
+}
+
 function recordArgs({ template, device, process, output }) {
 	return ['xctrace', 'record', '--template', template, '--device', device, '--attach', process, '--output', output, '--no-prompt'];
 }
@@ -14,4 +28,4 @@ function traceName(template, app, date) {
 	return `${safe(app)}-${safe(template)}-${stamp}.trace`;
 }
 
-module.exports = { parseTemplates, recordArgs, traceName };
+module.exports = { parseTemplates, groupTemplates, recordArgs, traceName };

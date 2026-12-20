@@ -72,11 +72,12 @@ async function profile(env) {
 	}
 	const runner = ui.runner(env);
 	const listed = await runner.capture('xcrun', ['xctrace', 'list', 'templates'], {});
-	const templates = instruments.parseTemplates(listed.stdout);
-	const template = await vscode.window.showQuickPick(templates, { title: 'Profile with Instruments', placeHolder: 'Template' });
-	if (!template) {
+	const items = instruments.groupTemplates(listed.stdout).flatMap(group => [{ label: group.group, kind: vscode.QuickPickItemKind.Separator }, ...group.names.map(name => ({ label: name }))]);
+	const picked = await vscode.window.showQuickPick(items, { title: 'Profile with Instruments', placeHolder: 'Template' });
+	if (!picked) {
 		return;
 	}
+	const template = picked.label;
 	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs({ container: env.container, ...chosen, derivedDataPath: ui.derivedDataPath(env) }), { cwd: env.root });
 	if (settings.code !== 0) {
 		vscode.window.showErrorMessage(`xcodebuild failed: ${settings.stderr.trim().split('\n').at(-1)}`);
