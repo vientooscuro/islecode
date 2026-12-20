@@ -9,6 +9,8 @@ const { LogStream } = require('./lib/log-stream');
 const { DEBUG_TYPES, createTracker } = require('./lib/sources');
 
 const STREAMING = 'rscode.appLog.streaming';
+const CAPTURING = 'rscode.appLog.capturingRun';
+const captureRun = () => vscode.workspace.getConfiguration('rscode.appLog').get('captureRun') === true;
 
 /** The configured patterns; an untrusted workspace's own value is ignored (restrictedConfigurations). */
 function eventPatterns() {
@@ -37,13 +39,16 @@ function reportPatternErrors(errors) {
 	});
 }
 
-/** Subscribes to the simulator Runs of rscode.xcode when it is installed; it activates on its own events. */
+/**
+ * Subscribes to the simulator Runs and debug sessions of rscode.xcode when it is installed; it activates on its own
+ * events. `rscode.appLog.captureRun` asks it to keep a plain Run out of SweetPad's terminal.
+ */
 async function observeRuns(context, model) {
 	const extension = vscode.extensions.getExtension('rscode.xcode');
 	if (!extension) return;
 	try {
 		const api = await extension.activate();
-		const subscription = api?.observeAppOutput?.(line => model.ingest('run', line.stream, line.text));
+		const subscription = api?.observeAppOutput?.(line => model.ingest(line.source === 'debug' ? 'debug' : 'run', line.stream, line.text), { captureRun });
 		if (subscription) context.subscriptions.push(subscription);
 	} catch {}
 }
@@ -73,13 +78,17 @@ exports.activate = context => {
 		}),
 		vscode.commands.registerCommand('rscode.appLog.stopStream', () => stream.stop()),
 		vscode.commands.registerCommand('rscode.appLog.clear', () => model.clear()),
+		vscode.commands.registerCommand('rscode.appLog.captureRun', () => vscode.workspace.getConfiguration('rscode.appLog').update('captureRun', true, true)),
+		vscode.commands.registerCommand('rscode.appLog.stopCaptureRun', () => vscode.workspace.getConfiguration('rscode.appLog').update('captureRun', false, true)),
 		vscode.workspace.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration('rscode.appLog.eventPatterns')) reportPatternErrors(model.setPatterns(eventPatterns()));
 			if (event.affectsConfiguration('rscode.appLog.maxLines')) model.setMaxLines(maxLines());
+			if (event.affectsConfiguration('rscode.appLog.captureRun')) void vscode.commands.executeCommand('setContext', CAPTURING, captureRun());
 		}),
 		vscode.workspace.onDidGrantWorkspaceTrust?.(() => reportPatternErrors(model.setPatterns(eventPatterns()))) ?? { dispose() {} },
 		stream, view, model,
 	);
+	void vscode.commands.executeCommand('setContext', CAPTURING, captureRun());
 	void observeRuns(context, model);
 };
 

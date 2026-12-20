@@ -58,6 +58,7 @@ export const vscode = {
 		getConfiguration: (section: string) => ({
 			get: (name: string) => state.config[`${section}.${name}`],
 			inspect: (name: string) => ({ globalValue: state.globalConfig[`${section}.${name}`], defaultValue: undefined }),
+			update: async (name: string, value: unknown) => void (state.config[`${section}.${name}`] = value),
 		}),
 		onDidChangeConfiguration: (listener: (event: any) => void) => (state.configListeners.push(listener), disposable()),
 		onDidGrantWorkspaceTrust: () => disposable(),
