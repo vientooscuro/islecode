@@ -496,8 +496,8 @@ impl Workbench {
     }
 
     /// The run widget's place in the title bar, before the search icon.
-    pub(super) fn islands_title_bar_widget(&self, _window: &Window, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    pub(super) fn islands_title_bar_widget(&self, _window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.run_widget(cx).map(IntoElement::into_any_element)
     }
 
     /// The title bar's left: the project with its badge and the branch, each opening its picker.

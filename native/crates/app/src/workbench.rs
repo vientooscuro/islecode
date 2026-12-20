@@ -12,6 +12,7 @@ mod activity_bar_menu;
 mod breakpoint_widget;
 mod inline_breakpoints;
 mod islands;
+mod run_widget;
 mod tool_windows;
 mod coverage_decorations;
 mod bulk_text_edits;
