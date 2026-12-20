@@ -1,7 +1,7 @@
 {
 	"name": "xcode-previews",
 	"displayName": "Xcode Previews",
-	"description": "SwiftUI and UIKit previews and the view hierarchy debugger for Xcode projects, on a simulator, without the Xcode window.",
+	"description": "SwiftUI and UIKit previews for Xcode projects and Swift packages, and a view hierarchy debugger for the iOS simulator.",
 	"version": "1.0.0",
 	"publisher": "rscode",
 	"license": "LicenseRef-IsleCode-1.0",
@@ -17,6 +17,7 @@
 		"rscode.xcode"
 	],
 	"activationEvents": [
+		"workspaceContains:Package.swift",
 		"workspaceContains:**/project.pbxproj",
 		"workspaceContains:**/contents.xcworkspacedata"
 	],
@@ -73,7 +74,7 @@
 				},
 				{
 					"command": "rscode.xcodePreviews.viewHierarchy",
-					"when": "rscode.xcodePreviews.active"
+					"when": "rscode.xcodePreviews.active && rscode.xcode.active"
 				}
 			]
 		},
