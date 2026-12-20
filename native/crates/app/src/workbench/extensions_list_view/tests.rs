@@ -228,7 +228,7 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     run("toggleAutoUpdatesForPublisher", cx);
     assert!(!auto_updated(cx));
 
-    let recommendations = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join(".vscode/extensions.json")).unwrap()).unwrap()["recommendations"].clone();
+    let recommendations = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join(".islecode/extensions.json")).unwrap()).unwrap()["recommendations"].clone();
     assert!(!menu(cx).contains(&"removeExtensionFromWorkspaceRecommendations".to_owned()));
     run("addExtensionToWorkspaceRecommendations", cx);
     assert_eq!(recommendations(), json!(["pub.ext"]));
