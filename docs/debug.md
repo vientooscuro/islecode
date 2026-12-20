@@ -41,6 +41,24 @@ There is no event emitter. The views are `impl Workbench` methods that read `sel
 
 A flow that waits on the adapter (a start, a restart, a lazy variable) is an async function that takes a `WeakEntity<Workbench>` and re-enters through `app/src/workbench/debug_service.rs::on_workbench` for each step. It holds no borrow of the workbench across an `await`.
 
+## LLDB in the Islands design
+
+At a breakpoint, open Debug Console and press Ctrl+Space for commands or type `p object.` to ask for members in the selected frame. Tab inserts the highlighted item. Up and Down move in the list. Escape closes it. Completion uses the adapter and frame variables without evaluating the draft. The result depends on the language, frame and debug information available to LLDB.
+
+To evaluate a Swift block, type `po` and press Enter. A bare `p`, `expr` or `expression` also opens a new line. Type the following lines with Shift+Enter between them, or paste all three lines together. Press Enter after the last line. With a suggestion explicitly selected by moving through the list, Enter accepts that item first. The footer shows what Tab and Enter will do in the current context. Use the up-arrow button at the right of the input to run a complete block while suggestions are open.
+
+```swift
+let a = 5
+let b = a+5
+print(b)
+```
+
+The program prints `10`. LLDB may also return `0 elements` as the description of Swift's empty return value. The history keeps the whole block as one entry. With suggestions closed, Up on the first line opens earlier entries and Down on the last line returns toward the unsent draft.
+
+Use the disclosure arrows to inspect a structured result, or press Alt+Up from the input to focus the latest result tree. Left and Right collapse, expand or move to a parent or child. Escape returns to the draft. Each row has a context menu with copy and reuse actions. Copy Value uses the loaded field. Copy All keeps the original transcript. A simple expression path can be added to Watch. Use Show Raw Output to see the original description. Find also searches folded output. Load More reads the next page without jumping to its end. Alt+Right requests the next page of the focused branch. Already fetched values remain available after stepping. Unloaded branches of an old object require a fresh evaluation.
+
+In the split panel, Variables and Watch stay next to the console. Filter Variables narrows the tree without changing the expression. The editor and console use the bundled JetBrains Mono family by default. Set `editor.fontFamily` or `editor.fontLigatures` in Settings to override it. The terminal has its own ligature setting.
+
 ## Invariants
 
 - Workspace trust comes first. `app/src/workbench/debug_service.rs::start_debugging` is the one way to start a session (the commands, `vscode.debug.startDebugging`, an adapter's `startDebugging` request), and it asks for trust before any extension or task runs, as debugService.ts does: js-debug is active in Restricted Mode, so a start without the request runs a hostile launch.json. Do not call `start_trusted_debugging` from anywhere else.
