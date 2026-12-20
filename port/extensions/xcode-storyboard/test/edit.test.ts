@@ -65,3 +65,28 @@ test('the initial controller is a document attribute, and only a controller qual
 	expect(run(edit.setInitial(doc, 'Hom-e1-vc1'))).toContain('initialViewController="Hom-e1-vc1"');
 	expect(() => edit.setInitial(doc, 'Ttl-lb-001')).toThrow(/controller/);
 });
+
+test('the initial controller can be cleared without unsetting another scene on a stale edit', () => {
+	const id = 'Nv1-aB-c2d';
+	expect(edit.setInitial(doc, id, true)).toEqual([]);
+	expect(edit.setInitial(doc, 'Hom-e1-vc1', false)).toEqual([]);
+	const cleared = run(edit.setInitial(doc, id, false));
+	expect(cleared).toEqual(text.replace(' initialViewController="Nv1-aB-c2d"', ''));
+	const next = openDocument(cleared);
+	expect(edit.setInitial(next, id, false)).toEqual([]);
+	const selected = applyEdits(cleared, edit.setInitial(next, 'Hom-e1-vc1'));
+	expect(openDocument(selected).initialViewController).toBe('Hom-e1-vc1');
+	expect(edit.setInitial(openDocument(selected), id, false)).toEqual([]);
+});
+
+test('the initial controller accepts only a unique root scene controller in a storyboard', () => {
+	const xib = openDocument('<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" targetRuntime="iOS.CocoaTouch"><objects><viewController id="test"/></objects></document>');
+	expect(() => edit.setInitial(xib, 'test')).toThrow(/storyboard/i);
+	const duplicate = openDocument(text.replace('id="Hom-e1-vc1"', 'id="Nv1-aB-c2d"'));
+	expect(() => edit.setInitial(duplicate, 'Nv1-aB-c2d')).toThrow();
+	const secondary = openDocument(text.replace('<navigationBar key="navigationBar"', '<viewController id="extra"/><navigationBar key="navigationBar"'));
+	expect(() => edit.setInitial(secondary, 'extra')).toThrow();
+	expect(() => edit.setInitial(doc, 'Nv1-aB-c2d', 'false' as any)).toThrow();
+	const launch = openDocument(text.replace('<document ', '<document launchScreen="YES" '));
+	expect(() => edit.setInitial(launch, 'Nv1-aB-c2d', false)).toThrow(/launch screen/i);
+});

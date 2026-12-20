@@ -155,12 +155,17 @@ function removeRuntime(doc, id, index) {
 	return removeFromContainer(doc, runtimeAt(doc, id, index).item);
 }
 
-function setInitial(doc, id) {
+function setInitial(doc, id, initial = true) {
+	if (typeof initial !== 'boolean') throw new Error('Initial must be on or off.');
+	if (doc.kind !== 'storyboard' || !doc.supported) throw new Error('Only storyboards have an initial controller.');
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	if (entry.kind !== 'controller') {
-		throw new Error('Only a view controller can be the initial one.');
+	if (entry.kind !== 'controller' || entry.scene?.controller !== entry || doc.duplicates?.includes(id)) {
+		throw new Error('Select the unique view controller of a scene.');
 	}
-	return xml.setAttr(doc.xml, doc.root, 'initialViewController', id);
+	if (initial) return xml.setAttr(doc.xml, doc.root, 'initialViewController', id);
+	if (doc.initialViewController !== id) return [];
+	if (doc.launchScreen) throw new Error('A launch screen needs an initial controller.');
+	return xml.removeAttr(doc.xml, doc.root, 'initialViewController');
 }
 
 module.exports = { setFrame, setConstraint, removeConstraint, removeConnection, addRuntime, setRuntime, removeRuntime, setInitial, removeFromContainer, need, finite };

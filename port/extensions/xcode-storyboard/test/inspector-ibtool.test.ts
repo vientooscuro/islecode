@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setInitial } from '../lib/edit.js';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
@@ -38,6 +39,7 @@ async function roundTrip(ext: 'storyboard' | 'xib', text: string, changes: Recor
 			expect(fields.find(field => field.id === key)?.value, `${id}.${key}`).toEqual(value);
 		}
 	}
+	return doc;
 }
 
 test.skipIf(!hasIbtool)('ibtool reopens the edited button states, traits, bars, controller and nested cells', async () => {
@@ -214,6 +216,23 @@ test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independ
 		},
 		[refresh]: { title: 'Reload', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 14 },
 	});
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool keeps an explicit initial scene and a storyboard without an entry point', async () => {
+	let source = newStoryboard();
+	const initial = openDocument(source);
+	const id = initial.initialViewController!;
+	const second = addScene(initial, 'viewController');
+	source = applyEdits(source, second.edits);
+	const named = openDocument(source);
+	source = applyEdits(source, setField(named, named.objects.get(id), 'storyboardIdentifier', 'First'));
+	source = applyEdits(source, setInitial(openDocument(source), second.id));
+	const selected = await roundTrip('storyboard', source, {});
+	expect(selected.initialViewController).toBe(second.id);
+	const cleared = applyEdits(selected.text, setInitial(selected, second.id, false));
+	const reopened = await roundTrip('storyboard', cleared, {});
+	expect(reopened.initialViewController).toBeUndefined();
+	expect(reopened.scenes).toHaveLength(2);
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool retains a controller freeform size and accepts the switch back to inferred', async () => {
