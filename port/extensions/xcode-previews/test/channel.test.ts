@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from 'bun:test';
 import net from 'node:net';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 const { Channel } = require('../lib/channel');
 const { encode } = require('../lib/protocol');
@@ -44,4 +45,45 @@ test('garbage before the hello closes the connection', async () => {
 	socket.write(Buffer.alloc(16, 0xff));
 	await closed(socket);
 	await channel.close();
+});
+
+function client(channel: any) {
+	const socket = Object.assign(new EventEmitter(), {
+		destroyed: false,
+		destroy() {
+			this.destroyed = true;
+			this.emit('close');
+		},
+		hello(pid: number) {
+			this.emit('data', encode(1, { type: 'hello', token: channel.token, pid }));
+		},
+	});
+	channel.accept(socket);
+	return socket;
+}
+
+test('only the first completed handshake owns the channel, even after a disconnect', async () => {
+	const channel = new Channel();
+	const connected: number[] = [];
+	channel.on('connected', ({ pid }: { pid: number }) => connected.push(pid));
+	const first = client(channel);
+	const second = client(channel);
+	second.hello(42);
+	first.hello(24);
+	expect(connected).toEqual([42]);
+	expect(first.destroyed).toBe(true);
+	second.destroy();
+	expect(client(channel).destroyed).toBe(true);
+	await channel.close();
+});
+
+test('closing the panel closes clients that have not sent hello yet', async () => {
+	const channel = new Channel();
+	const pending = client(channel);
+	try {
+		await channel.close();
+		expect(pending.destroyed).toBe(true);
+	} finally {
+		pending.destroy();
+	}
 });

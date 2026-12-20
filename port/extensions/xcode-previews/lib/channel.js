@@ -19,6 +19,8 @@ class Channel extends EventEmitter {
 		this.socketPath = undefined;
 		this.server = undefined;
 		this.connection = undefined;
+		this.pending = new Set();
+		this.accepted = false;
 		this.closed = false;
 	}
 
@@ -38,10 +40,11 @@ class Channel extends EventEmitter {
 	}
 
 	accept(socket) {
-		if (this.connection) {
+		if (this.closed || this.accepted || this.pending.size >= 4) {
 			socket.destroy();
 			return;
 		}
+		this.pending.add(socket);
 		const decoder = new Decoder();
 		let authenticated = false;
 		const timer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
@@ -54,15 +57,23 @@ class Channel extends EventEmitter {
 				return;
 			}
 			for (const { kind, payload } of messages) {
+				if (this.closed || socket.destroyed) {
+					return;
+				}
 				if (!authenticated) {
-					const hello = kind === KIND_JSON ? validateKitMessage(parseJson(payload)) : undefined;
+					const hello = kind === KIND_JSON && payload.length <= 1024 ? validateKitMessage(parseJson(payload)) : undefined;
 					const given = Buffer.from(hello?.token ?? '');
 					const expected = Buffer.from(this.token);
-					if (hello?.type !== 'hello' || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+					if (this.accepted || hello?.type !== 'hello' || given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
 						socket.destroy();
 						return;
 					}
 					authenticated = true;
+					this.accepted = true;
+					this.pending.delete(socket);
+					for (const other of this.pending) {
+						other.destroy();
+					}
 					clearTimeout(timer);
 					this.connection = socket;
 					this.emit('connected', { pid: hello.pid });
@@ -82,6 +93,7 @@ class Channel extends EventEmitter {
 		socket.on('error', () => socket.destroy());
 		socket.on('close', () => {
 			clearTimeout(timer);
+			this.pending.delete(socket);
 			if (this.connection === socket) {
 				this.connection = undefined;
 				this.emit('disconnected');
@@ -102,6 +114,9 @@ class Channel extends EventEmitter {
 			return;
 		}
 		this.closed = true;
+		for (const socket of this.pending) {
+			socket.destroy();
+		}
 		this.connection?.destroy();
 		await new Promise(resolve => (this.server ? this.server.close(resolve) : resolve()));
 		if (this.dir) {

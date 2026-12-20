@@ -35,18 +35,30 @@ test('json must be a plain object', () => {
 	expect(parseJson(Buffer.from('{"a":1}'))).toEqual({ a: 1 });
 });
 
-test('a frame needs its header and the image magic', () => {
+test('a frame needs a bounded canvas and bounded encoded image dimensions', () => {
 	const header = Buffer.alloc(9);
 	header.writeUInt8(1, 0);
 	header.writeUInt32BE(7, 1);
 	header.writeUInt16BE(402, 5);
 	header.writeUInt16BE(874, 7);
-	const png = Buffer.concat([header, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2])]);
+	const png = Buffer.concat([header, Buffer.from('89504e470d0a1a0a0000000d49484452000004b600000a3e', 'hex')]);
 	expect(parseFrame(png)).toMatchObject({ format: 'png', sequence: 7, width: 402, height: 874 });
 	expect(parseFrame(Buffer.concat([header, Buffer.from('nope!')]))).toBeUndefined();
 	expect(parseFrame(header)).toBeUndefined();
 	header.writeUInt8(0, 0);
-	expect(parseFrame(Buffer.concat([header, Buffer.from([0xff, 0xd8, 0xff])]))).toMatchObject({ format: 'jpeg' });
+	const jpeg = Buffer.concat([header, Buffer.from('ffd8ffe000040000ffc0000b080a3e04b601011100', 'hex')]);
+	expect(parseFrame(jpeg)).toMatchObject({ format: 'jpeg' });
+	const tooLarge = Buffer.from(png);
+	tooLarge.writeUInt32BE(100000, 9 + 16);
+	expect(parseFrame(tooLarge)).toBeUndefined();
+	jpeg.writeUInt16BE(65535, 9 + 13);
+	expect(parseFrame(jpeg)).toBeUndefined();
+	expect(parseFrame(jpeg.subarray(0, 18))).toBeUndefined();
+	for (const [width, height] of [[0, 100], [100, 0], [65535, 10], [4000, 4000]]) {
+		png.writeUInt16BE(width, 5);
+		png.writeUInt16BE(height, 7);
+		expect(parseFrame(png)).toBeUndefined();
+	}
 });
 
 test('kit messages are validated field by field', () => {

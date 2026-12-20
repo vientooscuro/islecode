@@ -22,6 +22,7 @@ class Decoder {
 		this.maxPayload = maxPayload;
 		this.chunks = [];
 		this.size = 0;
+		this.needed = 4;
 	}
 
 	push(chunk) {
@@ -29,7 +30,7 @@ class Decoder {
 		this.size += chunk.length;
 		const messages = [];
 		for (;;) {
-			if (this.size < 4) {
+			if (this.size < this.needed) {
 				break;
 			}
 			const buffer = this.chunks.length === 1 ? this.chunks[0] : Buffer.concat(this.chunks);
@@ -39,8 +40,11 @@ class Decoder {
 				throw new Error('Bad message length');
 			}
 			if (buffer.length < 4 + length) {
+				// Retain the fragments of a large image until the complete frame arrives.
+				this.needed = 4 + length;
 				break;
 			}
+			this.needed = 4;
 			messages.push({ kind: buffer.readUInt8(4), payload: buffer.subarray(5, 4 + length) });
 			const rest = buffer.subarray(4 + length);
 			this.chunks = rest.length > 0 ? [rest] : [];
@@ -60,17 +64,44 @@ function parseJson(payload) {
 	}
 }
 
+const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const pixelsFit = (width, height) => width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 16 * 1024 * 1024;
+
+// The point size in the envelope is independent of the pixel size the webview will decode.
+function validImage(image, png) {
+	if (png) {
+		return image.length >= 24 && image.subarray(0, 16).equals(PNG_HEADER) && pixelsFit(image.readUInt32BE(16), image.readUInt32BE(20));
+	}
+	if (image[0] !== 0xff || image[1] !== 0xd8) {
+		return false;
+	}
+	// UIKit JPEGs have the dimensions in the first Start of Frame segment, before the scan data.
+	for (let at = 2; at + 4 <= image.length && image[at] === 0xff; ) {
+		const marker = image[at + 1];
+		const length = image.readUInt16BE(at + 2);
+		if (length < 2 || at + 2 + length > image.length || marker === 0xda || marker === 0xd9) {
+			return false;
+		}
+		if (marker >= 0xc0 && marker <= 0xc2) {
+			return length >= 8 && pixelsFit(image.readUInt16BE(at + 7), image.readUInt16BE(at + 5));
+		}
+		at += 2 + length;
+	}
+	return false;
+}
+
 /** Frame payload: [format 0 jpeg|1 png][u32 sequence][u16 width][u16 height][image bytes], sizes in points. */
 function parseFrame(payload) {
-	if (payload.length <= FRAME_HEADER || payload[0] > 1) {
+	if (payload.length <= FRAME_HEADER || payload.length > MAX_PAYLOAD || payload[0] > 1) {
 		return undefined;
 	}
+	const width = payload.readUInt16BE(5);
+	const height = payload.readUInt16BE(7);
 	const image = payload.subarray(FRAME_HEADER);
-	const magic = payload[0] === 1 ? image.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) : image[0] === 0xff && image[1] === 0xd8;
-	if (!magic) {
+	if (!width || !height || width > 4096 || height > 4096 || width * height > 8 * 1024 * 1024 || !validImage(image, payload[0] === 1)) {
 		return undefined;
 	}
-	return { format: payload[0] === 1 ? 'png' : 'jpeg', sequence: payload.readUInt32BE(1), width: payload.readUInt16BE(5), height: payload.readUInt16BE(7), image };
+	return { format: payload[0] === 1 ? 'png' : 'jpeg', sequence: payload.readUInt32BE(1), width, height, image };
 }
 
 const finite = value => typeof value === 'number' && Number.isFinite(value);
