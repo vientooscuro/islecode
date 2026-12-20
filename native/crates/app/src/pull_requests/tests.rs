@@ -406,7 +406,7 @@ fn an_anonymous_pull_request_is_asked_for_its_base() {
     assert_eq!(fake.requests.lock().unwrap()[0].0, "https://api.github.com/repos/acme/app/pulls/1205");
     let commands = fake.commands.lock().unwrap();
     assert_eq!(commands[0], "git ls-remote -- origin refs/pull/1205/head refs/heads/main");
-    assert_eq!(commands[1], format!("git {} origin {} {}", FETCH.join(" "), commit("d"), commit("b")), "a merged one keeps the base it had");
+    assert!(commands.iter().any(|command| command.ends_with(&format!(" {} origin {} {}", FETCH.join(" "), commit("d"), commit("b")))), "a merged one keeps the base it had: {commands:?}");
 }
 
 #[test]
@@ -506,6 +506,92 @@ fn hooks_that_ran(name: &str, config: &str) -> String {
 #[test]
 fn check_out_runs_no_hook_of_the_pull_request() {
     assert_eq!(hooks_that_ran("hooks-path", "[core]\nhooksPath = hooks\n"), "");
+}
+
+/// Each command that can run a hook looks for it in one folder of the operation's own, gone with it.
+#[test]
+fn git_looks_for_hooks_in_an_empty_folder_of_the_user_s_own() {
+    let work = std::env::temp_dir().join(format!("rscode-pull-requests-no-hooks-{}", std::process::id()));
+    std::fs::create_dir_all(&work).unwrap();
+    let git = Git { root: work.clone(), ..git() };
+    let mut folders = Vec::new();
+    // Without and with a local branch, then the changes alone.
+    for (has_branch, operation, expected) in [(false, "check out", vec!["fetch", "switch"]), (true, "check out", vec!["fetch", "switch", "merge"]), (true, "changes", vec!["fetch"])] {
+        let seen: Arc<Mutex<Vec<(PathBuf, String)>>> = Arc::default();
+        let (record, root) = (seen.clone(), work.clone());
+        let fake = Fake::new(
+            move |_, args, _| {
+                let Some(folder) = args.get(1).and_then(|value| value.strip_prefix("core.hooksPath=")) else {
+                    return match args[0] {
+                        "ls-remote" => Ok(format!("{}\trefs/pull/5/head\n", "b".repeat(40))),
+                        "show-ref" if !has_branch => Err(String::new()),
+                        "merge-base" => Ok("a".repeat(40)),
+                        _ => Ok(String::new()),
+                    };
+                };
+                let folder = PathBuf::from(folder);
+                assert!(folder.is_absolute() && folder.is_dir(), "{folder:?}");
+                assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+                assert!(!folder.canonicalize().unwrap().starts_with(root.canonicalize().unwrap()), "{folder:?}");
+                #[cfg(unix)]
+                assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&folder).unwrap().permissions()) & 0o777, 0o700);
+                #[cfg(windows)]
+                {
+                    use std::path::{Component, Prefix};
+                    // On a named drive, not the current one's, and not the verbatim form git does not take.
+                    assert!(matches!(folder.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..))), "{folder:?}");
+                    assert!(folder.starts_with(std::env::var_os("LOCALAPPDATA").unwrap()), "{folder:?}");
+                }
+                let command = ["fetch", "switch", "merge"].into_iter().find(|command| args.contains(command)).unwrap();
+                record.lock().unwrap().push((folder, command.to_owned()));
+                Ok(String::new())
+            },
+            |_, _| unreachable!(),
+        );
+        match operation {
+            "changes" => drop(changes(&fake, &session(None), &git, &PullRequest::from_graphql(&node(5, "x")).unwrap()).unwrap()),
+            _ => drop(check_out(&fake, &session(None), &git, 5).unwrap()),
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().map(|(_, command)| command.as_str()).collect::<Vec<_>>(), expected);
+        assert!(seen.iter().all(|(folder, _)| *folder == seen[0].0 && !folder.exists()), "{seen:?}");
+        for command in fake.commands.lock().unwrap().iter() {
+            let writes = ["fetch", "switch", "merge"].iter().any(|name| command.split(' ').any(|word| word == *name));
+            assert_eq!(writes, command.contains("core.hooksPath="), "{command}");
+        }
+        folders.push(seen[0].0.clone());
+    }
+    std::fs::remove_dir_all(work).unwrap();
+    folders.dedup();
+    assert_eq!(folders.len(), 3, "a new folder each time");
+}
+
+#[test]
+fn without_a_folder_for_no_hooks_nothing_runs() {
+    let work = std::env::temp_dir().join(format!("rscode-pull-requests-no-folder-{}", std::process::id()));
+    std::fs::create_dir_all(work.join("temporary")).unwrap();
+    let git = Git { root: work.clone(), ..git() };
+    for parent in [work.join("missing"), work.join("temporary"), work.clone()] {
+        let problem = NoHooks::in_folder(&parent, &git).err().expect("refused").to_string();
+        assert!(problem.starts_with("Could not turn off Git hooks, so nothing was changed: "), "{problem}");
+    }
+    assert_eq!(std::fs::read_dir(work.join("temporary")).unwrap().count(), 0);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// On a pull request's branch its hooks are in the tree, and fetching another one's changes is a ref transaction.
+#[cfg(unix)]
+#[test]
+fn opening_changes_runs_no_hook_of_the_tree() {
+    let fixture = Fixture::new("hooks-changes");
+    let ran = fixture.folder.join("ran");
+    let hook = fixture.git.root.join("hooks/reference-transaction");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\necho ran >> '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fixture.git(&["config", "core.hooksPath", "hooks"]);
+    changes(&System, &session(None), &fixture.git, &PullRequest::from_graphql(&node(5, "x")).unwrap()).unwrap();
+    assert!(!ran.exists());
 }
 
 /// git 2.54's hooks of the config; an older git knows none and passes.

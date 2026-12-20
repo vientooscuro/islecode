@@ -32,9 +32,8 @@ const READ_REMOTE: Option<Duration> = Some(Duration::from_secs(300));
 const WRITE: Option<Duration> = None;
 /// Fetches commits without naming them. A server that sends nothing for a minute ends it, as no timeout does.
 const FETCH: [&str; 11] = ["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--"];
-/// For every git call: git 2.47 and later tell each credential helper not to ask, and no hook script runs (git-config:
-/// "You can also disable all hooks entirely by setting core.hooksPath to /dev/null").
-const GIT_CONFIG: [&str; 4] = ["-c", "credential.interactive=never", "-c", "core.hooksPath=/dev/null"];
+/// For every git call: git 2.47 and later tell each credential helper not to ask.
+const GIT_CONFIG: [&str; 2] = ["-c", "credential.interactive=never"];
 
 const LIST_QUERY: &str = "query($query: String!, $first: Int!, $after: String, $owner: String!, $name: String!, $meta: Boolean!) {
   viewer @include(if: $meta) { login }
@@ -622,24 +621,75 @@ fn run_git_with(connection: &dyn Connection, git: &Git, args: &[&str], env: &[(S
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
-/// A command that changes the working tree. It runs no hook: one in the tree would be the pull request's own code.
-/// `GIT_CONFIG` turns the hook scripts off, this those of the config (`hook.<name>.command`, git 2.54).
-fn change_tree(connection: &dyn Connection, git: &Git, args: &[&str]) -> Result<(), Problem> {
-    let config = run_git(connection, git, &["config", "--null", "--name-only", "--list"], READ)?;
-    let hooks: BTreeSet<&str> = config.split('\0').filter_map(|key| Some(key.strip_prefix("hook.")?.rsplit_once('.')?.0)).collect();
-    // Through the environment: `-c` ends a name at its first `=`.
-    let mut env = vec![("GIT_CONFIG_COUNT".to_owned(), hooks.len().to_string())];
-    for (index, hook) in hooks.into_iter().enumerate() {
-        env.push((format!("GIT_CONFIG_KEY_{index}"), format!("hook.{hook}.enabled")));
-        env.push((format!("GIT_CONFIG_VALUE_{index}"), "false".to_owned()));
+/// The empty folder the git commands of one check out or fetch look for hooks in, removed with it. A hook in the tree
+/// would be the pull request's own code. git's `/dev/null` is no such place on Windows: there it can name a folder on
+/// the current drive, which another user may make.
+struct NoHooks(PathBuf);
+
+impl NoHooks {
+    fn new(git: &Git) -> Result<NoHooks, Problem> {
+        #[cfg(windows)]
+        // The profile's own folder: %TEMP% can be one that others write to.
+        let parent = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let parent = Some(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(std::env::temp_dir));
+        NoHooks::in_folder(parent.as_deref().ok_or_else(|| NoHooks::failed("there is no folder of the user's own"))?, git)
     }
-    run_git_with(connection, git, args, &env, WRITE).map(drop).map_err(|problem| match problem {
-        Problem::Other(message) => match overwritten_files(&message) {
-            files if files.is_empty() => Problem::Other(message),
-            files => Problem::Overwrites(files),
-        },
-        problem => problem,
-    })
+
+    fn in_folder(parent: &Path, git: &Git) -> Result<NoHooks, Problem> {
+        let failed = NoHooks::failed::<std::io::Error>;
+        // Links resolved, to tell where it is. The path git gets is not the `\\?\` one this gives on Windows.
+        let resolved = parent.canonicalize().map_err(failed)?;
+        // A root git cannot have is an error of the git calls to come.
+        if git.root.canonicalize().is_ok_and(|root| resolved.starts_with(root)) {
+            return Err(NoHooks::failed("the folder for temporary files is in the repository"));
+        }
+        let parent = if cfg!(windows) { std::path::absolute(parent).map_err(failed)? } else { resolved };
+        let folder = parent.join(format!("rscode-no-hooks-{:016x}{:016x}", NoHooks::random()?, NoHooks::random()?));
+        if folder.to_str().is_none() {
+            return Err(NoHooks::failed("the path of the folder for temporary files is not Unicode"));
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails when something has the name already.
+        builder.create(&folder).map_err(failed)?;
+        Ok(NoHooks(folder))
+    }
+
+    fn random() -> Result<u64, Problem> {
+        getrandom::u64().map_err(NoHooks::failed)
+    }
+
+    fn failed<T: fmt::Display>(reason: T) -> Problem {
+        Problem::Other(format!("Could not turn off Git hooks, so nothing was changed: {reason}."))
+    }
+
+    /// Runs a command that writes, without a hook: no script, and none of the config (`hook.<name>.command`, git 2.54).
+    fn run(&self, connection: &dyn Connection, git: &Git, args: &[&str]) -> Result<(), Problem> {
+        let config = run_git(connection, git, &["config", "--null", "--name-only", "--list"], READ)?;
+        let hooks: BTreeSet<&str> = config.split('\0').filter_map(|key| Some(key.strip_prefix("hook.")?.rsplit_once('.')?.0)).collect();
+        // Through the environment: `-c` ends a name at its first `=`.
+        let mut env = vec![("GIT_CONFIG_COUNT".to_owned(), hooks.len().to_string())];
+        for (index, hook) in hooks.into_iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{index}"), format!("hook.{hook}.enabled")));
+            env.push((format!("GIT_CONFIG_VALUE_{index}"), "false".to_owned()));
+        }
+        let folder = format!("core.hooksPath={}", self.0.to_str().expect("checked when it was made"));
+        run_git_with(connection, git, &[&["-c", folder.as_str()], args].concat(), &env, WRITE).map(drop).map_err(|problem| match problem {
+            Problem::Other(message) => match overwritten_files(&message) {
+                files if files.is_empty() => Problem::Other(message),
+                files => Problem::Overwrites(files),
+            },
+            problem => problem,
+        })
+    }
+}
+
+impl Drop for NoHooks {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.0);
+    }
 }
 
 /// The files git names when it refuses to overwrite what it does not track.
@@ -790,6 +840,7 @@ pub struct Changes {
 pub fn changes(connection: &dyn Connection, session: &Session, git: &Git, pull_request: &PullRequest) -> Result<Changes, Problem> {
     let repository = &session.repository;
     let number = pull_request.number;
+    let no_hooks = NoHooks::new(git)?;
     let base = match pull_request.base.clone() {
         Some(base) => base,
         None => {
@@ -804,7 +855,7 @@ pub fn changes(connection: &dyn Connection, session: &Session, git: &Git, pull_r
     // An open pull request is compared with its base branch as it is now, a finished one with the base it had.
     let open = matches!(pull_request.state, State::Open | State::Draft);
     let base = listed_commit(&listed, &base_ref).filter(|_| open).unwrap_or(&base.commit);
-    run_git(connection, git, &[&FETCH[..], &[&repository.remote, base, head]].concat(), WRITE)?;
+    no_hooks.run(connection, git, &[&FETCH[..], &[&repository.remote, base, head]].concat())?;
     let fork_point = run_git(connection, git, &["merge-base", base, head], READ)?;
     let fork_point = Some(fork_point.trim()).filter(|id| is_object_id(id)).ok_or_else(|| Problem::Other("The pull request shares no commit with its base branch.".to_owned()))?;
     let files = run_git(connection, git, &["diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", fork_point, head, "--"], READ)?;
@@ -840,21 +891,22 @@ pub fn check_out(connection: &dyn Connection, session: &Session, git: &Git, numb
     if !run_git(connection, git, &["status", "--porcelain", "--untracked-files=no"], READ)?.trim().is_empty() {
         return Err(Problem::DirtyTree);
     }
+    let no_hooks = NoHooks::new(git)?;
     let remote = &session.repository.remote;
     let head_ref = format!("refs/pull/{number}/head");
     let listed = run_git(connection, git, &["ls-remote", "--", remote, &head_ref], READ_REMOTE)?;
     let head = listed_commit(&listed, &head_ref).ok_or_else(|| Problem::Other(format!("The commits of pull request #{number} are gone.")))?;
-    run_git(connection, git, &[&FETCH[..], &[remote, head]].concat(), WRITE)?;
+    no_hooks.run(connection, git, &[&FETCH[..], &[remote, head]].concat())?;
     let branch = format!("pr/{number}");
     let local_ref = format!("refs/heads/{branch}");
     if run_git(connection, git, &["show-ref", "--verify", "--quiet", &local_ref], READ).is_ok() {
         if run_git(connection, git, &["merge-base", "--is-ancestor", &local_ref, head], READ).is_err() {
             return Err(Problem::Other(format!("The local branch {branch} has commits the pull request does not have. Rename or delete it first.")));
         }
-        change_tree(connection, git, &["switch", "--no-overwrite-ignore", "--no-guess", &branch])?;
-        change_tree(connection, git, &["merge", "--no-overwrite-ignore", "--ff-only", "--quiet", head])?;
+        no_hooks.run(connection, git, &["switch", "--no-overwrite-ignore", "--no-guess", &branch])?;
+        no_hooks.run(connection, git, &["merge", "--no-overwrite-ignore", "--ff-only", "--quiet", head])?;
     } else {
-        change_tree(connection, git, &["switch", "--no-overwrite-ignore", "--no-track", "--create", &branch, head])?;
+        no_hooks.run(connection, git, &["switch", "--no-overwrite-ignore", "--no-track", "--create", &branch, head])?;
         // As `gh pr checkout` does, so `git pull` takes the pull request's new commits.
         run_git(connection, git, &["config", &format!("branch.{branch}.remote"), remote], WRITE)?;
         run_git(connection, git, &["config", &format!("branch.{branch}.merge"), &head_ref], WRITE)?;
