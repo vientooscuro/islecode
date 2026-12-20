@@ -1,6 +1,6 @@
 use super::{
     document::{BlockEdit, Document, Kind, Link, Mark},
-    editor::Editor,
+    editor::{Editor, Structure},
 };
 use crate::input_box::{InputBox, Motion};
 use std::rc::Rc;
@@ -301,4 +301,174 @@ fn pasted_inline_code_does_not_add_a_column_for_a_literal_pipe() {
     editor.edit(&mut input, |i| i.select(4, 5));
     editor.paste(&mut input, &Document::parse("`x|y`"));
     assert_document(&editor, &input, "| A | B |\n| --- | --- |\n| `x\\|y` | d |");
+}
+
+#[test]
+fn structure_code_uses_a_longer_fence_and_unwraps_the_whole_current_block() {
+    let source = "before\r\n\r\n**let**\r\n\\`\\`\\`\r\n\r\n__after__";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(15, 8));
+    assert!(editor.structure(&mut input, Structure::CodeBlock));
+    let wrapped = "before\r\n\r\n````\r\nlet\r\n```\r\n````\r\n\r\n__after__";
+    assert_document(&editor, &input, wrapped);
+    assert_eq!(input.selection, (15, 8));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+    assert_eq!(input.selection, (15, 8));
+    editor.edit(&mut input, |i| i.undo(true));
+    assert_document(&editor, &input, wrapped);
+    editor.edit(&mut input, |i| i.select(13, 13));
+    assert!(editor.structure(&mut input, Structure::CodeBlock));
+    assert_document(&editor, &input, "before\r\n\r\nlet\r\n\\`\\`\\`\r\n\r\n__after__");
+    assert_eq!(input.selection, (13, 13));
+}
+
+#[test]
+fn structure_rule_splits_an_ordinary_paragraph_and_places_the_caret_after_the_rule() {
+    let source = "ab\n\n__after__";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(1, 1));
+    assert!(editor.structure(&mut input, Structure::Rule));
+    assert_document(&editor, &input, "a\n***\nb\n\n__after__");
+    assert_eq!(input.selection, (3, 3));
+    let doc = editor.document().unwrap();
+    assert_eq!(doc.lines[1].block.kind, Kind::Rule);
+    assert_eq!(doc.lines[doc.position(3).0].block.kind, Kind::Paragraph);
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+    assert_eq!(input.selection, (1, 1));
+}
+
+#[test]
+fn structure_clear_removes_selected_marks_and_heading_but_keeps_neighboring_style() {
+    let source = "## **Hello** _there_";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(5, 0));
+    assert!(editor.structure(&mut input, Structure::Clear));
+    assert_document(&editor, &input, "Hello _there_");
+    assert_eq!(input.selection, (5, 0));
+    assert!(!editor.structure(&mut input, Structure::Clear));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+    let (mut editor, mut input) = visual("| A | B |\n| --- | --- |\n| **c** | _d_ |");
+    editor.edit(&mut input, |i| i.select(4, 4));
+    assert!(editor.structure(&mut input, Structure::Clear));
+    assert_document(&editor, &input, "| A | B |\n| --- | --- |\n| c | _d_ |");
+}
+
+#[test]
+fn structure_table_rows_preserve_header_alignment_and_tab_destination() {
+    let source = "| A | B |\n| :--- | ---: |\n| c | d |";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(7, 6));
+    assert!(editor.document().unwrap().last_table_cell(&input.selected_range()));
+    assert!(editor.structure(&mut input, Structure::RowBelow));
+    assert_document(&editor, &input, "| A | B |\n| :--- | ---: |\n| c | d |\n|  |  |");
+    assert_eq!(input.selection, (8, 8));
+    assert!(!editor.document().unwrap().last_table_cell(&input.selected_range()));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+    assert_eq!(input.selection, (7, 6));
+    editor.edit(&mut input, |i| i.select(0, 0));
+    assert!(editor.structure(&mut input, Structure::RowAbove));
+    assert_document(&editor, &input, "|  |  |\n| :--- | ---: |\n| A | B |\n| c | d |");
+    assert!(editor.structure(&mut input, Structure::DeleteRow));
+    assert_document(&editor, &input, source);
+    assert!(editor.structure(&mut input, Structure::DeleteRow));
+    assert_document(&editor, &input, "| c | d |\n| :--- | ---: |");
+    assert!(!editor.structure(&mut input, Structure::DeleteRow));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+}
+
+#[test]
+fn structure_table_columns_keep_neighbors_and_alignment_in_one_undo_step() {
+    let source = "before\r\n\r\n| A | B |\r\n| :--- | ---: |\r\n| **α** | [β](https://example.org) |\r\n\r\n_after_";
+    let (mut editor, mut input) = visual(source);
+    for (command, caret) in [(Structure::ColumnBefore, 14), (Structure::ColumnAfter, 12)] {
+        editor.edit(&mut input, |i| i.select(caret, caret));
+        assert!(editor.structure(&mut input, command));
+        assert_document(
+            &editor,
+            &input,
+            "before\r\n\r\n| A |  | B |\r\n| :--- | --- | ---: |\r\n| **α** |  | [β](https://example.org) |\r\n\r\n_after_",
+        );
+        assert_eq!(input.selection, (15, 15));
+        editor.edit(&mut input, |i| i.undo(false));
+        assert_document(&editor, &input, source);
+        assert_eq!(input.selection, (caret, caret));
+    }
+    editor.edit(&mut input, |i| i.select(14, 14));
+    assert!(editor.structure(&mut input, Structure::DeleteColumn));
+    assert_document(&editor, &input, "before\r\n\r\n| A |\r\n| :--- |\r\n| **α** |\r\n\r\n_after_");
+    assert!(!editor.structure(&mut input, Structure::DeleteColumn));
+    assert!(editor.structure(&mut input, Structure::DeleteTable));
+    assert_document(&editor, &input, "before\r\n\r\n_after_");
+    editor.edit(&mut input, |i| i.undo(false));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+}
+
+#[test]
+fn structure_rejects_ambiguous_changes_without_consuming_undo_or_redo() {
+    let source = "| A | B |\n| --- | --- |\n| c | d |";
+    let (mut editor, mut input) = visual(source);
+    editor.edit(&mut input, |i| i.select(4, 7));
+    assert!(!editor.structure(&mut input, Structure::DeleteColumn));
+    assert!(!editor.structure(&mut input, Structure::CodeBlock));
+    assert!(!editor.structure(&mut input, Structure::Rule));
+    assert!(editor.structure(&mut input, Structure::DeleteTable));
+    assert_document(&editor, &input, "");
+    assert!(!editor.structure(&mut input, Structure::DeleteTable));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, source);
+    assert_eq!(input.selection, (4, 7));
+    editor.switch(&mut input, false);
+    assert!(!editor.structure(&mut input, Structure::DeleteTable));
+    editor.edit(&mut input, |i| i.undo(true));
+    assert_eq!(input.value, "");
+}
+
+#[test]
+fn inserted_closing_fence_widens_the_pair_without_losing_language_or_later_paragraphs() {
+    let original = "~~~rs\r\nx\r\n~~~\r\n\r\n**after**";
+    let (mut editor, mut input) = visual(original);
+    editor.edit(&mut input, |i| i.insert_separate(Some(1..1), "\n~~~\ny"));
+    assert_document(&editor, &input, "~~~~rs\r\nx\r\n~~~\r\ny\r\n~~~~\r\n\r\n**after**");
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, original);
+    let (mut editor, mut input) = visual("");
+    assert!(editor.structure(&mut input, Structure::CodeBlock));
+    for _ in 0..3 {
+        editor.edit(&mut input, |i| i.insert(None, "`"));
+    }
+    assert_document(&editor, &input, "````\n```\n````");
+}
+
+#[test]
+fn clearing_code_keeps_visible_indentation_without_reopening_as_indented_code() {
+    let (mut editor, mut input) = visual("```\n    first\n\tsecond\n```");
+    assert!(editor.structure(&mut input, Structure::Clear));
+    assert_eq!(input.value, "    first\n\tsecond");
+    let parsed = Document::parse(editor.markdown());
+    assert_eq!(parsed.text(), input.value);
+    assert!(parsed.lines.iter().all(|l| l.block.kind == Kind::Paragraph));
+}
+
+#[test]
+fn removing_a_table_reuses_the_paragraph_already_between_blocks() {
+    for (source, expected) in [
+        ("a\n\n| A |\n| --- |\n| x |\n\nb", "a\n\nb"),
+        ("a\n\n| A |\n| --- |\n| x |", "a\n"),
+        ("a\n| A |\n| --- |\n| x |\n\nb", "a\n\nb"),
+    ] {
+        let (mut editor, mut input) = visual(source);
+        let cell = input.value.find('x').unwrap();
+        editor.edit(&mut input, |i| i.select(cell, cell));
+        assert!(editor.structure(&mut input, Structure::DeleteTable));
+        assert_document(&editor, &input, expected);
+        assert_eq!(input.selection, (2, 2));
+        editor.edit(&mut input, |i| i.undo(false));
+        assert_document(&editor, &input, source);
+    }
 }
