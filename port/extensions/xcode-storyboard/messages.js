@@ -51,6 +51,7 @@ const { isVariationKey } = require('./lib/variations');
 const { SCENE_KINDS } = require('./lib/scenes');
 const isField = value => typeof value === 'string' && FIELD.test(value);
 const isSize = value => value === 'any' || value === 'compact' || value === 'regular';
+const rendering = { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && Object.hasOwn(require('./lib/devices').DEVICES, value)), landscape: optional(value => typeof value === 'boolean') };
 const SHAPES = {
 	ready: {},
 	openText: {},
@@ -81,8 +82,9 @@ const SHAPES = {
 	addSegue: { from: isId, to: isId, kind: value => ['show', 'showDetail', 'presentation', 'popover'].includes(value), identifier: optional(value => typeof value === 'string' && /^[\w .-]{1,80}$/.test(value)) },
 	gotoCode: { id: isId, member: optional(value => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_:]{0,80}$/.test(value)) },
 	validate: {},
-	render: { dark: optional(value => typeof value === 'boolean'), device: optional(value => typeof value === 'string' && /^[a-z0-9_]{1,16}$/.test(value)), landscape: optional(value => typeof value === 'boolean') },
-	updateFrames: {},
+	render: rendering,
+	updateFrames: rendering,
+	cancelRender: {},
 };
 
 /** Fields of a runtime attribute spec, rebuilt. */

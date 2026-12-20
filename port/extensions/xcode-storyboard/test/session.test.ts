@@ -239,3 +239,34 @@ test('the palette adds a sibling, a gesture to the actual view, and an independe
 	expect(posted.length).toBe(before);
 	expect(errors[0]).toContain('changed');
 });
+
+test('a late simulator answer cannot overwrite newer frames or the active device', async () => {
+	let version = 1;
+	const posted: string[] = [], responses: any[] = [], requests: any[] = [], errors: string[] = [];
+	const session = createSession({
+		getText: () => fixture, getVersion: () => version, post: (m: any) => posted.push(m.type),
+		applyEdits: async () => { posted.push('write'); return true; },
+		showError: (m: string) => errors.push(m),
+		render: (request: any) => { requests.push(request); return new Promise(resolve => responses.push(resolve)); },
+	});
+	const done = () => responses.shift()({ scenes: { 'Hsc-02-def': { png: Buffer.from('png'), size: [393, 852], frames: { 'Ttl-lb-001': { f: [1, 2, 3, 4], a: [1, 2, 3, 4] } } } } });
+	await session.onMessage({ type: 'ready' });
+	const updating = session.onMessage({ type: 'updateFrames', device: 'retina6_12', landscape: false });
+	version++;
+	session.documentChanged();
+	done();
+	await updating;
+	expect(posted).not.toContain('write');
+	expect(posted).not.toContain('rendered');
+	expect(requests[0].orientation).toBe('portrait');
+	const rendering = session.onMessage({ type: 'render', landscape: true });
+	done();
+	await rendering;
+	const rotate = session.onMessage({ type: 'updateFrames', landscape: false });
+	expect(requests).toHaveLength(3);
+	session.dispose();
+	done();
+	await rotate;
+	expect(posted).not.toContain('write');
+	expect(errors).toEqual([]);
+});

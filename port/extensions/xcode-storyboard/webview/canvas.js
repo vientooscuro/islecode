@@ -549,6 +549,8 @@
 			api.deviceTraits(`heightClass=${tablet || h > w ? 'regular' : 'compact'}-widthClass=${tablet || (w > h && h >= 414) ? 'regular' : 'compact'}`);
 		}
 		function refreshDevice() {
+			if (renderButton.disabled) api.send({ type: 'cancelRender' });
+			rendered.clear();
 			deviceTraits();
 			mode = 'approx';
 			modeSelect.value = mode;
@@ -564,7 +566,7 @@
 		const layoutStatus = h('button', { class: 'quiet layout-warning', hidden: true });
 		const modeSelect = h('select', { 'aria-label': 'Drawing', title: 'Design estimates Auto Layout. Frames shows saved coordinates. Simulator renders UIKit.', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'frames', text: 'Frames' }), h('option', { value: 'rendered', text: 'Simulator' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
-		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
+		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames', dark, device: deviceId || undefined, landscape }) });
 		const library = globalThis.StoryboardLibrary(api, root);
 		const actions = [
 			['Duplicate', id => ({ type: 'duplicate', id })],
@@ -642,7 +644,11 @@
 				}
 				markSelection();
 			},
-			rendering(message) { status.textContent = message.text ?? ''; },
+			rendering(message) {
+				renderButton.disabled = framesButton.disabled = Boolean(message.text);
+				if (message.text === 'Rendering...') rendered.clear();
+				status.textContent = message.text || `${Math.round(view.zoom * 100)}%`;
+			},
 			rendered(message) { rendered.set(message.scene, { png: message.png, frames: message.frames }); stale = false; if (mode !== 'rendered') { mode = 'rendered'; modeSelect.value = 'rendered'; } const box = boxes.get(message.scene); if (box) { box.built = false; apply(); } },
 			fit,
 			hasDevice: bgDefault,

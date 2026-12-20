@@ -210,35 +210,45 @@ function createSession(host) {
 		}
 	}
 
-	let lastRender;
+	let disposed = false;
+	let lastRender, pending;
+	const renderOptions = message => ({
+		dark: message.dark, deviceId: message.device,
+		orientation: message.landscape === undefined ? undefined : message.landscape ? 'landscape' : 'portrait',
+	});
 	async function renderScenes(options) {
 		if (!host.render) {
 			throw new Error('Rendering is not available here.');
 		}
+		const ticket = pending = {};
+		lastRender = undefined;
 		host.post({ type: 'rendering', text: 'Rendering...' });
 		const renderedVersion = version;
 		try {
 			const result = await host.render({ text: doc.text, ...options });
-			const frames = {};
+			if (disposed || ticket !== pending || renderedVersion !== host.getVersion()) return;
+			const frames = Object.create(null);
 			for (const [id, scene] of Object.entries(result.scenes)) {
 				if (scene.error) {
 					host.showError(`${id}: ${scene.error}`);
 					continue;
 				}
-				const own = {};
+				const own = Object.create(null);
 				for (const [objectId, report] of Object.entries(scene.frames ?? {})) {
-					if (doc.objects.get(objectId)?.scene?.id === id || id === 'xib') {
+					if ((doc.objects.get(objectId)?.scene?.id === id || (id === 'xib' && doc.objects.has(objectId))) && report && Array.isArray(report.a) && report.a.length === 4 && report.a.every(Number.isFinite)) {
 						own[objectId] = report;
 						frames[objectId] = report;
 					}
 				}
-				host.post({ type: 'rendered', scene: id, png: `data:image/png;base64,${scene.png.toString('base64')}`, size: scene.size, frames: Object.fromEntries(Object.entries(scene.frames ?? {}).map(([k, v]) => [k, { a: v.a }])) });
+				host.post({ type: 'rendered', scene: id, png: `data:image/png;base64,${scene.png.toString('base64')}`, size: scene.size, frames: Object.fromEntries(Object.entries(own).map(([k, v]) => [k, { a: v.a }])) });
 			}
-			lastRender = { version: renderedVersion, frames };
-			host.post({ type: 'rendering', text: '' });
-		} catch (caught) {
-			host.post({ type: 'rendering', text: '' });
-			throw caught;
+			lastRender = { version: renderedVersion, frames, options };
+			return lastRender;
+		} finally {
+			if (!disposed && ticket === pending) {
+				pending = undefined;
+				host.post({ type: 'rendering', text: '' });
+			}
 		}
 	}
 
@@ -271,6 +281,7 @@ function createSession(host) {
 	};
 
 	async function onMessage(raw) {
+		if (disposed) return;
 		const message = validate(raw);
 		if (!message) {
 			host.showError('Ignored a message the Storyboard editor does not understand.');
@@ -317,13 +328,18 @@ function createSession(host) {
 				}
 				await host.gotoCode?.(className, message.member);
 			} else if (message.type === 'render') {
-				await renderScenes({ dark: message.dark, deviceId: message.device, orientation: message.landscape ? 'landscape' : undefined });
+				await renderScenes(renderOptions(message));
+			} else if (message.type === 'cancelRender') {
+				lastRender = pending = undefined;
+				host.post({ type: 'rendering', text: '' });
 			} else if (message.type === 'updateFrames') {
-				if (!lastRender || lastRender.version !== version) {
-					await renderScenes({});
-				}
+				const options = renderOptions(message);
+				const matches = lastRender?.version === version && Object.entries(options).every(([name, value]) =>
+					(value === undefined && message.landscape === undefined) || lastRender.options[name] === value);
+				const result = matches ? lastRender : await renderScenes(options);
+				if (!result || result !== lastRender || result.version !== host.getVersion() || disposed) return;
 				const { updateFrames } = require('./lib/frames');
-				const { edits, changed } = updateFrames(doc, lastRender?.frames);
+				const { edits, changed } = updateFrames(doc, result.frames);
 				if (changed.length === 0) {
 					host.showInfo?.('The frames already match the simulator.');
 				}
@@ -339,7 +355,7 @@ function createSession(host) {
 		}
 	}
 
-	return { onMessage, documentChanged, refreshAssets: () => refreshAssets(true), dispose: () => { lastAssets = undefined; }, get doc() { return doc; } };
+	return { onMessage, documentChanged, refreshAssets: () => refreshAssets(true), dispose: () => { disposed = true; lastAssets = pending = lastRender = undefined; }, get doc() { return doc; } };
 }
 
 module.exports = { createSession };
