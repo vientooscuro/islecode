@@ -39,6 +39,32 @@ exports.create = env => ({
 	isDebuggingSimulator: udid => env.runSimulators?.has(udid.toUpperCase()) || [...(env.simulators ?? [])].some(app => app.udid.toUpperCase() === udid.toUpperCase()),
 	isSimulatorDebugSession: session => require('./debug-provider').isSimulatorDebugSession(env, session),
 	simulatorStop: session => require('./debug-provider').simulatorAttach(env, session)?.stop,
+	/** Source membership in the container selected by SweetPad. A target ID is local to one project. */
+	async targetsForFile(file, containerPath) {
+		const container = env.containers.find(item => item.path === containerPath);
+		if (!container || !require('vscode').workspace.isTrusted) return [];
+		const roots = require('./project-edit').folders().filter(root => containerPath.startsWith(root + '/'));
+		const { insideWorkspace } = require('./lib/safe');
+		if (!roots.length || !await insideWorkspace(file, roots)) return [];
+		let paths = [containerPath];
+		if (container.kind === 'workspace') {
+			const data = containerPath + '/contents.xcworkspacedata';
+			if (!await insideWorkspace(data, roots)) return [];
+			const text = await require('node:fs/promises').readFile(data, 'utf8');
+			paths = require('./lib/xcworkspace').projectsOf(text, containerPath);
+		}
+		const cache = require('./tree').projects(env);
+		const targets = [];
+		for (const path of paths) {
+			if (!await insideWorkspace(path + '/project.pbxproj', roots)) continue;
+			const { project } = await cache.get(path);
+			const item = project?.locate(file);
+			for (const target of item?.targets ?? []) {
+				if (item.kind === 'synced' ? target.member : target.phase === 'sources') targets.push(path + ':' + target.id);
+			}
+		}
+		return targets;
+	},
 	async isWorkspaceFile(file) {
 		try {
 			return await require('./lib/safe').insideWorkspace(file, require('./project-edit').folders()) && (await require('node:fs/promises').stat(file)).isFile();

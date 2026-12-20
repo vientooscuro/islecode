@@ -83,6 +83,12 @@ own_c_family() {
     exit 1
   fi
   cp "$tools/c-family-owner.js" "$tools/swift-restart.js" "$(dirname "$bundle")/"
+  if [[ $side == sourcekit ]]; then
+    # FolderContextFeature is cleared on stop and initialized for each new client.
+    patch_bundle "$folder/$name" "$name $version" swift-bsp.js \
+      "(initialize\(\)\{this\.subscriptions\.push\()(this\.client\.onRequest\($id\.WorkspaceFoldersRequest\.type,)" \
+      '\1require(`./swift-bsp.js`)(this.client),\2' "$bundle"
+  fi
 }
 
 # SweetPad finds the `sweetpad` CLI in one function, which the build server's setup and the debugger share
@@ -114,11 +120,11 @@ patch_cli_lookup() {
   mv "$bundle.tmp" "$bundle"
 }
 
-# Replaces the one match of an extended regular expression in SweetPad's bundle and copies the helper its replacement
+# Replaces the one match of an extended regular expression in a bundle and copies the helper its replacement
 # requires beside it. A bundle that does not match exactly once is refused.
-patch_sweetpad() {
-  local extension=$1 label=$2 helper=$3 expression=$4 replacement=$5 bundle=$1/out/extension.js
-  cp "$tools/$helper" "$extension/out/"
+patch_bundle() {
+  local extension=$1 label=$2 helper=$3 expression=$4 replacement=$5 bundle=$6
+  cp "$tools/$helper" "$(dirname "$bundle")/"
   if grep -qF "\`./$helper\`" "$bundle"; then
     return
   fi
@@ -129,6 +135,10 @@ patch_sweetpad() {
   fi
   LC_ALL=C sed -E "s#$expression#$replacement#" "$bundle" >"$bundle.tmp"
   mv "$bundle.tmp" "$bundle"
+}
+
+patch_sweetpad() {
+  patch_bundle "$@" "$1/out/extension.js"
 }
 
 # The build server's derived data folder: SweetPad writes it to bsp.json in one function (src/bsp), from the folder Run

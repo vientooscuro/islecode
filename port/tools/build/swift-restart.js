@@ -6,6 +6,7 @@
 const { execFile } = require('node:child_process');
 
 const COMMAND = 'swift.restartLSPServer';
+const queues = new WeakMap();
 // The client ends a server that did not stop 2 s after it gave up on it.
 const EXIT_LIMIT_MS = 10_000;
 const POLL_MS = 50;
@@ -34,14 +35,19 @@ async function exited(pids) {
 function oneAtATime(restart, { list = servers, gone = exited } = {}) {
 	let running;
 	let next;
-	const run = async args => {
-		const old = await list();
+	const run = async (args, client, folder) => {
+		const old = client ? [client.serverProcess?.pid].filter(Number.isInteger) : await list();
+		const invoke = () => {
+			if (!client) return restart(...args);
+			const folders = client.addedFolders;
+			if (folders.length === 1 && folders[0] === folder) return client.restart();
+		};
 		try {
-			return await restart(...args);
+			return await invoke();
 		} catch {
 			// The client is stopped now. Once the old server is gone too, a restart only starts a new one.
 			await gone(old);
-			return restart(...args);
+			return invoke();
 		}
 	};
 	const call = (...args) => {
@@ -54,14 +60,23 @@ function oneAtATime(restart, { list = servers, gone = exited } = {}) {
 		running = run(args).finally(() => running = undefined);
 		return running;
 	};
+	// A saved dependency only needs a refresh when no build or explicit restart is already doing it.
+	call.forClient = (client, folder) => running ??= run([], client, folder).finally(() => running = undefined);
 	return call;
 }
 
 /** `vscode.commands` whose `registerCommand` wraps the restart command. */
-const withOneRestart = (commands, options) => Object.create(commands, {
-	registerCommand: {
-		value: (id, handler, thisArg) => commands.registerCommand(id, id === COMMAND ? oneAtATime(handler.bind(thisArg), options) : handler, thisArg),
-	},
-});
+function withOneRestart(commands, options) {
+	const registerCommand = (id, handler, thisArg) => {
+		if (id !== COMMAND) return commands.registerCommand(id, handler, thisArg);
+		const queue = oneAtATime(handler.bind(thisArg), options);
+		queues.set(proxy, queue);
+		return commands.registerCommand(id, queue, thisArg);
+	};
+	const proxy = Object.create(commands, { registerCommand: { value: registerCommand } });
+	return proxy;
+}
 
-module.exports = { oneAtATime, withOneRestart };
+const restartClient = (commands, client, folder) => queues.get(commands)?.forClient(client, folder);
+
+module.exports = { oneAtATime, withOneRestart, restartClient };

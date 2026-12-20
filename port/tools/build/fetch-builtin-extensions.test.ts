@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/swift-bsp.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/build/sweetpad-index.js', 'port/tools/build/sweetpad-build.js', 'port/tools/build/sweetpad-tests.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -117,7 +117,11 @@ test("lldb-dap registers no URI handler, the rest of the statement stays, and a 
 
 test('swift-vscode and vscode-clangd take their vscode from the shared owner of C files, and a bundle with another text is refused', () => {
 	const cases = [
-		{ name: 'swiftlang.swift-vscode', file: 'dist/src/extension.js', side: 'sourcekit', rest: '', patched: '' },
+		{
+			name: 'swiftlang.swift-vscode', file: 'dist/src/extension.js', side: 'sourcekit',
+			rest: 'class F{initialize(){this.subscriptions.push(this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}',
+			patched: 'class F{initialize(){this.subscriptions.push(require(`./swift-bsp.js`)(this.client),this.client.onRequest(Vu.WorkspaceFoldersRequest.type,()=>this.folders.map(hL)))}}',
+		},
 		{
 			name: 'llvm-vs-code-extensions.vscode-clangd', file: 'out/bundle.js', side: 'clangd',
 			rest: 'async function f(t){let i=!1;if(W.workspace.getConfiguration("clangd").get("enable")&&(r=await _l.create(t.globalStoragePath,e),r&&t.subscriptions.push(r),i=g()),i){}}',
@@ -133,7 +137,7 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 			const vscode = `require("./c-family-owner.js").vscodeFor("${side}")`;
 			expect(bundle).toBe(`var a=${vscode},b=m(${vscode});${patched}`);
 			new Bun.Transpiler({ loader: 'js' }).transformSync(bundle);
-			for (const helper of ['c-family-owner.js', 'swift-restart.js']) {
+			for (const helper of ['c-family-owner.js', 'swift-restart.js', ...(side === 'sourcekit' ? ['swift-bsp.js'] : [])]) {
 				expect(readFileSync(join(known.out, name, dirname(file), helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
 			}
 		}
