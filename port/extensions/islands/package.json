@@ -61,6 +61,7 @@
 		},
 		"configurationDefaults": {
 			"workbench.colorTheme": "Islands Dark",
+			"workbench.preferredDarkColorTheme": "Islands Dark",
 			"workbench.experimental.modernUIEditorTabStyle": "pill"
 		}
 	}
