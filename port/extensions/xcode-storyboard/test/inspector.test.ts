@@ -23,6 +23,20 @@ const edit = (text: string, field: string, value: unknown, id = 'test') => {
 	return applyEdits(text, setField(doc, doc.objects.get(id), message.field, message.value));
 };
 
+test('preferred behavioral style is shared only by buttons and sliders on iOS', () => {
+	const key = 'preferredBehavioralStyle';
+	for (const kind of ['button', 'slider']) {
+		const text = fixture(`<${kind} id="test"/>`);
+		expect(value(text, key)).toBe('automatic');
+		expect(value(edit(text, key, 'pad'), key)).toBe('pad');
+		expect(() => edit(text, key, 'desktop')).toThrow();
+		const tv = edit(text, key, 'mac').replace('iOS.', 'tvOS.');
+		expect(value(tv, key)).toBeUndefined();
+		expect(() => edit(tv, key, 'pad')).toThrow(/no such property/);
+	}
+	expect(() => edit(fixture('<stepper id="test"/>'), key, 'pad')).toThrow(/no such property/);
+});
+
 test('control tooltips and pointer interaction are typed, scoped and preserve keyed strings', () => {
 	const button = fixture('<button id="test"><state key="normal" title="Open"/></button>');
 	expect(value(button, 'toolTip')).toBe('');

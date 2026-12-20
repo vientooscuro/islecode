@@ -134,6 +134,10 @@ const searchPosition = (id, label) => {
 	];
 };
 
+const behavioralStyle = choice('preferredBehavioralStyle', 'Behavioral Style', E('automatic', 'pad', 'mac'), {
+	def: 'automatic', iosOnly: true, required: true, omitDefault: true,
+	labels: { automatic: 'Automatic', pad: 'Pad Style', mac: 'Mac Style' },
+});
 const CONTROL = [
 	{ section: 'Control', fields: [
 		bool('enabled', 'Enabled'),
@@ -391,7 +395,7 @@ const CLASSES = {
 			bool('reversesTitleShadowWhenHighlighted', 'Reverse Title Shadow'),
 			bool('changesSelectionAsPrimaryAction', 'Toggles Selection on Tap'),
 			choice('role', 'Role', E('normal', 'primary', 'cancel', 'destructive'), { def: 'normal' }),
-			choice('preferredBehavioralStyle', 'Behavioral Style', E('automatic', 'pad', 'mac'), { def: 'automatic' }),
+			behavioralStyle,
 			num('titleShadowX', 'Shadow X', { under: 'titleShadowOffset', attr: 'width', def: 0 }),
 			num('titleShadowY', 'Shadow Y', { under: 'titleShadowOffset', attr: 'height', def: -1 }),
 			f('contentEdgeInsets', 'Content Insets', 'insets', { key: 'contentEdgeInsets', tag: 'inset' }),
@@ -502,6 +506,7 @@ const CLASSES = {
 			num('maxValue', 'Maximum', { def: 1 }),
 			str('minimumValueImage', 'Minimum Image'),
 			str('maximumValueImage', 'Maximum Image'),
+			behavioralStyle,
 			bool('continuous', 'Continuous'),
 			color('minimumTrackTintColor', 'Min Track Tint'),
 			color('maximumTrackTintColor', 'Max Track Tint'),

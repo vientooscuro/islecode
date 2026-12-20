@@ -707,6 +707,16 @@ test.skipIf(!hasIbtool)('ibtool preserves control interactions, search positions
 	}
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool preserves the slider value and preferred behavioral style on Catalyst controls', async () => {
+	const original = openDocument(newStoryboard());
+	const slider = addObject(original, original.initialViewController!, 'slider');
+	const text = applyEdits(original.text, slider.edits);
+	const changed = await roundTrip('storyboard', text, { [slider.id]: { preferredBehavioralStyle: 'mac', value: 0.625 } });
+	const reset = await roundTrip('storyboard', changed.text, { [slider.id]: { preferredBehavioralStyle: 'automatic' } });
+	expect(Number(attr(reset.objects.get(slider.id)!.el, 'value'))).toBe(0.625);
+	expect(attr(reset.objects.get(slider.id)!.el, 'preferredBehavioralStyle')).toBeUndefined();
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
 	const add = (kind: string) => {
