@@ -84,3 +84,44 @@ test('target picker keeps identical project names separate across folders in the
 		rmSync(other.dir, { recursive: true, force: true });
 	}
 });
+
+const ui = require('../ui');
+const toolbar = () => state.contextKeys.get('rscode.xcode.toolbar');
+
+test('toolbar follows external SweetPad choices by type and ID without exposing IDs or project paths', async () => {
+	await ui.syncBuildSelection(env, { scheme: 'GroupsApp' });
+	await ui.syncBuildSelection(env, { destination: { id: 'iossimulator-AAAA', type: 'iOSSimulator', name: 'iPad Air' } });
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsApp', destination: 'iPad Air', destinationIcon: 'ipad', simulator: true });
+	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id: 'AAAA' };
+	ui.refreshToolbar(env);
+	expect((toolbar() as any).destination).toBe('iPad Air');
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'AAAA' };
+	ui.refreshToolbar(env);
+	expect((toolbar() as any).destination).toBe('iOS Device');
+	await ui.syncBuildSelection(env, { destination: { type: 'iOSDevice', id: 'iosdevice-AAAA', name: 'Test Phone' } });
+	expect((toolbar() as any).destination).toBe('Test Phone');
+	expect(JSON.stringify(toolbar())).not.toContain('AAAA');
+	expect(JSON.stringify(toolbar())).not.toContain(work.dir);
+	delete state.config['sweetpad.build.destination'];
+	env.container = { kind: 'project', path: work.dir + '/Different.xcodeproj' };
+	ui.refreshToolbar(env);
+	expect((toolbar() as any).scheme).not.toBe('GroupsApp');
+	expect((toolbar() as any).destination).not.toBe('Test Phone');
+	env.container = undefined;
+	ui.refreshToolbar(env);
+	expect(toolbar()).toBeUndefined();
+	expect(env.destinationChanged.fire).toHaveBeenCalled();
+});
+
+test('toolbar rejects device IDs used as names and handles configured Mac variants', async () => {
+	const id = '00000000-0000-0000-0000-00000000ABCD';
+	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id };
+	await ui.syncBuildSelection(env, { destination: { type: 'iOSSimulator', id: 'iossimulator-' + id, name: id } });
+	expect((toolbar() as any).destination).toBe('iOS Simulator');
+	state.config['sweetpad.build.destination'] = { type: 'macOS', id: 'macos-test-desktop' };
+	ui.refreshToolbar(env);
+	expect((toolbar() as any).destination).toBe('My Mac');
+	state.config['sweetpad.build.destination'] = { type: 'macOS', variant: 'Mac Catalyst' };
+	ui.refreshToolbar(env);
+	expect((toolbar() as any).destination).toBe('Mac Catalyst');
+});

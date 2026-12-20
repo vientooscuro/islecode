@@ -6,6 +6,8 @@ const exec = require('./lib/exec');
 const xcodebuild = require('./lib/xcodebuild');
 const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
+const { stillCurrent } = require('./lib/picker');
+const { deviceIcon, destinationName } = require('./lib/destination-picker');
 const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
@@ -56,6 +58,71 @@ function withProgress(env, title, task) {
 }
 
 const KEY = name => `rscode.xcode.${name}`;
+
+function remembered(env, name) {
+	const state = env.context.workspaceState;
+	const container = state?.get(KEY('selectionContainer'));
+	if (!container || container === env.container?.path) return state?.get(KEY(name));
+}
+
+async function saveChoices(env, choices) {
+	const state = env.context.workspaceState;
+	const container = env.container?.path;
+	const prior = state.get(KEY('selectionContainer'));
+	if (prior && prior !== container) {
+		choices = { scheme: undefined, destination: undefined, macDestination: undefined, recent: undefined, ...choices };
+	}
+	if (prior !== container) choices.selectionContainer = container;
+	await Promise.all(Object.entries(choices).map(([key, value]) => state.update(KEY(key), value)));
+}
+
+function refreshToolbar(env) {
+	let toolbar;
+	if (env.container && vscode.workspace.isTrusted) {
+		const { scheme, destination } = currentSelection(env);
+		const saved = remembered(env, 'destination');
+		const matches = destination && selection.sameDestination(destination, saved);
+		const device = matches && !destination.name ? saved : destination;
+		const product = env.schemeProducts?.get(scheme);
+		toolbar = {
+			scheme: scheme && !/[\/\x00-\x1f]/.test(scheme) ? scheme : 'Choose Scheme',
+			schemeIcon: product?.icon ?? 'app',
+			...(product?.appIcon && { appIcon: product.appIcon }),
+			destination: destinationName(device),
+			destinationIcon: matches && saved.icon || deviceIcon(device),
+			simulator: !!device?.type.endsWith('Simulator'),
+		};
+	}
+	const key = JSON.stringify(toolbar);
+	if (Object.hasOwn(env, 'lastToolbar') && env.lastToolbar === key) return;
+	env.lastToolbar = key;
+	vscode.commands.executeCommand('setContext', KEY('toolbar'), toolbar).then(undefined, error => env.output.appendLine(error.message));
+}
+
+function selectionChanged(env) {
+	refreshToolbar(env);
+	env.destinationChanged?.fire();
+}
+
+// The bundled SweetPad stores unpinned selections in its own workspaceState.
+// Mirror its status changes without writing settings or launching any tools.
+async function syncBuildSelection(env, { scheme, destination }) {
+	if (!env.container || !vscode.workspace.isTrusted) return;
+	const current = stillCurrent(env);
+	const choices = {};
+	if (typeof scheme === 'string' && scheme && scheme !== remembered(env, 'scheme')) choices.scheme = scheme;
+	const next = selection.normalizeDestination(destination);
+	if (next) {
+		const previous = remembered(env, 'destination');
+		const same = selection.sameDestination(previous, next);
+		if (!same || next.name && next.name !== next.id && next.name !== previous.name) {
+			choices.destination = { ...next, icon: same && previous.icon || deviceIcon(next) };
+			if (!same) choices.macDestination = undefined;
+		}
+	}
+	if (Object.keys(choices).length) await saveChoices(env, choices);
+	if (current()) selectionChanged(env);
+}
 
 function settingsSelection(overrides = {}) {
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
@@ -118,7 +185,7 @@ function watchDestination(env) {
 	return vscode.workspace.onDidChangeConfiguration(event => {
 		if (!event.affectsConfiguration('sweetpad.build')) return;
 		invalidate();
-		env.destinationChanged?.fire();
+		selectionChanged(env);
 	});
 }
 
@@ -126,9 +193,8 @@ function watchDestination(env) {
 // only, until the user selects another destination in SweetPad or supplies a launch override.
 function selectedMac(env, scheme) {
 	const settings = settingsSelection();
-	const state = env.context.workspaceState;
-	const name = scheme ?? settings.scheme ?? state?.get(KEY('scheme'));
-	const stored = state?.get(KEY('macDestination'));
+	const name = scheme ?? settings.scheme ?? remembered(env, 'scheme');
+	const stored = remembered(env, 'macDestination');
 	if (stored && stored.scheme === name && matchesPrevious(stored, settings.destination)) {
 		return stored.destination;
 	}
@@ -137,10 +203,9 @@ function selectedMac(env, scheme) {
 }
 
 async function rememberMac(env, scheme, destination) {
-	const state = env.context.workspaceState;
 	const { destination: previous } = settingsSelection();
-	await state.update(KEY('macDestination'), destination && { scheme, destination, previous: previous?.id, previousType: previous?.type });
-	env.destinationChanged?.fire();
+	await saveChoices(env, { macDestination: destination && { scheme, destination, previous: previous?.id, previousType: previous?.type } });
+	selectionChanged(env);
 }
 
 async function selectDestination(env, delegate) {
@@ -166,13 +231,12 @@ async function selectDestination(env, delegate) {
 
 // Before xcodebuild -list returns, only explicit choices and workspace defaults are known.
 function currentSelection(env, container = { schemes: [], configurations: [] }, overrides) {
-	const state = env.context.workspaceState;
-	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
+	const saved = { scheme: remembered(env, 'scheme'), configuration: remembered(env, 'configuration'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
-	const chosen = selection.pick({ settings, remembered, container });
+	const chosen = selection.pick({ settings, remembered: saved, container });
 	if (overrides?.destination) return chosen;
 	const mac = selectedMac(env, chosen.scheme);
-	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered, container }) : chosen;
+	return mac ? selection.pick({ settings: { ...settings, destination: mac }, remembered: saved, container }) : chosen;
 }
 
 /**
@@ -220,4 +284,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectDestination, watchDestination, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, selectedMac, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
