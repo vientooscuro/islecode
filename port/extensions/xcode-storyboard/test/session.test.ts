@@ -362,6 +362,66 @@ test('a collection cell uses the actual content view for drag coordinates after 
 	expect(session.doc.objects.get(label).parent.id).toBe(cell);
 });
 
+test('Look Around keeps its filter while editing its menu, alternate and controller shortcut', async () => {
+	const { select, add, edit, field, text } = await paletteSession();
+	const look = await add('lookAroundViewController');
+	await edit('pointOfInterestFilter', 'inclusion');
+	await edit('addCategory', 'museum');
+	const patch = await edit('categoryMuseum', 'evCharger');
+	expect(patch.objects.find(item => item.id === look).draw.map.categories).toEqual(['evCharger']);
+	expect(field('categoryMuseum')).toBeUndefined();
+	await add('navigationItem');
+	await add('barButtonItem');
+	await add('menu');
+	const command = await add('command');
+	const property = '📍 North & West\nMuseum';
+	await edit('propertyListString', property);
+	const alternate = await add('commandAlternate');
+	await edit('actionName', 'showRoute:');
+	await edit('modifierShift', true);
+	await select(look);
+	const shortcut = await add('keyCommand');
+	await edit('modifierShift', false);
+	await select(command);
+	await edit('localizationMode', 'never');
+	const reopened = await paletteSession(text());
+	await reopened.select(look);
+	expect(reopened.field('categoryEvCharger').value).toBe('evCharger');
+	await reopened.select(shortcut);
+	expect(reopened.field('modifierShift').value).toBe(false);
+	await reopened.select(alternate);
+	expect(reopened.field('modifierShift').value).toBe(true);
+	expect(reopened.field('actionName').value).toBe('showRoute:');
+	await reopened.select(command);
+	expect(reopened.field('propertyListString').value).toBe(property);
+	expect(reopened.field('localizationMode').value).toBe('never');
+});
+
+test('reselecting an edge pan preserves its masks and action, deleting it keeps the other gesture', async () => {
+	const { select, add, edit, send, text } = await paletteSession();
+	const label = 'Ttl-lb-001';
+	await select(label);
+	const tap = await add('tapGestureRecognizer');
+	await edit('primaryButton', false);
+	await select(label);
+	const edge = await add('screenEdgePanGestureRecognizer');
+	await edit('edgeRight', true);
+	await edit('continuousScroll', true);
+	await send({ type: 'connect', kind: 'action', source: edge, controller: 'Hom-e1-vc1', name: 'handleEdge:', existing: true });
+	await select(tap);
+	await select(edge);
+	await edit('discreteScroll', true);
+	const reopened = await paletteSession(text());
+	const { connections } = await reopened.select(edge);
+	expect(connections.outgoing).toMatchObject([{ selector: 'handleEdge:', destination: 'Hom-e1-vc1' }]);
+	for (const id of ['edgeRight', 'continuousScroll', 'discreteScroll']) expect(reopened.field(id).value).toBe(true);
+	await reopened.send({ type: 'deleteObject', id: edge });
+	expect((await reopened.select(label)).connections.outgoing).toMatchObject([{ property: 'gestureRecognizers', destination: tap }]);
+	await reopened.select(tap);
+	expect(reopened.field('secondaryButton').value).toBe(true);
+	expect(reopened.text()).not.toContain(edge);
+});
+
 test('a late simulator answer cannot overwrite newer frames or the active device', async () => {
 	let version = 1;
 	const posted: string[] = [], responses: any[] = [], requests: any[] = [], errors: string[] = [];
