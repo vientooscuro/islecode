@@ -67,6 +67,7 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	const cellLabel = add(gridCell, 'label');
 	add(ids.get('visualEffectView')!, 'imageView');
 	const navItem = add(ids.get('navigationBar')!, 'navigationItem');
+	add(navItem, 'barButtonItemGroup');
 	add(navItem, 'barButtonItem');
 	add(navItem, 'barButtonItem');
 	add(ids.get('tabBar')!, 'tabBarItem');
@@ -75,7 +76,8 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	const buttonMenu = add(ids.get('button')!, 'menu');
 	const command = add(add(buttonMenu, 'menu'), 'command');
 	const alternate = add(command, 'commandAlternate');
-	expect([...ids.keys()].sort()).toEqual([...KINDS].sort());
+	// collection-layout-ibtool.test.ts covers the tvOS-only full screen cell.
+	expect([...ids.keys()].sort()).toEqual(KINDS.filter(kind => kind !== 'collectionViewFullScreenCell').sort());
 	const doc = await roundTrip('storyboard', text);
 	expect(doc.initialViewController).toBe(home);
 	for (const [tag, id] of [...ids, ...scenes]) expect(doc.objects.get(id)?.tag, tag).toBe(tag);

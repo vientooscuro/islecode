@@ -114,7 +114,8 @@ function appendItems(doc, owner, group, count) {
 			] });
 		} else if (kind === 'tableViewSection') {
 			items.push({ name: kind, attrs: [['id', id]] });
-		} else if (prefix) {
+		} else if (kind === 'tableViewCell' || prefix) {
+			// A static row also needs a content view, but has no reuse identifier.
 			items.push(cellSpec(kind, id, nextId, nextIdentifier?.(), width));
 		} else {
 			items.push(titleItem(kind, (kind === 'navigationItem' ? 'Title ' : 'Item ') + (i + 1), id));
