@@ -166,6 +166,27 @@ test.skipIf(!hasIbtool)('ibtool reopens table and navigation custom views in a X
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool preserves editable collection backgrounds and embedded controls', async () => {
+	const fixture = slotFixture('Main.storyboard');
+	const { add, slot } = fixture;
+	const collection = add('Hvw-01-abc', 'collectionView');
+	const background = slot(collection, 'backgroundView', 'visualEffectView');
+	const title = slot('Nvi-01-wxy', 'titleView', 'segmentedControl');
+	const search = slot('Tbl-01-jkl', 'tableHeaderView', 'searchBar');
+	const bar = add('Nvi-01-wxy', 'barButtonItem');
+	const toggle = slot(bar, 'customView', 'switch');
+	const doc = await roundTrip('storyboard', fixture.text, {
+		[background]: { userLabel: 'Material' }, [title]: { segment0Title: 'One', segment1Title: 'Two' },
+		[search]: { placeholder: 'Filter Results' }, [toggle]: { on: false },
+	});
+	expect(doc.objects.get(background).parent.id).toBe(collection);
+	expect(attr(doc.objects.get(background).el, 'key')).toBe('backgroundView');
+	const xib = slotFixture('Cell.xib');
+	const grid = xib.add('Xvw-01-abc', 'collectionView');
+	const image = xib.slot(grid, 'backgroundView', 'imageView');
+	await roundTrip('xib', xib.text, { [image]: { image: 'Backdrop' } });
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {

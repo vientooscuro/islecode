@@ -118,6 +118,28 @@ test('an occupied identifier or user label does not redirect a supplementary vie
 	expect(field(text, item.id, 'reuseIdentifier')?.value).toBe('Header');
 });
 
+test('collection backgrounds work independently of flow layout and custom controls retain an intrinsic height', () => {
+	const add = addObject(openDocument(story), root, 'collectionView');
+	let text = applyEdits(story, add.edits);
+	const owner = openDocument(text).objects.get(add.id);
+	const size = frameOf(owner.el);
+	text = edit(text, add.id, 'backgroundView', 'visualEffectView');
+	const background = child(text, add.id, 'backgroundView');
+	expect(background.tag).toBe('visualEffectView');
+	expect(frameOf(background.el)).toMatchObject({ width: size.width, height: size.height });
+	expect(frameOf(background.children[0].el)).toMatchObject({ width: size.width, height: size.height });
+	expect(field(text, add.id, 'backgroundView')).toBeUndefined();
+	expect(field(text, add.id, 'sectionHeaderView')).toBeDefined();
+	expect(() => edit(story, table, 'backgroundView', 'imageView')).toThrow();
+	expect(() => edit(story, table, 'tableHeaderView', 'containerView')).toThrow();
+	text = edit(text, nav, 'titleView', 'segmentedControl');
+	const segments = child(text, nav, 'titleView');
+	expect(frameOf(segments.el).height).toBe(32);
+	expect(field(text, segments.id, 'segmentCount')?.value).toBe(2);
+	text = edit(text, table, 'tableHeaderView', 'searchBar');
+	expect(frameOf(child(text, table, 'tableHeaderView').el).height).toBe(56);
+});
+
 test('horizontal flow layout derives a missing width and rejects malformed or custom layouts', () => {
 	const grid = (layout: string) => `<document type="UIKit.Storyboard.XIB" targetRuntime="iOS.CocoaTouch"><scenes><scene><objects>
 		<viewController id="vc"><collectionView key="view" id="grid"><rect key="frame" width="300" height="240"/>${layout}</collectionView></viewController>

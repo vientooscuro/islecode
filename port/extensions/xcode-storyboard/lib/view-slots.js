@@ -4,14 +4,15 @@
 const xml = require('./xml');
 const { ibNumber, rectAttrs } = require('./format');
 const { frameOf } = require('./model');
-const { make } = require('./library');
+const { make, SIZES } = require('./library');
 const { idFactory, insertSpec } = require('./scenes');
 const { prototypeHost } = require('./table');
 const { attr, elements } = xml;
-const TYPES = ['view', 'label', 'imageView', 'button', 'stackView'];
+const STRETCH = ['view', 'label', 'imageView', 'button', 'stackView', 'visualEffectView'];
+const TYPES = [...STRETCH, 'segmentedControl', 'textField', 'searchBar', 'switch', 'slider', 'stepper', 'activityIndicatorView', 'progressView', 'pageControl'];
 const SLOTS = {
 	tableView: { tableHeaderView: 'Header View', tableFooterView: 'Footer View' },
-	collectionView: { sectionHeaderView: 'Section Header', sectionFooterView: 'Section Footer' },
+	collectionView: { sectionHeaderView: 'Section Header', sectionFooterView: 'Section Footer', backgroundView: 'Background View' },
 	navigationItem: { titleView: 'Title View' },
 	barButtonItem: { customView: 'Custom View' },
 };
@@ -49,9 +50,10 @@ function viewSlotSection(doc, entry) {
 	const collection = entry.tag === 'collectionView';
 	for (const [id, label] of Object.entries(SLOTS[entry.tag])) {
 		if (!available(entry.el, id)) continue;
-		const viewSlot = collection ? supplementarySlot(doc, entry, id) : true;
+		const supplementary = collection && id !== 'backgroundView';
+		const viewSlot = supplementary ? supplementarySlot(doc, entry, id) : true;
 		if (!viewSlot) continue;
-		const values = collection ? ['none', 'collectionReusableView'] : ['none', ...TYPES];
+		const values = supplementary ? ['none', 'collectionReusableView'] : ['none', ...(id === 'backgroundView' ? STRETCH : TYPES)];
 		fields.push({ id, label, type: 'enum', values, def: 'none', viewSlot });
 	}
 	if (fields.length) return { section: collection ? 'Supplementary Views' : 'Custom Views', fields };
@@ -81,13 +83,21 @@ function supplementaryView(doc, owner, slot, id, edits) {
 }
 
 const rect = (width, height) => ({ name: 'rect', attrs: [['key', 'frame'], ...rectAttrs({ x: 0, y: 0, width, height })] });
-const mask = () => ({ name: 'autoresizingMask', attrs: [['key', 'autoresizingMask'], ['widthSizable', 'YES'], ['flexibleMaxY', 'YES']] });
+const mask = (fixed = false, background = false) => ({
+	name: 'autoresizingMask', attrs: [['key', 'autoresizingMask'], [fixed ? 'flexibleMaxX' : 'widthSizable', 'YES'], [background ? 'heightSizable' : 'flexibleMaxY', 'YES']],
+});
 
 function customView(owner, key, kind, id, nextId) {
 	const spec = make(kind, id, { x: 0, y: 0 }, nextId);
-	const width = key === 'titleView' ? 160 : key === 'customView' ? 92 : frameOf(owner.el)?.width || 320;
+	const frame = frameOf(owner.el);
+	const [naturalWidth, naturalHeight] = SIZES[kind];
+	const fixed = ['switch', 'stepper', 'activityIndicatorView'].includes(kind);
+	const width = fixed ? naturalWidth : key === 'titleView' ? 160 : key === 'customView' ? 92 : frame?.width || 320;
+	const height = !STRETCH.includes(kind) ? naturalHeight : key === 'backgroundView' ? frame?.height || 240 : owner.tag === 'tableView' ? 44 : 36;
 	spec.attrs = spec.attrs.filter(([name]) => !['fixedFrame', 'translatesAutoresizingMaskIntoConstraints'].includes(name));
-	spec.kids = [rect(width, owner.tag === 'tableView' ? 44 : 36), mask(), ...spec.kids.filter(kid => !['rect', 'autoresizingMask'].includes(kid.name))];
+	const others = spec.kids.filter(kid => !['rect', 'autoresizingMask'].includes(kid.name));
+	if (kind === 'visualEffectView') others.find(kid => kid.name === 'view').kids = [rect(width, height)];
+	spec.kids = [rect(width, height), mask(fixed, key === 'backgroundView'), ...others];
 	return spec;
 }
 
