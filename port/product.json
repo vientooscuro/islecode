@@ -448,14 +448,13 @@
 		},
 		{
 			"name": "llvm-vs-code-extensions.lldb-dap",
-			"version": "0.4.1",
-			"sha256": "8ddacbe5f5f82176ea63019b2121e52f27ff3c31ff7f734f9aa653c9e07cf071",
+			"version": "0.7.20261219",
+			"sha256": "c48e0506d9ddf9accc9f5a2eb3981530f8962a67b89d4fc283df9223ee153548",
 			"platforms": [
 				"darwin"
 			],
 			"activationEvents": [
-				"onDebugResolve:lldb-dap",
-				"onUri"
+				"onDebugResolve:lldb-dap"
 			]
 		},
 		{

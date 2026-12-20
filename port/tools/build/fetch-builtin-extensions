@@ -30,6 +30,24 @@ strip_endpoint() {
   fi
 }
 
+# Removes lldb-dap's URI handler: a link to /start starts a debug session from the configuration in the link, whose
+# `debugAdapterExecutable` and `initCommands` run any command (port/notes.md). Any handler left fails the fetch. The
+# package also holds a VSIX of itself, with the handler.
+remove_uri_handler() {
+  local bundle=$1 id='[A-Za-z_$][A-Za-z0-9_$]*' found=false
+  if LC_ALL=C grep -q registerUriHandler "$bundle"; then
+    found=true
+    LC_ALL=C sed -E "s#,$id\.window\.registerUriHandler\(new $id\)##" "$bundle" >"$bundle.tmp"
+    mv "$bundle.tmp" "$bundle"
+  fi
+  if [[ $downloaded == true && $found == false ]] || LC_ALL=C grep -q registerUriHandler "$bundle"; then
+    echo "$name $version: the URI handler's registration in $bundle has another text" >&2
+    rm -rf "${folder:?}/$name"
+    exit 1
+  fi
+  rm -f "$(dirname "$bundle")/lldb-dap.vsix"
+}
+
 cd "$VSCODE_SRC"
 # jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
 jq -r --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[]
@@ -68,6 +86,7 @@ jq -r --arg platform "${target%%-*}" '(.builtInExtensions // []) + (.portBuiltIn
     # js-debug bundles the experimentation client (vscode-tas-client), which the host cannot serve as an inert module. It
     # stays off while `env.isTelemetryEnabled` is false.
     ms-vscode.js-debug) strip_endpoint "$folder/$name/src/extension.js" 'https://default\.exp-tas\.com/vscode/ab' ;;
+    llvm-vs-code-extensions.lldb-dap) remove_uri_handler "$folder/$name/out/extension.js" ;;
     # SweetPad reports errors to Sentry when `sweetpad.system.enableSentry` is on; without an address its client sends nothing.
     sweetpad.sweetpad) strip_endpoint "$folder/$name/out/extension.js" 'https://[0-9a-f]+@o[0-9]+\.ingest\.us\.sentry\.io/[0-9]+' ;;
   esac

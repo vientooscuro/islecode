@@ -68,3 +68,28 @@ test("SweetPad's error reporting endpoint is removed, and a bundle without it is
 	}
 	moved.remove();
 });
+
+test("lldb-dap registers no URI handler, the rest of the statement stays, and a bundle with another text is refused", () => {
+	const extension = { name: 'llvm-vs-code-extensions.lldb-dap', version: '1.0.0' };
+	const bundle = (handler: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/lldb-dap.vsix': 'the stock extension', 'out/extension.js': `class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g),${handler}),t(e)}}` });
+	const known = checkout([extension], bundle('v.window.registerUriHandler(new $e)'));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+		const patched = readFileSync(join(known.out, extension.name, 'out/extension.js'), 'utf8');
+		expect(patched).toBe('class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g)),t(e)}}');
+		// Parses without running.
+		new Bun.Transpiler({ loader: 'js' }).transformSync(patched);
+	}
+	// The package holds its own stock copy, with the handler.
+	expect(existsSync(join(known.out, extension.name, 'out/lldb-dap.vsix'))).toBe(false);
+	known.remove();
+
+	for (const handler of ['v.window.registerUriHandler(makeHandler())', 'v.window.registerUriHandler(new a),w.registerUriHandler(b)', 'nothing()']) {
+		const moved = checkout([extension], bundle(handler));
+		for (const _ of [1, 2]) {
+			expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+			expect(existsSync(join(moved.out, extension.name))).toBe(false);
+		}
+		moved.remove();
+	}
+}, 60_000); // Eight runs of the script, over the default 5 s on a loaded machine.
