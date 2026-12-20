@@ -7,8 +7,9 @@ const { parseIssue } = require('./archive');
 const { LOCKED } = require('./build-lock');
 const { absolutePath, projectPath } = require('./safe');
 
-const MAX_STEPS = 2000;
 const MAX_ISSUES = 500;
+const LIMITS = { step: 2000, error: MAX_ISSUES, warning: MAX_ISSUES };
+const ARCHIVE_LIMIT = LIMITS.step + LIMITS.error + LIMITS.warning;
 const PRIVATE = /(?:authorization|bearer|password|passwd|passphrase|credential|cookie|(?:private|api|access)[ _-]?key|authenticationkey|(?:token|secret|udid)\b\s*[:= ]\s*\S|(?:https?|ssh|git|file):\/\/|[\w.+-]+@[\w.-]+|(?:^|\s)[\w-]+\s*=\s*\S|(?:^|\s)--?[a-z][\w-]*\s+\S|[a-z0-9+_-]{32,})/i;
 const TARGET = / \(in target '([^']+)' from project '([^']+)'\)$/;
 const DEVICE = /\b(?:[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})|[0-9a-f]{40})\b/gi;
@@ -36,8 +37,9 @@ function location(source) {
 	return source ? `${text(path.basename(source.relative), 100)}:${source.line}:${source.column}` : '';
 }
 
-function issueKey({ severity, message, source, project, target }) {
-	return JSON.stringify([severity, message, ...(source ? [source.root, source.relative, source.line, source.column] : [project, target])]);
+function issueKey({ severity, message, source, project, target }, byTarget = false) {
+	const coordinates = source ? [source.root, source.relative, source.line, source.column] : [];
+	return JSON.stringify([severity, message, ...coordinates, ...(!source || byTarget ? [project, target] : [])]);
 }
 
 const STEPS = new Map(Object.entries({
@@ -102,9 +104,9 @@ function diagnostic(line, cwd) {
 	if (LOCKED.test(line)) return { severity: 'error', message: 'The Build Database Is Locked' };
 	const issue = parseIssue(line);
 	if (issue) return issue;
-	const match = /^(?:(.+?):(\d+)(?::(\d+))?:\s*|(?:xcodebuild|ld|clang|swiftc|[^:]+\.xcodeproj):\s*)?(?:fatal )?(error|warning):\s*(.+)$/.exec(line);
+	const match = /^(?:(.+?):(\d+)(?::(\d+))?:\s*|(?:(?:---\s+)?xcodebuild|ld|clang|swiftc|swift-frontend|ibtool|actool|[^:]+\.(?:xcodeproj|xcassets|xcworkspace|storyboard|xib|xcstrings)):\s*)?(?:fatal )?(error|warning):\s*(.+)$/i.exec(line);
 	if (match) {
-		return { severity: match[4], message: match[5], file: projectPath(match[1], cwd), line: Number(match[2]), column: Number(match[3] ?? 1) };
+		return { severity: match[4].toLowerCase(), message: match[5], file: projectPath(match[1], cwd), line: Number(match[2]), column: Number(match[3] ?? 1) };
 	}
 }
 
@@ -112,23 +114,25 @@ function createLog({ roots, cwd, project }) {
 	const rows = [], groups = [], issues = new Map(), sources = new Map();
 	const log = { rows, groups, issues, sources, append, diagnostic: addIssue, retry, truncated: false };
 	const ids = new Map();
-	let current, attempts = 1, issueCount = 0;
+	let current, attempts = 1, nextId = 0, firstRow = 0, firstGroup = 0;
+	let remaining = { ...LIMITS };
 	function add(entry, group = current) {
-		if (entry.severity ? issueCount >= MAX_ISSUES : rows.length - issueCount >= MAX_STEPS) {
+		const kind = entry.severity ?? 'step';
+		if (!remaining[kind]) {
 			log.truncated = true;
 			return;
 		}
-		const key = JSON.stringify([attempts, group?.project, group?.target]);
+		remaining[kind]--;
+		const key = JSON.stringify([group?.project, group?.target]);
 		if (!ids.has(key)) {
 			ids.set(key, groups.length);
 			groups.push({ project: group?.project ?? project, target: group?.target, attempt: attempts });
 		}
-		const row = { id: rows.length + 1, group: ids.get(key), ...entry };
+		const row = { id: ++nextId, group: ids.get(key), ...entry };
 		rows.push(row);
-		if (entry.severity) issueCount++;
 		return row;
 	}
-	function addIssue(issue) {
+	function addIssue(issue, test) {
 		if (!['error', 'warning'].includes(issue?.severity)) return;
 		if (typeof issue.message !== 'string') return;
 		const suffix = TARGET.exec(issue.message);
@@ -138,9 +142,9 @@ function createLog({ roots, cwd, project }) {
 		const target = text(issue.target ?? suffix?.[1], 96);
 		const group = target ? { project: text(issue.project ?? suffix?.[2], 96) || project, target } : current;
 		const value = { project, ...group, severity: issue.severity, message, source };
-		const key = issueKey(value);
+		const key = issueKey(value, true);
 		if (issues.has(key)) return;
-		const row = add({ text: message, location: location(source), severity: issue.severity }, group);
+		const row = add({ ...test, text: message, location: location(source), severity: issue.severity }, group);
 		if (row) {
 			if (source) sources.set(row.id, source);
 			issues.set(key, { ...value, id: row.id });
@@ -155,6 +159,7 @@ function createLog({ roots, cwd, project }) {
 		const target = heading ?? suffix;
 		if (target) current = { target: text(target[1], 96), project: text(target[2], 96) };
 		if (heading) return add({ text: 'Build Target' });
+		if (!target && /^(?:---\s+)?xcodebuild:/i.test(line)) current = undefined;
 		const body = suffix ? line.slice(0, suffix.index) : line;
 		const issue = diagnostic(body, cwd);
 		if (issue) return addIssue(issue);
@@ -162,9 +167,22 @@ function createLog({ roots, cwd, project }) {
 		const event = step(pretty?.[2] ?? body);
 		if (!event) return;
 		if (pretty) current = { project, target: text(pretty[1], 96) };
+		if (event.status === 'failed') return addIssue({ severity: 'error', message: event.text + ' failed' }, event);
 		return add(event);
 	}
 	function retry() {
+		// Retire whole old attempts when the archive fills. Keep the last attempt,
+		// and never reuse row IDs for commands queued by the previous snapshot.
+		if (rows.length > ARCHIVE_LIMIT) {
+			for (const row of rows.splice(0, firstRow)) sources.delete(row.id);
+			groups.splice(0, firstGroup);
+			for (const row of rows) row.group -= firstGroup;
+			log.truncated = true;
+		}
+		firstRow = rows.length;
+		firstGroup = groups.length;
+		remaining = { ...LIMITS };
+		ids.clear();
 		issues.clear();
 		current = undefined;
 		attempts++;
@@ -173,4 +191,4 @@ function createLog({ roots, cwd, project }) {
 	return log;
 }
 
-module.exports = { createLog, issueKey, location, sourceAt, text };
+module.exports = { createLog, issueKey, location, sourceAt, text, MAX_ISSUES };

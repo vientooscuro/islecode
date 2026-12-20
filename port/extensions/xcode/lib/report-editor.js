@@ -107,7 +107,7 @@ function createEditor(env, entries, workspace, openSource) {
 			}
 		}
 		if (count === 3 && message.type === 'source' && entry.log.sources.has(message.row)) {
-			return openSource(entry.log.sources.get(message.row));
+			return openSource(entry.log.sources.get(message.row), () => panel === owner && selected === entry && entries.includes(entry));
 		}
 		if (count === 2 && message.type === 'export' && !exporting) {
 			exporting = true;

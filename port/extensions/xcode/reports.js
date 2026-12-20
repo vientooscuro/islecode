@@ -10,7 +10,7 @@ const COUNTS = 'rscode.xcode.issueCounts';
 const ICONS = { running: 'sync~spin', succeeded: 'pass-filled', failed: 'error', cancelled: 'circle-slash', delegated: 'link-external' };
 const FILTERS = [
 	{ label: 'All Issues' }, { label: 'Errors Only', severity: 'error' }, { label: 'Warnings Only', severity: 'warning' },
-	{ label: 'Build Issues', editor: false }, { label: 'Editor Issues', editor: true },
+	{ label: 'Build Issues', owner: 'build' }, { label: 'Editor Issues', owner: 'editor' },
 ];
 const local = () => vscode.workspace.isTrusted && !vscode.env?.remoteName;
 
@@ -69,7 +69,7 @@ function issueNodes(issues, filter, running) {
 	if (filter !== FILTERS[0]) nodes.push(filterButton(filter.label));
 	const groups = new Map();
 	for (const [id, issue] of issues) {
-		if (filter.severity && issue.severity !== filter.severity || filter.editor !== undefined && !!issue.editor !== filter.editor) continue;
+		if (filter.severity && issue.severity !== filter.severity || filter.owner && !issue[filter.owner]) continue;
 		const key = JSON.stringify([issue.project, issue.target]);
 		if (!groups.has(key)) groups.set(key, { issue, errors: 0, warnings: 0, children: [] });
 		const group = groups.get(key);
@@ -97,7 +97,7 @@ function register(env) {
 	let scope, counts, timer, dirtyDiagnostics, dirtyIssues, disposed;
 	let editorIssues = new Map(), issueIds = new Map(), nextId = 0;
 	let filter = FILTERS[0];
-	const byId = new Map();
+	const byId = new Map(), staleSweetPad = new Set();
 	const workspace = () => !disposed && local() ? scope : undefined;
 	const history = createHistory({
 		workspace, changed,
@@ -120,7 +120,7 @@ function register(env) {
 		const latest = new Map();
 		let errors = 0;
 		byId.clear();
-		for (const [key, issue] of merge(active?.log.issues, editorIssues)) {
+		for (const [key, issue] of merge(active?.log.issues, editorIssues, staleSweetPad)) {
 			const id = issueIds.get(key) ?? ++nextId;
 			latest.set(key, id);
 			byId.set(id, issue);
@@ -132,14 +132,19 @@ function register(env) {
 		publisher.publish(active, scope?.roots);
 	}
 
-	function flush() {
+	function flush(resetReport = false) {
 		clearTimeout(timer);
 		timer = undefined;
 		if (disposed) return;
-		if (dirtyDiagnostics) editorIssues = diagnostics(workspace());
+		if (dirtyDiagnostics) {
+			editorIssues = diagnostics(workspace());
+			for (const key of staleSweetPad) {
+				if (!editorIssues.get(key)?.sweetpad) staleSweetPad.delete(key);
+			}
+		}
 		if (dirtyIssues || dirtyDiagnostics) updateIssues();
 		dirtyIssues = dirtyDiagnostics = false;
-		editor.update();
+		editor.update(resetReport);
 	}
 
 	function schedule() {
@@ -154,13 +159,16 @@ function register(env) {
 		}
 		if (entry === entries[0]) {
 			if (event !== 'finished') {
+				for (const [key, issue] of editorIssues) {
+					if (issue.sweetpad) staleSweetPad.add(key);
+				}
 				publisher.reset();
 				issueIds.clear();
 			}
 			dirtyIssues = true;
 		}
 		reportsView.replace(reportNodes(entries));
-		flush();
+		flush(event === 'retry' && editor.selected === entry);
 	}
 
 	function refresh() {
@@ -172,19 +180,21 @@ function register(env) {
 			history.clear();
 			issueIds.clear();
 			publisher.reset();
+			staleSweetPad.clear();
 			filter = FILTERS[0];
+			scope = roots.length ? { roots } : undefined;
 		}
-		scope = roots.length ? { roots, container: env.container, containers: env.containers } : undefined;
+		if (scope) Object.assign(scope, { container: env.container, containers: env.containers });
 		reportsView.replace(reportNodes(entries));
 		dirtyDiagnostics = true;
 		flush();
 	}
 
-	async function openSource(source) {
+	async function openSource(source, current) {
 		const active = workspace();
 		if (!active) return;
 		const uri = await checkedFile(source, active.roots);
-		if (workspace() !== active) return;
+		if (workspace() !== active || !current()) return;
 		try {
 			if (uri) return await vscode.window.showTextDocument(uri, { selection: range(source) });
 		} catch {
@@ -218,7 +228,7 @@ function register(env) {
 		}),
 		registerCommand('openIssue', id => {
 			const issue = byId.get(id);
-			if (issue) return issue.source ? openSource(issue.source) : editor.open(entries[0], issue.id);
+			if (issue) return issue.source ? openSource(issue.source, () => byId.has(id)) : editor.open(entries[0], issue.id);
 		}),
 		registerCommand('filterIssues', chooseFilter),
 		{ dispose() {

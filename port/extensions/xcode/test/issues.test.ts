@@ -130,3 +130,48 @@ test('a late issue from an older run cannot replace a new build or restore clear
 	expect(roots()[0].item.label).toBe('No Issues');
 	expect(roots()[1].item.command.command).toBe('rscode.xcode.build');
 });
+
+test('the navigator checks a pending click against the current build without discarding an ordinary refresh', async () => {
+	disposables = register(env);
+	const first = env.reports.start({ action: 'build' });
+	first.line(`${source}:1:1: error: previous`);
+	first.finish({ code: 1 });
+	const pending = click(children(roots()[0])[0].item);
+	const second = env.reports.start({ action: 'build' });
+	await pending;
+	expect(state.opened).toEqual([]);
+	second.line(`${source}:1:4: error: current`);
+	second.finish({ code: 1 });
+	const fresh = click(children(roots()[0])[0].item);
+	env.refreshReports();
+	await fresh;
+	expect(state.opened).toEqual([source]);
+	expect(state.messages).toHaveLength(0);
+});
+
+test('a shared source has one issue per target and a single editor marker in either filter', async () => {
+	diagnostics = [[vscode.Uri.file(source), [marker('missing', 0, 0)]]];
+	const posted = Promise.withResolvers<any>();
+	replace(vscode.languages, 'createDiagnosticCollection', () => ({ set: (_: any, list: any) => posted.resolve(list), clear() {} }));
+	disposables = register(env);
+	const run = env.reports.start({ action: 'build' });
+	for (const target of ['Kit', 'Kit', 'UI']) run.line(`${source}:1:3: error: missing (in target '${target}' from project 'App')`);
+	run.finish({ code: 1 });
+	expect(roots().map((item: any) => item.item.label)).toEqual(['App › Kit', 'App › UI']);
+	expect(await posted.promise).toHaveLength(1);
+	for (const [label, size] of [['Editor Issues', 1], ['Build Issues', 2]]) {
+		state.pick = (items: any[]) => items.find(i => i.label === label);
+		await state.registered.get('rscode.xcode.filterIssues')!();
+		expect(roots().flatMap((item: any) => children(item))).toHaveLength(size);
+	}
+});
+
+test('an empty report excludes stale SweetPad markers but retains incoming editor diagnostics', () => {
+	diagnostics = [[vscode.Uri.file(source), [marker('stale', 0, 0, 'sweetpad')]]];
+	disposables = register(env);
+	env.reports.start({ action: 'run' }).finish({ code: 1 });
+	diagnostics[0][1].push(marker('new warning', 1, 0, 'SweetPad'));
+	env.refreshReports();
+	expect(counts()).toEqual({ errors: 0, warnings: 1 });
+	expect(children(roots()[0])[0].item.label).toBe('new warning');
+});

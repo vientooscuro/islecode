@@ -122,3 +122,39 @@ test('history is bounded and long builds reserve room for trailing compiler erro
 	expect(log.rows.length).toBeLessThan(3000);
 	expect(log.rows.at(-1)).toMatchObject({ severity: 'error', text: 'final error' });
 });
+
+test('tool, asset catalog and destination diagnostics survive the xcodebuild prefixes', () => {
+	const log = createLog({ roots: ['/w'], cwd: '/w', project: 'Demo' });
+	log.append('swift-frontend: error: failed to build module');
+	log.append("/w/Assets.xcassets: error: missing app icon (in target 'App' from project 'App')");
+	log.append('--- xcodebuild: WARNING: Using the first of multiple matching destinations:');
+	expect([...log.issues.values()]).toMatchObject([
+		{ severity: 'error', message: 'failed to build module' },
+		{ severity: 'error', message: 'missing app icon', project: 'App', target: 'App' },
+		{ severity: 'warning', message: 'Using the first of multiple matching destinations:' },
+	]);
+	expect(JSON.stringify(log.rows)).not.toContain('/w/');
+});
+
+test('a warning flood cannot hide the final error or exhaust the next attempt', () => {
+	const log = createLog({ roots: ['/w'], cwd: '/w', project: 'Demo' });
+	for (let attempt = 1; attempt <= 8; attempt++) {
+		if (attempt > 1) log.retry();
+		for (let i = 0; i < 510; i++) log.append(`warning: warning number ${i}`);
+		log.append(`/w/A.swift:2:3: error: failure ${attempt}`);
+		expect(log.rows.at(-1).severity).toBe('error');
+		expect(log.issues.size).toBe(501);
+		expect(log.sources.get(log.rows.at(-1).id)?.line).toBe(2);
+	}
+	expect(log.rows.length).toBeLessThan(8 * 500);
+	expect(log.rows.every((row: any) => log.groups[row.group])).toBe(true);
+	expect(log.rows.some((row: any) => row.text === 'failure 7')).toBe(true);
+	expect(log.truncated).toBe(true);
+});
+
+test('a failed XCTest case contributes one timed error to the report and the navigator', () => {
+	const log = createLog({ roots: ['/w'], cwd: '/w', project: 'Demo' });
+	log.append("Test Case '-[KitTests testA]' failed (0.01 seconds)");
+	expect(log.rows).toMatchObject([{ severity: 'error', status: 'failed', seconds: .01 }]);
+	expect([...log.issues.values()]).toMatchObject([{ severity: 'error', message: expect.stringContaining('testA') }]);
+});

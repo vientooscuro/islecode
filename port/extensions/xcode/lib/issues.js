@@ -5,13 +5,14 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const vscode = require('vscode');
 const { insideWorkspace } = require('./safe');
-const { issueKey, sourceAt, text } = require('./report-log');
+const { issueKey, sourceAt, text, MAX_ISSUES } = require('./report-log');
 const { projectName } = require('./report-history');
 
 const OWNER = 'Xcode Build';
 
 function diagnostics(scope) {
 	const issues = new Map();
+	const remaining = { error: MAX_ISSUES, warning: MAX_ISSUES };
 	if (!scope || typeof vscode.languages?.getDiagnostics !== 'function') return issues;
 	const containers = scope.containers.map(container => ({ project: projectName(container), directory: path.dirname(container.path) + '/' }))
 		.sort((a, b) => b.directory.length - a.directory.length);
@@ -30,18 +31,29 @@ function diagnostics(scope) {
 			};
 			if (!issue.message) continue;
 			const key = issueKey(issue);
-			if (!issue.sweetpad || !issues.has(key)) issues.set(key, issue);
-			if (issues.size === 500) return issues;
+			if (!issues.has(key)) {
+				if (!remaining[issue.severity]) continue;
+				remaining[issue.severity]--;
+			} else if (issue.sweetpad) continue;
+			issues.set(key, issue);
+			if (!remaining.error && !remaining.warning) return issues;
 		}
 	}
 	return issues;
 }
 
-function merge(build, editor) {
-	const all = new Map(build);
-	for (const [key, issue] of editor) {
-		if (!all.has(key) && !(build && issue.sweetpad)) all.set(key, issue);
+function merge(build, editor, staleSweetPad = []) {
+	const all = new Map();
+	const unmatched = new Map(editor);
+	for (const key of staleSweetPad) {
+		if (unmatched.get(key)?.sweetpad) unmatched.delete(key);
 	}
+	// A shared file belongs to each target. Its one editor marker still has to
+	// appear under the Editor Issues filter when the build reported it too.
+	for (const [key, issue] of build ?? []) {
+		all.set(key, { ...issue, build: true, editor: unmatched.delete(issueKey(issue)) });
+	}
+	for (const [key, issue] of unmatched) all.set(key, issue);
 	return [...all.entries()].sort(([, a], [, b]) => a.severity.localeCompare(b.severity)
 		|| a.project.localeCompare(b.project)
 		|| (a.source?.relative ?? '').localeCompare(b.source?.relative ?? '')
@@ -93,12 +105,16 @@ function createPublisher() {
 		if (!collection || !entry) return reset();
 		if (entry !== current?.entry) {
 			reset();
-			current = { entry, roots, files: new Map(), pending: new Map(), seen: 0 };
+			current = { entry, roots, files: new Map(), pending: new Map(), published: new Set(), seen: 0 };
 		}
 		const issues = entry.log.issues;
 		if (issues.size === current.seen) return;
-		for (const { source, message, severity } of [...issues.values()].slice(current.seen)) {
+		for (const issue of [...issues.values()].slice(current.seen)) {
+			const { source, message, severity } = issue;
 			if (!source) continue;
+			const markerKey = issueKey(issue);
+			if (current.published.has(markerKey)) continue;
+			current.published.add(markerKey);
 			const key = `${source.root}/${source.relative}`;
 			if (!current.files.has(key)) current.files.set(key, { source, items: [] });
 			const file = current.files.get(key);
