@@ -38,6 +38,16 @@ test('commands: Reveal in Finder goes to the workbench, Open in Xcode asks for t
 	expect(state.messages.join()).toContain('Trust this workspace');
 });
 
+test('a path that is not absolute reaches neither Finder nor a process', async () => {
+	const { register } = require('../tree');
+	register(env());
+	await state.registered.get('rscode.xcode.revealInFinder')!({ fsPath: '-a' });
+	await state.registered.get('rscode.xcode.openFileInXcode')!({ fsPath: '--help' });
+	await state.registered.get('rscode.xcode.openFileInXcode')!({ fsPath: 'rel/x' });
+	expect(state.executed).not.toContain('revealFileInOS');
+	expect(state.messages).toEqual([]);
+});
+
 test('every view and menu entry of the tree is gated on the active key and declared', () => {
 	const manifest = require('../package.json');
 	const view = manifest.contributes.views.explorer.find((entry: any) => entry.id === 'rscode.xcode.project');

@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const vscode = require('vscode');
 const { createTree } = require('./lib/tree-data');
 const { createCache } = require('./lib/project-cache');
+const { absolutePath } = require('./lib/safe');
 const ui = require('./ui');
 
 const STATES = { none: 0, collapsed: 1, expanded: 2 };
@@ -64,7 +65,8 @@ function register(env) {
 		return watcher;
 	});
 
-	const target = element => (element?.fsPath ? element.fsPath : element ? data.describe(element).path : vscode.window.activeTextEditor?.document.uri.fsPath);
+	// Whatever the caller passes, only an absolute normalized path reaches a process or a Uri.
+	const target = element => absolutePath(element?.fsPath ? element.fsPath : element ? data.describe(element).path : vscode.window.activeTextEditor?.document.uri.fsPath);
 	const command = (id, handler) => vscode.commands.registerCommand(`rscode.xcode.${id}`, handler);
 	return [
 		view,

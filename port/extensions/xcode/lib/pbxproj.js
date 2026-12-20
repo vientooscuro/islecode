@@ -4,6 +4,7 @@
 // (lib/pbxedit.js), so this stays a reader and also works when SweetPad is off.
 const path = require('node:path');
 const { parse } = require('./plist');
+const { projectPath } = require('./safe');
 
 const posix = path.posix;
 const PHASES = { PBXSourcesBuildPhase: 'sources', PBXResourcesBuildPhase: 'resources', PBXHeadersBuildPhase: 'headers', PBXFrameworksBuildPhase: 'frameworks', PBXCopyFilesBuildPhase: 'copy' };
@@ -82,7 +83,7 @@ class Project {
 			throw new Error('The project has no root object');
 		}
 		this.root = root;
-		this.dir = posix.join(path.dirname(xcodeprojPath), root.projectDirPath ?? '');
+		this.dir = root.projectDirPath ? projectPath(root.projectDirPath, path.dirname(xcodeprojPath)) : path.dirname(xcodeprojPath);
 		this.mainGroup = root.mainGroup;
 		this.paths = new Map();
 		this.parents = new Map();
@@ -107,14 +108,16 @@ class Project {
 		}
 	}
 
+	// Every path of the project file goes through projectPath: absolute, normalized, or undefined.
 	resolve(object, base) {
+		const raw = object.path;
 		switch (object.sourceTree ?? '<group>') {
 			case '<group>':
-				return object.path === undefined ? base : posix.join(base ?? '/', object.path);
+				return raw === undefined ? base : base === undefined ? undefined : projectPath(raw, base);
 			case 'SOURCE_ROOT':
-				return posix.join(this.dir, object.path ?? '');
+				return raw === undefined ? this.dir : projectPath(raw, this.dir);
 			case '<absolute>':
-				return object.path;
+				return projectPath(raw, this.dir);
 			default:
 				return undefined;
 		}
@@ -145,11 +148,14 @@ class Project {
 			if (!object) {
 				continue;
 			}
-			const target = { id, isa: object.isa, name: object.name, productType: object.productType, syncedRoots: object.fileSystemSynchronizedGroups ?? [] };
+			const target = { id, isa: object.isa, name: object.name, productType: object.productType, syncedRoots: object.fileSystemSynchronizedGroups ?? [], phases: new Set() };
 			this.targets.push(target);
 			for (const phaseId of object.buildPhases ?? []) {
 				const phase = this.objects[phaseId];
 				const kind = PHASES[phase?.isa];
+				if (kind) {
+					target.phases.add(kind);
+				}
 				for (const fileId of kind ? (phase.files ?? []) : []) {
 					const ref = this.objects[fileId]?.fileRef;
 					if (ref) {
