@@ -6,6 +6,7 @@ const SCALES = ['default', 'small', 'medium', 'large'];
 const IMAGE_KEYS = new Map([
 	['imageView', ['image', 'highlightedImage']], ['state', ['image', 'backgroundImage']],
 	['buttonConfiguration', ['image']], ['backgroundConfiguration', ['image']], ['segment', ['image']],
+	['listContentConfiguration', ['image']],
 	['barButtonItem', ['image']], ['tabBarItem', ['image', 'selectedImage']],
 	['navigationBar', ['shadowImage', 'backIndicatorImage', 'backIndicatorTransitionMaskImage']],
 	['tabBar', ['backgroundImage', 'selectionIndicatorImage', 'shadowImage']],

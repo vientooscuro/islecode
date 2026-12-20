@@ -504,6 +504,7 @@ const CLASSES = {
 			choice('separatorStyle', 'Separator', E('default', 'singleLine', 'singleLineEtched', 'none')),
 			choice('separatorInsetReference', 'Separator Reference', E('fromCellEdges', 'fromAutomaticInsets')),
 			f('separatorInset', 'Separator Insets', 'insets', { key: 'separatorInset', tag: 'inset' }),
+			bool('contentViewInsetsToSafeArea', 'Insets to Safe Area', { def: true }),
 			num('rowHeight', 'Row Height'),
 			num('estimatedRowHeight', 'Estimated Row Height'),
 			num('sectionHeaderHeight', 'Header Height'),
@@ -543,6 +544,7 @@ const CLASSES = {
 			...size('headerReferenceSize', 'Header'),
 			...size('footerReferenceSize', 'Footer'),
 			f('sectionInset', 'Section Insets', 'insets', { key: 'sectionInset', tag: 'inset' }),
+			choice('sectionInsetReference', 'Inset Reference', E('contentInset', 'safeArea', 'layoutMargins'), { def: 'contentInset', required: true }),
 		] },
 	] },
 	tableViewSection: { label: 'Table View Section', uikit: 'Table View Section', identity: [str('userLabel', 'Label')], sections: [

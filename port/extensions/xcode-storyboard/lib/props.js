@@ -9,6 +9,7 @@ const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, 
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
+const { editListStyle } = require('./list-content');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
@@ -231,6 +232,7 @@ function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.newSlot || field.newBackButton) return;
+	if (field.listStyle) return field.current;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
@@ -612,6 +614,7 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.layout) return editLayoutField(doc, entry, field, coerced);
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
+	if (field.listStyle) return editListStyle(doc, entry, coerced, addChild);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
