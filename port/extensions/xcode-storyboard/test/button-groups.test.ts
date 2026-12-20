@@ -82,6 +82,9 @@ test('navigation buttons use a compatible style and system items cannot silently
 	expect(() => edit(source, 'style', 'plain', button.id)).toThrow();
 	expect(() => edit(source, 'systemItem', 'save', button.id)).toThrow(/clear/i);
 	const cleared = edit(source, 'title', '', button.id);
+	expect(() => edit(cleared, 'systemItem', 'close', button.id)).toThrow();
+	expect(field(edit(cleared, 'systemItem', 'flexibleSpace', button.id), 'systemItem', button.id)!.value).toBe('flexibleSpace');
+	expect(field(edit(cleared, 'systemItem', 'fixedSpace', button.id), 'systemItem', button.id)!.value).toBe('fixedSpace');
 	const symbol = edit(cleared, 'imageSystemName', 'heart', button.id);
 	expect(() => edit(symbol, 'systemItem', 'save', button.id)).toThrow(/clear/i);
 	const system = edit(cleared, 'systemItem', 'save', button.id);

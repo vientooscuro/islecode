@@ -247,11 +247,7 @@ function fieldsOf(tag, doc, entry) {
 		if (title) sections[0] = { ...sections[0], fields: [...sections[0].fields, title] };
 	}
 	if (entry.tag === 'barButtonItem' && entry.parent?.tag === 'navigationItem') {
-		const fields = sections[0].fields.map(field => {
-			if (field.id === 'style') return { ...field, values: ['bordered', 'done'], def: 'bordered' };
-			if (field.id === 'systemItem') return { ...field, values: field.values.filter(item => !['flexibleSpace', 'fixedSpace'].includes(item)) };
-			return field;
-		});
+		const fields = sections[0].fields.map(field => field.id === 'style' ? { ...field, values: ['bordered', 'done'] } : field);
 		sections[0] = { ...sections[0], fields };
 	}
 	if (entry.tag === 'navigationItem' || entry.kind === 'controller') {
