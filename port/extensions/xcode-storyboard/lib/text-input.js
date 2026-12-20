@@ -19,12 +19,8 @@ const CONTENT_TYPES = {
 	'cc-exp-year': 'Credit Card Expiration Year', 'cc-csc': 'Credit Card Security Code',
 };
 
-function inputFields(el, fields, hasReference) {
-	const candidates = elements(el).filter(node => attr(node, 'key') === 'textInputTraits' ||
-		(node.name === 'textInputTraits' && attr(node, 'key') === undefined));
-	const holder = candidates[0];
-	if (attr(el, 'textInputTraits') !== undefined || candidates.length > 1 ||
-		(holder && (holder.name !== 'textInputTraits' || hasReference(holder)))) return [];
+function inputFields(el, fields, holder) {
+	if (holder === null) return [];
 	const current = holder && attr(holder, 'textContentType');
 	const rules = el.name === 'textField' || passwordNodes(holder).length;
 	return fields.flatMap(field => {
