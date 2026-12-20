@@ -3,7 +3,15 @@
 // not model (data, date) stay as raw XML, and a file in Xcode's usual layout is written back byte for byte.
 
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'" };
-const unescapeXml = text => text.replace(/&(amp|lt|gt|quot|apos);/g, entity => ENTITIES[entity]);
+const validText = value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(value);
+const unescapeXml = text => text.replace(/&(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, entity => {
+	if (entity[1] !== '#') return ENTITIES[entity];
+	const point = entity[2] === 'x' ? parseInt(entity.slice(3, -1), 16) : Number(entity.slice(2, -1));
+	if (point > 0x10ffff) throw new Error(MALFORMED);
+	const character = String.fromCodePoint(point);
+	if (!validText(character)) throw new Error(MALFORMED);
+	return character;
+});
 const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 const HEAD = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n`;
@@ -11,7 +19,7 @@ const HEAD = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-/
 const MALFORMED = 'The property list is malformed.';
 const MAX_DEPTH = 64;
 
-function parse(text) {
+function parse(text, { track = false } = {}) {
 	if (text.startsWith('bplist')) {
 		throw new Error('This is a binary property list. Convert it to XML (plutil -convert xml1) to edit it here.');
 	}
@@ -24,7 +32,17 @@ function parse(text) {
 	if (open === -1 || close === -1 || close < open) {
 		throw new Error(MALFORMED);
 	}
+	if (track) {
+		const header = text.slice(0, start);
+		const trailer = text.slice(close + '</plist>'.length);
+		if (!validText(text) || !/^<plist(?:\s|>)/.test(text.slice(start, open + 1))
+			|| !/^(?:\s|<\?xml\s[^?]*\?>|<!--(?:[^-]|-(?!-))*-->|<!DOCTYPE\s+plist\s[^<>\[]*>)*$/.test(header)
+			|| !/^(?:\s|<!--(?:[^-]|-(?!-))*-->)*$/.test(trailer)) {
+			throw new Error(MALFORMED);
+		}
+	}
 	const body = text.slice(open + 1, close);
+	const spans = track ? new Map() : undefined;
 	let at = 0;
 	// Every scan of the text goes through here: a missing terminator is an error, never a position before `at`.
 	const find = (needle, from) => {
@@ -45,28 +63,38 @@ function parse(text) {
 			at = find('-->', at + 4) + 3;
 		}
 	};
-	const readText = name => {
+	const readText = (name, opaque = false) => {
 		const end = find(`</${name}>`, at);
 		const value = body.slice(at, end);
+		if (track && !opaque && /<|&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/.test(value)) throw new Error(MALFORMED);
 		at = end + name.length + 3;
 		return value;
 	};
-	const node = depth => {
+	const node = (depth, keyStart, keyEnd) => {
 		if (depth > MAX_DEPTH) {
 			throw new Error(MALFORMED);
 		}
 		next();
-		const match = /<([A-Za-z]+)\s*(\/?)>/y;
+		const start = open + 1 + at;
+		const value = readNode(depth);
+		spans?.set(value, { start, end: open + 1 + at, keyStart, keyEnd });
+		return value;
+	};
+	const readNode = depth => {
+		const start = at;
+		const match = /<([A-Za-z_][A-Za-z0-9_.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
 		match.lastIndex = at;
 		const found = match.exec(body);
 		if (!found) {
 			throw new Error(MALFORMED);
 		}
 		at = match.lastIndex;
-		const [, name, selfClosing] = found;
+		const [, name, attributes, selfClosing] = found;
+		if (attributes && /^(dict|array|string|integer|real|true|false)$/.test(name)) throw new Error(MALFORMED);
 		switch (name) {
 			case 'dict': {
 				const entries = [];
+				const keys = track ? new Set() : undefined;
 				while (!selfClosing) {
 					const before = at;
 					next();
@@ -77,9 +105,12 @@ function parse(text) {
 					if (!body.startsWith('<key>', at)) {
 						throw new Error(MALFORMED);
 					}
+					const keyStart = open + 1 + at;
 					at += 5;
 					const key = unescapeXml(readText('key'));
-					entries.push([key, node(depth + 1)]);
+					if (keys?.has(key)) throw new Error('The property list contains a duplicate key.');
+					keys?.add(key);
+					entries.push([key, node(depth + 1, keyStart, open + 1 + at)]);
 					if (at <= before) {
 						throw new Error(MALFORMED);
 					}
@@ -104,15 +135,20 @@ function parse(text) {
 			}
 			case 'string':
 				return { t: 'string', v: selfClosing ? '' : unescapeXml(readText('string')) };
-			case 'integer':
-				return { t: 'integer', v: Number(readText('integer')) };
+			case 'integer': {
+				const integer = readText('integer');
+				// JSON numbers cannot represent every signed 64-bit integer in a plist.
+				return { t: 'integer', v: track ? integer.trim() : Number(integer) };
+			}
 			case 'real':
 				return { t: 'real', v: readText('real') };
 			case 'true':
 			case 'false':
+				if (!selfClosing && readText(name).trim()) throw new Error(MALFORMED);
 				return { t: name };
 			default:
-				return { t: 'raw', xml: selfClosing ? `<${name}/>` : `<${name}>${readText(name)}</${name}>` };
+				if (!selfClosing) readText(name, true);
+				return { t: 'raw', xml: body.slice(start, at) };
 		}
 	};
 	const root = node(0);
@@ -120,7 +156,7 @@ function parse(text) {
 	if (at !== body.length) {
 		throw new Error(MALFORMED);
 	}
-	return { root };
+	return track ? { root, text, spans } : { root };
 }
 
 function write(value, depth) {
@@ -179,4 +215,6 @@ function toJs(node) {
 	}
 }
 
-module.exports = { parse, serialize, dictGet, dictSet, dictRemove, toJs };
+const fragment = value => write(value, 0).slice(0, -1);
+
+module.exports = { parse, serialize, dictGet, dictSet, dictRemove, toJs, validText, escapeXml, fragment, MAX_DEPTH };

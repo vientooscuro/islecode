@@ -6,6 +6,7 @@ const caps = require('./capabilities');
 const plans = require('./settings-plans');
 const filePlans = require('./file-plans');
 const xml = require('./xmlplist');
+const infoPlist = require('./info');
 const { layers, effective, rows } = require('./build-settings');
 const { readFields, teamIds } = require('./target-fields');
 const { productTypeLabel } = require('./pbxproj');
@@ -14,7 +15,7 @@ const { validate } = require('./settings-messages');
 
 const posix = path.posix;
 const INFO_KEY = /^[A-Za-z][A-Za-z0-9_]*$/;
-const PLIST_KEY = /^[A-Za-z0-9_.:-]{1,200}$/;
+const generatedInfo = (values, file) => values?.get('GENERATE_INFOPLIST_FILE')?.value === 'YES' || !file;
 
 /** A path build setting (INFOPLIST_FILE, CODE_SIGN_ENTITLEMENTS) as an absolute path; undefined when it needs other variables. */
 function settingPath(project, target, value) {
@@ -36,6 +37,8 @@ function createSession({ targetName, deps }) {
 	const resolved = new Map();
 	const post = message => deps.post(message);
 	const warn = message => deps.warn(message);
+	let revision = 0;
+	let snapshot;
 
 	async function context() {
 		const project = await deps.project();
@@ -65,7 +68,9 @@ function createSession({ targetName, deps }) {
 			const content = file ? await reading(file) : undefined;
 			if (content !== undefined) {
 				try {
-					result[name] = xml.parse(content);
+					const document = xml.parse(content, { track: name === 'info' });
+					if (document.root.t !== 'dict') throw new Error('The property list root must be a dictionary.');
+					result[name] = document;
 				} catch (error) {
 					result[`${name}Error`] = error.message;
 				}
@@ -75,7 +80,10 @@ function createSession({ targetName, deps }) {
 	}
 
 	async function load() {
+		const version = ++revision;
+		snapshot = undefined;
 		const { project, target } = await context();
+		if (version !== revision) return;
 		if (!target) {
 			post({ type: 'gone', message: `${targetName} is no longer in the project.` });
 			return;
@@ -90,10 +98,21 @@ function createSession({ targetName, deps }) {
 			settings[name] = rows(values, resolved.get(name), '');
 		}
 		const files = await docs(project, target, first ?? new Map());
-		const generated = (first?.get('GENERATE_INFOPLIST_FILE')?.value ?? 'NO') === 'YES' || !files.files.info;
-		const infoRows = generated
-			? [...(first ?? new Map())].filter(([key]) => key.startsWith('INFOPLIST_KEY_')).map(([key, entry]) => ({ key: key.slice(14), value: entry.value, editable: true }))
-			: Object.entries(files.info ? caps.toJs(files.info.root) : {}).map(([key, value]) => ({ key, value: typeof value === 'object' ? JSON.stringify(value) : String(value), editable: typeof value !== 'object' }));
+		if (version !== revision) return;
+		const file = files.files.info;
+		const generated = generatedInfo(first, file);
+		const info = { mode: generated ? 'build-settings' : 'file', file: file && posix.relative(project.dir, file), rows: [] };
+		if (generated) {
+			info.rows = [...(first ?? new Map())].filter(([key]) => key.startsWith('INFOPLIST_KEY_')).map(([key, entry]) => ({ key: key.slice(14), value: entry.value, editable: true })).sort((a, b) => a.key.localeCompare(b.key));
+		} else {
+			info.revision = version;
+			if (files.info) {
+				info.rows = infoPlist.rows(files.info.root);
+				snapshot = { version, file, project: project.text, doc: files.info };
+			} else {
+				info.error = files.infoError ?? 'Could not read Info.plist in the workspace folders.';
+			}
+		}
 		post({
 			type: 'state',
 			target: { name: target.name, productType: productTypeLabel(target.productType) },
@@ -106,7 +125,7 @@ function createSession({ targetName, deps }) {
 			targets: project.targets.filter(entry => entry.isa === 'PBXNativeTarget').map(entry => entry.name),
 			capabilities: caps.read({ entitlements: files.entitlements, info: files.info }),
 			capabilityFiles: { entitlements: files.files.entitlements && posix.relative(project.dir, files.files.entitlements), info: files.files.info && posix.relative(project.dir, files.files.info), error: files.entitlementsError ?? files.infoError },
-			info: { mode: generated ? 'build-settings' : 'file', file: files.files.info && posix.relative(project.dir, files.files.info), rows: infoRows.sort((a, b) => a.key.localeCompare(b.key)) },
+			info,
 		});
 	}
 
@@ -133,12 +152,19 @@ function createSession({ targetName, deps }) {
 			const name = segment(target.name);
 			entitlementsFile = posix.join(project.dir, name, `${name}.entitlements`);
 		}
-		const document = { entitlements: found.entitlements ?? (spec?.file === 'entitlements' ? emptyDoc() : undefined), info: found.info };
+		// A capability may update one Info.plist key. Keep the source document for the
+		// same span edit and stale-file check as the Info tab uses.
+		const document = { entitlements: found.entitlements ?? (spec?.file === 'entitlements' ? emptyDoc() : undefined), info: found.info && spec?.file === 'info' ? emptyDoc() : undefined };
 		caps.apply(document, message.id, message.enabled, message.values ?? []);
 		const result = await edit(async ctx => {
 			if (spec.file === 'info') {
+				const previous = xml.dictGet(found.info.root, spec.key);
+				const value = xml.dictGet(document.info.root, spec.key);
+				if (previous && (previous.t !== 'array' || previous.items.some(item => item.t !== 'string'))) throw new Error('Expected an array of strings for Background Modes.');
+				if (!previous && !value) return;
+				const next = infoPlist.patch(found.info, found.info.root, spec.key, value, !previous);
 				await writing(found.files.info);
-				await ctx.writeExtra(found.files.info, xml.serialize(document.info));
+				await ctx.writeExtra(found.files.info, next, { expected: found.info.text });
 				return;
 			}
 			await writing(entitlementsFile);
@@ -157,34 +183,32 @@ function createSession({ targetName, deps }) {
 		}
 	}
 
-	async function setInfoKey(message, remove) {
-		const { project, target } = await context();
+	async function setInfoKey(project, target, message) {
 		const external = await xcconfigs(project, target);
 		const values = effective(layers(project, target.id, project.configurations(target.id)[0]?.name, external));
-		const found = await docs(project, target, values);
-		const generated = (values.get('GENERATE_INFOPLIST_FILE')?.value ?? 'NO') === 'YES' || !found.files.info;
-		if (generated) {
-			if (!INFO_KEY.test(message.key)) {
-				throw new Error(`"${message.key}" is not an Info.plist key.`);
-			}
-			await edit(ctx => (remove ? plans.unsetBuildSetting(ctx, { target: target.name, key: `INFOPLIST_KEY_${message.key}` }) : plans.setBuildSetting(ctx, { target: target.name, key: `INFOPLIST_KEY_${message.key}`, value: message.value })), `Updated ${message.key} of ${target.name}.`);
-			return;
+		const file = settingPath(project, target, values.get('INFOPLIST_FILE')?.value);
+		if (!generatedInfo(values, file) || !INFO_KEY.test(message.key)) {
+			throw new Error(`"${message.key}" is not a generated Info.plist key.`);
 		}
-		if (!PLIST_KEY.test(message.key) || !found.info) {
-			throw new Error(found.infoError ?? `"${message.key}" is not an Info.plist key.`);
-		}
-		const document = found.info;
-		if (remove) {
-			xml.dictRemove(document.root, message.key);
-		} else {
-			const old = xml.dictGet(document.root, message.key);
-			const value = message.value;
-			xml.dictSet(document.root, message.key, old?.t === 'true' || old?.t === 'false' ? { t: /^(true|yes|1)$/i.test(value) ? 'true' : 'false' } : old?.t === 'integer' && /^-?\d+$/.test(value) ? { t: 'integer', v: Number(value) } : { t: 'string', v: value });
-		}
+		const setting = { target: target.name, key: `INFOPLIST_KEY_${message.key}` };
+		await edit(ctx => message.type === 'removeInfoKey' ? plans.unsetBuildSetting(ctx, setting) : plans.setBuildSetting(ctx, { ...setting, value: message.value }), `Updated ${message.key} of ${target.name}.`);
+	}
+
+	async function setInfoValue(project, target, message) {
+		const shown = snapshot;
+		const changed = 'Info.plist or the target changed. Review the latest values and try again.';
+		if (!shown || shown.version !== message.revision || !target || shown.project !== project.text) throw new Error(changed);
+		const external = await xcconfigs(project, target);
+		const values = effective(layers(project, target.id, project.configurations(target.id)[0]?.name, external));
+		const file = settingPath(project, target, values.get('INFOPLIST_FILE')?.value);
+		if (file !== shown.file || generatedInfo(values, file) || await reading(file) !== shown.doc.text) throw new Error(changed);
+		const next = infoPlist.change(shown.doc, message);
+		if (next === shown.doc.text) return load();
 		await edit(async ctx => {
-			await writing(found.files.info);
-			await ctx.writeExtra(found.files.info, xml.serialize(document));
-		}, `Updated ${message.key} of ${target.name}.`);
+			await writing(file);
+			if (shown !== snapshot || (ctx.before !== undefined && ctx.before !== shown.project)) throw new Error(changed);
+			await ctx.writeExtra(file, next, { expected: shown.doc.text });
+		}, `Updated Info.plist of ${target.name}.`);
 	}
 
 	async function onMessage(raw) {
@@ -230,10 +254,12 @@ function createSession({ targetName, deps }) {
 					await setCapability(message);
 					break;
 				case 'setInfoKey':
-					await setInfoKey(message, false);
-					break;
 				case 'removeInfoKey':
-					await setInfoKey(message, true);
+					await setInfoKey(project, target, message);
+					break;
+				case 'setInfoValue':
+				case 'removeInfoValue':
+					await setInfoValue(project, target, message);
 					break;
 				case 'listIdentities':
 					post({ type: 'identities', lines: await deps.identities() });

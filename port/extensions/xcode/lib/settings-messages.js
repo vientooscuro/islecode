@@ -2,7 +2,9 @@
 // What the target settings page may ask for. The page shows values from project files, so every message is checked and
 // rebuilt from its known fields before anything reads it; the values themselves are checked again where they are written.
 
+const info = require('./info');
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const revision = value => Number.isSafeInteger(value) && value > 0;
 const text = (value, max = 4096) => typeof value === 'string' && value.length <= max;
 const nameList = value => Array.isArray(value) && value.length <= 64 && value.every(item => text(item, 256));
 const level = value => value === 'target' || value === 'project';
@@ -21,21 +23,24 @@ const SHAPES = {
 	setCapability: { id: value => text(value, 64), enabled: value => typeof value === 'boolean', values: nameList },
 	setInfoKey: { key: value => text(value, 200), value: value => text(value) },
 	removeInfoKey: { key: value => text(value, 200) },
+	setInfoValue: { revision, path: info.validPath, kind: info.validKind, value: value => text(value), add: value => typeof value === 'boolean' },
+	removeInfoValue: { revision, path: info.validPath },
 	listIdentities: {},
 };
 
 function validate(message) {
-	if (!isObject(message) || typeof message.type !== 'string' || !Object.hasOwn(SHAPES, message.type)) {
+	if (!isObject(message) || !Object.hasOwn(message, 'type') || typeof message.type !== 'string' || !Object.hasOwn(SHAPES, message.type)) {
 		return undefined;
 	}
 	const shape = SHAPES[message.type];
 	const out = { type: message.type };
 	for (const [field, check] of Object.entries(shape)) {
-		if (!check(message[field])) {
+		const value = Object.hasOwn(message, field) ? message[field] : undefined;
+		if (!check(value)) {
 			return undefined;
 		}
-		if (message[field] !== undefined) {
-			out[field] = message[field];
+		if (value !== undefined) {
+			out[field] = Array.isArray(value) ? [...value] : value;
 		}
 	}
 	return out;
