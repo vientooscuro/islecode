@@ -43,6 +43,7 @@ A flow that waits on the adapter (a start, a restart, a lazy variable) is an asy
 
 ## Invariants
 
+- Workspace trust comes first. `app/src/workbench/debug_service.rs::start_debugging` is the one way to start a session (the commands, `vscode.debug.startDebugging`, an adapter's `startDebugging` request), and it asks for trust before any extension or task runs, as debugService.ts does: js-debug is active in Restricted Mode, so a start without the request runs a hostile launch.json. Do not call `start_trusted_debugging` from anywhere else.
 - Message order at session start. `launch_or_attach` calls `$startDASession` so the host creates the adapter, then sends `initialize`, then `launch` or `attach`. An `initialized` event that arrives with the initialize response sets `initialized_event_pending` and is handled only after the launch request went out, because js-debug rejects `setBreakpoints` before `launch`. `session_initialized` then sends all breakpoints, waits for their answers, sends `configurationDone` if the adapter supports it, and fetches the threads.
 - One sequence counter per session. Requests and the responses to reverse requests both take the next number (`app/src/debug/session.rs::number`).
 - Paths convert at one boundary. Toward the adapter `to_adapter_paths` turns source paths into `UriComponents`; from it `from_adapter_paths` turns them back. Inside the app a source is a path.

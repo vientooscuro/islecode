@@ -1171,6 +1171,33 @@ impl Workbench {
     /// debugService.ts `startDebugging` as the host and the start commands call it: a launch configuration by
     /// name (or a compound), or a configuration object.
     pub(crate) fn start_debugging(&mut self, folder: Option<PathBuf>, name_or_config: Value, options: Value, tasks: DebugTasks, window: &mut Window, cx: &mut Context<Self>) -> Reply {
+        let message = match options["noDebug"] == true {
+            true => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#runTrust"), "Running executes build tasks and program code from your workspace."),
+            false => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#debugTrust"), "Debugging executes build tasks and program code from your workspace."),
+        };
+        let trust = match self.request_workspace_trust(&json!({ "message": message }), window, cx) {
+            Outcome::Ready(Ok(Value::Bool(true))) => return self.start_trusted_debugging(folder, name_or_config, options, tasks, window, cx),
+            Outcome::Ready(_) => return ready(json!(false)),
+            Outcome::Pending(trust) => trust,
+        };
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn_in(window, async move |this, cx| {
+            let started = match trust.await {
+                Ok(Ok(Value::Bool(true))) => on_workbench(&this, cx, |workbench, window, cx| workbench.start_trusted_debugging(folder, name_or_config, options, tasks, window, cx)).ok(),
+                _ => None,
+            };
+            let result = match started {
+                Some(started) => started.await.unwrap_or(Ok(json!(false))),
+                None => Ok(json!(false)),
+            };
+            let _ = sender.send(result);
+        })
+        .detach();
+        receiver
+    }
+
+    /// `startDebugging` past the trust request.
+    fn start_trusted_debugging(&mut self, folder: Option<PathBuf>, name_or_config: Value, options: Value, tasks: DebugTasks, window: &mut Window, cx: &mut Context<Self>) -> Reply {
         let (sender, receiver) = oneshot::channel();
         self.debug.initializing = true;
         cx.notify();

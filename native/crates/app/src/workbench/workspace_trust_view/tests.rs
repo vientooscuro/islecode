@@ -256,3 +256,134 @@ fn trusting_a_folder_from_an_empty_window_keeps_its_stored_answer(cx: &mut TestA
     let (trusted, stored) = workbench.read_with(cx, |workbench, _| (workbench.workspace_trust.is_trusted(), workbench.workspace_storage.lock().unwrap().get("memento/workspaceTrust").map(str::to_owned)));
     assert_eq!((trusted, stored.as_deref()), (false, Some(memento)));
 }
+
+/// A window with a `mock` debugger whose provider resolves its configurations, in an untrusted workspace or not.
+fn debug_window(trusted: bool, cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
+    workbench.update(cx, |workbench, _| {
+        workbench.workspace_trust = trust_on(workbench, Arc::new(Mutex::new(storage::Storage::in_memory())), None);
+        if trusted {
+            assert_eq!(workbench.workspace_trust.set_workspace_trust(true, &mut workbench.workspace_storage.lock().unwrap(), false), Ok(true));
+        }
+        assert_eq!(workbench.workspace_trust.is_trusted(), trusted);
+    });
+    host_calls(&workbench, cx, "$registerDebugTypes", json!([["mock"]]));
+    host_calls(&workbench, cx, "$registerDebugConfigurationProvider", json!(["mock", 1, false, true, false, 0]));
+    _ = messages.try_iter().count();
+    (workbench, cx, messages)
+}
+
+/// A call of the extension host to MainThreadDebugService, and its answer once there is one.
+fn host_calls(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, method: &str, args: Value) -> Outcome {
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: method.into(), args: args.as_array().unwrap().clone() };
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx));
+    cx.run_until_parked();
+    outcome
+}
+
+/// Answers the workbench's calls until it makes no more, and returns those that resolve a configuration or start an
+/// adapter.
+fn debug_calls(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, cx: &mut gpui::VisualTestContext) -> Vec<&'static str> {
+    let mut calls = Vec::new();
+    loop {
+        let sent: Vec<_> = messages.try_iter().collect();
+        if sent.is_empty() {
+            return calls;
+        }
+        for message in sent {
+            if matches!(message.method, "$resolveDebugConfiguration" | "$startDASession") {
+                calls.push(message.method);
+            }
+            // The host gives the configuration back as it is.
+            let answer = match message.method {
+                "$resolveDebugConfiguration" => message.args[2].clone(),
+                "$substituteVariables" => message.args[1].clone(),
+                _ => Value::Null,
+            };
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(answer));
+            }
+        }
+        cx.run_until_parked();
+    }
+}
+
+fn mock_configuration() -> Value {
+    json!({ "type": "mock", "request": "launch", "name": "Mock" })
+}
+
+/// The one open trust dialog's reason for asking.
+fn trust_message(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> String {
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.dialogs.len(), 1, "one trust request");
+        workbench.dialogs[0].dialog.details[0].clone()
+    })
+}
+
+/// debugService.ts `startDebugging` asks for workspace trust before anything else; refused, it answers false. The
+/// extension API's `vscode.debug.startDebugging` goes the same way.
+#[gpui::test]
+fn a_debug_start_refused_workspace_trust_runs_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, messages) = debug_window(false, cx);
+    for (no_debug, message) in [(false, "Debugging executes build tasks and program code from your workspace."), (true, "Running executes build tasks and program code from your workspace.")] {
+        let outcome = host_calls(&workbench, cx, "$startDebugging", json!([null, mock_configuration(), { "noDebug": no_debug }]));
+        let Outcome::Pending(mut started) = outcome else { panic!("the start answers later") };
+        assert_eq!(debug_calls(&messages, cx), [""; 0], "nothing runs before the answer");
+        assert_eq!(trust_message(&workbench, cx), message);
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.debug.initializing), "not initializing while it asks");
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+        cx.run_until_parked();
+        assert_eq!(started.try_recv().unwrap(), Some(Ok(json!(false))));
+        assert_eq!(debug_calls(&messages, cx), [""; 0]);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.sessions.is_empty() && !workbench.debug.initializing && workbench.notifications.model.items.is_empty()));
+    }
+}
+
+#[gpui::test]
+fn a_debug_start_granted_workspace_trust_goes_on_and_asks_no_more(cx: &mut TestAppContext) {
+    let (workbench, cx, messages) = debug_window(false, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.startFromConfig", vec![mock_configuration()], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(debug_calls(&messages, cx), [""; 0], "nothing runs before the answer");
+    trust_message(&workbench, cx);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert_eq!(debug_calls(&messages, cx), ["$resolveDebugConfiguration", "$startDASession"]);
+    // debugTaskRunner.ts: the preLaunchTask's own request finds the workspace trusted.
+    let asked = workbench.update_in(cx, |workbench, window, cx| workbench.with_task_trust(window, cx, |_, _, _| Outcome::Ready(Ok(json!("runs")))));
+    assert!(matches!(asked, Outcome::Ready(Ok(answer)) if answer == "runs"));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty() && workbench.debug.sessions.len() == 1));
+}
+
+#[gpui::test]
+fn a_debug_start_in_a_trusted_workspace_does_not_ask(cx: &mut TestAppContext) {
+    let (workbench, cx, messages) = debug_window(true, cx);
+    drop(host_calls(&workbench, cx, "$startDebugging", json!([null, mock_configuration(), {}])));
+    assert_eq!(debug_calls(&messages, cx), ["$resolveDebugConfiguration", "$startDASession"]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()));
+}
+
+/// debugSession.ts's `startDebugging` reverse request goes through `startDebugging` as well: a workspace that lost its
+/// trust while the parent ran starts no child, and the adapter hears the failure.
+#[gpui::test]
+fn a_child_debug_session_asks_for_workspace_trust(cx: &mut TestAppContext) {
+    let (workbench, cx, messages) = debug_window(false, cx);
+    workbench.update(cx, |workbench, _| {
+        let mut parent = crate::debug::session::Session::new("parent".into(), 1, mock_configuration(), json!({}), None, json!({}));
+        parent.initialized = true;
+        workbench.debug.sessions.push(parent);
+    });
+    let request = json!({ "type": "request", "seq": 5, "command": "startDebugging", "arguments": { "request": "attach", "configuration": { "name": "Child" } } });
+    drop(host_calls(&workbench, cx, "$acceptDAMessage", json!([1, request])));
+    assert_eq!(debug_calls(&messages, cx), [""; 0], "nothing runs before the answer");
+    trust_message(&workbench, cx);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+    cx.run_until_parked();
+    let answer = messages.try_iter().find(|message| message.method == "$sendDAMessage").expect("the adapter gets an answer");
+    assert_eq!((&answer.args[1]["request_seq"], &answer.args[1]["success"]), (&json!(5), &json!(false)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.sessions.len()), 1);
+}
