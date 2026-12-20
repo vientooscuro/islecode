@@ -74,6 +74,7 @@ button {
 	overflow-wrap: anywhere;
 }
 button:hover:enabled { background-color: var(--vscode-button-hoverBackground, #125dac); }
+button:is(.quiet, .danger, [aria-pressed="false"]) { border-color: transparent; }
 button.secondary { border-color: var(--edge); background: var(--inset); color: var(--ink); }
 button.quiet, button.danger { background: transparent; color: var(--accent); padding-inline: 7px; }
 button.danger { color: var(--error); }
@@ -113,5 +114,6 @@ button:is(.secondary, .quiet, .danger):hover:enabled { background: color-mix(in 
 [role="tab"]:focus-visible { outline-offset: -2px; }
 @media (forced-colors: active) {
 	:root { --edge: CanvasText; --control-edge: CanvasText; }
+	button:is(.quiet, .danger, [aria-pressed="false"]) { border-color: ButtonText; }
 	[aria-selected="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
