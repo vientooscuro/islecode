@@ -33,6 +33,8 @@ const MORE_COMMAND: &str = "rscode.toolWindow.more";
 const EXPAND_ALL_COMMAND: &str = "rscode.explorer.expandAll";
 /// The action bar of the Project title.
 const PROJECT_TITLE: &str = "islands-project-title";
+pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
+const PROJECT_VIEW_KEY: &str = "islecode.explorer.projectView";
 const CELL_SIZE: f32 = 30.;
 const CELL_RADIUS: f32 = 6.;
 const CELL_GAP: f32 = 10.;
@@ -382,22 +384,77 @@ impl Workbench {
             })))
     }
 
+    /// Keep the two navigators independent when either view has been moved out of the sidebar.
+    pub(super) fn project_selector_available(&self) -> bool {
+        use super::view_locations::EXPLORER_CONTAINER;
+        self.islands_design() && self.folder.is_some()
+            && self.tree_views.views.iter().any(|view| view.id == XCODE_VIEW && view.container == "explorer" && view.when.as_ref().is_none_or(|when| when.evaluate(&self.view_when_context())))
+            && self.container_location(EXPLORER_CONTAINER) == Part::SideBar
+            && self.stays_in(super::view_panes::FILE_VIEW, EXPLORER_CONTAINER) && self.stays_in(XCODE_VIEW, EXPLORER_CONTAINER)
+    }
+
+    pub(super) fn xcode_project_shown(&self) -> bool {
+        self.explorer_panes.view.as_ref().is_some_and(|view| view.ids().contains(&XCODE_VIEW)) && self.project_selector_available()
+    }
+
+    pub(super) fn prefer_xcode_project(&self) -> bool {
+        self.workspace_storage.lock().unwrap().get(PROJECT_VIEW_KEY) != Some(super::view_panes::FILE_VIEW)
+    }
+
+    pub(super) fn select_project_view(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if !self.project_selector_available() {
+            return;
+        }
+        self.workspace_storage.lock().unwrap().set(PROJECT_VIEW_KEY, id.to_owned());
+        if let Some(view) = &self.explorer_panes.view {
+            self.layout_explorer_panes(view.height(), cx);
+            self.sync_tree_views(cx);
+        }
+        cx.notify();
+    }
+
+    fn project_menu(&mut self) -> Vec<MenuAction> {
+        let options = self.views_submenu("explorer");
+        if !self.project_selector_available() {
+            return options;
+        }
+        let xcode = self.xcode_project_shown();
+        let mut actions = Vec::new();
+        for (title, view, checked) in [("Project", super::view_panes::FILE_VIEW, !xcode), ("Xcode Project", XCODE_VIEW, xcode)] {
+            actions.push(MenuAction::Command { id: format!("{view}.focus"), title: title.into(), enabled: true, checked, alt: None });
+        }
+        if !options.is_empty() {
+            actions.push(MenuAction::Separator);
+            actions.extend(options);
+        }
+        actions
+    }
+
     /// The Explorer's title: the Project with its views' menu, then the tree's actions.
     pub(super) fn islands_project_title(&self, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("icon.foreground");
         let hover = self.color("toolbar.hoverBackground");
-        let actions = [
-            ("add", "New File...", "workbench.files.action.createFileFromExplorer"),
-            ("target", "Select Opened File", "workbench.files.action.showActiveFileInExplorer"),
-            ("unfold", "Expand All", EXPAND_ALL_COMMAND),
-            ("fold", "Collapse All", "workbench.files.action.collapseExplorerFolders"),
-        ];
+        let xcode = self.xcode_project_shown();
+        let actions: &[_] = if xcode {
+            &[
+                ("target", "Select Opened File", "rscode.xcode.revealActiveFile"),
+                ("refresh", "Refresh Xcode Project", "rscode.xcode.refreshProjectTree"),
+                ("fold", "Collapse All", "workbench.actions.treeView.rscode.xcode.project.collapseAll"),
+            ]
+        } else {
+            &[
+                ("add", "New File...", "workbench.files.action.createFileFromExplorer"),
+                ("target", "Select Opened File", "workbench.files.action.showActiveFileInExplorer"),
+                ("unfold", "Expand All", EXPAND_ALL_COMMAND),
+                ("fold", "Collapse All", "workbench.files.action.collapseExplorerFolders"),
+            ]
+        };
         let button = |icon: &str, title: &'static str, command: &'static str, cx: &mut Context<Self>| {
             let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).role(gpui::Role::Button).aria_label(title).rounded(px(4.)).cursor_pointer().hover(move |action| action.bg(hover));
             let action = action.child(self.action_hover(title, command, HoverOptions::instant())).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
             self.action_bar_item(PROJECT_TITLE, command, action, cx)
         };
-        let shown: Vec<_> = actions.into_iter().map(|(icon, title, command)| button(icon, title, command, cx)).collect();
+        let shown: Vec<_> = actions.iter().copied().map(|(icon, title, command)| button(icon, title, command, cx)).collect();
         let hide = button("chrome-minimize", "Hide", super::tool_windows::HIDE_TOP_COMMAND, cx);
         let more = self.view_container_more_actions("explorer", cx);
         let more = self.action_bar_item(PROJECT_TITLE, "more", more, cx);
@@ -410,17 +467,22 @@ impl Workbench {
             .debug_selector(|| "islands-project-menu".into())
             .role(gpui::Role::Button)
             .aria_label("Project Views")
-            .rounded(px(4.))
+            .flex().min_w_0().items_center().gap(px(2.)).h(px(26.)).px(px(6.)).ml(px(2.))
+            .rounded(px(5.))
             .cursor_pointer()
             .hover(move |menu| menu.bg(hover))
+            .child(div().debug_selector(|| "side-bar-title-label".into()).truncate().min_w_0().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(self.foreground_or("sideBarTitle.foreground")).child(if xcode { "Xcode Project" } else { "Project" }))
             .child(self.icon("chevron-down", 16., 14., foreground))
             .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
-                let actions = workbench.views_submenu("explorer");
+                let actions = workbench.project_menu();
                 let context = workbench.view_container_context("explorer", window);
                 let anchor = gpui::Bounds::new(event.position(), Default::default());
                 workbench.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
             }));
-        self.side_bar_title_shared("Project".into(), false).child(menu.flex_none()).child(bar)
+        // Leave room for the last two tree actions, More and Hide even in a narrow window.
+        let width = self.part_grid.grid.as_ref().map_or(260., |grid| grid.size(Part::SideBar));
+        self.side_bar_title_frame().child(menu.flex_none().max_w(px((width - 112.).max(40.)))).child(bar)
     }
 
     /// The folder icon of the tree's root, in the folder pane's header.

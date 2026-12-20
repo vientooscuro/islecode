@@ -365,6 +365,43 @@ fn the_explorer_is_the_project_with_its_path_and_24px_rows(cx: &mut TestAppConte
     assert_eq!((height(cx), shown(cx, "islands-project-menu")), ((22., 22., 8.), None));
 }
 
+#[gpui::test]
+fn xcode_project_switches_the_explorer_tree_without_adding_a_section(cx: &mut TestAppContext) {
+    use super::super::view_panes::{FILE_VIEW, TIMELINE_VIEW};
+
+    let folder = Folder::new("xcode-project");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    let xcode = "rscode.xcode.project";
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_tree_views(&[extension], cx));
+    let active = |value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_setContext", vec![json!("rscode.xcode.active"), json!(value)], window, cx)));
+        cx.run_until_parked();
+    };
+    let panes = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.explorer_panes.view.as_ref().unwrap().ids().to_vec());
+    active(false, cx);
+    assert_eq!(panes(cx), [FILE_VIEW, TIMELINE_VIEW]);
+    active(true, cx);
+    assert_eq!(panes(cx), [xcode, TIMELINE_VIEW]);
+    assert!(shown(cx, "pane-header-rscode.xcode.project").is_none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.tree_view_body_visible(xcode)));
+    assert!(shown(cx, "rscode.xcode.revealActiveFile").is_some());
+    let modes = workbench.update(cx, |workbench, _| workbench.project_menu());
+    assert!(matches!(&modes[0], MenuAction::Command { title, checked: false, .. } if title == "Project"));
+    assert!(matches!(&modes[1], MenuAction::Command { title, checked: true, .. } if title == "Xcode Project"));
+    assert!(!modes.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "rscode.xcode.project.toggleVisibility")));
+    run(&workbench, "workbench.explorer.fileView.focus", cx);
+    assert_eq!(panes(cx), [FILE_VIEW, TIMELINE_VIEW]);
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.tree_view_body_visible(xcode)));
+    active(false, cx);
+    active(true, cx);
+    assert_eq!(panes(cx), [FILE_VIEW, TIMELINE_VIEW], "keep the workspace's explicit choice");
+    run(&workbench, "rscode.xcode.project.focus", cx);
+    assert_eq!(panes(cx), [xcode, TIMELINE_VIEW]);
+    set(&workbench, "rscode.design", json!("classic"), cx);
+    assert!(panes(cx).contains(&FILE_VIEW) && panes(cx).contains(&xcode));
+}
+
 #[test]
 fn expand_all_reads_a_bounded_number_of_folders() {
     let folder = Folder::new("bounded");

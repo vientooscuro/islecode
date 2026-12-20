@@ -2427,7 +2427,10 @@ impl Workbench {
     /// The Explorer's `ViewPaneContainer`: Open Editors while shown, the folder's or the empty window's view, Outline
     /// and Timeline, the ones still in it (`layout_view_panes` leaves out the moved ones).
     fn explorer_view_container(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut panes = vec![self.folder_view_pane(window, cx), self.timeline_pane(window, cx)];
+        let mut panes = vec![self.timeline_pane(window, cx)];
+        if !self.xcode_project_shown() {
+            panes.push(self.folder_view_pane(window, cx));
+        }
         if !self.splits_tool_windows() {
             panes.push(self.outline_view_pane(window, cx));
         }
@@ -2451,9 +2454,7 @@ impl Workbench {
         if self.islands_design() { islands::HEADER_HEIGHT } else { 32. }
     }
 
-    /// modernUI padding.css `.title-label`: beside the launch picker (`has-start-debug-action-item`) the label takes
-    /// `flex: 1` of the title against the actions' `flex: 2`.
-    fn side_bar_title_shared(&self, name: String, has_start_debug: bool) -> Div {
+    fn side_bar_title_frame(&self) -> Div {
         // part.css: the side bar's composite progress bar runs along the title's bottom 2px.
         let container = if self.side_bar_view == SideBarView::Extensions { Some(extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
         div()
@@ -2468,6 +2469,12 @@ impl Workbench {
             // compositePart.ts `updateStyles` adds the border-bottom inside the border-box title, under a fixed-height
             // label and actions (part.css), so nothing in the title moves when a theme defines it.
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
+    }
+
+    /// modernUI padding.css `.title-label`: beside the launch picker (`has-start-debug-action-item`) the label takes
+    /// `flex: 1` of the title against the actions' `flex: 2`.
+    fn side_bar_title_shared(&self, name: String, has_start_debug: bool) -> Div {
+        self.side_bar_title_frame()
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
             .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(self.side_bar_title_height())).text_size(px(if self.islands_design() { 13. } else { 12. })).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
     }

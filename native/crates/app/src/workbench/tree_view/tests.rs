@@ -146,16 +146,21 @@ fn reveal_opens_the_view_expands_the_parents_and_selects_the_item(cx: &mut TestA
     let (workbench, cx, receiver) = workbench_with("reveal", cx);
     request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
     sent(&receiver, cx, &[]);
-    let info = json!({ "item": item("a/1", Some("a"), 0), "parentChain": [item("a", None, 1)] });
+    let info = json!({ "item": item("a/1/file", Some("a/1"), 0), "parentChain": [item("a", None, 1), item("a/1", Some("a"), 1)] });
     let outcome = request(&workbench, cx, "$reveal", json!([VIEW, info, { "select": true, "focus": false, "expand": false }]));
-    let answers = [(Value::Null, json!([[0, item("a", None, 1)]])), (json!(["a"]), json!([[0, item("a/1", Some("a"), 0)]]))];
-    // The roots, then the parent's children, then the selection.
+    let answers = [
+        (Value::Null, json!([[0, item("a", None, 1)]])),
+        (json!(["a"]), json!([[0, item("a/1", Some("a"), 1)]])),
+        (json!(["a/1"]), json!([[0, item("a/1/file", Some("a/1"), 0)]])),
+    ];
+    // Each parent is only known once the previous level has answered.
     let mut messages = sent(&receiver, cx, &answers);
     messages.extend(sent(&receiver, cx, &answers));
     messages.extend(sent(&receiver, cx, &answers));
-    assert_eq!(messages.iter().filter(|message| message.starts_with("$getChildren")).count(), 2, "{messages:?}");
-    assert!(messages.contains(&format!("$setSelectionAndFocus([\"{VIEW}\",[\"a/1\"],\"a/1\"])")), "{messages:?}");
-    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0), ("a/1".into(), 1)]);
+    messages.extend(sent(&receiver, cx, &answers));
+    assert_eq!(messages.iter().filter(|message| message.starts_with("$getChildren")).count(), 3, "{messages:?}");
+    assert!(messages.contains(&format!("$setSelectionAndFocus([\"{VIEW}\",[\"a/1/file\"],\"a/1/file\"])")), "{messages:?}");
+    assert_eq!(rows(&workbench, cx), vec![("a".into(), 0), ("a/1".into(), 1), ("a/1/file".into(), 2)]);
     let Outcome::Pending(mut reply) = outcome else { panic!("$reveal waits for the fetches") };
     assert_eq!(reply.try_recv().unwrap(), Some(Ok(Value::Null)));
 
@@ -517,7 +522,7 @@ fn a_folder_theme_icon_without_a_resource_draws_the_codicon(cx: &mut TestAppCont
     let (workbench, cx, _) = workbench_with("folder-icon", cx);
     let item = |dto: Value| crate::custom_tree::TreeItem { handle: "a".into(), parent: None, collapsible: crate::custom_tree::Collapsible::None, dto, resolved: false };
     let foreground = gpui::rgba(0xffffffff);
-    let drawn = |dto: Value, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.tree_item_icon(&item(dto), foreground).is_some());
+    let drawn = |dto: Value, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.tree_item_icon(&item(dto), false, foreground).is_some());
     assert!(drawn(json!({ "themeIcon": { "id": "folder" } }), cx));
     assert!(drawn(json!({ "themeIcon": { "id": "file" } }), cx));
 }

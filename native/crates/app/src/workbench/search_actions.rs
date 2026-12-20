@@ -55,7 +55,8 @@ impl Workbench {
         });
         self.commands.register("workbench.view.explorer", |workbench, _, window, cx| {
             workbench.show_view_container(super::view_locations::EXPLORER_CONTAINER, cx);
-            window.focus(&workbench.explorer.focus.clone(), cx);
+            let project = workbench.tree_views.focus.get(super::islands::XCODE_VIEW).filter(|_| workbench.xcode_project_shown());
+            window.focus(&project.unwrap_or(&workbench.explorer.focus).clone(), cx);
             cx.notify();
             Outcome::done()
         });

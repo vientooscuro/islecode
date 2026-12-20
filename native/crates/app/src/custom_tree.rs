@@ -109,8 +109,8 @@ pub struct CustomTree {
     pub manually_manage_checkboxes: bool,
     /// `TreeViewDragAndDropController`, made when the extension handles a drag or a drop.
     pub drag_and_drop: Option<DragAndDrop>,
-    /// Parents whose children are being fetched, so a redraw does not ask again.
-    pub fetching: HashSet<Option<String>>,
+    /// Scroll once on the first layout with the revealed row, without moving the keyboard focus.
+    pub scroll_to_focus: std::cell::Cell<bool>,
     /// treeView.ts `TreeDataSource.getChildren`: parents whose last fetch failed, left unresolved and not asked
     /// again until a refresh or the view showing, so a redraw does not ask every frame.
     pub fetch_failed: HashSet<Option<String>>,

@@ -51,8 +51,8 @@ pub(super) struct TreeViews {
     /// Views whose tree shows, as last told to the host (`$setVisible`).
     visible: HashSet<String>,
     pub focus: HashMap<String, FocusHandle>,
-    /// The roots being fetched per view, which a reveal waits for (AsyncDataTree shares a node's refresh).
-    root_fetches: HashMap<String, Shared<Task<()>>>,
+    /// AsyncDataTree shares a node's refresh. A reveal can join a batch that a redraw already started.
+    fetches: HashMap<String, HashMap<Option<String>, Shared<Task<()>>>>,
     /// treeViewsDndService: the host's data transfer of a drag (`$handleDrag`) by operation id, until its drop.
     drag_transfers: HashMap<String, Shared<Task<Value>>>,
     /// Each view's drag not dropped yet, released when its next drag starts (`cancelDragOperation`).
@@ -370,7 +370,9 @@ impl Workbench {
     /// mainThreadTreeViews.ts `$reveal`: opens the view, then (its tree shown) fetches the roots if there are none,
     /// expands the parents, selects and focuses the item and expands it `expand` levels (3 at most).
     fn reveal_tree_item(&mut self, id: String, item_info: Value, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.open_tree_view(&id, false, window, cx);
+        if !self.tree_views.visible.contains(&id) {
+            self.open_tree_view(&id, false, window, cx);
+        }
         let (sender, receiver) = oneshot::channel();
         let handle = item_info["item"]["handle"].as_str().map(str::to_owned);
         let parents: Vec<String> = item_info["parentChain"].as_array().into_iter().flatten().filter_map(|parent| parent["handle"].as_str().map(str::to_owned)).collect();
@@ -388,27 +390,34 @@ impl Workbench {
                 if let Ok(Some(roots)) = roots {
                     roots.await;
                 }
-                let mut to_expand: Vec<String> = parents;
-                let mut level = 0;
-                loop {
+                // mainThreadTreeViews.ts `reveal`: each child's handle becomes available after its parent loads.
+                for parent in parents {
+                    let fetches = workbench.update(cx, |workbench, cx| workbench.expand_tree_items(&id, &[parent], cx));
+                    let Ok(fetches) = fetches else { break };
+                    for fetch in fetches {
+                        fetch.await;
+                    }
+                }
+                let selected = workbench.update_in(cx, |workbench, window, cx| {
+                    if !workbench.tree_views.visible.contains(&id) || !workbench.tree_views.trees.get(&id).is_some_and(|tree| tree.items.contains_key(&handle)) {
+                        return false;
+                    }
+                    workbench.select_tree_item(&id, &handle, select, focus, window, cx);
+                    true
+                });
+                let mut to_expand = vec![handle];
+                for _ in 0..if matches!(selected, Ok(true)) { levels } else { 0 } {
                     let fetches = workbench.update(cx, |workbench, cx| workbench.expand_tree_items(&id, &to_expand, cx));
                     let Ok(fetches) = fetches else { break };
                     for fetch in fetches {
                         fetch.await;
                     }
                     let next = workbench.update(cx, |workbench, _| {
-                        let tree = &workbench.tree_views.trees[&id];
-                        if level == 0 {
-                            return vec![handle.clone()].into_iter().filter(|handle| tree.items.contains_key(handle)).collect();
-                        }
+                        let Some(tree) = workbench.tree_views.trees.get(&id) else { return Vec::new() };
                         to_expand.iter().flat_map(|parent| tree.children.get(parent).cloned().unwrap_or_default()).collect::<Vec<String>>()
                     });
                     let Ok(next) = next else { break };
-                    if level == 0 {
-                        let _ = workbench.update_in(cx, |workbench, window, cx| workbench.select_tree_item(&id, &handle, select, focus, window, cx));
-                    }
-                    level += 1;
-                    if level > levels || next.is_empty() {
+                    if next.is_empty() {
                         break;
                     }
                     to_expand = next;
@@ -421,23 +430,28 @@ impl Workbench {
     }
 
     /// Expands the items and fetches the children nobody fetched yet, returning those fetches.
-    fn expand_tree_items(&mut self, id: &str, handles: &[String], cx: &mut Context<Self>) -> Vec<Task<()>> {
+    fn expand_tree_items(&mut self, id: &str, handles: &[String], cx: &mut Context<Self>) -> Vec<Shared<Task<()>>> {
         let Some(tree) = self.tree_views.trees.get_mut(id) else { return Vec::new() };
         let mut missing = Vec::new();
+        let mut fetches = Vec::new();
         for handle in handles {
             let Some(item) = tree.items.get(handle).filter(|item| item.collapsible != Collapsible::None) else { continue };
             if tree.expanded.insert(item.handle.clone()) {
                 self.host.send("ExtHostTreeViews", "$setExpanded", vec![json!(id), json!(handle), json!(true)]);
             }
             if !tree.children.contains_key(handle) {
-                missing.push(handle.clone());
+                if let Some(fetch) = self.tree_views.fetches.get(id).and_then(|pending| pending.get(&Some(handle.clone()))) {
+                    fetches.push(fetch.clone());
+                } else {
+                    missing.push(handle.clone());
+                }
             }
         }
         cx.notify();
-        if missing.is_empty() {
-            return Vec::new();
+        if !missing.is_empty() {
+            fetches.push(self.fetch_tree_children(id.to_owned(), Some(missing), cx));
         }
-        vec![self.fetch_tree_children(id.to_owned(), Some(missing), cx)]
+        fetches
     }
 
     fn select_tree_item(&mut self, id: &str, handle: &str, select: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,6 +460,7 @@ impl Workbench {
             tree.selection = vec![handle.to_owned()];
         }
         tree.focus = Some(handle.to_owned());
+        tree.scroll_to_focus.set(true);
         self.host.send("ExtHostTreeViews", "$setSelectionAndFocus", vec![json!(id), json!(tree.selection), json!(handle)]);
         if focus && let Some(focus) = self.tree_views.focus.get(id) {
             window.focus(&focus.clone(), cx);
@@ -454,7 +469,7 @@ impl Workbench {
     }
 
     /// mainThreadTreeViews.ts `getChildrenBatch`: a parent gets `[index, ...items]`, an error, or no group on cancellation.
-    fn fetch_tree_children(&mut self, id: String, parents: Option<Vec<String>>, cx: &mut Context<Self>) -> Task<()> {
+    fn fetch_tree_children(&mut self, id: String, parents: Option<Vec<String>>, cx: &mut Context<Self>) -> Shared<Task<()>> {
         let tree = self.tree_views.trees.entry(id.clone()).or_default();
         let keys: Vec<Option<String>> = match &parents {
             None => vec![None],
@@ -463,9 +478,10 @@ impl Workbench {
         for key in &keys {
             tree.fetch_failed.remove(key);
         }
-        tree.fetching.extend(keys.iter().cloned());
+        let pending = self.tree_views.fetches.entry(id.clone()).or_default();
+        let batch = keys.clone();
         let reply = self.host.call("ExtHostTreeViews", "$getChildren", vec![json!(id), json!(parents)]);
-        cx.spawn(async move |workbench, cx| {
+        let fetch = cx.spawn(async move |workbench, cx| {
             let groups = match reply.await {
                 Ok(Ok(Value::Array(groups))) => Some(groups),
                 Ok(Err(error)) => {
@@ -478,13 +494,12 @@ impl Workbench {
                 _ => None,
             };
             let _ = workbench.update(cx, |workbench, cx| {
-                if parents.is_none() {
-                    workbench.tree_views.root_fetches.remove(&id);
+                if let Some(pending) = workbench.tree_views.fetches.get_mut(&id) {
+                    for key in &keys {
+                        pending.remove(key);
+                    }
                 }
                 let Some(tree) = workbench.tree_views.trees.get_mut(&id) else { return };
-                for key in &keys {
-                    tree.fetching.remove(key);
-                }
                 // treeView.ts `TreeDataSource.getChildren`: a rejected fetch leaves the element unresolved, with no
                 // children of its own, and the next refresh or show of the view asks for them again.
                 let Some(groups) = groups else {
@@ -518,17 +533,17 @@ impl Workbench {
                 }
                 cx.notify();
             });
-        })
+        }).shared();
+        pending.extend(batch.into_iter().map(|key| (key, fetch.clone())));
+        fetch
     }
 
     /// The view's root fetch, started unless one is under way.
     fn fetch_roots(&mut self, id: &str, cx: &mut Context<Self>) -> Shared<Task<()>> {
-        if let Some(fetch) = self.tree_views.root_fetches.get(id) {
+        if let Some(fetch) = self.tree_views.fetches.get(id).and_then(|pending| pending.get(&None)) {
             return fetch.clone();
         }
-        let fetch = self.fetch_tree_children(id.to_owned(), None, cx).shared();
-        self.tree_views.root_fetches.insert(id.to_owned(), fetch.clone());
-        fetch
+        self.fetch_tree_children(id.to_owned(), None, cx)
     }
 
     /// treeView.ts `refresh`: drops what the parents hold, so the next `fetch_missing_children` asks for it again.
@@ -556,9 +571,10 @@ impl Workbench {
                 }
                 continue;
             }
-            let missing: Vec<String> = tree.missing_children().into_iter().map(Some).filter(|handle| !tree.fetching.contains(handle) && !tree.fetch_failed.contains(handle)).flatten().collect();
+            let pending = self.tree_views.fetches.get(&id);
+            let missing: Vec<String> = tree.missing_children().into_iter().map(Some).filter(|handle| !pending.is_some_and(|fetches| fetches.contains_key(handle)) && !tree.fetch_failed.contains(handle)).flatten().collect();
             if !missing.is_empty() {
-                self.fetch_tree_children(id, Some(missing), cx).detach();
+                drop(self.fetch_tree_children(id, Some(missing), cx));
             }
         }
     }
@@ -632,10 +648,15 @@ impl Workbench {
         let tree_rows = tree.rows();
         let depths: Vec<usize> = tree_rows.iter().map(|(_, depth)| depth + 1).collect();
         let active: Vec<usize> = tree_rows.iter().enumerate().filter(|(_, (item, _))| tree.selection.contains(&item.handle) || tree.focus.as_ref() == Some(&item.handle)).map(|(index, _)| index).collect();
+        if tree.scroll_to_focus.take() && let Some(index) = active.iter().find(|&&i| Some(&tree_rows[i].0.handle) == tree.focus.as_ref()) {
+            self.scrollable_handle(id).scroll_to_item(*index + usize::from(message.is_some()));
+        }
         let group = gpui::SharedString::from(format!("tree-body-{id}"));
-        let guides = self.tree_guides_in_group(group.clone(), depths, &active);
-        // `.monaco-tl-row` starts at the 4px row margin, its guides 16px further (TreeGuides adds 3px to the inset).
-        let rows: Vec<AnyElement> = tree_rows.into_iter().enumerate().map(|(index, (item, depth))| div().relative().child(self.tree_row(id, tree, item, depth, index, focused, window, cx)).children(guides.row(index, 4.)).into_any_element()).collect();
+        let project = id == super::islands::XCODE_VIEW && self.xcode_project_shown();
+        let indent = if project { self.list_indent(super::list_scroll::ListId::Explorer) } else { self.tree_indent() };
+        let guides = self.tree_guides_in_group(group.clone(), depths, &active).with_indent(indent);
+        let inset = if project { super::islands::TREE_ROW_INSET } else { self.pane_row_inset() };
+        let rows: Vec<AnyElement> = tree_rows.into_iter().enumerate().map(|(index, (item, depth))| div().relative().flex_none().child(self.tree_row(id, tree, item, depth, index, focused, project, window, cx)).children(guides.row(index, inset)).into_any_element()).collect();
         // treeView.ts `updateContentAreas`: a message over an empty tree makes the view's node the focus target, outlined.
         let outlined = focused && message.is_some() && rows.is_empty();
         let body = div()
@@ -722,7 +743,7 @@ impl Workbench {
             })
     }
 
-    fn tree_row(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, depth: usize, index: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn tree_row(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, depth: usize, index: usize, focused: bool, project: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let handle = item.handle.clone();
         let selected = tree.selection.contains(&handle);
@@ -784,9 +805,13 @@ impl Workbench {
             }))
             .group(row_id.clone())
             .relative()
-            .h(px(22.))
-            .mx(px(self.pane_row_inset()))
-            .pl(px(11. + self.tree_indent() * depth as f32))
+            .map(|row| if project {
+                row.h(px(super::islands::TREE_ROW_HEIGHT)).mx(px(super::islands::TREE_ROW_INSET))
+                    .pl(px(1. + self.list_indent(super::list_scroll::ListId::Explorer) * depth as f32))
+                    .when(depth == 0, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
+            } else {
+                row.h(px(22.)).mx(px(self.pane_row_inset())).pl(px(11. + self.tree_indent() * depth as f32))
+            })
             .pr(px(12.))
             .flex()
             .items_center()
@@ -799,7 +824,7 @@ impl Workbench {
             .when_some(hover, |row, hover| row.child(self.hover_target(("tree-hover", index), hover, HoverOptions::mouse())))
             .child(twistie)
             .children(checkbox)
-            .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
+            .children(self.tree_item_icon(item, expanded, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
             .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
@@ -828,12 +853,17 @@ impl Workbench {
         gpui::StyledText::new(label).with_highlights(highlights)
     }
 
-    fn tree_item_icon(&self, item: &TreeItem, foreground: gpui::Rgba) -> Option<Div> {
+    fn tree_item_icon(&self, item: &TreeItem, expanded: bool, foreground: gpui::Rgba) -> Option<Div> {
         let resource = super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().map(|(_, path)| path);
         match item.theme_icon() {
             Some("file" | "folder") | None if item.dto["icon"].is_null() => {
                 // a `folder` or `file` theme icon without a resource (a group of servers) is the codicon.
                 let Some(path) = resource else { return item.theme_icon().map(|icon| self.icon(icon, 16., 16., foreground)) };
+                // treeView.ts `getFileKind`: an explicit file or folder takes priority over collapsibility.
+                if item.theme_icon() == Some("folder") || (item.theme_icon().is_none() && item.collapsible != Collapsible::None) {
+                    let folder = crate::file_icons::FolderIcon { path: &path, is_root: false, expanded };
+                    return self.file_icons.as_ref().and_then(|icons| icons.folder_icon(folder, self.theme.kind, 13., 22., foreground));
+                }
                 let language = self.languages.language_of(&path, "").to_string();
                 self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., 22., foreground))
             }

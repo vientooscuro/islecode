@@ -320,6 +320,9 @@ impl Workbench {
                 if id == OUTLINE_VIEW && workbench.splits_tool_windows() {
                     workbench.open_structure(cx);
                 } else if !workbench.open_moved_view(id, cx) {
+                    if id == FILE_VIEW {
+                        workbench.select_project_view(id, cx);
+                    }
                     drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
                     workbench.expand_pane(PaneContainer::Explorer, id, cx);
                 }
@@ -413,7 +416,10 @@ impl Workbench {
         }
         match container.as_str() {
             "explorer" => {
-                drop(self.execute_command("workbench.view.explorer", Vec::new(), window, cx));
+                if id == super::islands::XCODE_VIEW {
+                    self.select_project_view(id, cx);
+                }
+                self.show_view_container(super::view_locations::EXPLORER_CONTAINER, cx);
                 self.expand_pane(PaneContainer::Explorer, id, cx);
             }
             "scm" => {
