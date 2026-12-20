@@ -14,6 +14,7 @@ const { checkLayoutField, editLayout } = require('./collection-layout');
 const { editCellSize } = require('./collection-cell');
 const { editMap } = require('./mapkit');
 const { addButtons } = require('./button-groups');
+const { appendItems } = require('./item-counts');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
 const { readWebMask, editWebMask } = require('./webkit');
@@ -256,7 +257,7 @@ function readField(doc, entry, field) {
 	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout || field.gesture || field.mapField) return field.def;
+	if (field.simulatedBar || field.buttonGroup || field.itemGroup || field.viewSlot || field.layout || field.gesture || field.mapField) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -336,6 +337,7 @@ function coerce(field, value) {
 		case 'number':
 		case 'int':
 			if (field.buttonGroup && typeof value === 'number' && value < field.min) fail('Select the button and use Delete to remove it.');
+			if (field.itemGroup && typeof value === 'number' && value < field.min) fail('Select an item and use Delete to remove it.');
 			if (typeof value !== 'number' || !Number.isFinite(value) || (field.type === 'int' && !Number.isInteger(value)) || (field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max) || Math.abs(value) > 1e9) {
 				fail(`${field.label} is not a valid number.`);
 			}
@@ -658,6 +660,7 @@ function editsFor(doc, entry, field, coerced) {
 	}
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
+	if (field.itemGroup) return appendItems(doc, entry, field.itemGroup, Number(coerced)).edits;
 	if (field.newBackButton) {
 		if (!coerced) return [];
 		return addChild(doc, el, { name: 'barButtonItem', attrs: [

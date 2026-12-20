@@ -16,6 +16,7 @@ const { layoutSections } = require('./collection-layout');
 const { cellSizeFields } = require('./collection-cell');
 const { mapSections, MAP_KEYS } = require('./mapkit');
 const { buttonCounts } = require('./button-groups');
+const { itemGroup } = require('./item-counts');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
 const { simulatedBarSection } = require('./simulated-bars');
@@ -188,7 +189,9 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	const fields = [];
 	const known = new Map();
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
-	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout']));
+	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout', 'cells', 'prototypes', 'sections']));
+	if (entry.tag === 'tableView' || entry.tag === 'tableViewSection') known.set(entry.el, new Set(['cells', 'prototypes', 'sections']));
+	if (['navigationBar', 'toolbar', 'tabBar'].includes(entry.tag)) known.set(entry.el, new Set(['items']));
 	if (entry.tag === 'collectionViewCell') known.set(entry.el, new Set(['contentView', 'customSize', 'usesContentView']));
 	if (entry.tag === 'mapView' || entry.tag === 'lookAroundViewController') known.set(entry.el, new Set(MAP_KEYS));
 	// Localize owns both flags. ibtool can reopen a menu command with an input or an image but fails to compile it.
@@ -343,6 +346,12 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	if (entry.tag === 'segmentedControl') {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
+	}
+	const group = itemGroup(doc, entry);
+	if (group) {
+		const { id, label, count } = group;
+		const field = { id, label, type: 'int', itemGroup: group, min: count, max: count + 64, def: count };
+		sections[0] = { ...sections[0], fields: [field, ...sections[0].fields] };
 	}
 	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
 	if (tag === 'collectionViewCell') cellSizeFields(doc, entry, sections);

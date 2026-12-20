@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
+import { inspect } from '../lib/inspect.js';
 import { brokenConnections, openDocument, segues } from '../lib/model.js';
 import { setField } from '../lib/props.js';
 import { applyEdits, attr } from '../lib/xml.js';
@@ -97,6 +98,48 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 		const controller = doc.objects.get(scenes.get(kind)!);
 		const list = controller!.children.find(view => attr(view.el, 'key') === 'view')!;
 		expect(list.connections.map(link => link.property).sort()).toEqual(['dataSource', 'delegate']);
+	}
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool preserves inspector counts, identities and reuse identifiers across a storyboard rewrite', async () => {
+	let doc = openDocument(newStoryboard());
+	const update = (edits: any[]) => { doc = openDocument(applyEdits(doc.text, edits)); };
+	const counts: [string, string, number][] = [];
+	const set = (id: string, field: string, value: number) => {
+		update(setField(doc, doc.objects.get(id), field, value));
+		counts.push([id, field, value]);
+	};
+	const list = (kind: string) => {
+		const scene = addScene(doc, kind + 'Controller');
+		update(scene.edits);
+		return doc.objects.get(scene.id)!.children.find(item => item.tag === kind)!.id;
+	};
+	for (const tag of ['tabBar', 'toolbar', 'navigationBar']) {
+		const bar = addObject(doc, doc.initialViewController!, tag);
+		update(bar.edits);
+		set(bar.id, 'itemCount', 5);
+	}
+	const table = list('tableView');
+	const grid = list('collectionView');
+	set(table, 'prototypeCount', 3);
+	set(grid, 'prototypeCount', 4);
+	const fixed = list('tableView');
+	update(changeTableMode(doc, fixed, 'static').edits);
+	set(fixed, 'sectionCount', 3);
+	const sections = doc.objects.get(fixed)!.children.filter(kid => kid.tag === 'tableViewSection');
+	set(sections[1].id, 'rowCount', 3);
+	counts.push([sections[2].id, 'rowCount', 0]);
+	const saved = await roundTrip('storyboard', doc.text);
+	for (const [id, field, value] of counts) {
+		const fields = inspect(saved, id)!.sections.flatMap(section => section.fields);
+		expect(fields.find(item => item.id === field)).toMatchObject({ value, min: value });
+		for (const child of doc.objects.get(id)!.children) {
+			expect(saved.objects.get(child.id)?.parent?.id).toBe(id);
+		}
+	}
+	for (const [id, expected] of [[table, ['Cell', 'Cell2', 'Cell3']], [grid, ['Item', 'Item2', 'Item3', 'Item4']]] as const) {
+		const cells = saved.objects.get(id)!.children.filter(child => child.tag.endsWith('Cell'));
+		expect(cells.map(cell => attr(cell.el, 'reuseIdentifier'))).toEqual(expected);
 	}
 }, 30000);
 
