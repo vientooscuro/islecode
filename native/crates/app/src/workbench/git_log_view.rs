@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::git_actions::Form;
-use super::git_branches_view::{BranchesPane, Tree, TreeItem, tree};
+use super::git_branches_view::{BranchesPane, Tree, TreeAction, TreeItem, TreeNavigation, tree};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use super::layout::Part;
@@ -439,7 +439,7 @@ impl GitWindow {
         let names: Vec<(usize, &str)> = self.files.iter().enumerate().map(|(index, file)| (index, file.path())).collect();
         self.file_rows = match self.options.group_files {
             true => tree(&names, true, "", 0, &|key| !self.collapsed_files.contains(key)),
-            false => names.iter().map(|(index, name)| Tree { depth: 0, item: TreeItem::Leaf(*index), label: (*name).to_owned() }).collect(),
+            false => names.iter().map(|(index, name)| Tree { depth: 0, parent: 0, item: TreeItem::Leaf(*index), label: (*name).to_owned() }).collect(),
         };
     }
 }
@@ -935,8 +935,15 @@ impl Workbench {
                 context.insert(key.into(), json!(true));
             }
         }
-        if git.files_focus.is_focused(window) && git.working_visible() {
-            git.working.list_context(context);
+        let navigation = if git.files_focus.is_focused(window) {
+            if git.working_visible() { git.working.navigation() } else { git.file_focused.and_then(|row| git.file_rows.get(row)).map(Tree::navigation) }
+        } else if git.branches.focus.is_focused(window) {
+            git.branches.navigation()
+        } else {
+            None
+        };
+        if let Some(navigation) = navigation {
+            navigation.context(context);
         }
     }
 
@@ -964,7 +971,17 @@ impl Workbench {
         let Some(target) = list_target(id, focus, count, page) else {
             match (id, files, focus) {
                 ("list.select", true, Some(row)) => self.open_file_row(row, window, cx),
-                ("list.expand" | "list.collapse" | "list.toggleExpand", true, Some(row)) => self.toggle_file_folder(row, cx),
+                ("list.expand" | "list.collapse" | "list.toggleExpand", true, Some(row)) => {
+                    match git.file_rows.get(row).and_then(|entry| entry.navigation().action(row, id)) {
+                        Some(TreeAction::Focus(target)) => {
+                            self.git.file_focused = Some(target);
+                            self.git.files_scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+                            cx.notify();
+                        }
+                        Some(TreeAction::Toggle) => self.toggle_file_folder(row, cx),
+                        None => {}
+                    }
+                }
                 ("list.clear", false, _) => {
                     (self.git.focused, self.git.anchor) = (None, None);
                     self.select_commits(BTreeSet::new(), cx);

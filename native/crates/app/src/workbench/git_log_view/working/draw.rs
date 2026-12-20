@@ -161,7 +161,7 @@ impl Workbench {
                     frame = frame.child(button);
                 }
             }
-            Row::Entry { set, node, .. } => {
+            Row::Entry { set, node } => {
                 frame = frame.pl(px(10. + node.depth as f32 * 16.)).role(Role::TreeItem);
                 match &node.item {
                     TreeItem::Folder { open, count, .. } => {

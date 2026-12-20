@@ -234,7 +234,7 @@ fn the_working_copy_uses_the_real_index_and_keeps_the_draft_across_history(cx: &
     assert!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.is_empty()));
 }
 
-fn working_window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+fn window_with_idea<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
     let keymap = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/idea-keymap"), true).unwrap();
     window_with_keymap(repository, Some(keymap), cx)
 }
@@ -248,7 +248,7 @@ fn the_staged_and_unstaged_lists_scroll_independently_with_one_keyboard_focus(cx
         test.write(&format!("draft-{index:02}.rs"), "keep");
     }
     test.git(&["add", "--", "ready-*.rs"]);
-    let (workbench, cx) = working_window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
     let visible = |cx: &mut VisualTestContext, item: &'static str| {
@@ -292,7 +292,7 @@ fn working_copy_pages_past_empty_sections(cx: &mut TestAppContext) {
         test.write(&format!("ready-{index:02}.rs"), "stage");
     }
     test.git(&["add", "--", "ready-*.rs"]);
-    let (workbench, cx) = working_window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
     click("git-working-row", cx);
@@ -315,7 +315,7 @@ fn working_copy_arrows_navigate_folders_and_sections(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("working folders");
     test.write("src/one.rs", "later");
-    let (workbench, cx) = working_window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     click("git-working-tree", cx);
     click("git-working-row", cx);
@@ -338,7 +338,7 @@ fn working_copy_home_reveals_the_file_list_in_a_short_panel(cx: &mut TestAppCont
     test.write("staged.rs", "stage");
     test.git(&["add", "--", "staged.rs"]);
     test.write("later.rs", "keep");
-    let (workbench, cx) = working_window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     act(&workbench, cx, |workbench, _, cx| {
         workbench.part_grid.grid.as_mut().unwrap().resize(Part::Panel, 178.);
@@ -437,7 +437,7 @@ fn untrusted() -> WorkspaceTrust {
 fn a_selected_commit_shows_its_files_and_message(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("selection");
-    let (workbench, cx) = window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     click("git-commit-1", cx);
     workbench.read_with(cx, |workbench, _| {
@@ -455,6 +455,12 @@ fn a_selected_commit_shows_its_files_and_message(cx: &mut TestAppContext) {
     // Collapsing the folder hides its file.
     click("git-file-0", cx);
     assert!(workbench.read_with(cx, |workbench, _| matches!(workbench.git.file_rows[..], [Tree { item: TreeItem::Folder { open: false, .. }, .. }])));
+    cx.simulate_keystrokes("right right");
+    settle(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.file_focused), Some(1));
+    cx.simulate_keystrokes("left left");
+    settle(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.file_rows.len()), 1);
 }
 
 #[gpui::test]
@@ -519,10 +525,20 @@ fn branches_show_as_a_tree_and_filter_the_log(cx: &mut TestAppContext) {
     test.git(&["branch", "codex/one", "HEAD~2"]);
     test.git(&["branch", "codex/two"]);
     test.git(&["tag", "v1"]);
-    let (workbench, cx) = window(&test, cx);
+    let (workbench, cx) = window_with_idea(&test, cx);
     run(&workbench, TOGGLE, cx);
     let rows = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.git.branches.labels().into_iter().map(str::to_owned).collect::<Vec<_>>());
     assert_eq!(rows(cx), ["HEAD (Current Branch)", "Local", "main", "codex", "one", "two", "Tags", "v1"]);
+    click("git-branch-3", cx);
+    assert!(!rows(cx).iter().any(|label| label == "one"));
+    cx.simulate_keystrokes("right right");
+    settle(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.git.selected_reference()).as_deref(), Some("refs/heads/codex/one"));
+    cx.simulate_keystrokes("left left");
+    settle(cx);
+    assert!(!rows(cx).iter().any(|label| label == "one"));
+    cx.simulate_keystrokes("right");
+    settle(cx);
     let one = cx.debug_bounds("git-branch-4").unwrap().center();
     cx.simulate_event(gpui::MouseDownEvent { position: one, button: MouseButton::Left, click_count: 2, ..Default::default() });
     cx.simulate_event(gpui::MouseUpEvent { position: one, button: MouseButton::Left, click_count: 2, ..Default::default() });

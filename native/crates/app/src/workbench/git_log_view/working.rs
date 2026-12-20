@@ -16,7 +16,7 @@ struct Layout {
 
 enum Row {
     Section(ChangeSet),
-    Entry { set: ChangeSet, node: Tree, parent: usize },
+    Entry { set: ChangeSet, node: Tree },
 }
 
 /// The keyboard sees one tree. Each section keeps its own viewport below a fixed header.
@@ -53,19 +53,13 @@ impl Layout {
             let names: Vec<_> = ordered.iter().map(|&index| (index, files[index].path.label())).collect();
             let names: Vec<_> = names.iter().map(|(index, name)| (*index, name.as_ref())).collect();
             let nodes = tree(&names, true, &format!("{set:?}"), 0, &|key| !self.closed.contains(key));
-            // Remember the parent while flattening, so Left never has to search a whole directory.
-            let mut parents = vec![header];
-            for node in nodes {
-                parents.truncate(node.depth + 1);
-                let parent = parents[node.depth];
-                if matches!(node.item, TreeItem::Folder { .. }) {
-                    parents.push(rows.len());
-                }
-                rows.push(Row::Entry { set, node, parent });
-            }
+            rows.extend(nodes.into_iter().map(|mut node| {
+                node.parent = if node.depth == 0 { header } else { header + 1 + node.parent };
+                Row::Entry { set, node }
+            }));
         } else {
             rows.extend(ordered.into_iter().map(|index| Row::Entry {
-                set, node: Tree { item: TreeItem::Leaf(index), depth: 0, label: String::new() }, parent: header,
+                set, node: Tree { item: TreeItem::Leaf(index), depth: 0, parent: header, label: String::new() },
             }));
         }
     }
@@ -206,33 +200,21 @@ impl Pane {
         }
     }
 
-    fn open(&self, row: usize) -> Option<bool> {
-        match self.rows.items.get(row)? {
-            Row::Section(set) if !self.changes.as_ref()?.files(*set).is_empty() => Some(!self.layout.folded.contains(set)),
-            Row::Entry { node: Tree { item: TreeItem::Folder { open, .. }, .. }, .. } => Some(*open),
-            _ => None,
-        }
-    }
-
-    pub(super) fn list_context(&self, context: &mut crate::contextkey::KeyContext) {
-        let Some(row) = self.focused else { return };
-        let open = self.open(row);
-        context.insert("treeElementCanCollapse".into(), json!(open == Some(true)));
-        context.insert("treeElementCanExpand".into(), json!(open == Some(false)));
-        context.insert("treeElementHasChild".into(), json!(open == Some(true)));
-        context.insert("treeElementHasParent".into(), json!(matches!(self.rows.items.get(row), Some(Row::Entry { .. }))));
-    }
-
-    // listCommands.ts moves to the first child or parent when there is nothing to expand or collapse.
-    fn navigate(&mut self, row: usize, id: &str) {
-        match (id, self.open(row)) {
-            ("list.expand", Some(true)) => self.focused = Some(row + 1),
-            ("list.collapse", None | Some(false)) => {
-                let Some(Row::Entry { parent, .. }) = self.rows.items.get(row) else { return };
-                self.focused = Some(*parent);
+    pub(super) fn navigation(&self) -> Option<TreeNavigation> {
+        Some(match self.rows.items.get(self.focused?)? {
+            Row::Section(set) => {
+                let files = self.changes.as_ref()?.files(*set);
+                TreeNavigation { open: (!files.is_empty()).then(|| !self.layout.folded.contains(set)), parent: None }
             }
-            (_, Some(_)) => self.toggle(row),
-            _ => return,
+            Row::Entry { node, .. } => TreeNavigation { parent: Some(node.parent), ..node.navigation() },
+        })
+    }
+
+    fn navigate(&mut self, row: usize, id: &str) {
+        match self.navigation().and_then(|navigation| navigation.action(row, id)) {
+            Some(TreeAction::Focus(target)) => self.focused = Some(target),
+            Some(TreeAction::Toggle) => self.toggle(row),
+            None => return,
         }
         if let Some(target) = self.focused {
             self.reveal(target);
@@ -351,7 +333,7 @@ impl Workbench {
 
     fn open_working_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let pane = &mut self.git.working;
-        let Some(Row::Entry { set, node: Tree { item: TreeItem::Leaf(index), .. }, .. }) = pane.rows.items.get(row) else {
+        let Some(Row::Entry { set, node: Tree { item: TreeItem::Leaf(index), .. } }) = pane.rows.items.get(row) else {
             pane.toggle(row);
             cx.notify();
             return;

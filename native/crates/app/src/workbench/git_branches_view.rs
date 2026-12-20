@@ -19,6 +19,8 @@ const FAVORITES_KEY: &str = "rscode.git.favoriteBranches";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Tree {
     pub depth: usize,
+    /// The row of the parent for nested entries, recorded while flattening the tree.
+    pub parent: usize,
     pub label: String,
     pub item: TreeItem,
 }
@@ -30,15 +32,60 @@ pub(super) enum TreeItem {
     Leaf(usize),
 }
 
+pub(super) struct TreeNavigation {
+    pub open: Option<bool>,
+    pub parent: Option<usize>,
+}
+
+pub(super) enum TreeAction {
+    Focus(usize),
+    Toggle,
+}
+
+impl Tree {
+    pub(super) fn navigation(&self) -> TreeNavigation {
+        let open = match self.item {
+            TreeItem::Folder { open, .. } => Some(open),
+            TreeItem::Leaf(_) => None,
+        };
+        TreeNavigation { open, parent: (self.depth != 0).then_some(self.parent) }
+    }
+}
+
+impl TreeNavigation {
+    pub(super) fn context(self, context: &mut crate::contextkey::KeyContext) {
+        context.insert("treeElementCanCollapse".into(), (self.open == Some(true)).into());
+        context.insert("treeElementCanExpand".into(), (self.open == Some(false)).into());
+        context.insert("treeElementHasChild".into(), (self.open == Some(true)).into());
+        context.insert("treeElementHasParent".into(), self.parent.is_some().into());
+    }
+
+    /// listCommands.ts moves to the first child or parent if there is nothing to expand or collapse.
+    pub(super) fn action(self, row: usize, id: &str) -> Option<TreeAction> {
+        match (id, self.open) {
+            ("list.expand", Some(true)) => Some(TreeAction::Focus(row + 1)),
+            ("list.collapse", None | Some(false)) => self.parent.map(TreeAction::Focus),
+            ("list.toggleExpand" | "list.expand" | "list.collapse", Some(_)) => Some(TreeAction::Toggle),
+            _ => None,
+        }
+    }
+}
+
 /// The names as a tree by slashes, folders first, each level in the order given. `join` shows folders that hold only a
 /// folder as one. `key` begins the folders' keys.
 pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize, open: &dyn Fn(&str) -> bool) -> Vec<Tree> {
+    let mut rows = Vec::new();
+    append_tree(&mut rows, names, join, key, depth, 0, open);
+    rows
+}
+
+fn append_tree(rows: &mut Vec<Tree>, names: &[(usize, &str)], join: bool, key: &str, depth: usize, parent: usize, open: &dyn Fn(&str) -> bool) {
     let mut folders: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
     let mut positions = HashMap::new();
     let mut leaves = Vec::new();
     for (index, name) in names {
         let Some((folder, rest)) = name.split_once('/') else {
-            leaves.push(Tree { depth, label: (*name).to_owned(), item: TreeItem::Leaf(*index) });
+            leaves.push(Tree { depth, parent, label: (*name).to_owned(), item: TreeItem::Leaf(*index) });
             continue;
         };
         let position = positions.entry(folder).or_insert_with(|| {
@@ -47,7 +94,6 @@ pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize,
         });
         folders[*position].1.push((*index, rest));
     }
-    let mut rows = Vec::new();
     for (folder, mut inside) in folders {
         let mut label = folder.to_owned();
         while join
@@ -62,13 +108,13 @@ pub(super) fn tree(names: &[(usize, &str)], join: bool, key: &str, depth: usize,
         }
         let key = format!("{key}/{label}");
         let is_open = open(&key);
-        rows.push(Tree { depth, label, item: TreeItem::Folder { key: key.clone(), open: is_open, count: inside.len() } });
+        let index = rows.len();
+        rows.push(Tree { depth, parent, label, item: TreeItem::Folder { key: key.clone(), open: is_open, count: inside.len() } });
         if is_open {
-            rows.extend(tree(&inside, join, &key, depth + 1, open));
+            append_tree(rows, &inside, join, &key, depth + 1, index, open);
         }
     }
     rows.extend(leaves);
-    rows
 }
 
 /// The leaf that stands for HEAD.
@@ -138,6 +184,10 @@ impl BranchesPane {
         BranchesPane { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new(), rows: Vec::new(), collapsed: HashSet::new(), selected: None, selected_row: None, current: None, filter: BranchFilter::default(), favorites: HashSet::new() }
     }
 
+    pub(super) fn navigation(&self) -> Option<TreeNavigation> {
+        self.rows.get(self.selected_row?).map(Tree::navigation)
+    }
+
     fn folded(&mut self) -> &mut HashSet<String> {
         if self.filter.query.is_empty() { &mut self.collapsed } else { &mut self.filter.collapsed }
     }
@@ -170,7 +220,7 @@ impl GitWindow {
                 filter.matched += 1;
             }
             let label = if self.refs.branch.is_some() { "HEAD (Current Branch)" } else { "HEAD (Detached)" };
-            rows.push(Tree { depth: 0, label: label.to_owned(), item: TreeItem::Leaf(HEAD_LEAF) });
+            rows.push(Tree { depth: 0, parent: 0, label: label.to_owned(), item: TreeItem::Leaf(HEAD_LEAF) });
         }
         for (title, kind) in [("Local", RefKind::Local), ("Remote", RefKind::Remote), ("Tags", RefKind::Tag)] {
             let mut favorites = Vec::new();
@@ -189,10 +239,11 @@ impl GitWindow {
             let collapsed = if searching { &filter.collapsed } else { &pane.collapsed };
             let open = |key: &str| !collapsed.contains(key);
             let is_open = open(title);
-            rows.push(Tree { depth: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count } });
+            let parent = rows.len();
+            rows.push(Tree { depth: 0, parent: 0, label: title.to_owned(), item: TreeItem::Folder { key: title.to_owned(), open: is_open, count } });
             if is_open {
-                rows.extend(favorites.into_iter().map(|(index, name)| Tree { depth: 1, label: name.to_owned(), item: TreeItem::Leaf(index) }));
-                rows.extend(tree(&others, false, title, 1, &open));
+                rows.extend(favorites.into_iter().map(|(index, name)| Tree { depth: 1, parent, label: name.to_owned(), item: TreeItem::Leaf(index) }));
+                append_tree(&mut rows, &others, false, title, 1, parent, &open);
             }
         }
         pane.rows = rows;
@@ -491,23 +542,23 @@ impl Workbench {
             cx.notify();
             return true;
         }
-        let Some(entry) = row.and_then(|row| self.git.branches.rows.get(row)).cloned() else { return true };
-        match (id, entry.item) {
-            ("list.select" | "list.toggleExpand", TreeItem::Folder { key, .. }) | ("list.expand", TreeItem::Folder { key, open: false, .. }) | ("list.collapse", TreeItem::Folder { key, open: true, .. }) => self.toggle_branch_folder(&key, cx),
-            ("list.select", TreeItem::Leaf(_)) => {
+        let Some(row) = row else { return true };
+        let Some(entry) = self.git.branches.rows.get(row) else { return true };
+        match (id, entry.navigation().action(row, id), &entry.item) {
+            (_, Some(TreeAction::Focus(target)), _) => {
+                self.git.select_branch(Some(target));
+                self.git.branches.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+            }
+            ("list.select", _, TreeItem::Folder { key, .. }) | (_, Some(TreeAction::Toggle), TreeItem::Folder { key, .. }) => {
+                let key = key.clone();
+                self.toggle_branch_folder(&key, cx);
+            }
+            ("list.select", _, TreeItem::Leaf(_)) => {
                 if let Some(name) = self.git.branches.selected.clone() {
                     self.show_branch_in_log(&name, cx);
                 }
             }
-            ("list.collapse", _) => {
-                // To the folder it is in.
-                let parent = row.and_then(|row| (0..row).rev().find(|above| self.git.branches.rows[*above].depth < entry.depth));
-                if let Some(parent) = parent {
-                    self.git.select_branch(Some(parent));
-                    self.git.branches.scroll.scroll_to_item(parent, ScrollStrategy::Nearest);
-                }
-            }
-            ("list.clear", _) => self.git.select_branch(None),
+            ("list.clear", _, _) => self.git.select_branch(None),
             _ => {}
         }
         let _ = window;
