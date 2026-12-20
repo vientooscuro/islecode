@@ -1,0 +1,873 @@
+//! The model of the islands design's Commit window, after IntelliJ's: what differs from HEAD, a commit of exactly the
+//! checked files and changes, roll back, stash and push. Drawn by `workbench/commit_view.rs`. git runs through
+//! `git_command.rs`, so everything here blocks: call it on the background executor only.
+//!
+//! A commit never goes through the real index. A second index starts from HEAD and takes the checked files, `git commit`
+//! runs on it with its hooks and signing, and then only the committed paths of the real index move to the new HEAD.
+//! The real index's lock is held from before the commit until then, as git's own partial commit holds it.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::fs::File;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::git_command::{GitCommand, GitError, GitRunner};
+
+mod changelists;
+mod push;
+#[cfg(test)]
+mod tests;
+
+pub use changelists::{Changelist, Changelists, DEFAULT_CHANGELIST};
+pub use push::{Outgoing, OutgoingCommit, PushRequest, PushTags, Target};
+
+/// git looks for a NUL in this many first bytes to call a file binary (xdiff-interface.c `buffer_is_binary`).
+const BINARY_PROBE: usize = 8000;
+
+/// A path from the repository's root as git has it: bytes with `/` between the folders.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RepoPath(Vec<u8>);
+
+impl RepoPath {
+    pub fn new(path: impl Into<Vec<u8>>) -> Self {
+        RepoPath(path.into())
+    }
+
+    /// `path` of the file system as git names it; `None` outside the repository.
+    pub fn of(root: &Path, path: &Path) -> Option<Self> {
+        let relative = path.strip_prefix(root).ok()?;
+        let bytes = relative.as_os_str().as_encoded_bytes();
+        (!bytes.is_empty()).then(|| RepoPath(if cfg!(windows) { bytes.iter().map(|byte| if *byte == b'\\' { b'/' } else { *byte }).collect() } else { bytes.to_vec() }))
+    }
+
+    pub fn label(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.0)
+    }
+
+    pub fn name(&self) -> Cow<'_, str> {
+        let start = self.0.iter().rposition(|byte| *byte == b'/').map_or(0, |slash| slash + 1);
+        String::from_utf8_lossy(&self.0[start..])
+    }
+
+    /// The folder without a slash at its end, empty at the root.
+    pub fn folder(&self) -> Cow<'_, str> {
+        let end = self.0.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+        String::from_utf8_lossy(&self.0[..end])
+    }
+
+    pub fn on_disk(&self, root: &Path) -> PathBuf {
+        #[cfg(unix)]
+        return root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(&self.0));
+        #[cfg(not(unix))]
+        root.join(self.label().as_ref())
+    }
+}
+
+/// How a file differs from HEAD.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Conflict,
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Unversioned,
+    Ignored,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Conflict => "Conflict",
+            Kind::Modified => "Modified",
+            Kind::Added => "Added",
+            Kind::Deleted => "Deleted",
+            Kind::Renamed => "Renamed",
+            Kind::Unversioned => "Unversioned",
+            Kind::Ignored => "Ignored",
+        }
+    }
+
+    /// Part of the history or of the next commit's tree: what a merge commit must take whole.
+    pub fn tracked(self) -> bool {
+        !matches!(self, Kind::Unversioned | Kind::Ignored)
+    }
+}
+
+/// A file that differs from HEAD in the working tree or the index, staged or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: RepoPath,
+    /// The path in HEAD of a renamed file.
+    pub original: Option<RepoPath>,
+    pub kind: Kind,
+    pub submodule: bool,
+    /// The blob in HEAD, which the file is compared with.
+    pub head_blob: Option<String>,
+    /// The mode in the index when `core.fileMode` is off and the working tree cannot hold it.
+    staged_mode: Option<String>,
+}
+
+impl Change {
+    fn new(path: &[u8], kind: Kind) -> Self {
+        Change { path: RepoPath::new(path), original: None, kind, submodule: false, head_blob: None, staged_mode: None }
+    }
+
+    #[cfg(test)]
+    pub fn of_kind(path: &str, kind: Kind) -> Self {
+        Self::new(path.as_bytes(), kind)
+    }
+
+    /// The paths of HEAD and the index the change touches.
+    pub fn paths(&self) -> impl Iterator<Item = &RepoPath> {
+        self.original.iter().chain([&self.path])
+    }
+}
+
+/// What git is in the middle of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Merge,
+    CherryPick,
+    Revert,
+    Rebase,
+}
+
+impl Operation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Operation::Merge => "merge",
+            Operation::CherryPick => "cherry-pick",
+            Operation::Revert => "revert",
+            Operation::Rebase => "rebase",
+        }
+    }
+
+    /// The commit that ends it takes all of it: git refuses a partial one.
+    fn takes_everything(self) -> bool {
+        self != Operation::Rebase
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    /// `None` before the first commit.
+    pub head: Option<String>,
+    /// `None` when HEAD is detached.
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub operation: Option<Operation>,
+    /// Sorted by path.
+    pub changes: Vec<Change>,
+}
+
+/// A change of a file as two ranges of 0-based lines, and whether the commit takes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    pub original: Range<usize>,
+    pub modified: Range<usize>,
+    pub checked: bool,
+}
+
+/// A file of which a commit takes only some changes: the lines the changes were computed on, without line ends, and
+/// every change in order. The commit stops when the file has other lines by then.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub original: Arc<Vec<String>>,
+    pub modified: Arc<Vec<String>>,
+    pub changes: Vec<LineChange>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CheckedFile {
+    pub change: Change,
+    /// `None` takes the whole file.
+    pub part: Option<Part>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommitRequest {
+    /// HEAD as the window showed it: a commit made elsewhere meanwhile stops this one.
+    pub head: Option<String>,
+    pub files: Vec<CheckedFile>,
+    pub message: String,
+    pub amend: bool,
+    /// A fixup commit of this one, whose message git writes.
+    pub fixup: Option<String>,
+    pub sign_off: bool,
+    pub skip_hooks: bool,
+    /// `Name <mail>` instead of the configured author.
+    pub author: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Committed {
+    pub hash: String,
+    /// The commit is made, and something after it failed.
+    pub warning: Option<String>,
+}
+
+/// The two sides of a file's diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Original {
+    /// HEAD's content as a checkout writes it.
+    pub content: Vec<u8>,
+    /// Whether a commit can take some of its changes: text whose lines git stores as they are on disk.
+    pub splits: bool,
+}
+
+/// A commit in a list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitSummary {
+    pub hash: String,
+    pub subject: String,
+    pub author: String,
+    /// Seconds since 1970.
+    pub time: i64,
+    /// The file's path in it, for a file's history.
+    pub path: Option<RepoPath>,
+}
+
+/// What ends with the value: a file that must not stay.
+struct Temporary(PathBuf);
+
+impl Temporary {
+    fn in_folder(folder: &Path) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Temporary(folder.join(format!("rscode-index-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    }
+
+    fn env(&self) -> Result<String, GitError> {
+        self.0.to_str().map(str::to_owned).ok_or_else(|| refused("The repository's path is not UTF-8."))
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        // git's own lock of it, left when a hook was killed.
+        let mut lock = self.0.clone().into_os_string();
+        lock.push(".lock");
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
+fn refused(message: impl Into<String>) -> GitError {
+    GitError { code: None, message: message.into() }
+}
+
+fn io_error(what: &str) -> impl FnOnce(std::io::Error) -> GitError {
+    move |error| refused(format!("{what}: {error}"))
+}
+
+fn nul_separated<'a>(paths: impl IntoIterator<Item = &'a RepoPath>) -> Vec<u8> {
+    let mut input = Vec::new();
+    for path in paths {
+        input.extend_from_slice(&path.0);
+        input.push(0);
+    }
+    input
+}
+
+/// A command whose pathspecs are exactly `paths`.
+fn with_paths<'a>(command: GitCommand, paths: impl IntoIterator<Item = &'a RepoPath>) -> GitCommand {
+    let mut command = command.env("GIT_LITERAL_PATHSPECS", "1").input(nul_separated(paths));
+    command.args.extend(["--pathspec-from-file=-".to_owned(), "--pathspec-file-nul".to_owned()]);
+    command
+}
+
+/// `git status --porcelain=v2 -z --branch`, staged and unstaged joined into one change per file.
+fn parse_status(output: &[u8], file_modes: bool) -> Status {
+    let mut status = Status::default();
+    let mut records = output.split(|byte| *byte == 0).filter(|record| !record.is_empty());
+    while let Some(record) = records.next() {
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        match record[0] {
+            b'#' => {
+                let header = text(&record[2..]);
+                let Some((name, value)) = header.split_once(' ') else { continue };
+                match name {
+                    "branch.oid" => status.head = (value != "(initial)").then(|| value.to_owned()),
+                    "branch.head" => status.branch = (value != "(detached)").then(|| value.to_owned()),
+                    "branch.upstream" => status.upstream = Some(value.to_owned()),
+                    "branch.ab" => status.ahead = value.split(' ').next().and_then(|ahead| ahead.trim_start_matches('+').parse().ok()).unwrap_or(0),
+                    _ => {}
+                }
+            }
+            // A nested repository ends in a slash: its files are not this repository's.
+            b'?' if record.last() != Some(&b'/') => status.changes.push(Change::new(&record[2..], Kind::Unversioned)),
+            b'!' => status.changes.push(Change::new(record[2..].strip_suffix(b"/").unwrap_or(&record[2..]), Kind::Ignored)),
+            b'u' => {
+                if let Some(path) = record.splitn(11, |byte| *byte == b' ').nth(10) {
+                    status.changes.push(Change::new(path, Kind::Conflict));
+                }
+            }
+            b'1' | b'2' => {
+                let renamed = record[0] == b'2';
+                let original = if renamed { records.next() } else { None };
+                let fields: Vec<&[u8]> = record.splitn(if renamed { 10 } else { 9 }, |byte| *byte == b' ').collect();
+                let (Some(path), [_, states, submodule, head_mode, index_mode, disk_mode, head_blob, ..]) = (fields.last(), &fields[..]) else { continue };
+                let absent = |mode: &[u8]| mode.iter().all(|byte| *byte == b'0');
+                let is_submodule = submodule.first() == Some(&b'S');
+                // Only a submodule's own files changed: there is nothing to commit here.
+                if is_submodule && submodule.get(1) != Some(&b'C') && states.first() == Some(&b'.') {
+                    continue;
+                }
+                let mut change = Change::new(path, Kind::Modified);
+                change.submodule = is_submodule;
+                change.head_blob = (!absent(head_mode)).then(|| text(head_blob));
+                change.staged_mode = (!file_modes && index_mode != head_mode && !absent(index_mode)).then(|| text(index_mode));
+                // A copy is a new file.
+                let source = original.filter(|_| fields.get(8).is_some_and(|score| score.first() == Some(&b'R')));
+                change.kind = match source {
+                    Some(original) if absent(disk_mode) => {
+                        change.path = RepoPath::new(original);
+                        Kind::Deleted
+                    }
+                    Some(original) => {
+                        change.original = Some(RepoPath::new(original));
+                        Kind::Renamed
+                    }
+                    None if renamed || absent(head_mode) => {
+                        // Staged as new and gone from the disk: nothing differs from HEAD.
+                        if absent(disk_mode) {
+                            continue;
+                        }
+                        change.head_blob = None;
+                        Kind::Added
+                    }
+                    None if absent(disk_mode) || states.first() == Some(&b'D') => Kind::Deleted,
+                    None => Kind::Modified,
+                };
+                status.changes.push(change);
+            }
+            _ => {}
+        }
+    }
+    status.changes.sort_by(|a, b| a.path.cmp(&b.path));
+    status
+}
+
+/// Lines with their line ends; the last one has none.
+struct Lines<'a> {
+    lines: Vec<(&'a str, &'static str)>,
+    /// The file's first line end, for a line that gets one.
+    eol: &'static str,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        let mut parts = text.split('\n').peekable();
+        let mut lines = Vec::new();
+        while let Some(part) = parts.next() {
+            lines.push(match (parts.peek().is_some(), part.strip_suffix('\r')) {
+                (true, Some(line)) => (line, "\r\n"),
+                (true, None) => (part, "\n"),
+                (false, _) => (part, ""),
+            });
+        }
+        let eol = if lines[0].1.is_empty() { "\n" } else { lines[0].1 };
+        Lines { lines, eol }
+    }
+
+    /// Adds the lines of `range` with their line ends and the one of the file.
+    fn copy(&self, range: Range<usize>, merged: &mut Vec<(&'a str, &'a str, &'a str)>) -> Option<()> {
+        merged.extend(self.lines.get(range)?.iter().map(|(line, end)| (*line, *end, self.eol)));
+        Some(())
+    }
+
+    /// Whether these are the editor's `lines`, which have no byte order mark.
+    fn are(&self, lines: &[String]) -> bool {
+        self.lines.len() == lines.len() && self.lines.iter().zip(lines).enumerate().all(|(index, ((own, _), line))| own == line || index == 0 && own.strip_prefix('\u{feff}') == Some(line))
+    }
+}
+
+/// The text a commit stores of a file it takes in part: HEAD's with the checked changes.
+fn merge_part(original: &str, modified: &str, part: &Part) -> Result<String, &'static str> {
+    const CHANGED: &str = "has changed since its diff was shown";
+    let (original, modified) = (Lines::new(original), Lines::new(modified));
+    if !original.are(&part.original) || !modified.are(&part.modified) {
+        return Err(CHANGED);
+    }
+    let mut merged: Vec<(&str, &str, &str)> = Vec::new();
+    let mut next = 0;
+    for change in &part.changes {
+        original.copy(next..change.original.start, &mut merged).ok_or(CHANGED)?;
+        match change.checked {
+            true => modified.copy(change.modified.clone(), &mut merged),
+            false => original.copy(change.original.clone(), &mut merged),
+        }
+        .ok_or(CHANGED)?;
+        next = change.original.end;
+    }
+    original.copy(next..original.lines.len(), &mut merged).ok_or(CHANGED)?;
+    let mut text = String::new();
+    let last = merged.len().saturating_sub(1);
+    for (index, (line, end, eol)) in merged.into_iter().enumerate() {
+        text.push_str(line);
+        if index < last {
+            text.push_str(if end.is_empty() { eol } else { end });
+        }
+    }
+    Ok(text)
+}
+
+/// Two names of one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| std::fs::symlink_metadata(path).ok().map(|metadata| (metadata.dev(), metadata.ino()));
+        id(a).is_some_and(|id_of_a| id(b) == Some(id_of_a))
+    }
+    #[cfg(not(unix))]
+    {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    }
+}
+
+fn is_binary(content: &[u8]) -> bool {
+    content[..content.len().min(BINARY_PROBE)].contains(&0)
+}
+
+/// What the window asks of one repository. The caller checks Workspace Trust first: git runs the repository's hooks
+/// and filters.
+#[derive(Clone)]
+pub struct Repository {
+    pub git: GitRunner,
+    /// Environment of every call, under a command's own.
+    env: Vec<(String, String)>,
+}
+
+impl Repository {
+    pub fn new(git: GitRunner) -> Self {
+        Repository { git, env: Vec::new() }
+    }
+
+    fn run(&self, command: &GitCommand) -> Result<Vec<u8>, GitError> {
+        match self.env.is_empty() {
+            true => self.git.run(command),
+            false => self.git.run(&GitCommand { env: self.env.iter().chain(&command.env).cloned().collect(), ..command.clone() }),
+        }
+    }
+
+    /// `run` as text without the last line end.
+    fn text(&self, command: &GitCommand) -> Result<String, GitError> {
+        self.run(command).map(|output| String::from_utf8_lossy(&output).trim_end_matches(['\n', '\r']).to_owned())
+    }
+
+    fn root(&self) -> &Path {
+        &self.git.root
+    }
+
+    fn git_dir(&self) -> Result<PathBuf, GitError> {
+        self.text(&GitCommand::query(["rev-parse", "--absolute-git-dir"])).map(PathBuf::from)
+    }
+
+    /// A setting's value, `None` when it has none.
+    fn config(&self, arguments: &[&str]) -> Option<String> {
+        self.text(&GitCommand::query(["config"].iter().chain(arguments).copied())).ok().filter(|value| !value.is_empty())
+    }
+
+    pub fn status(&self, ignored: bool) -> Result<Status, GitError> {
+        let mut command = GitCommand::query(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"]);
+        command.args.extend(ignored.then(|| "--ignored=matching".to_owned()));
+        let output = self.run(&command)?;
+        let file_modes = self.config(&["--type=bool", "core.fileMode"]).is_none_or(|value| value != "false");
+        let mut status = parse_status(&output, file_modes);
+        let git_dir = self.git_dir()?;
+        let is = |name: &str| git_dir.join(name).exists();
+        status.operation = if is("MERGE_HEAD") {
+            Some(Operation::Merge)
+        } else if is("CHERRY_PICK_HEAD") {
+            Some(Operation::CherryPick)
+        } else if is("REVERT_HEAD") {
+            Some(Operation::Revert)
+        } else {
+            (is("rebase-merge") || is("rebase-apply")).then_some(Operation::Rebase)
+        };
+        Ok(status)
+    }
+
+    /// HEAD's version of a file, for its diff.
+    pub fn original(&self, change: &Change) -> Result<Original, GitError> {
+        let Some(blob) = change.head_blob.as_deref().filter(|_| !change.submodule) else { return Ok(Original { content: Vec::new(), splits: false }) };
+        let stored = self.run(&GitCommand::query(["cat-file", "blob", blob]))?;
+        let path = change.original.as_ref().unwrap_or(&change.path);
+        let content = match std::str::from_utf8(&path.0) {
+            Ok(path) => self.run(&GitCommand::query(["cat-file".to_owned(), "--filters".to_owned(), format!("--path={path}"), blob.to_owned()]))?,
+            Err(_) => stored.clone(),
+        };
+        let same_lines = |a: &str, b: &str| Lines::new(a).lines.iter().map(|line| line.0).eq(Lines::new(b).lines.iter().map(|line| line.0));
+        let splits = matches!(change.kind, Kind::Modified | Kind::Renamed)
+            && !is_binary(&stored)
+            && std::str::from_utf8(&stored).is_ok_and(|stored| std::str::from_utf8(&content).is_ok_and(|content| same_lines(stored, content)));
+        Ok(Original { content, splits })
+    }
+
+    /// The message a new commit starts with: the one a merge or a squash prepared, else the template.
+    pub fn prepared_message(&self) -> Option<String> {
+        let git_dir = self.git_dir().ok()?;
+        let read = |path: PathBuf| std::fs::read_to_string(path).ok().filter(|text| !text.trim().is_empty());
+        let without_comments = |text: String| text.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>().join("\n").trim_end().to_owned();
+        ["MERGE_MSG", "SQUASH_MSG"].iter().find_map(|name| read(git_dir.join(name))).map(without_comments).or_else(|| {
+            let template = PathBuf::from(self.config(&["--type=path", "commit.template"])?);
+            read(self.root().join(template))
+        })
+    }
+
+    pub fn message_of(&self, commit: &str) -> Result<String, GitError> {
+        self.text(&GitCommand::query(["log", "-1", "--format=%B", "--end-of-options", commit])).map(|message| message.trim_end().to_owned())
+    }
+
+    /// Commits exactly `request.files`. When it fails, the index and the working tree are as before, but for what a
+    /// hook itself wrote to the files.
+    pub fn commit(&self, request: &CommitRequest) -> Result<Committed, GitError> {
+        let git_dir = self.git_dir()?;
+        let status = self.status(false)?;
+        self.check(request, &status)?;
+        let index = git_dir.join("index");
+        let lock = self.lock(&index)?;
+        let staging = Temporary::in_folder(&git_dir);
+        self.stage(request, &status, &index, &staging)?;
+
+        let mut command = GitCommand::new(["commit"]).env("GIT_INDEX_FILE", staging.env()?);
+        command.args.extend(request.amend.then(|| "--amend".to_owned()));
+        command.args.extend(request.sign_off.then(|| "--signoff".to_owned()));
+        command.args.extend(request.skip_hooks.then(|| "--no-verify".to_owned()));
+        command.args.extend(request.author.as_ref().map(|author| format!("--author={author}")));
+        match &request.fixup {
+            Some(commit) => command.args.push(format!("--fixup={commit}")),
+            None => {
+                // The template's comment lines are not part of the message, as after an editor.
+                command.args.extend(self.config(&["commit.template"]).map(|_| "--cleanup=strip".to_owned()));
+                command.args.extend(["--file=-".to_owned()]);
+                command.input = request.message.clone().into_bytes();
+            }
+        }
+        let result = self.run(&command);
+        let head = self.head();
+        // The repository says whether the commit exists, not how the call ended: a hook's background program can hold
+        // git's output open after git is done. Then the index must follow the commit all the same.
+        let mut warning = match result {
+            Err(error) if head == status.head || !self.is_our_commit(head.as_deref(), status.head.as_deref(), request.amend) => return Err(error),
+            Err(error) => error.code.filter(|code| *code != 0).map(|_| error.message),
+            Ok(_) => None,
+        };
+        let hash = head.ok_or_else(|| refused("git made no commit."))?;
+        if let Err(error) = self.follow_head(request, status.head.as_deref(), &hash, &index, &git_dir) {
+            warning = Some(format!("The commit was made, but the index could not follow it: {error}"));
+        }
+        drop(lock);
+        Ok(Committed { hash, warning })
+    }
+
+    /// Whether `head` is on top of `before`, or in its place for an amend, and not where another process moved HEAD.
+    fn is_our_commit(&self, head: Option<&str>, before: Option<&str>, amend: bool) -> bool {
+        let parents = |commit: &str| self.text(&GitCommand::query(["log", "-1", "--format=%P", commit])).ok();
+        let Some(after) = head.and_then(parents) else { return false };
+        match (before, amend) {
+            (None, _) => after.is_empty(),
+            (Some(before), true) => parents(before).is_some_and(|before| before == after),
+            (Some(before), false) => after.split(' ').next() == Some(before),
+        }
+    }
+
+    fn head(&self) -> Option<String> {
+        self.text(&GitCommand::query(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).ok()
+    }
+
+    /// What git would refuse late, or not at all.
+    fn check(&self, request: &CommitRequest, status: &Status) -> Result<(), GitError> {
+        if request.head != status.head {
+            return Err(refused("HEAD has moved since the changes were shown. Check them and commit again."));
+        }
+        if (request.amend || request.fixup.is_some()) && status.head.is_none() {
+            return Err(refused("There is no commit to amend."));
+        }
+        let conflicted = |path: &RepoPath| status.changes.iter().any(|change| change.kind == Kind::Conflict && change.path == *path);
+        if let Some(path) = request.files.iter().flat_map(|file| file.change.paths()).find(|path| conflicted(path)) {
+            return Err(refused(format!("{} has conflicts. Resolve them before you commit.", path.label())));
+        }
+        if let Some(file) = request.files.iter().find(|file| file.change.kind == Kind::Ignored || file.part.is_some() && !matches!(file.change.kind, Kind::Modified | Kind::Renamed)) {
+            return Err(refused(format!("{} cannot be committed this way.", file.change.path.label())));
+        }
+        let Some(operation) = status.operation else { return Ok(()) };
+        let name = operation.label();
+        if status.changes.iter().any(|change| change.kind == Kind::Conflict) {
+            return Err(refused(format!("The {name} has unresolved conflicts. Resolve them before you commit.")));
+        }
+        if !operation.takes_everything() {
+            return Ok(());
+        }
+        if request.amend || request.fixup.is_some() {
+            return Err(refused(format!("A commit cannot be amended during a {name}.")));
+        }
+        let whole: HashSet<&RepoPath> = request.files.iter().filter(|file| file.part.as_ref().is_none_or(|part| part.changes.iter().all(|change| change.checked))).map(|file| &file.change.path).collect();
+        match status.changes.iter().any(|change| change.kind.tracked() && !whole.contains(&change.path)) {
+            true => Err(refused(format!("The commit that ends a {name} cannot be partial. Check all changes."))),
+            false => Ok(()),
+        }
+    }
+
+    /// The index's lock, as git takes it: whoever has it makes every other writer wait or fail.
+    fn lock(&self, index: &Path) -> Result<Temporary, GitError> {
+        let path = index.with_extension("lock");
+        match File::create_new(&path) {
+            Ok(_) => Ok(Temporary(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(refused(format!("Another git process is working in this repository. If none is, remove {}.", path.display())))
+            }
+            Err(error) => Err(io_error("The index cannot be locked")(error)),
+        }
+    }
+
+    /// Fills `staging` with HEAD and the checked files.
+    fn stage(&self, request: &CommitRequest, status: &Status, index: &Path, staging: &Temporary) -> Result<(), GitError> {
+        let env = staging.env()?;
+        let run = |command: GitCommand| self.run(&GitCommand { quiet: true, ..command }.env("GIT_INDEX_FILE", env.clone()).env("GIT_OPTIONAL_LOCKS", "1"));
+        // The copy keeps what git knows of the files on disk, so it does not read all of them again.
+        if index.exists() {
+            std::fs::copy(index, &staging.0).map_err(io_error("The index cannot be copied"))?;
+        }
+        match &status.head {
+            Some(head) => run(GitCommand::new(["read-tree", "--reset", head]))?,
+            None => run(GitCommand::new(["read-tree", "--empty"]))?,
+        };
+        let removed = request.files.iter().flat_map(|file| file.change.original.iter().chain((file.change.kind == Kind::Deleted).then_some(&file.change.path)));
+        let removed = nul_separated(removed);
+        if !removed.is_empty() {
+            run(GitCommand::new(["update-index", "-z", "--force-remove", "--stdin"]).input(removed))?;
+        }
+        // Not `git add`: its pathspecs take a folder's files too, and it skips ignored ones.
+        let added = nul_separated(request.files.iter().filter(|file| file.change.kind != Kind::Deleted).map(|file| &file.change.path));
+        if !added.is_empty() {
+            run(GitCommand::new(["update-index", "--add", "--remove", "--replace", "-z", "--stdin"]).input(added))?;
+        }
+        let parts: Vec<(&Change, &Part)> = request.files.iter().filter_map(|file| Some((&file.change, file.part.as_ref()?))).collect();
+        let modes = request.files.iter().any(|file| file.change.staged_mode.is_some());
+        if !parts.is_empty() || modes {
+            let staged = entries_by_path(&run(GitCommand::new(["ls-files", "-s", "-z"]))?);
+            let mut info = Vec::new();
+            for (change, part) in &parts {
+                let blob = self.partial_blob(change, part, staged.get(&change.path).map(|entry| entry.blob.as_str()), &run)?;
+                let mode = staged.get(&change.path).map_or("100644", |entry| &entry.mode);
+                push_entry(&mut info, mode, &blob, &change.path);
+            }
+            for file in request.files.iter().filter(|file| file.part.is_none()) {
+                if let (Some(mode), Some(entry)) = (&file.change.staged_mode, staged.get(&file.change.path)) {
+                    push_entry(&mut info, mode, &entry.blob, &file.change.path);
+                }
+            }
+            if !info.is_empty() {
+                run(GitCommand::new(["update-index", "-z", "--index-info"]).input(info))?;
+            }
+        }
+        // `git commit` says it in a page of status.
+        let moves_on = request.amend || request.fixup.is_some() || status.operation.is_some();
+        if let (Some(head), false) = (&status.head, moves_on)
+            && run(GitCommand::new(["diff-index", "--cached", "--quiet", head])).is_ok()
+        {
+            return Err(refused("The checked files have no changes to commit."));
+        }
+        Ok(())
+    }
+
+    /// The blob of a file taken in part. `cleaned` is what git made of the whole file, so line ends and filters are
+    /// git's own work, and only lines move here.
+    fn partial_blob(&self, change: &Change, part: &Part, cleaned: Option<&str>, run: &dyn Fn(GitCommand) -> Result<Vec<u8>, GitError>) -> Result<String, GitError> {
+        let name = change.path.label();
+        let refuse = |why: &str| refused(format!("{name} {why}. Refresh, or commit the whole file."));
+        let (Some(head), Some(cleaned)) = (change.head_blob.as_deref(), cleaned) else { return Err(refuse("has changed since its diff was shown")) };
+        let blob = |hash: &str| run(GitCommand::new(["cat-file", "blob", hash]));
+        let (original, modified) = (blob(head)?, blob(cleaned)?);
+        if is_binary(&original) || is_binary(&modified) {
+            return Err(refuse("is binary"));
+        }
+        let (Ok(original), Ok(modified)) = (String::from_utf8(original), String::from_utf8(modified)) else { return Err(refuse("is not UTF-8")) };
+        let merged = merge_part(&original, &modified, part).map_err(refuse)?;
+        let hash = run(GitCommand::new(["hash-object", "-w", "--no-filters", "--stdin"]).input(merged))?;
+        Ok(String::from_utf8_lossy(&hash).trim().to_owned())
+    }
+
+    /// Moves the committed paths of the real index to the new HEAD, and what the hooks added to the commit; every
+    /// other entry stays as it is staged. The caller holds the lock.
+    fn follow_head(&self, request: &CommitRequest, before: Option<&str>, head: &str, index: &Path, git_dir: &Path) -> Result<(), GitError> {
+        let mut paths: HashSet<RepoPath> = request.files.iter().flat_map(|file| file.change.paths().cloned()).collect();
+        let mut info = Vec::new();
+        if let Some(before) = before {
+            let output = self.run(&GitCommand::query(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", before, head]))?;
+            let mut records = output.split(|byte| *byte == 0);
+            while let (Some(record), Some(path)) = (records.next(), records.next()) {
+                let record = String::from_utf8_lossy(record).into_owned();
+                let fields: Vec<&str> = record.trim_start_matches(':').split(' ').collect();
+                let [_, mode, _, blob, ..] = fields[..] else { continue };
+                let path = RepoPath::new(path);
+                // Zeros for a deleted path, which `--index-info` takes as its removal.
+                push_entry(&mut info, if mode == "000000" { "0" } else { mode }, blob, &path);
+                paths.remove(&path);
+            }
+        }
+        // Checked files that HEAD has as before, and a first commit's.
+        if !paths.is_empty() || before.is_none() {
+            let tree = entries_by_path(&self.run(&GitCommand::query(["ls-tree", "-r", "-z", "--full-tree", head]))?);
+            if before.is_none() {
+                paths.extend(tree.keys().cloned());
+            }
+            let nothing = "0".repeat(head.len());
+            for path in &paths {
+                match tree.get(path) {
+                    Some(entry) => push_entry(&mut info, &entry.mode, &entry.blob, path),
+                    None => push_entry(&mut info, "0", &nothing, path),
+                }
+            }
+        }
+        let next = Temporary::in_folder(git_dir);
+        let env = next.env()?;
+        let run = |command: GitCommand| self.run(&GitCommand { quiet: true, ..command }.env("GIT_INDEX_FILE", env.clone()).env("GIT_OPTIONAL_LOCKS", "1"));
+        match index.exists() {
+            true => drop(std::fs::copy(index, &next.0).map_err(io_error("The index cannot be copied"))?),
+            false => drop(run(GitCommand::new(["read-tree", "--empty"]))?),
+        }
+        run(GitCommand::new(["update-index", "-z", "--replace", "--index-info"]).input(info))?;
+        // Fails when files differ from the index, which is fine: it only notes the ones that do not.
+        let _ = run(GitCommand::new(["update-index", "-q", "--refresh"]));
+        std::fs::rename(&next.0, index).map_err(io_error("The index cannot be replaced"))
+    }
+
+    /// Whether HEAD's version of the files can go to the disk without overwriting a file git does not know, an ignored
+    /// one too: `git checkout` of a path replaces whatever is there, a folder with all its files.
+    fn check_restorable(&self, changes: &[Change]) -> Result<(), GitError> {
+        for change in changes.iter().filter(|change| !change.submodule && matches!(change.kind, Kind::Modified | Kind::Conflict | Kind::Deleted | Kind::Renamed)) {
+            let path = change.original.as_ref().unwrap_or(&change.path);
+            let target = path.on_disk(self.root());
+            let own = match change.kind {
+                // HEAD's file, changed: the caller saved it.
+                Kind::Modified | Kind::Conflict => true,
+                // Only the case of the name changed, on a disk that ignores it.
+                Kind::Renamed => same_file(&target, &change.path.on_disk(self.root())),
+                _ => false,
+            };
+            let blocked_by = match std::fs::symlink_metadata(&target) {
+                Ok(metadata) if metadata.is_dir() || !own => Some(target.as_path()),
+                _ => target.ancestors().skip(1).take_while(|folder| *folder != self.root()).find(|folder| std::fs::symlink_metadata(folder).is_ok_and(|metadata| !metadata.is_dir())),
+            };
+            if let Some(blocked_by) = blocked_by {
+                return Err(refused(format!("{} cannot be restored: {} is in its place and would be lost. Move it away first.", path.label(), blocked_by.display())));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts HEAD's version of tracked files back in the index and on disk, a renamed one under its old name. A file
+    /// that HEAD does not have stays on disk as an unversioned one. The caller has saved the discarded contents and
+    /// asked first.
+    pub fn roll_back(&self, changes: &[Change]) -> Result<(), GitError> {
+        self.check_restorable(changes)?;
+        let has_head = self.head().is_some();
+        let (mut forgotten, mut restored, mut links) = (Vec::new(), Vec::new(), Vec::new());
+        for change in changes.iter().filter(|change| change.kind.tracked()) {
+            match change.kind {
+                Kind::Added => forgotten.push(&change.path),
+                Kind::Renamed => {
+                    forgotten.push(&change.path);
+                    restored.extend(&change.original);
+                }
+                // The submodule's own checkout is not touched.
+                _ if change.submodule => links.push(&change.path),
+                Kind::Conflict if !has_head || !self.in_head(&change.path) => forgotten.push(&change.path),
+                _ => restored.push(&change.path),
+            }
+        }
+        if !forgotten.is_empty() {
+            self.run(&GitCommand::new(["update-index", "-z", "--force-remove", "--stdin"]).input(nul_separated(forgotten)))?;
+        }
+        if !links.is_empty() {
+            self.run(&with_paths(GitCommand::new(["reset", "--quiet", "HEAD"]), links))?;
+        }
+        for change in changes {
+            if let Some(original) = &change.original {
+                let (from, to) = (change.path.on_disk(self.root()), original.on_disk(self.root()));
+                let _ = to.parent().map(std::fs::create_dir_all);
+                std::fs::rename(&from, &to).map_err(io_error("The file cannot be moved back"))?;
+            }
+        }
+        if !restored.is_empty() {
+            self.run(&with_paths(GitCommand::new(["checkout", "HEAD"]), restored))?;
+        }
+        Ok(())
+    }
+
+    fn in_head(&self, path: &RepoPath) -> bool {
+        std::str::from_utf8(&path.0).is_ok_and(|path| self.run(&GitCommand::query(["cat-file".to_owned(), "-e".to_owned(), format!("HEAD:{path}")])).is_ok())
+    }
+
+    /// Stashes the files, unversioned ones too, and leaves HEAD's versions.
+    pub fn stash(&self, changes: &[Change], message: &str) -> Result<(), GitError> {
+        self.check_restorable(changes)?;
+        let mut command = GitCommand::new(["stash", "push"]);
+        command.args.extend(changes.iter().any(|change| change.kind == Kind::Unversioned).then(|| "--include-untracked".to_owned()));
+        command.args.push(format!("--message={message}"));
+        let paths: Vec<&RepoPath> = changes.iter().filter(|change| change.kind != Kind::Ignored).flat_map(Change::paths).collect();
+        self.run(&with_paths(command, paths)).map(drop)
+    }
+
+    /// The files are resolved as they are on disk.
+    pub fn mark_resolved(&self, paths: &[RepoPath]) -> Result<(), GitError> {
+        self.run(&GitCommand::new(["update-index", "--add", "--remove", "-z", "--stdin"]).input(nul_separated(paths))).map(drop)
+    }
+
+    /// The commits of one file, through its renames, newest first.
+    pub fn file_history(&self, path: &RepoPath, count: usize) -> Result<Vec<CommitSummary>, GitError> {
+        let Ok(path) = std::str::from_utf8(&path.0) else { return Err(refused("The file's name is not UTF-8.")) };
+        let count = format!("--max-count={count}");
+        let command = GitCommand::query(["log", &count, "--follow", "--name-only", "-z", "--format=%x01%H%x00%s%x00%an%x00%at%x00", "--", path]).env("GIT_LITERAL_PATHSPECS", "1");
+        let output = self.run(&command)?;
+        Ok(parse_history(&output))
+    }
+}
+
+/// `%x01` starts a commit: hash, subject, author and time, then the file's path.
+fn parse_history(output: &[u8]) -> Vec<CommitSummary> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let commits = output.split(|byte| *byte == 1).filter(|commit| !commit.is_empty());
+    commits
+        .filter_map(|commit| {
+            let mut fields = commit.split(|byte| *byte == 0);
+            let (hash, subject, author, time) = (text(fields.next()?), text(fields.next()?), text(fields.next()?), text(fields.next()?));
+            let path = fields.map(|path| path.strip_prefix(b"\n").unwrap_or(path)).find(|path| !path.is_empty()).map(RepoPath::new);
+            Some(CommitSummary { hash, subject, author, time: time.parse().ok()?, path })
+        })
+        .collect()
+}
+
+struct Entry {
+    mode: String,
+    blob: String,
+}
+
+/// `ls-files -s -z` (mode, blob, stage) or `ls-tree -r -z` (mode, type, blob).
+fn entries_by_path(output: &[u8]) -> std::collections::HashMap<RepoPath, Entry> {
+    let records = output.split(|byte| *byte == 0);
+    records
+        .filter_map(|record| {
+            let tab = record.iter().position(|byte| *byte == b'\t')?;
+            let fields = String::from_utf8_lossy(&record[..tab]).into_owned();
+            let fields: Vec<&str> = fields.split(' ').collect();
+            let [mode, second, third] = fields[..] else { return None };
+            let blob = if matches!(second, "blob" | "commit" | "tree") { third } else { second };
+            Some((RepoPath::new(&record[tab + 1..]), Entry { mode: mode.to_owned(), blob: blob.to_owned() }))
+        })
+        .collect()
+}
+
+/// An entry of `update-index -z --index-info`.
+fn push_entry(info: &mut Vec<u8>, mode: &str, blob: &str, path: &RepoPath) {
+    info.extend_from_slice(format!("{mode} {blob} 0\t").as_bytes());
+    info.extend_from_slice(&path.0);
+    info.push(0);
+}

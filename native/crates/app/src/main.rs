@@ -109,6 +109,7 @@ mod search_model;
 mod semantic_tokens;
 mod default_document_colors;
 mod ghost_text;
+mod git_commit;
 mod git_command;
 mod language_detection;
 mod encoding_guess;
