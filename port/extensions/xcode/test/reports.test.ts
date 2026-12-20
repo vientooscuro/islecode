@@ -184,3 +184,19 @@ test('search survives a hidden panel in memory only and never crosses workspace 
 	await second.receive({ type: 'ready' });
 	expect(JSON.stringify(second.posted)).not.toContain('old search');
 });
+
+test('the sidebar suppresses equal names and retains a full local timestamp in the tooltip', () => {
+	const run = env.reports.start({ action: 'build', scheme: 'Project' });
+	run.line("warning: deprecated (in target 'Project' from project 'Project')");
+	run.finish({ code: 0 });
+	const [group] = roots();
+	expect(group.item.label).toBe('Project');
+	expect(group.item.description).toBe('');
+	const report = group.children[0].item;
+	expect(report.contextValue).toBe('xcodeReport.succeeded');
+	expect(report.description).toMatch(/^Succeeded · Today, \d\d:\d\d · \d+\.\ds$/);
+	expect(report.tooltip).toMatch(/\d{1,2}:\d\d:\d\d/);
+	const issues = state.treeViews.get('rscode.xcode.issues').treeDataProvider.getChildren();
+	expect(issues[0].item.label).toBe('Project');
+	expect(issues[0].item.contextValue).toBe('xcodeIssueGroup.warning');
+});

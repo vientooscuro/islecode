@@ -158,3 +158,59 @@ test('a failed XCTest case contributes one timed error to the report and the nav
 	expect(log.rows).toMatchObject([{ severity: 'error', status: 'failed', seconds: .01 }]);
 	expect([...log.issues.values()]).toMatchObject([{ severity: 'error', message: expect.stringContaining('testA') }]);
 });
+
+test('Xcode step names identify the actual build products, auxiliary files and Swift batches', () => {
+	const log = createLog({ roots: ['/w'], cwd: '/w', project: 'RouteKit' });
+	const build = '/Users/example/Library/Developer/Xcode/DerivedData/RouteKit-hidden/Build';
+	const steps = [
+		'CreateBuildDirectory ' + build + '/Products/Debug-iphonesimulator',
+		'CreateBuildDirectory ' + build + '/Intermediates.noindex/SwiftExplicitPrecompiledModules',
+		'WriteAuxiliaryFile ' + build + '/RouteKit.build/RouteKit-all-non-framework-target-headers.hmap',
+		'WriteAuxiliaryFile ' + build + '/RouteKit.build/Objects-normal/arm64/RouteKit.SwiftFileList',
+		'WriteAuxiliaryFile ' + build + '/RouteKit.build/RouteKit.DependencyStaticMetadataFileList',
+		'WriteAuxiliaryFile ' + build + '/RouteKit.build/RouteKit_const_extract_protocols.json',
+		'SwiftDriver RouteKit normal arm64 com.apple.xcode.tools.swift.compiler',
+		'SwiftDriver\\ Compilation\\ Requirements RouteKit normal arm64 com.apple.xcode.tools.swift.compiler',
+		'SwiftCompile normal arm64 Compiling\\ Start.swift,\\ End.swift /w/Start.swift /w/End.swift',
+		'SwiftEmitModule normal arm64 Emitting\\ module\\ for\\ RouteKit',
+		'CompileC ' + build + '/Bridge.o /w/Shared\\ Bridge.m normal arm64 objective-c',
+		'CompileAssetCatalogVariant thinned ' + build + '/RouteKit.app /w/UI/Assets.xcassets',
+		'CodeSign ' + build + '/Products/Debug/RouteKit.app',
+	];
+	for (const line of steps) log.append(line + " (in target 'RouteKit' from project 'RouteKit')");
+	expect(log.rows.map((row: any) => [row.kind, row.text])).toEqual([
+		['folder', 'Create Build Directory Debug-iphonesimulator'],
+		['folder', 'Create Build Directory SwiftExplicitPrecompiledModules'],
+		['file', 'Write Auxiliary File RouteKit-all-non-framework-target-headers.hmap'],
+		['file', 'Write Auxiliary File RouteKit.SwiftFileList'],
+		['file', 'Write Auxiliary File RouteKit.DependencyStaticMetadataFileList'],
+		['file', 'Write Auxiliary File RouteKit_const_extract_protocols.json'],
+		['module', 'Plan Swift Compilation RouteKit'],
+		['module', 'Prepare Swift Module RouteKit'],
+		['compile', 'Compile Swift Start.swift, End.swift'],
+		['module', 'Emit Swift Module RouteKit'],
+		['compile', 'Compile Shared Bridge.m'],
+		['assets', 'Compile Asset Catalog Assets.xcassets'],
+		['sign', 'Sign RouteKit.app'],
+	]);
+	expect(log.sources.size).toBe(0);
+	expect(JSON.stringify(log.rows)).not.toMatch(/example|hidden|\/w|\/Users|arm64|com\.apple/);
+});
+
+test('step details omit sensitive leaves, command options, user homes and device identifiers', () => {
+	const log = createLog({ roots: ['/w'], cwd: '/w', project: 'App' });
+	for (const line of [
+		'CreateBuildDirectory /Users/hidden',
+		'CreateBuildDirectory /w/Build/Products/00000000-0000000000000000',
+		'WriteAuxiliaryFile /w/Build/Secrets-hidden.plist',
+		'WriteAuxiliaryFile /w/Build/AuthKey_hidden.p8',
+		'WriteAuxiliaryFile /w/Build/hidden.keychain',
+		'SwiftCompile normal arm64 -Xfrontend /w/hidden.swift',
+		'SwiftDriver -Dhidden normal arm64',
+		'CodeSign /w/Build/hidden.mobileprovision',
+		'Ld /w/Build/App normal -o /w/hidden',
+	]) log.append(line);
+	expect(log.rows).toHaveLength(9);
+	expect(JSON.stringify(log.rows)).not.toMatch(/hidden|00000000|\/Users|\/w|Xfrontend|mobileprovision/);
+	expect(log.rows.at(-1).text).toBe('Link App');
+});

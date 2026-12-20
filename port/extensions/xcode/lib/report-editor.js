@@ -8,7 +8,7 @@ const { absolutePath } = require('./safe');
 
 function exportText({ info, log }) {
 	const lines = [
-		[info.project, info.scheme, info.configuration, info.destination].filter(Boolean).join(' / '),
+		[info.project, info.scheme === info.project ? '' : info.scheme, info.configuration, info.destination].filter(Boolean).join(' / '),
 		`${info.action} · ${new Date(info.started).toISOString()}`, '',
 	];
 	let group;
@@ -16,7 +16,7 @@ function exportText({ info, log }) {
 		if (group !== row.group) {
 			group = row.group;
 			const { project, target, attempt } = log.groups[group];
-			lines.push([project, target, attempt > 1 ? `Attempt ${attempt}` : ''].filter(Boolean).join(' / '));
+			lines.push([project, target === project ? '' : target, attempt > 1 ? `Attempt ${attempt}` : ''].filter(Boolean).join(' / '));
 		}
 		lines.push('  ' + [row.severity ?? row.status, row.location, row.text, row.seconds != null ? `${row.seconds} s` : ''].filter(Boolean).join(' · '));
 	}

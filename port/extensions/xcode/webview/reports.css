@@ -135,7 +135,15 @@ label.search { flex: 1 1 130px; min-width: min(120px, 100%); position: relative;
 .line .source { opacity: 0; color: var(--accent); width: 12px; }
 .line[data-source]:is(:hover, [aria-selected="true"]) .source { opacity: 1; }
 .message { overflow-wrap: anywhere; min-width: 0; }
-.line:is(.error, .warning) { align-items: baseline; }
+.detail { font-weight: 550; }
+.line:is(.error, .warning) { align-items: flex-start; }
+.line:is(.error, .warning) > .icon { margin-top: 1px; }
+.line .icon:is(.folder, .file, .copy) { color: var(--vscode-charts-blue, var(--accent)); }
+.line .icon:is(.compile, .assets) { color: var(--vscode-charts-orange, #dc7939); }
+.line .icon:is(.module, .package, .link) { color: var(--vscode-charts-purple, #ad83d5); }
+.line .icon:is(.sign, .plan, .script) { color: var(--vscode-symbolIcon-methodForeground, var(--accent)); }
+.line .icon:is(.timer, .test) { color: var(--muted); }
+.context:empty { display: none; }
 .line .location, .line time {
 	margin-left: auto;
 	max-width: 38%;
@@ -161,10 +169,12 @@ mark { color: inherit; background: var(--vscode-editor-findMatchHighlightBackgro
 	vertical-align: middle;
 }
 .symbol:is(.succeeded, .passed) { color: var(--ok); }
-.symbol:is(.failed, .error) { color: var(--error); }
-.symbol.warning { color: var(--warning); border-radius: 4px; font-size: 10px; }
-.symbol.step { border: 0; color: var(--muted); }
-.symbol.step::before { content: ""; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
+.icon:is(.error, .warning) path:first-child { fill: currentColor; stroke: none; }
+.icon.error { color: var(--vscode-problemsErrorIcon-foreground, var(--error)); }
+.icon.warning { color: var(--vscode-problemsWarningIcon-foreground, var(--warning)); }
+body.vscode-dark .icon.warning { color: color-mix(in srgb, var(--warning) 30%, #ffcf32); }
+.icon.error path:last-child { stroke: white; stroke-width: 1.65; }
+.icon.warning path:last-child { stroke: #27221a; stroke-width: 1.8; }
 .symbol:is(.cancelled, .skipped) { color: var(--muted); }
 .symbol.delegated, .symbol.running { color: var(--accent); }
 .symbol.running { border-top-color: transparent; border-width: 2px; }
@@ -198,5 +208,7 @@ footer { flex-wrap: wrap; gap: 5px 15px; border-top: 1px solid var(--edge); }
 	.context { display: none; }
 }
 @media (forced-colors: active) {
+	.icon:is(.warning, .error) path:first-child { fill: CanvasText; }
+	.icon:is(.warning, .error) path:last-child { stroke: Canvas; }
 	.segment button[aria-checked="true"], .heading, .line[aria-selected="true"] { border: 1px solid Highlight; }
 }
