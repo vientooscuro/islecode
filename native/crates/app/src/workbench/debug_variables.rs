@@ -456,38 +456,106 @@ impl Workbench {
             })).child(text)
     }
 
-    fn locals_header(&self, cx: &mut Context<Self>) -> Div {
-        let expressions = self.debug_view.variables.expressions;
-        let mut header = div().h(px(30.)).flex_none().flex().items_center().gap(px(2.)).px(px(6.))
-            .border_b_1().border_color(self.color("panel.border"))
-            .child(self.debug_chip("isle-locals", "Variables", !expressions, cx, |wb, _, _| wb.debug_view.variables.expressions = false))
-            .child(self.debug_chip("isle-watches", "Watch", expressions, cx, |wb, _, _| wb.debug_view.variables.expressions = true))
-            .child(div().flex_1());
-        if !expressions {
-            header = header.child(self.debug_chip("isle-var-types", "Types", self.debug_view.variables.types, cx, |wb, _, _| {
-                wb.debug_view.variables.types ^= true;
-            })).child(self.debug_chip("isle-var-sort", "A–Z", self.debug_view.variables.sorted, cx, |wb, _, _| {
-                wb.debug_view.variables.sorted ^= true;
-                wb.index_variables();
-                wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
-            }));
+    fn locals_header(&self, compact: bool, cx: &mut Context<Self>) -> Div {
+        const BAR: &str = "isle-variable-tools";
+        let state = &self.debug_view.variables;
+        let muted = self.foreground_or("descriptionForeground");
+        let active = self.foreground_or("textLink.foreground");
+        let hover = self.color("toolbar.hoverBackground");
+        let mut header = self.action_bar(BAR, false, div(), cx).h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(8.))
+            .border_b_1().border_color(self.color("editorWidget.border"));
+        let mut tabs = div().id("isle-variable-tabs").role(Role::TabList).aria_label("Debug Variables")
+            .flex().flex_none().items_center().rounded(px(7.)).bg(hover).p(px(2.));
+        for (key, label, symbol, expressions) in [("isle-locals", "Variables", "symbol-variable", false), ("isle-watches", "Watch", "eye", true)] {
+            let selected = expressions == state.expressions;
+            let color = if selected { self.foreground_or("foreground") } else { muted };
+            let tab = div().id(key).debug_selector(move || key.into()).role(Role::Tab).aria_label(label).aria_selected(selected)
+                .flex().items_center().justify_center().px(px(8.)).h(px(21.)).rounded(px(5.)).cursor_pointer()
+                .whitespace_nowrap().text_size(px(12.)).line_height(px(18.)).text_color(color)
+                .when(selected, |tab| tab.bg(self.color("editor.background")).font_weight(FontWeight::SEMIBOLD)
+                    .when_some(self.theme.color("contrastActiveBorder"), |tab, color| tab.border_1().border_color(color)))
+                .when(!selected, |tab| tab.hover(move |tab| tab.bg(hover)))
+                .map(|tab| if compact {
+                    tab.child(self.icon(symbol, 16., 15., color)).child(self.hover_target(key, HoverContent::Text(label.into()), HoverOptions::action_item()))
+                } else {
+                    tab.child(label)
+                })
+                .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                    if wb.debug_view.variables.expressions != expressions {
+                        wb.debug_view.variables.expressions = expressions;
+                        let view = if expressions { WATCH_VIEW } else { VARIABLES_VIEW };
+                        if let Some(focus) = wb.debug_view.list_focus.get(view) {
+                            window.focus(focus, cx);
+                        }
+                        cx.notify();
+                    }
+                }));
+            tabs = tabs.child(self.action_bar_item(BAR, key, tab, cx));
         }
-        let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx);
-        header.child(self.action_bar_item("isle-add-watch", "add", add, cx))
+        header = header.child(tabs).child(div().flex_1());
+        for (key, title, symbol, selected) in [
+            ("isle-var-types", "Show Types", "symbol-type-parameter", state.types),
+            ("isle-var-sort", "Sort by Name", "list-ordered", state.sorted),
+        ] {
+            if state.expressions && key == "isle-var-sort" {
+                continue;
+            }
+            let toggle = self.icon(symbol, 22., 15., if selected { active } else { muted }).id(key).debug_selector(move || key.into())
+                .role(Role::Button).aria_label(title).aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                .rounded(px(6.)).cursor_pointer().when(selected, |toggle| {
+                    toggle.bg(crate::theme::color_mix(active, 0.12, gpui::transparent_black().into()))
+                        .when_some(self.theme.color("contrastActiveBorder"), |toggle, color| toggle.border_1().border_color(color))
+                })
+                .hover(move |toggle| toggle.bg(hover))
+                .child(self.hover_target(key, HoverContent::Text(title.into()), HoverOptions::action_item()))
+                .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                    if key == "isle-var-types" {
+                        wb.debug_view.variables.types ^= true;
+                    } else {
+                        wb.debug_view.variables.sorted ^= true;
+                        wb.index_variables();
+                        wb.scrollable_handle(VARIABLES_VIEW).set_offset(Default::default());
+                    }
+                    cx.notify();
+                }));
+            header = header.child(self.action_bar_item(BAR, key, toggle, cx));
+        }
+        let add = self.search_action("add", "workbench.debug.viewlet.action.addWatchExpression", true, cx)
+            .debug_selector(|| "isle-add-watch".into()).role(Role::Button).aria_label("Add Watch Expression").rounded(px(6.))
+            .child(self.hover_target("isle-add-watch", HoverContent::Text("Add Watch Expression".into()), HoverOptions::action_item()));
+        header.child(self.action_bar_item(BAR, "add", add, cx))
     }
 
     fn variable_filter(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.debug_view.variables.filter_focus.is_focused(window);
         let input = self.input_text(InputId::VariableFilter, InputLook { password: false, placeholder: Some("Filter Variables".to_owned()), focused }, cx);
-        let border = self.color(if focused { "focusBorder" } else { "panel.border" });
+        let border = if focused { self.color("focusBorder") } else { self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border")) };
         let muted = self.foreground_or("descriptionForeground");
-        let field = div().flex_1().min_w_0().h(px(23.)).rounded(px(6.)).border_1().border_color(border).bg(self.color("input.background"))
-            .flex().items_center().gap(px(4.)).px(px(6.)).child(self.icon("filter", 13., 13., muted))
+        let filtered = !self.debug_view.variables.filter.value.is_empty();
+        let icon = if filtered { self.foreground_or("textLink.foreground") } else { muted };
+        let field = div().id("isle-variable-filter").debug_selector(|| "isle-variable-filter".into()).flex_1().min_w_0().h(px(26.)).rounded(px(7.))
+            .border_1().border_color(border).bg(self.color("input.background")).cursor_text().flex().items_center().gap(px(5.)).px(px(6.))
+            .child(self.icon("list-filter", 15., 14., icon))
             .child(div().flex_1().min_w_0().flex().h(px(18.)).text_size(px(12.)).child(input))
-            .when(!self.debug_view.variables.filter.value.is_empty(), |field| {
-                field.child(self.debug_chip("isle-var-clear", "×", false, cx, |wb, _, cx| wb.edit_variable_filter(|input| input.set_value(String::new()), cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _: &MouseDownEvent, window, cx| window.focus(&wb.debug_view.variables.filter_focus, cx)))
+            .on_key_down(cx.listener(|wb, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    if !wb.debug_view.variables.filter.value.is_empty() {
+                        wb.edit_variable_filter(|input| input.set_value(String::new()), cx);
+                    } else if let Some(focus) = wb.debug_view.list_focus.get(VARIABLES_VIEW) {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .when(filtered, |field| {
+                field.child(self.icon("close", 17., 13., muted).id("isle-var-clear").debug_selector(|| "isle-var-clear".into())
+                    .role(Role::Button).aria_label("Clear Filter").rounded(px(5.)).cursor_pointer()
+                    .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+                    .child(self.hover_target("isle-var-clear", HoverContent::Text("Clear Filter (Esc)".into()), HoverOptions::action_item()))
+                    .on_click(cx.listener(|wb, _: &ClickEvent, _, cx| wb.edit_variable_filter(|input| input.set_value(String::new()), cx))))
             });
-        div().flex().items_center().flex_none().h(px(31.)).px(px(6.)).border_t_1().border_color(self.color("panel.border")).child(field)
+        div().flex().items_center().flex_none().h(px(36.)).px(px(8.)).child(field)
     }
 
     fn variable_sash(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -504,7 +572,7 @@ impl Workbench {
                 }
                 cx.notify();
             }));
-        let mut sash = div().relative().flex_none().w(px(1.)).h_full().bg(self.color("panel.border")).child(gpui::deferred(handle));
+        let mut sash = div().relative().flex_none().w(px(1.)).h_full().bg(self.color("editorWidget.border")).child(gpui::deferred(handle));
         if self.debug_view.variables.drag.is_some() {
             let workbench = cx.entity();
             sash = sash.child(gpui::canvas(|_, _, _| (), move |_, _, window, _| {
@@ -540,21 +608,29 @@ impl Workbench {
             let view = if expressions { WATCH_VIEW } else { VARIABLES_VIEW };
             let tree = self.debug_view_pane(view, window, cx).body;
             let empty = if expressions {
-                (self.debug.model.watch_expressions.is_empty() && self.debug_view.editing != Some(Editing::NewWatch)).then_some("Add an expression to watch.")
+                (self.debug.model.watch_expressions.is_empty() && self.debug_view.editing != Some(Editing::NewWatch)).then_some(("add", "Add Watch Expression"))
             } else if self.debug.focus.frame.is_none() {
-                Some("Pause to inspect variables.")
+                Some(("debug-pause", "Pause to inspect variables."))
             } else {
-                self.debug.scopes.is_empty().then_some("No variables in this frame.")
+                self.debug.scopes.is_empty().then_some(("layers", "No variables in this frame."))
             };
-            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree)
-                .when_some(empty, |items, label| items.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(self.foreground_or("descriptionForeground")).text_size(px(12.)).child(label)));
+            let items = div().relative().flex_1().min_h_0().flex().flex_col().child(tree).when_some(empty, |items, (icon, label)| {
+                let color = self.foreground_or(if expressions { "textLink.foreground" } else { "descriptionForeground" });
+                let hint = div().id("isle-debug-empty").debug_selector(|| "isle-debug-empty".into()).flex().items_center().gap(px(5.))
+                    .rounded(px(6.)).px(px(7.)).py(px(4.)).text_color(color).text_size(px(12.))
+                    .when(expressions, |hint| hint.role(Role::Button).aria_label(label).cursor_pointer()
+                        .hover(|style| style.bg(self.color("toolbar.hoverBackground")))
+                        .on_click(cx.listener(|wb, _: &ClickEvent, window, cx| wb.start_debug_view_edit(Editing::NewWatch, window, cx))))
+                    .child(self.icon(icon, 16., 15., color)).child(label);
+                items.child(div().absolute().inset_0().flex().items_center().justify_center().overflow_hidden().child(hint))
+            });
             let width = f32::from(state.split_bounds.get().size.width);
             let share = if width > 0. {
                 let min = (260. / width).min(0.52);
                 state.width.clamp(min, (1. - 240. / width).max(min))
             } else { state.width };
             let variables = div().debug_selector(|| "isle-debug-locals".into()).min_w_0().w(relative(share)).h_full().overflow_hidden().flex_none().flex().flex_col()
-                .child(self.locals_header(cx)).child(items)
+                .child(self.locals_header(width > 0. && width * share < 225., cx)).child(items)
                 .when(!expressions, |pane| pane.child(self.variable_filter(window, cx)));
             layout = layout.child(variables).child(self.variable_sash(cx));
         }

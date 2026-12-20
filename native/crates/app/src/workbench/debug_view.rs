@@ -1116,6 +1116,8 @@ impl Workbench {
     /// `renderInputBox` does; a failed setVariable's message shows under it (inputBox.css `.monaco-inputbox-message`).
     pub(super) fn debug_input_row(&self, key: String, depth: usize, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focused = self.debug_view.input_focus.is_focused(window);
+        let style = (key.starts_with("watch/") || key.starts_with("scope/")).then(|| self.variable_style(window, list_focused)).flatten();
+        let placeholder = (style.is_some() && self.debug_view.editing == Some(Editing::NewWatch)).then(|| "Enter Expression".to_owned());
         let error = self.debug_view.edit_error.as_ref().filter(|_| matches!(self.debug_view.editing, Some(Editing::Variable { .. })));
         let border = self.color(if error.is_some() { "inputValidation.errorBorder" } else { "focusBorder" });
         let message = error.map(|message| {
@@ -1145,6 +1147,7 @@ impl Workbench {
                     .mr(px(4.))
                     .px(px(4.))
                     .flex()
+                    .when_some(style, |field, style| field.rounded(px(6.)).px(px(6.)).font_family(style.family).text_size(px(12.)))
                     .bg(self.color("input.background"))
                     .border_1()
                     .border_color(border)
@@ -1157,7 +1160,7 @@ impl Workbench {
                         }
                         _ => {}
                     }))
-                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder: None, focused }, cx))
+                    .child(self.input_text(InputId::DebugView, InputLook { password: false, placeholder, focused }, cx))
                     .children(message),
             )
             .into_any_element()
@@ -1509,6 +1512,73 @@ mod tests {
         });
         cx.update(|window, cx| drop(window.draw(cx)));
         assert!(cx.debug_bounds("scope/Locals/counter").is_some());
+    }
+
+    #[gpui::test]
+    fn xcode_variables_reserve_value_space_and_watch_uses_the_same_tree(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, click, shown, window};
+        let folder = Folder::new("lldb-typed-variables");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        let name = "selectedAccountWithAVeryLongDisplayNameAndNestedGenericParameters";
+        let key = format!("scope/Locals/{name}");
+        workbench.update_in(cx, |wb, window, cx| {
+            let mut session = Session::new("s".into(), 1, json!({"name": "App", "request": "attach", "type": "lldb-dap"}), json!({"type": "rscode-xcode"}), None, json!({}));
+            session.initialized = true;
+            wb.debug.sessions.push(session);
+            wb.debug.focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+            wb.debug.scopes = vec![Variable { name: "Locals".into(), variables_reference: 4, ..Variable::default() }];
+            wb.debug.children.insert(("s".into(), 4), vec![Variable {
+                name: name.into(), value: "4 key/value pairs".into(), type_name: Some("Swift.Dictionary<Swift.String, Swift.Array<Accounts.Summary>>".into()),
+                variables_reference: 7, ..Variable::default()
+            }]);
+            wb.debug_view.expanded.insert("scope/Locals".into());
+            wb.debug_view.variables.width = 0.2;
+            wb.show_debug_view(cx);
+            wb.open_debug_console(false, window, cx);
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let pane = cx.debug_bounds("isle-debug-locals").unwrap();
+        let plus = cx.debug_bounds("isle-add-watch").unwrap();
+        assert!(plus.right() <= pane.right());
+        assert!(cx.debug_bounds("isle-watches").unwrap().right() <= cx.debug_bounds("isle-var-types").unwrap().left());
+        let ty = shown(cx, &format!("{key}/type")).unwrap();
+        let result = shown(cx, &format!("{key}/value")).unwrap();
+        assert!(ty.right() < result.left() && result.right() <= pane.right() && result.size.width >= px(35.), "{ty:?}, {result:?}, {pane:?}");
+        assert!(cx.debug_bounds("codicon-symbol-object").is_some());
+        click("isle-var-types", cx);
+        assert!(shown(cx, &format!("{key}/type")).is_none());
+        click("isle-variable-filter", cx);
+        cx.simulate_keystrokes("z z z");
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(shown(cx, &key).is_none());
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(shown(cx, &key).is_some());
+        click("isle-watches", cx);
+        click("isle-debug-empty", cx);
+        assert!(cx.debug_bounds("watch/new").is_some());
+        cx.simulate_keystrokes("escape");
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.debug.model.watch_expressions.push(crate::debug::WatchExpression { id: "rows".into(), name: name.into() });
+            wb.debug.watch_values.insert("rows".into(), Variable {
+                name: name.into(), value: "2,000 values".into(), type_name: Some("Swift.Array<Swift.Int>".into()), variables_reference: 8, ..Variable::default()
+            });
+            wb.debug.children.insert(("s".into(), 8), (0..2000).map(|i| Variable { name: format!("[{i}]"), value: i.to_string(), ..Variable::default() }).collect());
+            wb.debug_view.expanded.insert("watch/rows".into());
+            wb.index_variables();
+            assert!(wb.watch_rows(false, window, cx).len() < 100);
+            cx.notify();
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(cx.debug_bounds("codicon-symbol-array").is_some());
+        assert!(cx.debug_bounds("watch/rows/type").is_none());
+        click("isle-var-types", cx);
+        assert!(cx.debug_bounds("watch/rows/type").is_some());
+        assert!(cx.debug_bounds("watch/rows/[0]/value").is_some());
+        assert!(cx.debug_bounds("watch/rows/[1999]").is_none());
+        assert!(cx.debug_bounds("isle-debug-empty").is_none());
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.
