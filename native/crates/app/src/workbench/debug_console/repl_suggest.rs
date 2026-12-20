@@ -76,6 +76,8 @@ impl Request {
 
 #[derive(Clone, Debug, PartialEq)]
 struct ReplItem {
+    /// A late adapter response may reorder rows between a mouse press and its release.
+    id: u64,
     label: String,
     /// `CompletionItem.detail` as the label's description.
     description: Option<String>,
@@ -96,7 +98,7 @@ struct ReplItem {
 impl ReplItem {
     fn new(label: &str, kind: &str, range: Range<usize>, description: Option<&str>) -> Self {
         Self {
-            label: label.into(), description: description.map(str::to_owned), kind: kind_from_string(kind),
+            id: super::next_repl_id(), label: label.into(), description: description.map(str::to_owned), kind: kind_from_string(kind),
             insert_text: label.into(), range, selection: None, filter_text: None, sort_text: None, matches: Matches::new(), score: 0, makes_edit: true,
         }
     }
@@ -182,7 +184,11 @@ impl Workbench {
         context.insert("suggestWidgetHasFocusedSuggestion".into(), json!(true));
         context.insert("suggestWidgetMultipleSuggestions".into(), json!(suggest.items.len() > 1));
         context.insert("suggestionMakesTextEdit".into(), json!(!lldb || suggest.items[suggest.selected].makes_edit));
-        context.insert("acceptSuggestionOnEnter".into(), json!(lldb || self.setting("debug.console.acceptSuggestionOnEnter") == "on"));
+        let accept = match &suggest.request.lldb {
+            Some(query) => suggest.navigated || query.accept_on_enter,
+            None => self.setting("debug.console.acceptSuggestionOnEnter") == "on",
+        };
+        context.insert("acceptSuggestionOnEnter".into(), json!(accept));
         // repl.ts `setHistoryNavigationEnablement(false)`: Up and Down move in the widget.
         context.insert("historyNavigationForwardsEnabled".into(), json!(false));
         context.insert("historyNavigationBackwardsEnabled".into(), json!(false));
@@ -197,7 +203,7 @@ impl Workbench {
         let before = caret.checked_sub(1).and_then(|previous| input.value.chars().nth(previous));
         let lldb = self.lldb_session(session);
         let continues = before.is_some_and(|ch| {
-            is_word_char(ch) || (lldb && matches!(ch, '.' | ' ' | '>'))
+            is_word_char(ch) || (lldb && matches!(ch, '.' | ' ' | '>' | '-'))
                 || session.capabilities["completionTriggerCharacters"].as_array().map_or(ch == '.', |triggers| triggers.iter().any(|trigger| trigger.as_str().and_then(|s| s.chars().next()) == Some(ch)))
         });
         let open = self.debug_console.suggest.is_some() || self.debug_console.suggest_request.is_some();
@@ -214,20 +220,23 @@ impl Workbench {
     }
 
     fn repl_completions_session(&self) -> Option<&Session> {
+        if !self.repl_writable() || self.debug_console.input_view.marked.is_some() {
+            return None;
+        }
         let session = self.debug.focused_session()?;
         let enabled = if self.lldb_session(session) {
-            self.workspace_trust.is_trusted() && self.debug_console_visible()
+            self.debug_console_visible()
         } else {
             session.capabilities["supportsCompletionsRequest"] == true
         };
-        (enabled && !session.terminated && self.repl_matches_focus() && self.debug_console.input_view.marked.is_none()).then_some(session)
+        (enabled && !session.terminated).then_some(session)
     }
 
     fn repl_history_items(&self, request: &Request) -> Vec<ReplItem> {
         if self.setting("debug.console.historySuggestions") == false {
             return Vec::new();
         }
-        history_items(&request.text, request.caret(), self.debug_console.history.elements())
+        history_items(request, self.debug_console.history.elements())
     }
 
     fn add_repl_items(&mut self, request: &Rc<Request>, items: Vec<ReplItem>) -> bool {
@@ -239,7 +248,7 @@ impl Workbench {
             return false;
         }
         let mut old = self.debug_console.suggest.take();
-        let selected = old.as_ref().filter(|old| old.navigated).map(|old| old.items[old.selected].insert_text.clone());
+        let selected = old.as_ref().filter(|old| old.navigated).map(|old| old.items[old.selected].id);
         let mut merged = old.as_mut().map(|old| std::mem::take(&mut old.items)).unwrap_or_default();
         let count = merged.len();
         merged.append(&mut additions);
@@ -254,7 +263,7 @@ impl Workbench {
         });
         suggest.items = merged;
         if let Some(selected) = selected {
-            suggest.selected = suggest.items.iter().position(|item| item.insert_text == selected).unwrap_or_default();
+            suggest.selected = suggest.items.iter().position(|item| item.id == selected).unwrap_or_default();
             suggest.select(0, false, self.repl_visible_rows());
         }
         self.debug_console.suggest = Some(suggest);
@@ -262,21 +271,22 @@ impl Workbench {
     }
 
     /// A commit edits the draft, including the selection, and never executes it.
-    fn accept_repl_suggestion(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(suggest) = self.debug_console.suggest.take() else { return };
-        self.hide_repl_suggest();
-        if !suggest.request.current(self, window) {
-            return;
-        }
-        let Some(item) = suggest.items.get(index.unwrap_or(suggest.selected)) else { return };
-        if !item.makes_edit {
-            return;
+    fn accept_repl_suggestion(&mut self, id: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggest) = &self.debug_console.suggest else { return };
+        let item = match id {
+            Some(id) => suggest.items.iter().find(|item| item.id == id),
+            None => suggest.items.get(suggest.selected),
+        };
+        let Some(item) = item else { return };
+        if !suggest.request.current(self, window) || !item.makes_edit {
+            return self.hide_repl_suggest();
         }
         let input = &mut self.debug_console.input;
         input.insert(Some(item.range.clone()), &item.insert_text);
         if let Some(selection) = &item.selection {
             input.select(item.range.start + selection.start, item.range.start + selection.end);
         }
+        self.hide_repl_suggest();
         self.blink_caret(InputId::DebugConsole, window, cx);
     }
 
@@ -317,9 +327,9 @@ impl Workbench {
                 (false, Some(key)) => self.foreground_or(key),
                 (false, None) => foreground,
             };
-            let request = suggest.request.clone();
+            let id = item.id;
             div()
-                .id(("repl-suggest", index))
+                .id(("repl-suggest", id))
                 .debug_selector(move || format!("repl-suggest-row-{index}"))
                 .role(gpui::Role::ListBoxOption)
                 .aria_selected(selected)
@@ -345,10 +355,8 @@ impl Workbench {
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.stop_propagation()))
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     cx.stop_propagation();
-                    if workbench.debug_console.suggest.as_ref().is_some_and(|open| Rc::ptr_eq(&open.request, &request)) {
-                        workbench.accept_repl_suggestion(Some(index), window, cx);
-                        workbench.notify_repl_suggest(cx);
-                    }
+                    workbench.accept_repl_suggestion(Some(id), window, cx);
+                    workbench.notify_repl_suggest(cx);
                 }))
         });
         Some(
@@ -444,13 +452,14 @@ fn adapter_items(request: &Request, targets: &[Value]) -> Vec<ReplItem> {
     items
 }
 
-fn history_items(text: &str, caret: usize, history: &[String]) -> Vec<ReplItem> {
+fn history_items(request: &Request, history: &[String]) -> Vec<ReplItem> {
     let mut items = Vec::new();
     let digits = history.len().to_string().len();
     for (index, entry) in history.iter().enumerate() {
-        let Some((insert_text, range)) = history_completion(text, caret, entry) else { continue };
+        let Some((insert_text, range)) = history_completion(&request.text, request.caret(), entry) else { continue };
         items.push(ReplItem {
-            label: entry.clone(),
+            id: super::next_repl_id(),
+            label: if request.lldb.is_some() { entry.replace('\n', "⏎") } else { entry.clone() },
             description: None,
             kind: KIND_TEXT,
             filter_text: Some(insert_text.clone()),

@@ -330,12 +330,15 @@ fn lldb_escape_blur_and_untrusted_workspaces_cancel_pending_members(cx: &mut Tes
 #[gpui::test]
 fn lldb_a_fully_typed_command_runs_instead_of_reinserting_itself(cx: &mut TestAppContext) {
     let (wb, host, cx) = lldb_console(cx, json!({}));
-    type_text(&wb, cx, "bt");
-    cx.simulate_keystrokes("enter");
-    let calls = requests(&host);
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["command"], "evaluate");
-    assert_eq!(calls[0]["arguments"]["expression"], "bt");
+    for command in ["bt", "p", "po"] {
+        type_text(&wb, cx, command);
+        assert!(labels(&wb, cx).iter().any(|label| label == command));
+        cx.simulate_keystrokes("enter");
+        let calls = requests(&host);
+        assert_eq!(calls.len(), 1, "{command}");
+        assert_eq!(calls[0]["command"], "evaluate");
+        assert_eq!(calls[0]["arguments"]["expression"], command);
+    }
 }
 
 #[gpui::test]
@@ -404,5 +407,137 @@ fn lldb_changing_stack_frames_cannot_follow_the_previous_frames_child_handle(cx:
     }
     cx.simulate_keystrokes("tab");
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "expr -l swift -- self.island?.name"));
+    assert!(requests(&host).is_empty());
+}
+
+#[gpui::test]
+fn lldb_classic_stops_completing_when_workspace_trust_is_revoked(cx: &mut TestAppContext) {
+    let (wb, host, cx) = lldb_console(cx, json!({ "supportsCompletionsRequest": true }));
+    wb.update_in(cx, |wb, window, cx| {
+        {
+            let mut settings = wb.settings.lock().unwrap();
+            settings.configuration.workspace.set_value("rscode.design", json!("classic"));
+            settings.configuration.layers_changed();
+        }
+        assert!(!wb.islands_design());
+        wb.debug_console.input.set_value("po private".into());
+        drop(wb.execute_command("editor.action.triggerSuggest", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    let pending = requests(&host);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["command"], "completions");
+    wb.update(cx, |wb, _| {
+        wb.workspace_trust.enabled = true;
+        wb.workspace_trust.set_workspace_trust(false, &mut wb.workspace_storage.lock().unwrap(), false).unwrap();
+    });
+    respond(&wb, cx, &pending[0], true, json!({ "targets": [{ "label": "privateValue", "length": 7 }] }));
+    assert!(labels(&wb, cx).is_empty());
+    cx.simulate_keystrokes("ctrl-space");
+    wb.update_in(cx, |wb, window, cx| {
+        assert_eq!(wb.key_context(window)["editorHasCompletionItemProvider"], false);
+        drop(wb.execute_command("editor.action.triggerSuggest", vec![], window, cx));
+    });
+    cx.run_until_parked();
+    assert!(requests(&host).is_empty());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po private"));
+}
+
+#[gpui::test]
+fn lldb_frame_variable_offers_local_options_alongside_arguments(cx: &mut TestAppContext) {
+    let (wb, host, cx) = lldb_console(cx, json!({}));
+    wb.update(cx, |wb, _| pause(wb, json!([{ "name": "island" }])));
+    type_text(&wb, cx, "frame variable ");
+    assert_eq!(labels(&wb, cx), ["-R", "island"]);
+    type_text(&wb, cx, "-");
+    assert_eq!(labels(&wb, cx), ["-R"]);
+    cx.simulate_keystrokes("tab");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "frame variable -R"));
+    assert!(requests(&host).is_empty());
+}
+
+#[gpui::test]
+fn lldb_multiline_enter_submits_the_block_unless_a_suggestion_was_selected(cx: &mut TestAppContext) {
+    let (wb, host, cx) = lldb_console(cx, json!({ "supportsCompletionsRequest": true }));
+    let block = "let a = 1\npo 🌊 + is + 1";
+    for navigate in [false, true] {
+        wb.update(cx, |wb, _| {
+            wb.debug_console.input.set_value(block.into());
+            wb.debug_console.input.select(19, 19);
+        });
+        cx.simulate_keystrokes("ctrl-space");
+        let args = answer(&wb, &host, cx, json!([
+            { "label": "island", "start": 18, "length": 2 },
+            { "label": "islet", "start": 18, "length": 2 }
+        ])).unwrap();
+        assert_eq!(args, json!({ "text": block, "line": 2, "column": 11 }));
+        if navigate {
+            assert_eq!(labels(&wb, cx), ["island", "islet", "let a = 1⏎po 🌊 + is + 1"]);
+            cx.simulate_keystrokes("down enter");
+            wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "let a = 1\npo 🌊 + islet + 1"));
+            assert!(requests(&host).is_empty());
+        } else {
+            assert_eq!(labels(&wb, cx), ["island", "islet"]);
+            cx.simulate_keystrokes("enter");
+            let calls = requests(&host);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0]["command"], "evaluate");
+            assert_eq!(calls[0]["arguments"]["expression"], block);
+        }
+    }
+}
+
+#[gpui::test]
+fn lldb_a_local_receiver_shadows_loaded_globals_while_its_children_load(cx: &mut TestAppContext) {
+    use crate::debug::session::Variable;
+    let (wb, host, cx) = lldb_console(cx, json!({}));
+    wb.update(cx, |wb, _| {
+        pause(wb, json!([{ "name": "obj", "variablesReference": 12 }]));
+        wb.debug.scopes.push(Variable { name: "Globals".into(), variables_reference: 20, ..Default::default() });
+        for (reference, name, child) in [(20, "obj", 21), (21, "global", 22), (22, "other", 0)] {
+            wb.debug.children.insert(("a".into(), reference), vec![Variable {
+                name: name.into(), variables_reference: child, ..Default::default()
+            }]);
+        }
+        wb.debug_console.input.set_value("po obj.".into());
+    });
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(labels(&wb, cx).is_empty());
+    let fetch = requests(&host);
+    assert_eq!(fetch.len(), 1);
+    assert_eq!(fetch[0]["arguments"]["variablesReference"], 12);
+    respond(&wb, cx, &fetch[0], true, json!({ "variables": [{ "name": "local" }] }));
+    assert_eq!(labels(&wb, cx), ["local"]);
+    wb.update(cx, |wb, _| {
+        wb.debug.children.insert(("a".into(), 12), vec![Variable { name: "local".into(), ..Default::default() }]);
+        wb.debug_console.input.set_value("po obj.global.".into());
+    });
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(labels(&wb, cx).is_empty(), "a missing nested member must not restart lookup in Globals");
+    assert!(requests(&host).is_empty());
+}
+
+#[gpui::test]
+fn lldb_a_late_target_cannot_steal_a_click_from_another_member(cx: &mut TestAppContext) {
+    use crate::debug::session::Variable;
+    let (wb, host, cx) = lldb_console(cx, json!({ "supportsCompletionsRequest": true }));
+    wb.update(cx, |wb, _| {
+        pause(wb, json!([{ "name": "obj", "variablesReference": 12 }]));
+        wb.debug.children.insert(("a".into(), 12), (1..=12).map(|i| Variable {
+            name: format!("b{i:02}"), ..Default::default()
+        }).collect());
+        wb.debug_console.input.set_value("po obj.".into());
+    });
+    cx.simulate_keystrokes("ctrl-space");
+    assert_eq!(labels(&wb, cx)[0], "b01");
+    let first = cx.debug_bounds("repl-suggest-row-0").unwrap().center();
+    cx.simulate_mouse_down(first, MouseButton::Left, gpui::Modifiers::none());
+    answer(&wb, &host, cx, json!([{ "label": "a" }])).unwrap();
+    assert_eq!(labels(&wb, cx)[0], "a");
+    cx.simulate_mouse_up(first, MouseButton::Left, gpui::Modifiers::none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po obj."));
+    let second = cx.debug_bounds("repl-suggest-row-1").unwrap().center();
+    cx.simulate_click(second, gpui::Modifiers::none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po obj.b01"));
     assert!(requests(&host).is_empty());
 }

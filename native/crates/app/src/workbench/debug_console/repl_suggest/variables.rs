@@ -66,17 +66,21 @@ impl Variables {
         }
         'scope: for scope in scopes.iter().filter(|scope| scope.has_children()).take(4) {
             let mut reference = scope.variables_reference;
-            let mut names = path.iter();
-            loop {
+            for depth in 0..=path.len() {
                 let rows = self.children.get(&reference)
                     .or_else(|| wb.debug.children.get(&(session.clone(), reference)).filter(|rows| !rows.is_empty()));
                 let Some(rows) = rows else {
                     if !scope.expensive && !matches!(scope.name.as_str(), "Registers" | "Globals" | "Statics") {
                         missing.get_or_insert(Fetch::Children(reference));
                     }
+                    // A closer scope can shadow an outer name. Once we find the receiver,
+                    // even a missing member or a failed lookup belongs to that same object.
+                    if depth > 0 || (!path.is_empty() && missing.is_some()) {
+                        return (items, missing);
+                    }
                     continue 'scope;
                 };
-                let Some(name) = names.next() else {
+                let Some(name) = path.get(depth) else {
                     let kind = if path.is_empty() { "variable" } else { "field" };
                     for variable in rows.iter().take(PAGE - items.len()) {
                         if !variable.error && !variable.name.is_empty() && variable.name.chars().all(is_word_char) {
@@ -90,6 +94,9 @@ impl Variables {
                 };
                 let index = name.strip_prefix('[').and_then(|name| name.strip_suffix(']'));
                 let Some(child) = rows.iter().take(PAGE).find(|child| child.name == *name || Some(child.name.as_str()) == index) else {
+                    if depth > 0 {
+                        return (items, None);
+                    }
                     continue 'scope;
                 };
                 if !child.has_children() || child.error || child.expensive {

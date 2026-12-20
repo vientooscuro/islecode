@@ -16,6 +16,8 @@ pub(super) struct Query {
     /// None for commands, empty for frame locals, otherwise the receiver's path from the frame.
     pub receiver: Option<Vec<String>>,
     pub space_after: bool,
+    /// Plain Enter submits a block or a complete print command. Tab and arrow picks still insert.
+    pub accept_on_enter: bool,
 }
 
 impl Query {
@@ -25,15 +27,22 @@ impl Query {
         let line = input.value[..at].rsplit('\n').next().unwrap_or_default().trim_start();
         let line = line.strip_prefix(escape).unwrap_or(line).trim_start();
         let mut before = line.trim_end_matches(is_word_char);
-        let expression = matches!(before.split_whitespace().next(), Some(
+        let mut words = before.split_whitespace();
+        let first = words.next();
+        let frame_variables = matches!(first, Some("frame" | "fr" | "f")) && matches!(words.next(), Some("var" | "variable"));
+        let expression = frame_variables || matches!(first, Some(
             "p" | "po" | "e" | "expr" | "expression" | "v" | "print" | "parray" | "poarray" | "dwim-print"
-        )) || matches!(before.split_whitespace().nth(1), Some("var" | "variable"));
-        if !expression && before.ends_with('-') {
+        ));
+        if (!expression || frame_variables) && before.ends_with('-') {
             before = line.trim_end_matches(|ch| is_word_char(ch) || ch == '-');
         }
         let prefix = &line[before.len()..];
         let head = before.trim_end();
-        let command = if !expression && (before.is_empty() || before.ends_with(char::is_whitespace)) {
+        let options = frame_variables && before.ends_with(char::is_whitespace)
+            && head.split_whitespace().count() == 2 && (prefix.is_empty() || prefix.starts_with('-'));
+        let command = if options {
+            Some("frame variable ".into())
+        } else if !expression && (before.is_empty() || before.ends_with(char::is_whitespace)) {
             let head = head.strip_prefix("help ").unwrap_or(head);
             match head {
                 "" | "help" => Some(String::new()),
@@ -46,19 +55,24 @@ impl Query {
         } else {
             None
         };
-        let receiver = if before.ends_with('.') || before.ends_with("->") {
+        let receiver = if options && prefix.starts_with('-') {
+            None
+        } else if before.ends_with('.') || before.ends_with("->") {
             receiver_path(before)
         } else if expression || before.is_empty() || command.is_none() {
             Some(Vec::new())
         } else {
             None
         };
+        let draft = input.value.trim_start();
+        let draft = draft.strip_prefix(escape).unwrap_or(draft).trim_start();
         Self {
             word: cursor - prefix.chars().count()..cursor,
             prefix: prefix.into(),
             command,
             receiver,
             space_after: input.value[at..].starts_with(char::is_whitespace),
+            accept_on_enter: !input.value.contains('\n') && !matches!(draft, "p" | "po"),
         }
     }
 
@@ -95,7 +109,8 @@ impl Query {
             item.range = self.word.clone();
         }
         if !has_kind {
-            item.kind = kind_from_string(if self.command.is_some() { "keyword" } else if self.is_member() { "field" } else { "variable" });
+            let command = self.command.as_deref().is_some_and(|head| head != "frame variable " || item.label.starts_with('-'));
+            item.kind = kind_from_string(if command { "keyword" } else if self.is_member() { "field" } else { "variable" });
         }
         if self.space_after && item.insert_text.ends_with(' ') {
             item.insert_text.truncate(item.insert_text.trim_end().len());
