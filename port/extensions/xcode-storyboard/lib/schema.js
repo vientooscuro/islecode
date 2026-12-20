@@ -7,6 +7,7 @@
 //   under: the attribute lives on a child element with that key (textInputTraits, accessibility, ...)
 //   path: nested [element, key] pairs for containers that share keys but have class-specific tags
 
+const { mediaPath, detectorPath } = require('./webkit');
 const E = (...values) => values;
 const f = (id, label, type, extra = {}) => ({ id, label, type, ...extra });
 const bool = (id, label, extra) => f(id, label, 'bool', { attr: id, ...extra });
@@ -586,9 +587,14 @@ const CLASSES = {
 	wkWebView: classInfo('Web View', 'WKWebView', [
 		bool('allowsBackForwardNavigationGestures', 'Navigation Gestures'),
 		bool('allowsLinkPreview', 'Link Preview', { def: true }),
+		bool('findInteractionEnabled', 'Find in Page'),
 		str('customUserAgent', 'User Agent'),
 	], { section: 'Configuration', fields: [
 		str('applicationNameForUserAgent', 'Application Name', { under: 'webConfiguration' }),
+		bool('ignoresViewportScaleLimits', 'Ignore Viewport Scale Limits', { under: 'webConfiguration' }),
+		f('mediaTypesRequiringUserActionForPlayback', 'Require Tap to Play', 'enum', {
+			path: mediaPath, webMask: 'media', values: E('none', 'audio', 'video', 'audioAndVideo'),
+		}),
 		bool('allowsInlineMediaPlayback', 'Inline Playback', { under: 'webConfiguration' }),
 		bool('allowsAirPlayForMediaPlayback', 'AirPlay', { under: 'webConfiguration', def: true }),
 		bool('allowsPictureInPictureMediaPlayback', 'Picture in Picture', { under: 'webConfiguration', def: true }),
@@ -596,7 +602,8 @@ const CLASSES = {
 		num('minimumFontSize', 'Minimum Font Size', { under: 'preferences', min: 0, def: 0 }),
 		bool('javaScriptEnabled', 'JavaScript', { under: 'preferences', def: true }),
 		bool('javaScriptCanOpenWindowsAutomatically', 'JavaScript Pop-Ups', { under: 'preferences' }),
-	] }),
+	] }, { section: DETECTORS.section, fields: DETECTORS.fields.map(({ id, label, attr }) =>
+		bool(id, label, { path: detectorPath, webMask: 'detector', attr: attr === 'shipmentTrackingNumber' ? 'trackingNumber' : attr })) }),
 	webView: classInfo('Web View', 'UIWebView', [
 		bool('scalesPageToFit', 'Scale to Fit'),
 		bool('mediaPlaybackRequiresUserAction', 'Playback Requires User Action', { def: true }),

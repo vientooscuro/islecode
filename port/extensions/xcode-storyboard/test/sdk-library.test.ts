@@ -100,3 +100,57 @@ test('Map, SceneKit and Picker views preserve supported SDK properties and acces
 	expect(() => picker.set('showsSelectionIndicator', false)).toThrow();
 	expect(() => picker.set('traitSupportsZoom', true)).toThrow();
 });
+
+test('WebKit detector and playback masks are independent and none is never combined with other choices', () => {
+	const web = add('wkWebView');
+	const media = 'mediaTypesRequiringUserActionForPlayback';
+	web.set('findInteractionEnabled', true);
+	web.set('ignoresViewportScaleLimits', true);
+	web.set('detectLink', true);
+	web.set('detectShipmentTrackingNumber', true);
+	web.set(media, 'audioAndVideo');
+	expect(web.get(media)).toBe('audioAndVideo');
+	expect(web.get('findInteractionEnabled')).toBe(true);
+	expect(web.get('ignoresViewportScaleLimits')).toBe(true);
+	expect(web.doc().text).toContain('<dataDetectorTypes key="dataDetectorTypes" link="YES" trackingNumber="YES"/>');
+	expect(web.doc().text).toContain('<audiovisualMediaTypes key="mediaTypesRequiringUserActionForPlayback" audio="YES" video="YES"/>');
+	web.set('detectLink', false);
+	expect(web.get('detectShipmentTrackingNumber')).toBe(true);
+	web.set('detectShipmentTrackingNumber', false);
+	web.set(media, 'none');
+	expect(web.doc().text).toContain('<dataDetectorTypes key="dataDetectorTypes" none="YES"/>');
+	expect(web.doc().text).toContain('<audiovisualMediaTypes key="mediaTypesRequiringUserActionForPlayback" none="YES"/>');
+	web.set('detectCalendarEvent', true);
+	web.set(media, 'video');
+	expect(web.doc().text).not.toContain('none="YES"');
+	expect(web.get(media)).toBe('video');
+	expect(web.set(media, 'video')).toEqual([]);
+	expect(() => web.set(media, 'all')).toThrow();
+	web.set(media, '');
+	expect(web.doc().text).not.toContain('audiovisualMediaTypes');
+	expect(web.get('detectCalendarEvent')).toBe(true);
+});
+
+test('WebKit masks preserve other configuration children and reject ambiguous or referenced nodes', () => {
+	const xml = (body: string) => `<document targetRuntime="iOS.CocoaTouch"><objects><wkWebView id="web">${body}</wkWebView></objects></document>`;
+	const configuration = (items: string) => `<wkWebViewConfiguration key="configuration">${items}<wkPreferences key="preferences" minimumFontSize="17"/></wkWebViewConfiguration>`;
+	const edit = (text: string, field: string, value: unknown) => {
+		const doc = openDocument(text);
+		return applyEdits(text, setField(doc, doc.objects.get('web'), field, value));
+	};
+	const all = xml(configuration('<dataDetectorTypes key="dataDetectorTypes" all="YES" future="abc"/>'));
+	const reduced = edit(all, 'detectLink', false);
+	expect(reduced).toContain('future="abc"');
+	expect(reduced).toContain('trackingNumber="YES"');
+	expect(reduced).not.toContain('all="YES"');
+	expect(reduced).toContain('minimumFontSize="17"');
+	const first = edit(xml(''), 'detectLink', true);
+	expect(first).toContain('<wkWebViewConfiguration key="configuration">');
+	expect(first).toContain('<wkPreferences key="preferences"/>');
+	const name = 'mediaTypesRequiringUserActionForPlayback';
+	const media = `<audiovisualMediaTypes key="${name}" audio="YES"/>`;
+	expect(() => edit(xml(configuration(media + media)), name, 'video')).toThrow();
+	expect(() => edit(xml(configuration(media.replace('audio=', 'ref="other" audio='))), name, 'video')).toThrow();
+	expect(() => edit(xml(configuration(media.replace('audio=', 'future="keep" audio='))), name, '')).toThrow();
+	expect(() => edit(xml(configuration('<reference key="dataDetectorTypes" ref="other"/>')), 'detectLink', true)).toThrow();
+});

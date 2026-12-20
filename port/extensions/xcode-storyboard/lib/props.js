@@ -9,6 +9,7 @@ const { addCellSlot } = require('./cell-fields');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
+const { readWebMask, editWebMask } = require('./webkit');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -208,6 +209,7 @@ function readField(doc, entry, field) {
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
 	}
 	const holder = holderOf(el, field);
+	if (field.webMask) return readWebMask(holder, field);
 	if (field.textKey || field.run) return richText.readTextField(doc, holder, field, readColor);
 	if (field.type === 'color') {
 		return readColor(holder && byKey(holder, field.key));
@@ -542,6 +544,7 @@ function editsFor(doc, entry, field, coerced) {
 		] });
 	}
 	const holder = holderOf(el, field);
+	if (field.webMask) return editWebMask(doc, el, holder, field, coerced, { addChild, pathParent });
 	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, { addChild, addHolder, editString, propertyElement, setKeyed });
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);

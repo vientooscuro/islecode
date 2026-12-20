@@ -212,6 +212,24 @@ test.skipIf(!hasIbtool)('ibtool preserves Color Well, graphics, map and picker p
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool reopens WebKit playback and data detector masks alongside existing preferences', async () => {
+	const fixture = slotFixture('Cell.xib');
+	const web = fixture.add('Xvw-01-abc', 'wkWebView');
+	const other = fixture.add('Xvw-01-abc', 'wkWebView');
+	await roundTrip('xib', fixture.text, {
+		[web]: {
+			applicationNameForUserAgent: 'Library', allowsInlineMediaPlayback: true, allowsAirPlayForMediaPlayback: false,
+			allowsPictureInPictureMediaPlayback: false, suppressesIncrementalRendering: true,
+			javaScriptCanOpenWindowsAutomatically: true, minimumFontSize: 12, javaScriptEnabled: false,
+			allowsBackForwardNavigationGestures: true, allowsLinkPreview: false, findInteractionEnabled: true,
+			ignoresViewportScaleLimits: true, mediaTypesRequiringUserActionForPlayback: 'audioAndVideo',
+			detectLink: true, detectPhoneNumber: true, detectAddress: true, detectCalendarEvent: true,
+			detectShipmentTrackingNumber: true, detectFlightNumber: true, detectLookupSuggestion: true,
+		},
+		[other]: { mediaTypesRequiringUserActionForPlayback: 'none', detectLink: true, detectAddress: false },
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {
