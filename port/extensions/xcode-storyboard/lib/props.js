@@ -2,6 +2,7 @@
 // Reads the inspector's fields from an element and turns a field change into text edits. The value is checked against the
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
+const { readSymbol, editSymbol } = require('./preferred-symbol');
 const { SIZE_FIELDS } = require('./schema');
 const { stringProperty } = require('./model');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
@@ -226,6 +227,7 @@ function readStrategy(node) {
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
 	const el = entry.el;
+	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.newSlot || field.newBackButton) return;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
@@ -605,6 +607,7 @@ function editControlString(doc, holder, field, value) {
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
+	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);

@@ -350,6 +350,7 @@ const CLASSES = {
 			font,
 			choice('lineBreakMode', 'Line Break', BREAKS),
 			bool('showsTouchWhenHighlighted', 'Shows Touch on Highlight'),
+			bool('adjustsImageSizeForAccessibilityContentSizeCategory', 'Adjusts Image Size for Accessibility'),
 			bool('pointerInteractionEnabled', 'Pointer Interaction', { attr: 'pointerInteraction', iosOnly: true }),
 			springLoaded,
 			bool('adjustsImageWhenHighlighted', 'Adjusts Highlighted Image', { def: true }),

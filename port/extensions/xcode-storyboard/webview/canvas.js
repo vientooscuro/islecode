@@ -48,9 +48,11 @@
 		const variant = item => dark && item?.dark ? item.dark : item?.light;
 		function asset(d, button) {
 			if (d.symbol) {
-				const mask = symbols.get(d.image);
+				const mask = symbols.get(d.symbolWeight ? d.image + '@' + d.symbolWeight : d.image);
 				if (!mask) return;
-				const factor = d.symbolScale === 'large' ? 1.25 : d.symbolScale === 'small' ? 0.8 : 1;
+				const sizeInPoints = d.symbolPointSize || (d.symbolFont && fontCss(d.symbolFont, 17).size) || 17;
+				const factor = Math.max(1, Math.min(1000, sizeInPoints)) / 17 *
+					(d.symbolScale === 'large' ? 1.25 : d.symbolScale === 'small' ? 0.8 : 1);
 				const width = `${mask.width * factor}px`, height = `${mask.height * factor}px`;
 				const size = d.mode === 'scaleAspectFill' ? 'cover' : d.mode === 'scaleAspectFit' ? 'contain' : `${width} ${height}`;
 				const style = {

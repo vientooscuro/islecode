@@ -806,3 +806,29 @@ test.skipIf(!hasIbtool)('ibtool preserves asymmetric physical and directional ma
 	const reset = await roundTrip('storyboard', applyEdits(relative.text, setField(relative, relative.objects.get(root.id), 'layoutMargins', '')), {});
 	expect(reset.text).not.toMatch(/key="(directionalLayoutMargins|layoutMargins)"/);
 }, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens preferred SF Symbol sizes, per-state weights, font and modern button configuration', async () => {
+	let text = newStoryboard();
+	const root = openDocument(text).scenes[0].controller.children.find(c => c.tag === 'view');
+	const view = (kind: string) => {
+		const added = addObject(openDocument(text), root.id, kind);
+		text = applyEdits(text, added.edits);
+		return added.id;
+	};
+	const photo = view('imageView'), classic = view('button'), modern = view('button');
+	for (const [id, key, name] of [[photo, 'image', 'star.fill'], [classic, 'image', 'heart'], [classic, 'selectedImage', 'heart.fill'],
+		[classic, 'disabledImage', 'heart'], [modern, 'configurationImage', 'paperplane']]) {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(id), key + 'SystemName', name));
+	}
+	await roundTrip('storyboard', text, {
+		[photo]: { image: 'star.fill', imageSource: 'system', symbolMode: 'pointSize', symbolPointSize: 27.5, symbolWeight: 'heavy', symbolScale: 'large' },
+		[classic]: {
+			image: 'heart', imageSource: 'system', symbolWeight: 'thin', symbolScale: 'default', adjustsImageSizeForAccessibilityContentSizeCategory: true,
+			selectedImage: 'heart.fill', selectedImageSource: 'system', selectedSymbolMode: 'font', selectedSymbolFont: { kind: 'system', size: 22 },
+			disabledImage: 'heart', disabledImageSource: 'system', disabledSymbolMode: 'font', disabledSymbolFont: { kind: 'style', style: 'UICTFontTextStyleCaption1' },
+		},
+		[modern]: { configurationImage: 'paperplane', configurationImageSource: 'system', configurationSymbolMode: 'pointSize', configurationSymbolPointSize: 24,
+			configurationSymbolWeight: 'semibold', configurationSymbolScale: 'small' },
+	});
+}, 30000);

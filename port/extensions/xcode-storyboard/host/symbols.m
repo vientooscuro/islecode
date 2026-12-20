@@ -2,9 +2,9 @@
 #import <AppKit/AppKit.h>
 #include <stdio.h>
 
-static NSDictionary *render(NSString *name) {
+static NSDictionary *render(NSString *key, NSString *name, NSFontWeight weight) {
     NSImage *source = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
-    NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:NSFontWeightRegular];
+    NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration configurationWithPointSize:17 weight:weight];
     NSImage *image = [source imageWithSymbolConfiguration:config];
     NSSize size = image.size;
     if (!(size.width > 0 && size.height > 0 && size.width <= 100 && size.height <= 100)) return nil;
@@ -22,7 +22,7 @@ static NSDictionary *render(NSString *name) {
     [NSGraphicsContext restoreGraphicsState];
     NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (!png.length || png.length > 24576) return nil;
-    return @{@"name":name, @"png":[png base64EncodedStringWithOptions:0], @"width":@(size.width), @"height":@(size.height)};
+    return @{@"name":key, @"png":[png base64EncodedStringWithOptions:0], @"width":@(size.width), @"height":@(size.height)};
 }
 
 int main(void) {
@@ -34,9 +34,19 @@ int main(void) {
         if (![names isKindOfClass:NSArray.class] || names.count > 48) return 1;
         NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"].invertedSet;
         NSMutableArray *results = [NSMutableArray array];
-        for (NSString *name in names) {
-            if (![name isKindOfClass:NSString.class] || !name.length || name.length > 128 || [name rangeOfCharacterFromSet:invalid].location != NSNotFound) continue;
-            NSDictionary *symbol = render(name);
+        NSDictionary<NSString *, NSNumber *> *weights = @{
+            @"ultraLight":@(NSFontWeightUltraLight), @"thin":@(NSFontWeightThin), @"light":@(NSFontWeightLight),
+            @"regular":@(NSFontWeightRegular), @"medium":@(NSFontWeightMedium), @"semibold":@(NSFontWeightSemibold),
+            @"bold":@(NSFontWeightBold), @"heavy":@(NSFontWeightHeavy), @"black":@(NSFontWeightBlack)
+        };
+        for (NSString *key in names) {
+            if (![key isKindOfClass:NSString.class] || key.length > 140) continue;
+            NSArray<NSString *> *parts = [key componentsSeparatedByString:@"@"];
+            NSString *name = parts.firstObject;
+            if (parts.count > 2 || !name.length || name.length > 128 || [name rangeOfCharacterFromSet:invalid].location != NSNotFound) continue;
+            NSNumber *weight = weights[parts.count == 2 ? parts.lastObject : @"regular"];
+            if (!weight) continue;
+            NSDictionary *symbol = render(key, name, weight.doubleValue);
             if (symbol) [results addObject:symbol];
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:results options:0 error:NULL];

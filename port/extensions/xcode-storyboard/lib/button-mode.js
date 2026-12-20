@@ -103,6 +103,7 @@ function editConfigurationMode(doc, button, mode, addChild) {
 			else if (node.name === 'color' && key === (background ? 'backgroundColor' : 'baseBackgroundColor')) transferElement(node, 'backgroundColor', true);
 			else if (background) unsupported(key ?? node.name);
 			else if (node.name === 'backgroundConfiguration' && key === 'background') visit(node, true);
+			else if (node.name === 'preferredSymbolConfiguration' && key === 'preferredSymbolConfigurationForImage') transferElement(node, 'preferredSymbolConfiguration');
 			else if (node.name === 'string' && key === 'title') transferElement(node, key);
 			else if (node.name === 'attributedString' && key === 'attributedTitle') transferElement(node, key);
 			else if (node.name === 'fontDescription' && key === 'titleFontDescription') transferElement(node, 'fontDescription', true);

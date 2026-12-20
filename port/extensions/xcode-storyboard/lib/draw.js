@@ -2,6 +2,7 @@
 // What the canvas needs to draw a view as Interface Builder would show it: the text, font, colors, images and the few
 // attributes that change the picture. Small plain objects; the page turns them into HTML (webview/canvas.js).
 const xml = require('./xml');
+const { symbolStyle } = require('./preferred-symbol');
 const { readColor, readFont, imageValue, textValue, textRuns } = require('./props');
 
 const { attr, child } = xml;
@@ -65,8 +66,19 @@ function buttonParts(el, source) {
 		radius: background && num(background, 'cornerRadius'),
 		style: configuration && attr(configuration, 'style'),
 		corner: configuration && attr(configuration, 'cornerStyle'),
-		...sources.map(item => imageValue(item)).find(Boolean),
+		...sources.map(item => configuredImage(item)).find(Boolean),
 	};
+}
+
+function configuredImage(el, key) {
+	const image = imageValue(el, key);
+	if (!image?.symbol) return image;
+	const style = symbolStyle(el);
+	if (style?.scale) image.symbolScale = style.scale;
+	if (style?.size) image.symbolPointSize = style.size;
+	if (style?.font) image.symbolFont = readFont(style.font);
+	if (style?.weight) image.symbolWeight = style.weight;
+	return image;
 }
 
 function segments(el) {
@@ -122,7 +134,7 @@ function drawOf(entry) {
 			set('text', parts.title);
 			set('color', parts.titleColor);
 			set('font', parts.titleFont ?? fontOf(el));
-			for (const key of ['runs', 'subtitle', 'subtitleRuns', 'backgroundImage', 'imagePlacement', 'symbolScale', 'subtitleFont', 'titlePadding', 'imagePadding', 'titleAlign', 'fill', 'stroke', 'strokeWidth', 'radius']) set(key, parts[key]);
+			for (const key of ['runs', 'subtitle', 'subtitleRuns', 'backgroundImage', 'imagePlacement', 'symbolScale', 'symbolWeight', 'symbolFont', 'symbolPointSize', 'subtitleFont', 'titlePadding', 'imagePadding', 'titleAlign', 'fill', 'stroke', 'strokeWidth', 'radius']) set(key, parts[key]);
 			set('style', parts.style);
 			set('corner', parts.corner);
 			set('image', parts.image);
@@ -130,10 +142,10 @@ function drawOf(entry) {
 			break;
 		}
 		case 'imageView': {
-			const image = (yes(el, 'highlighted') ? imageValue(el, 'highlightedImage') : undefined) ?? imageValue(el);
+			const image = (yes(el, 'highlighted') ? configuredImage(el, 'highlightedImage') : undefined) ?? configuredImage(el);
 			set('image', image?.image);
 			set('symbol', image?.symbol || undefined);
-			set('symbolScale', image?.symbolScale);
+			for (const key of ['symbolScale', 'symbolWeight', 'symbolFont', 'symbolPointSize']) set(key, image?.[key]);
 			set('mode', attr(el, 'contentMode'));
 			break;
 		}

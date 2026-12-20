@@ -12,6 +12,7 @@ const structure = require('./lib/structure');
 const codeconn = require('./lib/codeconn');
 const { attr, elements } = require('./lib/xml');
 const { validate } = require('./messages');
+const { symbolStyle } = require('./lib/preferred-symbol');
 const { SYSTEM_COLORS } = require('./lib/colors');
 const { labelOf, uikitName } = require('./lib/schema');
 
@@ -27,7 +28,12 @@ function requestedAssets(doc) {
 			if (/^(?:image|(?:highlighted|selected|background|minimumValue|maximumValue|progress|track)Image)$/.test(field.n) ||
 				(node.name === 'textField' && (field.n === 'background' || field.n === 'disabledBackground'))) {
 				const name = attr(node, field.n);
-				if (name) target.add(name);
+				if (target === symbols) {
+					if (!name || !/^[a-zA-Z0-9._-]{1,128}$/.test(name)) continue;
+					const owner = node.name === 'imageReference' ? node.parent : node;
+					const weight = owner && ['image', 'highlightedImage'].includes(attr(node, 'key') ?? field.n) && symbolStyle(owner)?.weight;
+					target.add(weight ? name + '@' + weight : name);
+				} else if (name) target.add(name);
 			}
 		}
 		if (node.name === 'color' && attr(node, 'name') && colors.size < 128) colors.add(attr(node, 'name'));

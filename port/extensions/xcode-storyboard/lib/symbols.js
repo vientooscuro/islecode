@@ -1,6 +1,7 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
+const { WEIGHTS } = require('./preferred-symbol');
 const { join } = require('node:path');
 
 const executable = join(__dirname, '../host/symbols');
@@ -28,7 +29,11 @@ function createSymbolLoader(isTrusted, run = render) {
 	}
 	async function load(request) {
 		if (!trusted() || process.platform !== 'darwin') return [];
-		const names = Array.from(new Set((request ?? []).slice(0, 48).filter(name => typeof name === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(name))));
+		const names = Array.from(new Set((request ?? []).slice(0, 48).filter(key => {
+			if (typeof key !== 'string' || key.length > 140) return false;
+			const [name, weight, extra] = key.split('@');
+			return extra === undefined && (weight === undefined || WEIGHTS.includes(weight)) && /^[a-zA-Z0-9._-]{1,128}$/.test(name);
+		})));
 		if (!names.length) return [];
 		const key = JSON.stringify(names);
 		if (active?.key === key) return active.result;

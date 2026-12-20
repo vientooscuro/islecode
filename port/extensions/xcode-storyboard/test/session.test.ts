@@ -460,3 +460,17 @@ test('the bar inspector loads one state, keeps it over edits and leaves it on se
 	await session.onMessage(select);
 	expect(posted.at(-1).data.bar).toMatchObject({ mode: 'Standard', part: 'Button', state: 'Normal' });
 });
+
+test('two weights of one SF Symbol have separate masks while invalid names cannot address weight variants', async () => {
+	const requests: any[] = [];
+	const picture = (name: string, weight: string) => `<imageReference key="image" image="${name}" catalog="system"/><preferredSymbolConfiguration key="preferredSymbolConfiguration" weight="${weight}"/>`;
+	const text = `<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB"><objects>
+		<imageView id="im">${picture('star.fill', 'light')}</imageView>
+		<button id="bn"><state key="normal">${picture('star.fill', 'bold')}</state><state key="selected">${picture('star.fill@heavy', 'bold')}</state></button>
+	</objects></document>`;
+	const session = createSession({ getText: () => text, getVersion: () => 1, post() {},
+		loadAssets: async (names: any) => { requests.push(names); return {}; },
+	});
+	await session.onMessage({ type: 'ready' });
+	expect(requests[0].symbols).toEqual(['star.fill@light', 'star.fill@bold']);
+});

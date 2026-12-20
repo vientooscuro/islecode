@@ -16,7 +16,7 @@ const { simulatedBarSection } = require('./simulated-bars');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
-const FONT_WEIGHTS = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black'];
+const { symbolSections, WEIGHTS: FONT_WEIGHTS } = require('./preferred-symbol');
 
 const UNDER = {
 	accessibilityConfiguration: 'accessibility', traits: 'accessibilityTraits', isElement: 'bool',
@@ -267,6 +267,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
+	if (tag === 'imageView' || tag === 'button') sections.splice(1, 0, ...symbolSections(entry));
 	if (entry.tag === 'tableViewCell') sections.splice(1, 0, ...cellSections(doc, entry));
 	if (entry.kind === 'controller' && doc.kind === 'storyboard') {
 		const bars = simulatedBarSection(entry);
