@@ -149,10 +149,22 @@ SweetPad covers schemes, destinations, build, run, stop and clean. Its debugger 
 | W7, merged | M | Team, bundle id, capabilities, build settings and package dependencies need Xcode | W4 | Set in a fixture, read back |
 | W8, merged | M | Device debugging, pairing, sanitizers and Instruments need Xcode | W2 | Argument tests, then one run on a device by hand |
 | W9, merged | L | `.xcstrings` and `.xcassets` open as raw files | W2 | A round trip keeps untouched content byte for byte |
-| W10 | S | No SwiftUI previews | none | A written result: can a preview render without an Xcode window |
 | W11, merged | S | `.ips` crash logs open as raw JSON | W2 | A recorded crash and its dSYM give file and line |
 
-Storyboards, xibs, Core Data models, new targets and the view hierarchy debugger stay in Xcode, each one command away (Open in Xcode).
+The owner's decision of 2026-12-20 (second one): previews, new targets, storyboards and xibs, Core Data models, the view hierarchy debugger and provisioning are in scope too. Nothing a developer does daily may need the Xcode window. Open in Xcode stays as a way out.
+
+### G10: what was left to Xcode
+
+The previews and the view hierarchy share one piece: a small library of the port's own, compiled on the user's machine with the user's Xcode and loaded into a debug build on the simulator. It never goes into an archive.
+
+| Id | Size | Failing condition | Depends on | Check |
+|---|---|---|---|---|
+| V1 | L | A file with `#Preview` or `PreviewProvider` shows nothing without Xcode | W2 | The fixture's previews render in an editor beside the code, follow an edit, and take a tap |
+| V2 | L | A wrong layout can only be inspected in Xcode | V1's library | The hierarchy of the running fixture with frames, properties and an exploded view, from a running and from a paused app |
+| V3 | M | A test, widget, framework or extension target needs Xcode | W4 | Each template is added to a fixture, builds, and its tests run; a project not made by XcodeGen too |
+| V4 | M | A capability is written to the project, and the next device build fails for its profile | W7, V3 | The state of each profile against the entitlements is shown; creating one is an explicit action through xcodebuild; recorded arguments, and a run by the owner with a real account |
+| V5 | L | `.xcdatamodeld` opens as a folder of raw XML | W9 | A round trip keeps untouched content; an edited model compiles with `momc` and loads in Core Data |
+| V6 | XL | `.storyboard` and `.xib` open as raw XML | W9, V1's library | Outline, canvas and inspector; an edited file compiles with `ibtool`, opens unchanged in meaning, and renders as the simulator does |
 
 ### G9: extensions in the product
 
