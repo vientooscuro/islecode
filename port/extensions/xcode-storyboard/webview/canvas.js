@@ -121,13 +121,22 @@
 				if (run.color) style.color = colorOf(run.color, 'inherit');
 				if (run.background) style.backgroundColor = colorOf(run.background);
 				if (run.underline || run.strikethrough) style.textDecorationLine = [run.underline && 'underline', run.strikethrough && 'line-through'].filter(Boolean).join(' ');
+				if (run.underline && run.underlineColor) style.textDecorationColor = colorOf(run.underlineColor);
+				else if (run.strikethrough && run.strikethroughColor) style.textDecorationColor = colorOf(run.strikethroughColor);
+				if (run.strokeWidth) {
+					style.webkitTextStroke = `${Math.min(1, Math.abs(run.strokeWidth) / 100)}em ${colorOf(run.strokeColor, style.color ?? 'currentColor')}`;
+					if (run.strokeWidth > 0) style.webkitTextFillColor = 'transparent';
+				}
+				if (run.ligature !== undefined) style.fontVariantLigatures = run.ligature ? 'normal' : 'none';
+				if (run.obliqueness) style.fontStyle = `oblique ${Math.atan(run.obliqueness)}rad`;
+				if (run.expansion) style.fontStretch = `${Math.exp(Math.max(-1, Math.min(1, run.expansion))) * 100}%`;
 				if (run.kern !== undefined) style.letterSpacing = `${run.kern}px`;
 				if (run.baselineOffset) style.verticalAlign = `${run.baselineOffset}px`;
 				element.append(h('span', { style, text: run.text }));
 			}
 		}
 
-		const controls = globalThis.StoryboardControls({ h, asset, colorOf, accent: TINT, label: LABEL, isDark: () => dark });
+		const controls = globalThis.StoryboardControls({ h, asset, colorOf, fontStyle, accent: TINT, label: LABEL, isDark: () => dark });
 
 		function paintContent(div, node, d, w, hgt) {
 			const text = h('div', { class: 'cv-t' });
@@ -358,27 +367,63 @@
 
 		const parents = new Map();
 		// Safe areas are a design-time estimate. Only the simulator knows actual device and controller bar geometry.
-		function safeInsets(scene, width, height) {
-			if (scene.xib || (scene.freeform && !deviceId) || state().meta.platform !== 'ios') return {};
+		function safeInsets(scene, width, height, body) {
+			if (scene.xib || state().meta.platform !== 'ios') return {};
+			const custom = scene.freeform && !deviceId;
 			const tablet = Math.min(width, height) >= 600;
-			const sideways = width > height;
+			const compact = !tablet && width > height;
 			const long = Math.max(width, height);
 			const inset = tablet ? 24 : long < 812 ? 20 : long >= 852 && long !== 896 ? 59 : long === 844 ? 47 : 44;
-			let top = !tablet && sideways ? 0 : inset;
-			const left = !tablet && sideways && long >= 812 ? inset : 0;
-			let bottom = tablet ? 20 : long < 812 ? 0 : sideways ? 21 : 34;
-			let nav;
-			let parent = parents.get(scene.id);
+			const { status, top, bottom } = scene.bars ?? {};
+			const hidden = status?.mode === 'none';
+			const statusHeight = compact || (hidden && (tablet || long < 812)) ? 0 : custom ? (status && !['none', 'inferred'].includes(status.mode) ? 20 : 0) : inset;
+			const left = !custom && compact && long >= 812 ? inset : 0;
+			const home = custom ? 0 : tablet ? 20 : long < 812 ? 0 : compact ? 21 : 34;
+			const item = body?.children.find(node => node.tag === 'navigationItem');
+			let nav, lower;
+			let parent = scene;
 			for (let i = 0; parent && i < 8; i++) {
 				const controller = parent.objects.find(item => item.kind === 'controller');
+				const source = tag => controller?.children.find(node => node.tag === tag);
 				if (controller?.tag === 'navigationController') {
-					nav = !tablet && sideways ? 32 : 44;
-					top += nav;
+					if (controller.chrome?.nav !== false) nav ??= source('navigationBar') ?? {};
+					if (controller.chrome?.tool) lower ??= source('toolbar') ?? { tag: 'toolbar' };
 				}
-				if (controller?.tag === 'tabBarController') bottom += !tablet && sideways ? 32 : 49;
+				if (controller?.tag === 'tabBarController') lower ??= source('tabBar') ?? { tag: 'tabBar' };
 				parent = parents.get(parent.id);
 			}
-			return { top, bottom, left, right: left, nav };
+			if (top?.mode === 'none') nav = undefined;
+			if (top?.mode === 'navigationBar') nav = { draw: { barStyle: top.style, translucent: top.translucent } };
+			if (bottom?.mode === 'none' || body?.chrome?.hideBottom) lower = undefined;
+			if (bottom?.mode === 'tabBar' || bottom?.mode === 'toolbar') lower = { tag: bottom.mode, draw: { barStyle: bottom.style, translucent: bottom.translucent } };
+			const large = nav && !compact && (item?.draw?.largeMode === 'always' || (nav.draw?.large && item?.draw?.largeMode !== 'never'));
+			const prompt = nav && (top?.prompted ?? Boolean(item?.draw?.prompt));
+			const navHeight = nav ? (compact ? 32 : 44) + (prompt ? 30 : 0) + (large ? 52 : 0) : 0;
+			const lowerHeight = lower ? compact ? 32 : lower.tag === 'tabBar' ? 49 : 44 : 0;
+			return { top: statusHeight + navHeight, bottom: home + lowerHeight, left, right: left,
+				nav, item, navHeight, large, prompt, lower, lowerHeight, status, statusHeight, home };
+		}
+
+		function drawBars(screen, body, bars) {
+			const { nav, item, navHeight, large, prompt, lower, lowerHeight, status, statusHeight, home } = bars;
+			const element = (model, style) => h('div', { class: 'cv-navbar' + (model.id ? ' cv-v' : ''), 'data-id': model.id, 'data-managed': 'true', style });
+			if (nav) {
+				const content = item ?? { tag: 'navigationItem', id: body.id, title: body.title };
+				const bar = element(nav, { height: `${navHeight}px`, top: `${statusHeight}px`,
+					gridTemplateRows: [prompt && '30px', '1fr', large && '52px'].filter(Boolean).join(' ') });
+				controls.bar(bar, { children: [content] }, { ...nav.draw, bar: 'navigationBar', prompted: prompt, showLarge: large });
+				screen.append(bar);
+			}
+			if (statusHeight && status && !['none', 'inferred'].includes(status.mode)) {
+				const style = { height: `${statusHeight}px`, color: status.mode === 'lightContent' ? '#fff' : status.mode === 'darkContent' ? '#000' : LABEL() };
+				screen.append(h('div', { class: 'cv-status-bar', style, 'aria-hidden': true }, h('span', { text: '9:41' }), h('i', {})));
+			}
+			if (lower) {
+				const bar = element(lower, { height: `${lowerHeight + home}px`, bottom: '0px', paddingBottom: `${home}px` });
+				const buttons = body?.children.filter(child => child.tag === 'barButtonItem' || child.tag === 'tabBarItem') ?? [];
+				controls.bar(bar, { children: buttons.length ? buttons : lower.children ?? [] }, { ...lower.draw, bar: lower.tag });
+				screen.append(bar);
+			}
 		}
 
 		function buildScene(scene, box) {
@@ -394,10 +439,10 @@
 			} else {
 				const body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
 				const roots = scene.xib ? scene.objects.filter(o => o.frame) : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
-				const insets = safeInsets(scene, w, hgt);
+				const insets = safeInsets(scene, w, hgt, body);
 				const guides = body?.children.filter(c => c.kind === 'guide') ?? [];
 				for (const top of roots) {
-					if (!top.frame || top.excluded) continue;
+					if (!top.frame || top.excluded || (!scene.xib && top.draw?.bar && body.kind === 'controller')) continue;
 					const frame = scene.xib ? top.frame : [0, 0, w, hgt];
 					const projection = mode === 'approx' ? globalThis.StoryboardLayout.layout(top, frame[2], frame[3], insets, guides) : undefined;
 					if (projection) box.issues.push(...projection.issues);
@@ -406,14 +451,7 @@
 					screen.append(div);
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);
 				}
-				if (mode === 'approx' && insets.nav) {
-					const item = body?.children.find(node => node.tag === 'navigationItem');
-					const bar = h('div', { class: 'cv-navbar cv-nav', style: {
-						height: `${insets.nav}px`, top: `${insets.top - insets.nav}px`, color: LABEL(),
-					} });
-					controls.navigation(bar, item, TINT());
-					screen.append(bar);
-				}
+				if (mode === 'approx') drawBars(screen, body, insets);
 				const nav = scene.objects.find(o => o.kind === 'controller' && /navigationController|tabBarController|splitViewController/.test(o.tag));
 				if (nav) screen.append(h('div', { class: 'cv-controller' }, h('span', { text: nav.name })));
 			}

@@ -6,6 +6,7 @@ const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
 const { effectiveEntry, effectiveConstraint } = require('./variations');
 const { drawOf } = require('./draw');
+const { simulatedBars } = require('./simulated-bars');
 const { simulatedSize } = require('./simulated-size');
 const { textValue, imageValue } = require('./props');
 
@@ -115,9 +116,14 @@ function sceneOutline(doc, scene, traits) {
 			kind: entry.kind,
 			name: nameOf(entry),
 			cls: uikitName(entry.tag),
-			title: entry.tag === 'navigationItem' ? attr(entry.el, 'title') : undefined,
+			title: entry.tag === 'navigationItem' || entry.kind === 'controller' ? attr(entry.el, 'title') : undefined,
+			chrome: entry.kind === 'controller' ? {
+				nav: attr(entry.el, 'navigationBarHidden') !== 'YES',
+				tool: attr(entry.el, 'toolbarHidden') === 'NO',
+				hideBottom: attr(entry.el, 'hidesBottomBarWhenPushed') === 'YES',
+			} : undefined,
 			frame: frame && [frame.x, frame.y, frame.width, frame.height],
-			draw: frame || ['tableViewSection', 'barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag) ? drawOf(entry) : undefined,
+			draw: frame || ['navigationBar', 'tabBar', 'toolbar', 'tableViewSection', 'barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag) ? drawOf(entry) : undefined,
 			constraints: entry.constraints.map(original => {
 				const c = effectiveConstraint(original, traits);
 				return {
@@ -130,7 +136,7 @@ function sceneOutline(doc, scene, traits) {
 			children: entry.children.map(node),
 		};
 	};
-	return { id: scene.id, title: sceneTitle(scene), freeform: simulatedSize(scene.controller?.el), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
+	return { id: scene.id, title: sceneTitle(scene), freeform: simulatedSize(scene.controller?.el), bars: scene.controller && simulatedBars(scene.controller.el), comment: scene.comment, canvas: scene.canvas && { x: scene.canvas.x, y: scene.canvas.y }, initial: scene.controller?.id === doc.initialViewController, xib: scene.xib || undefined, objects: scene.objects.map(node) };
 }
 
 /** The scenes of a storyboard; a xib has one synthetic scene holding its top-level objects. */

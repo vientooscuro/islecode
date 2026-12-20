@@ -17,7 +17,19 @@ const num = (el, name) => (attr(el, name) === undefined ? undefined : Number(att
 function runtimeValue(el, keyPath) {
 	const holder = child(el, 'userDefinedRuntimeAttributes');
 	const found = holder && xml.childrenNamed(holder, 'userDefinedRuntimeAttribute').find(item => attr(item, 'keyPath') === keyPath);
-	return found ? attr(found, 'value') : undefined;
+	if (!found) return;
+	const value = keyed(found, 'value');
+	return (value && attr(value, 'value')) ?? attr(found, 'value');
+}
+
+function barText(source, appearance, key) {
+	const text = (appearance && keyed(appearance, key)) ?? keyed(source, key);
+	if (!text) return;
+	const offset = keyed(text, 'textShadowOffset');
+	return {
+		font: keep(readFont(keyed(text, 'fontDescription'))), color: keep(color(text, 'textColor')),
+		shadow: keep(color(text, 'textShadowColor')), x: offset && num(offset, 'horizontal'), y: offset && num(offset, 'vertical'),
+	};
 }
 
 function fontOf(el) {
@@ -210,7 +222,9 @@ function drawOf(entry) {
 		case 'tabBarItem':
 		case 'navigationItem':
 			set('text', attr(el, 'title'));
-			set('placement', attr(el, 'key'));
+			set('placement', attr(el, 'key') ?? (el.parent?.name.endsWith('BarButtonItems') ? el.parent.name : undefined));
+			set('prompt', attr(el, 'prompt'));
+			set('largeMode', attr(el, 'largeTitleDisplayMode'));
 			set('systemItem', attr(el, 'systemItem'));
 			set('style', attr(el, 'style'));
 			set('badge', attr(el, 'badgeValue'));
@@ -225,6 +239,11 @@ function drawOf(entry) {
 		case 'searchBar': {
 			d.bar = entry.tag;
 			const appearance = keyed(el, 'standardAppearance');
+			if (entry.tag === 'navigationBar') {
+				set('large', yes(el, 'largeTitles', false));
+				set('titleStyle', barText(el, appearance, 'titleTextAttributes'));
+				set('largeStyle', barText(el, appearance, 'largeTitleTextAttributes'));
+			}
 			set('fill', (appearance && keep(color(appearance, 'backgroundColor'))) ?? keep(color(el, 'barTintColor')));
 			set('barStyle', attr(el, 'barStyle'));
 			set('translucent', yes(el, 'translucent', true));

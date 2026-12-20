@@ -719,7 +719,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || data.inspectables?.length) && data.revision, data.connections.outgoing.map(c => [c.id, c.label]), data.connections.incoming.map(c => c.id), data.initial]);
 	}
 

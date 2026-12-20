@@ -225,7 +225,7 @@ const CLASSES = {
 			choice('baselineAdjustment', 'Baseline', E('alignBaselines', 'alignCenters', 'none'), { def: 'alignCenters' }),
 			bool('enabled', 'Enabled'),
 			bool('highlighted', 'Highlighted'),
-			color('highlightedColor', 'Highlighted'),
+			color('highlightedColor', 'Highlighted Color'),
 			color('shadowColor', 'Shadow'),
 			num('shadowOffsetX', 'Shadow X', { under: 'shadowOffset', attr: 'width', def: 0 }),
 			num('shadowOffsetY', 'Shadow Y', { under: 'shadowOffset', attr: 'height', def: -1 }),

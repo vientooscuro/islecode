@@ -1,6 +1,6 @@
 'use strict';
 // Design-time UIKit controls. These are selectable illustrations, not live pickers or search inputs.
-globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark }) {
+globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, isDark, fontStyle }) {
 	const systemTitles = {
 		add: '+', edit: 'Edit', done: 'Done', cancel: 'Cancel', save: 'Save', close: '×', play: '▶', pause: 'Ⅱ', stop: '■',
 		refresh: '↻', reply: '↩', undo: '↶', redo: '↷', rewind: '◀◀', fastForward: '▶▶', more: '•••',
@@ -26,14 +26,22 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 			content, (!badge || image) && label);
 	}
 
-	function navigation(div, item, tint) {
+	function navigation(div, item, tint, d = {}) {
 		if (!item) return;
 		const buttons = (item.children ?? []).filter(button => button.tag === 'barButtonItem');
 		const left = buttons.filter(b => b.draw?.placement?.startsWith('left'));
 		const right = buttons.filter(b => !left.includes(b));
 		const side = group => h('div', { class: 'cv-actions' }, group.map(button => barItem(button, tint)));
-		div.append(side(left), h('span', { class: 'cv-v cv-item nav', 'data-managed': 'true', 'data-id': item.id,
-			text: item.title ?? item.draw?.text ?? '', style: { color: label() } }), side(right));
+		const text = item.title ?? item.draw?.text ?? '';
+		const title = (style, large) => h('span', { class: 'cv-v cv-item nav' + (large ? ' large' : ''), 'data-managed': 'true', 'data-id': item.id, text,
+			style: {
+				color: colorOf(style?.color, div.style.color || label()),
+				font: style?.font ? fontStyle(style.font, large ? 34 : 17) : '',
+				textShadow: style?.shadow ? `${style.x ?? 0}px ${style.y ?? 0}px ${colorOf(style.shadow)}` : '',
+			} });
+		if (d.prompted) div.append(h('span', { class: 'cv-nav-prompt', text: item.draw?.prompt ?? '' }));
+		div.append(side(left), d.showLarge ? h('span', {}) : title(d.titleStyle, false), side(right));
+		if (d.showLarge) div.append(title(d.largeStyle, true));
 	}
 
 	function search(div, d, tint) {
@@ -57,7 +65,7 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 		if (d.bar === 'searchBar') return search(div, d, tint);
 		if (d.bar === 'navigationBar') {
 			div.classList.add('cv-nav');
-			return navigation(div, node.children.filter(item => item.tag === 'navigationItem').at(-1), tint);
+			return navigation(div, node.children.filter(item => item.tag === 'navigationItem').at(-1), tint, d);
 		}
 		div.style.borderTop = '1px solid #8e8e9344';
 		const tab = d.bar === 'tabBar';
@@ -182,5 +190,5 @@ globalThis.StoryboardControls = function ({ h, asset, colorOf, label, accent, is
 				break;
 		}
 	}
-	return { paint, navigation };
+	return { paint, navigation, bar };
 };
