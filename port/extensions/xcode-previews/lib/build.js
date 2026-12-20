@@ -9,10 +9,18 @@ function destinationId(destination) {
 	return id;
 }
 
+function validateSelection({ configuration, destination }) {
+	if (configuration !== 'Debug' || destination?.type !== 'iOSSimulator') {
+		throw new Error('Choose the Debug configuration and an iOS simulator.');
+	}
+	return destinationId(destination);
+}
+
 function baseArgs({ container, scheme, configuration, destination, derivedDataPath }) {
+	const udid = validateSelection({ configuration, destination });
 	return [
 		container.kind === 'workspace' ? '-workspace' : '-project', container.path,
-		'-scheme', scheme, '-configuration', configuration, '-destination', `id=${destinationId(destination)}`,
+		'-scheme', scheme, '-configuration', configuration, '-destination', `id=${udid}`,
 		...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []),
 	];
 }
@@ -33,6 +41,9 @@ function parseApp(text) {
 		throw new Error('The scheme has no application target to host a preview.');
 	}
 	const settings = app.buildSettings;
+	if (settings.CONFIGURATION !== 'Debug' || settings.PLATFORM_NAME !== 'iphonesimulator') {
+		throw new Error('The application must be a Debug build for the iOS simulator.');
+	}
 	return {
 		appPath: `${settings.TARGET_BUILD_DIR}/${settings.FULL_PRODUCT_NAME}`,
 		bundleId: settings.PRODUCT_BUNDLE_IDENTIFIER,
@@ -48,10 +59,10 @@ function launchEnvironment({ dylib, mode, socketPath, token, crashPath }) {
 		SIMCTL_CHILD_RSPREVIEW_MODE: mode,
 		SIMCTL_CHILD_RSPREVIEW_SOCKET: socketPath,
 		SIMCTL_CHILD_RSPREVIEW_TOKEN: token,
-		...(crashPath ? { SIMCTL_CHILD_RSPREVIEW_CRASH: crashPath } : {}),
+		...(mode === 'host' && crashPath ? { SIMCTL_CHILD_RSPREVIEW_CRASH: crashPath } : {}),
 	};
 }
 
 const launchArgs = ({ udid, bundleId, stderrPath }) => ['simctl', 'launch', '--terminate-running-process', `--stderr=${stderrPath}`, udid, bundleId];
 
-module.exports = { destinationId, buildArgs, settingsArgs, parseApp, launchEnvironment, launchArgs };
+module.exports = { destinationId, validateSelection, buildArgs, settingsArgs, parseApp, launchEnvironment, launchArgs };
