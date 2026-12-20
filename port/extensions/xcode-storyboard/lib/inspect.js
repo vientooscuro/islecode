@@ -1,8 +1,8 @@
 'use strict';
 // The inspector of one object as data: Identity, Attributes, Size, Connections and runtime attributes.
 const { attr, child } = require('./xml');
-const { classOf, uikitName, labelOf, SIZE_FIELDS } = require('./schema');
-const { readField } = require('./props');
+const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
+const { readField, fieldsOf } = require('./props');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
@@ -34,7 +34,7 @@ function inspect(doc, id) {
 	if (!entry) {
 		return undefined;
 	}
-	const cls = classOf(entry.tag);
+	const { identity, sections } = fieldsOf(entry.tag, doc, entry);
 	const el = entry.el;
 	const out = {
 		id,
@@ -43,9 +43,9 @@ function inspect(doc, id) {
 		name: nameOf(entry),
 		cls: uikitName(entry.tag),
 		title: labelOf(entry.tag),
-		generic: !cls,
-		identity: (cls?.identity ?? []).map(field => describeField(doc, entry, field)),
-		sections: (cls?.sections ?? []).map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),
+		generic: sections.length === 0,
+		identity: identity.map(field => describeField(doc, entry, field)),
+		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),
 		initial: entry.kind === 'controller' ? doc.initialViewController === id : undefined,
 	};
 	if (entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'guide') {

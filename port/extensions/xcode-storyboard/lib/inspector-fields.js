@@ -1,0 +1,185 @@
+'use strict';
+// Fields whose shape comes from the selected object. The page only sees an id. Every edit looks it up again on
+// the current object, so removing a segment or renaming an attribute cannot redirect an outstanding edit.
+const { createHash } = require('node:crypto');
+const xml = require('./xml');
+const { isId } = require('./format');
+const { classOf, SIZE_FIELDS } = require('./schema');
+
+const { attr, child, childrenNamed } = xml;
+const MAX_REPEATED = 256;
+
+const UNDER = {
+	accessibilityConfiguration: 'accessibility', traits: 'accessibilityTraits', isElement: 'bool',
+	textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration', dataDetectorTypes: 'dataDetectorType',
+	autoresizingMask: 'autoresizingMask',
+	shadowOffset: 'size', titleShadowOffset: 'size', contentOffset: 'size', edgesForExtendedLayout: 'extendedEdge',
+	titlePositionAdjustment: 'offsetWrapper', locale: 'locale', webConfiguration: 'wkWebViewConfiguration', preferences: 'wkPreferences',
+	blurEffect: 'blurEffect', vibrancyEffect: 'vibrancyEffect',
+	date: 'date', minimumDate: 'date', maximumDate: 'date', itemSize: 'size', estimatedItemSize: 'size', headerReferenceSize: 'size', footerReferenceSize: 'size',
+};
+
+const byKey = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
+
+const PARENT = { isElement: 'accessibilityConfiguration', traits: 'accessibilityConfiguration', preferences: 'webConfiguration' };
+const propertyKey = key => key === 'webConfiguration' ? 'configuration' : key;
+const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === propertyKey(key) || attr(kid, 'key') === undefined));
+
+function holderOf(el, field) {
+	el = field.source ?? el;
+	if (field.under) {
+		if (PARENT[field.under]) el = keyed(el, PARENT[field.under]);
+		if (field.under === 'blurEffect') el = child(el, 'vibrancyEffect') ?? el;
+		return el && keyed(el, field.under);
+	}
+	if (field.state) {
+		return el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === field.state);
+	}
+	return el;
+}
+
+function segments(el) {
+	const holder = child(el, 'segments');
+	return holder ? childrenNamed(holder, 'segment') : [];
+}
+
+function segmentFields(source, index) {
+	const field = (name, label, type, extra) => ({
+		id: 'segment' + index + name[0].toUpperCase() + name.slice(1), label, type, source, attr: name, ...extra,
+	});
+	return { section: 'Segment ' + (index + 1), fields: [
+		field('title', 'Title', 'string'),
+		field('image', 'Image', 'string'),
+		field('enabled', 'Enabled', 'bool'),
+		field('width', 'Width', 'number', { def: 0, min: 0 }),
+		field('offsetX', 'Offset X', 'number', { under: 'contentOffset', attr: 'width', def: 0 }),
+		field('offsetY', 'Offset Y', 'number', { under: 'contentOffset', attr: 'height', def: 0 }),
+	] };
+}
+
+function editSegments(doc, el, count) {
+	const holder = child(el, 'segments');
+	const current = segments(el);
+	if (count === current.length) return [];
+	if (current.length > MAX_REPEATED) throw new Error('Too many segments to resize this control.');
+	if (count < current.length) {
+		const removed = current.slice(count);
+		if (removed.some(item => attr(item, 'id') !== undefined || xml.elements(item).some(kid =>
+			!['size', 'imageReference', 'string'].includes(kid.name) || attr(kid, 'id') !== undefined || xml.elements(kid).length))) {
+			throw new Error('Cannot remove a segment that holds another object.');
+		}
+		const edits = removed.flatMap(item => xml.removeElement(doc.xml, item));
+		if (Number(attr(el, 'selectedSegmentIndex')) >= count) edits.push(...xml.removeAttr(doc.xml, el, 'selectedSegmentIndex'));
+		return edits;
+	}
+	const kids = Array.from({ length: count - current.length }, (_, i) => ({ name: 'segment', attrs: [['title', 'Segment ' + (current.length + i + 1)]] }));
+	if (!holder) return xml.insertChild(doc.xml, el, { name: 'segments', kids });
+	const indent = (xml.indentOf(doc.text, holder) ?? '') + '    ';
+	const eol = xml.eolOf(doc.text);
+	return xml.insertChild(doc.xml, holder, kids.map(spec => xml.render(spec, indent, eol)).join(eol));
+}
+
+// Additional scalar values that this IB version saved. Keep the object graph, designer metadata and raw runtime
+// attributes out of this path. An existing reference can point to a missing object, hence the name and value checks.
+const RESERVED = /^(?:id|key|identifier|ref|reference|type|class|customClass|customModule|customModuleProvider|placeholderIdentifier|sceneMemberID|sceneID|selector|source|target|destination|property|eventType|action|relationship|kind|firstItem|secondItem|object|owner|view|controller|constraint|binding|delegate|dataSource|fixedFrame|misplaced|ambiguous|installed|userDefinedRuntimeAttributes|keyPath|prototype|constructor|catalog|xml\w*|toolsVersion|targetRuntime|version|archiveVersion|objectVersion|documentVersion|scene|resource|mask|variation|frame|canvasLocation|plugin|module|className|outlet|segue|connection)$/i;
+const REFERENCE = /(?:ID|Id|Identifier|Reference|Ref|Outlet|Delegate|DataSource|Target|Source|Destination|Selector|Item|Controller|Guide|Label|View|Cell|Constraint|Segue|Object|Connection|Binding|KeyPath|Class|Module|Provider|Action)$/;
+const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.connections.has(value) || doc.constraints.has(value);
+const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
+const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
+const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
+
+// Only descend into property containers. Subviews, references, variations, runtime attributes and connections
+// have separate commands and must never become mutation targets of an extra field.
+const CONTAINERS = new Set([...Object.values(UNDER), 'state', 'imageReference', 'point', 'offsetWrapper', 'rect', 'real', 'integer', 'integerWrapper', 'double']);
+const VALUES = new Set(['string', 'color', 'fontDescription', 'inset', 'directionalEdgeInsets']);
+function additionalFields(doc, entry, declared) {
+	const fields = [];
+	const known = new Map();
+	for (const field of declared) {
+		const name = field.attr ?? field.key ?? field.childText;
+		const el = name && holderOf(entry.el, field);
+		if (!el) continue;
+		if (!known.has(el)) known.set(el, new Set());
+		known.get(el).add(name);
+	}
+	const id = path => 'property' + createHash('sha256').update(JSON.stringify([entry.id, entry.tag, ...path])).digest('hex').slice(0, 24);
+	const visit = (source, path, prefix) => {
+		const names = known.get(source);
+		for (const { n, v } of source.attrs) {
+			if (fields.length >= 512) return;
+			if (names?.has(n) || !forDisplay(doc, n, v) || (source.name === 'imageReference' && n === 'image' && known.get(source.parent)?.has(attr(source, 'key')))) continue;
+			fields.push({ id: id([...path, n]), label: prefix + readable(n), attr: n, type: scalarType(v), source, additional: true });
+		}
+		if (path.length >= 3) return;
+		const counts = new Map();
+		for (const kid of source.kids) {
+			if (kid.t !== 'e') continue;
+			const key = attr(kid, 'key');
+			if (key) counts.set(key, (counts.get(key) ?? 0) + 1);
+		}
+		for (const node of source.kids) {
+			if (fields.length >= 512) return;
+			if (node.t !== 'e' || attr(node, 'id') !== undefined) continue;
+			const key = attr(node, 'key');
+			if (!key || counts.get(key) !== 1 || !forDisplay(doc, key, '')) continue;
+			const label = prefix + readable(key);
+			const next = [...path, node.name + ':' + key];
+			if (CONTAINERS.has(node.name)) {
+				visit(node, next, label + ' · ');
+				continue;
+			}
+			if (!VALUES.has(node.name) || names?.has(key) || attr(source, key) !== undefined || node.kids.some(kid => kid.t !== 't')) continue;
+			if (node.attrs.some(a => a.n !== 'key' && a.n !== 'type' && (RESERVED.test(a.n) || REFERENCE.test(a.n) || referenceValue(doc, a.v)))) continue;
+			const field = { id: id(next), label, key, source, additional: true };
+			if (node.name === 'string') {
+				const content = xml.textOf(doc.xml, node);
+				if (content.length > 100000 || referenceValue(doc, content)) continue;
+				fields.push({ ...field, type: 'text', childText: key });
+			} else if (node.name === 'color' || node.name === 'fontDescription') {
+				fields.push({ ...field, type: node.name === 'color' ? 'color' : 'font' });
+			} else {
+				fields.push({ ...field, type: 'insets', tag: node.name });
+			}
+		}
+	};
+	visit(entry.el, [], '');
+	if (entry.tag === 'segmentedControl') {
+		for (const [index, segment] of segments(entry.el).slice(0, MAX_REPEATED).entries()) {
+			if (attr(segment, 'id') === undefined) visit(segment, ['segment:' + index], 'Segment ' + (index + 1) + ' · ');
+		}
+	}
+	return fields;
+}
+
+function fieldsOf(tag, doc, entry) {
+	const cls = classOf(tag);
+	let identity = cls?.identity ?? [];
+	const sections = [...(cls?.sections ?? [])];
+	if (!entry) return { identity, sections };
+	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
+		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.
+		const base = classOf(entry.kind === 'view' ? 'view' : 'viewController');
+		const present = field => {
+			const source = holderOf(entry.el, field);
+			return source && (field.attr ? attr(source, field.attr) !== undefined : !!byKey(source, field.key));
+		};
+		identity = base.identity.filter(present);
+		for (const section of base.sections) {
+			const fields = section.fields.filter(present);
+			if (fields.length) sections.push({ section: section.section, fields });
+		}
+	}
+	if (entry.tag === 'segmentedControl') {
+		const items = segments(entry.el);
+		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
+	}
+	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
+		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
+		const actual = additionalFields(doc, entry, declared);
+		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });
+	}
+	return { identity, sections };
+}
+
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf };

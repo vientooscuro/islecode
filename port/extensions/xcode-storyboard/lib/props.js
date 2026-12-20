@@ -1,45 +1,95 @@
 'use strict';
 // Reads the inspector's fields from an element and turns a field change into text edits. The value is checked against the
-// field's type here, and the page never names an attribute: a field id is looked up in schema.js.
+// field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
-const { classOf, SIZE_FIELDS } = require('./schema');
+const { SIZE_FIELDS } = require('./schema');
+const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf } = require('./inspector-fields');
 const { ibNumber } = require('./format');
 const { isSystemColor, SYSTEM_COLORS } = require('./colors');
 
 const { attr, child } = xml;
 
 // Properties whose absent attribute means YES (UIView's defaults and a few controls').
-const DEFAULT_YES = new Set(['translatesAutoresizingMaskIntoConstraints', 'insetsLayoutMarginsFromSafeArea', 'userInteractionEnabled', 'opaque', 'autoresizesSubviews', 'clearsContextBeforeDrawing', 'enabled', 'continuous', 'bounces', 'scrollEnabled', 'showsHorizontalScrollIndicator', 'showsVerticalScrollIndicator', 'allowsSelection', 'hidesWhenStopped', 'editable', 'selectable', 'definesPresentationContext', 'extendedLayoutIncludesOpaqueBars', 'automaticallyAdjustsScrollViewInsets']);
-const UNDER = { accessibilityConfiguration: 'accessibility', textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration' };
+const DEFAULT_YES = new Set(['translatesAutoresizingMaskIntoConstraints', 'insetsLayoutMarginsFromSafeArea', 'userInteractionEnabled', 'opaque', 'autoresizesSubviews', 'clearsContextBeforeDrawing', 'enabled', 'continuous', 'bounces', 'scrollEnabled', 'showsHorizontalScrollIndicator', 'showsVerticalScrollIndicator', 'allowsSelection', 'editable', 'selectable', 'automaticallyAdjustsScrollViewInsets']);
+const DEFAULT_COORDS = {
+	shadowOffset: { width: 0, height: -1 }, titleShadowOffset: { width: 0, height: -1 }, itemSize: { width: 50, height: 50 },
+};
+const REFERENCE_DATE = Date.UTC(2001, 0, 1);
+const INSETS = ['top', 'leading', 'bottom', 'trailing'];
+const insetKeys = field => field.tag === 'inset' ? { minX: 'leading', minY: 'top', maxX: 'trailing', maxY: 'bottom' } : { top: 'top', leading: 'leading', bottom: 'bottom', trailing: 'trailing' };
 const FONT_STYLES = ['UICTFontTextStyleTitle0', 'UICTFontTextStyleTitle1', 'UICTFontTextStyleTitle2', 'UICTFontTextStyleTitle3', 'UICTFontTextStyleHeadline', 'UICTFontTextStyleSubhead', 'UICTFontTextStyleBody', 'UICTFontTextStyleCallout', 'UICTFontTextStyleFootnote', 'UICTFontTextStyleCaption1', 'UICTFontTextStyleCaption2'];
 const MAX_TEXT = 100000;
 
-const byKey = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
-
-function fieldsOf(tag) {
-	const cls = classOf(tag);
-	if (!cls) {
-		return { identity: [], sections: [] };
-	}
-	return { identity: cls.identity, sections: cls.sections };
-}
-
 /** Finds a field of the element's class by id, in the identity list or any section. */
-function findField(tag, id) {
-	const { identity, sections } = fieldsOf(tag);
-	return identity.find(field => field.id === id) ?? sections.flatMap(section => section.fields).find(field => field.id === id) ?? SIZE_FIELDS.find(field => field.id === id);
+function findField(tag, id, doc, entry) {
+	const { identity, sections } = fieldsOf(tag, doc, entry);
+	const size = !entry || entry.kind === 'view' ? SIZE_FIELDS : [];
+	return identity.find(field => field.id === id) ?? sections.flatMap(section => section.fields).find(field => field.id === id) ?? size.find(field => field.id === id);
 }
 
-/** The element a field's attribute lives on: the element, or its `under` or `state` child; undefined when absent. */
-function holderOf(el, field) {
-	if (field.under) {
-		const tag = UNDER[field.under];
-		return el.kids.find(kid => kid.t === 'e' && kid.name === tag && (attr(kid, 'key') === field.under || attr(kid, 'key') === undefined));
+function addHolder(doc, el, field, value, kids) {
+	const key = field.state ?? field.under;
+	const name = field.state ? 'state' : UNDER[key];
+	const attrs = [['key', propertyKey(key)]];
+	if (name === 'size') {
+		for (const axis of ['width', 'height']) attrs.push([axis, field.attr === axis ? value : ibNumber(DEFAULT_COORDS[key]?.[axis] ?? 0)]);
+	} else if (name === 'offsetWrapper') {
+		for (const axis of ['horizontal', 'vertical']) attrs.push([axis, field.attr === axis ? value : '0.0']);
+	} else if (key === 'edgesForExtendedLayout') {
+		// No mask means all edges. In an explicit mask, an omitted edge is off.
+		for (const side of ['top', 'left', 'bottom', 'right']) if (side !== field.attr || value === 'YES') attrs.push([side, 'YES']);
+	} else {
+		if (key === 'configuration' && field.attr !== 'style') attrs.push(['style', 'plain']);
+		if (value !== undefined) attrs.push([field.attr, value]);
 	}
-	if (field.state) {
-		return el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === field.state);
+	const spec = { name, attrs, kids };
+	const parentKey = PARENT[key];
+	if (parentKey) {
+		const parent = keyed(el, parentKey);
+		return parent ? addChild(doc, parent, spec) : addChild(doc, el, { name: UNDER[parentKey], attrs: [['key', propertyKey(parentKey)]], kids: [spec] });
 	}
-	return el;
+	return addChild(doc, field.source ?? el, spec);
+}
+
+function actualImage(el, field) {
+	if (el && field.attr && /(?:^image|Image)$/.test(field.attr) && attr(el, field.attr) === undefined) {
+		const ref = byKey(el, field.attr);
+		if (ref?.name === 'imageReference') return ref;
+	}
+}
+
+function actualString(el, field) {
+	if (!el || field.date || !(field.type === 'string' || field.type === 'text')) return;
+	const key = field.childText ?? field.attr;
+	if (!key || attr(el, key) !== undefined) return;
+	const found = byKey(el, key);
+	if (found?.name === 'string' && !found.kids.some(kid => kid.t !== 't') && attr(found, 'id') === undefined) return found;
+}
+
+function editString(doc, node, value) {
+	if (node.self) {
+		const slash = doc.text.lastIndexOf('/>', node.e);
+		return [{ start: slash, end: node.e, text: `>${escapeText(value)}</string>` }];
+	}
+	return [{ start: node.oe, end: node.cs, text: escapeText(value) }];
+}
+
+const escapeText = value => value.replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]);
+
+function readDate(value) {
+	const date = new Date(REFERENCE_DATE + Number(value) * 1000);
+	return Number.isFinite(date.valueOf()) ? date.toISOString().replace('.000Z', 'Z') : undefined;
+}
+
+function dateSeconds(text) {
+	if (!/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?Z)?$/.test(text)) {
+		throw new Error('Use a UTC date such as 2026-01-01 or 2026-01-01T12:00:00Z.');
+	}
+	const date = new Date(text);
+	if (!Number.isFinite(date.valueOf()) || !date.toISOString().startsWith(text.slice(0, 10))) {
+		throw new Error('The date is invalid.');
+	}
+	return ibNumber((date.valueOf() - REFERENCE_DATE) / 1000);
 }
 
 function readColor(el) {
@@ -88,28 +138,34 @@ function readFont(el) {
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
 	const el = entry.el;
+	if (field.segmentCount) return segments(el).length;
+	if (field.list) {
+		const list = child(el, field.list);
+		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
+	}
+	const holder = holderOf(el, field);
 	if (field.type === 'color') {
-		const holder = field.state ? holderOf(el, field) : el;
 		return readColor(holder && byKey(holder, field.key));
 	}
 	if (field.type === 'font') {
-		return readFont(byKey(el, field.key));
+		return readFont(holder && byKey(holder, field.key));
 	}
-	if (field.childText) {
-		const found = byKey(el, field.childText);
-		return found ? xml.textOf(doc.xml, found) : '';
-	}
+	const string = actualString(holder, field);
+	if (string) return xml.textOf(doc.xml, string);
+	if (field.childText) return holder ? attr(holder, field.childText) ?? '' : '';
 	if (field.type === 'insets') {
-		const insets = byKey(el, field.key);
-		const n = name => Number(attr(insets, name) ?? 0);
-		return insets ? { top: n('top'), leading: n('leading'), bottom: n('bottom'), trailing: n('trailing') } : undefined;
+		const insets = holder && byKey(holder, field.key);
+		return insets && Object.fromEntries(Object.entries(insetKeys(field)).map(([key, side]) => [side, Number(attr(insets, key) ?? 0)]));
 	}
-	const holder = holderOf(el, field);
+	const ref = actualImage(holder, field);
+	if (ref) return attr(ref, 'image');
 	const raw = holder && attr(holder, field.attr);
-	if (raw === undefined && field.def !== undefined && field.type !== 'bool') {
+	if (field.date && raw !== undefined) return readDate(raw);
+	if (raw === undefined && field.def !== undefined) {
 		return field.def;
 	}
 	if (field.type === 'bool') {
+		if (field.under === 'edgesForExtendedLayout' && !holder) return true;
 		return raw === undefined ? DEFAULT_YES.has(field.attr) : raw === 'YES';
 	}
 	if (raw === undefined) {
@@ -133,9 +189,10 @@ function coerce(field, value) {
 	switch (field.type) {
 		case 'string':
 		case 'text':
-			if (typeof value !== 'string' || value.length > MAX_TEXT) {
+			if (typeof value !== 'string' || value.length > MAX_TEXT || /[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/u.test(value)) {
 				fail(`${field.label} must be text.`);
 			}
+			if (field.date && value !== '') return dateSeconds(value);
 			return value;
 		case 'bool':
 			if (typeof value !== 'boolean') {
@@ -143,7 +200,7 @@ function coerce(field, value) {
 			}
 			return value ? 'YES' : 'NO';
 		case 'enum':
-			if (typeof value !== 'string' || !(field.values.includes(value) || (value === '' && field.optionalEmpty))) {
+			if (typeof value !== 'string' || !(field.values.includes(value) || value === '')) {
 				fail(`${field.label} is not one of its values.`);
 			}
 			return value;
@@ -156,7 +213,7 @@ function coerce(field, value) {
 		case 'color':
 			return coerceColor(value);
 		case 'insets':
-			if (!objectOf(value) || !['top', 'leading', 'bottom', 'trailing'].every(side => typeof value[side] === 'number' && Math.abs(value[side]) <= 1e6)) {
+			if (!objectOf(value) || !INSETS.every(side => typeof value[side] === 'number' && Math.abs(value[side]) <= 1e6)) {
 				fail('Margins are four numbers.');
 			}
 			return { top: value.top, leading: value.leading, bottom: value.bottom, trailing: value.trailing };
@@ -180,7 +237,7 @@ function coerceColor(value) {
 			}
 			return { kind: 'system', name: value.name };
 		case 'named':
-			if (typeof value.name !== 'string' || !/^[\w .-]{1,100}$/.test(value.name)) {
+			if (typeof value.name !== 'string' || !/^[\p{L}\p{N}\p{M}_ ./-]{1,200}$/u.test(value.name)) {
 				throw new Error('Unknown named color.');
 			}
 			return { kind: 'named', name: value.name };
@@ -267,8 +324,14 @@ const LATE = ['userDefinedRuntimeAttributes', 'connections', 'variation', 'const
 function addChild(doc, parent, spec) {
 	const kids = xml.elements(parent);
 	const at = kids.findIndex(kid => LATE.includes(kid.name));
+	if (at !== -1 && xml.indentOf(doc.text, kids[at]) === undefined) {
+		return [{ start: kids[at].s, end: kids[at].s, text: xml.render(spec, '') }];
+	}
 	return xml.insertChild(doc.xml, parent, spec, at === -1 ? undefined : at);
 }
+
+const NUMBER_KEYS = new Set(['pointSize', 'red', 'green', 'blue', 'white', 'alpha', 'minX', 'maxX', 'minY', 'maxY', ...INSETS]);
+const shapeOf = attrs => ['type', 'name', 'style', 'systemColor', 'white', 'red'].find(name => attrs.has(name));
 
 /** Replaces or adds the child element `spec` (keyed), or removes it when spec is undefined. */
 function setKeyed(doc, parent, key, spec) {
@@ -276,8 +339,27 @@ function setKeyed(doc, parent, key, spec) {
 	if (!found) {
 		return spec ? addChild(doc, parent, spec) : [];
 	}
+	if (attr(found, 'id') !== undefined || !['color', 'fontDescription', 'nil', 'inset', 'directionalEdgeInsets'].includes(found.name) || xml.elements(found).length) {
+		throw new Error('This property contains another object.');
+	}
 	if (!spec) {
 		return xml.removeElement(doc.xml, found);
+	}
+	if (found.name === spec.name) {
+		// Keep a font's weight and family, the original color space and unknown metadata when changing one value.
+		const attrs = new Map(spec.attrs);
+		const old = new Map(found.attrs.map(a => [a.n, a.v]));
+		const shape = shapeOf(attrs);
+		const font = spec.name === 'fontDescription';
+		if (shapeOf(old) === shape && (!font || old.get(shape) === attrs.get(shape))) {
+			const edits = [];
+			for (const [name, value] of attrs) {
+				if (['key', 'colorSpace', 'customColorSpace', 'family'].includes(name) || old.get(name) === value) continue;
+				if (NUMBER_KEYS.has(name) && Number(old.get(name)) === Number(value)) continue;
+				edits.push(...xml.setAttr(doc.xml, found, name, value));
+			}
+			return edits;
+		}
 	}
 	return [{ start: found.s, end: found.e, text: xml.render(spec, '') }];
 }
@@ -304,70 +386,208 @@ function ensureCapability(doc) {
 	return xml.insertChild(doc.xml, dependencies, { name: 'capability', attrs: [['name', 'System colors in document resources'], ['minToolsVersion', '11.0']] });
 }
 
+function editStrings(doc, el, key, value) {
+	const existing = child(el, key);
+	const titles = value ? value.split(/\r?\n/) : [];
+	if (titles.length > 256) throw new Error('There are too many scope titles.');
+	if (existing && (attr(existing, 'id') !== undefined || xml.elements(existing).some(kid => kid.name !== 'string' || attr(kid, 'id') !== undefined || kid.kids.some(node => node.t !== 't')))) {
+		throw new Error('The scope titles contain other objects.');
+	}
+	const string = text => ({ name: 'string', text });
+	const edits = [];
+	if (existing && !titles.length && existing.attrs.length === 0 && !existing.kids.some(kid => kid.t === 'c' || kid.t === 'p')) {
+		edits.push(...xml.removeElement(doc.xml, existing));
+	} else if (existing) {
+		const before = xml.elements(existing);
+		for (const [index, item] of before.entries()) {
+			if (index >= titles.length) edits.push(...xml.removeElement(doc.xml, item));
+			else if (xml.textOf(doc.xml, item) !== titles[index]) edits.push(...editString(doc, item, titles[index]));
+		}
+		if (titles.length > before.length) {
+			const indent = (xml.indentOf(doc.text, existing) ?? '') + '    ';
+			const extra = titles.slice(before.length).map(text => xml.render(string(text), indent)).join(xml.eolOf(doc.text));
+			edits.push(...xml.insertChild(doc.xml, existing, extra));
+		}
+	} else if (titles.length) {
+		edits.push(...addChild(doc, el, { name: key, kids: titles.map(string) }));
+	}
+	if (Number(attr(el, 'selectedScopeButtonIndex')) >= titles.length) edits.push(...xml.removeAttr(doc.xml, el, 'selectedScopeButtonIndex'));
+	return edits;
+}
+
+function editEffect(doc, el, field, style) {
+	const vibrancy = child(el, 'vibrancyEffect');
+	const parent = vibrancy ?? el;
+	const blur = child(parent, 'blurEffect');
+	if (field.under === 'blurEffect') {
+		if (!style) style = 'regular';
+		return blur ? xml.setAttr(doc.xml, blur, 'style', style) : addChild(doc, parent, { name: 'blurEffect', attrs: [['style', style]] });
+	}
+	if (vibrancy) {
+		if (style) return xml.setAttr(doc.xml, vibrancy, 'style', style);
+		if (vibrancy.attrs.some(a => a.n !== 'style') || vibrancy.kids.some(node => node !== blur && (node.t !== 't' || doc.text.slice(node.s, node.e).trim()))) {
+			throw new Error('Vibrancy contains other properties.');
+		}
+		return [{ start: vibrancy.s, end: vibrancy.e, text: blur ? doc.text.slice(blur.s, blur.e) : '<blurEffect style="regular"/>' }];
+	}
+	if (!style) return [];
+	const spec = { name: 'vibrancyEffect', attrs: [['style', style]], kids: [{ name: 'blurEffect', attrs: [['style', 'regular']] }] };
+	// A vibrancy effect contains its blur effect. Keep any existing blur attributes byte-for-byte.
+	if (!blur) return addChild(doc, el, spec);
+	return [{ start: blur.s, end: blur.e, text: `<vibrancyEffect style="${xml.encode(style)}">${doc.text.slice(blur.s, blur.e)}</vibrancyEffect>` }];
+}
+
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
+	const holder = holderOf(el, field);
+	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
+	if (field.list) return editStrings(doc, el, field.list, coerced);
+	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color') {
-		let parent = el;
 		let edits = [];
-		if (field.state) {
-			parent = holderOf(el, field);
-			if (!parent) {
-				return xml.insertChild(doc.xml, el, { name: 'state', attrs: [['key', field.state]], kids: coerced.kind === 'default' ? [] : [colorSpec(field.key, coerced)] });
-			}
-		}
 		if (coerced.kind === 'system') {
 			edits = [...ensureSystemColor(doc, coerced.name), ...ensureCapability(doc)];
 		}
-		const existing = byKey(parent, field.key);
-		const spec = existing || coerced.kind !== 'default' ? colorSpec(field.key, coerced) : undefined;
-		return [...edits, ...setKeyed(doc, parent, field.key, spec)];
+		const spec = colorSpec(field.key, coerced);
+		return [...edits, ...(holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]))];
 	}
 	if (field.type === 'font') {
-		return setKeyed(doc, el, field.key, fontSpec(field.key, coerced));
+		const spec = fontSpec(field.key, coerced);
+		return holder ? setKeyed(doc, holder, field.key, spec) : spec ? addHolder(doc, el, field, undefined, [spec]) : [];
 	}
 	if (field.type === 'insets') {
-		return setKeyed(doc, el, field.key, { name: field.tag, attrs: [['key', field.key], ['top', ibNumber(coerced.top)], ['leading', ibNumber(coerced.leading)], ['bottom', ibNumber(coerced.bottom)], ['trailing', ibNumber(coerced.trailing)]] });
+		const sides = Object.entries(insetKeys(field)).map(([key, side]) => [key, ibNumber(coerced[side])]);
+		const spec = { name: field.tag, attrs: [['key', field.key], ...sides] };
+		return holder ? setKeyed(doc, holder, field.key, spec) : addHolder(doc, el, field, undefined, [spec]);
 	}
+	const string = actualString(holder, field);
+	if (string) return editString(doc, string, coerced);
 	if (field.childText) {
-		const found = byKey(el, field.childText);
-		if (found) {
-			return found.self ? [{ start: found.s, end: found.e, text: xml.render({ name: 'string', attrs: [['key', field.childText]], text: coerced }, '') }] : [{ start: found.oe, end: found.cs, text: coerced.replace(/[&<>]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[ch]) }];
-		}
-		return addChild(doc, el, { name: 'string', attrs: [['key', field.childText]], text: coerced });
+		if (attr(holder, field.childText) !== undefined) return xml.setAttr(doc.xml, holder, field.childText, coerced);
+		if (byKey(holder, field.childText)) throw new Error('This text contains other objects.');
+		return addChild(doc, holder, { name: 'string', attrs: [['key', field.childText]], text: coerced });
 	}
-	let holder = holderOf(el, field);
-	const clear = (field.type === 'string' || field.type === 'enum') && coerced === '';
+	const clear = !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
 	if (!holder) {
-		if (clear) {
-			return [];
-		}
-		if (field.state) {
-			return addChild(doc, el, { name: 'state', attrs: [['key', field.state], [field.attr, coerced]] });
-		}
-		const tag = UNDER[field.under];
-		return addChild(doc, el, { name: tag, attrs: [['key', field.under], [field.attr, coerced]] });
+		return clear ? [] : addHolder(doc, el, field, coerced);
+	}
+	const ref = actualImage(holder, field);
+	if (ref) {
+		if (attr(ref, 'id') !== undefined || xml.elements(ref).length) throw new Error('The image contains another object.');
+		return clear ? xml.removeElement(doc.xml, ref) : xml.setAttr(doc.xml, ref, 'image', coerced);
 	}
 	if (clear) {
 		const left = holder.attrs.filter(a => a.n !== field.attr && a.n !== 'key');
-		if (field.under === 'accessibilityConfiguration' && left.length === 0 && holder.kids.length === 0) {
+		if ((field.date || field.under === 'locale' || field.under === 'isElement' || field.under === 'accessibilityConfiguration') && left.length === 0 && holder.kids.length === 0) {
 			return xml.removeElement(doc.xml, holder);
 		}
 		return xml.removeAttr(doc.xml, holder, field.attr);
 	}
-	if (field.type === 'bool' && attr(holder, field.attr) === undefined && (coerced === 'YES') === DEFAULT_YES.has(field.attr)) {
-		return [];
-	}
 	return xml.setAttr(doc.xml, holder, field.attr, coerced);
+}
+
+function checkRelated(doc, entry, field, value, coerced) {
+	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
+	if (field.id === 'selectedSegmentIndex' && value >= segments(entry.el).length) throw new Error('This segment does not exist.');
+	if (field.id === 'selectedScopeButtonIndex') {
+		const scopes = child(entry.el, 'scopeButtonTitles');
+		if (!scopes || value >= xml.childrenNamed(scopes, 'string').length) throw new Error('This scope does not exist.');
+	}
+	if (entry.tag === 'textView' && value === true) {
+		if (field.under === 'dataDetectorTypes' && attr(entry.el, 'editable') !== 'NO') throw new Error('Turn off Editable before enabling data detection.');
+		if (field.id === 'editable' && keyed(entry.el, 'dataDetectorTypes')?.attrs.some(a => a.v === 'YES')) throw new Error('Turn off data detection before enabling Editable.');
+	}
+	if (field.id === 'minuteInterval' && 60 % value !== 0) throw new Error('The minute interval must divide evenly into an hour.');
+	if (field.id === 'localeIdentifier' && value && !/^[a-zA-Z0-9][a-zA-Z0-9_@=.-]{0,127}$/.test(value)) throw new Error('The locale identifier is invalid.');
+	if (entry.tag === 'pageViewController' && ['transitionStyle', 'doubleSided', 'spineLocation'].includes(field.id)) {
+		const get = key => key === field.id ? coerced : attr(entry.el, key);
+		if (get('transitionStyle') === 'scroll' && (get('doubleSided') === 'YES' || !['', 'none', undefined].includes(get('spineLocation')))) {
+			throw new Error('Scrolling pages must be single-sided and have no spine.');
+		}
+		if (get('spineLocation') === 'mid' && get('doubleSided') !== 'YES') throw new Error('A middle spine requires double-sided pages.');
+	}
+	if (field.date && coerced) {
+		const date = key => {
+			const element = keyed(entry.el, key);
+			return field.id === key ? Number(coerced) : element ? Number(attr(element, 'timeIntervalSinceReferenceDate')) : undefined;
+		};
+		if (date('minimumDate') > date('maximumDate')) throw new Error('The minimum date must be before the maximum date.');
+		if (field.id === 'date' && (date('date') < date('minimumDate') || date('date') > date('maximumDate'))) throw new Error('The date is outside the selected range.');
+	}
+}
+
+// Like the controls themselves, keep their value in bounds when the user narrows a range.
+function rangeEdits(doc, entry, field, value) {
+	const key = field.id;
+	const read = (name, fallback) => key === name ? value : Number(attr(entry.el, name) ?? fallback);
+	const clamp = (name, min, max) => {
+		const current = read(name, 0);
+		const limited = Math.max(min, Math.min(max, current));
+		if (limited === current) return [];
+		if (key === name) throw new Error(`${field.label} must be between ${min} and ${max}.`);
+		return xml.setAttr(doc.xml, entry.el, name, ibNumber(limited));
+	};
+	if (key === 'minimumZoomScale' || key === 'maximumZoomScale') {
+		if (read('minimumZoomScale', 1) > read('maximumZoomScale', 1)) throw new Error('Minimum zoom cannot exceed maximum zoom.');
+	}
+	if ((key === 'minimumNumberOfTouches' || key === 'maximumNumberOfTouches') && read('minimumNumberOfTouches', 1) > read('maximumNumberOfTouches', Infinity)) {
+		throw new Error('Minimum touches cannot exceed maximum touches.');
+	}
+	if ((key === 'minimumPrimaryColumnWidth' || key === 'maximumPrimaryColumnWidth') && read('minimumPrimaryColumnWidth', 0) > read('maximumPrimaryColumnWidth', Infinity)) {
+		throw new Error('Minimum column width cannot exceed maximum width.');
+	}
+	if (entry.tag === 'pageControl' && (key === 'numberOfPages' || key === 'currentPage')) {
+		return clamp('currentPage', 0, Math.max(0, read('numberOfPages', 0) - 1));
+	}
+	const slider = entry.tag === 'slider';
+	if (slider || entry.tag === 'stepper') {
+		const low = slider ? 'minValue' : 'minimumValue';
+		const high = slider ? 'maxValue' : 'maximumValue';
+		if (![low, high, 'value'].includes(key)) return [];
+		const min = read(low, 0);
+		const max = read(high, slider ? 1 : 100);
+		if (min > max) throw new Error('The minimum cannot exceed the maximum.');
+		return clamp('value', min, max);
+	}
+	return [];
+}
+
+function unchanged(value, current) {
+	if (value === current && value !== undefined) return true;
+	if (!objectOf(current) || !objectOf(value)) return false;
+	const keys = Object.keys(current);
+	return keys.length === Object.keys(value).length && keys.every(name => current[name] === value[name]);
 }
 
 /** Applies a field edit: the entry's class gives the field, the value is checked, the edits come back. */
 function setField(doc, entry, fieldId, value) {
-	const field = findField(entry.tag, fieldId);
+	const field = findField(entry.tag, fieldId, doc, entry);
 	if (!field) {
 		throw new Error('This object has no such property.');
 	}
-	return editsFor(doc, entry, field, coerce(field, value));
+	if (unchanged(value, readField(doc, entry, field))) return [];
+	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
+	checkRelated(doc, entry, field, value, coerced);
+	const edits = editsFor(doc, entry, field, coerced);
+	edits.push(...rangeEdits(doc, entry, field, value));
+	if (entry.tag === 'pageViewController' && field.id === 'transitionStyle' && value === 'scroll' && !attr(entry.el, 'spineLocation')) {
+		// IB infers a middle spine even for scrolling pages when the attribute is missing.
+		edits.push(...xml.setAttr(doc.xml, entry.el, 'spineLocation', 'none'));
+	}
+	if (field.source?.name === 'segment' && (field.attr === 'title' || field.attr === 'image') && coerced) {
+		const other = field.attr === 'title' ? 'image' : 'title';
+		const old = byKey(field.source, other);
+		if (old) {
+			if (!['string', 'imageReference'].includes(old.name) || attr(old, 'id') !== undefined || xml.elements(old).length) throw new Error('The segment contains another object.');
+			edits.push(...xml.removeElement(doc.xml, old));
+		}
+		edits.push(...xml.removeAttr(doc.xml, field.source, other));
+	}
+	if (field.date && field.id === 'date') {
+		edits.push(...(coerced ? xml.setAttr(doc.xml, entry.el, 'useCurrentDate', 'NO') : xml.removeAttr(doc.xml, entry.el, 'useCurrentDate')));
+	}
+	return edits;
 }
 
 module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf };
