@@ -647,3 +647,20 @@ fn a_replay_does_not_bring_an_old_ignored_file_back() {
         assert_eq!((test.read(".env").as_str(), test.head()), ("SECRET=mine", tip));
     }
 }
+
+/// The runner reports a hook's program that outlives git as an error, although the checkout is done.
+#[cfg(unix)]
+#[test]
+fn a_hook_that_leaves_a_program_behind_does_not_fail_a_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let (test, ids) = line("hook");
+    let hook = test.root.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nsleep 4 &\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let repository = test.open();
+    assert_eq!(repository.git.run(&GitCommand::new(["checkout", "-q", "--detach", "--"])).unwrap_err().code, None);
+    repository.check_out_commit(ids[1]).unwrap();
+    repository.create_branch("side", ids[2], true).unwrap();
+    assert_eq!(test.head(), ids[2]);
+}

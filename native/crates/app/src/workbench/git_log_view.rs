@@ -17,7 +17,10 @@ use super::git_actions::Form;
 use super::git_branches_view::{BranchesPane, Tree, TreeItem, tree};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
+use super::layout::Part;
 use super::panel::PanelView;
+use super::view_locations::is_generated_container;
+use super::view_panes::SCM_HISTORY_VIEW;
 use crate::commands::Outcome;
 use crate::git_command::{GitLog, GitRunner};
 use crate::git_log::actions::{Continuation, Place, Stopped, Worktree};
@@ -39,6 +42,7 @@ const LANE_WIDTH: f32 = 14.;
 const GRAPH_LEFT: f32 = 18.;
 const AUTHOR_WIDTH: f32 = 148.;
 const DATE_WIDTH: f32 = 164.;
+const DATE_NARROW: f32 = 134.;
 const HASH_WIDTH: f32 = 80.;
 pub(super) const TOOLBAR_WIDTH: f32 = 37.;
 /// The log's width from which the panes beside it may have all they ask for, and the one they always leave it.
@@ -53,6 +57,8 @@ const CHANGES_DELAY: Duration = Duration::from_millis(300);
 const DETAILS_SHOWN: usize = 10;
 const JOINED_CHANGES: usize = 200;
 const CONSOLE_LINES: usize = 20_000;
+/// Set in a profile whose Graph is back from where the stripe's Git button used to move it.
+const GRAPH_BACK_KEY: &str = "rscode.git.graphBack";
 const OPTIONS_KEY: &str = "rscode.git.logOptions";
 
 pub(super) const TABS_BAR: &str = "git-window-tabs";
@@ -300,6 +306,7 @@ pub struct GitWindow {
     pub(super) asked: Option<Place>,
     pub(super) options: Options,
     options_loaded: bool,
+    graph_checked: bool,
     sash: Option<(Sash, f32, f32)>,
     sash_hovered: Option<Sash>,
     watcher: Option<(PathBuf, files::watcher::Watcher, Task<()>)>,
@@ -364,6 +371,7 @@ impl GitWindow {
             asked: None,
             options: Options::default(),
             options_loaded: false,
+            graph_checked: false,
             sash: None,
             sash_hovered: None,
             watcher: None,
@@ -493,8 +501,26 @@ impl Workbench {
         self.scm.model.providers.iter().filter(|provider| provider.id == "git" && provider.root_uri["scheme"] == "file").filter_map(file).collect()
     }
 
+    /// Before this tool window existed the stripe's Git button moved upstream's Graph into a container of its own in the
+    /// panel. It goes back to Source Control once; where the user puts it after that it stays.
+    fn return_graph(&mut self, cx: &mut Context<Self>) {
+        self.git.graph_checked = true;
+        if self.profile_storage.lock().unwrap().get(GRAPH_BACK_KEY).is_some() {
+            return;
+        }
+        let Some(view) = self.movable_view(SCM_HISTORY_VIEW) else { return };
+        let container = self.view_container(&view);
+        if is_generated_container(container) && self.container_location(container) == Part::Panel && self.views_in(container).len() == 1 {
+            self.move_view_to_container(SCM_HISTORY_VIEW, view.default_container, cx);
+        }
+        self.profile_storage.lock().unwrap().set(GRAPH_BACK_KEY, "true".to_owned());
+    }
+
     /// Runs on each draw of the window: the log of the shown repository loads once the tool window shows it.
     pub(super) fn update_git_window(&mut self, cx: &mut Context<Self>) {
+        if !self.git.graph_checked && self.islands_design() {
+            self.return_graph(cx);
+        }
         if !self.git_window_visible() || !self.workspace_trust.is_trusted() {
             self.git.watcher = None;
             return;
@@ -1203,7 +1229,7 @@ impl Workbench {
             toggle("git-log-regex", "regex", "Regular Expression", git.filter.regex, cx, |filter| filter.regex = !filter.regex),
             toggle("git-log-case", "case-sensitive", "Match Case", git.filter.match_case, cx, |filter| filter.match_case = !filter.match_case),
         ];
-        let search = self.git_search(GitField::Log, "Text or hash", toggles, window, cx).w(px(214.)).min_w(px(130.)).flex_shrink_1().debug_selector(|| "git-log-search".into());
+        let search = self.git_search(GitField::Log, "Text or hash", toggles, window, cx).w(px(190.)).min_w(px(130.)).flex_shrink_1().debug_selector(|| "git-log-search".into());
         bar = bar.h(px(TOOLBAR_HEIGHT)).flex_none().flex().items_center().gap(px(2.)).px(px(4.)).child(search);
         // The chips that do not fit are cut off; the buttons after them stay.
         let mut chips = div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(2.));
@@ -1531,7 +1557,7 @@ impl Workbench {
             .child(div().flex_1().min_w_0().truncate().debug_selector(move || format!("git-subject-{row}")).when(current && is_head, |subject| subject.font_weight(gpui::FontWeight::MEDIUM)).child(commit.subject.to_string()))
             .children(right.map(|labels| labels.pl(px(6.))))
             .when(options.author, |row| row.child(div().flex_none().w(px(AUTHOR_WIDTH)).pl(px(8.)).pr(px(8.)).truncate().child(SharedString::from(commit.author.clone()))))
-            .when(options.date, |row| row.child(div().flex_none().w(px(DATE_WIDTH)).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
+            .when(options.date, |row| row.child(div().flex_none().w(px(if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH })).pl(px(8.)).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
             .when(options.hash, |row| row.child(div().flex_none().w(px(HASH_WIDTH)).truncate().text_color(muted).child(commit.id.short())))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 window.focus(&workbench.git.list_focus.clone(), cx);
@@ -1577,7 +1603,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(bar)
-            .child(div().flex_shrink_1().min_h(px(60.)).h(px(git.options.files_height)).flex().flex_col().child(files))
+            .child(div().flex_shrink_1().min_h(px(60.)).max_h(gpui::relative(0.5)).h(px(git.options.files_height)).flex().flex_col().child(files))
             .child(self.git_sash(Sash::Files, cx))
             .child(div().flex_1().min_h(px(60.)).flex().flex_col().child(details))
     }

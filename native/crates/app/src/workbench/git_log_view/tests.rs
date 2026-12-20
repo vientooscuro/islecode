@@ -406,3 +406,24 @@ fn a_broken_expression_stays_an_error_until_it_is_mended(cx: &mut TestAppContext
     act(&workbench, cx, |workbench, _, cx| workbench.edit_git_field(GitField::Log, |input| input.set_value("(two|one)".into()), cx));
     assert_eq!((subjects(&workbench, cx), failed(cx)), (vec!["two".to_owned(), "one".to_owned()], false));
 }
+
+/// What an earlier version stored, and what the user does after it.
+#[gpui::test]
+fn the_graph_goes_back_to_source_control_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("graph");
+    let (workbench, cx) = window(&test, cx);
+    let place = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.container_location(workbench.view_container(&workbench.movable_view(SCM_HISTORY_VIEW).unwrap())));
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.drop_view_on_location(SCM_HISTORY_VIEW, Part::Panel, None, cx);
+        workbench.profile_storage.lock().unwrap().delete(GRAPH_BACK_KEY);
+        workbench.git.graph_checked = false;
+    });
+    assert_eq!(place(cx), Part::SideBar);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.view_customizations()["viewLocations"].as_object().unwrap().is_empty()));
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.drop_view_on_location(SCM_HISTORY_VIEW, Part::Panel, None, cx);
+        workbench.git.graph_checked = false;
+    });
+    assert_eq!(place(cx), Part::Panel, "the user's own move stays");
+}
