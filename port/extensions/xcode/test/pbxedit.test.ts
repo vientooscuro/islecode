@@ -107,3 +107,25 @@ test('a text-only edit does not need the CLI', async () => {
 	expect(disk.text).toContain('/* x */');
 	await expect(editor.apply(load(disk.text, PROJECT), async ({ cli }: any) => cli(['a'], {}, []), { needsCli: false })).rejects.toMatchObject({ code: 'missing' });
 });
+
+test('other files an edit writes are rolled back with it and restored by Undo', async () => {
+	const files = new Map<string, string>([['/w/App.entitlements', 'old']]);
+	const disk = { text };
+	const editor = createEditor({
+		cliPath: () => '/cli/sweetpad',
+		capture: async () => ({ code: 0, stdout: '{"ok":true,"data":{}}', stderr: '' }),
+		readFile: async (file: string) => { if (file.endsWith('project.pbxproj')) return disk.text; if (!files.has(file)) throw new Error('ENOENT'); return files.get(file)!; },
+		writeFile: async (file: string, content: string) => { if (file.endsWith('project.pbxproj')) disk.text = content; else files.set(file, content); },
+		removeFile: async (file: string) => { files.delete(file); },
+		isDirty: () => false,
+	});
+	const project = load(text, PROJECT);
+	await expect(editor.apply(project, async ({ writeExtra }: any) => { await writeExtra('/w/App.entitlements', 'new'); await writeExtra('/w/Created.plist', 'x'); throw new Error('boom'); })).rejects.toThrow('boom');
+	expect(files.get('/w/App.entitlements')).toBe('old');
+	expect(files.has('/w/Created.plist')).toBe(false);
+	await editor.apply(project, async ({ writeExtra }: any) => { await writeExtra('/w/App.entitlements', 'new'); await writeExtra('/w/Created.plist', 'x'); });
+	expect(files.get('/w/App.entitlements')).toBe('new');
+	expect(await editor.undo()).toBe(true);
+	expect(files.get('/w/App.entitlements')).toBe('old');
+	expect(files.has('/w/Created.plist')).toBe(false);
+});
