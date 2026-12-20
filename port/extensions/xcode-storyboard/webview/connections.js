@@ -7,10 +7,11 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 	const field = (label, control) => h('div', { class: 'field' }, h('label', { for: control.id, text: label }), h('div', { class: 'value' }, control));
 
 	function connect(data) {
-		const { owner, action, events } = data.connections;
-		if (!owner || (!action && data.kind !== 'view' && data.kind !== 'item')) return;
-		const kind = h('select', { id: 'link-mode' }, option('outlet'), option('collection', 'Outlet Collection'), action && option('action'));
-		const mode = h('select', { id: 'link-source' }, option('new', 'Create Member'), option('existing', 'Connect Existing'));
+		const { owner, action, events, responder } = data.connections;
+		if ((!owner && !responder) || (!action && data.kind !== 'view' && data.kind !== 'item')) return;
+		const kind = h('select', { id: 'link-mode' }, owner && option('outlet'), owner && option('collection', 'Outlet Collection'), action && option('action'));
+		const mode = h('select', { id: 'link-source' }, owner && option('new', 'Create Member'), owner && option('existing', 'Connect Existing'),
+			responder && option('responder', 'First Responder'));
 		const event = h('select', { id: 'link-event' }, ...events.map(value => option(value)));
 		const eventRow = field('Event', event);
 		const name = h('input', { id: 'link-name', type: 'text', maxlength: 64, spellcheck: 'false', autocomplete: 'off' });
@@ -18,20 +19,23 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 		const help = h('div', { class: 'hint' });
 		const button = h('button', { class: 'primary', text: 'Connect', onclick: () => {
 			if (!name.value.trim()) return name.focus();
-			const message = { type: 'connect', kind: kind.value === 'action' ? 'action' : 'outlet', source: data.id, controller: owner, name: name.value.trim() };
-			if (mode.value === 'existing') message.existing = true;
+			const message = { type: 'connect', kind: kind.value === 'action' ? 'action' : 'outlet', source: data.id, controller: mode.value === 'responder' ? responder : owner, name: name.value.trim() };
+			if (mode.value !== 'new') message.existing = true;
 			if (kind.value === 'collection') message.collection = true;
 			if (kind.value === 'action' && event.value) message.event = event.value;
 			send(message);
 		} });
 		function update() {
-			const existing = mode.value === 'existing';
+			const first = mode.value === 'responder';
+			const existing = mode.value !== 'new';
+			if (first) kind.value = 'action';
+			kind.disabled = first;
 			const selector = existing && kind.value === 'action';
 			nameRow.querySelector('label').textContent = selector ? 'Selector' : 'Name';
 			name.maxLength = selector ? 700 : 64;
 			name.placeholder = selector ? 'save:' : kind.value === 'action' ? 'save' : 'titleLabel';
 			eventRow.hidden = kind.value !== 'action' || !events.length;
-			help.textContent = existing ? 'Use a member already declared in the class. Only this document will change.'
+			help.textContent = first ? 'Send the action through the responder chain at runtime.' : existing ? 'Use a member already declared in the class. Only this document will change.'
 				: 'Add a declaration to the Swift or Objective-C class and connect it in one edit.';
 		}
 		kind.onchange = mode.onchange = update;

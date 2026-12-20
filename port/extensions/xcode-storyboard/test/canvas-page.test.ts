@@ -824,3 +824,46 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('a main menu opens as a menu bar and command connections target First Responder', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-menu-'));
+	try {
+		const source = join(folder, 'Menus.storyboard');
+		writeFileSync(source, `<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" targetRuntime="iOS.CocoaTouch" initialMenu="Root">
+			<scenes><scene sceneID="Scene"><objects>
+				<menu isSystemItem="YES" title="Root" identifier="com.apple.menu.root" id="Root" sceneMemberID="viewController">
+					<children><menu title="Explore" identifier="app.explore" id="Explore"><children>
+						<command title="Focus &amp; Read" id="Focus" menuElementState="on"/>
+					</children></menu>
+					<menu isSystemItem="YES" title="File" identifier="com.apple.menu.file" id="File"/></children>
+					<systemMenuChildDeletions><menuDeletion anchor="com.apple.menu.format"/></systemMenuChildDeletions>
+				</menu><placeholder placeholderIdentifier="IBFirstResponder" id="First" sceneMemberID="firstResponder"/>
+			</objects></scene></scenes></document>`);
+		const page = await build(source, folder);
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	try {
+		const titles = [...document.querySelectorAll('.cv-menu-bar button')].map(button => button.textContent);
+		const row = document.querySelector('.cv-menu-popover [data-id="Focus"]');
+		document.querySelector('[aria-label="Add Command to File"]').click();
+		const add = window.__sent.find(m => m.type === 'addMenuCommand');
+		const result = [titles.slice(1).join(' ') === 'Explore Application File Edit View Window Help', add.id === 'Root', add.field === 'menuFile', row.textContent.includes('Focus & Read'),
+			!document.getElementById('f-menuFormat').checked, document.getElementById('f-initialMenu').checked];
+		row.click();
+		setTimeout(() => {
+			document.getElementById('tab-connections').click();
+			const name = document.getElementById('link-name');
+			name.value = 'toggleFocus:';
+			name.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'}));
+			const msg = window.__sent.find(m => m.type === 'connect');
+			document.title = JSON.stringify([...result, msg.kind, msg.source, msg.controller, msg.existing, msg.name]);
+		}, 100);
+	} catch(e) {document.title = String(e);}
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1340,800', '--virtual-time-budget=1200', '--dump-dom', pathToFileURL(page).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1]).toBe(JSON.stringify([true, true, true, true, true, true, 'action', 'Focus', 'First', true, 'toggleFocus:']));
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

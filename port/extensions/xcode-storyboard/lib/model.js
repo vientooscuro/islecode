@@ -52,6 +52,7 @@ function openDocument(text) {
 		toolsVersion: attr(root, 'toolsVersion'),
 		launchScreen: attr(root, 'launchScreen') === 'YES',
 		initialViewController: attr(root, 'initialViewController'),
+		initialMenu: attr(root, 'initialMenu'),
 		scenes: [],
 		topLevel: [],
 		objects: new Map(),
@@ -110,6 +111,7 @@ function index(doc) {
 		for (const object of objects ? elements(objects) : []) {
 			const entry = register(doc, object, undefined, scene);
 			scene.objects.push(entry);
+			if (entry.tag === 'menu' && attr(object, 'sceneMemberID') === 'viewController') scene.menu ??= entry;
 			scene.controller ??= entry.kind === 'controller' ? entry : undefined;
 		}
 	}
@@ -120,6 +122,8 @@ function index(doc) {
 }
 
 const KIND_OF = (el, parent) => {
+	// IB uses the viewController scene role for a UIMenu. It has its own entry point and no UIView.
+	if (el.name === 'menu') return 'item';
 	if (el.name === 'searchDisplayController') return 'object';
 	if (attr(el, 'sceneMemberID') === 'viewController' || el.name.endsWith('Controller')) {
 		return 'controller';
@@ -132,7 +136,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'viewLayoutGuide' || el.name === 'keyboardLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
-	if (el.name.endsWith('Item') || ['toolbarItems', 'barButtonItemGroup', 'menu', 'command', 'commandAlternate', 'keyCommand'].includes(el.name)) return 'item';
+	if (el.name.endsWith('Item') || ['toolbarItems', 'barButtonItemGroup', 'command', 'commandAlternate', 'keyCommand'].includes(el.name)) return 'item';
 	if (el.name === 'tableViewSection') return 'object';
 	if (VIEW_TAGS.has(el.name)) return 'view';
 	if (el.name === 'gestureRecognizer' || el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';

@@ -9,6 +9,7 @@ const { editableReference, frameOf, userDefinedAttributes, variationsOf } = requ
 const { layoutFields, pinGuides } = require('./layout-guides');
 const { variationFields, variationKeys } = require('./variations');
 const { kindsFor, containerOf, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
+const { responderId, systemItem } = require('./main-menu');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
@@ -18,6 +19,7 @@ function describeField(doc, entry, field) {
 			out[key] = field[key];
 		}
 	}
+	if (field.addMenuCommand) out.addMenuCommand = true;
 	if (field.type === 'insets') out.directional = field.tag === 'directionalEdgeInsets';
 	if (field.buttonGroup || field.itemGroup) {
 		out.appendOnly = true;
@@ -25,7 +27,7 @@ function describeField(doc, entry, field) {
 	}
 	if (field.required || field.configurationMode || field.viewSlot) out.required = true;
 	if (field.run || ['segment', 'listContentConfiguration', 'commandAlternate'].includes(field.source?.name) ||
-		field.layoutField || field.cellContent || field.mapField || field.additional) out.indexed = true;
+		field.layoutField || field.cellContent || field.mapField || field.menu || field.additional) out.indexed = true;
 	out.value = readField(doc, entry, field);
 	if (field.type === 'string' && (field.id === 'propertyListString' || (entry.tag === 'label' && field.id === 'text') ||
 		(entry.tag === 'button' && ['title', 'subtitle'].includes(field.attr)) || /[\r\n]/.test(out.value ?? ''))) {
@@ -126,10 +128,12 @@ function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 	}
 	const owner = entry.scene?.controller ?? (doc.kind === 'xib' && doc.topLevel.find(item => attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner'));
 	const events = actionEvents(entry);
-	const command = entry.tag === 'command' && !entry.connections.some(c => c.kind === 'action');
+	const command = entry.tag === 'command' && !systemItem(entry) && !entry.connections.some(c => c.kind === 'action');
+	const action = Boolean(events.length || command || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem');
 	out.connections = {
+		responder: action && !doc.launchScreen ? responderId(doc, entry) : undefined,
 		relationships: relationships(doc, entry),
-		owner: owner?.reference ? undefined : owner?.id, events, action: Boolean(events.length || command || GESTURE_KINDS.includes(entry.tag) || entry.tag === 'barButtonItem'),
+		owner: owner?.reference ? undefined : owner?.id, events, action,
 		popover: doc.platform !== 'tvos' && Boolean(popoverAnchor(entry)),
 		outgoing: entry.connections.map(c => connectionRow(doc, c)),
 		incoming: [...doc.connections.values()].filter(c => c.destination === id && c.owner !== entry).map(c => ({ ...connectionRow(doc, c), from: nameOf(c.owner), fromId: c.owner.id })),

@@ -679,3 +679,24 @@ test('add a new window without a selection and edit its launch behavior in the s
 	await story.session.onMessage({ type: 'addTopLevel', kind: 'window' });
 	expect(story.text()).toBe(fixture);
 });
+
+test('new main menu commands and controls can address First Responder without writing an outlet or a class', async () => {
+	const { session, select, add, edit, send, text } = await paletteSession();
+	const root = await add('menu');
+	const menu = await select(root);
+	expect(menu.connections.owner).toBeUndefined();
+	await send({ type: 'addMenuCommand', id: root, revision: menu.revision, field: 'menuFile' });
+	expect(session.doc.objects.get(root).children[0].children[0].tag).toBe('command');
+	await select(root);
+	const section = await add('menu');
+	await edit('title', 'Navigation');
+	const cmd = session.doc.objects.get(section).children[0].id;
+	const controller = (await select(cmd)).connections.responder;
+	await send({ type: 'connect', kind: 'action', source: cmd, controller, name: 'showDetails:', existing: true });
+	expect(text()).toContain('selector="showDetails:" destination="' + controller + '"');
+	expect((await select(cmd)).connections.responder).toBeUndefined();
+	const home = await select('Btn-01-xyz');
+	await send({ type: 'connect', kind: 'action', source: home.id, controller: home.connections.responder, name: 'copy:', existing: true });
+	expect(home.connections.responder).not.toBe(controller);
+	expect(text()).toContain('selector="copy:" destination="' + home.connections.responder + '" eventType="touchUpInside"');
+});

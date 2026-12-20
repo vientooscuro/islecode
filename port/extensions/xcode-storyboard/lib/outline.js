@@ -1,7 +1,8 @@
 'use strict';
 // The document outline as Interface Builder shows it: scenes, then objects with the label Xcode gives them, constraints and
 // segues. Pure functions over the model; the page draws the result.
-const { attr } = require('./xml');
+const { inheritedItems, systemItem } = require('./main-menu');
+const { attr, child } = require('./xml');
 const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
 const { effectiveEntry, effectiveConstraint } = require('./variations');
@@ -55,6 +56,7 @@ function nameOf(entry) {
 	if (entry.tag === 'view' && attr(el, 'key') === 'view') {
 		return 'View';
 	}
+	if (entry.id && entry.scene?.menu?.id === entry.id) return 'Main Menu';
 	const base = classLabel(entry.tag);
 	if (entry.tag === 'keyCommand') {
 		const title = attr(el, 'discoverabilityTitle') || attr(el, 'actionName') || base;
@@ -118,6 +120,7 @@ function connectionLabel(doc, connection) {
 }
 
 function sceneTitle(scene) {
+	if (scene.menu) return nameOf(scene.menu) + ' Scene';
 	const controller = scene.controller;
 	const label = controller ? nameOf(controller) : undefined;
 	if (controller?.reference) return label;
@@ -128,6 +131,8 @@ function sceneTitle(scene) {
 function sceneOutline(doc, scene, traits) {
 	const node = source => {
 		const entry = effectiveEntry(source, traits);
+		const menu = scene.menu && ['command', 'menu', 'commandAlternate'].includes(entry.tag);
+		const attributes = menu && child(entry.el, 'menuElementAttributes');
 		const frame = entry.kind === 'view' || entry.kind === 'item' ? frameOf(entry.el) : undefined;
 		return {
 			id: entry.id,
@@ -140,7 +145,16 @@ function sceneOutline(doc, scene, traits) {
 			name: nameOf(entry),
 			reference: entry.reference,
 			cls: uikitName(entry.tag),
-			title: entry.tag === 'navigationItem' || entry.kind === 'controller' ? attr(entry.el, 'title') : undefined,
+			title: menu ? contentText(entry.el, doc.text) : entry.tag === 'navigationItem' || entry.kind === 'controller' ? attr(entry.el, 'title') : undefined,
+			menu: menu ? {
+				inherited: inheritedItems(entry),
+				system: systemItem(entry),
+				state: attr(entry.el, 'menuElementState'),
+				hidden: attributes && attr(attributes, 'hidden') === 'YES',
+				disabled: attributes && attr(attributes, 'disabled') === 'YES',
+				destructive: attributes && attr(attributes, 'destructive') === 'YES',
+				action: entry.connections.find(c => c.kind === 'action')?.selector ?? attr(entry.el, 'actionName'),
+			} : undefined,
 			chrome: entry.kind === 'controller' ? {
 				nav: attr(entry.el, 'navigationBarHidden') !== 'YES',
 				tool: attr(entry.el, 'toolbarHidden') === 'NO',
@@ -170,6 +184,7 @@ function sceneOutline(doc, scene, traits) {
 		preferred: preferred && { width: Number(attr(preferred, 'width')), height: Number(attr(preferred, 'height')) },
 		sizeMode: simulatedSizeMode(owner?.el), freeform: simulatedSize(owner?.el), bars: owner && simulatedBars(owner.el),
 		keyboard: keyboard && (attr(owner.el, keyboard.attr) ?? keyboard.def),
+		menu: scene.menu?.id, initialMenu: scene.menu && scene.menu.id === doc.initialMenu,
 		initial: Boolean(scene.controller && scene.controller.id === doc.initialViewController), xib: scene.xib || undefined, objects: scene.objects.map(node),
 	};
 }

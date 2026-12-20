@@ -115,7 +115,7 @@ test('new scenes have noncolliding locations, distinct storyboard IDs and connec
 		const added = doc.objects.get(id)!;
 		expect(added.tag).toBe(kind);
 		expect(doc.initialViewController).toBe(initial);
-		const identifier = attr(added.el, 'storyboardIdentifier');
+		const identifier = attr(added.el, kind === 'menu' ? 'identifier' : 'storyboardIdentifier');
 		expect(identifier).toBeTruthy();
 		expect(identifiers.has(identifier)).toBe(false);
 		identifiers.add(identifier);

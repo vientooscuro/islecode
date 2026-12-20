@@ -31,6 +31,7 @@ const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
 const { editStretch } = require('./view-metrics');
 const { layoutFields, editLayoutField } = require('./layout-guides');
+const { editMenu, checkMenuIdentifier } = require('./main-menu');
 const { editGesture } = require('./gestures');
 const { textValue } = richText;
 const textRuns = (el, source, key) => richText.textRuns(el, source, key, readColor);
@@ -242,7 +243,7 @@ function readStrategy(node) {
 function readField(doc, entry, field) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return field.layoutMode;
-	if (field.pasteTarget) return field.def;
+	if (field.pasteTarget || field.menu) return field.def;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
 	if (field.newSlot || field.newKeyedButton) return;
@@ -631,6 +632,7 @@ function editControlString(doc, holder, field, value) {
 function editsFor(doc, entry, field, coerced) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return editLayout(doc, entry, coerced);
+	if (field.menu) return editMenu(doc, entry, field, coerced === 'YES');
 	if (field.pasteTarget) return require('./connection-fields').editPasteTarget(doc, entry, field, coerced);
 	if (field.mapField) return editMap(doc, entry, field, coerced, addChild);
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
@@ -756,6 +758,7 @@ function checkReference(entry, field, value) {
 }
 
 function checkRelated(doc, entry, field, value, coerced) {
+	if (field.id === 'menuIdentifier') checkMenuIdentifier(entry, coerced);
 	if (field.id === 'externalIdentifier') checkExternalKey(doc, entry, coerced);
 	if (field.layoutField || entry.tag === 'collectionViewFlowLayout' || entry.tag === 'collectionViewFullScreenLayout' || entry.tag === 'collectionViewLayout') {
 		checkLayoutField(doc, entry, field, coerced);

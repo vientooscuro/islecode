@@ -4,6 +4,7 @@
 // openText, reveal }.
 const { openDocument } = require('./lib/model');
 const { documentScenes, sceneOutline, segueArrows } = require('./lib/outline');
+const { addMenuCommand } = require('./lib/main-menu');
 const { inspect } = require('./lib/inspect');
 const { setVariation, removeVariation } = require('./lib/variations');
 const { setField } = require('./lib/props');
@@ -85,7 +86,7 @@ function createSession(host) {
 			kind, group: /[Cc]ontroller$/.test(kind) ? 'Controllers' : ['customObject', 'externalObject'].includes(kind) ? 'Objects' : 'Views',
 			label: labelOf(kind), cls: uikitName(kind), topLevel: true,
 		})) : undefined,
-		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.sceneKinds(doc).map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],
+		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.sceneKinds(doc).map(kind => ({ kind, group: 'Scenes', label: kind === 'menu' ? 'Main Menu' : labelOf(kind), cls: uikitName(kind) })) : [],
 		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: [...new Set(doc.resources.images.filter(i => attr(i.el, 'catalog') !== 'system').map(i => i.name))], colors: doc.resources.colors.map(c => c.name) } });
 
 	const classes = new Map();
@@ -215,7 +216,9 @@ function createSession(host) {
 			throw new Error('The class name of the view controller is not a valid name.');
 		}
 		const filesOwner = doc.kind === 'xib' && attr(controller.el, 'placeholderIdentifier') === 'IBFilesOwner';
-		if (controller.kind !== 'controller' && !filesOwner) throw new Error('Select a view controller or the File\'s Owner.');
+		const responder = controller.kind === 'placeholder' && m.existing && !m.collection && m.kind === 'action' &&
+			inspect(doc, source.id)?.connections.responder === controller.id;
+		if (controller.kind !== 'controller' && !filesOwner && !responder) throw new Error('Select a view controller or the File\'s Owner.');
 		if (m.existing) {
 			const { owner, spec } = codeconn.connectionElement(doc, m.kind, m);
 			return apply(codeconn.addConnectionEdits(doc, owner, spec));
@@ -336,6 +339,7 @@ function createSession(host) {
 		changeTableMode: m => structure.changeTableMode(doc, m.id, m.mode),
 		addScene: m => structure.addScene(doc, m.kind),
 		addTopLevel: m => structure.addTopLevel(doc, m.kind),
+		addMenuCommand: m => addMenuCommand(doc, m.id, m.field),
 		addObject: m => structure.addObject(doc, m.parent, m.kind, { x: m.x, y: m.y }),
 		embedInNavigation: m => structure.embedInNavigation(doc, m.id),
 	};

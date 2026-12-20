@@ -361,3 +361,32 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .cv-lead::before, .cv-lead::after { content: ''; position: absolute; top: -3px; left: -4px; width: 8px; height: 8px; background: #157ef4; border: 1px solid white; border-radius: 50%; }
 .cv-lead::after { left: calc(100% - 4px); }
 .cv-pair, .cv-v.cv-pair { outline: 3px solid #157ef4; outline-offset: -2px; }
+
+/* Mac Catalyst menus use the document appearance, independently of the editor theme. */
+.value .add-command { margin-left: auto; width: 24px; font-size: 16px; line-height: 1; color: var(--accent); }
+.cv-screen.cv-menu-scene {
+	--menu-bg: #f7f7f9; --menu-fg: #242429; --menu-edge: #0002; --menu-over: #0001;
+	background: none; border-radius: 0; box-shadow: none; overflow: visible;
+}
+.cv-menu-scene.dark { --menu-bg: #303036; --menu-fg: #f6f6f8; --menu-edge: #fff2; --menu-over: #fff1; }
+.cv-menu-bar, .cv-menu-popover {
+	box-sizing: border-box; padding: 4px; border-radius: 10px; background: var(--menu-bg);
+	box-shadow: inset 0 0 0 1px var(--menu-edge), 0 4px 14px #0002; font: 15px -apple-system,system-ui,sans-serif;
+}
+.cv-menu-bar { display: flex; align-items: center; overflow-x: auto; scrollbar-width: thin; }
+.cv-menu-popover { position: absolute; top: 39px; width: 280px; max-height: calc(100% - 40px); overflow-y: auto; }
+.cv-menu-scene button.quiet {
+	flex: none; display: flex; align-items: center; height: 29px; padding: 0 9px; color: var(--menu-fg);
+	border: 0; border-radius: 6px; font: inherit; background: none; white-space: nowrap; max-width: 176px;
+}
+.cv-menu-scene button.quiet:is(:hover,:focus-visible) { background: var(--menu-over); }
+.cv-menu-scene .cv-menu-popover button { gap: 6px; width: 100%; max-width: none; }
+.cv-menu-scene .home .badge { width: 18px; height: 18px; margin: 0; color: var(--accent); }
+.cv-menu-scene button span, .cv-menu-scene small { text-overflow: ellipsis; overflow: hidden; }
+.cv-menu-scene .state { flex: 0 0 15px; }
+.cv-menu-scene .destructive:not(.active) { color: #ee4e49; }
+.cv-menu-scene .dim:not(.active) { opacity: .56; }
+.cv-menu-scene small { margin-left: auto; max-width: 45%; opacity: .69; font-size: 12px; }
+.cv-menu-scene .up, .cv-menu-scene .inherited { opacity: .80; }
+.cv-menu-scene button.quiet.active, .cv-menu-scene button.quiet.active:hover { color: #fff; background: #176ad6; }
+.cv-empty-menu { display: block; padding: 10px 12px; color: var(--menu-fg); }

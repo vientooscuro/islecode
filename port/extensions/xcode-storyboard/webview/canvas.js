@@ -409,6 +409,7 @@
 		}
 
 		function sceneSize(scene) {
+			if (scene.menu) return [558, 268];
 			if (scene.objects?.some(node => node.reference)) return [290, 146];
 			if (scene.xib) {
 				const owner = scene.objects.find(o => o.kind === 'view' || o.kind === 'controller');
@@ -514,7 +515,13 @@
 			screen.className = `cv-screen${dark ? ' dark' : ''}`;
 			const shot = rendered.get(scene.id);
 			const [w, hgt] = [box.rect.w, box.rect.h];
-			const body = box.body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.kind === 'view');
+			box.refreshMenu = undefined;
+			const body = box.body = scene.menu ? scene.objects.find(node => node.id === scene.menu)
+				: scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.kind === 'view');
+			if (scene.menu && body?.menu) {
+				box.refreshMenu = globalThis.StoryboardMainMenu(screen, body, api);
+				return;
+			}
 			const insets = box.insets = safeInsets(scene, w, hgt, body);
 			if (body?.reference) {
 				const { storyboard, identifier, bundle } = body.reference;
@@ -596,10 +603,10 @@
 				path.append(title);
 				arrows.append(path);
 			}
-			const initial = [...boxes.values()].find(box => box.scene.initial);
-			if (initial) {
-				const r = initial.rect;
-				arrows.append(svg('path', { d: `M${r.x - 60},${r.y + r.h / 2} L${r.x - 2},${r.y + r.h / 2}`, stroke: '#3b99fc', 'stroke-width': 3, 'marker-end': 'url(#cv-arrow)', fill: 'none' }));
+			for (const { scene, rect: r } of boxes.values()) {
+				if (!scene.initial && !scene.initialMenu) continue;
+				const y = r.y + (scene.menu ? 18 : r.h / 2);
+				arrows.append(svg('path', { d: `M${r.x - 60},${y} L${r.x - 2},${y}`, stroke: '#3b99fc', 'stroke-width': 3, 'marker-end': 'url(#cv-arrow)', fill: 'none' }));
 			}
 		}
 
@@ -615,16 +622,22 @@
 					box.built = true;
 				} else if (!visible && box.built) {
 					box.screen.replaceChildren();
+					box.refreshMenu = undefined;
 					box.built = false;
 				}
 			}
 			markSelection();
 		}
 
-		let selectedSceneId;
+		let selectedSceneId, busy = false;
 		const highlight = globalThis.StoryboardGuides(svg);
 		const highlightConstraint = () => highlight(boxes.get(selectedSceneId), state(), view.zoom);
 		function canArrange() {
+			const box = boxes.get(selectedSceneId);
+			if (box?.scene.menu) {
+				const item = box.selectedMenu;
+				return item && item.id === selected && (selected === box.scene.menu || !item.menu.system);
+			}
 			return selected && !['tableViewCellContentView', 'collectionViewCellContentView'].includes(selectedTag);
 		}
 
@@ -642,6 +655,7 @@
 				}
 			}
 			for (const [id, box] of boxes) {
+				if (box.refreshMenu) box.selectedMenu = box.refreshMenu(id === selectedSceneId ? selected : undefined);
 				box.title.classList.toggle('sel', id === selectedSceneId);
 				box.screen.classList.toggle('sel', id === selectedSceneId && !current);
 			}
@@ -655,8 +669,12 @@
 				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
 			}
 			arrange.disabled = !canArrange();
-			const reference = boxes.get(selectedSceneId)?.body?.reference;
-			for (const option of arrange.options) option.disabled = Boolean(reference && option.value && !actions[Number(option.value)][2]);
+			const box = boxes.get(selectedSceneId);
+			for (const option of arrange.options) {
+				const index = Number(option.value);
+				const reorder = (index === 1 || index === 2) && selected !== box?.scene.menu && selectedTag !== 'commandAlternate';
+				option.disabled = Boolean(option.value && !actions[index][2] && (box?.body?.reference || (box?.scene.menu && !reorder)));
+			}
 			highlightConstraint();
 		}
 
@@ -781,6 +799,8 @@
 		root.addEventListener('pointercancel', cancelDrag);
 		root.addEventListener('lostpointercapture', endDrag);
 		root.addEventListener('wheel', event => {
+			const list = event.target.closest?.('.cv-menu-popover, .cv-menu-bar');
+			if (list && !event.ctrlKey && !event.metaKey && (list.scrollHeight > list.clientHeight || list.scrollWidth > list.clientWidth)) return;
 			autoFit = false;
 			event.preventDefault();
 			if (event.ctrlKey || event.metaKey) {
@@ -810,7 +830,7 @@
 			else if (event.key === '-') return zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2);
 			else if (event.key === '0') { view.zoom = 1; view.x = 40; view.y = 40; }
 			else if ((event.key === 'Delete' || event.key === 'Backspace') && canArrange()) { api.send({ type: 'deleteObject', id: selected }); }
-			else if (event.key === 'd' && (event.metaKey || event.ctrlKey) && canArrange()) { api.send({ type: 'duplicate', id: selected }); }
+			else if (event.key === 'd' && (event.metaKey || event.ctrlKey) && canArrange() && !boxes.get(selectedSceneId)?.scene.menu) { api.send({ type: 'duplicate', id: selected }); }
 			else return;
 			event.preventDefault();
 			apply();
@@ -845,7 +865,8 @@
 		function selectScene(scene) {
 			if (!scene) return;
 			fit(scene.id);
-			const first = scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.kind === 'view');
+			const first = scene.menu ? scene.objects.find(node => node.id === scene.menu)
+				: scene.objects.find(node => node.kind === 'controller') ?? scene.objects.find(node => node.kind === 'view');
 			if (first?.id) api.choose(first.id);
 		}
 		function deviceTraits() {
@@ -854,7 +875,7 @@
 			api.deviceTraits(`heightClass=${tablet || h > w ? 'regular' : 'compact'}-widthClass=${tablet || (w > h && h >= 414) ? 'regular' : 'compact'}`);
 		}
 		function refreshDevice() {
-			if (renderButton.disabled) api.send({ type: 'cancelRender' });
+			if (busy) api.send({ type: 'cancelRender' });
 			rendered.clear();
 			deviceTraits();
 			mode = 'approx';
@@ -939,7 +960,10 @@
 				relayout();
 				scenePicker.replaceChildren(...scenes.map(scene => h('option', { value: scene.id, text: scene.title })));
 				scenePicker.hidden = scenes.length < 2;
-				device.disabled = orientation.disabled = Boolean(scenes[0]?.xib);
+				const menusOnly = scenes.length > 0 && scenes.every(scene => scene.menu);
+				device.disabled = orientation.disabled = Boolean(scenes[0]?.xib) || menusOnly;
+				renderButton.disabled = framesButton.disabled = menusOnly || busy;
+				modeSelect.disabled = menusOnly;
 				library.refresh();
 				if (!this.fitted && scenes.length && scenes.length >= (state().meta?.count ?? 0)) {
 					this.fitted = true;
@@ -963,7 +987,8 @@
 				markSelection();
 			},
 			rendering(message) {
-				renderButton.disabled = framesButton.disabled = Boolean(message.text);
+				busy = Boolean(message.text);
+				renderButton.disabled = framesButton.disabled = busy || (scenes.length > 0 && scenes.every(scene => scene.menu));
 				if (message.text === 'Rendering...') rendered.clear();
 				status.textContent = message.text || `${Math.round(view.zoom * 100)}%`;
 			},

@@ -18,6 +18,7 @@ const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
 const { ITEM_CONTROLLERS } = require('./schema');
 const { newKeyCommand, isKeyCommand } = require('./key-commands');
+const { editableMenu, menuChild, systemItem } = require('./main-menu');
 const { newAlternate, isAlternate } = require('./command-alternates');
 const { need, finite } = require('./edit');
 
@@ -147,8 +148,9 @@ function kindsFor(doc, id) {
 		if (controller && doc.platform !== 'tvos' && !child(controller.el, 'refreshControl')) result.push('refreshControl');
 	}
 	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');
-	if (entry.tag === 'menu') result.push('menu', 'command');
-	if (entry.tag === 'command' && newAlternate(doc, entry)) result.push('commandAlternate');
+	if (entry.tag === 'menu' && (!entry.scene?.menu || editableMenu(doc, entry.scene.menu)) &&
+		xml.childrenNamed(entry.el, 'children').length <= 1 && !child(entry.el, 'children')?.attrs.length && attr(entry.el, 'children') === undefined) result.push('menu', 'command');
+	if (entry.tag === 'command' && !systemItem(entry) && newAlternate(doc, entry)) result.push('commandAlternate');
 	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !named(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
 	return result;
 }
@@ -167,7 +169,7 @@ function insertAccessory(doc, entry, kind, id, nextId) {
 	const titles = { barButtonItem: 'Item', menu: 'Menu', command: 'Action' };
 	const spec = titleItem(kind, titles[kind], id);
 	if (kind === 'menu') spec.kids = [{ name: 'children', kids: [titleItem('command', 'Action', nextId())] }];
-	if (entry.tag === 'menu') return insertIn(doc, entry.el, 'children', spec);
+	if (entry.tag === 'menu') return insertIn(doc, entry.el, 'children', spec, undefined, ['systemMenuChildDeletions', ...BEFORE_LINKS]);
 	if (kind === 'menu') {
 		spec.attrs.unshift(['key', 'menu']);
 		const edits = before(doc, entry.el, spec, ['state', 'buttonConfiguration', ...BEFORE_LINKS]);
@@ -346,7 +348,10 @@ function deleteObject(doc, id) {
 	if (isCollectionContent(entry)) throw new Error('A collection cell needs its content view.');
 	const commandItem = isKeyCommand(doc, entry) || isAlternate(doc, entry);
 	const xibRoot = doc.kind === 'xib' && !entry.parent && doc.topLevel.includes(entry);
-	const scene = !xibRoot && entry.kind === 'controller';
+	const menu = entry.tag === 'menu' && !entry.parent && !xibRoot;
+	if (menu && !editableMenu(doc, entry)) throw new Error('Select a unique main menu scene.');
+	if (!menu && systemItem(entry)) throw new Error('Use System Provided Items on the parent menu.');
+	const scene = !xibRoot && (entry.kind === 'controller' || menu);
 	const target = scene ? need(entry.scene, 'This controller has no scene.').el : entry.el;
 	if (!commandItem && !(xibRoot && (entry.tag === 'customObject' || externalObject(doc, entry))) && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
@@ -362,7 +367,8 @@ function deleteObject(doc, id) {
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
 	if (commandItem || groupedButton(doc, entry)) edits.push(...removeMany(doc, [target]));
 	else edits.push(...xml.removeElement(doc.xml, target, { withComment: scene }));
-	if (scene && doc.initialViewController === id) {
+	if (menu && doc.initialMenu === id) edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialMenu'));
+	if (scene && !menu && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
 	}
 	return edits;
@@ -449,13 +455,15 @@ function duplicate(doc, id) {
 /** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
 function reorder(doc, id, direction) {
 	const selected = doc.objects.get(id);
-	const orderedItem = groupedButton(doc, selected) || canReorderTableItem(doc, selected);
+	const menu = menuChild(doc, selected);
+	const orderedItem = menu || groupedButton(doc, selected) || canReorderTableItem(doc, selected);
 	const entry = orderedItem ? selected : viewEntry(doc, id);
 	const holder = entry.el.parent;
 	if (!orderedItem && holder.name !== 'subviews') {
 		throw new Error('Only sibling views, rows or sections can change order.');
 	}
-	const siblings = xml.elements(holder);
+	// Standard menus use UIKit's fixed order, independent of their position in the XML.
+	const siblings = menu ? xml.elements(holder).filter(el => attr(el, 'isSystemItem') !== 'YES') : xml.elements(holder);
 	const index = siblings.indexOf(entry.el);
 	const target = { forward: index + 1, backward: index - 1, front: siblings.length - 1, back: 0 }[direction];
 	if (!Number.isInteger(target)) {

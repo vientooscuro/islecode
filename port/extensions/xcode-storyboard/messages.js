@@ -83,6 +83,7 @@ const SHAPES = {
 	changeTableMode: { id: isId, mode: value => value === 'static' || value === 'prototypes' },
 	addScene: { kind: value => SCENE_KINDS.includes(value) },
 	addTopLevel: { kind: isLibraryKind },
+	addMenuCommand: { id: isId, field: isField, revision: isRevision },
 	addObject: { parent: isId, kind: isLibraryKind, x: optional(isNumber), y: optional(isNumber) },
 	deleteObject: { id: isId },
 	duplicate: { id: isId },

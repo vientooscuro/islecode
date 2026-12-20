@@ -141,6 +141,8 @@
 		guide: 'M2 5V2h3M11 2h3v3M14 11v3h-3M5 14H2v-3',
 		constraint: 'M2 3v10M14 3v10M4 8h8M6 6 4 8l2 2m4-4 2 2-2 2',
 		link: 'M2 3v5h11m-4-4 4 4-4 4',
+		menu: 'M2 3h12v10H2zM2 6h12M4 8.5h4M4 11h6',
+		command: 'M5.5 5.5H4a2 2 0 1 1 2-2V12a2 2 0 1 1-2-2h8a2 2 0 1 1-2 2V3.5a2 2 0 1 1 2 2z',
 		item: 'M3 5h10v6H3z M5 8h6',
 		switch: 'M5 4h6a4 4 0 0 1 0 8H5a4 4 0 0 1 0-8Z M10.5 6.5a1.5 1.5 0 1 0 .1 0',
 		slider: 'M1 8h4M10 8h5M5 8a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
@@ -230,7 +232,7 @@
 
 	function labelOf(row) {
 		switch (row.kind) {
-			case 'scene': return row.scene.title + (row.scene.initial ? '  (Initial)' : '');
+			case 'scene': return row.scene.title + (row.scene.initial || row.scene.initialMenu ? '  (Initial)' : '');
 			case 'node': return row.node.name;
 			case 'link': return row.link.label;
 			case 'group': return row.group.label;
@@ -239,7 +241,7 @@
 	}
 
 	function selectableId(row) {
-		return row.kind === 'scene' ? row.scene.objects.find(o => o.kind === 'controller')?.id ?? row.scene.objects[0]?.id : row.kind === 'node' ? row.node.id : undefined;
+		return row.kind === 'scene' ? row.scene.menu ?? row.scene.objects.find(o => o.kind === 'controller')?.id ?? row.scene.objects[0]?.id : row.kind === 'node' ? row.node.id : undefined;
 	}
 
 	function isSelected(row) {
@@ -607,6 +609,11 @@
 		control.set(field.value);
 		if (!field.variation) fieldSetters.set(field.id, control);
 		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
+		if (field.addMenuCommand) {
+			const label = `Add Command to ${field.label}`;
+			control.node.append(h('button', { class: 'quiet add-command', text: '+', title: label, 'aria-label': label,
+				onclick: () => send({ type: 'addMenuCommand', id, field: field.id, revision: field.revision }) }));
+		}
 		element.id = field.variation ? `variant-${id}-${field.id}` : `f-${field.id}`;
 		if (field.appendOnly) {
 			element.title = 'Increase the count here. To remove an item, select it in the outline and choose Delete.';
@@ -778,7 +785,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values, f.labels] : f.appendOnly ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, data.bar, data.tag === 'menu' && data.revision, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values, f.labels] : f.appendOnly ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
@@ -1024,6 +1031,14 @@
 	}
 	const api = {
 		state, tools, send, badge, h, choose: id => choose(id),
+		chooseMenuField: (id, field) => {
+			if (inspectorPane.hidden) inspectorButton.click();
+			const search = inspectorPane.querySelector('.property-search');
+			if (search) search.value = '';
+			state.tab = 'attributes';
+			state.addFocus = 'f-' + field;
+			choose(id);
+		},
 		deviceTraits: key => {
 			if (key !== state.deviceKey) state.previewKey = undefined;
 			state.deviceKey = key;

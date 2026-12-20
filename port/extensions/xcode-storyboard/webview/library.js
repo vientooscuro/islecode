@@ -52,7 +52,7 @@ globalThis.StoryboardLibrary = function createLibrary({ state, send, badge, h },
 			if (![item.cls, item.label, item.group].some(label => label.toLowerCase().replace(/\s/g, '').includes(term))) continue;
 			const group = item.group;
 			if (!groups.has(group)) groups.set(group, []);
-			const kind = group === 'Scenes' || group === 'Controllers' ? 'controller' : group === 'Views' ? 'view' : 'item';
+			const kind = item.kind === 'menu' ? 'item' : group === 'Scenes' || group === 'Controllers' ? 'controller' : group === 'Views' ? 'view' : 'item';
 			const row = h('button', { class: 'quiet', 'data-kind': item.kind, onclick: () => add(item) },
 				badge({ node: { kind, tag: item.kind } }), h('span', { text: item.label }), h('small', { text: item.cls, title: item.cls }));
 			if (item.container) row.addEventListener('pointerdown', event => {

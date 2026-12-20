@@ -11,10 +11,11 @@ const { labelOf } = require('./schema');
 const { attr, child, elements } = xml;
 const SCENE_KINDS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController',
-	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController', 'lookAroundViewController', 'imagePickerController', 'viewControllerPlaceholder',
+	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController', 'lookAroundViewController', 'imagePickerController', 'viewControllerPlaceholder', 'menu',
 ]);
-const TV_SCENES = SCENE_KINDS.filter(kind => kind !== 'lookAroundViewController' && kind !== 'imagePickerController');
-const sceneKinds = doc => doc.platform === 'tvos' ? TV_SCENES : SCENE_KINDS;
+const CONTROLLERS = SCENE_KINDS.filter(kind => kind !== 'menu');
+const TV_SCENES = CONTROLLERS.filter(kind => kind !== 'lookAroundViewController' && kind !== 'imagePickerController');
+const sceneKinds = doc => doc.platform === 'tvos' ? TV_SCENES : doc.kind === 'xib' ? CONTROLLERS : SCENE_KINDS;
 const DEFAULTS = {
 	pageViewController: [['transitionStyle', 'scroll'], ['navigationOrientation', 'horizontal'], ['spineLocation', 'none']],
 	avPlayerViewController: [['videoGravity', 'resizeAspect']],
@@ -91,7 +92,9 @@ function controllerSpec(doc, kind, id, nextId, size) {
 }
 
 function scene(nextId, kind, controller, position, kids, identifier, title) {
-	const attrs = [['storyboardIdentifier', identifier], ['title', title], ...(DEFAULTS[kind] ?? []), ['id', controller], ['sceneMemberID', 'viewController']];
+	const attrs = kind === 'menu' ? [['isSystemItem', 'YES'], ['title', 'Root'], ['identifier', 'com.apple.menu.root']] :
+		[['storyboardIdentifier', identifier], ['title', title], ...(DEFAULTS[kind] ?? [])];
+	attrs.push(['id', controller], ['sceneMemberID', 'viewController']);
 	return {
 		name: 'scene', attrs: [['sceneID', nextId()]], kids: [
 			{ name: 'objects', kids: [
@@ -130,6 +133,12 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 		if (current.canvas && (!rightmost || current.canvas.x > rightmost.x)) rightmost = current.canvas;
 	}
 	const at = { x: doc.scenes.length ? (rightmost?.x ?? 0) + gap : 0, y: rightmost?.y ?? 0 };
+	if (kind === 'menu') {
+		if (embeddedSize) throw new Error('A main menu must be a separate scene.');
+		const edits = insertScenes(doc, [scene(nextId, kind, id, at, [])]);
+		if (!doc.initialMenu && !doc.scenes.some(item => item.menu)) edits.push(...xml.setAttr(doc.xml, doc.root, 'initialMenu', id));
+		return { id, edits };
+	}
 	const identifier = embeddedSize ? undefined : storyboardIdentifier(doc, kind);
 	const children = [];
 	const { kids } = controllerSpec(doc, kind, id, nextId, size);
@@ -151,7 +160,7 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 		kids.push({ name: 'connections', kids: links });
 	}
 	const edits = insertScenes(doc, [scene(nextId, kind, id, at, kids, identifier), ...children]);
-	if (!doc.scenes.length && !embeddedSize) edits.push(...xml.setAttr(doc.xml, doc.root, 'initialViewController', id));
+	if (!doc.scenes.some(item => item.controller) && !embeddedSize && !doc.initialViewController) edits.push(...xml.setAttr(doc.xml, doc.root, 'initialViewController', id));
 	return { edits, id };
 }
 

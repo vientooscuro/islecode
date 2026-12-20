@@ -4,6 +4,7 @@
 const xml = require('./xml');
 const { editableReference } = require('./model');
 const { nameOf, constraintLabel } = require('./outline');
+const { responderId } = require('./main-menu');
 const { insertSpec } = require('./scenes');
 const { triggerState, commitConnection, togglePreview, changeCommitMode } = require('./segue-triggers');
 
@@ -185,7 +186,9 @@ function connectionFields(doc, id) {
 	const { fields, text, list, target } = editors(c);
 	if (c.kind === 'action') {
 		text('selector', 'Selector');
-		target(sceneOf(c.owner.scene).actions);
+		const targets = sceneOf(c.owner.scene).actions;
+		const responder = c.owner.scene?.menu && responderId(doc, c.owner);
+		target(c.owner.scene?.menu ? targets.filter(item => item.value === responder) : targets);
 		const events = actionEvents(c.owner);
 		if (events.length && EDITING.includes(c.eventType) && !events.includes(c.eventType)) events.push(c.eventType);
 		if (events.length) list('eventType', 'Event', events);

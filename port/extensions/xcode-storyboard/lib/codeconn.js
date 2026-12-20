@@ -6,6 +6,7 @@ const xml = require('./xml');
 const { editableReference } = require('./model');
 const { newId } = require('./format');
 const { uikitName } = require('./schema');
+const { responderId, systemItem } = require('./main-menu');
 const { need } = require('./edit');
 const { popoverAnchor, actionEvents, relationships } = require('./connection-fields');
 
@@ -294,6 +295,9 @@ function connectionElement(doc, kind, { source, controller, name, event, collect
 	const id = newId(used);
 	if (owner.reference || dest.reference) throw new Error('A storyboard reference cannot connect to code.');
 	if (owner.scene !== dest.scene) throw new Error('Connections must stay in one scene.');
+	if (owner.scene?.menu && (kind !== 'action' || owner.tag !== 'command' || systemItem(owner) || !existing || dest.id !== responderId(doc, owner))) {
+		throw new Error('Connect a menu command to an existing First Responder action.');
+	}
 	if (kind === 'outlet') {
 		if (owner.connections.some(c => c.property === name && (!collection || c.kind !== 'outletCollection' || c.destination === dest.id))) {
 			throw new Error('This outlet is already connected.');
@@ -329,6 +333,7 @@ function addSegue(doc, { from, to, kind, identifier, relationship }) {
 	if (target.kind !== 'controller' || (target.reference && !editableReference(doc, target))) {
 		throw new Error('A segue goes to a view controller.');
 	}
+	if (source.scene?.menu) throw new Error('A menu cannot start a segue.');
 	if (source.reference) throw new Error('A storyboard reference can only be a destination.');
 	if (!['show', 'showDetail', 'presentation', 'popover', 'relationship', 'embed'].includes(kind) || (kind !== 'relationship' && relationship !== undefined)) {
 		throw new Error('Unknown segue kind.');

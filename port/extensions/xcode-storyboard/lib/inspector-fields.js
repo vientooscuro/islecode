@@ -6,6 +6,7 @@ const xml = require('./xml');
 const { isId } = require('./format');
 const { classOf, SIZE_FIELDS, barSelection } = require('./schema');
 const { editableReference } = require('./model');
+const { menuSections, systemItem } = require('./main-menu');
 const { externalObject } = require('./xib');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
@@ -179,7 +180,7 @@ const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.
 const SPECIAL = new Set([
 	'dataMode', 'usesAttributedText', 'modalInPopover', 'placeholderIntrinsicWidth', 'placeholderIntrinsicHeight', 'verifyAmbiguity',
 	'contentStretch', 'simulatedAppContext', 'keyboardType', 'interfaceStyle', 'simulatedDestinationMetrics', 'freeformSize',
-	'visibleAtLaunch', 'resizesToFullScreen',
+	'visibleAtLaunch', 'resizesToFullScreen', 'isSystemItem',
 ]);
 const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !SPECIAL.has(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
@@ -267,6 +268,10 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	let identity = cls?.identity ?? [];
 	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	if (entry.scene?.menu && (tag === 'menu' || systemItem(entry))) {
+		sections = menuSections(doc, entry, sections);
+		if (systemItem(entry) || !sections.length) return { identity, sections };
+	}
 	if (tag === 'commandAlternate' && !isAlternate(doc, entry)) return { identity: [], sections: [] };
 	if (tag === 'command') {
 		const items = alternates(doc, entry) ?? [];
