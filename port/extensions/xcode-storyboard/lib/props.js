@@ -7,6 +7,7 @@ const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, 
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { addCellSlot } = require('./cell-fields');
 const { addButtons } = require('./button-groups');
+const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -195,6 +196,7 @@ function readFont(el) {
 function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.newSlot || field.newBackButton) return;
+	if (field.configurationMode) return configurationMode(el);
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.simulatedMode) return simulatedSizeMode(el);
@@ -525,6 +527,7 @@ function propertyElement(doc, field, coerced) {
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
+	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.newBackButton) {
 		if (!coerced) return [];
@@ -580,6 +583,13 @@ function editsFor(doc, entry, field, coerced) {
 
 function checkRelated(doc, entry, field, value, coerced) {
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
+	if (entry.tag === 'button' && field.id.startsWith('configuration')) {
+		if (doc.duplicates?.includes(entry.id)) throw new Error('The button identifier is ambiguous.');
+		if (!field.configurationMode) {
+			const config = configurationOf(entry.el);
+			if (config && (field.under === 'configurationBackground' || field.id.startsWith('configurationBackground'))) configurationOf(config, true);
+		}
+	}
 	if (coerced && ['barButtonItem', 'tabBarItem'].includes(entry.tag)) {
 		// IB accepts the XML for a system item with a title or an image, then ignores the custom value.
 		if (field.id === 'systemItem' && (textValue(entry.el, doc.text, 'title') || imageValue(entry.el))) {

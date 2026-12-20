@@ -65,6 +65,45 @@ test.skipIf(!hasIbtool)('ibtool reopens the edited button states, traits, bars, 
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool converts configured buttons to classic states and back', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = () => {
+		const result = addObject(openDocument(text), 'Hvw-01-abc', 'button');
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const set = (id: string, key: string, value: unknown) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(id), key, value));
+	};
+	const font = { kind: 'system', size: 18, weight: 'medium' };
+	const blue = { kind: 'system', name: 'systemBlueColor' };
+	const red = { kind: 'system', name: 'systemRedColor' };
+	const main = 'Btn-01-xyz';
+	set(main, 'title', '');
+	set(main, 'configurationImageSystemName', 'heart');
+	set(main, 'configurationTitleFont', font);
+	set(main, 'configurationBaseForeground', blue);
+	set(main, 'configurationBaseBackground', red);
+	set(main, 'configurationBackgroundImage', 'Backdrop');
+	const plain = add();
+	set(plain, 'disabledTitle', 'Unavailable');
+	const styled = add();
+	set(styled, 'title', '');
+	set(styled, 'configurationTitle', 'Styled');
+	set(styled, 'configurationTitleFormat', 'attributed');
+	set(styled, 'configurationTitleRun0FontSize', 17);
+	const doc = await roundTrip('storyboard', text, {
+		[main]: { configurationMode: 'legacy' },
+		[plain]: { configurationMode: 'configured' },
+		[styled]: { configurationMode: 'legacy' },
+	});
+	const fields = (id: string) => Object.fromEntries(inspect(doc, id)!.sections.flatMap(s => s.fields.map(f => [f.id, f.value])));
+	expect(fields(main)).toMatchObject({ title: 'Go', font, image: 'heart', imageSource: 'system', titleColor: blue, backgroundColor: red, backgroundImage: 'Backdrop' });
+	expect(fields(plain)).toMatchObject({ title: 'Button', disabledTitle: 'Unavailable', configurationStyle: 'plain' });
+	expect(fields(styled)).toMatchObject({ title: 'Styled', titleFormat: 'attributed', titleRun0FontSize: 17 });
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {

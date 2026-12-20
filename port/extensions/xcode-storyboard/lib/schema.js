@@ -251,6 +251,7 @@ const CLASSES = {
 			f('imageEdgeInsets', 'Image Insets', 'insets', { key: 'imageEdgeInsets', tag: 'inset' }),
 		] },
 		{ section: 'Configuration', fields: [
+			f('configurationMode', 'Mode', 'enum', { configurationMode: true, values: E('legacy', 'configured') }),
 			f('configurationStyle', 'Style', 'enum', { under: 'configuration', attr: 'style', values: E('plain', 'gray', 'tinted', 'filled') }),
 			f('configurationTitle', 'Configuration Title', 'string', { under: 'configuration', attr: 'title' }),
 			f('configurationSubtitle', 'Subtitle', 'string', { under: 'configuration', attr: 'subtitle' }),
