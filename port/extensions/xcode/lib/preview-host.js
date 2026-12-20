@@ -12,6 +12,15 @@ const simctl = require('./simctl');
 
 const HOST = 'RSPreviewHost';
 const MINIMUM_IOS = '17.0';
+// UIKit's implicit UIApplicationDelegate.main enters through UIKit itself. Start the private host with the kit's delegate directly.
+const ENTRY_POINT = `import UIKit
+
+@main enum PreviewApplication {
+    @MainActor static func main() {
+        _ = UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, "RSPreviewHostDelegate")
+    }
+}
+`;
 const within = (file, dir) => file === dir || file.startsWith(dir + '/');
 
 async function packageRoot(file, folders) {
@@ -175,7 +184,8 @@ async function createHost(folder, root, productName, minimum) {
 	const schemes = await forNewTarget({ project: load(doc.text, made.xcodeproj), scheme: made.scheme, read: async () => undefined });
 	for (const file of [{ path: path.join(made.xcodeproj, 'project.pbxproj'), content: doc.text }, ...made.files, ...schemes]) {
 		await fs.mkdir(path.dirname(file.path), { recursive: true });
-		await fs.writeFile(file.path, file.content, { flag: 'wx' });
+		const content = path.basename(file.path) === 'AppDelegate.swift' ? ENTRY_POINT : file.content;
+		await fs.writeFile(file.path, content, { flag: 'wx' });
 	}
 	return { kind: 'project', path: made.xcodeproj };
 }
