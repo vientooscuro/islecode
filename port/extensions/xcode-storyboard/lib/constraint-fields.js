@@ -174,4 +174,4 @@ function setConstraintField(doc, id, field, value) {
 	return xml.setAttr(doc.xml, c.el, field, value === true ? 'YES' : value);
 }
 
-module.exports = { constraintFields, setConstraintField };
+module.exports = { ambiguousIds, constraintScope: scope, constraintFields, setConstraintField };

@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { capture } from '../lib/exec.js';
 import { compile } from '../lib/ibtool.js';
 import * as edit from '../lib/edit.js';
 import * as s from '../lib/structure.js';
@@ -76,3 +77,26 @@ test.skipIf(!hasIbtool)('ibtool accepts the result of every structural edit', as
 	for (let i = 0; i < CASES.length; i += 6) await Promise.all(CASES.slice(i, i + 6).map((c, k) => one(c, i + k)));
 	expect(failures).toEqual([]);
 }, 180000);
+
+test.skipIf(!hasIbtool)('new constraints compile with opposite margin edges and count two axes only once', async () => {
+	let text = main;
+	const add = (spec: unknown) => {
+		const result = s.addConstraint(openDocument(text), spec);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const view = s.addObject(openDocument(text), 'Hvw-01-abc', 'view');
+	text = applyEdits(text, view.edits);
+	const center = add({ kind: 'center', axis: 'both', view: view.id });
+	const margin = add({ kind: 'pin', view: view.id, edge: 'trailing', margin: true, to: 'superview', constant: 24 });
+	const pin = add({ kind: 'pin', view: view.id, edge: 'top', margin: true, to: 'superview', constant: 24 });
+	const input = work.write('Margins.storyboard', text);
+	const out = join(work.dir, 'Margins-Edited.storyboard');
+	const run = await capture('xcrun', ['ibtool', '--errors', '--warnings', '--write', out, '--compile', join(work.dir, 'Margins.storyboardc'), input]);
+	expect(run.code, run.stdout + run.stderr).toBe(0);
+	const saved = openDocument(readFileSync(out, 'utf8'));
+	expect(saved.constraints.get(pin)).toMatchObject({ firstAttribute: 'top', secondAttribute: 'topMargin' });
+	expect(saved.constraints.get(margin)).toMatchObject({ firstAttribute: 'trailingMargin', secondAttribute: 'trailing' });
+	expect(saved.constraints.get(center)?.firstAttribute).toBe('centerX');
+	expect([...saved.constraints.values()].filter(c => c.first === view.id && c.firstAttribute === 'centerY')).toHaveLength(1);
+}, 30000);

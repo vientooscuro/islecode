@@ -97,6 +97,10 @@
 			case 'baseline': case 'lastBaseline': return offset(combine(y, h), -(node.draw?.font?.size ?? 17) * .23);
 		}
 	}
+	function measure(node, frame, attribute) {
+		const position = anchor({ node, x: scalar(frame.x), y: scalar(frame.y), w: scalar(frame.w), h: scalar(frame.h) }, attribute);
+		return position?.offset;
+	}
 	function multiplier(raw) {
 		const [a, b = 1, ...extra] = String(raw ?? 1).split(':').map(Number);
 		return !extra.length && a > 0 && b > 0 ? a / b : NaN;
@@ -307,6 +311,6 @@
 		return rows;
 	}
 
-	if (typeof module !== 'undefined') module.exports = { layout, tableRows, collectionRows };
-	else globalThis.StoryboardLayout = { layout, tableRows, collectionRows };
+	if (typeof module !== 'undefined') module.exports = { layout, tableRows, collectionRows, measure };
+	else globalThis.StoryboardLayout = { layout, tableRows, collectionRows, measure };
 })();

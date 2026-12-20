@@ -434,7 +434,9 @@ window.addEventListener('load', () => setTimeout(() => {
 	setTimeout(() => {
 		const pick = document.querySelector(scope + '[aria-label="First Attribute"]');
 		const installed = document.querySelector(scope + '[aria-label="Installed"]');
-		const before = [installed.checked, pick.value, [...pick.options].some(o => o.value === 'width')];
+		const guide = document.querySelector('.cv-equation');
+		const before = [installed.checked, pick.value, [...pick.options].some(o => o.value === 'width'),
+			guide?.dataset.first, guide?.dataset.second, guide?.dataset.inactive, guide?.querySelector('text')?.textContent];
 		pick.value = 'bottom'; pick.dispatchEvent(new Event('change'));
 		installed.click();
 		[...document.querySelectorAll(scope + 'button')].find(b => b.textContent === 'Swap Items').click();
@@ -444,12 +446,60 @@ window.addEventListener('load', () => setTimeout(() => {
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1300,950', '--virtual-time-budget=1600', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
 		const [values, sent] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
-		expect(values).toEqual([false, 'top', false]);
+		expect(values).toEqual([false, 'top', false, 'Ttl-lb-001', 'Saf-01-vwx', 'true', '16']);
 		const equation = { revision: 4, id: 'Cn1-01-yza' };
 		expect(sent).toEqual([
 			{ ...equation, type: 'setConstraint', field: 'firstAttribute', value: 'bottom' },
 			{ ...equation, type: 'setVariation', field: 'installed', key: 'default', value: true },
 			{ ...equation, type: 'setConstraint', field: 'swapItems', value: true },
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Control-drag chooses a second view or another scene before committing an edit', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-relations-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.__SB.inspectors['Ttl-lb-001'].revision = 5;
+window.addEventListener('load', () => setTimeout(() => {
+	const canvas = document.querySelector('.cv-root');
+	canvas.setPointerCapture = () => {};
+	const center = element => {
+		const rect = element.getBoundingClientRect();
+		return { clientX: rect.left + rect.width/2, clientY: rect.top + rect.height/2, ctrlKey: true, bubbles: true };
+	};
+	const source = () => document.querySelector('.cv-v[data-id="Ttl-lb-001"]');
+	const drag = dest => {
+		source().dispatchEvent(new PointerEvent('pointerdown', center(source())));
+		canvas.dispatchEvent(new PointerEvent('pointermove', center(dest)));
+		canvas.dispatchEvent(new PointerEvent('pointerup', center(dest)));
+	};
+	const mutations = () => window.__sent.filter(m => ['addConstraint','addSegue','setFrame'].includes(m.type));
+	drag(document.querySelector('.cv-v[data-id="Btn-01-xyz"]'));
+	setTimeout(() => {
+		const kind = document.getElementById('constraint-new-kind');
+		const before = [kind?.value, document.activeElement?.id, mutations().length, !!document.querySelector('.cv-lead')];
+		kind.value = 'equal'; kind.dispatchEvent(new Event('change'));
+		document.querySelector('.constraint-new .primary').click();
+		document.querySelector('[title="Fit all scenes"]').click();
+		drag(document.querySelector('[data-scene="Dsc-03-ghi"] .cv-title'));
+		setTimeout(() => {
+			before.push(document.getElementById('segue-to')?.value, mutations().length);
+			[...document.querySelectorAll('button')].find(b => b.textContent === 'Add Segue')?.click();
+			document.title = JSON.stringify([before, mutations()]);
+		}, 120);
+	}, 150);
+}, 600));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1420,950', '--virtual-time-budget=1700', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const [before, sent] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(before).toEqual(['align', 'constraint-new-kind', 0, false, 'Det-a1-vc2', 1]);
+		expect(sent).toEqual([
+			{ type: 'addConstraint', revision: 5, spec: { kind: 'equal', views: ['Ttl-lb-001', 'Btn-01-xyz'], attribute: 'width', constant: 0 } },
+			{ type: 'addSegue', revision: 5, from: 'Ttl-lb-001', to: 'Det-a1-vc2', kind: 'show' },
 		]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });

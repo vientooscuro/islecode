@@ -41,16 +41,17 @@ globalThis.StoryboardConnections = function connections({ h, send, state, choose
 	}
 
 	function newSegue(data) {
-		if (state.meta.kind !== 'storyboard' || (data.kind !== 'controller' && data.kind !== 'view' && data.tag !== 'barButtonItem')) return;
+		if (state.meta.kind !== 'storyboard' || state.meta.launchScreen || (data.kind !== 'controller' && data.kind !== 'view' && data.tag !== 'barButtonItem')) return;
 		const targets = [...state.scenes.values()].flatMap(scene => scene.objects
 			.filter(o => o.kind === 'controller' && o.id !== data.connections.owner)
 			.map(o => option(o.id, scene.title)));
 		if (!targets.length) return;
 		const to = h('select', { id: 'segue-to' }, ...targets);
+		if (targets.some(option => option.value === state.linkTarget)) to.value = state.linkTarget;
 		const kind = h('select', { id: 'segue-kind' }, option('show'), option('showDetail'), option('presentation', 'Present Modally'),
 			data.connections.popover && option('popover', 'Present as Popover'));
 		const identifier = h('input', { id: 'segue-id', type: 'text', placeholder: 'Optional', maxlength: 80 });
-		const add = h('button', { text: 'Add Segue', onclick: () => send({ type: 'addSegue', from: data.id, to: to.value, kind: kind.value, identifier: identifier.value.trim() || undefined }) });
+		const add = h('button', { text: 'Add Segue', onclick: () => send({ type: 'addSegue', revision: data.revision, from: data.id, to: to.value, kind: kind.value, identifier: identifier.value.trim() || undefined }) });
 		return section('New Segue', field('Kind', kind), field('Destination', to), field('Identifier', identifier), h('div', { class: 'link-end' }, add));
 	}
 

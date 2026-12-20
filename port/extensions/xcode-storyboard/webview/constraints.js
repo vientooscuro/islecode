@@ -65,3 +65,72 @@ globalThis.StoryboardConstraints = function constraints({ h, send, state, choose
 		return panel;
 	};
 };
+
+globalThis.StoryboardConstraintAdder = function adder({ h, state, send, sceneOfId, pair }) {
+	const title = s => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+	const row = (label, input) => h('div', { class: 'field' }, h('label', { for: input.id, text: label }), h('div', { class: 'value' }, input));
+	const select = (name, values) => h('select', { id: 'constraint-new-' + name }, ...values.map(option => {
+		const [value, text] = Array.isArray(option) ? option : [option, title(option)];
+		return h('option', { value, text });
+	}));
+	return function constraintAdder(data) {
+		const { id, size: { frame, parent, safeArea } } = data;
+		const target = state.second && sceneOfId(state.second);
+		const other = target && target.scene === sceneOfId(id)?.scene && target.node;
+		const sibling = other && other.id !== parent;
+		const edges = ['top', 'leading', 'bottom', 'trailing', 'left', 'right'];
+		const kinds = [];
+		if (sibling) kinds.push('align', ['equal', 'Equal Size'], ['spacing', 'Spacing']);
+		if (safeArea) kinds.push(['safe', 'Pin to Safe Area']);
+		if (parent) kinds.push(['pin', 'Pin to Superview'], ['margin', 'Pin to Margins'], ['center', 'Center in Superview']);
+		kinds.push('width', 'height', 'aspectRatio');
+		if (other && !sibling) kinds.push('align', ['equal', 'Equal Size']);
+		const kind = select('kind', kinds);
+		if (other && !sibling) kind.value = 'pin';
+		const options = h('div');
+		const constant = h('input', { id: 'constraint-new-constant', type: 'number', step: 'any', required: true });
+		const ratio = h('input', { id: 'constraint-new-ratio', type: 'text', maxlength: 24, required: true, value: '16:9' });
+		const axis = select('axis', [['both', 'Both Axes'], ['x', 'Horizontally'], ['y', 'Vertically']]);
+		const edge = select('edge', edges);
+		const attr = select('attribute', [...edges, 'centerX', 'centerY', 'firstBaseline', ['baseline', 'Last Baseline']]);
+		const dimension = select('dimension', ['width', 'height']);
+		const add = h('button', { class: 'primary', text: 'Add Constraint', onclick: () => {
+			const k = kind.value;
+			if (options.contains(constant) && !constant.reportValidity()) return;
+			const base = { view: id, constant: Number(constant.value) };
+			let spec;
+			if (k === 'aspectRatio') {
+				if (!ratio.reportValidity()) return;
+				spec = { kind: 'ratio', view: id, ratio: ratio.value.trim() };
+			} else if (k === 'width' || k === 'height') spec = { kind: 'size', ...base, attribute: k };
+			else if (k === 'center') spec = { kind: 'center', ...base, axis: axis.value };
+			else if (k === 'equal' || k === 'align') spec = { kind: k, views: [id, other.id], attribute: k === 'equal' ? dimension.value : attr.value, constant: base.constant };
+			else spec = { kind: 'pin', ...base, edge: edge.value, to: k === 'spacing' ? other.id : k === 'safe' ? 'safeArea' : 'superview', margin: k === 'margin' };
+			send({ type: 'addConstraint', revision: data.revision, spec });
+		} });
+		const update = () => {
+			const k = kind.value;
+			const rows = [];
+			if (k === 'center') rows.push(row('Axis', axis));
+			else if (k === 'align') rows.push(row('Attribute', attr));
+			else if (k === 'equal') rows.push(row('Dimension', dimension));
+			else if (k === 'aspectRatio') rows.push(row('Ratio', ratio));
+			else if (k !== 'width' && k !== 'height') rows.push(row('Edge', edge));
+			if (k !== 'aspectRatio' && (k !== 'center' || axis.value !== 'both')) {
+				const distance = ['safe', 'pin', 'margin', 'spacing'].includes(k);
+				const fixed = k === 'width' || k === 'height';
+				constant.value = String(fixed ? frame[k] : distance ? 8 : 0);
+				rows.push(row(fixed ? 'Constant' : 'Offset', constant));
+			}
+			options.replaceChildren(...rows);
+		};
+		kind.onchange = axis.onchange = update;
+		update();
+		const targetRow = other && h('div', { class: 'constraint-target' },
+			h('span', { text: other.name, title: other.name }),
+			h('button', { class: 'quiet', text: '×', 'aria-label': 'Clear Second Item', onclick: () => pair(id) }));
+		return h('div', { class: 'constraint-new' }, targetRow, row('Kind', kind), options,
+			h('div', { class: 'link-end' }, add),
+			!other && h('div', { class: 'hint', text: 'Control-drag or Shift-click another view to align, match sizes or set spacing.' }));
+	};
+};

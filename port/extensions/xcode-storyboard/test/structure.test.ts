@@ -114,3 +114,34 @@ test('constraints: pin, size, equal, align, center and ratio land in the right h
 	expect(() => s.addConstraint(doc, { kind: 'ratio', view: 'Stk-01-mno', ratio: 'x' })).toThrow(/ratio/);
 	expect(() => s.addConstraint(doc, { kind: 'nope' })).toThrow(/Unknown/);
 });
+
+test('adding two constraints is one edit for empty holders and margin pins use only the container margin', () => {
+	const base = '<document targetRuntime="iOS.CocoaTouch"><objects><view id="parent"><rect key="frame" width="400" height="700"/><subviews><view id="child" fixedFrame="YES"><rect key="frame" x="8" y="18" width="80" height="32"/></view></subviews><constraints/></view></objects></document>';
+	for (const holder of ['<constraints/>', '<constraints><!-- note --></constraints>']) {
+		const source = base.replace('<constraints/>', holder);
+		const centered = s.addConstraint(openDocument(source), { kind: 'center', view: 'child', axis: 'both' });
+		const out = run(centered.edits, source);
+		const reopened = openDocument(out);
+		expect(reopened.constraints.size).toBe(2);
+		expect(reopened.constraints.get(centered.id).firstAttribute).toBe('centerX');
+		expect(out.includes('<!-- note -->')).toBe(holder.includes('<!-- note -->'));
+		expect(out).not.toContain('fixedFrame');
+		expect(out).toContain('translatesAutoresizingMaskIntoConstraints="NO"');
+	}
+	for (const edge of ['top', 'leading', 'trailing', 'bottom']) {
+		const added = s.addConstraint(openDocument(base), { kind: 'pin', view: 'child', edge, to: 'superview', margin: true, constant: 8 });
+		const c = openDocument(run(added.edits, base)).constraints.get(added.id);
+		expect({ [c.first]: c.firstAttribute, [c.second]: c.secondAttribute }).toEqual({ child: edge, parent: edge + 'Margin' });
+	}
+	expect(() => s.addConstraint(doc, { kind: 'equal', views: ['Ttl-lb-001', 'Ttl-lb-001'], attribute: 'width' })).toThrow(/two different/);
+	expect(() => s.addConstraint(doc, { kind: 'ratio', view: 'Btn-01-xyz', ratio: '0:9' })).toThrow(/ratio/);
+});
+
+test('constraint creation stays inside one view tree and rejects ambiguous endpoints', () => {
+	expect(() => s.addConstraint(doc, { kind: 'equal', views: ['Tbl-01-jkl', 'Ctv-01-stu'], attribute: 'width' })).toThrow(/prototype/);
+	const spec = { kind: 'align', views: ['Btn-01-xyz', 'Hvw-01-abc'], attribute: 'centerY' };
+	const added = s.addConstraint(doc, spec);
+	expect(openDocument(run(added.edits)).constraints.get(added.id).owner.id).toBe('Hvw-01-abc');
+	expect(() => s.addConstraint(openDocument(text.replace('Lb1-01-pqr', 'Btn-01-xyz')), spec)).toThrow(/ambiguous/);
+	expect(() => s.addConstraint(doc, { kind: 'pin', view: 'Btn-01-xyz', to: 'safeArea', edge: 'top', margin: true })).toThrow(/margin/);
+});

@@ -3,6 +3,7 @@
 // adding constraints. Each returns text edits for the opened document and throws a message the user can read.
 const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
+const { ambiguousIds, constraintScope } = require('./constraint-fields');
 const { frameOf, openDocument } = require('./model');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
@@ -576,10 +577,11 @@ function embedInNavigation(doc, controllerId) {
 
 // Constraints
 
-function owningHolder(doc, entries) {
+function owningHolder(entries) {
+	if (entries[0] === entries[1]) throw new Error('Select two different views.');
 	const chain = entry => {
 		const out = [];
-		for (let current = entry.parent; current; current = current.parent) {
+		for (let current = entry; current; current = current.parent) {
 			out.push(current);
 		}
 		return out;
@@ -592,11 +594,13 @@ function owningHolder(doc, entries) {
 function addConstraintsTo(doc, owner, specs) {
 	const holder = child(owner.el, 'constraints');
 	if (holder) {
-		return specs.flatMap(spec => xml.insertChild(doc.xml, holder, spec));
+		const eol = xml.eolOf(doc.text);
+		const indent = (xml.indentOf(doc.text, holder) ?? '') + '    ';
+		return insertSpec(doc, holder, specs.map(spec => xml.render(spec, indent, eol)).join(eol));
 	}
 	const kids = xml.elements(owner.el);
 	const index = kids.findIndex(kid => ['variation', 'userDefinedRuntimeAttributes', 'connections'].includes(kid.name));
-	return xml.insertChild(doc.xml, owner.el, { name: 'constraints', kids: specs }, index === -1 ? undefined : index);
+	return insertSpec(doc, owner.el, { name: 'constraints', kids: specs }, index === -1 ? undefined : index);
 }
 
 const superviewOf = view => need(view.parent && view.parent.kind === 'view' ? view.parent : undefined, 'This view has no superview.');
@@ -604,11 +608,19 @@ const superviewOf = view => need(view.parent && view.parent.kind === 'view' ? vi
 /**
  * Adds constraints. `spec.kind`: pin (view, edge, to: 'superview' | 'safeArea' | id, constant, margin), size (view,
  * attribute, constant), equal (views, attribute), align (views, attribute, constant), center (view, axis), ratio (view,
- * ratio). Returns { edits }; the fixed frames of the views involved are dropped, as Interface Builder does.
+ * ratio). Returns { edits, id } for the first new constraint.
  */
 function addConstraint(doc, spec) {
 	const used = new Set(doc.ids);
-	const build = item => ({ name: 'constraint', attrs: [['firstItem', item.first], ['firstAttribute', item.firstAttribute], ...(item.second ? [['secondItem', item.second], ['secondAttribute', item.secondAttribute]] : []), ...(item.constant ? [['constant', ibNumber(item.constant)]] : []), ...(item.multiplier ? [['multiplier', item.multiplier]] : []), ['id', newId(used)]] });
+	const id = newId(used);
+	const build = (item, index) => {
+		const attrs = [['firstItem', item.first], ['firstAttribute', item.firstAttribute]];
+		if (item.second) attrs.push(['secondItem', item.second], ['secondAttribute', item.secondAttribute]);
+		if (item.constant) attrs.push(['constant', ibNumber(item.constant)]);
+		if (item.multiplier) attrs.push(['multiplier', item.multiplier]);
+		attrs.push(['id', index ? newId(used) : id]);
+		return { name: 'constraint', attrs };
+	};
 	const constant = spec.constant === undefined ? 0 : finite(spec.constant, 'The constant');
 	const involved = [];
 	let owner;
@@ -620,7 +632,9 @@ function addConstraint(doc, spec) {
 				throw new Error('Unknown edge.');
 			}
 			involved.push(view);
-			const name = spec.margin ? `${spec.edge}Margin` : spec.edge;
+			if (spec.margin && spec.to && spec.to !== 'superview') throw new Error('Only a superview pin can use layout margins.');
+			const edge = spec.edge;
+			const containerEdge = spec.margin ? `${edge}Margin` : edge;
 			if (spec.to === 'superview' || spec.to === 'safeArea' || spec.to === undefined) {
 				owner = superviewOf(view);
 				let second = owner.id;
@@ -628,13 +642,13 @@ function addConstraint(doc, spec) {
 					second = need(owner.children.find(kid => kid.kind === 'guide' && attr(kid.el, 'key') === 'safeArea'), 'This view has no safe area.').id;
 				}
 				// Interface Builder lists the container first for a trailing or bottom pin.
-				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: second, firstAttribute: name, second: view.id, secondAttribute: name, constant } : { first: view.id, firstAttribute: name, second, secondAttribute: name, constant });
+				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: second, firstAttribute: containerEdge, second: view.id, secondAttribute: edge, constant } : { first: view.id, firstAttribute: edge, second, secondAttribute: containerEdge, constant });
 			} else {
 				const other = viewEntry(doc, spec.to);
 				involved.push(other);
-				owner = owningHolder(doc, [view, other]);
+				owner = owningHolder([view, other]);
 				const opposite = { top: 'bottom', bottom: 'top', leading: 'trailing', trailing: 'leading', left: 'right', right: 'left' }[spec.edge];
-				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: other.id, firstAttribute: opposite, second: view.id, secondAttribute: name, constant } : { first: view.id, firstAttribute: name, second: other.id, secondAttribute: opposite, constant });
+				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: other.id, firstAttribute: opposite, second: view.id, secondAttribute: edge, constant } : { first: view.id, firstAttribute: edge, second: other.id, secondAttribute: opposite, constant });
 			}
 			break;
 		}
@@ -656,7 +670,7 @@ function addConstraint(doc, spec) {
 			}
 			const [a, b] = spec.views.map(id => viewEntry(doc, id));
 			involved.push(a, b);
-			owner = owningHolder(doc, [a, b]);
+			owner = owningHolder([a, b]);
 			items.push({ first: a.id, firstAttribute: spec.attribute, second: b.id, secondAttribute: spec.attribute, constant });
 			break;
 		}
@@ -664,6 +678,7 @@ function addConstraint(doc, spec) {
 			const view = viewEntry(doc, spec.view);
 			involved.push(view);
 			owner = superviewOf(view);
+			if (spec.axis !== undefined && !['x', 'y', 'both'].includes(spec.axis)) throw new Error('Unknown axis.');
 			const axes = spec.axis === 'both' ? ['centerX', 'centerY'] : spec.axis === 'y' ? ['centerY'] : ['centerX'];
 			for (const axis of axes) {
 				items.push({ first: view.id, firstAttribute: axis, second: owner.id, secondAttribute: axis, constant: axes.length === 1 ? constant : 0 });
@@ -672,7 +687,7 @@ function addConstraint(doc, spec) {
 		}
 		case 'ratio': {
 			const view = viewEntry(doc, spec.view);
-			if (typeof spec.ratio !== 'string' || !/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(spec.ratio)) {
+			if (typeof spec.ratio !== 'string' || !/^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(spec.ratio) || !spec.ratio.split(':').every(n => Number.isFinite(+n) && +n > 0)) {
 				throw new Error('The ratio is written like 16:9.');
 			}
 			involved.push(view);
@@ -683,11 +698,23 @@ function addConstraint(doc, spec) {
 		default:
 			throw new Error('Unknown constraint.');
 	}
+	const ambiguous = ambiguousIds(doc);
+	if (ambiguous.has(owner.id) || items.some(item => ambiguous.has(item.first) || ambiguous.has(item.second))) {
+		throw new Error('The constraint endpoints are ambiguous.');
+	}
+	const entries = constraintScope(doc, owner, ambiguous);
+	if (items.some(item => !entries.has(item.first) || (item.second && !entries.has(item.second)))) {
+		throw new Error('Constraints cannot cross prototype or view tree boundaries.');
+	}
 	const edits = addConstraintsTo(doc, owner, items.map(build));
 	for (const view of new Set(involved)) {
+		if (view.el.parent.name !== 'subviews') continue;
 		edits.push(...xml.removeAttr(doc.xml, view.el, 'fixedFrame'));
+		if (attr(view.el, 'translatesAutoresizingMaskIntoConstraints') !== 'NO') {
+			edits.push(...xml.setAttr(doc.xml, view.el, 'translatesAutoresizingMaskIntoConstraints', 'NO'));
+		}
 	}
-	return { edits };
+	return { edits, id };
 }
 
 module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS };

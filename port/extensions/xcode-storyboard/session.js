@@ -326,7 +326,6 @@ function createSession(host) {
 		embed: m => structure.embed(doc, m.ids, m.kind),
 		moveTo: m => structure.moveTo(doc, m.id, m.parent, m.index),
 		addSegue: m => codeconn.addSegue(doc, m),
-		addConstraint: m => structure.addConstraint(doc, m.spec).edits,
 		setField: m => setField(doc, entryOf(m.id), m.field, m.value),
 		setVariation: m => setVariation(doc, m.id, m.key, m.field, m.value),
 		removeVariation: m => removeVariation(doc, m.id, m.key, m.field),
@@ -412,6 +411,9 @@ function createSession(host) {
 					host.showInfo?.('The frames already match the simulator.');
 				}
 				await apply(edits);
+			} else if (message.type === 'addConstraint') {
+				const { edits, id } = structure.addConstraint(doc, message.spec);
+				if (await apply(edits)) host.post({ type: 'focus', id, constraint: true });
 			} else if (Object.hasOwn(made, message.type)) {
 				const { edits, id } = made[message.type](message);
 				if (await apply(edits)) host.post({ type: 'focus', id });

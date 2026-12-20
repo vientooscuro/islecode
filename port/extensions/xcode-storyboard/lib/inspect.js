@@ -96,7 +96,10 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 	};
 	if (entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'guide') {
 		const frame = frameOf(el);
+		const parent = entry.kind === 'view' && entry.el.parent.name === 'subviews' && entry.parent?.kind === 'view' ? entry.parent : undefined;
 		out.size = {
+			parent: parent?.id,
+			safeArea: parent?.children.some(kid => kid.kind === 'guide' && attr(kid.el, 'key') === 'safeArea'),
 			frame: frame && { x: frame.x, y: frame.y, width: frame.width, height: frame.height },
 			fixedFrame: attr(el, 'fixedFrame') === 'YES',
 			autoresizing: autoresizing(entry),

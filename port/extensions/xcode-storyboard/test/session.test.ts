@@ -420,3 +420,23 @@ test('the Size inspector loads one equation on demand and applies its edits agai
 	expect(errors[0]).toMatch(/changed/);
 	expect(selected().constant).toBe(-16);
 });
+
+test('fresh constraints reveal their equation without moving the selection or replaying stale requests', async () => {
+	const { session, posted, errors, text } = setup();
+	const view = 'Btn-01-xyz';
+	const message = { type: 'addConstraint', revision: 1, spec: { kind: 'size', view, attribute: 'width', constant: 96 } };
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: view });
+	await session.onMessage(message);
+	const focus = posted.at(-1);
+	expect(focus).toMatchObject({ type: 'focus', constraint: true });
+	expect(text()).toContain(`id="${focus.id}"`);
+	await session.onMessage({ type: 'select', id: view, constraint: focus.id });
+	const selected = posted.at(-1).data;
+	expect(selected.id).toBe(view);
+	expect(selected.size.constraints.find((c: any) => c.id === focus.id)?.fields.length).toBeGreaterThan(0);
+	const current = text();
+	await session.onMessage(message);
+	expect(errors[0]).toMatch(/changed/);
+	expect(text()).toBe(current);
+});

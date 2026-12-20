@@ -301,3 +301,13 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 .link-summary[aria-expanded="true"]::before { transform: rotate(45deg); }
 .link-label { min-width: 0; overflow-wrap: anywhere; }
 .link-fields { padding: 5px 2px 8px; }
+
+.constraint-target { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: var(--tint); color: var(--accent); padding: 1px 2px 1px 8px; border-radius: var(--radius); margin-block: 3px 6px; }
+.constraint-target span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.constraint-new .hint { margin-top: 7px; }
+
+.cv-equation { position: absolute; inset: 0; pointer-events: none; z-index: 4; font-family: -apple-system, system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.cv-lead { position: absolute; z-index: 10; height: 2px; background: #157ef4; transform-origin: 0 50%; box-shadow: 0 0 0 1px #fff9; pointer-events: none; }
+.cv-lead::before, .cv-lead::after { content: ''; position: absolute; top: -3px; left: -4px; width: 8px; height: 8px; background: #157ef4; border: 1px solid white; border-radius: 50%; }
+.cv-lead::after { left: calc(100% - 4px); }
+.cv-pair, .cv-v.cv-pair { outline: 3px solid #157ef4; outline-offset: -2px; }

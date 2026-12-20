@@ -279,6 +279,13 @@
 		rebuild();
 	}
 
+	function revealConstraint(id) {
+		state.tab = 'size';
+		const selected = state.inspect?.size;
+		if ([...(selected?.constraints ?? []), ...(selected?.referencing ?? [])].some(c => c.id === id)) choose(state.selected, id);
+		else activate({ kind: 'constraint', id, constraint: {} });
+	}
+
 	function activate(row) {
 		const id = selectableId(row) ?? (row.kind === 'constraint' ? row.constraint.owner : undefined);
 		state.selectedRow = row.kind === 'scene' ? row.id : undefined;
@@ -309,6 +316,10 @@
 		if (compact.matches && !outlinePane.hidden) outlineButton.click();
 		if (focus && inspectorPane.hidden) inspectorButton.click();
 		if (id && state.selected !== id && !focus && state.tab === 'identity' && !state.manualTab) state.tab = 'attributes';
+		if (state.selected !== id && !state.addFocus) {
+			state.linkTarget = undefined;
+			state.second = undefined;
+		}
 		state.selected = id;
 		state.focus = focus;
 		state.inspect = !focus && state.inspect?.id === id ? state.inspect : undefined;
@@ -552,7 +563,7 @@
 		const frame = data.size.frame;
 		if (!frame) return h('div', { class: 'hint', text: 'This object has no frame.' });
 		const inputs = ['x', 'y', 'width', 'height'].map(name => {
-			const input = h('input', { type: 'number', step: 'any', value: String(frame[name]), 'aria-label': name, onchange: () => { if (input.value !== '') send({ type: 'setFrame', id: data.id, [name]: Number(input.value) }); } });
+			const input = h('input', { type: 'number', step: 'any', value: String(frame[name]), 'aria-label': name, onchange: () => { if (input.value !== '') send({ type: 'setFrame', id: data.id, revision: data.revision, [name]: Number(input.value) }); } });
 			fieldSetters.set(`frame.${name}`, { set: value => { input.value = String(value); }, focusable: input });
 			return h('label', {}, name === 'width' ? 'W' : name === 'height' ? 'H' : name.toUpperCase(), input);
 		});
@@ -561,24 +572,25 @@
 
 	const constraintEditor = globalThis.StoryboardConstraints({ h, send, state, choose });
 
-	function constraintAdder(data) {
-		const kind = h('select', { 'aria-label': 'Kind' }, ...[['pin', 'Pin to Safe Area'], ['pinSuper', 'Pin to Superview'], ['pinMargin', 'Pin to Superview Margin'], ['width', 'Width'], ['height', 'Height'], ['center', 'Center in Superview'], ['ratio', 'Aspect Ratio'], ['equalWidth', 'Equal Widths (with Shift-clicked)'], ['equalHeight', 'Equal Heights (with Shift-clicked)'], ['alignX', 'Align Center X (with Shift-clicked)'], ['alignY', 'Align Center Y (with Shift-clicked)']].map(([value, text]) => h('option', { value, text })));
-		const edge = h('select', { 'aria-label': 'Edge' }, ...['top', 'bottom', 'leading', 'trailing'].map(value => h('option', { value, text: value })));
-		const constant = h('input', { type: 'number', step: 'any', value: '8', 'aria-label': 'Constant', style: { width: '5em' } });
-		const ratio = h('input', { type: 'text', value: '16:9', 'aria-label': 'Ratio', style: { width: '4em' } });
-		const add = h('button', { class: 'primary', text: 'Add', onclick: () => {
-			const id = data.id, c = Number(constant.value || 0), k = kind.value;
-			let spec;
-			if (k === 'pin' || k === 'pinSuper' || k === 'pinMargin') spec = { kind: 'pin', view: id, edge: edge.value, to: k === 'pin' ? 'safeArea' : 'superview', margin: k === 'pinMargin', constant: c };
-			else if (k === 'width' || k === 'height') spec = { kind: 'size', view: id, attribute: k, constant: c };
-			else if (k === 'center') spec = { kind: 'center', view: id, axis: 'both' };
-			else if (k === 'ratio') spec = { kind: 'ratio', view: id, ratio: ratio.value.trim() };
-			else if (!state.second) { send({ type: 'select', id }); return; }
-			else spec = k.startsWith('equal') ? { kind: 'equal', views: [id, state.second], attribute: k === 'equalWidth' ? 'width' : 'height' } : { kind: 'align', views: [id, state.second], attribute: k === 'alignX' ? 'centerX' : 'centerY' };
-			send({ type: 'addConstraint', spec });
-		} });
-		return h('div', { class: 'constraint' }, h('div', { class: 'line' }, kind, edge), h('div', { class: 'line' }, h('label', {}, 'Constant ', constant), h('label', {}, 'Ratio ', ratio), add), h('div', { class: 'hint', text: state.second ? `Second view: ${state.second}` : 'Shift-click a second view on the canvas for equal and align.' }));
+	const constraintAdder = globalThis.StoryboardConstraintAdder({ h, state, send, sceneOfId, pair });
+
+	function pair(id, other) {
+		const source = sceneOfId(id);
+		const target = other && sceneOfId(other);
+		if (!source || source.node.kind !== 'view' || !source.node.frame || id === other) return;
+		const across = target && source.scene !== target.scene;
+		const targetController = across && target.scene.objects.find(o => o.kind === 'controller');
+		if (across && (!targetController || state.meta.launchScreen)) return;
+		if (other && !across && (target?.node.kind !== 'view' || !target.node.frame)) return;
+		state.tab = across ? 'connections' : 'size';
+		state.manualTab = true;
+		state.linkTarget = targetController?.id;
+		state.second = across ? undefined : other;
+		state.addFocus = across ? 'segue-kind' : 'constraint-new-kind';
+		if (inspectorPane.hidden) inspectorButton.click();
+		choose(id);
 	}
+
 
 	const connectionSections = globalThis.StoryboardConnections({ h, send, state, choose });
 	const runtime = globalThis.StoryboardRuntime({ h, send, colorControl });
@@ -672,7 +684,7 @@
 			else {
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Frame' }), frameEditor(data)));
 				if (data.size.fields.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Layout' }), ...data.size.fields.map(field => fieldRow(field, data.id))));
-				out.push(h('div', { class: 'section' }, h('h3', { text: 'Add Constraint' }), constraintAdder(data)));
+				if (data.kind === 'view' && data.size.frame) out.push(h('div', { class: 'section' }, h('h3', { text: 'Add Constraint' }), constraintAdder(data)));
 				out.push(h('div', { class: 'section' }, h('h3', { text: 'Constraints' }), data.size.constraints.length ? data.size.constraints.map(constraintEditor) : h('div', { class: 'hint', text: 'No constraints of its own.' })));
 				if (data.size.referencing.length) out.push(h('div', { class: 'section' }, h('h3', { text: 'Referenced by' }), ...data.size.referencing.map(constraintEditor)));
 			}
@@ -707,6 +719,7 @@
 	const folded = new Set();
 	let currentPanel, currentRevision;
 	function renderInspector(force) {
+		canvas?.highlightConstraint();
 		const data = state.inspect;
 		if (!data || data.id !== state.selected) {
 			inspectorSignature = '';
@@ -717,7 +730,7 @@
 		const sameRevision = currentRevision === data.revision;
 		currentRevision = data.revision;
 		const sig = signature(data);
-		if (sig === inspectorSignature && !force && !state.focus) {
+		if (sig === inspectorSignature && !force && !state.focus && !state.addFocus) {
 			const name = inspectorPane.querySelector('.head strong');
 			if (name) name.title = name.textContent = data.name;
 			applyValues(data);
@@ -783,7 +796,7 @@
 			search.value = filter;
 			search.dispatchEvent(new Event('input'));
 		}
-		if (active && !state.focus) {
+		if (active && !state.focus && !state.addFocus) {
 			const next = active.classList.contains('property-search') ? search : active.id && document.getElementById(active.id);
 			if (next && next.tagName === active.tagName && (sameRevision || next === search)) {
 				if (next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
@@ -794,11 +807,13 @@
 			}
 		}
 		panel.scrollTop = scroll;
-		if (state.focus) {
-			const target = panel.querySelector(`[data-id="${CSS.escape(state.focus)}"]`);
+		if (state.focus || state.addFocus) {
+			const target = state.addFocus ? document.getElementById(state.addFocus) : panel.querySelector(`[data-id="${CSS.escape(state.focus)}"]`);
+			target?.closest('.section.folded')?.querySelector('.fold')?.click();
+			if (state.addFocus) target?.focus({ preventScroll: true });
 			target?.scrollIntoView({ block: 'nearest' });
 			target?.classList.add('focused');
-			state.focus = undefined;
+			state.focus = state.addFocus = undefined;
 		}
 		applyValues(data);
 	}
@@ -884,7 +899,10 @@
 				break;
 			}
 			case 'focus':
-				requestAnimationFrame(() => choose(message.id));
+				requestAnimationFrame(() => {
+					if (message.constraint) revealConstraint(message.id);
+					else choose(message.id);
+				});
 				break;
 			case 'rendering':
 				canvas?.rendering?.(message);
@@ -919,8 +937,8 @@
 			refreshTraits();
 		},
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
-		revealConstraint: id => activate({ kind: 'constraint', id, constraint: {} }),
-		secondary: id => { state.second = id; renderInspector(true); },
+		revealConstraint,
+		pair, secondary: id => state.selected ? pair(state.selected, id) : choose(id),
 	};
 	canvas = globalThis.StoryboardCanvas?.create(canvasPane, api);
 	if (!canvas) canvasPane.append(h('div', { class: 'message', text: 'The canvas is not available.' }));

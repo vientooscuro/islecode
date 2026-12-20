@@ -445,13 +445,13 @@
 			screen.className = `cv-screen${dark ? ' dark' : ''}`;
 			const shot = rendered.get(scene.id);
 			const [w, hgt] = [box.rect.w, box.rect.h];
+			const body = box.body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
+			const insets = box.insets = safeInsets(scene, w, hgt, body);
 			if (mode === 'rendered' && shot) {
 				screen.append(h('img', { class: `cv-img${stale ? ' stale' : ''}`, src: shot.png, alt: `${scene.title} rendered on the simulator`, draggable: 'false' }));
 				for (const [id, frame] of Object.entries(shot.frames)) screen.append(h('div', { class: 'cv-v hit', 'data-id': id, style: rect(...frame.a) }));
 			} else {
-				const body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
 				const roots = scene.xib ? scene.objects.filter(o => o.frame) : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
-				const insets = safeInsets(scene, w, hgt, body);
 				const guides = body?.children.filter(c => c.kind === 'guide') ?? [];
 				for (const top of roots) {
 					if (!top.frame || top.excluded || (!scene.xib && top.draw?.bar && body.kind === 'controller')) continue;
@@ -536,6 +536,8 @@
 		}
 
 		let selectedSceneId;
+		const highlight = globalThis.StoryboardGuides(svg);
+		const highlightConstraint = () => highlight(boxes.get(selectedSceneId), state(), view.zoom);
 		function markSelection() {
 			const current = selected && root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
 			for (const previous of root.querySelectorAll('.cv-v.sel')) {
@@ -563,6 +565,7 @@
 				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
 			}
 			arrange.disabled = !selected;
+			highlightConstraint();
 		}
 
 		function relayout() {
@@ -577,10 +580,27 @@
 			apply();
 		}
 
-		// Pan and zoom
+		function contact(event) {
+			const hit = document.elementFromPoint(event.clientX, event.clientY);
+			const scene = hit?.closest('.cv-scene');
+			if (!scene || !root.contains(scene)) return;
+			const view = hit.closest('.cv-v');
+			if (view) return view;
+			const node = state().scenes.get(scene.dataset.scene)?.objects.find(o => o.kind === 'controller');
+			if (node) return scene.querySelector('.cv-title');
+		}
+		function endDrag() {
+			drag?.line?.remove();
+			drag?.target?.classList.remove('cv-pair');
+			drag = undefined;
+		}
+		// Control-drag prepares a relationship. The inspector commits only after an explicit choice.
 		let drag;
+		root.addEventListener('contextmenu', event => {
+			if (event.ctrlKey) event.preventDefault();
+		});
 		root.addEventListener('pointerdown', event => {
-			if (event.button !== 0) return;
+			if (drag || (event.button !== 0 && !(event.button === 2 && event.ctrlKey))) return;
 			root.focus();
 			const target = event.target.closest?.('.cv-v');
 			const handle = event.target.classList?.contains('cv-handle');
@@ -588,9 +608,17 @@
 			// Dragging the selected view moves it (its handle resizes it); anything else pans the canvas.
 			const edit = Boolean(id) && id === selected && mode !== 'rendered' && target && !target.dataset.root && !target.dataset.managed && event.altKey !== true;
 			drag = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y, moved: false, id, edit: edit || handle, resize: handle, node: target, shift: event.shiftKey };
-			if (drag.edit) {
+			if (event.ctrlKey && id && !handle) {
+				event.preventDefault();
+				const r = root.getBoundingClientRect();
+				drag.edit = false;
+				drag.line = root.appendChild(h('div', { class: 'cv-lead', 'aria-hidden': 'true', style: {
+					left: `${drag.x - r.left}px`, top: `${drag.y - r.top}px`,
+				} }));
+			} else if (drag.edit) {
 				const node = root.querySelector(`.cv-v[data-id="${CSS.escape(selected)}"]`);
 				drag.node = node;
+				drag.revision = state().inspect?.revision;
 				drag.box = node && { left: parseFloat(node.style.left), top: parseFloat(node.style.top), width: parseFloat(node.style.width), height: parseFloat(node.style.height) };
 			}
 			root.setPointerCapture(event.pointerId);
@@ -600,6 +628,17 @@
 			const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
 			if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
 			if (!drag.moved) return;
+			if (drag.line) {
+				drag.line.style.width = `${Math.hypot(dx, dy)}px`;
+				drag.line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+				const target = contact(event);
+				if (drag.target !== target) {
+					drag.target?.classList.remove('cv-pair');
+					drag.target = target;
+					if (target && target !== drag.node) target.classList.add('cv-pair');
+				}
+				return;
+			}
 			if (drag.edit && drag.node && drag.box) {
 				const ux = dx / view.zoom, uy = dy / view.zoom;
 				if (drag.resize) { drag.node.style.width = `${Math.max(1, drag.box.width + ux)}px`; drag.node.style.height = `${Math.max(1, drag.box.height + uy)}px`; }
@@ -609,10 +648,15 @@
 			autoFit = false;
 			view.x = drag.vx + dx; view.y = drag.vy + dy; apply();
 		});
-		root.addEventListener('pointerup', () => {
-			if (drag && drag.moved && drag.edit && drag.node) {
+		root.addEventListener('pointerup', event => {
+			if (drag?.line && drag.moved) {
+				const dest = contact(event);
+				const scene = state().scenes.get(dest?.closest('.cv-scene')?.dataset.scene);
+				const id = dest?.dataset.id ?? scene?.objects.find(o => o.kind === 'controller')?.id;
+				if (id) api.pair(drag.id, id);
+			} else if (drag && drag.moved && drag.edit && drag.node) {
 				const n = drag.node;
-				const message = { type: 'setFrame', id: selected };
+				const message = { type: 'setFrame', id: drag.id, revision: drag.revision };
 				const round = value => Math.round(parseFloat(value) * 2) / 2;
 				if (drag.resize) { message.width = round(n.style.width); message.height = round(n.style.height); }
 				else { message.x = round(n.style.left); message.y = round(n.style.top); }
@@ -621,9 +665,10 @@
 				if (drag.shift && api.secondary) api.secondary(drag.id);
 				else api.choose(drag.id);
 			}
-			drag = undefined;
+			endDrag();
 		});
-		root.addEventListener('pointercancel', () => { drag = undefined; relayout(); });
+		root.addEventListener('pointercancel', () => { endDrag(); relayout(); });
+		root.addEventListener('lostpointercapture', endDrag);
 		root.addEventListener('wheel', event => {
 			autoFit = false;
 			event.preventDefault();
@@ -789,6 +834,7 @@
 					selectScene(firstScene());
 				} else if (selectedSceneId) scenePicker.value = selectedSceneId;
 			},
+			highlightConstraint,
 			select(id, sceneId) {
 				selected = id;
 				library.refresh();
