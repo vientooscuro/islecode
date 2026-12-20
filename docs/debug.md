@@ -49,7 +49,7 @@ Use the call stack to change threads and frames. The variable tree can filter by
 
 ### Optional debugger extensions
 
-Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the five files in `port/debug-plugins/dist/` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
+Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the five files from the generated `dist` directory next to `port/debug-plugins/package.py` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
 
 | Language and launch type | Default target | Local tools and overrides |
 |---|---|---|
@@ -100,6 +100,32 @@ The program prints `10`. LLDB may also return `0 elements` as the description of
 Use the disclosure arrows to inspect a structured result, or press Alt+Up from the input to focus the latest result tree. Left and Right collapse, expand or move to a parent or child. Escape returns to the draft. Each row has a context menu with copy and reuse actions. Copy Value uses the loaded field. Copy All keeps the original transcript. A simple expression path can be added to Watch. Use Show Raw Output to see the original description. Find also searches folded output. Load More reads the next page without jumping to its end. Alt+Right requests the next page of the focused branch. Already fetched values remain available after stepping. Unloaded branches of an old object require a fresh evaluation.
 
 In the split panel, Variables and Watch stay next to the console. Filter Variables narrows the tree without changing the expression. The editor and console use the bundled JetBrains Mono family by default. Set `editor.fontFamily` or `editor.fontLigatures` in Settings to override it. The terminal has its own ligature setting.
+
+## Debug an Apple app
+
+In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Run starts the built executable, F5 starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
+
+Mac test debugging uses the host from Xcode's matching test run file. A hostless test gets a private copy of the XCTest agent. An app-hosted test waits for the named executable. Avoid starting the same executable in a second Xcode window while the debugger is waiting. A short test can finish before LLDB attaches, particularly under load. In that case the test runner reports a missing attach and leaves the decision to retry to the developer.
+
+### Inspect a stopped process
+
+Right-click a variable to print its description, copy its value or expression, choose a representation in View Value As, set a summary, edit a writable value, inspect memory or add it to Watch. Available actions depend on the selected frame, variable and adapter. Expand a dictionary or array to inspect individual entries. Filter, Sort By, Show Types and Show Raw Values are available from the pane menu.
+
+Open Breakpoints and select + for Swift Error, Exception, Symbolic, Runtime Issue, Constraint Error or Test Failure. For a symbolic breakpoint, specify the symbol and optionally restrict it to a module, add a condition or ignore the first hits. Add actions to log a message, run an LLDB command, evaluate an expression, play a sound, pause, run AppleScript or run a shell script. Alt+Up and Alt+Down move an action. Debugger commands and expressions run in the stopped context and can have side effects. Script actions ask for confirmation each time. Automatic continuation requires an unambiguous stop and successful actions. Editing the breakpoint or moving to another stop cancels remaining actions.
+
+### Monitor a running process
+
+Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.
+
+| Gauge | Reading |
+|---|---|
+| CPU | CPU time for the selected process and host context where available. One busy core can reach 100% and multithreaded work can exceed it. |
+| Memory | Process physical footprint and the memory available to the system. |
+| Energy | On Mac and simulator, the relative score adds 0.05 per idle wakeup per second to CPU percent. Power in mW, App Nap and idle sleep assertions appear where the OS reports them. On iPhone the device supplies its own Power Score. The two scores have different scales. |
+| Disk | Rates from changes in bytes read and written. |
+| Network | Bytes received and sent per second. The first complete pair of counters starts the graph. |
+
+iPhone monitoring requires a paired developer device with Developer Mode, CoreDeviceProxy and Instruments services available. Keep the device connected. Missing counters, interrupted connections and resets leave gaps. Retry after checking the device connection. Open Instruments starts the selected Xcode's Instruments application. It does not start a recording.
 
 ## Invariants
 

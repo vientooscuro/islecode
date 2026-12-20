@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 // macOS packages this helper next to the Xcode extension. The editor never links the device stack.
 #[cfg(target_os = "macos")]
 mod device;
