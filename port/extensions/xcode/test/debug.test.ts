@@ -152,3 +152,26 @@ test('the build arguments SweetPad derives are rebuilt the same way', () => {
 	expect(d.sweetpadBuildArgs({ args: undefined, derivedDataPath: undefined, allowProvisioningUpdates: false })).toEqual([]);
 	expect(d.sweetpadBuildArgs({ args: ['-allowProvisioningUpdates'], derivedDataPath: undefined, allowProvisioningUpdates: true })).toEqual(['-allowProvisioningUpdates']);
 });
+
+const REFUSED = { code: 2, stdout: '', stderr: 'An error was encountered processing the command (domain=IXErrorDomain, code=2):\nSimulator device failed to install the application.\nFailed to locate promise.' };
+const installs = (answers: any[]) => {
+	const left = [...answers];
+	return fakeRunner({ capture: (args: string[]) => (args[1] === 'install' ? left.shift() : undefined) });
+};
+const session = (runner: any, log = (_: string) => {}) => d.prepareSimulatorSession({ runner, container, selection, cwd: '/w', log, installDelayMs: 1 });
+
+test("an install the simulator's own service refuses for a moment is tried again", async () => {
+	const runner = installs([REFUSED, REFUSED, { code: 0, stdout: '', stderr: '' }]);
+	expect((await session(runner)).pid).toBe(45898);
+	expect(runner.calls.filter(call => call.args[1] === 'install').length).toBe(3);
+});
+
+test('an install that keeps failing, or fails for the app itself, is an error', async () => {
+	const stuck = installs([REFUSED, REFUSED, REFUSED, REFUSED]);
+	await expect(session(stuck)).rejects.toThrow('Could not install Probe');
+	expect(stuck.calls.filter(call => call.args[1] === 'install').length).toBe(3);
+
+	const broken = installs([{ code: 22, stdout: '', stderr: 'domain=IXErrorDomain, code=13: Missing bundle ID.' }]);
+	await expect(session(broken)).rejects.toThrow('Missing bundle ID');
+	expect(broken.calls.filter(call => call.args[1] === 'install').length).toBe(1);
+});

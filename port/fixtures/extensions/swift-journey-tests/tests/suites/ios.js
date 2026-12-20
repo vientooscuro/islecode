@@ -115,7 +115,18 @@ exports.run = async () => {
 		}
 		try { sh('xcrun', ['simctl', 'boot', udid]); } catch { /* already booted */ }
 		sh('xcrun', ['simctl', 'bootstatus', udid, '-b']);
-		sh('xcrun', ['simctl', 'install', udid, `${derived}/Build/Products/Debug-iphonesimulator/JourneyApp.app`]);
+		for (let attempt = 1; ; attempt++) {
+			try {
+				sh('xcrun', ['simctl', 'install', udid, `${derived}/Build/Products/Debug-iphonesimulator/JourneyApp.app`]);
+				break;
+			} catch (error) {
+				// The simulator's install service drops a request now and then, as rscode.xcode's lib/debug.js says.
+				if (attempt === 3 || !/IXErrorDomain, code=2\)[\s\S]*promise/.test(`${error.message}${error.stderr ?? ''}`)) {
+					throw error;
+				}
+				await new Promise(resolve => setTimeout(resolve, 1000));
+			}
+		}
 		const out = sh('xcrun', ['simctl', 'launch', '--wait-for-debugger', udid, 'dev.rscode.journey.app']);
 		pid = Number(out.trim().split(':').pop());
 		check(pid > 0, `no pid in "${out.trim()}"`);
