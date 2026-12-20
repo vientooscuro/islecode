@@ -57,6 +57,134 @@ function object(value) {
 	return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// OzmaCRM state/translations.ts::$ustOrEmpty. Only visit presentation attributes.
+// Cell values, mapping keys, action arguments and link targets can contain identical JSON.
+async function localizeView(view, locale = 'en', translations, args) {
+	const { info, result } = view;
+	// The projection is derived here, even if the response already included a field by this name.
+	delete view.userStrings;
+	locale = locale.toLowerCase().replaceAll('_', '-');
+	const language = locale.split('-')[0];
+	const pending = [];
+	const cellLabels = [];
+	const isMessage = value => typeof value?.schema === 'string' && typeof value?.message === 'string';
+	function label(container, key, destination = key) {
+		const value = container?.[key];
+		if (!object(value)) return;
+		if (isMessage(value)) {
+			pending.push([container, destination, value]);
+			return;
+		}
+		const variants = value.strings ?? value;
+		if (!object(variants)) return;
+		const keys = Object.keys(variants);
+		if (variants === value && !keys.every(k => /^[a-z]{2,3}([-_][a-z0-9]{2,8})*$/i.test(k))) return;
+		const lookup = code => variants[keys.find(k => k.toLowerCase().replaceAll('_', '-') === code)];
+		const text = lookup(locale) ?? lookup(language) ?? value.default ?? variants.en ?? variants[keys[0]];
+		if (typeof text === 'string') container[destination] = text;
+	}
+	function confirm(value) {
+		if (!object(value)) return;
+		for (const key of Object.keys(value)) {
+			if (/^(title|message|okTitle|cancelTitle)$/i.test(key)) label(value, key);
+		}
+	}
+	function buttons(value) {
+		if (Array.isArray(value)) return value.forEach(buttons);
+		if (!object(value) || value.visible === false) return;
+		label(value, 'caption');
+		// navigation::target interprets a bare name as a UserView identifier.
+		if (object(value.ref) || object(value.action) || (!Object.hasOwn(value, 'schema') &&
+			(Array.isArray(value.buttons) || Array.isArray(value.actions) || typeof value.href === 'string'))) {
+			label(value, 'name');
+		} else if (!Object.hasOwn(value, 'caption')) {
+			label(value, 'name', 'caption');
+		}
+		confirm(value.confirm);
+		buttons(value.buttons);
+		buttons(value.actions);
+	}
+	function attributes(attrs) {
+		if (!object(attrs)) return;
+		for (const key of ['caption', 'title', 'description', 'placeholder']) label(attrs, key);
+		for (const key of ['buttons', 'panel_buttons', 'actions', 'extra_actions', 'create_buttons', 'form_buttons']) buttons(attrs[key]);
+		confirm(attrs.save_confirm);
+		for (const block of Object.values(attrs.sub_block_titles ?? {})) {
+			for (const key of Object.keys(block ?? {})) label(block, key);
+		}
+		if (Array.isArray(attrs.board_columns)) {
+			for (const lane of attrs.board_columns) label(lane, 'name');
+		}
+		if (attrs.form_mode_overrides) Object.values(attrs.form_mode_overrides).forEach(attributes);
+	}
+	// Cell controls consume the original JSON. Collect references to displayed labels only.
+	function collect(value) {
+		if (isMessage(value)) cellLabels.push(value);
+	}
+	function collectButtons(value) {
+		if (Array.isArray(value)) return value.forEach(collectButtons);
+		if (!object(value) || value.visible === false) return;
+		collect(value.caption ?? value.name);
+		collectButtons(value.buttons);
+		collectButtons(value.actions);
+	}
+	function collectMenu(value) {
+		if (Array.isArray(value)) return value.forEach(collectMenu);
+		if (!object(value) || value.visible === false) return;
+		collect(value.name);
+		if (Array.isArray(value.content)) value.content.forEach(collectMenu);
+	}
+	attributes(result.attributes);
+	for (const attrs of result.columnAttributes ?? []) attributes(attrs);
+	for (const attrs of Object.values(result.argumentAttributes ?? {})) attributes(attrs);
+	const mode = args?.[result.attributes?.form_mode_argument];
+	function effective(attrs) {
+		const overrides = typeof mode === 'string' && attrs?.form_mode_overrides?.[mode];
+		return object(overrides) ? { ...attrs, ...overrides } : attrs;
+	}
+	const page = effective(result.attributes);
+	const columns = result.columnAttributes?.map(effective);
+	const menu = page?.type === 'menu' && info.columns?.length === 1 && info.columns[0].valueType?.type === 'json';
+	for (const row of result.rows) {
+		attributes(row.attributes);
+		for (const [index, cell] of (row.values ?? []).entries()) {
+			attributes(cell?.attributes);
+			if (!cell?.value || typeof cell.value !== 'object') continue;
+			const sources = [cell.attributes, columns?.[index], row.attributes, page];
+			const attr = key => sources.find(src => src && Object.hasOwn(src, key))?.[key];
+			const visible = attr('visible');
+			if (visible === false || visible === 0 || visible === '') continue;
+			const control = attr('control');
+			const type = typeof control === 'string' ? control : attr('column_type');
+			if (menu) collectMenu(cell.value);
+			else if (type === 'buttons') collectButtons(cell.value);
+			else if (type === 'user_view') collect(cell.value.caption);
+		}
+	}
+	for (const column of info.columns ?? []) {
+		for (const types of [column.cellAttributeTypes, column.attributeTypes]) {
+			const mapping = types?.text?.mapping;
+			if (!mapping) continue;
+			label(mapping, 'default');
+			if (Array.isArray(mapping.entries)) {
+				for (const entry of mapping.entries) label(entry, 'value');
+			}
+		}
+	}
+	if (!pending.length && !cellLabels.length) return;
+	const dictionary = await translations(language);
+	for (const [container, key, { schema, message }] of pending) {
+		container[key] = dictionary?.get(schema)?.get(message) ?? message;
+	}
+	for (const { schema, message } of cellLabels) {
+		const text = dictionary?.get(schema)?.get(message);
+		if (text === undefined || text === message) continue;
+		view.userStrings ??= Object.create(null);
+		view.userStrings[schema] ??= Object.create(null);
+		view.userStrings[schema][message] = text;
+	}
+}
+
 function hasKeys(value, ...keys) {
 	return object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
@@ -294,8 +422,44 @@ async function connect({ host, user, database }, password = '') {
 		return { options, more: rows.length > limit };
 	}
 
+	// One dictionary per connection. Concurrent nested views share the pending request.
+	let dictionary;
+	async function loadTranslations(language) {
+		const source = { schema: 'funapp', name: 'translations_by_language' };
+		const translations = new Map();
+		const limit = 5000;
+		let remaining = 4 * 1024 * 1024; // UTF-16 code units, in addition to the row bound.
+		for (let offset = 0; offset < 50000; offset += limit) {
+			const { columns, rows } = await entries({ args: { language }, limit, offset }, source);
+			const schema = columns.indexOf('schema_name'), message = columns.indexOf('message'), text = columns.indexOf('translation');
+			let added = false;
+			for (const row of rows) {
+				const name = row[schema], key = row[message], value = row[text];
+				if (typeof name !== 'string' || typeof key !== 'string' || typeof value !== 'string') continue;
+				remaining -= name.length + key.length + value.length;
+				if (remaining < 0) return translations;
+				if (!translations.has(name)) translations.set(name, new Map());
+				const schemaTranslations = translations.get(name);
+				if (!schemaTranslations.has(key)) added = true;
+				schemaTranslations.set(key, value);
+			}
+			// A server ignoring the offset repeats the same keys.
+			if (rows.length < limit || !added) break;
+		}
+		return translations;
+	}
+	function translations(language) {
+		if (dictionary?.language !== language) {
+			const pending = loadTranslations(language).catch(error => {
+				if (dictionary?.pending === pending && !/^Ozma HTTP (400|403|404)\./.test(error.message)) dictionary = undefined;
+			});
+			dictionary = { language, pending };
+		}
+		return dictionary.pending;
+	}
+
 	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
-	async function userView({ item, text, args, operation }) {
+	async function userView({ item, text, args, operation, language }) {
 		switch (operation.type) {
 			case 'load': {
 				const { target, limit } = operation;
@@ -306,7 +470,8 @@ async function connect({ host, user, database }, password = '') {
 					// Creation forms use constant metadata, even if the entries query needs an id.
 					const meta = await request('/views/' + path + '/info', undefined, 'GET');
 					view = { info: meta.info, result: {
-						attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: []
+						attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: [],
+						...(meta.constArgumentAttributes && { argumentAttributes: meta.constArgumentAttributes }),
 					} };
 				} else {
 					view = await request('/views/' + path + '/entries', {
@@ -354,7 +519,10 @@ async function connect({ host, user, database }, password = '') {
 						} catch { restricted = true; }
 					}
 				}
-				await Promise.all(Array.from({ length: Math.min(4, queue.length) }, loadPermissions));
+				await Promise.all([
+					...Array.from({ length: Math.min(4, queue.length) }, loadPermissions),
+					localizeView(view, language, translations, target == null ? args : target.args),
+				]);
 				return { view, more, restricted };
 			}
 			case 'author': {

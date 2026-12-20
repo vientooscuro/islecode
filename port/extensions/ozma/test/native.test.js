@@ -5,13 +5,14 @@ const { EventEmitter } = require('node:events');
 const assert = require('node:assert/strict');
 const { open } = require('../native');
 
-test('only the originating UserView can continue a worker request, and disposal cancels late replies', async () => {
+test('native UserString language follows the originating UserView and disposal cancels late replies', async () => {
 	const worker = new EventEmitter();
 	const messages = [];
 	worker.postMessage = data => messages.push(data);
 	const calls = [];
 	let resume;
 	const vscode = {
+		env: { language: 'pt-BR' },
 		workspace: { isTrusted: true },
 		commands: { async executeCommand(command, data) {
 			assert.equal(command, '_isle.ozma.userView');
@@ -28,6 +29,7 @@ test('only the originating UserView can continue a worker request, and disposal 
 	assert.equal(calls[0].schema, item.schema);
 	assert.deepEqual(calls[0].args, { id: 5 });
 	assert.deepEqual(messages[0].args, { id: 5 });
+	assert.equal(messages[0].language, 'pt-BR');
 	assert.equal(messages[0].operation.type, 'load');
 	worker.emit('message', { session: 'other', saved: true });
 	assert.equal(calls.length, 1);

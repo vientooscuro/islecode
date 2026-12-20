@@ -39,12 +39,8 @@ type Patch = Vec<(usize, usize, Value)>;
 
 const INVALID_RANK: &str = "These cards have missing or overlapping positions. Set distinct values in the board order field before reordering.";
 
-fn caption(label: &Value) -> Option<&str> {
-    label
-        .as_str()
-        .or_else(|| label["en"].as_str())
-        .or_else(|| label.as_object()?.values().find_map(Value::as_str))
-        .filter(|s| !s.is_empty())
+fn caption(value: &Value) -> Option<&str> {
+    super::model::label(value).filter(|s| !s.is_empty())
 }
 
 fn mapped_title(column: &Value, id: &Value) -> Option<String> {
@@ -277,6 +273,24 @@ pub(super) mod tests {
                 "columnAttributes":[{"board_group":true,"visible":false},{"board_order":true},{"row_link":{"ref":{"schema":"crm","name":"deal_form"}}}]
             }
         })
+    }
+
+    #[test]
+    fn user_string_lane_names_and_mapped_titles_keep_the_group_values() {
+        let mut payload = data();
+        payload["result"]["attributes"]["board_columns"] = json!([
+            "new", {"id":"doing","name":{"schema":"crm","message":"In Progress"}}, "done"
+        ]);
+        payload["info"]["columns"][0]["cellAttributeTypes"]["text"]["mapping"] = json!({
+            "entries":[{"when":"new","value":{"schema":"crm","message":"New"}}],
+            "default":{"strings":{"en":"Done"},"default":"Fallback"}
+        });
+        let model = Model::parse(&payload).unwrap();
+        let board = Board::get(&model).unwrap();
+        assert_eq!(board.lanes[0].title, "New");
+        assert_eq!(board.lanes[1].title, "In Progress");
+        assert_eq!(board.lanes[2].title, "Done");
+        assert_eq!(board.lanes[1].value, "doing");
     }
 
     #[test]

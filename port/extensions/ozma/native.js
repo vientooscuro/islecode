@@ -23,7 +23,7 @@ async function open({ vscode, worker, actions, item, text, args, connection }) {
 	function dispatch(operation) {
 		if (disposed) return;
 		if (!operation || !vscode.workspace.isTrusted) return dispose();
-		worker.postMessage({ type: 'userView', session, item, text, args: parameters, operation });
+		worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
 	}
 	async function receive(data) {
 		if (disposed || data.session !== session) return;

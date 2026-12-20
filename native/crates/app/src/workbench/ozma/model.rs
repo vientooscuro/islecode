@@ -104,11 +104,22 @@ pub struct Model {
 }
 
 pub(super) fn label(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .or_else(|| value[exthost::language_packs::nls().language.as_str()].as_str())
-        .or_else(|| value["en"].as_str())
-        .or_else(|| value.as_object()?.values().find_map(Value::as_str))
+    if let Some(text) = value.as_str() {
+        return Some(text);
+    }
+    let fields = value.as_object()?;
+    // OzmaCRM state/translations.ts::$ustOrEmpty. Embedded links can carry raw UserStrings.
+    if fields.contains_key("schema") {
+        return value["message"].as_str();
+    }
+    let variants = fields.get("strings").unwrap_or(value).as_object()?;
+    let locale = &exthost::language_packs::nls().language;
+    let lookup = |key: &str| variants.iter().find(|(k, _)| k.eq_ignore_ascii_case(key))?.1.as_str();
+    lookup(locale)
+        .or_else(|| lookup(locale.split_once(['-', '_'])?.0))
+        .or_else(|| value["default"].as_str())
+        .or_else(|| variants.get("en")?.as_str())
+        .or_else(|| variants.values().find_map(Value::as_str))
 }
 
 pub(super) fn display(value: &Value) -> String {
@@ -533,6 +544,24 @@ pub(in crate::workbench::ozma) mod tests {
                 "values":[{"value":9,"pun":"Nine"},{"value":2},{"value":9},{"value":9}]
             }]}
         })
+    }
+
+    #[test]
+    fn user_string_captions_use_messages_and_localized_variants_without_changing_actions() {
+        let mut data = response();
+        let message = json!({"schema":"crm","message":"Rating"});
+        data["result"]["columnAttributes"] = json!([
+            {"caption":message}, {"caption":{"strings":{"en":"Amount"},"default":"Fallback"}},
+            {"caption":{"strings":{"fr":"Autre"},"default":"Other"}}, {"caption":{"fr":"Calcul","en":"Computed"}}
+        ]);
+        data["result"]["attributes"]["buttons"] = json!([{
+            "action":{"schema":"crm","name":"submit"}, "name":{"schema":"crm","message":"Submit"}, "args":{"caption":message}
+        }]);
+        let model = Model::parse(&data).unwrap();
+        assert_eq!(model.columns, ["Rating", "Amount", "Other", "Computed"]);
+        assert_eq!(model.actions[0].caption, "Submit");
+        assert_eq!(model.actions[0].name, "submit");
+        assert_eq!(model.actions[0].args["caption"], message);
     }
 
     #[test]

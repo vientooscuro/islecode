@@ -191,6 +191,223 @@ test('native linked view overrides its parent draft and loads insert/delete perm
 	});
 });
 
+test('native UserString translations are scoped to UI metadata, including nested views and creation forms', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const label = { schema: 'crm', message: 'Contact' };
+	const args = { title: label };
+	const link = { ref: item, args, default_values: { caption: label } };
+	const permission = { access: { select: true }, isFrozen: false, isAbstract: false, columnFields: { title: { caption: label } } };
+	const info = { mainEntity: { entity: item }, columns: [{ name: 'title', cellAttributeTypes: {
+		text: { mapping: { entries: [{ when: label, value: label }] } }
+	} }] };
+	const attributes = {
+		title: label, sub_block_titles: { 0: { 1: label } }, board_columns: [{ id: 'title', name: label }],
+		buttons: [{ name: label, buttons: [{ caption: label, action: item, args }] }], row_link: link,
+		form_mode_overrides: { compact: { title: label } },
+	};
+	const columnAttributes = [{ caption: label, filter: args, select_view: link }];
+	const argumentAttributes = { title: { caption: label, default_value: label } };
+	const row = { attributes: { title: label }, values: [{ value: label, pun: label, attributes: { buttons: [{ name: label, ...link }] } }] };
+	const dictionaries = [];
+	const requests = [];
+	await fixture(async (url, options) => {
+		const path = new URL(url).pathname;
+		if (path === '/views/by_name/funapp/translations_by_language/entries') {
+			dictionaries.push(JSON.parse(options.body));
+			return entries(['translation', 'schema_name', 'message'], [
+				['Pessoa', 'crm', 'Contact'], ['Wrong schema', 'other', 'Contact'], ['Unused translation', 'crm', 'Other'],
+			]);
+		}
+		if (path.startsWith('/entities/')) return Response.json(permission);
+		if (path.endsWith('/info')) return Response.json({ info, constAttributes: attributes, constColumnAttributes: columnAttributes, constArgumentAttributes: argumentAttributes });
+		requests.push(JSON.parse(options.body).args);
+		return Response.json({ info, result: { attributes, columnAttributes, argumentAttributes, rows: [row] } });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const load = target => db.userView({ item, args, language: 'pt-BR', operation: { type: 'load', target, offset: 0, limit: 10 } });
+		const [page, child] = await Promise.all([load(), load({ ...item, args })]);
+		const created = await load({ ...item, new: true });
+		assert.equal(dictionaries.length, 1);
+		assert.deepEqual(dictionaries[0].args, { language: 'pt' });
+		assert.ok(dictionaries[0].chunk.limit > 0 && dictionaries[0].chunk.limit <= 5000);
+		assert.deepEqual(requests, [args, args]);
+		for (const { view } of [page, child, created]) {
+			const result = view.result;
+			assert.equal(result.attributes.title, 'Pessoa');
+			assert.equal(result.attributes.sub_block_titles[0][1], 'Pessoa');
+			assert.deepEqual(result.attributes.board_columns[0], { id: 'title', name: 'Pessoa' });
+			assert.equal(result.attributes.buttons[0].name, 'Pessoa');
+			assert.deepEqual(result.attributes.buttons[0].buttons[0], { caption: 'Pessoa', action: item, args });
+			assert.equal(result.attributes.form_mode_overrides.compact.title, 'Pessoa');
+			assert.deepEqual(result.attributes.row_link, link);
+			assert.deepEqual(result.columnAttributes[0], { caption: 'Pessoa', filter: args, select_view: link });
+			assert.deepEqual(result.argumentAttributes.title, { caption: 'Pessoa', default_value: label });
+			assert.equal(view.info.columns[0].name, 'title');
+			assert.deepEqual(view.info.columns[0].cellAttributeTypes.text.mapping.entries[0], { when: label, value: 'Pessoa' });
+			assert.deepEqual(view.permissions['crm.contacts'], permission);
+			assert.ok(!JSON.stringify(view).includes('Unused translation'));
+		}
+		assert.deepEqual(page.view.result.rows[0], {
+			attributes: { title: 'Pessoa' }, values: [{ value: label, pun: label, attributes: { buttons: [{ name: 'Pessoa', ...link }] } }],
+		});
+		assert.deepEqual(created.view.result.rows, []);
+	});
+});
+
+test('native UserString variants prefer the region, then language and default, without a dictionary request', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const message = { schema: 'crm', message: 'Contact' };
+	const calls = [];
+	await fixture(async url => {
+		calls.push(new URL(url).pathname);
+		return Response.json({ info: {}, result: {
+			attributes: { title: { strings: { 'pt-BR': 'Regional', pt: 'Base' }, default: 'Fallback' }, filter: { caption: message } },
+			columnAttributes: [
+				{ caption: { strings: { pt: 'Base' }, default: 'Fallback' } },
+				{ caption: { strings: { en: 'English' }, default: 'Fallback' } },
+				{ caption: { en: 'English', pt: 'Legacy' } }, { caption: false },
+			],
+			rows: [{ values: [{ value: message }] }, { attributes: { title: message } }],
+		} });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item, language: 'pt-br', operation: { type: 'load', offset: 0, limit: 1 } });
+		assert.deepEqual(calls, ['/views/by_name/crm/contacts/entries']);
+		assert.equal(view.result.attributes.title, 'Regional');
+		assert.deepEqual(view.result.columnAttributes.map(a => a.caption), ['Base', 'Fallback', 'Legacy', false]);
+	});
+});
+
+test('native UserString fallback never borrows another connection or language and tolerates denied translations', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const languages = [];
+	await fixture(async (url, options) => {
+		if (url.endsWith('/translations_by_language/entries')) {
+			languages.push(JSON.parse(options.body).args.language);
+			if (languages.length === 3) return new Response(null, { status: 403 });
+			return entries(['schema_name', 'message', 'translation'], [['crm', 'Contact', languages.length === 1 ? 'Pessoa' : 'Persona']]);
+		}
+		return Response.json({ info: {}, result: { attributes: { title: { schema: 'crm', message: 'Contact' } }, rows: [] } });
+	}, async () => {
+		const first = await connect({ host: 'sample' });
+		const second = await connect({ host: 'sample' });
+		const load = (db, language) => db.userView({ item, language, operation: { type: 'load', offset: 0, limit: 1 } });
+		assert.equal((await load(first, 'pt')).view.result.attributes.title, 'Pessoa');
+		assert.equal((await load(first, 'es')).view.result.attributes.title, 'Persona');
+		const denied = await load(second, 'es');
+		assert.deepEqual(languages, ['pt', 'es', 'es']);
+		assert.equal(denied.view.result.attributes.title, 'Contact');
+		assert.equal(denied.restricted, false);
+	});
+});
+
+test('native UserString bridge never converts a label into a navigation target', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const label = { schema: 'crm', message: 'Open' };
+	const args = { name: label };
+	const attributes = {
+		buttons: [{ name: label }, { schema: 'crm', name: label }, { name: label, caption: 'Existing' }, item],
+		extra_actions: [{ name: label, actions: [{ action: item, args, name: label, confirm: { message: label } }] }],
+		create_buttons: [{ ref: item, name: label }], actions: [{ caption: label, action: item }],
+	};
+	await fixture(async url => url.endsWith('/translations_by_language/entries')
+		? entries(['schema_name', 'message', 'translation'], [['crm', 'Open', 'Abrir']])
+		: Response.json({ info: {}, result: { attributes, rows: [] } }), async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item, language: 'pt', operation: { type: 'load', offset: 0, limit: 1 } });
+		assert.deepEqual(view.result.attributes, {
+			buttons: [{ name: label, caption: 'Abrir' }, { schema: 'crm', name: label, caption: 'Abrir' }, { name: label, caption: 'Existing' }, item],
+			extra_actions: [{ name: 'Abrir', actions: [{ action: item, args, name: 'Abrir', confirm: { message: 'Abrir' } }] }],
+			create_buttons: [{ ref: item, name: 'Abrir' }], actions: [{ caption: 'Abrir', action: item }],
+		});
+		assert.equal(view.userStrings, undefined);
+	});
+});
+
+test('native UserString bridge retries transient failures, reads later pages and stops on a repeated page', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const columns = ['schema_name', 'message', 'translation'];
+	const offsets = [];
+	await fixture(async (url, options) => {
+		if (!url.endsWith('/translations_by_language/entries')) {
+			return Response.json({ info: {}, result: { attributes: { title: { schema: 'crm', message: 'Contact' } }, rows: [] } });
+		}
+		const { chunk, args } = JSON.parse(options.body);
+		offsets.push(chunk.offset ?? 0);
+		if (offsets.length === 1) return new Response(null, { status: 503 });
+		if (offsets.length > 5) return new Response(null, { status: 500 });
+		if (args.language === 'pt' && chunk.offset === 5000) return entries(columns, [['crm', 'Contact', 'Pessoa']]);
+		const rows = Array.from({ length: 5000 }, (_, i) => ['crm', String(i), String(i)]);
+		if (args.language === 'es') rows[0] = ['crm', 'Contact', 'Persona'];
+		return entries(columns, rows);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const title = async language => (await db.userView({ item, language, operation: { type: 'load', offset: 0, limit: 1 } })).view.result.attributes.title;
+		assert.equal(await title('pt'), 'Contact');
+		assert.equal(await title('pt'), 'Pessoa');
+		assert.equal(await title('es'), 'Persona');
+		assert.deepEqual(offsets, [0, 0, 5000, 0, 5000]);
+	});
+});
+
+test('native UserString bridge projects only displayed cell labels and leaves button and nested view values intact', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const label = message => ({ schema: 'crm', message });
+	const unused = label('Unused');
+	const link = { ref: item, args: { caption: unused }, default_values: { name: unused } };
+	const rows = [{ attributes: { column_type: 'buttons' }, values: [
+		{ value: [{ name: label('Group'), buttons: [{ ...link, name: unused, caption: label('Open') }, { ...link, name: unused, visible: false }] }] },
+		{ value: { ...link, caption: label('Child') } },
+		{ value: [{ ...link, name: unused }], attributes: { control: 'json' } },
+		{ value: [{ ...link, name: unused }], attributes: { visible: false } },
+		{ value: [{ ...link, name: label('Same') }, { ...link, name: label('Missing') }] },
+	] }, { values: [
+		{ value: { ...link, caption: label('Cell') }, attributes: { control: 'user_view' } },
+		{ value: null }, { value: [{ ...link, caption: label('Inherited') }] },
+	] }];
+	const info = { columns: ['a', 'b', 'c', 'd', 'e'].map(name => ({ name })) };
+	const result = { attributes: { column_type: 'buttons' }, columnAttributes: [{}, { control: 'user_view' }], rows };
+	await fixture(async url => url.endsWith('/translations_by_language/entries')
+		? entries(['schema_name', 'message', 'translation'], [
+			['crm', 'Group', 'Grupo'], ['crm', 'Open', 'Abrir'], ['crm', 'Child', 'Filho'], ['crm', 'Cell', 'Celula'],
+			['crm', 'Inherited', 'Herdado'], ['crm', 'Same', 'Same'], ['crm', 'Unused', 'Otro'],
+		])
+		: Response.json({ info, result }), async () => {
+		const db = await connect({ host: 'sample' });
+		const { view } = await db.userView({ item, language: 'pt', operation: { type: 'load', offset: 0, limit: 2 } });
+		assert.deepEqual(view.result, result);
+		assert.deepEqual(structuredClone(view.userStrings), { crm: { Group: 'Grupo', Open: 'Abrir', Child: 'Filho', Cell: 'Celula', Inherited: 'Herdado' } });
+	});
+});
+
+test('native UserString bridge follows only content in one-column menus, including prototype-like labels', async () => {
+	const item = { schema: 'crm', name: 'menu' };
+	const label = message => ({ schema: '__proto__', message });
+	const value = [{ name: label('Group'), content: [{ name: 'Next', content: [
+		{ name: label('constructor'), ref: item, args: { name: label('Unused') } },
+	] }] }];
+	const column = { name: 'menu', valueType: { type: 'json' } };
+	let calls = 0;
+	await fixture(async url => {
+		if (url.endsWith('/translations_by_language/entries')) {
+			calls++;
+			return entries(['schema_name', 'message', 'translation'], [
+				['__proto__', 'Group', 'Grupo'], ['__proto__', 'constructor', 'Abrir'], ['__proto__', 'Unused', 'Otro'],
+			]);
+		}
+		const columns = url.endsWith('/menu/entries') ? [column] : [column, column];
+		return Response.json({ info: { columns }, result: { attributes: { type: 'menu' }, rows: [{ values: columns.map(() => ({ value })) }] } });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const load = name => db.userView({ item: { ...item, name }, language: 'pt', operation: { type: 'load', offset: 0, limit: 1 } });
+		assert.equal((await load('legacy')).view.userStrings, undefined);
+		assert.equal(calls, 0);
+		const { view } = await load('menu');
+		assert.deepEqual(view.result.rows[0].values[0].value, value);
+		assert.deepEqual(structuredClone(view.userStrings), { ['__proto__']: { Group: 'Grupo', constructor: 'Abrir' } });
+	});
+});
+
 test('native transactions admit only row mutations and preserve ordered server confirmations for Rust', async () => {
 	const entity = { schema: 'crm', name: 'deals' };
 	const operations = [
