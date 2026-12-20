@@ -116,11 +116,14 @@ pub struct Request<'a> {
     pub headers: &'a [(&'a str, &'a str)],
     pub body: Option<&'a [u8]>,
     pub timeout: Duration,
+    /// False is for a request with credentials: a redirect is the answer, so they reach no host the caller did not name,
+    /// and macOS keeps the request out of its cache on disk.
+    pub follow_redirects: bool,
 }
 
 impl<'a> Request<'a> {
     pub fn get(url: &'a str) -> Self {
-        Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(60) }
+        Request { url, method: "GET", headers: &[], body: None, timeout: Duration::from_secs(60), follow_redirects: true }
     }
 }
 
@@ -215,7 +218,7 @@ mod tests {
     #[test]
     fn posts_with_headers_and_reads_json() {
         let (url, server) = serve_once("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"a\": true}");
-        let response = request(&Request { url: &url, method: "POST", headers: &[("X-Market-Client-Id", "VSCode 1.147.0")], body: Some(b"{}"), timeout: Duration::from_secs(10) }).unwrap();
+        let response = request(&Request { url: &url, method: "POST", headers: &[("X-Market-Client-Id", "VSCode 1.147.0")], body: Some(b"{}"), timeout: Duration::from_secs(10), follow_redirects: true }).unwrap();
         assert_eq!(response.as_json().unwrap(), serde_json::json!({ "a": true }));
         let received = server.join().unwrap();
         assert!(received.starts_with("POST /path"));
@@ -276,6 +279,18 @@ mod tests {
         server.wait().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err(), "{:?}", result.map(|response| response.status));
+    }
+
+    #[test]
+    fn a_redirect_is_answered_when_it_is_not_followed() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let reply = format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{}/\r\nContent-Length: 0\r\n\r\n", target.local_addr().unwrap().port());
+        let (url, server) = serve_once(reply.leak());
+        let response = request(&Request { headers: &[("Authorization", "Bearer secret")], follow_redirects: false, ..Request::get(&url) }).unwrap();
+        assert_eq!(response.status, 302);
+        assert!(server.join().unwrap().contains("Bearer secret"));
+        assert_eq!(target.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the redirect's host got no connection");
     }
 
     #[test]

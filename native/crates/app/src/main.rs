@@ -92,6 +92,7 @@ mod power;
 // The process explorer (milestone 19 handoff) is its first caller; until then only its tests build it.
 mod ps;
 mod product;
+mod pull_requests;
 mod update;
 mod profile_template;
 mod timer;

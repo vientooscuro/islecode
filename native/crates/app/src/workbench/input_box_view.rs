@@ -57,12 +57,13 @@ pub enum InputId {
     CommentsFilter,
     DebugConsoleFilter,
     TestingFilter,
+    PullRequestsSearch,
     TrustedPath,
     /// One of the custom dialog's inputs (dialog.ts `inputs`).
     Dialog(usize),
 }
 
-const INPUTS: [InputId; 32] = [
+const INPUTS: [InputId; 33] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -94,6 +95,7 @@ const INPUTS: [InputId; 32] = [
     InputId::CommentsFilter,
     InputId::DebugConsoleFilter,
     InputId::TestingFilter,
+    InputId::PullRequestsSearch,
     InputId::TrustedPath,
 ];
 
@@ -369,6 +371,7 @@ impl Workbench {
             InputId::BreakpointWidget => &self.debug_view.widget_view,
             InputId::CommentsFilter => &self.comments.view.filter_view,
             InputId::TestingFilter => &self.testing_view.filter.view,
+            InputId::PullRequestsSearch => &self.pull_requests.search_view,
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
@@ -412,6 +415,7 @@ impl Workbench {
             InputId::BreakpointWidget => &mut self.debug_view.widget_view,
             InputId::CommentsFilter => &mut self.comments.view.filter_view,
             InputId::TestingFilter => &mut self.testing_view.filter.view,
+            InputId::PullRequestsSearch => &mut self.pull_requests.search_view,
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
@@ -455,6 +459,7 @@ impl Workbench {
             InputId::BreakpointWidget => &self.debug_view.widget_focus,
             InputId::CommentsFilter => &self.comments.view.filter_focus,
             InputId::TestingFilter => &self.testing_view.filter.focus,
+            InputId::PullRequestsSearch => &self.pull_requests.search_focus,
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
@@ -495,6 +500,7 @@ impl Workbench {
             InputId::BreakpointWidget => self.breakpoint_widget.as_ref().map(|widget| &widget.input),
             InputId::CommentsFilter => Some(&self.comments.view.filter),
             InputId::TestingFilter => Some(&self.testing_view.filter.input),
+            InputId::PullRequestsSearch => Some(&self.pull_requests.search),
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
@@ -629,6 +635,10 @@ impl Workbench {
             }
             InputId::TestingFilter => {
                 self.edit_testing_filter(edit, window, cx);
+                Outcome::done()
+            }
+            InputId::PullRequestsSearch => {
+                self.edit_pull_requests_search(edit, cx);
                 Outcome::done()
             }
             InputId::DebugConsoleFilter => {
@@ -1057,6 +1067,7 @@ impl Workbench {
                 InputId::BreakpointWidget => "breakpoint-widget-input-text".into(),
                 InputId::CommentsFilter => "comments-filter-text".into(),
                 InputId::TestingFilter => "testing-filter-text".into(),
+                InputId::PullRequestsSearch => "pull-requests-search-text".into(),
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),

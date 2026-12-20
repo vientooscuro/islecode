@@ -60,7 +60,7 @@ fn toggle_pinned_command(part: Part, id: &str) -> String {
 /// `openCommandActionDescriptor.id` of the containers that have one (viewContainerModel.ts `keybindingId`).
 fn container_open_command(container: &'static str) -> Option<&'static str> {
     match container {
-        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" => Some(container),
+        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" | super::pull_requests_view::PULL_REQUESTS_CONTAINER => Some(container),
         // views.ts `registerViewContainer` gives an extension's container `{ id: viewContainer.id }`, Testing's included.
         extension if extension.starts_with("workbench.view.extension.") => Some(extension),
         _ => None,
@@ -245,6 +245,10 @@ impl Workbench {
     pub(super) fn drop_composite(&mut self, container: &'static str, part: Part, target: Option<(&'static str, bool)>, window: &mut Window, cx: &mut Context<Self>) {
         let id = if part == Part::SideBar && container == TESTING_CONTAINER { TESTING_ITEM } else { container };
         if self.container_location(container) != part {
+            // The Pull Requests view draws in the side bar only.
+            if container == super::pull_requests_view::PULL_REQUESTS_CONTAINER {
+                return;
+            }
             self.move_view_container(container, part, window, cx);
             let Some((target, before)) = target else { return };
             self.place_bar_item(part, id, target, before, cx);
@@ -433,7 +437,9 @@ impl Workbench {
             .map(|(location, label)| command(&format!("{MOVE_CONTAINER_PREFIX}{}", location_code(location)), label.into()))
             .collect();
         actions.push(MenuAction::Separator);
-        actions.push(MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#moveToMenu"), "Move To").into_owned(), actions: moves, checked: false });
+        if container != super::pull_requests_view::PULL_REQUESTS_CONTAINER {
+            actions.push(MenuAction::Submenu { title: crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#moveToMenu"), "Move To").into_owned(), actions: moves, checked: false });
+        }
         if default != current || self.view_to_reset(container).is_some() {
             actions.push(command(RESET_LOCATION, crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositeBar#resetLocation"), "Reset Location").into_owned()));
         }
