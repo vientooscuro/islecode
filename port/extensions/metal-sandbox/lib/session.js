@@ -10,6 +10,7 @@ const { controls, resolveValues, coerce, requestValues } = require('./params');
 const { RunScheduler } = require('./scheduler');
 
 const STORE_LIMIT = 100;
+const MAX_COMPANIONS = 32;
 const PATTERNS = [
 	{ id: 'gradient', label: 'Gradient' },
 	{ id: 'checkerboard', label: 'Checkerboard' },
@@ -158,6 +159,21 @@ class SandboxSession {
 		return file === this.file || Boolean(this.analysis?.includes.includes(file));
 	}
 
+	/** The .metal files in the folders of the headers the file includes and of the include paths: where a function a
+	 * header declares is defined. */
+	async companions(includeDirs) {
+		const dirs = [...new Set([...this.analysis.includes.map(file => path.dirname(file)), ...includeDirs])];
+		const found = [];
+		for (const dir of dirs) {
+			const names = await fs.promises.readdir(dir).catch(() => []);
+			for (const name of names.sort()) {
+				const file = path.join(dir, name);
+				if (name.endsWith('.metal') && file !== this.file && found.length < MAX_COMPANIONS) found.push(file);
+			}
+		}
+		return found;
+	}
+
 	async scratchDir() {
 		if (!this.scratch) {
 			const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-metal-sandbox-'));
@@ -176,9 +192,10 @@ class SandboxSession {
 		if (this.libraries[variant]) return { ok: true, library: this.libraries[variant] };
 		const { includeDirs, compilerArguments } = this.services.settings();
 		this.setStatus('Compiling...', true);
-		const result = await compile({ file: this.file, scratch: await this.scratchDir(), includeDirs, coreImage, extra: compilerArguments, run: this.services.run, signal, name: `sandbox-${++this.compiles}` });
+		const result = await compile({ file: this.file, scratch: await this.scratchDir(), includeDirs, coreImage, extra: compilerArguments, run: this.services.run, signal, name: `sandbox-${++this.compiles}`, companions: () => this.companions(includeDirs) });
 		if (signal.aborted) return undefined;
 		this.services.setDiagnostics(this.file, diagnosticsByFile(result.diagnostics, this.file));
+		this.linkedWith = (result.linkedWith ?? []).map(file => path.basename(file));
 		if (result.ok) {
 			const previous = this.libraries[variant];
 			this.libraries[variant] = result.library;
@@ -272,7 +289,7 @@ class SandboxSession {
 		});
 		for (const key of this.previews.keys()) if (!used.has(key)) this.previews.delete(key);
 		this.lastError = undefined;
-		this.lastResult = { type: 'result', kernel: kernel.name, width: reply.width, height: reply.height, device: reply.device, timing: reply.timing, inputs, outputs: reply.outputs };
+		this.lastResult = { type: 'result', kernel: kernel.name, width: reply.width, height: reply.height, device: reply.device, timing: reply.timing, inputs, outputs: reply.outputs, linkedWith: this.linkedWith ?? [] };
 		this.post(this.lastResult);
 		this.setStatus('');
 	}

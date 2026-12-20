@@ -156,6 +156,17 @@ test.skipIf(Boolean(why))('Core Image kernels: a legacy -fcikernel color kernel 
 	expect(output[1]).toBeCloseTo(1, 2);
 }, 120000);
 
+test.skipIf(Boolean(why))('a function a header declares and another .metal file next to it defines is linked in, as Xcode links a target', async () => {
+	fs.mkdirSync(path.join(root, 'common'), { recursive: true });
+	fs.writeFileSync(path.join(root, 'common/Shift.h'), 'float4 shifted(float4 color);\n');
+	fs.writeFileSync(path.join(root, 'common/Shift.metal'), '#include <metal_stdlib>\nusing namespace metal;\nfloat4 shifted(float4 color) { return color.gbra; }\n');
+	const s = session('linked.metal', '#include <metal_stdlib>\n#include "common/Shift.h"\nusing namespace metal;\nkernel void k(texture2d<float, access::read> i [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 g [[thread_position_in_grid]]) { o.write(shifted(i.read(g)), g); }\n');
+	s.sandbox.request('source', 0);
+	await s.until(() => s.count('result') + s.count('error') > 0);
+	expect(s.last('error')).toBeUndefined();
+	expect(s.last('result').linkedWith).toEqual(['Shift.metal']);
+}, 60000);
+
 test.skipIf(Boolean(why))('a compile error becomes a diagnostic at its line and column, and the panel shows it', async () => {
 	const s = session('broken.metal', BROKEN);
 	s.sandbox.request('source', 0);

@@ -17,9 +17,11 @@ function compileArgs({ file, out, includeDirs = [], coreImage = false, extra = [
 	return ['-sdk', 'macosx', 'metal', '-c', file, '-o', out, '-fdiagnostics-absolute-paths', '-fno-color-diagnostics', ...(coreImage ? ['-fcikernel'] : []), '-I', path.dirname(file), ...includeDirs.flatMap(dir => ['-I', dir]), ...extra];
 }
 
-function linkArgs({ air, out, coreImage = false }) {
-	return ['-sdk', 'macosx', 'metallib', ...(coreImage ? ['-cikernel'] : []), air, '-o', out];
+function linkArgs({ airs, out, coreImage = false }) {
+	return ['-sdk', 'macosx', 'metallib', ...(coreImage ? ['-cikernel'] : []), ...airs, '-o', out];
 }
+
+const UNDEFINED = /Undefined symbol|undefined reference/i;
 
 /**
  * Clang-style compiler output as diagnostics: { file, line, column (0-based), severity, message, related, includedFrom }.
@@ -102,9 +104,10 @@ function platformHint(diagnostics) {
 
 /**
  * Compiles `file` into `<scratch>/<name>.metallib`. `run(command, args, { signal })` resolves { code, stdout, stderr }.
- * Resolves { ok, library, diagnostics, hint, message }.
+ * When the link misses a symbol, `companions()` names other .metal files to build with it, as Xcode links every
+ * .metal file of a target into one library. Resolves { ok, library, diagnostics, hint, message, linkedWith }.
  */
-async function compile({ file, scratch, includeDirs, coreImage, extra, run, signal, name = 'sandbox' }) {
+async function compile({ file, scratch, includeDirs, coreImage, extra, run, signal, name = 'sandbox', companions }) {
 	const air = path.join(scratch, `${name}${coreImage ? '-ci' : ''}.air`);
 	const library = path.join(scratch, `${name}${coreImage ? '-ci' : ''}.metallib`);
 	const compiled = await run('xcrun', compileArgs({ file, out: air, includeDirs, coreImage, extra }), { signal });
@@ -119,11 +122,27 @@ async function compile({ file, scratch, includeDirs, coreImage, extra, run, sign
 			message: first ? `${path.basename(first.file ?? file)}:${first.line + 1}:${first.column + 1}: ${first.message}` : compiled.stderr.trim().split('\n')[0] || `metal exited with ${compiled.code}.`,
 		};
 	}
-	const linked = await run('xcrun', linkArgs({ air, out: library, coreImage }), { signal });
-	if (linked.code !== 0) {
-		return { ok: false, diagnostics, message: `metallib: ${linked.stderr.trim().split('\n')[0] || `exited with ${linked.code}.`}` };
+	const airs = [air];
+	let linked = await run('xcrun', linkArgs({ airs, out: library, coreImage }), { signal });
+	const linkedWith = [];
+	if (linked.code !== 0 && UNDEFINED.test(linked.stderr) && companions) {
+		for (const [index, other] of (await companions()).entries()) {
+			const otherAir = path.join(scratch, `${name}${coreImage ? '-ci' : ''}-${index}.air`);
+			const built = await run('xcrun', compileArgs({ file: other, out: otherAir, includeDirs, coreImage, extra }), { signal });
+			if (signal?.aborted) return { ok: false, diagnostics, message: 'Cancelled.' };
+			if (built.code === 0) {
+				airs.push(otherAir);
+				linkedWith.push(other);
+			}
+		}
+		if (linkedWith.length) linked = await run('xcrun', linkArgs({ airs, out: library, coreImage }), { signal });
 	}
-	return { ok: true, library, diagnostics };
+	if (linked.code !== 0) {
+		const line = linked.stderr.trim().split('\n')[0]?.replace(/^LLVM ERROR: /, '') || `exited with ${linked.code}.`;
+		const hint = UNDEFINED.test(linked.stderr) ? 'A function the file calls is defined in another .metal file. The sandbox links the .metal files that sit next to the headers the file includes; add the folder of the file that defines it to rscode.metalSandbox.includePaths.' : undefined;
+		return { ok: false, diagnostics, hint, message: `metallib: ${line}`, linkedWith };
+	}
+	return { ok: true, library, diagnostics, linkedWith };
 }
 
 module.exports = { compile, compileArgs, linkArgs, parseDiagnostics, diagnosticsByFile, platformHint, samePath };

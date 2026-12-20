@@ -167,7 +167,7 @@ test.skipIf(!existsSync(chrome))('a result shows the output, the input, their di
 		results.busy = $('.status').classList.contains('busy');
 		message({ type: 'result', kernel: 'tint', width: 2048, height: 1024, device: 'Test GPU', timing: { count: 20, median: 0.4213, p90: 0.5, min: 0.39 },
 			inputs: [{ name: 'src', width: 2048, height: 1024, png: png(64, 32, '#000000'), previewWidth: 64, previewHeight: 32 }, { name: 'mask', width: 64, height: 32, png: png(64, 32, '#ffffff'), previewWidth: 64, previewHeight: 32 }],
-			outputs: [{ name: 'dst', width: 2048, height: 1024, png: png(64, 32, '#204060'), previewWidth: 64, previewHeight: 32 }, { name: 'debug', width: 2048, height: 1024, png: png(64, 32, '#ff0000'), previewWidth: 64, previewHeight: 32 }] });
+			outputs: [{ name: 'dst', width: 2048, height: 1024, png: png(64, 32, '#204060'), previewWidth: 64, previewHeight: 32 }, { name: 'debug', width: 2048, height: 1024, png: png(64, 32, '#ff0000'), previewWidth: 64, previewHeight: 32 }], linkedWith: ['Shift.metal'] });
 		message({ type: 'status', text: '' });
 		await tick();
 		results.tabs = $$('.tab').map(tab => tab.textContent + (tab.classList.contains('selected') ? '*' : ''));
@@ -195,7 +195,7 @@ test.skipIf(!existsSync(chrome))('a result shows the output, the input, their di
 	expect(results.tabs).toEqual(['Input', 'Output*', 'Difference']);
 	expect(results.outputPickers).toEqual(['dst', 'debug']);
 	expect(results.shows).toBe('data:image/png;base64,');
-	expect(results.timing).toBe('GPU time on this Mac (Test GPU): median 0.421 ms · p90 0.5 ms · min 0.39 ms · 20 runs · 2048 × 1024');
+	expect(results.timing).toBe('GPU time on this Mac (Test GPU): median 0.421 ms · p90 0.5 ms · min 0.39 ms · 20 runs · 2048 × 1024Linked with Shift.metal');
 	expect(results.busyAfter).toBe(false);
 	expect(results.canvasHidden).toBe(false);
 	// |#204060 - #000000| × 4, clamped.

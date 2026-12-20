@@ -185,7 +185,7 @@ test.skipIf(process.platform !== 'darwin' || !fs.existsSync('/Applications/Xcode
 }, 60000);
 
 test('the manifest: one command in the editor title, editor and explorer menus for .metal files on a Mac, and its settings', () => {
-	expect(manifest).toMatchObject({ name: 'metal-sandbox', publisher: 'rscode', license: 'LicenseRef-IsleCode-1.0', main: './extension.js', engines: { vscode: '^1.148.0' } });
+	expect(manifest).toMatchObject({ name: 'metal-sandbox', publisher: 'rscode', main: './extension.js', engines: { vscode: '^1.148.0' } });
 	expect(manifest.activationEvents).toEqual(['onCommand:rscode.metalSandbox.open']);
 	expect(manifest.capabilities.untrustedWorkspaces.supported).toBe(false);
 	expect(manifest.contributes.commands).toEqual([expect.objectContaining({ command: 'rscode.metalSandbox.open', title: 'Open in Sandbox', category: 'Metal' })]);

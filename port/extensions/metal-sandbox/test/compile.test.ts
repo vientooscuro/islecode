@@ -50,8 +50,8 @@ test('a linker error without a location goes to the main file', () => {
 test('compile arguments: macOS SDK, the file folder then the include paths, -fcikernel and -cikernel for Core Image', () => {
 	expect(compileArgs({ file: '/w/s/a.metal', out: '/t/a.air', includeDirs: ['/w/inc'], extra: ['-DX=1'] })).toEqual(['-sdk', 'macosx', 'metal', '-c', '/w/s/a.metal', '-o', '/t/a.air', '-fdiagnostics-absolute-paths', '-fno-color-diagnostics', '-I', '/w/s', '-I', '/w/inc', '-DX=1']);
 	expect(compileArgs({ file: '/a.metal', out: '/a.air', coreImage: true })).toContain('-fcikernel');
-	expect(linkArgs({ air: '/a.air', out: '/a.metallib', coreImage: true })).toEqual(['-sdk', 'macosx', 'metallib', '-cikernel', '/a.air', '-o', '/a.metallib']);
-	expect(linkArgs({ air: '/a.air', out: '/a.metallib' })).not.toContain('-cikernel');
+	expect(linkArgs({ airs: ['/a.air'], out: '/a.metallib', coreImage: true })).toEqual(['-sdk', 'macosx', 'metallib', '-cikernel', '/a.air', '-o', '/a.metallib']);
+	expect(linkArgs({ airs: ['/a.air', '/b.air'], out: '/a.metallib' })).toEqual(['-sdk', 'macosx', 'metallib', '/a.air', '/b.air', '-o', '/a.metallib']);
 });
 
 test('compile reports the first error, and a missing Metal toolchain says how to get it', async () => {
@@ -66,5 +66,25 @@ test('compile reports the first error, and a missing Metal toolchain says how to
 	const missing = await compile({ file: '/w/a.metal', scratch: '/t', run: async () => ({ code: 72, stdout: '', stderr: 'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\n' }) });
 	expect(missing.hint).toContain('downloadComponent MetalToolchain');
 	const ok = await compile({ file: '/w/a.metal', scratch: '/t', coreImage: true, name: 'n', run: async () => ({ code: 0, stdout: '', stderr: '' }) });
-	expect(ok).toEqual({ ok: true, library: '/t/n-ci.metallib', diagnostics: [] });
+	expect(ok).toEqual({ ok: true, library: '/t/n-ci.metallib', diagnostics: [], linkedWith: [] });
+});
+
+test('an undefined symbol at link time links the companion files that compile, then names the fix if it still fails', async () => {
+	const calls: string[][] = [];
+	let linkAttempts = 0;
+	const run = async (file: string, args: string[]) => {
+		calls.push(args);
+		if (args.includes('metallib')) {
+			linkAttempts++;
+			return args.includes('/t/n-0.air') ? { code: 0, stdout: '', stderr: '' } : { code: 1, stdout: '', stderr: 'LLVM ERROR: Undefined symbol: _Z6rotateDv2_ff\n' };
+		}
+		return { code: args.includes('/w/common/Broken.metal') ? 1 : 0, stdout: '', stderr: '' };
+	};
+	const linked = await compile({ file: '/w/a.metal', scratch: '/t', run, name: 'n', companions: async () => ['/w/common/Rotate.metal', '/w/common/Broken.metal'] });
+	expect(linked).toMatchObject({ ok: true, library: '/t/n.metallib', linkedWith: ['/w/common/Rotate.metal'] });
+	expect(linkAttempts).toBe(2);
+	expect(calls.at(-1)).toEqual(['-sdk', 'macosx', 'metallib', '/t/n.air', '/t/n-0.air', '-o', '/t/n.metallib']);
+	const alone = await compile({ file: '/w/a.metal', scratch: '/t', run, name: 'm', companions: async () => [] });
+	expect(alone).toMatchObject({ ok: false, message: 'metallib: Undefined symbol: _Z6rotateDv2_ff' });
+	expect(alone.hint).toContain('rscode.metalSandbox.includePaths');
 });

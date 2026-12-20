@@ -359,6 +359,7 @@
 			el('strong', { class: 'median', text: `median ${format(t.median, 3)} ms` }),
 			el('span', { text: ` · p90 ${format(t.p90, 3)} ms · min ${format(t.min, 3)} ms · ${t.count} runs · ${size}` }),
 		);
+		if (result.linkedWith?.length) timing.append(el('div', { class: 'linked', text: `Linked with ${result.linkedWith.join(', ')}` }));
 	}
 
 	window.addEventListener('message', event => {
