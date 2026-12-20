@@ -506,7 +506,7 @@ fn position_value(lines: &[String], position: Position) -> Value {
     json!({ "lineNumber": position.line + 1, "column": utf16_column(&lines[position.line], position.column) + 1 })
 }
 
-fn range_value(lines: &[String], start: Position, end: Position) -> Value {
+pub(super) fn range_value(lines: &[String], start: Position, end: Position) -> Value {
     json!({
         "startLineNumber": start.line + 1,
         "startColumn": utf16_column(&lines[start.line], start.column) + 1,

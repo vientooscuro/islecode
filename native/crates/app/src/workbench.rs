@@ -31,6 +31,8 @@ pub mod custom_editors;
 mod call_stack_menu;
 mod variable_menu;
 mod debug_commands;
+mod agent_chat;
+mod agent_runtime;
 mod debug_console;
 mod debug_memory;
 mod problems_quick_fix;
@@ -692,6 +694,7 @@ pub struct Workbench {
     banner: banner::Banner,
     pub debug: debug_service::DebugService,
     debug_view: debug_view::DebugView,
+    agent_chat: Box<agent_chat::AgentChat>,
     debug_console: debug_console::DebugConsole,
     problems: problems_view::ProblemsView,
     problems_quick_fixes: problems_quick_fix::ProblemsQuickFixes,
@@ -1122,6 +1125,7 @@ impl Workbench {
             text_file_editor_tracker: Default::default(),
             debug: Default::default(),
             debug_view: debug_view::DebugView::new(cx),
+            agent_chat: Box::new(agent_chat::AgentChat::new(cx)),
             debug_console: debug_console::DebugConsole::new(cx),
             problems: problems_view::ProblemsView::new(cx),
             problems_quick_fixes: Default::default(),
@@ -1255,6 +1259,7 @@ impl Workbench {
         workbench.register_problems_panel_view();
         workbench.register_output_panel_view();
         workbench.register_debug_console_panel_view();
+        workbench.register_agent_chat();
         workbench.register_test_results_panel_view();
         workbench.register_terminal_panel_view();
         // mainThreadComments.ts registers the Comments container at order 10, after the others.
