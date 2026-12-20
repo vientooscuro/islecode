@@ -1,0 +1,18 @@
+html, body { height: 100%; }
+body { margin: 0; color: var(--vscode-foreground); background: var(--vscode-editor-background); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+#app { display: flex; flex-direction: column; height: 100%; }
+button, select { font: inherit; color: var(--vscode-input-foreground); }
+select { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); border: 1px solid var(--vscode-dropdown-border, transparent); padding: 2px 4px; border-radius: 2px; max-width: 220px; }
+button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 1px solid var(--vscode-button-border, transparent); padding: 2px 8px; border-radius: 2px; cursor: pointer; }
+button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+select:focus-visible, button:focus-visible, #stage:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+#bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-widget-border, transparent)); }
+#status { color: var(--vscode-descriptionForeground); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#error { margin: 8px; padding: 8px 10px; border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground)); background: var(--vscode-inputValidation-errorBackground, transparent); }
+#error[hidden], #stage[hidden] { display: none; }
+#error button.link { background: transparent; color: var(--vscode-textLink-foreground); border: 0; padding: 0; text-decoration: underline; }
+#scroller { flex: 1 1 auto; overflow: auto; display: flex; padding: 12px; }
+#stage { margin: auto; position: relative; line-height: 0; touch-action: none; user-select: none; box-shadow: 0 0 0 1px var(--vscode-widget-border, rgba(128,128,128,.4)), 0 4px 16px rgba(0,0,0,.25); border-radius: 2px; }
+#frame { display: block; max-width: 100%; max-height: calc(100vh - 90px); height: auto; width: auto; image-rendering: auto; }
+#frame.stale { opacity: .45; }
+.empty { margin: auto; color: var(--vscode-descriptionForeground); }
