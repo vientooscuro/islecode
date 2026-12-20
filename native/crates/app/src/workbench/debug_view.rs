@@ -1474,6 +1474,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn lldb_variable_rows_follow_the_pane_across_resize_and_scroll(cx: &mut TestAppContext) {
+        use super::super::islands::tests::{Folder, window};
+        use super::super::layout::Part;
+        let folder = Folder::new("lldb-locals-viewport");
+        let (workbench, cx) = window(&folder, "islands", cx);
+        open_xcode_locals(&workbench, cx);
+        let handle = workbench.update(cx, |wb, cx| {
+            wb.part_grid.grid.as_mut().unwrap().resize(Part::Panel, 226.);
+            let entries = (0..2000).map(|n| Variable {
+                name: format!("v{n}"), value: n.to_string(), ..Default::default()
+            }).collect();
+            wb.debug.children.insert(("s".into(), 4), entries);
+            wb.index_variables();
+            cx.notify();
+            wb.scrollable_handle(VARIABLES_VIEW)
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                drop(window.draw(cx));
+            });
+        };
+        settle(cx);
+        assert!(cx.debug_bounds("scope/Locals/v0").is_some());
+        assert!(cx.debug_bounds("scope/Locals/v15").is_none());
+        let first_height = handle.bounds().size.height;
+        workbench.update(cx, |wb, cx| {
+            wb.part_grid.grid.as_mut().unwrap().resize(Part::Panel, 582.);
+            cx.notify();
+        });
+        settle(cx);
+        let height = handle.bounds().size.height;
+        assert!(height > first_height + px(6. * ROW_HEIGHT));
+        let row = cx.debug_bounds("scope/Locals/v15").unwrap();
+        assert!(row.bottom() <= handle.bounds().bottom());
+        workbench.update(cx, |_, cx| {
+            handle.set_offset(gpui::point(px(0.), -handle.max_offset().y));
+            cx.notify();
+        });
+        settle(cx);
+        let last = cx.debug_bounds("scope/Locals/v1999").unwrap();
+        assert!((last.bottom() - handle.bounds().bottom()).abs() < px(1.));
+        assert!(cx.debug_bounds("scope/Locals/v15").is_none());
+    }
+
+    #[gpui::test]
     fn xcode_variables_filter_discards_hidden_keyboard_targets_only(cx: &mut TestAppContext) {
         use super::super::islands::tests::{Folder, click, run, window};
         let folder = Folder::new("lldb-filter-focus");

@@ -248,7 +248,16 @@ impl Viewport {
         if view == WATCH_VIEW && style.is_none() {
             return Self::unbounded();
         }
-        let range = workbench.list_view_range(view, window);
+        let mut range = workbench.list_view_range(view, window);
+        if style.is_some() {
+            // An LLDB pane can occupy a small fraction of the window. Keep five rows past
+            // the measured bottom. The scrollbar requests a redraw when its bounds change.
+            let handle = workbench.scrollable_handle(view);
+            let height = f32::from(handle.bounds().size.height);
+            if height > 0. {
+                range.end = range.end.min(-f32::from(handle.offset().y) + height + 5. * ROW_HEIGHT);
+            }
+        }
         Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
