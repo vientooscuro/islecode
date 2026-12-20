@@ -211,9 +211,15 @@ test('the hierarchy panel gets only bounded PNGs copied from regular files', asy
 		large.writeUInt32BE(50000, 16);
 		writeFileSync(join(raw, '2.png'), large);
 		writeFileSync(join(raw, '3.png'), 'not a PNG');
-		const model = readHierarchy({ windows: [0, 1, 2, 3, 4].map(id => ({ image: id + '.png' })) });
-		await copyImages(model, raw, clean);
-		expect(model.nodes.map((node: any) => node.image)).toEqual(['0.png', undefined, undefined, undefined, undefined]);
+		const model = readHierarchy({ windows: [0, 1, 2, 3, 4, 0, 3].map(id => ({ image: id + '.png' })) });
+		// A later node refers to a rejected name the process has since replaced.
+		function* stream() {
+			yield* model.nodes.slice(0, 5);
+			writeFileSync(join(raw, '3.png'), png);
+			yield* model.nodes.slice(5);
+		}
+		await copyImages({ nodes: stream() }, raw, clean);
+		expect(model.nodes.map((node: any) => node.image)).toEqual(['0.png', undefined, undefined, undefined, undefined, '0.png', undefined]);
 		writeFileSync(join(raw, '0.png'), 'replaced');
 		expect(readFileSync(join(clean, '0.png'))).toEqual(png);
 	} finally {

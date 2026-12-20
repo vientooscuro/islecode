@@ -42,21 +42,24 @@ async function copyImages(model, raw, destination) {
 	const { validImage } = require('./protocol');
 	let bytes = 64 * 1024 * 1024;
 	let pixels = 32_000_000;
-	const copied = new Set();
+	const checked = new Map();
 	for (const node of model.nodes) {
 		const name = node.image;
-		if (!name || copied.has(name)) continue;
-		node.image = undefined;
-		if (!/^\d{1,9}\.png$/.test(name) || !bytes || !pixels || copied.size >= 1500) continue;
+		if (!name) continue;
+		node.image = checked.get(name);
+		if (checked.has(name) || !/^\d{1,9}\.png$/.test(name) || !bytes || !pixels || checked.size >= 1500) continue;
+		// A rejected file also consumes the I/O budget and must not be read again for another node.
+		checked.set(name, undefined);
 		const data = await readBytes(path.join(raw, name), Math.min(bytes, 16 * 1024 * 1024)).catch(() => undefined);
-		if (!data || !validImage(data, true)) continue;
+		if (!data) continue;
+		bytes -= data.length;
+		if (!validImage(data, true)) continue;
 		const count = data.readUInt32BE(16) * data.readUInt32BE(20);
 		if (count > pixels) continue;
 		await fs.promises.writeFile(path.join(destination, name), data, { flag: 'wx', mode: 0o600 });
 		node.image = name;
-		copied.add(name);
+		checked.set(name, name);
 		pixels -= count;
-		bytes -= data.length;
 	}
 }
 
