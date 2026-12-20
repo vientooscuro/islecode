@@ -1025,6 +1025,125 @@ mod tests {
         (requests, starts)
     }
 
+    fn simulator_attach(pid: i64) -> Value {
+        json!({ "type": "lldb-dap", "request": "attach", "name": "Debug App", "program": "/App.app/App", "pid": pid })
+    }
+
+    /// Drive the actual restart command through the extension host and both adapters.
+    fn restart_simulator(cx: &mut TestAppContext, supports_restart: bool, edited: bool, provider: Option<Value>) -> Vec<String> {
+        let (workbench, host, cx) = workbench_with_host(cx);
+        let folder = exthost::scan::file_uri(Path::new("/project"));
+        let original = json!({ "type": "rscode-xcode", "request": "launch", "name": "Simulator", "scheme": "App" });
+        let mut expected = original.clone();
+        let options = json!({ "suppressSaveBeforeStart": true, "suppressDebugView": true, "parentSessionID": "parent" });
+        workbench.update_in(cx, |workbench, window, cx| {
+            if edited {
+                expected["scheme"] = json!("Updated");
+                let mut settings = workbench.settings.lock().unwrap();
+                settings.configuration.has_workspace = true;
+                settings.configuration.workspace.set_value("launch", json!({ "configurations": [expected] }));
+                settings.configuration.layers_changed();
+            }
+            let mut session = crate::debug::session::Session::new("a".into(), 7, simulator_attach(123), original, Some(folder.clone()), options.clone());
+            session.initialized = true;
+            session.capabilities = json!({ "supportsRestartRequest": supports_restart, "supportsTerminateRequest": true });
+            workbench.debug.sessions.push(session);
+            workbench.debug.focus.session = Some("a".into());
+            workbench.debug.adapter_types.push("lldb-dap".into());
+            if provider.is_some() {
+                workbench.debug.providers.push(crate::workbench::debug_service::ConfigurationProvider {
+                    debug_type: "rscode-xcode".into(), handle: 42, trigger_kind: 1, has_provide: false, has_resolve: true, has_resolve2: false,
+                });
+            }
+            drop(workbench.execute_command("workbench.action.debug.restart", Vec::new(), window, cx));
+        });
+        let mut traffic = Vec::new();
+        for _ in 0..20 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                let args = message.args;
+                let result = match message.method {
+                    "$sendDAMessage" => {
+                        let request = &args[1];
+                        let command = request["command"].as_str().unwrap();
+                        traffic.push(command.to_owned());
+                        match command {
+                            "disconnect" => {
+                                assert_eq!(args[0], 7);
+                                assert_eq!(request["arguments"], json!({ "restart": true, "terminateDebuggee": true }));
+                            }
+                            "attach" => {
+                                assert_ne!(args[0], 7);
+                                assert_eq!(request["arguments"]["pid"], 456);
+                                assert_eq!(request["arguments"]["__sessionId"], "a");
+                            }
+                            _ => {}
+                        }
+                        let response = json!({ "type": "response", "request_seq": request["seq"], "command": command, "success": true, "body": {} });
+                        let accept = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![args[0].clone(), response] };
+                        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept, window, cx)));
+                        Value::Null
+                    }
+                    "$stopDASession" | "$acceptDebugSessionTerminated" | "$acceptDebugSessionStarted" => {
+                        traffic.push(message.method.to_owned());
+                        Value::Null
+                    }
+                    "$resolveDebugConfiguration" => {
+                        traffic.push("resolve".into());
+                        assert_eq!(args, [json!(42), folder.clone(), expected.clone()]);
+                        provider.clone().unwrap()
+                    }
+                    "$substituteVariables" => args[1].clone(),
+                    "$startDASession" => {
+                        traffic.push("start".into());
+                        assert_ne!(args[0], 7);
+                        assert_eq!(args[1]["configuration"]["pid"], 456);
+                        assert_eq!(args[1]["parent"], "parent");
+                        assert_eq!(args[1]["folderUri"], folder);
+                        json!(true)
+                    }
+                    _ => Value::Null,
+                };
+                if let Some(reply) = message.reply {
+                    let _ = reply.send(Ok(result));
+                }
+            }
+        }
+        workbench.update(cx, |workbench, _| {
+            if let Some(session) = workbench.debug.session("a") {
+                assert_eq!(session.options, options);
+                assert_eq!(session.unresolved_configuration, expected);
+                assert_eq!(workbench.debug.focus.session.as_deref(), Some("a"));
+                assert!(workbench.debug.inactive_sessions.is_empty());
+            } else {
+                assert!(workbench.debug.focus.session.is_none());
+            }
+        });
+        traffic
+    }
+
+    #[gpui::test]
+    fn simulator_restart_resolves_the_original_launch_after_stopping_even_if_restart_is_supported(cx: &mut TestAppContext) {
+        for (supports, edited) in [(true, false), (false, true)] {
+            assert_eq!(restart_simulator(cx, supports, edited, Some(simulator_attach(456))), [
+                "disconnect", "$stopDASession", "$acceptDebugSessionTerminated", "resolve", "start", "initialize", "attach", "$acceptDebugSessionStarted",
+            ]);
+        }
+    }
+
+    #[gpui::test]
+    fn simulator_restart_does_not_start_without_a_fresh_provider_attach(cx: &mut TestAppContext) {
+        for provider in [Some(Value::Null), Some(simulator_attach(123)), None] {
+            let mut expected = vec!["disconnect", "$stopDASession", "$acceptDebugSessionTerminated"];
+            if provider.is_some() {
+                expected.push("resolve");
+            }
+            assert_eq!(restart_simulator(cx, false, false, provider), expected);
+        }
+    }
+
     #[gpui::test]
     fn an_adapter_restart_relaunches_the_same_session_and_keeps_its_console(cx: &mut TestAppContext) {
         let (workbench, receiver, cx) = workbench_with_host(cx);
