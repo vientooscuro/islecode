@@ -90,7 +90,7 @@ impl Palette {
 #[derive(Default)]
 pub(super) struct Cache {
     colors: Option<(Palette, Palette)>,
-    lines: HashMap<(usize, Source), (SharedString, InputColors)>,
+    lines: HashMap<(u64, Source), (SharedString, InputColors)>,
 }
 
 pub(super) struct View<'a> {
@@ -104,17 +104,17 @@ pub(super) struct View<'a> {
 }
 
 impl View<'_> {
-    fn colors(&self, index: usize, source: Source, text: &str) -> InputColors {
+    fn colors(&self, id: u64, source: Source, text: &str) -> InputColors {
         let mut cache = self.cache.borrow_mut();
         let text = &text[..text.floor_char_boundary(syntax::MAX_BYTES)];
-        if let Some((previous, colors)) = cache.lines.get(&(index, source))
+        if let Some((previous, colors)) = cache.lines.get(&(id, source))
             && previous.as_ref() == text
         {
             return colors.clone();
         }
-        let palette = if index == usize::MAX { self.input } else { self.panel };
+        let palette = if id == 0 { self.input } else { self.panel };
         let colors: InputColors = Rc::new(syntax::tokens(text, source).into_iter().map(|(range, kind)| (range, palette.color(kind))).collect());
-        cache.lines.insert((index, source), (text.to_owned().into(), colors.clone()));
+        cache.lines.insert((id, source), (text.to_owned().into(), colors.clone()));
         colors
     }
 }
@@ -266,7 +266,7 @@ impl Workbench {
             .child(div().flex_none().w(px(PROMPT_WIDTH)).pl(px(9.)).font_weight(FontWeight::SEMIBOLD)
                 .text_color(if view.editable { view.input.command } else { view.input.comment }).child("(lldb)"));
         let field = if view.editable {
-            let colors = view.colors(usize::MAX, Source::Input, &self.debug_console.input.value);
+            let colors = view.colors(0, Source::Input, &self.debug_console.input.value);
             let look = InputLook { password: false, placeholder: Some("Command or expression".into()), focused };
             field.child(div().flex_1().min_w_0().h(px(19.)).flex().child(self.colored_input_text(InputId::DebugConsole, look, Some(colors), cx)))
                 .children(self.repl_suggest_widget(PROMPT_WIDTH, 28., window, cx))
@@ -286,7 +286,7 @@ impl Workbench {
         ansi: Vec<(Range<usize>, HighlightStyle)>,
     ) -> StyledText {
         let mut styles = if view.visible.contains(&row) || index >= view.tail {
-            let colors = view.colors(index, source, text);
+            let colors = view.colors(self.debug.repl[index].id(), source, text);
             let syntax = colors.iter().filter_map(|(range, color)| {
                 // Do not let a token override the foreground explicitly chosen by the debuggee.
                 let first = ansi.partition_point(|(run, _)| run.end <= range.start);

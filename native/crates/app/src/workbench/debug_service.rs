@@ -849,7 +849,7 @@ impl Workbench {
         if body["variablesReference"].as_i64().is_some_and(|reference| reference > 0) {
             let mut variable = Variable::from_dap(body);
             variable.value = body["output"].as_str().unwrap_or_default().trim_end().to_owned();
-            self.debug.repl.push(ReplElement::Variable { session_id: session_id.to_owned(), variable, severity });
+            self.debug.repl.push(ReplElement::Variable { id: crate::debug::session::next_repl_id(), session_id: session_id.to_owned(), variable, severity });
             cx.notify();
             return;
         }

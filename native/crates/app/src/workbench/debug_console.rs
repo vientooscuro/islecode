@@ -2,7 +2,7 @@
 //! and the input that evaluates an expression in the focused frame.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, StyledText, Task, Window, div, prelude::*, px};
@@ -14,7 +14,7 @@ use super::debug_console_find::{FIND_PADDING, repl_output_label};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::debug::ansi::AnsiColor;
-use crate::debug::session::{ReplElement, Severity, Variable};
+use crate::debug::session::{ReplElement, Severity, Variable, next_repl_id};
 use super::panel::PanelView;
 use super::text_selection::TextSurface;
 use super::view_filter::ViewFilter;
@@ -44,8 +44,6 @@ pub struct DebugConsole {
     history: HistoryNavigator,
     /// Never write an unsent LLDB draft into workspace history.
     lldb_draft: Option<Box<InputBox>>,
-    /// Clearing the console can reuse a row number while the previous evaluation is still pending.
-    evaluations: HashMap<usize, Rc<()>>,
     pub filter: InputBox,
     pub filter_view: InputView,
     pub filter_focus: FocusHandle,
@@ -77,7 +75,6 @@ impl DebugConsole {
             input_view: InputView::default(),
             history: HistoryNavigator::new(Vec::new(), 100),
             lldb_draft: None,
-            evaluations: HashMap::new(),
             filter: InputBox::default(),
             filter_view: InputView::default(),
             filter_focus: cx.focus_handle(),
@@ -508,10 +505,8 @@ impl Workbench {
             self.scrollable_handle("repl-tree").scroll_to_bottom();
         }
         let index = self.debug.repl.len();
-        let ticket = Rc::new(());
-        self.debug_console.evaluations.retain(|_, request| Rc::strong_count(request) > 1);
-        self.debug_console.evaluations.insert(index, ticket.clone());
-        self.debug.repl.push(ReplElement::Evaluation { session_id: session_id.clone(), input: expression.clone(), result: None });
+        let id = next_repl_id();
+        self.debug.repl.push(ReplElement::Evaluation { id, session_id: session_id.clone(), input: expression.clone(), result: None });
         cx.notify();
         let revision = self.debug_view.variables.revision;
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": self.debug.focus.frame, "context": "repl" }));
@@ -526,17 +521,10 @@ impl Workbench {
                 super::debug_service::evaluate_lazy(&this, cx, &session_id, &mut result).await;
             }
             let _ = this.update_in(cx, |workbench, window, cx| {
-                let pending = &mut workbench.debug_console.evaluations;
-                if !pending.get(&index).is_some_and(|request| Rc::ptr_eq(request, &ticket)) {
-                    return;
-                }
-                pending.remove(&index);
-                if let Some(ReplElement::Evaluation { session_id: owner, input, result: slot }) = workbench.debug.repl.get_mut(index)
-                    && *owner == session_id && *input == expression && slot.is_none()
-                {
-                    *slot = Some(result);
-                    cx.notify();
-                }
+                let Some(index) = workbench.repl_row_index(index, id) else { return };
+                let Some(ReplElement::Evaluation { result: slot, .. }) = workbench.debug.repl.get_mut(index) else { return };
+                *slot = Some(result);
+                cx.notify();
                 // An intervening invalidated event already refreshed this frame.
                 if revision == workbench.debug_view.variables.revision && workbench.debug.focus.session.as_deref() == Some(&session_id) {
                     workbench.invalidate_debug_variables(window, cx);
@@ -681,7 +669,7 @@ impl Workbench {
                     let (path, line) = (std::path::PathBuf::from(path), *line as usize);
                     row = row.child(
                         div()
-                            .id(("repl-source", index))
+                            .id(("repl-source", element.id()))
                             .flex_none()
                             .ml(px(8.))
                             .text_color(self.color("debugConsole.sourceForeground"))
@@ -728,12 +716,19 @@ impl Workbench {
         }
     }
 
-    /// A tree row whose context menu is `MenuId.DebugConsoleContext`, its commands given the element's index and whether
-    /// the row is an evaluation's result, as `getActionsContext` gives them the element.
+    /// The index is a fast path only. Another session may have been cleared while the menu or a request was open.
+    fn repl_row_index(&self, hint: usize, id: u64) -> Option<usize> {
+        if self.debug.repl.get(hint).is_some_and(|row| row.id() == id) {
+            return Some(hint);
+        }
+        self.debug.repl.iter().position(|row| row.id() == id)
+    }
+
     fn repl_menu_row(&self, index: usize, result: bool, cx: &mut Context<Self>) -> Div {
+        let id = self.debug.repl[index].id();
         div().on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
             let context = workbench.key_context(window);
-            workbench.show_context_menu(crate::menus::MenuId::DebugConsoleContext, &context, Bounds::new(event.position, Default::default()), vec![json!(index), json!(result)], window, cx);
+            workbench.show_context_menu(crate::menus::MenuId::DebugConsoleContext, &context, Bounds::new(event.position, Default::default()), vec![json!(index), json!(result), json!(id)], window, cx);
         }))
     }
 
@@ -775,18 +770,27 @@ impl Workbench {
     /// repl.ts `debug.replCopy`: the selected text, else the row's; an evaluation's result is evaluated again with
     /// the `clipboard` context when the adapter `supportsClipboardContext` (`tryEvaluateAndCopy`).
     fn copy_repl_row(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut index = args.first().and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok());
+        if let Some(id) = args.get(2).and_then(Value::as_u64) {
+            let Some(current) = index.and_then(|index| self.repl_row_index(index, id)) else { return };
+            if self.shown_repl_session().as_deref() != Some(self.repl_owner(repl_element_session(&self.debug.repl[current]))) {
+                return;
+            }
+            index = Some(current);
+        }
         let selected = self.text_selection.to_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
             return;
         }
-        let (Some(index), result) = (args.first().and_then(Value::as_u64), args.get(1) == Some(&json!(true))) else { return };
-        let Some((text, expression)) = self.repl_row_text(index as usize, result) else { return };
+        let Some(index) = index else { return };
+        let result = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+        let Some((text, expression)) = self.repl_row_text(index, result) else { return };
         let text = strip_ansi(&text);
         let expression = expression.map(str::to_owned);
         let session_id = self.debug.focus.session.clone();
         let supported = self.repl_matches_focus() && self.debug.focused_session().is_some_and(|session| {
-            session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index as usize).is_some_and(|row| repl_element_session(row) == session.id)
+            session.capabilities["supportsClipboardContext"] == true && self.debug.repl.get(index).is_some_and(|row| repl_element_session(row) == session.id)
         });
         let (Some(expression), Some(session_id), Some(frame), true) = (expression, session_id, self.debug.focus.frame, supported) else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
@@ -905,7 +909,7 @@ mod tests {
     }
 
     fn output(session_id: &str, value: &str) -> ReplElement {
-        ReplElement::Output { session_id: session_id.into(), value: value.into(), severity: Severity::Info, source: None, count: 1 }
+        ReplElement::Output { id: next_repl_id(), session_id: session_id.into(), value: value.into(), severity: Severity::Info, source: None, count: 1 }
     }
 
     fn session(id: &str, parent: Option<&str>, repl: &str) -> crate::debug::session::Session {
@@ -918,7 +922,7 @@ mod tests {
     fn the_filter_keeps_include_matches_drops_exclude_matches_and_always_shows_evaluations(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         workbench.update(cx, |workbench, _| {
-            let elements = [output("s", "server started"), output("s", "request failed"), output("s", "!literal bang"), ReplElement::Evaluation { session_id: "s".into(), input: "1+1".into(), result: None }];
+            let elements = [output("s", "server started"), output("s", "request failed"), output("s", "!literal bang"), ReplElement::Evaluation { id: next_repl_id(), session_id: "s".into(), input: "1+1".into(), result: None }];
             let shown = |workbench: &mut Workbench, query: &str| {
                 workbench.debug_console.filter_query = query.into();
                 elements.iter().map(|element| workbench.repl_element_visible(element)).collect::<Vec<_>>()
@@ -935,7 +939,7 @@ mod tests {
     fn the_find_widget_filters_the_console_and_says_when_nothing_matches(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.debug.repl = vec![output("s", "server started"), output("s", "request failed"), ReplElement::Evaluation { session_id: "s".into(), input: "failures".into(), result: None }];
+            workbench.debug.repl = vec![output("s", "server started"), output("s", "request failed"), ReplElement::Evaluation { id: next_repl_id(), session_id: "s".into(), input: "failures".into(), result: None }];
             workbench.debug_console.selected_session = Some("s".into());
             workbench.open_debug_console(true, window, cx);
             drop(workbench.execute_command("repl.action.find", Vec::new(), window, cx));
@@ -1186,6 +1190,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn repl_rows_keep_identical_evaluations_when_another_console_is_cleared(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.debug.repl.push(output("other", "finished"));
+            wb.evaluate_in_repl("po count".into(), window, cx);
+            wb.evaluate_in_repl("po count".into(), window, cx);
+            wb.remove_repl_expressions("other");
+        });
+        let requests = adapter_traffic(&receiver).0;
+        assert_eq!(requests.len(), 2);
+        for (request, value) in requests.iter().zip(["one", "two"]) {
+            workbench.update(cx, |wb, _| {
+                wb.debug.sessions[0].accept_response(&json!({
+                    "type": "response", "request_seq": request["seq"], "success": true,
+                    "command": "evaluate", "body": { "result": value }
+                }));
+            });
+            cx.run_until_parked();
+        }
+        workbench.update(cx, |wb, _| assert_eq!(wb.repl_visible_content(), "po count\none\npo count\ntwo\n"));
+    }
+
+    #[gpui::test]
+    fn repl_menu_tracks_the_clicked_row_after_compaction_and_ignores_a_different_console(cx: &mut TestAppContext) {
+        let (workbench, _, cx) = lldb_workbench(cx);
+        workbench.update(cx, |wb, cx| {
+            wb.debug.repl = vec![output("other", "old"), output("a", "target"), output("a", "unrelated")];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("repl-element-1").expect("drawn");
+        cx.simulate_mouse_down(first.center(), MouseButton::Right, gpui::Modifiers::none());
+        workbench.update_in(cx, |wb, window, cx| {
+            let args = wb.context_menu.as_ref().unwrap().args.clone();
+            wb.remove_repl_expressions("other");
+            wb.copy_repl_row(args.clone(), window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("target"));
+            wb.select_repl("ended", window, cx);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+            wb.copy_repl_row(args, window, cx);
+            assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("untouched"));
+        });
+    }
+
+    #[gpui::test]
     fn lldb_follow_stops_while_reading_scrollback_and_keeps_typed_input_shaped(cx: &mut TestAppContext) {
         let (workbench, _, cx) = lldb_workbench(cx);
         let scroll = workbench.update(cx, |wb, cx| {
@@ -1221,7 +1270,7 @@ mod tests {
             wb.debug.repl = vec![
                 output("a", "first\n"),
                 ReplElement::Evaluation {
-                    session_id: "a".into(),
+                    id: next_repl_id(), session_id: "a".into(),
                     input: "po café".into(),
                     result: Some(Variable { value: "\u{1b}[31m42\u{1b}[0m\r\n".into(), ..Default::default() }),
                 },
@@ -1421,7 +1470,7 @@ mod tests {
     fn a_drag_selects_the_consoles_text_and_copy_copies_it(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.debug.repl = vec![output("s", "first line\n"), ReplElement::Evaluation { session_id: "s".into(), input: "1 + 1".into(), result: Some(Variable { value: "2".into(), ..Default::default() }) }];
+            workbench.debug.repl = vec![output("s", "first line\n"), ReplElement::Evaluation { id: next_repl_id(), session_id: "s".into(), input: "1 + 1".into(), result: Some(Variable { value: "2".into(), ..Default::default() }) }];
             workbench.debug_console.selected_session = Some("s".into());
             workbench.open_debug_console(true, window, cx);
         });
@@ -1452,7 +1501,7 @@ mod tests {
     fn the_context_menu_copies_the_row_or_every_shown_row(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         workbench.update_in(cx, |workbench, window, cx| {
-            let repeated = ReplElement::Output { session_id: "s".into(), value: "again".into(), severity: Severity::Info, source: None, count: 2 };
+            let repeated = ReplElement::Output { id: next_repl_id(), session_id: "s".into(), value: "again".into(), severity: Severity::Info, source: None, count: 2 };
             workbench.debug.repl = vec![output("s", "\u{1b}[31mred\u{1b}[0m  \n"), output("other", "hidden"), repeated];
             workbench.debug_console.selected_session = Some("s".into());
             workbench.open_debug_console(true, window, cx);
@@ -1484,7 +1533,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.debug.sessions = vec![running(json!({ "supportsClipboardContext": true }))];
             workbench.debug.focus = super::super::debug_service::DebugFocus { session: Some("a".into()), thread: Some(1), frame: Some(3) };
-            workbench.debug.repl = vec![ReplElement::Evaluation { session_id: "a".into(), input: "user".into(), result: Some(Variable { value: "{…}".into(), ..Default::default() }) }];
+            workbench.debug.repl = vec![ReplElement::Evaluation { id: next_repl_id(), session_id: "a".into(), input: "user".into(), result: Some(Variable { value: "{…}".into(), ..Default::default() }) }];
             drop(workbench.execute_command("debug.replCopy", vec![json!(0), json!(true)], window, cx));
         });
         cx.run_until_parked();
