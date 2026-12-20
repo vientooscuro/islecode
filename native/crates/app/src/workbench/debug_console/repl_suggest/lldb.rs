@@ -1,0 +1,134 @@
+//! LLDB completes the current command word and often omits its replacement range. Its
+//! "label -- help" is for display only. Member completion follows DAP handles separately.
+
+use std::ops::Range;
+
+use super::{ReplItem, is_word_char};
+use super::super::lldb::INSERTIONS;
+use crate::input_box::InputBox;
+use crate::suggest::memory::kind_from_string;
+
+pub(super) struct Query {
+    pub word: Range<usize>,
+    pub prefix: String,
+    /// Command words before this word, e.g. "frame " for "frame v".
+    command: Option<String>,
+    /// None for commands, empty for frame locals, otherwise the receiver's path from the frame.
+    pub receiver: Option<Vec<String>>,
+    pub space_after: bool,
+}
+
+impl Query {
+    pub fn new(input: &InputBox, escape: &str) -> Self {
+        let cursor = input.selected_range().start;
+        let at = input.value.char_indices().nth(cursor).map_or(input.value.len(), |(at, _)| at);
+        let line = input.value[..at].rsplit('\n').next().unwrap_or_default().trim_start();
+        let line = line.strip_prefix(escape).unwrap_or(line).trim_start();
+        let mut before = line.trim_end_matches(is_word_char);
+        let expression = matches!(before.split_whitespace().next(), Some(
+            "p" | "po" | "e" | "expr" | "expression" | "v" | "print" | "parray" | "poarray" | "dwim-print"
+        )) || matches!(before.split_whitespace().nth(1), Some("var" | "variable"));
+        if !expression && before.ends_with('-') {
+            before = line.trim_end_matches(|ch| is_word_char(ch) || ch == '-');
+        }
+        let prefix = &line[before.len()..];
+        let head = before.trim_end();
+        let command = if !expression && (before.is_empty() || before.ends_with(char::is_whitespace)) {
+            let head = head.strip_prefix("help ").unwrap_or(head);
+            match head {
+                "" | "help" => Some(String::new()),
+                "fr" | "f" => Some("frame ".into()),
+                "reg" => Some("register ".into()),
+                "br" => Some("breakpoint ".into()),
+                "t" => Some("thread ".into()),
+                _ => Some(format!("{head} ")),
+            }
+        } else {
+            None
+        };
+        let receiver = if before.ends_with('.') || before.ends_with("->") {
+            receiver_path(before)
+        } else if expression || before.is_empty() || command.is_none() {
+            Some(Vec::new())
+        } else {
+            None
+        };
+        Self {
+            word: cursor - prefix.chars().count()..cursor,
+            prefix: prefix.into(),
+            command,
+            receiver,
+            space_after: input.value[at..].starts_with(char::is_whitespace),
+        }
+    }
+
+    pub fn commands(&self) -> Vec<ReplItem> {
+        let Some(head) = &self.command else { return Vec::new() };
+        INSERTIONS.iter().enumerate().filter_map(|(order, (command, description))| {
+            let text = command.strip_prefix(head)?;
+            let label = text.trim_end();
+            if label.is_empty() {
+                return None;
+            }
+            let mut item = ReplItem::new(label, "keyword", self.word.clone(), Some(description));
+            if !self.space_after {
+                item.insert_text = text.to_string();
+            }
+            item.sort_text = Some(format!("0-{order:02}"));
+            Some(item)
+        }).collect()
+    }
+
+    /// lldb-dap returns "variable -- Show variables ..." with text "variable" and no
+    /// start/length for "frame v". An explicit edit or a true suffix stays the adapter's.
+    pub fn adapt(&self, item: &mut ReplItem, has_range: bool, has_text: bool, has_kind: bool) {
+        if let Some((word, help)) = item.label.split_once(" -- ") {
+            if !has_text {
+                item.insert_text = word.to_owned();
+            }
+            item.description.get_or_insert_with(|| help.to_owned());
+            item.label.truncate(word.len());
+        }
+        if !has_range && (item.insert_text == item.label || item.insert_text.starts_with(&self.prefix)
+            || item.insert_text.to_lowercase().starts_with(&self.prefix.to_lowercase()))
+        {
+            item.range = self.word.clone();
+        }
+        if !has_kind {
+            item.kind = kind_from_string(if self.command.is_some() { "keyword" } else if self.is_member() { "field" } else { "variable" });
+        }
+        if self.space_after && item.insert_text.ends_with(' ') {
+            item.insert_text.truncate(item.insert_text.trim_end().len());
+        }
+    }
+
+    fn is_member(&self) -> bool {
+        self.receiver.as_ref().is_some_and(|path| !path.is_empty())
+    }
+}
+
+/// Only identifiers and decimal subscripts can be matched to named children. Never follow a
+/// call, an arbitrary index expression or a malformed chain as if it were a frame variable.
+fn receiver_path(mut text: &str) -> Option<Vec<String>> {
+    let mut path = Vec::new();
+    while let Some(owner) = text.strip_suffix('.').or_else(|| text.strip_suffix("->")) {
+        text = owner.strip_suffix(['?', '!']).unwrap_or(owner);
+        while let Some(bracket) = text.strip_suffix(']') {
+            let (owner, index) = bracket.rsplit_once('[')?;
+            if path.len() >= 6 || index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            path.push(format!("[{index}]"));
+            text = owner.strip_suffix(['?', '!']).unwrap_or(owner);
+        }
+        let before = text.trim_end_matches(is_word_char);
+        let name = &text[before.len()..];
+        if path.len() >= 6 || name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
+            return None;
+        }
+        path.push(name.into());
+        text = before;
+    }
+    path.reverse();
+    Some(path)
+}
