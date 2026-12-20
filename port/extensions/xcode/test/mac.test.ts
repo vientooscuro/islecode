@@ -16,22 +16,29 @@ const settings = {
 const json = (...entries: any[]) => JSON.stringify(entries.map(buildSettings => ({ buildSettings })));
 
 test('discover only compatible native and Catalyst destinations without confusing Designed for iPad', () => {
-	const both = build.macDestinations(`
+	const both = build.schemeDestinations(`
  Available destinations for the "Demo" scheme:
   { platform:macOS, arch:arm64, id:ONE, name:My Mac }
   { platform:macOS, arch:x86_64, id:ONE, name:My Mac }
   { platform:macOS, arch:arm64, variant:Mac Catalyst, id:ONE, name:My Mac }
   { platform:macOS, variant:Mac Catalyst, name:Any Mac }
+  { platform:iOS, id:phone:placeholder, name:Any iOS Device }
+  { platform:iOS Simulator, id:sim:placeholder, name:Any iOS Simulator Device }
+  { platform:iOS Simulator, id:PHONE-SIM, name:iPhone }
+ Ineligible destinations for the "Demo" scheme:
+  { platform:iOS Simulator, id:INELIGIBLE, name:Older iPhone }
 	`);
-	expect(both).toEqual([mac, dest]);
-	expect(build.macDestinations(`
+	expect(both.macs).toEqual([mac, dest]);
+	expect([...both.simulators]).toEqual(['phone-sim']);
+	expect([...both.devices]).toEqual(['iOSDevice']);
+	expect(build.schemeDestinations(`
  Destinations compatible with the "Demo" scheme:
   { platform:macOS, arch:arm64, variant:Designed for [iPad,iPhone], id:ONE, name:My Mac }
   { platform:macOS, arch:arm64, variant:Mac Catalyst, id:ONE, name:My Mac }
  Ineligible destinations for the "Demo" scheme:
   { platform:macOS, arch:arm64, id:ONE, name:My Mac, error:macOS not available }
-	`)).toEqual([dest]);
-	expect(build.macDestinations('{ platform:iOS, name:My Mac }\n{ platform:macOS, name:Any Mac }')).toEqual([]);
+	`).macs).toEqual([dest]);
+	expect(build.schemeDestinations('{ platform:iOS, name:My Mac }\n{ platform:macOS, name:Any Mac }').macs).toEqual([]);
 });
 
 test('Catalyst and native macOS carry distinct build, test and launch destinations', () => {

@@ -23,17 +23,30 @@ function parseList(text) {
 
 // Xcode lists native, Catalyst, and Designed for iPad with the same host ID.
 // The latter cannot run the macOS executable expected by the desktop launcher.
-function macDestinations(text) {
-	const result = new Map();
+function schemeDestinations(text) {
+	const hosts = new Map();
+	const simulators = new Set();
+	const devices = new Set();
 	for (const line of text.split('\n')) {
 		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) break;
-		if (!/^\s*\{\s*platform:\s*macOS\s*,/.test(line) || !/,\s*id:\s*[^,}\s]+/.test(line) || /,\s*error:/.test(line)) continue;
+		const platform = /^\s*\{\s*platform:\s*([^,}]+)/.exec(line)?.[1].trim();
+		const id = /,\s*id:\s*([^,}\s]+)/.exec(line)?.[1];
+		if (!platform || !id || /,\s*error:/.test(line)) continue;
+		if (platform.endsWith(' Simulator')) {
+			if (!id.endsWith(':placeholder')) simulators.add(id.toLowerCase());
+			continue;
+		}
+		if (platform !== 'macOS') {
+			// Generic device placeholders still allow the picker to explain how to pair a phone.
+			devices.add((platform === 'xrOS' ? 'visionOS' : platform) + 'Device');
+			continue;
+		}
 		const variant = /,\s*variant:\s*([^,}]+)/.exec(line)?.[1].trim();
 		if (variant && variant !== 'Mac Catalyst') continue;
 		const type = variant ? 'macCatalyst' : 'macOS';
-		result.set(type, mac(type));
+		hosts.set(type, mac(type));
 	}
-	return [...result.values()];
+	return { macs: [...hosts.values()], simulators, devices };
 }
 
 function macProduct(text, selection) {
@@ -106,4 +119,4 @@ function firstError(lines) {
 	return errors.find(line => !LOCKED.test(line)) ?? errors[0];
 }
 
-module.exports = { containerArgs, parseList, macDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };
+module.exports = { containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };

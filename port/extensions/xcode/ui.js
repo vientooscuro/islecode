@@ -71,12 +71,12 @@ async function listContainer(env, signal) {
 	return xcodebuild.parseList(result.stdout);
 }
 
-async function compatibleMacs(env, scheme, signal) {
-	if (!scheme || !env.container) return [];
+async function compatibleDestinations(env, scheme, signal) {
+	if (!scheme || !env.container) return;
 	const args = [...xcodebuild.containerArgs(env.container), '-scheme', scheme, '-showdestinations'];
 	const result = await exec.capture(tool('xcodebuild'), args, { cwd: env.root, signal });
 	signal?.throwIfAborted();
-	return result.code === 0 ? xcodebuild.macDestinations(result.stdout) : [];
+	if (result.code === 0) return xcodebuild.schemeDestinations(result.stdout);
 }
 
 function macItems(destinations) {
@@ -84,12 +84,18 @@ function macItems(destinations) {
 }
 
 async function pickDestination(signal, env, scheme, compatible) {
-	const macs = compatible ?? await compatibleMacs(env, scheme, signal);
-	const result = await exec.capture(tool('xcrun'), simctl.listArgs(), { signal });
-	const devices = result.code ? [] : simctl.parseDevices(result.stdout).sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
+	const available = compatible ?? await compatibleDestinations(env, scheme, signal);
+	const filter = available?.macs.length ? available : undefined;
+	const result = !filter || filter.simulators.size ? await exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined;
+	const devices = !result || result.code ? [] : simctl.parseDevices(result.stdout)
+		.filter(device => !filter || filter.simulators.has(device.udid.toLowerCase()))
+		.sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
 	const items = devices.map(device => ({ label: device.name, description: `${device.runtime}${device.state === 'Booted' ? ' (Booted)' : ''}`, destination: simctl.toDestination(device) }));
-	const physical = await require('./device-commands').destinationItems({ capture: (file, args, options) => exec.capture(tool(file), args, options) }, signal);
-	const all = macItems(macs);
+	const physical = !filter || filter.devices.size
+		? (await require('./device-commands').destinationItems({ capture: (file, args, options) => exec.capture(tool(file), args, options) }, signal))
+			.filter(item => !filter || filter.devices.has(item.destination.type))
+		: [];
+	const all = macItems(available?.macs ?? []);
 	if (items.length) all.push({ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items);
 	if (physical.length) all.push({ label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical);
 	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: scheme }))?.destination;
@@ -144,9 +150,9 @@ async function selectDestination(env, delegate) {
 	const scheme = info.schemes.includes(known) ? known : info.schemes.length === 1 ? info.schemes[0]
 		: await vscode.window.showQuickPick(info.schemes, { title: 'Choose Scheme' });
 	if (!scheme) return;
-	const macs = await compatibleMacs(env, scheme);
-	if (!macs.length) return delegate();
-	const picked = await pickDestination(undefined, env, scheme, macs);
+	const available = await compatibleDestinations(env, scheme);
+	if (!available?.macs.length) return delegate();
+	const picked = await pickDestination(undefined, env, scheme, available);
 	if (!picked) return;
 	if (selection.isMac(picked)) {
 		await state.update(KEY('scheme'), scheme);

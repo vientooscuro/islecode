@@ -225,6 +225,16 @@ test('a failed console reports an error and leaves no reservation or SweetPad fa
 	expect(env.running.size).toBe(0);
 });
 
+test('Choose Destination skips mobile discovery when only the Mac can run the scheme', async () => {
+	const previous = exec.capture;
+	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
+		? capture(' { platform:macOS, arch:arm64, id:local, name:My Mac }\nIneligible destinations:\n { platform:iOS Simulator, id:SIM, name:iPhone }')
+		: previous(file, args, options);
+	await commands.chooseDestination(env);
+	expect(require('../ui').selectedMac(env)?.type).toBe('macOS');
+	expect(calls.some(call => call.args.includes('simctl') || call.args.includes('devicectl'))).toBe(false);
+});
+
 test('Choose Destination remembers Catalyst for one scheme and allows explicit simulator overrides', async () => {
 	const previous = exec.capture;
 	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
@@ -246,7 +256,7 @@ test('Choose Destination remembers Catalyst for one scheme and allows explicit s
 test('cancelling a device choice keeps Catalyst and a confirmed simulator goes to SweetPad', async () => {
 	const previous = exec.capture;
 	exec.capture = async (file: string, args: string[], options: any) => args.includes('-showdestinations')
-		? capture(' { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }')
+		? capture(` { platform:macOS, arch:arm64, variant:Mac Catalyst, id:local, name:My Mac }\n { platform:iOS Simulator, id:${udid}, name:iPhone }`)
 		: previous(file, args, options);
 	const ui = require('../ui');
 	await commands.chooseDestination(env);
