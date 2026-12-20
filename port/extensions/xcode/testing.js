@@ -7,6 +7,7 @@ const vscode = require('vscode');
 const exec = require('./lib/exec');
 const tests = require('./lib/tests');
 const coverage = require('./lib/coverage');
+const diagnostics = require('./lib/diagnostics');
 const ui = require('./ui');
 
 const KEEP_BUNDLES = 3;
@@ -169,8 +170,16 @@ function createController(env) {
 			const testPlan = await chooseTestPlan(env, selection, runner, true);
 			const resultBundlePath = path.join(await resultFolder(), `${new Date().toISOString().replace(/[-:.]/g, '')}.xcresult`);
 			leaves.forEach(item => testRun.started(item));
-			const finished = await exec.run(ui.tool('xcodebuild'), tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), {
+			const scheme = require('./diagnostics-commands').current();
+			const invalid = diagnostics.validate(scheme);
+			if (invalid) {
+				throw new Error(invalid);
+			}
+			const environment = diagnostics.prefixed(diagnostics.launchEnvironment(scheme), 'TEST_RUNNER_');
+			const testArguments = tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) });
+			const finished = await exec.run(ui.tool('xcodebuild'), diagnostics.withFlags(testArguments, diagnostics.buildFlags(scheme)), {
 				cwd: env.root,
+				...(Object.keys(environment).length > 0 ? { env: { ...process.env, ...environment } } : {}),
 				signal: controllerAbort.signal,
 				onStdout: line => testRun.appendOutput(`${line}\r\n`),
 				onStderr: line => testRun.appendOutput(`${line}\r\n`),

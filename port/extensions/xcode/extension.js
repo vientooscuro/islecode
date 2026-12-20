@@ -64,6 +64,7 @@ exports.activate = async context => {
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
 		...require('./testing').register(env),
+		...require('./diagnostics-commands').register(env),
 		{ dispose: () => stopAll(env) },
 	);
 };

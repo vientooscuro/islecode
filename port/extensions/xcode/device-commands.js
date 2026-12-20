@@ -8,31 +8,57 @@ const instruments = require('./lib/instruments');
 const xcodebuild = require('./lib/xcodebuild');
 const ui = require('./ui');
 
-async function pair(env) {
+// The physical devices devicectl knows, or an error message; the JSON goes through a temporary file, devicectl's only way.
+async function listDevices(runner, signal) {
 	const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-xcode-'));
 	try {
 		const output = path.join(dir, 'devices.json');
-		const list = await ui.runner(env).capture('xcrun', devices.listArgs(output), {});
+		const list = await runner.capture('xcrun', devices.listArgs(output), { signal });
 		if (list.code !== 0) {
-			vscode.window.showErrorMessage(`devicectl failed: ${list.stderr.trim().split('\n').at(-1)}`);
-			return;
+			return { error: `devicectl failed: ${list.stderr.trim().split('\n').at(-1)}` };
 		}
-		const found = devices.parseDevices(await fs.promises.readFile(output, 'utf8')).sort((a, b) => (a.pairingState === 'paired') - (b.pairingState === 'paired'));
-		if (found.length === 0) {
-			vscode.window.showInformationMessage('No devices found. Connect a device and unlock it.');
-			return;
-		}
-		const device = await vscode.window.showQuickPick(found.map(item => ({ label: item.name, description: `${item.platform} ${item.pairingState}`, item })), { title: 'Pair Device' });
-		if (!device) {
-			return;
-		}
-		env.output.show(true);
-		const result = await ui.withProgress(env, `Pairing ${device.item.name}`, signal => ui.runner(env, signal).stream('xcrun', devices.pairArgs(device.item.id), { onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
-		if (!result.aborted) {
-			(result.code === 0 ? vscode.window.showInformationMessage : vscode.window.showErrorMessage)(result.code === 0 ? `Paired ${device.item.name}.` : `Pairing failed (exit ${result.code}). See the Xcode output.`);
-		}
+		return { devices: devices.parseDevices(await fs.promises.readFile(output, 'utf8')) };
 	} finally {
 		await fs.promises.rm(dir, { recursive: true, force: true });
+	}
+}
+
+// Quick pick items of the destination choice: ready devices first, the reason on those that are not.
+async function destinationItems(runner, signal) {
+	let listed;
+	try {
+		listed = await listDevices(runner, signal);
+	} catch {
+		return [];
+	}
+	return (listed.devices ?? [])
+		.map(device => ({ device, state: devices.readiness(device) }))
+		.sort((a, b) => b.state.ready - a.state.ready || a.device.name.localeCompare(b.device.name))
+		.map(({ device, state }) => ({ label: `$(device-mobile) ${device.name}`, description: [device.model, `${device.platform} ${device.osVersion}`.trim()].filter(Boolean).join(', '), detail: state.note, destination: devices.toDestination(device) }));
+}
+
+async function pair(env) {
+	const listed = await listDevices(ui.runner(env));
+	if (listed.error) {
+		vscode.window.showErrorMessage(listed.error);
+		return;
+	}
+	const found = listed.devices.sort((a, b) => (a.pairingState === 'paired') - (b.pairingState === 'paired'));
+	if (found.length === 0) {
+		vscode.window.showInformationMessage('No devices found. Connect a device and unlock it.');
+		return;
+	}
+	const device = await vscode.window.showQuickPick(
+		found.map(item => ({ label: item.name, description: `${item.platform} ${item.pairingState}`, detail: devices.readiness(item).note, item })),
+		{ title: 'Pair Device', placeHolder: 'Unlock the device, then accept the trust prompt on it' },
+	);
+	if (!device) {
+		return;
+	}
+	env.output.show(true);
+	const result = await ui.withProgress(env, `Pairing ${device.item.name}`, signal => ui.runner(env, signal).stream('xcrun', devices.pairArgs(device.item.id), { onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
+	if (!result.aborted) {
+		(result.code === 0 ? vscode.window.showInformationMessage : vscode.window.showErrorMessage)(result.code === 0 ? `Paired ${device.item.name}.` : `Pairing failed (exit ${result.code}). See the Xcode output.`);
 	}
 }
 
@@ -79,4 +105,4 @@ async function profile(env) {
 	}
 }
 
-module.exports = { pair, profile };
+module.exports = { pair, profile, listDevices, destinationItems };
