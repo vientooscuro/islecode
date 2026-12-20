@@ -1,7 +1,11 @@
-import { expect, setDefaultTimeout, test } from 'bun:test';
+import { beforeAll, expect, test } from 'bun:test';
 
-// These spawn processes; a loaded machine can take seconds to start the first one.
-setDefaultTimeout(20000);
+// bun test (1.4.5) sometimes never reports the exit of the first child it spawns, though the child is reaped with exit
+// code 0 (about 3 of 100 runs); plain Bun, which runs the extension host, always does (0 of 500). Spend that first child.
+beforeAll(async () => {
+	const child = require('node:child_process').spawn('/usr/bin/true');
+	await Promise.race([new Promise(resolve => child.on('close', resolve)), Bun.sleep(500)]);
+});
 const { capture, run, LineSplitter } = require('../lib/exec');
 
 const alive = (pid: number) => {
@@ -77,4 +81,16 @@ test('line splitter joins chunks and caps a line', () => {
 	splitter.push(Buffer.from('f\r\n0123456789\nlast'));
 	splitter.flush();
 	expect(lines).toEqual(['abc', 'def', '01234', 'last']);
+});
+
+test('output written after the exit is kept while it still comes', async () => {
+	const result = await capture('/bin/sh', ['-c', '(sleep 0.6; echo late) & echo first']);
+	expect(result.stdout).toBe('first\nlate\n');
+});
+
+test('a background process that holds the pipes does not hold the result', async () => {
+	const started = performance.now();
+	const result = await capture('/bin/sh', ['-c', 'sleep 6 & echo first']);
+	expect(result.stdout).toBe('first\n');
+	expect(performance.now() - started).toBeLessThan(4000);
 });

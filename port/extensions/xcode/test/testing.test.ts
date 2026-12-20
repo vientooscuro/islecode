@@ -1,11 +1,15 @@
-import { afterAll, beforeAll, beforeEach, expect, mock, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reset, state, vscode } from './vscode-mock';
 
 mock.module('vscode', () => vscode);
-setDefaultTimeout(20000);
+// As in exec.test.ts: the first child of bun test can go unreported.
+beforeAll(async () => {
+	const child = require('node:child_process').spawn('/usr/bin/true');
+	await Promise.race([new Promise(resolve => child.on('close', resolve)), Bun.sleep(500)]);
+});
 
 const fixtures = `${import.meta.dir}/fixtures`;
 let dir: string;

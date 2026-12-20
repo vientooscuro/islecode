@@ -4,6 +4,7 @@ const { StringDecoder } = require('node:string_decoder');
 
 const MAX_LINE = 64 * 1024;
 const MAX_CAPTURE = 8 * 1024 * 1024;
+const QUIET_MS = 1000;
 
 // Splits a byte stream into lines without buffering more than `maxLine` characters of a line.
 class LineSplitter {
@@ -79,8 +80,15 @@ function run(file, args, { cwd, env, signal, stopSignal = 'SIGTERM', graceMs = 5
 			timer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
 		};
 		signal?.addEventListener('abort', onAbort, { once: true });
-		child.stdout.on('data', chunk => out.push(chunk));
-		child.stderr.on('data', chunk => err.push(chunk));
+		let received = 0;
+		child.stdout.on('data', chunk => {
+			received++;
+			out.push(chunk);
+		});
+		child.stderr.on('data', chunk => {
+			received++;
+			err.push(chunk);
+		});
 		child.on('error', error => {
 			clearTimeout(timer);
 			signal?.removeEventListener('abort', onAbort);
@@ -102,8 +110,19 @@ function run(file, args, { cwd, env, signal, stopSignal = 'SIGTERM', graceMs = 5
 			resolve({ code, signal: exitSignal, aborted });
 		};
 		child.on('close', finish);
-		// Bun can fail to emit 'close' for a child that exits at once: do not wait for the pipes forever.
-		child.on('exit', (code, exitSignal) => setTimeout(() => finish(code, exitSignal), 300).unref());
+		// A process the tool left behind can hold the pipes, so 'close' may never come: after the exit, the result is ready
+		// once nothing arrived for QUIET_MS. setImmediate lets a busy event loop read what already waits in the pipes.
+		child.on('exit', (code, exitSignal) => {
+			const settle = () => {
+				const before = received;
+				setTimeout(() => setImmediate(() => {
+					if (!finished) {
+						received === before ? finish(code, exitSignal) : settle();
+					}
+				}), QUIET_MS).unref();
+			};
+			settle();
+		});
 	});
 }
 
