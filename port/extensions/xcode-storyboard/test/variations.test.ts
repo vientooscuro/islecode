@@ -147,3 +147,22 @@ test('ambiguous target IDs, broken mask entries and unsupported documents are ne
 	const linked = fragment('<label id="item"><variation key="widthClass=regular"><color key="textColor" reference="other"/></variation></label>');
 	expect(() => remove(linked, 'item', width, 'textColor')).toThrow();
 });
+
+test('legacy and reversed size-class keys update in place and cannot collide with a canonical key', () => {
+	for (const old of ['widthClass=regular-heightClass=compact', 'widthClass=regular heightClass=compact', 'heightClass=compact,widthClass=regular']) {
+		const text = fragment(`<label id="item"><variation key="${old}" hidden="YES"/></label>`);
+		expect(drawOf(effectiveEntry(object(text, 'item'), landscape)).hidden).toBe(true);
+		expect(inspect(openDocument(text), 'item')!.variationFields.find(f => f.id === 'hidden')!.overrides).toEqual([{ key: both, value: true }]);
+		expect(set(text, 'item', both, 'hidden', false)).toBe(text.replace('hidden="YES"', 'hidden="NO"'));
+		const ambiguous = text.replace('</label>', `<variation key="${both}" hidden="NO"/></label>`);
+		expect(() => set(ambiguous, 'item', both, 'hidden', false)).toThrow(/ambiguous/);
+	}
+});
+
+test('bar item variations expose only fields retained by Interface Builder', () => {
+	const text = fragment('<navigationBar id="bar"><items><barButtonItem id="button"/><tabBarItem id="tab"/></items></navigationBar>');
+	const doc = openDocument(text);
+	expect(inspect(doc, 'button')!.variationFields.map(field => field.id)).toEqual(['tintColor']);
+	expect(inspect(doc, 'tab')!.variationFields).toEqual([]);
+	expect(() => set(text, 'button', width, 'image', 'icon')).toThrow();
+});

@@ -676,8 +676,10 @@ function varyingFields(tag) {
 	if (!cls) return [];
 	if (!VARYING_BY_CLASS.has(cls)) {
 		const fields = cls.sections.flatMap(section => section.fields);
-		if (cls.sections.includes(VIEW[0])) fields.push(...SIZE_FIELDS);
-		VARYING_BY_CLASS.set(cls, fields.filter(field => VARYING.has(field.id) && !field.under && !field.state));
+		const view = cls.sections.includes(VIEW[0]);
+		if (view) fields.push(...SIZE_FIELDS);
+		const supported = field => view ? VARYING.has(field.id) && !field.under && !field.state : cls.uikit === 'UIBarButtonItem' && field.id === 'tintColor';
+		VARYING_BY_CLASS.set(cls, fields.filter(supported));
 	}
 	return VARYING_BY_CLASS.get(cls);
 }

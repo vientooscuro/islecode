@@ -15,6 +15,17 @@ const variationKeys = doc => canVary(doc) ? KEYS : [];
 const CONSTANT = { id: 'constant', label: 'Constant', attr: 'constant', type: 'number', min: -1e7, max: 1e7, def: 0 };
 const INSTALLED = { id: 'installed', label: 'Installed', type: 'bool' };
 
+// ibtool writes height before width. Match existing alternate spellings without rewriting their key or
+// discarding extra traits from unrelated variations. Only canonical keys are accepted from the webview.
+function storedKey(key) {
+	if (isVariationKey(key) || !key || key.length > 64) return key;
+	const parts = key.split(/-|,\s*|\s+/);
+	if (parts.length !== 2) return key;
+	const height = parts.find(part => HEIGHTS.includes(part));
+	const width = parts.find(part => WIDTHS.includes(part));
+	return height && width ? height + '-' + width : key;
+}
+
 function matching(traits = {}) {
 	const h = 'heightClass=' + traits.heightClass;
 	const w = 'widthClass=' + traits.widthClass;
@@ -41,7 +52,8 @@ function indexed(parent, name, key, strict = false) {
 			if (node.t !== 'e') continue;
 			const reference = name === 'reference';
 			if (reference ? !['include', 'exclude'].includes(node.name) : name !== 'property' && node.name !== name) continue;
-			const value = attr(node, reference ? 'reference' : 'key');
+			const raw = attr(node, reference ? 'reference' : 'key');
+			const value = name === 'variation' ? storedKey(raw) : raw;
 			map.set(value, map.has(value) ? null : node);
 		}
 		entries.set(name, map);
