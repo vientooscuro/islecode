@@ -50,6 +50,9 @@ mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
 pub(crate) mod commit_view;
+mod git_actions;
+mod git_branches_view;
+mod git_log_view;
 pub(crate) mod pull_requests_view;
 mod testing_gutter;
 mod testing_message_colorizer;
@@ -691,6 +694,7 @@ pub struct Workbench {
     breakpoint_widget: Option<breakpoint_widget::BreakpointWidget>,
     pub testing: testing_service::TestingService,
     testing_view: testing_view::TestingView,
+    git: git_log_view::GitWindow,
     pull_requests: pull_requests_view::PullRequestsView,
     commit: commit_view::CommitView,
     testing_peek: Option<testing_peek::TestingPeek>,
@@ -741,6 +745,7 @@ impl Render for Workbench {
         self.update_scm_graph(cx);
         self.update_pull_requests(cx);
         self.update_commit(cx);
+        self.update_git_window(cx);
         self.update_extension_editor_webviews(window, cx);
         self.auto_save_models_changed(cx);
         self.backup_models_changed(cx);
@@ -1112,6 +1117,7 @@ impl Workbench {
             breakpoint_widget: None,
             testing: Default::default(),
             testing_view: testing_view::TestingView::new(cx),
+            git: git_log_view::GitWindow::new(cx),
             pull_requests: pull_requests_view::PullRequestsView::new(cx),
             commit: commit_view::CommitView::new(cx),
             testing_peek: None,
@@ -1284,6 +1290,7 @@ impl Workbench {
         workbench.register_testing_commands();
         workbench.register_pull_requests_commands();
         workbench.register_commit_commands();
+        workbench.register_git_window();
         workbench.register_testing_peek_commands();
         workbench.register_menubar_commands();
         // Keybindings resolve before the focused element sees the key, and with nothing focused too.

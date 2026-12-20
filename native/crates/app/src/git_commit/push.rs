@@ -1,6 +1,8 @@
 //! The Push dialog's model: the commits a push would send, where, and the push itself, which only the dialog's button
 //! asks for.
 
+use crate::git_log;
+
 use super::{CommitSummary, GitCommand, GitError, Kind, RepoPath, Repository, refused};
 
 /// The commits the dialog lists; a push still sends all of them.
@@ -12,6 +14,8 @@ pub struct Target {
     pub branch: String,
     /// The remote branch as last fetched, `None` when the push creates it. Force With Lease replaces this commit only.
     pub known: Option<String>,
+    /// The remote's main branch: its commits are never replaced.
+    pub protected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +76,11 @@ impl Repository {
             let name = push_branch.strip_prefix("refs/heads/").unwrap_or(&branch);
             Some((remote, name.to_owned()))
         });
-        let target = target.map(|(remote, name)| Target { known: self.resolve(&format!("refs/remotes/{remote}/{name}")), remote, branch: name });
+        let protected = git_log::Repository::open(self.git.clone()).and_then(|repository| git_log::Refs::load(&repository))?.protected;
+        let target = target.map(|(remote, name)| {
+            let tracked = format!("refs/remotes/{remote}/{name}");
+            Target { known: self.resolve(&tracked), protected: protected.contains(&tracked) || matches!(name.as_str(), "main" | "master"), remote, branch: name }
+        });
         let (commits, more, missing) = match &target {
             Some(target) => {
                 let mut commits = self.commits_to_send(&head, target)?;
@@ -105,6 +113,9 @@ impl Repository {
         let source = format!("refs/heads/{}", request.branch);
         if self.resolve(&source).as_ref() != Some(&request.head) {
             return Err(refused("The branch has moved since its commits were shown. Check them and push again."));
+        }
+        if request.force_with_lease && request.target.protected {
+            return Err(refused(format!("{}/{} is a protected branch: its commits cannot be replaced.", request.target.remote, request.target.branch)));
         }
         let destination = format!("refs/heads/{}", request.target.branch);
         let mut command = GitCommand::new(["push"]);

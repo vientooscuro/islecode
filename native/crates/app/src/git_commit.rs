@@ -22,8 +22,8 @@ mod push;
 #[cfg(test)]
 mod tests;
 
-pub use changelists::{Changelist, Changelists, DEFAULT_CHANGELIST};
-pub use push::{Outgoing, OutgoingCommit, PushRequest, PushTags, Target};
+pub use changelists::Changelists;
+pub use push::{Outgoing, PushRequest, PushTags, Target};
 
 /// git looks for a NUL in this many first bytes to call a file binary (xdiff-interface.c `buffer_is_binary`).
 const BINARY_PROBE: usize = 8000;
@@ -168,8 +168,6 @@ pub struct Status {
     pub head: Option<String>,
     /// `None` when HEAD is detached.
     pub branch: Option<String>,
-    pub upstream: Option<String>,
-    pub ahead: usize,
     pub operation: Option<Operation>,
     /// Sorted by path.
     pub changes: Vec<Change>,
@@ -303,8 +301,6 @@ fn parse_status(output: &[u8], file_modes: bool) -> Status {
                 match name {
                     "branch.oid" => status.head = (value != "(initial)").then(|| value.to_owned()),
                     "branch.head" => status.branch = (value != "(detached)").then(|| value.to_owned()),
-                    "branch.upstream" => status.upstream = Some(value.to_owned()),
-                    "branch.ab" => status.ahead = value.split(' ').next().and_then(|ahead| ahead.trim_start_matches('+').parse().ok()).unwrap_or(0),
                     _ => {}
                 }
             }

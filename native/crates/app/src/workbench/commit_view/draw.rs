@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Bounds, ClickEvent, Context, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Role, SharedString, Stateful, Toggled, Window, div, px, uniform_list};
 
 use super::tree::{Check, Group, Row, RowId};
 use super::*;
@@ -325,7 +325,7 @@ impl Workbench {
             view.rows.len(),
             cx.processor(move |workbench, range: Range<usize>, _, cx| {
                 let rows = workbench.commit.rows.clone();
-                range.filter_map(|at| Some(workbench.commit_row(at, rows.get(at)?, focused, cx))).collect::<Vec<AnyElement>>()
+                range.filter_map(|at| Some(workbench.commit_tree_row(at, rows.get(at)?, focused, cx))).collect::<Vec<AnyElement>>()
             }),
         )
         .track_scroll(&view.scroll)
@@ -367,7 +367,7 @@ impl Workbench {
         })
     }
 
-    fn commit_row(&self, at: usize, row: &Row, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn commit_tree_row(&self, at: usize, row: &Row, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
         // By what it shows: a screen reader takes another id for another row.
         let key = std::hash::BuildHasher::hash_one(&std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(), &row.id) as usize;
         let view = &self.commit;

@@ -782,6 +782,7 @@ fn panel_view_icon(container: &str) -> &'static str {
         super::comments_view::COMMENTS_VIEW_ID => "comment-discussion",
         super::testing_view::TEST_RESULTS_VIEW_ID => "checklist",
         super::refactor_preview::REFACTOR_PREVIEW_ID => "lightbulb",
+        super::git_log_view::GIT_CONTAINER => "git-branch",
         _ => "window",
     }
 }

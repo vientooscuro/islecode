@@ -211,17 +211,14 @@ fn the_stripe_opens_and_closes_tool_windows(cx: &mut TestAppContext) {
     assert!(visible(cx));
     click("rscode.toolWindow.problems", cx);
     assert!(!visible(cx) && !workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
-    // The Git tool window is the Graph, which its first click moves to the panel.
-    let graph = |cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let view = workbench.movable_view(super::SCM_HISTORY_VIEW).unwrap();
-            workbench.container_location(workbench.view_container(&view))
-        })
-    };
-    assert_eq!(graph(cx), Part::SideBar);
-    run(&workbench, super::GIT_COMMAND, cx);
-    assert_eq!(graph(cx), Part::Panel);
-    assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
+    // The Git tool window is the panel's own; upstream's Graph stays in Source Control.
+    run(&workbench, "rscode.toolWindow.git", cx);
+    assert!(shown(cx, "git-tab-Log").is_some() && workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(super::super::git_log_view::GIT_CONTAINER)));
+    let graph = workbench.read_with(cx, |workbench, _| {
+        let view = workbench.movable_view(super::super::view_panes::SCM_HISTORY_VIEW).unwrap();
+        workbench.container_location(workbench.view_container(&view))
+    });
+    assert_eq!(graph, Part::SideBar);
     // The stripe's bottom is an action bar of its own for the keyboard.
     assert!(workbench.read_with(cx, |workbench, _| workbench.drawn_action_bar_extent(PANEL_STRIPE)).is_some());
     // Its context menu is the activity bar's.
@@ -431,8 +428,10 @@ fn more_lists_the_tool_windows_without_room_and_keeps_the_open_one(cx: &mut Test
     run(&workbench, &format!("{}.none", super::MORE_COMMAND), cx);
     click(super::MORE_COMMAND, cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some()));
-    run(&workbench, &format!("{}.{}", super::MORE_COMMAND, hidden[0]), cx);
-    assert!(!overflow(cx).contains(&hidden[0]), "the opened one takes a place");
+    // Commit opens a window of its own.
+    let opened = hidden.iter().find(|id| **id != crate::workbench::commit_view::COMMIT_CONTAINER).unwrap();
+    run(&workbench, &format!("{}.{opened}", super::MORE_COMMAND), cx);
+    assert!(!overflow(cx).contains(opened), "the opened one takes a place");
 }
 
 #[gpui::test]

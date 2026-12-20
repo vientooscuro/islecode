@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::changelists::DEFAULT_CHANGELIST;
 use super::*;
 
 struct Repo {
@@ -845,7 +846,7 @@ fn a_new_branch_goes_to_its_own_name_with_its_tags() {
     repo.git(&["tag", "-a", "v1", "-m", "v1"]);
     repo.git(&["tag", "light"]);
     let outgoing = repo.repository.outgoing(None).unwrap();
-    assert_eq!(outgoing.target, Some(Target { remote: "origin".to_owned(), branch: "feature/x".to_owned(), known: None }));
+    assert_eq!(outgoing.target, Some(Target { remote: "origin".to_owned(), branch: "feature/x".to_owned(), known: None, protected: false }));
     assert_eq!(outgoing.commits.len(), 1);
     repo.repository.push(&PushRequest { tags: PushTags::Following, set_upstream: true, ..push_request(&outgoing) }).unwrap();
     assert_eq!((remote_log(&repo, "feature/x"), remote_log(&repo, "main")), ("second\nfirst".to_owned(), "first".to_owned()));
@@ -859,24 +860,28 @@ fn a_new_branch_goes_to_its_own_name_with_its_tags() {
 #[test]
 fn force_with_lease_replaces_only_the_commit_it_showed() {
     let repo = with_remote("push-force");
+    let protected = push_request(&repo.repository.outgoing(None).unwrap());
+    assert!(repo.repository.push(&PushRequest { force_with_lease: true, ..protected }).unwrap_err().message.contains("protected branch"));
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.git(&["push", "-q", "-u", "origin", "topic"]);
     repo.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
     let outgoing = repo.repository.outgoing(None).unwrap();
     assert_eq!((outgoing.missing, outgoing.commits.len()), (1, 1));
     assert!(repo.repository.push(&push_request(&outgoing)).unwrap_err().is_push_rejection());
     // Someone else pushes meanwhile.
     let other = repo.folder.join("other");
-    repo.git(&["clone", "-q", repo.folder.join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
+    repo.git(&["clone", "-q", "-b", "topic", repo.folder.join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
     let at_other = |arguments: &[&str]| repo.git(&[&["-C", other.to_str().unwrap(), "-c", "user.name=Bob", "-c", "user.email=bob@example.com"], arguments].concat());
     at_other(&["commit", "-q", "--allow-empty", "-m", "theirs"]);
     at_other(&["push", "-q"]);
     let force = PushRequest { force_with_lease: true, ..push_request(&outgoing) };
     assert!(repo.repository.push(&force).is_err());
-    assert_eq!(remote_log(&repo, "main"), "theirs\nfirst");
+    assert_eq!(remote_log(&repo, "topic"), "theirs\nfirst");
     repo.git(&["fetch", "-q"]);
     let outgoing = repo.repository.outgoing(None).unwrap();
     assert_eq!(outgoing.missing, 2);
     repo.repository.push(&PushRequest { force_with_lease: true, ..push_request(&outgoing) }).unwrap();
-    assert_eq!(remote_log(&repo, "main"), "rewritten");
+    assert_eq!(remote_log(&repo, "topic"), "rewritten");
 }
 
 #[test]

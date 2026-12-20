@@ -19,7 +19,7 @@ use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::dialog::InTests;
 use crate::editor::uri_string;
-use crate::git_command::{GitLog, GitRunner};
+use crate::git_command::GitRunner;
 use crate::git_commit::{Change, Changelists, CheckedFile, CommitRequest, CommitSummary, Kind, RepoPath, Repository, Status, one_line};
 use crate::input_box::InputBox;
 use crate::keybindings::{Item as Keybinding, parse_keybinding, primary_keys};
@@ -202,8 +202,6 @@ pub struct CommitView {
     error: Option<String>,
     push: push_dialog::PushDialog,
     list_drag: Option<(f32, f32)>,
-    /// The commands the window ran.
-    pub(super) log: Arc<GitLog>,
     /// Off in tests, which must not fill the Trash of the machine.
     use_trash: bool,
 }
@@ -244,7 +242,6 @@ impl CommitView {
             error: None,
             push: push_dialog::PushDialog::new(cx),
             list_drag: None,
-            log: Arc::default(),
             use_trash: true,
         }
     }
@@ -346,7 +343,7 @@ impl Workbench {
                 let list = workbench.commit.selected_list();
                 workbench.name_changelist(list, window, cx);
             }),
-            (DELETE_LIST, |workbench, _, cx| workbench.edit_changelists(|lists, list| drop(lists.delete(list)), cx)),
+            (DELETE_LIST, |workbench, _, cx| workbench.edit_changelists(|lists, list| _ = lists.delete(list), cx)),
             (ACTIVATE_LIST, |workbench, _, cx| workbench.edit_changelists(|lists, list| lists.set_active(list), cx)),
             (MOVE_TO_LIST, |workbench, window, cx| workbench.move_selected_to_list(window, cx)),
             (RESOLVED, |workbench, window, cx| workbench.mark_selected_resolved(window, cx)),
@@ -686,7 +683,7 @@ impl Workbench {
             return;
         }
         let roots = self.commit_roots();
-        let (program, log, ignored) = (self.git_program(), self.commit.log.clone(), self.commit.options.show_ignored);
+        let (program, log, ignored) = (self.git_program(), self.git.console.clone(), self.commit.options.show_ignored);
         let view = &mut self.commit;
         view.generation += 1;
         view.refresh = None;

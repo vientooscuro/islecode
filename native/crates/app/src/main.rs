@@ -111,6 +111,7 @@ mod default_document_colors;
 mod ghost_text;
 mod git_commit;
 mod git_command;
+mod git_log;
 mod language_detection;
 mod encoding_guess;
 mod settings_editor;

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{Workbench, draw::ROW_HEIGHT};
 use crate::git_command::GitRunner;
-use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, one_line};
+use crate::git_commit::{Kind, Outgoing, PushRequest, PushTags, RepoPath, Repository, Target, one_line};
 use crate::notifications::{Notification, Severity};
 use crate::quick_input::{Entry, Item, Kind as InputKind, QuickInput};
 
@@ -20,8 +20,6 @@ pub(super) const CANCEL: &str = "rscode.push.cancel";
 pub(super) const SIZE: (f32, f32) = (860., 520.);
 pub(super) const MIN_SIZE: (f32, f32) = (560., 320.);
 pub(super) const BUTTON_BAR: &str = "push-buttons";
-/// IntelliJ's default protected branches, beside `git.branchProtection`.
-const PROTECTED: [&str; 2] = ["main", "master"];
 
 pub(super) struct PushDialog {
     repositories: Vec<PushRepository>,
@@ -92,7 +90,7 @@ fn matches_branch(pattern: &str, branch: &str) -> bool {
 
 impl Workbench {
     /// Cmd+Shift+K, and what follows Commit and Push.
-    pub(super) fn open_push(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn open_push(&mut self, cx: &mut Context<Self>) {
         self.load_commit_state();
         self.commit.push.tags = PushTags::None;
         self.open_commit_window(true, cx);
@@ -101,7 +99,7 @@ impl Workbench {
 
     fn load_outgoing(&mut self, cx: &mut Context<Self>) {
         let roots = self.commit_roots();
-        let (program, log) = (self.git_program(), self.commit.log.clone());
+        let (program, log) = (self.git_program(), self.git.console.clone());
         let dialog = &mut self.commit.push;
         let targets: Vec<(Arc<Path>, Option<(String, String)>)> = dialog.repositories.iter().map(|repository| (repository.repository.git.root.as_path().into(), repository.target.clone())).collect();
         dialog.generation += 1;
@@ -140,9 +138,11 @@ impl Workbench {
         cx.notify();
     }
 
-    fn is_protected_branch(&self, branch: &str) -> bool {
+    /// The remote's own main branch, and what `git.branchProtection` names.
+    fn is_protected_target(&self, target: &Target) -> bool {
+        let branch = &target.branch;
         let setting = self.setting("git.branchProtection");
-        PROTECTED.contains(&branch) || setting.as_array().into_iter().flatten().filter_map(Value::as_str).any(|pattern| matches_branch(pattern, branch))
+        target.protected || setting.as_array().into_iter().flatten().filter_map(Value::as_str).any(|pattern| matches_branch(pattern, branch))
     }
 
     /// The dialog's buttons. Force With Lease asks first and names the commits the remote loses.
@@ -152,8 +152,8 @@ impl Workbench {
         if dialog.busy.is_some() || self.commit.push_window.is_none() {
             return;
         }
-        let protected = dialog.pushable().filter_map(|(_, _, outgoing)| Some(outgoing.target.as_ref()?.branch.clone())).find(|branch| force && self.is_protected_branch(branch));
-        if let Some(branch) = protected {
+        let protected = dialog.pushable().filter_map(|(_, _, outgoing)| outgoing.target.clone()).find(|target| force && self.is_protected_target(target));
+        if let Some(Target { branch, .. }) = protected {
             self.commit.push.error = Some(format!("{branch} is a protected branch: its commits cannot be replaced."));
             return cx.notify();
         }
@@ -491,7 +491,7 @@ impl Workbench {
                 };
                 cx.notify();
             }));
-        let force = dialog.pushable().any(|(_, _, outgoing)| outgoing.missing > 0) && !dialog.pushable().any(|(_, _, outgoing)| outgoing.target.as_ref().is_some_and(|target| self.is_protected_branch(&target.branch)));
+        let force = dialog.pushable().any(|(_, _, outgoing)| outgoing.missing > 0) && !dialog.pushable().any(|(_, _, outgoing)| outgoing.target.as_ref().is_some_and(|target| self.is_protected_target(target)));
         self.action_bar(BUTTON_BAR, false, div(), cx)
             .h(px(52.))
             .flex_none()

@@ -407,7 +407,7 @@ fn an_untrusted_workspace_runs_nothing(cx: &mut TestAppContext) {
         fixture.run(command);
     }
     assert!(fixture.rows().is_empty());
-    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.log.since(0)).is_empty());
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.git.console.since(0)).is_empty());
     assert!(fixture.window(false).debug_bounds("commit-empty").is_some());
 }
 

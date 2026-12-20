@@ -39,7 +39,6 @@ pub const OS: Os = if cfg!(target_os = "macos") {
 };
 
 /// GPUI's `secondary`: cmd on macOS, ctrl elsewhere, as `KeyMod.CtrlCmd`.
-#[cfg(test)]
 pub fn primary_keys(keys: &str) -> String {
     keys.replace("secondary-", if OS == Os::Macintosh { "cmd-" } else { "ctrl-" })
 }
