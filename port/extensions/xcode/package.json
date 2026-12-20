@@ -19,6 +19,7 @@
 		"onCustomEditor:rscode.crashReport",
 		"onCommand:rscode.xcode.newProject",
 		"onCommand:rscode.xcode.monitorApp",
+		"onCommand:rscode.xcode.inspectMemory",
 		"onCommand:rscode.xcode.selectVersion"
 	],
 	"enabledApiProposals": [

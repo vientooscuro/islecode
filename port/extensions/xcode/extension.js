@@ -50,6 +50,10 @@ exports.activate = async context => {
 	if (process.platform !== 'darwin') {
 		return api;
 	}
+	// Track stops before F5 creates an adapter, even while project discovery is pending.
+	if (vscode.debug.registerDebugAdapterTrackerFactory) {
+		context.subscriptions.push(...require('./memory').register(context));
+	}
 	// A local window can select Xcode, create a project or monitor running apps before opening a project.
 	context.subscriptions.push(
 		vscode.commands.registerCommand('rscode.xcode.monitorApp', () => require('./lib/metric-sessions').monitor(env)),

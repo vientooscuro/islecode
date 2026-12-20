@@ -1,0 +1,84 @@
+@import url("./ui/islands.css");
+
+#app {
+	max-width: 1024px;
+	margin: 0 auto;
+	padding: clamp(12px, 2.5vw, 28px);
+}
+header, footer, h1, .actions { display: flex; align-items: center; gap: 10px; }
+header, footer { flex-wrap: wrap; justify-content: space-between; }
+header { margin-bottom: 16px; }
+h1 { flex: 1; min-width: min(100%, 175px); }
+.name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font: 500 .82em/1.5 var(--mono);
+	color: var(--accent);
+	letter-spacing: normal;
+}
+.actions { flex-wrap: wrap; gap: 5px; }
+.actions[aria-disabled] { opacity: .65; pointer-events: none; }
+.viewport {
+	overflow: auto;
+	border: 1px solid var(--edge);
+	border-radius: var(--radius);
+	background: var(--panel);
+}
+.grid, .detail {
+	font: 400 1em/1.5 var(--mono);
+	font-variant-ligatures: none;
+	font-variant-numeric: tabular-nums;
+}
+.grid { min-width: 82ch; padding-bottom: 6px; }
+.head, .line {
+	display: grid;
+	grid-template-columns: 19ch repeat(16, minmax(2.5ch, 1fr)) 20ch;
+	align-items: center;
+	padding: 0 1.3ch;
+	white-space: pre;
+	text-align: center;
+}
+.head {
+	padding-block: 8px;
+	margin-bottom: 6px;
+	font-weight: 600;
+	background: var(--inset);
+	border-bottom: 1px solid var(--edge);
+	color: var(--muted);
+}
+.line:has([aria-selected="true"]) { background: var(--tint); }
+.address { text-align: left; color: var(--muted); }
+.ascii {
+	grid-column: -2;
+	display: grid;
+	grid-template-columns: repeat(16, 1fr);
+	padding-left: 1ch;
+	border-left: 1px solid var(--edge);
+}
+.head .ascii { display: block; text-align: left; }
+.byte, .ascii span {
+	line-height: 1.85;
+	border-radius: var(--row-radius);
+	cursor: pointer;
+}
+.byte:hover, .ascii span:hover { background: var(--hover); }
+.byte[aria-selected="true"], .ascii .selected {
+	background: var(--vscode-list-activeSelectionBackground, var(--accent));
+	color: var(--vscode-list-activeSelectionForeground, var(--surface));
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+.byte:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+footer { margin-top: 12px; color: var(--muted); font-size: var(--small); }
+.error { color: var(--error); }
+.partial { color: var(--warning); }
+.detail { color: var(--ink); }
+@media (max-width: 740px) {
+	#app { padding: 12px; }
+	.grid { font-size: max(12px, .92em); }
+}
+@media (max-height: 540px) {
+	header { margin-bottom: 10px; }
+	.byte, .ascii span { line-height: 1.55; }
+}
