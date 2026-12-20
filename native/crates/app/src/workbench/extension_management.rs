@@ -711,11 +711,16 @@ impl Workbench {
             self.set_user_keybindings(crate::keybindings::user_keybindings(&file));
         }
         self.set_command_palette_menu(crate::command_palette::menu(&running));
-        match crate::theme::color_themes(&running) {
-            Ok(themes) => self.color_themes = themes,
-            Err(error) => eprintln!("[extensions] reading color themes: {error:#}"),
-        }
-        self.theme.set_extension_colors(&running);
+        let classifications_changed = match crate::theme::color_themes(&running) {
+            Ok(themes) => {
+                self.color_themes = themes;
+                self.theme.set_extension_colors(&running, &self.color_themes)
+            }
+            Err(error) => {
+                eprintln!("[extensions] reading color themes: {error:#}");
+                self.theme.set_extension_colors(&running, &[])
+            }
+        };
         self.set_tree_views(&running, cx);
         crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
@@ -725,6 +730,9 @@ impl Workbench {
         self.restore_color_theme(cx);
         if self.theme.settings_id == previous_theme {
             self.customize_theme();
+            if classifications_changed {
+                self.semantic_tokens_settings_changed(true, cx);
+            }
         }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();

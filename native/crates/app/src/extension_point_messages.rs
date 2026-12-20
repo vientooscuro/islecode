@@ -63,7 +63,7 @@ fn notebooks(extensions: &[ScannedExtension]) {
 
 /// tokenClassificationExtensionPoint.ts `tokenTypeExtPoint` and `tokenModifierExtPoint` handlers with `validateTypeOrModifier`.
 fn semantic_token_types_and_modifiers(extensions: &[ScannedExtension], point: &str, name: &str) {
-    let id_pattern = regex::Regex::new("^[A-Za-z0-9_]+[-_A-Za-z0-9_+]*$").expect("valid");
+    use crate::semantic_tokens::valid_classification_id;
     for extension in extensions {
         let Some(value) = extension.description["contributes"].get(point) else { continue };
         let report = |message: String| crate::perf::extension_point_message(&extension.id, Severity::Error, message);
@@ -75,11 +75,11 @@ fn semantic_token_types_and_modifiers(extensions: &[ScannedExtension], point: &s
                 report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.id", "'configuration.{0}.id' must be defined and can not be empty", &[name]));
                 continue;
             };
-            if !id_pattern.is_match(id) {
+            if !valid_classification_id(id) {
                 report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.id.format", "'configuration.{0}.id' must follow the pattern letterOrDigit[-_letterOrDigit]*", &[name]));
                 continue;
             }
-            if contribution["superType"].as_str().is_some_and(|super_type| !super_type.is_empty() && !id_pattern.is_match(super_type)) {
+            if contribution["superType"].as_str().is_some_and(|super_type| !super_type.is_empty() && !valid_classification_id(super_type)) {
                 report(crate::nls::localize_args("vs/workbench/services/themes/common/tokenClassificationExtensionPoint#invalid.superType.format", "'configuration.{0}.superType' must follow the pattern letterOrDigit[-_letterOrDigit]*", &[name]));
                 continue;
             }

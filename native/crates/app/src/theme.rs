@@ -111,6 +111,7 @@ pub struct ColorThemeEntry {
     pub kind: ThemeKind,
     pub extension_id: String,
     path: PathBuf,
+    token_registry: Arc<TokenClassificationRegistry>,
     extension_colors: Arc<ExtensionColors>,
 }
 
@@ -122,7 +123,8 @@ impl ColorThemeEntry {
                 static CACHE: std::cell::RefCell<HashMap<(PathBuf, ThemeKind, String), Theme>> = std::cell::RefCell::default();
             }
             let key = (self.path.clone(), self.kind, self.settings_id.clone());
-            if let Some(theme) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+            if let Some(mut theme) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+                theme.semantic.registry = self.token_registry.clone();
                 return Ok(theme);
             }
             let theme = self.load_uncached()?;
@@ -136,7 +138,7 @@ impl ColorThemeEntry {
         let (mut colors, mut token_colors) = (HashMap::new(), Vec::new());
         let (mut semantic_rules, mut file_semantic_highlighting) = (Vec::new(), false);
         read_colors(&self.path, &mut colors, &mut token_colors, &mut semantic_rules, &mut file_semantic_highlighting)?;
-        let semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, semantic_rules.clone(), Vec::new(), &[]);
+        let semantic = SemanticTheme::new(self.token_registry.clone(), self.kind, semantic_rules.clone(), Vec::new(), &[]);
         let mut theme = Theme {
             kind: self.kind,
             settings_id: self.settings_id.clone(),
@@ -159,6 +161,7 @@ impl ColorThemeEntry {
 /// `contributes.themes` of every extension (`ThemeRegistry.onExtensionsRead`); a contribution without a path is skipped.
 pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<ColorThemeEntry>> {
     let extension_colors = Arc::new(extension_colors(extensions));
+    let token_registry = Arc::new(TokenClassificationRegistry::for_extensions(extensions));
     let mut entries = Vec::new();
     for extension in extensions {
         let Some(themes) = extension.description["contributes"]["themes"].as_array() else { continue };
@@ -174,7 +177,7 @@ pub fn color_themes(extensions: &[ScannedExtension]) -> anyhow::Result<Vec<Color
                 other => bail!("theme {settings_id}: unknown ui theme {other}"),
             };
             let description = theme["description"].as_str().map(str::to_owned);
-            entries.push(ColorThemeEntry { settings_id, label, description, kind, extension_id: extension.id.clone(), path: extension.location.join(path), extension_colors: extension_colors.clone() });
+            entries.push(ColorThemeEntry { settings_id, label, description, kind, extension_id: extension.id.clone(), path: extension.location.join(path), token_registry: token_registry.clone(), extension_colors: extension_colors.clone() });
         }
     }
     Ok(entries)
@@ -564,9 +567,13 @@ impl Theme {
         matches!(self.custom_colors.get(key), Some(Some(_)))
     }
 
-    /// colorExtensionPoint.ts: reloads the `contributes.colors` defaults from the running extensions.
-    pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension]) {
+    /// Reload the extension defaults. Only a changed classification invalidates cached token styles.
+    pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension], themes: &[ColorThemeEntry]) -> bool {
         self.extension_colors = Arc::new(extension_colors(extensions));
+        let registry = themes.first().map_or_else(|| Arc::new(TokenClassificationRegistry::for_extensions(extensions)), |entry| entry.token_registry.clone());
+        let changed = self.semantic.registry != registry;
+        self.semantic.registry = registry;
+        changed
     }
 
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
@@ -599,7 +606,7 @@ impl Theme {
         let theme_specific_deprecated = self.theme_specific(token_colors).and_then(|colors| colors["semanticHighlighting"].as_bool());
         let deprecated = theme_specific_deprecated.or(token_colors["semanticHighlighting"].as_bool());
         self.semantic_highlighting = semantic_highlighting(enabled, deprecated, self.file_semantic_highlighting);
-        self.semantic = SemanticTheme::new(TokenClassificationRegistry::new(), self.kind, self.semantic_rules.clone(), custom_rules, self.tokens.rules());
+        self.semantic = SemanticTheme::new(self.semantic.registry.clone(), self.kind, self.semantic_rules.clone(), custom_rules, self.tokens.rules());
     }
 
     /// `getThemeSpecificColors`: the merged values of the `[id]` keys (`[a][b]`, `*` wildcards at either end) matching
@@ -1997,6 +2004,46 @@ mod tests {
         assert_eq!(hex(less_prominent(color("#C9D0D9"), color("#F5F5F5"), 0.3, 0.6)), "#e0e4ea99");
         assert_eq!(hex(darken(color("#0060C0"), 0.3)), "#004386ff");
         assert_eq!(hex(darken(color("#3794ff80"), 0.3)), "#0065d980");
+    }
+
+    #[test]
+    fn jvm_semantic_contributions_follow_themes_customizations_and_extension_removal() {
+        let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults");
+        let extensions = [
+            scan_extension(&folder, true).unwrap(),
+            ScannedExtension {
+                id: "test.jvm".into(),
+                location: PathBuf::new(),
+                description: Arc::new(json!({ "contributes": {
+                    "semanticTokenTypes": [{ "id": "recordComponent", "superType": "property", "description": "Record component" }],
+                    "semanticTokenScopes": [{ "language": "kotlin", "scopes": {
+                        "extensionFunction": ["source.kotlin entity.name.extension.kotlin"]
+                    }}]
+                }})),
+            },
+        ];
+        let tokens = json!({ "textMateRules": [
+            { "scope": "source.kotlin entity.name.extension.kotlin", "settings": { "foreground": "#623154" } }
+        ] });
+        let semantic = json!({ "rules": { "property:java": "#113355" } });
+        let color = |theme: &Theme, kind: &str, language: &str| theme.semantic.get_token_style_metadata(kind, &[], language).foreground;
+        let entries = color_themes(&extensions).unwrap();
+        let baseline = color_themes(&extensions[..1]).unwrap();
+        for id in ["Dark Modern", "Light Modern"] {
+            let mut theme = entries.iter().find(|entry| entry.settings_id == id).unwrap().load().unwrap();
+            theme.set_customizations(&Value::Null, &tokens);
+            theme.set_semantic_customizations(&tokens, &semantic);
+            assert_eq!(color(&theme, "recordComponent", "java").as_deref(), Some("#113355"));
+            assert_eq!(color(&theme, "extensionFunction", "kotlin").as_deref(), Some("#623154"));
+            assert_eq!(color(&theme, "extensionFunction", "java"), None);
+            assert!(theme.set_extension_colors(&extensions[..1], &baseline));
+            theme.set_semantic_customizations(&tokens, &semantic);
+            assert_eq!(color(&theme, "recordComponent", "java"), None);
+            assert_eq!(color(&theme, "extensionFunction", "kotlin"), None);
+            assert!(theme.set_extension_colors(&extensions, &entries));
+            assert_eq!(color(&theme, "extensionFunction", "kotlin").as_deref(), Some("#623154"));
+            assert!(!theme.set_extension_colors(&extensions, &entries));
+        }
     }
 
     /// colorExtensionPoint.ts: git's `gitDecoration.modifiedResourceForeground` default for dark themes, and a default
