@@ -4,6 +4,7 @@
 const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
 const { ambiguousIds, constraintScope } = require('./constraint-fields');
+const { pinGuides } = require('./layout-guides');
 const { frameOf, openDocument } = require('./model');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
@@ -54,7 +55,7 @@ function containerOf(doc, id) {
 	return need(contentOf(rootOf(entry)), 'This object cannot contain views.');
 }
 
-const BEFORE_SUBVIEWS = ['viewLayoutGuide', 'color', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'connections', 'fontDescription'];
+const BEFORE_SUBVIEWS = ['viewLayoutGuide', 'keyboardLayoutGuide', 'color', 'constraints', 'variation', 'userDefinedRuntimeAttributes', 'connections', 'fontDescription'];
 const BEFORE_LINKS = ['userDefinedRuntimeAttributes', 'connections', 'variation'];
 
 function before(doc, parent, spec, names = BEFORE_LINKS) {
@@ -647,12 +648,20 @@ function addConstraint(doc, spec) {
 			involved.push(view);
 			if (spec.margin && spec.to && spec.to !== 'superview') throw new Error('Only a superview pin can use layout margins.');
 			const edge = spec.edge;
-			const containerEdge = spec.margin ? `${edge}Margin` : edge;
-			if (spec.to === 'superview' || spec.to === 'safeArea' || spec.to === undefined) {
+			const guide = doc.objects.get(spec.to)?.kind === 'guide';
+			if (spec.to === 'superview' || spec.to === 'safeArea' || spec.to === undefined || guide) {
 				owner = superviewOf(view);
 				let second = owner.id;
+				let containerEdge = spec.margin ? `${edge}Margin` : edge;
 				if (spec.to === 'safeArea') {
 					second = need(owner.children.find(kid => kid.kind === 'guide' && attr(kid.el, 'key') === 'safeArea'), 'This view has no safe area.').id;
+				} else if (guide) {
+					const target = need(pinGuides(doc, owner).find(g => g.id === spec.to), 'Select a layout guide of the superview.');
+					if (target.key === 'keyboard') {
+						if (edge !== 'bottom') throw new Error('Pin the bottom of the view above the keyboard.');
+						containerEdge = 'top';
+					}
+					second = target.id;
 				}
 				// Interface Builder lists the container first for a trailing or bottom pin.
 				items.push(['bottom', 'trailing', 'right'].includes(spec.edge) ? { first: second, firstAttribute: containerEdge, second: view.id, secondAttribute: edge, constant } : { first: view.id, firstAttribute: edge, second, secondAttribute: containerEdge, constant });

@@ -865,6 +865,7 @@ const classOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag] : Object.hasOw
 /** UIKit class names for tags that share the generic view inspector. */
 const UIKIT_NAMES = {
 	tableViewCellContentView: 'UIView', pickerView: 'UIPickerView', containerView: 'UIView', textLayoutView: 'UIView',
+	keyboardLayoutGuide: 'UIKeyboardLayoutGuide', viewLayoutGuide: 'UILayoutGuide',
 };
 const uikitName = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].uikit : Object.hasOwn(UIKIT_NAMES, tag) ? UIKIT_NAMES[tag] : `${tag[0].toUpperCase()}${tag.slice(1)}`;
 const labelOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].label : tag === 'tableViewCellContentView' ? 'Content View' : tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());

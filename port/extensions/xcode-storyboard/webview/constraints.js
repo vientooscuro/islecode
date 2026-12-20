@@ -74,7 +74,7 @@ globalThis.StoryboardConstraintAdder = function adder({ h, state, send, sceneOfI
 		return h('option', { value, text });
 	}));
 	return function constraintAdder(data) {
-		const { id, size: { frame, parent, safeArea } } = data;
+		const { id, size: { frame, parent, safeArea, guides = [] } } = data;
 		const target = state.second && sceneOfId(state.second);
 		const other = target && target.scene === sceneOfId(id)?.scene && target.node;
 		const sibling = other && other.id !== parent;
@@ -83,6 +83,7 @@ globalThis.StoryboardConstraintAdder = function adder({ h, state, send, sceneOfI
 		if (sibling) kinds.push('align', ['equal', 'Equal Size'], ['spacing', 'Spacing']);
 		if (safeArea) kinds.push(['safe', 'Pin to Safe Area']);
 		if (parent) kinds.push(['pin', 'Pin to Superview'], ['margin', 'Pin to Margins'], ['center', 'Center in Superview']);
+		for (const { key } of guides) kinds.push([key, key === 'keyboard' ? 'Pin Above Keyboard' : 'Pin to ' + title(key)]);
 		kinds.push('width', 'height', 'aspectRatio');
 		if (other && !sibling) kinds.push('align', ['equal', 'Equal Size']);
 		const kind = select('kind', kinds);
@@ -105,7 +106,10 @@ globalThis.StoryboardConstraintAdder = function adder({ h, state, send, sceneOfI
 			} else if (k === 'width' || k === 'height') spec = { kind: 'size', ...base, attribute: k };
 			else if (k === 'center') spec = { kind: 'center', ...base, axis: axis.value };
 			else if (k === 'equal' || k === 'align') spec = { kind: k, views: [id, other.id], attribute: k === 'equal' ? dimension.value : attr.value, constant: base.constant };
-			else spec = { kind: 'pin', ...base, edge: edge.value, to: k === 'spacing' ? other.id : k === 'safe' ? 'safeArea' : 'superview', margin: k === 'margin' };
+			else {
+				const to = guides.find(g => g.key === k)?.id ?? (k === 'spacing' ? other.id : k === 'safe' ? 'safeArea' : 'superview');
+				spec = { kind: 'pin', ...base, edge: k === 'keyboard' ? 'bottom' : edge.value, to, margin: k === 'margin' };
+			}
 			send({ type: 'addConstraint', revision: data.revision, spec });
 		} });
 		const update = () => {
@@ -115,9 +119,9 @@ globalThis.StoryboardConstraintAdder = function adder({ h, state, send, sceneOfI
 			else if (k === 'align') rows.push(row('Attribute', attr));
 			else if (k === 'equal') rows.push(row('Dimension', dimension));
 			else if (k === 'aspectRatio') rows.push(row('Ratio', ratio));
-			else if (k !== 'width' && k !== 'height') rows.push(row('Edge', edge));
+			else if (k !== 'width' && k !== 'height' && k !== 'keyboard') rows.push(row('Edge', edge));
 			if (k !== 'aspectRatio' && (k !== 'center' || axis.value !== 'both')) {
-				const distance = ['safe', 'pin', 'margin', 'spacing'].includes(k);
+				const distance = ['safe', 'pin', 'margin', 'spacing'].includes(k) || guides.some(g => g.key === k);
 				const fixed = k === 'width' || k === 'height';
 				constant.value = String(fixed ? frame[k] : distance ? 8 : 0);
 				rows.push(row(fixed ? 'Constant' : 'Offset', constant));

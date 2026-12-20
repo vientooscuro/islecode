@@ -16,6 +16,7 @@ const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
+const { layoutFields, editLayoutField } = require('./layout-guides');
 const { textValue } = richText;
 const textRuns = (el, source, key) => richText.textRuns(el, source, key, readColor);
 const { ibNumber } = require('./format');
@@ -38,7 +39,8 @@ const MAX_TEXT = 100000;
 function findField(tag, id, doc, entry) {
 	const { identity, sections } = fieldsOf(tag, doc, entry);
 	const size = !entry || entry.kind === 'view' ? SIZE_FIELDS : [];
-	return identity.find(field => field.id === id) ?? sections.flatMap(section => section.fields).find(field => field.id === id) ?? size.find(field => field.id === id);
+	return identity.find(field => field.id === id) ?? sections.flatMap(section => section.fields).find(field => field.id === id) ??
+		size.find(field => field.id === id) ?? layoutFields(doc, entry).find(field => field.id === id);
 }
 
 function addHolder(doc, el, field, value, kids) {
@@ -233,7 +235,7 @@ function readField(doc, entry, field) {
 	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar || field.buttonGroup || field.viewSlot) return field.def;
+	if (field.simulatedBar || field.buttonGroup || field.viewSlot || field.layout) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -607,6 +609,7 @@ function editControlString(doc, holder, field, value) {
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
+	if (field.layout) return editLayoutField(doc, entry, field, coerced);
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);

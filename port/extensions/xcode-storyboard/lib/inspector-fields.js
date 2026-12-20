@@ -12,6 +12,7 @@ const { buttonCounts } = require('./button-groups');
 const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
 const { simulatedBarSection } = require('./simulated-bars');
+const { layoutFields } = require('./layout-guides');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -150,7 +151,8 @@ const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
 const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
-const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !['dataMode', 'usesAttributedText', 'modalInPopover'].includes(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
+const SPECIAL = new Set(['dataMode', 'usesAttributedText', 'modalInPopover', 'placeholderIntrinsicWidth', 'placeholderIntrinsicHeight', 'verifyAmbiguity']);
+const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !SPECIAL.has(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
 // Only descend into property containers. Subviews, references, variations, runtime attributes and connections
 // have separate commands and must never become mutation targets of an extra field.
@@ -227,6 +229,10 @@ function fieldsOf(tag, doc, entry) {
 	if (!entry) return { identity, sections };
 	if (entry.kind === 'placeholder' && attr(entry.el, 'placeholderIdentifier') === 'IBFilesOwner') {
 		identity = classOf('view').identity.slice(0, 4);
+	}
+	if (tag === 'keyboardLayoutGuide') {
+		const fields = layoutFields(doc, entry);
+		if (fields.length) sections.push({ section: 'Keyboard Layout Guide', fields });
 	}
 	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
 		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.

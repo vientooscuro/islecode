@@ -126,7 +126,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'placeholder') {
 		return 'placeholder';
 	}
-	if (el.name === 'viewLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
+	if (el.name === 'viewLayoutGuide' || el.name === 'keyboardLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
 	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command', 'keyCommand'].includes(el.name)) return 'item';

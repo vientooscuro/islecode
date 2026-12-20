@@ -12,7 +12,11 @@ const { simulatedSize } = require('./simulated-size');
 const { textValue, imageValue } = require('./props');
 
 const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
-const GUIDES = { safeArea: 'Safe Area', topLayoutGuide: 'Top Layout Guide', bottomLayoutGuide: 'Bottom Layout Guide', keyboard: 'Keyboard Layout Guide', readableContent: 'Readable Content Guide' };
+const GUIDES = {
+	safeArea: 'Safe Area', topLayoutGuide: 'Top Layout Guide', bottomLayoutGuide: 'Bottom Layout Guide',
+	keyboard: 'Keyboard Layout Guide', readableContent: 'Readable Content Guide',
+	contentLayoutGuide: 'Content Layout Guide', frameLayoutGuide: 'Frame Layout Guide',
+};
 const ATTRIBUTES = { top: 'top', bottom: 'bottom', leading: 'leading', trailing: 'trailing', left: 'left', right: 'right', width: 'width', height: 'height', centerX: 'centerX', centerY: 'centerY', firstBaseline: 'firstBaseline', baseline: 'lastBaseline', lastBaseline: 'lastBaseline', leadingMargin: 'leadingMargin', trailingMargin: 'trailingMargin', topMargin: 'topMargin', bottomMargin: 'bottomMargin', centerXWithinMargins: 'centerXWithinMargins', centerYWithinMargins: 'centerYWithinMargins', notAnAttribute: '' };
 const RELATIONS = { equal: '=', lessThanOrEqual: '≤', greaterThanOrEqual: '≥' };
 
