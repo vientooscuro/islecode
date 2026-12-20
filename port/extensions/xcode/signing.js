@@ -17,6 +17,7 @@ const { insideWorkspace } = require('./lib/safe');
 const { allProjects, folders } = require('./project-edit');
 const { projects: cacheOf } = require('./tree');
 const { schemeFiles } = require('./targets');
+const { navigate, projectLabel } = require('./target-settings');
 const xcscheme = require('./lib/xcscheme');
 const ui = require('./ui');
 
@@ -89,13 +90,14 @@ async function readProfiles(env) {
 }
 
 async function openSigning(env, projectPath, targetName, context) {
-	const key = `${projectPath}#${targetName}`;
+	const key = JSON.stringify([projectPath, targetName]);
 	if (open.has(key)) {
 		open.get(key).reveal();
 		return;
 	}
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcode.signing', `${targetName} Signing`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder], retainContextWhenHidden: false });
+	panel.iconPath = vscode.Uri.joinPath(folder, 'ui', 'signing.svg');
 	open.set(key, panel);
 	const { webview } = panel;
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
@@ -111,11 +113,18 @@ async function openSigning(env, projectPath, targetName, context) {
 			assessment.outside = assessment.outside.map(item => ({ ...item, key: linkKey(item.link) }));
 			return [config.name, assessment];
 		}));
-		await webview.postMessage({ type: 'state', state: { target: targetName, configurations: loaded.configurations }, profiles: assessed });
+		const targets = loaded.project.targets.filter(item => item.isa === 'PBXNativeTarget').map(item => item.name);
+		await webview.postMessage({ type: 'state', state: { project: projectLabel(projectPath), target: targetName, targets, configurations: loaded.configurations }, profiles: assessed });
 	};
 	const subscription = webview.onDidReceiveMessage(async message => {
 		try {
 			switch (message?.type) {
+				case 'switchTarget':
+					await navigate(env, projectPath, message.target, 'signing');
+					break;
+				case 'openSettings':
+					await navigate(env, projectPath, targetName, 'settings');
+					break;
 				case 'ready':
 					await post();
 					break;
@@ -274,4 +283,4 @@ function register(env) {
 	return Object.entries(commands).map(([name, handler]) => vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => handler(env, args[0])));
 }
 
-module.exports = { register, offerAfterCapability };
+module.exports = { register, offerAfterCapability, openSigning };
