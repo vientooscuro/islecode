@@ -70,7 +70,7 @@ function scope(doc, owner, ambiguous) {
 		if (entry.kind !== 'view') continue;
 		for (const kid of entry.children) {
 			// Prototype cells and other archived objects can have a frame without belonging to this view tree.
-			const content = (entry.tag === 'tableViewCell' || entry.tag === 'collectionViewCell') && xml.attr(kid.el, 'key') === 'contentView';
+			const content = (entry.tag === 'tableViewCell' || entry.tag === 'collectionViewCell' || entry.tag === 'collectionViewFullScreenCell') && xml.attr(kid.el, 'key') === 'contentView';
 			if (kid.kind === 'guide' || (kid.kind === 'view' && (kid.el.parent.name === 'subviews' || content))) pending.push(kid);
 		}
 	}

@@ -195,7 +195,7 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout', 'cells', 'prototypes', 'sections']));
 	if (entry.tag === 'tableView' || entry.tag === 'tableViewSection') known.set(entry.el, new Set(['cells', 'prototypes', 'sections']));
 	if (['navigationBar', 'toolbar', 'tabBar'].includes(entry.tag)) known.set(entry.el, new Set(['items']));
-	if (entry.tag === 'collectionViewCell') known.set(entry.el, new Set(['contentView', 'customSize', 'usesContentView']));
+	if (entry.tag === 'collectionViewCell' || entry.tag === 'collectionViewFullScreenCell') known.set(entry.el, new Set(['contentView', 'customSize', 'usesContentView']));
 	if (entry.tag === 'mapView' || entry.tag === 'lookAroundViewController') known.set(entry.el, new Set(MAP_KEYS));
 	// Localize owns both flags. ibtool can reopen a menu command with an input or an image but fails to compile it.
 	if (entry.tag === 'command') known.set(entry.el, new Set(['mirroring', 'input', 'image', 'modifierFlags', 'actionName', 'alternates']));
@@ -361,7 +361,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		const field = { id, label, type: 'int', itemGroup: group, min: count, max: count + 64, def: count };
 		sections[0] = { ...sections[0], fields: [field, ...sections[0].fields] };
 	}
-	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
+	if (['collectionView', 'collectionViewFlowLayout', 'collectionViewFullScreenLayout', 'collectionViewLayout'].includes(tag)) layoutSections(doc, entry, sections);
 	if (tag === 'collectionViewCell') cellSizeFields(doc, entry, sections);
 	if (tag === 'mapView' || tag === 'lookAroundViewController') mapSections(doc, entry, sections);
 	if (tag === 'imageView' || tag === 'button') sections.splice(1, 0, ...symbolSections(entry));
@@ -408,6 +408,8 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 			const readOnly = tag === 'textView' && attr(entry.el, 'editable') === 'NO';
 			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field =>
 				!field.iosOnly && !(readOnly && field.id === 'editable')) }));
+		} else if (declared.some(field => field.tvOnly)) {
+			sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.tvOnly) }));
 		}
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 		const actual = additionalFields(doc, entry, declared, appearanceKey);

@@ -4,7 +4,7 @@ const xml = require('./xml');
 const { cellSpec, titleItem } = require('./library');
 const { frameOf, stringProperty } = require('./model');
 const { idFactory, insertSpec } = require('./scenes');
-const { prototypeHost, staticHost } = require('./table');
+const { prototypeType, prototypeHost, staticHost } = require('./table');
 const { attr, elements } = xml;
 
 const BARS = new Map([['navigationBar', 'navigationItem'], ['toolbar', 'barButtonItem'], ['tabBar', 'tabBarItem']]);
@@ -51,7 +51,7 @@ function collection(doc, owner) {
 		if (indirectList(owner.el)) return;
 		if (prototypeHost(doc, owner)) {
 			const table = tag === 'tableView';
-			return { id: 'prototypeCount', label: 'Prototypes', name: table ? 'prototypes' : 'cells', kind: tag + 'Cell', prefix: table ? 'Cell' : 'Item' };
+			return { id: 'prototypeCount', label: 'Prototypes', name: table ? 'prototypes' : 'cells', kind: prototypeType(doc, owner), prefix: table ? 'Cell' : 'Item' };
 		}
 		if (staticHost(doc, owner)) return { id: 'sectionCount', label: 'Sections', name: 'sections', kind: 'tableViewSection' };
 	}
@@ -114,7 +114,7 @@ function appendItems(doc, owner, group, count) {
 			] });
 		} else if (kind === 'tableViewSection') {
 			items.push({ name: kind, attrs: [['id', id]] });
-		} else if (kind === 'tableViewCell' || kind === 'collectionViewCell') {
+		} else if (prefix) {
 			items.push(cellSpec(kind, id, nextId, nextIdentifier?.(), width));
 		} else {
 			items.push(titleItem(kind, (kind === 'navigationItem' ? 'Title ' : 'Item ') + (i + 1), id));

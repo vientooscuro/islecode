@@ -377,7 +377,7 @@
 			if (node.tag === 'collectionView' && mode !== 'frames') children = globalThis.StoryboardLayout.collectionRows(node, w, hgt, safe.top, safe);
 			for (let child of children) {
 				let rect = child.managed ? child.frame : frames?.get(child.id) ?? child.frame;
-				if (mode === 'approx' && child.slot === 'contentView' && ['tableViewCell', 'collectionViewCell'].includes(node.tag)) {
+				if (mode === 'approx' && child.slot === 'contentView' && ['tableViewCell', 'collectionViewCell', 'collectionViewFullScreenCell'].includes(node.tag)) {
 					const left = safe.left ?? 0, right = safe.right ?? 0;
 					rect = [left, 0, Math.max(1, w - left - right), hgt];
 					child = { ...child, managed: true };

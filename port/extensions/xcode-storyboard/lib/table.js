@@ -18,11 +18,16 @@ function validList(el, name, item) {
 	return !lists.length || (lists.length === 1 && elements(lists[0]).every(kid => kid.name === item));
 }
 
+function prototypeType(doc, entry) {
+	if (entry.tag === 'tableView') return 'tableViewCell';
+	return doc.platform === 'tvos' && child(entry.el, 'collectionViewFullScreenLayout') ? 'collectionViewFullScreenCell' : 'collectionViewCell';
+}
+
 function prototypeHost(doc, entry) {
 	if (doc.kind !== 'storyboard' || doc.launchScreen || (attr(entry.el, 'dataMode') ?? 'prototypes') !== 'prototypes') return false;
 	if (child(entry.el, 'sections')) return false;
 	if (entry.tag === 'tableView') return !child(entry.el, 'cells') && validList(entry.el, 'prototypes', 'tableViewCell');
-	return entry.tag === 'collectionView' && !child(entry.el, 'prototypes') && validList(entry.el, 'cells', 'collectionViewCell');
+	return entry.tag === 'collectionView' && !child(entry.el, 'prototypes') && validList(entry.el, 'cells', prototypeType(doc, entry));
 }
 
 function staticHost(doc, entry) {
@@ -188,4 +193,4 @@ function changeTableMode(doc, id, mode) {
 	return { edits, id };
 }
 
-module.exports = { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem };
+module.exports = { prototypeType, tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem };

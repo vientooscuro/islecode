@@ -213,6 +213,14 @@ function drawOf(entry) {
 		}
 		case 'collectionView': {
 			const flow = keyed(el, 'collectionViewLayout');
+			if (flow?.name === 'collectionViewFullScreenLayout') {
+				const mask = keyed(flow, 'maskInset');
+				d.fullScreen = {
+					radius: num(flow, 'cornerRadius'), spacing: num(flow, 'interitemSpacing'),
+					inset: mask && ['left', 'top', 'right', 'bottom'].map(side => num(mask, side) ?? 0),
+				};
+				break;
+			}
 			if (flow?.name !== 'collectionViewFlowLayout') break;
 			const estimate = sizeOf(flow, 'estimatedItemSize');
 			const inset = keyed(flow, 'sectionInset');

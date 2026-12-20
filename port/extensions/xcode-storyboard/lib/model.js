@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { VIEW_KINDS } = require('./library');
 
-const VIEW_TAGS = new Set([...VIEW_KINDS, 'window', 'tableViewCell', 'collectionViewCell', 'collectionReusableView', 'refreshControl']);
+const VIEW_TAGS = new Set([...VIEW_KINDS, 'window', 'tableViewCell', 'collectionViewCell', 'collectionViewFullScreenCell', 'collectionReusableView', 'refreshControl']);
 
 const { attr, child, childrenNamed, elements } = xml;
 
@@ -148,7 +148,7 @@ function register(doc, el, parent, scene) {
 		const holder = current.el;
 		// IB serializes a collection cell's content view without an id. Its subviews remain selectable
 		// children of the cell, and their original XML parent is retained for edits.
-		const kids = current.tag === 'collectionViewCell' ? elements(holder).flatMap(kid =>
+		const kids = (current.tag === 'collectionViewCell' || current.tag === 'collectionViewFullScreenCell') ? elements(holder).flatMap(kid =>
 			kid.name === 'view' && attr(kid, 'key') === 'contentView' && attr(kid, 'id') === undefined ? elements(kid) : [kid]) : elements(holder);
 		for (const kid of kids) {
 			if (kid.name === 'constraints') {

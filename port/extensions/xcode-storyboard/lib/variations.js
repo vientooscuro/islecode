@@ -71,7 +71,7 @@ function placement(target) {
 	if (!owner || !target.id || container?.name !== collection) return;
 	// An anonymous collection cell content view is flattened by the object index, but owns its XML masks.
 	const host = container.parent;
-	if (host !== owner.el && !(owner.tag === 'collectionViewCell' && host?.parent === owner.el &&
+	if (host !== owner.el && !((owner.tag === 'collectionViewCell' || owner.tag === 'collectionViewFullScreenCell') && host?.parent === owner.el &&
 		host.name === 'view' && attr(host, 'key') === 'contentView')) return;
 	return { owner: host, collection, reference: target.id, base: target.isActive !== false };
 }

@@ -199,3 +199,18 @@ test('collection prototypes wrap by individual sizes and the deepest cell contro
 	Object.assign(draw.flow, { horizontal: true, automatic: true, estimated: undefined });
 	expect(rows(225)).toEqual([[0, 0, 127, 48], [27.5, 102, 72, 42], [27.5, 198, 72, 42], [127, 0, 140, 240]]);
 });
+
+test('Full Screen prototypes use the mask edges, spacing and corner radius in Design without changing document frames', () => {
+	const frame = '<rect key="frame" x="0" y="0" width="50" height="50"/>';
+	const doc = openDocument(`<document targetRuntime="AppleTV"><objects><collectionView id="collection">${frame}
+		<collectionViewFullScreenLayout key="collectionViewLayout" cornerRadius="30" interitemSpacing="12" id="full">
+			<edgeInsets key="maskInset" top="2" bottom="8" left="14" right="20"/>
+		</collectionViewFullScreenLayout>
+		<cells>${['a','b'].map(id => `<collectionViewFullScreenCell id="${id}">${frame}</collectionViewFullScreenCell>`).join('')}</cells>
+	</collectionView></objects></document>`);
+	const grid = sceneOutline(doc, { id: 'scene', objects: doc.topLevel, xib: true }).objects[0];
+	const rows = collectionRows(grid, 300, 160, 6);
+	expect(rows.map(row => row.frame)).toEqual([[14, 8, 266, 144], [14, 164, 266, 144]]);
+	expect(rows[0].draw.radius).toBe(30);
+	expect(grid.children.find(item => item.id === 'a').frame).toEqual([0, 0, 50, 50]);
+});

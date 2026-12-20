@@ -154,3 +154,57 @@ test('a layout reference cannot reappear as a scalar property or shadow a nested
 	expect(field(collision, 'layoutMode')).toBeUndefined();
 	expect(() => edit(collision, 'layoutMode', 'custom')).toThrow();
 });
+
+const tv = source.replace('com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB', 'com.apple.InterfaceBuilder.AppleTV.Storyboard')
+	.replace('iOS.CocoaTouch', 'AppleTV').replace('identifier="iOS"', 'identifier="tvOS"').replace(/<device [^>]+\/>/, '');
+
+test('tvOS Full Screen keeps prototype IDs, nested views, data sources and frozen layout metadata', () => {
+	expect(() => edit(source, 'layoutMode', 'fullScreen')).toThrow();
+	const cell = node(tv, grid.id).children.find(n => n.tag === 'collectionViewCell')!.id;
+	const label = addObject(openDocument(tv), cell, 'label');
+	const nested = applyEdits(tv, label.edits).replace('</collectionViewFlowLayout>',
+		'<!--keep--><connections><outlet property="helper" destination="' + cell + '" id="link"/></connections></collectionViewFlowLayout>');
+	let text = edit(nested, 'layoutMode', 'fullScreen');
+	expect(field(text, 'layoutMode', layout)?.value).toBe('fullScreen');
+	expect(node(text, layout).tag).toBe('collectionViewFullScreenLayout');
+	expect(node(text, cell).tag).toBe('collectionViewFullScreenCell');
+	expect(node(text, label.id).parent?.id).toBe(cell);
+	expect(text).toContain('<!--keep-->');
+	expect(brokenConnections(openDocument(text))).toEqual([]);
+	expect(field(text, 'cornerRadius')?.value).toBe(36);
+	expect(field(text, 'maskInset', layout)?.value).toMatchObject({ leading: 120, top: 32, trailing: 120, bottom: 0 });
+	expect(() => edit(text, 'maskAmount', 1.1)).toThrow();
+	expect(() => edit(text, 'parallaxFactor', -1, layout)).toThrow();
+	expect(() => edit(text, 'interitemSpacing', 0)).toThrow();
+	const foreign = text.replace('targetRuntime="AppleTV"', 'targetRuntime="iOS.CocoaTouch"');
+	expect(field(foreign, 'layoutMode')).toBeUndefined();
+	expect(field(foreign, 'maskAmount', layout)).toBeUndefined();
+	const changed = edit(text, 'parallaxFactor', 0.5);
+	expect(() => edit(changed, 'layoutMode', 'flow')).toThrow(/reset/i);
+	const item = addObject(openDocument(text), cell, 'button');
+	text = applyEdits(text, item.edits);
+	expect(node(text, item.id).parent?.id).toBe(cell);
+	text = edit(text, 'prototypeCount', 2);
+	expect(node(text, grid.id).children.filter(kid => kid.tag === 'collectionViewFullScreenCell')).toHaveLength(2);
+	const restored = edit(text, 'layoutMode', 'flow', layout);
+	expect(node(restored, layout).tag).toBe('collectionViewFlowLayout');
+	expect(node(restored, label.id).parent?.id).toBe(cell);
+	expect(node(restored, cell).tag).toBe('collectionViewCell');
+	expect(restored).toContain('<!--keep-->');
+	expect(restored).not.toContain('maskInset');
+	expect(brokenConnections(openDocument(restored))).toEqual([]);
+});
+
+test('tvOS layout switches protect cells with custom behavior and mixed or referenced prototypes', () => {
+	for (const text of [tv.replace('<collectionViewCell ', '<collectionViewCell customClass="Card" '),
+		tv.replace('<cells>', '<cells ref="items">'), tv.replace('<cells>', '<cells><collectionViewFullScreenCell id="foreign"/>'),
+		tv.replace('<collectionViewCell ', '<collectionViewCell ref="cell" '), tv.replace('</collectionViewCell>', '<size key="customSize" width="100" height="80"/></collectionViewCell>')]) {
+		expect(() => edit(text, 'layoutMode', 'fullScreen')).toThrow();
+	}
+	const full = edit(tv, 'layoutMode', 'fullScreen');
+	expect(() => edit(full.replace('<edgeInsets key="maskInset"', '<edgeInsets key="maskInset" future="1"'), 'layoutMode', 'flow')).toThrow();
+	expect(() => edit(full.replace('key="maskInset"', 'key="maskInset" id="extra"'), 'maskInset', { top: 2, bottom: 0, leading: 12, trailing: 12 })).toThrow();
+	const custom = edit(full, 'layoutMode', 'custom');
+	expect(node(custom, layout).tag).toBe('collectionViewLayout');
+	expect(edit(custom, 'layoutMode', 'fullScreen')).toContain('collectionViewFullScreenLayout');
+});

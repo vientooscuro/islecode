@@ -8,13 +8,14 @@ const CONTENT = 'collectionViewCellContentView';
 const unique = (doc, entry) => entry?.id && doc.objects.get(entry.id) === entry && !doc.duplicates?.includes(entry.id) &&
 	!doc.connections.has(entry.id) && !doc.constraints.has(entry.id);
 const referenced = el => el.attrs.some(a => ['ref', 'reference', 'target', 'source', 'destination'].includes(a.n));
+const collectionCell = entry => entry?.tag === 'collectionViewCell' || entry?.tag === 'collectionViewFullScreenCell';
 const isCollectionContent = entry => entry.tag === CONTENT ||
-	(entry.parent?.tag === 'collectionViewCell' && attr(entry.el, 'key') === 'contentView');
+	(collectionCell(entry.parent) && attr(entry.el, 'key') === 'contentView');
 
 // Keep the legacy view anonymous. The model indexes its subviews as direct children of the cell.
 // A missing container is distinct from a malformed one in older standalone XIBs.
 function collectionContent(doc, cell) {
-	if (cell?.tag !== 'collectionViewCell' || !unique(doc, cell) || referenced(cell.el) || attr(cell.el, 'contentView') !== undefined) return null;
+	if (!collectionCell(cell) || !unique(doc, cell) || referenced(cell.el) || attr(cell.el, 'contentView') !== undefined) return null;
 	const views = elements(cell.el).filter(el => attr(el, 'key') === 'contentView' || el.name === CONTENT);
 	const el = views[0];
 	if (!el) return doc.kind === 'xib' && !cell.parent ? undefined : null;
@@ -81,4 +82,4 @@ function editCellSize(doc, entry, field, value, editSize) {
 	return edits;
 }
 
-module.exports = { collectionContent, isCollectionContent, cellSizeFields, editCellSize };
+module.exports = { collectionCell, collectionContent, isCollectionContent, cellSizeFields, editCellSize };

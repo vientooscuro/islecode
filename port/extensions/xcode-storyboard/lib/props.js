@@ -757,7 +757,7 @@ function checkReference(entry, field, value) {
 
 function checkRelated(doc, entry, field, value, coerced) {
 	if (field.id === 'externalIdentifier') checkExternalKey(doc, entry, coerced);
-	if (field.layoutField || entry.tag === 'collectionViewFlowLayout' || entry.tag === 'collectionViewLayout') {
+	if (field.layoutField || entry.tag === 'collectionViewFlowLayout' || entry.tag === 'collectionViewFullScreenLayout' || entry.tag === 'collectionViewLayout') {
 		checkLayoutField(doc, entry, field, coerced);
 	}
 	if (entry.reference) checkReference(entry, field, coerced);

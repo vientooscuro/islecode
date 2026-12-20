@@ -301,6 +301,23 @@
 
 	// Show one instance of each prototype. A real data source can supply different cells and sections.
 	function collectionRows(collection, width, height, top = 0, safe = {}) {
+		const full = collection.draw?.fullScreen;
+		if (full) {
+			const [left, above, right, below] = full.inset ?? [0, 0, 0, 0];
+			const w = Math.max(1, width - left - right), h = Math.max(1, height - top - above - below);
+			let y = top + above;
+			const rows = [];
+			for (const node of collection.children) {
+				if (!node.frame || node.excluded) continue;
+				if (node.slot === 'backgroundView') rows.unshift({ ...node, managed: true, frame: [0, 0, width, height] });
+				else if (node.tag === 'collectionViewFullScreenCell') {
+					const draw = { radius: full.radius, ...node.draw };
+					rows.push({ ...node, managed: true, frame: [left, y, w, h], draw });
+					y += h + Math.max(0, full.spacing ?? 0);
+				} else rows.push(node);
+			}
+			return rows;
+		}
 		const flow = collection.draw?.flow;
 		if (!flow) return collection.children;
 		const rows = [];

@@ -13,7 +13,7 @@ const { editableXib, rootSpec, externalObject, checkRootDeletion } = require('./
 const { tableModes, changeTableMode, staticHost, canReorderTableItem } = require('./table');
 const { itemGroup, appendItems } = require('./item-counts');
 const { CELL_REFS, slotOf } = require('./cell-fields');
-const { collectionContent, isCollectionContent } = require('./collection-cell');
+const { collectionCell, collectionContent, isCollectionContent } = require('./collection-cell');
 const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
 const { ITEM_CONTROLLERS } = require('./schema');
@@ -51,7 +51,7 @@ const rootOf = entry => {
 const named = (el, key) => xml.elements(el).find(kid => attr(kid, 'key') === key);
 const contentOf = (doc, entry) => {
 	if (entry?.kind !== 'view') return;
-	if (entry.tag === 'collectionViewCell') return collectionContent(doc, entry);
+	if (collectionCell(entry)) return collectionContent(doc, entry);
 	if (isCollectionContent(entry)) return collectionContent(doc, entry.parent) === entry ? entry : undefined;
 	if (HOSTS.has(entry.tag)) return entry;
 	if (!CONTENT_HOSTS.has(entry.tag)) return;
@@ -93,7 +93,7 @@ const objectList = (doc, entry) => doc.kind === 'xib' ? child(doc.root, 'objects
 
 function repeated(entry) {
 	for (let current = entry; current; current = current.parent) {
-		if (['tableViewCell', 'collectionViewCell', 'collectionReusableView'].includes(current.tag)) return true;
+		if (collectionCell(current) || ['tableViewCell', 'collectionReusableView'].includes(current.tag)) return true;
 	}
 	return false;
 }

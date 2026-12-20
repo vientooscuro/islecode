@@ -570,6 +570,15 @@ const CLASSES = {
 		...VIEW,
 	] },
 	collectionViewLayout: { label: 'Custom Layout', uikit: 'UICollectionViewLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [] },
+	collectionViewFullScreenLayout: { label: 'Full Screen Layout', uikit: 'TVCollectionViewFullScreenLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [
+		{ section: 'Full Screen Layout', fields: [
+			num('cornerRadius', 'Corner Radius', { min: 0, def: 0, tvOnly: true }),
+			num('interitemSpacing', 'Item Spacing', { min: 1, def: 0, tvOnly: true }),
+			num('parallaxFactor', 'Parallax Factor', { min: 0, max: 1, step: 0.05, def: 0, tvOnly: true }),
+			num('maskAmount', 'Mask Amount', { min: 0, max: 1, step: 0.05, def: 0, tvOnly: true }),
+			f('maskInset', 'Mask Insets', 'insets', { key: 'maskInset', tag: 'edgeInsets', tvOnly: true }),
+		] },
+	] },
 	collectionViewFlowLayout: { label: 'Flow Layout', uikit: 'UICollectionViewFlowLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Flow Layout', fields: [
 			choice('scrollDirection', 'Scroll Direction', E('vertical', 'horizontal'), { def: 'vertical' }),
@@ -605,6 +614,7 @@ const CLASSES = {
 		] },
 		...VIEW,
 	] },
+	collectionViewFullScreenCell: classInfo('Full Screen Cell', 'TVCollectionViewFullScreenCell', [str('reuseIdentifier', 'Identifier')]),
 	collectionViewCell: { label: 'Collection View Cell', uikit: 'UICollectionViewCell', identity: [...IDENTITY_VIEW], sections: [
 		{ section: 'Collection View Cell', fields: [
 			str('reuseIdentifier', 'Identifier'),

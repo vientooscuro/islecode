@@ -6,7 +6,7 @@ import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
 import { brokenConnections, openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
-import { addScene } from '../lib/structure.js';
+import { addObject, addScene } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
 import { applyEdits, attr } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
@@ -66,3 +66,31 @@ test.skipIf(!hasIbtool)('ibtool preserves custom module ownership, layout outlet
 	expect(brokenConnections(saved)).toEqual([]);
 	expect(saved.duplicates).toBeUndefined();
 }, 30000);
+
+test.skipIf(!hasIbtool)('tvOS Full Screen compiles converted cells and keeps mask and layout values after reopening', async () => {
+	let doc = openDocument(newStoryboard().replace('com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB', 'com.apple.InterfaceBuilder.AppleTV.Storyboard')
+		.replace('iOS.CocoaTouch', 'AppleTV').replace('identifier="iOS"', 'identifier="tvOS"').replace(/<device [^>]+\/>/, ''));
+	function add(parent: string, kind: string) {
+		const step = addObject(doc, parent, kind);
+		doc = openDocument(applyEdits(doc.text, step.edits));
+		return step.id;
+	}
+	const grid = add(doc.initialViewController!, 'collectionView');
+	const cell = doc.objects.get(grid)!.children.find(c => c.tag === 'collectionViewCell')!.id;
+	const label = add(cell, 'label');
+	const maskInset = { leading: 125, top: 40, trailing: 105, bottom: 18 };
+	const values = { layoutMode: 'fullScreen', maskInset, cornerRadius: 41, maskAmount: 0.5, parallaxFactor: 0.45, interitemSpacing: 22, prototypeCount: 2 };
+	for (const [key, value] of Object.entries(values)) {
+		doc = openDocument(applyEdits(doc.text, setField(doc, doc.objects.get(grid)!, key, value)));
+	}
+	const source = work.write('TV.storyboard', doc.text);
+	const out = join(work.dir, 'TV-saved.storyboard');
+	const result = await capture('xcrun', ['ibtool', '--errors', '--warnings', '--notices', '--compile', source + 'c', '--write', out, source]);
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(readReport(result.stdout).issues).toEqual([]);
+	doc = openDocument(readFileSync(out, 'utf8'));
+	expect(doc.objects.get(cell)?.tag).toBe('collectionViewFullScreenCell');
+	expect(doc.objects.get(label)?.parent?.id).toBe(cell);
+	const data = inspect(doc, grid)!.sections.flatMap(section => section.fields);
+	for (const [key, value] of Object.entries(values)) expect(data.find(field => field.id === key)?.value, key).toEqual(value);
+});
