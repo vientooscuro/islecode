@@ -3,6 +3,7 @@ import { connectionElement, addConnectionEdits } from '../lib/codeconn.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
+import { addObject, deleteObject, kindsFor } from '../lib/structure.js';
 import { applyEdits } from '../lib/xml.js';
 
 function menu(attrs = '', children = '') {
@@ -67,4 +68,92 @@ test('a menu command accepts a single eventless action and retains it when editi
 	expect(inspect(next, 'cmd')!.connections.action).toBe(false);
 	expect(() => connectionElement(next, 'action', { ...action, name: 'save' })).toThrow(/already/);
 	expect(() => connectionElement(doc, 'action', { ...action, event: 'touchUpInside' })).toThrow();
+});
+
+function addAlternate(source: string) {
+	const { id, edits } = addObject(openDocument(source), 'cmd', 'commandAlternate');
+	return { id, text: applyEdits(source, edits) };
+}
+const remove = (text: string, id: string) => applyEdits(text, deleteObject(openDocument(text), id));
+
+test('a command owns selectable alternates with independent modifiers and a responder selector', () => {
+	const action = '<connections><action selector="share:" id="act" destination="owner"/></connections>';
+	const source = menu(' future="retain"', action);
+	const original = openDocument(source);
+	expect(inspect(original, 'cmd')!.library).toContainEqual(expect.objectContaining({ kind: 'commandAlternate', parent: 'cmd', cls: 'UICommandAlternate' }));
+	for (const parent of ['item', 'menu', 'owner']) expect(() => addObject(original, parent, 'commandAlternate')).toThrow();
+	const first = addAlternate(source);
+	const second = addAlternate(first.text);
+	const doc = openDocument(second.text);
+	expect(doc.objects.get('cmd').children.map(entry => entry.id)).toEqual([first.id, second.id]);
+	expect(doc.objects.get(first.id).kind).toBe('item');
+	expect(doc.objects.get(first.id).el.parent.name).toBe('alternates');
+	expect(kindsFor(doc, first.id)).not.toContain('commandAlternate');
+	expect(value(second.text, 'modifierOption', first.id)).toBe(true);
+	expect(value(second.text, 'modifierShift', second.id)).toBe(true);
+	let text = edit(second.text, 'title', 'Other & More', first.id);
+	text = edit(text, 'actionName', 'shareAlternate:', first.id);
+	text = edit(text, 'modifierShift', true, first.id);
+	expect(value(text, 'title', first.id)).toBe('Other & More');
+	expect(value(text, 'actionName', first.id)).toBe('shareAlternate:');
+	expect(value(text, 'modifierShift', first.id)).toBe(true);
+	expect(edit(text, 'modifierShift', true, first.id)).toBe(text);
+	expect(() => edit(text, 'modifierOption', false, first.id)).toThrow(/already/);
+	expect(() => edit(text, 'modifierShift', false, second.id)).toThrow(/modifier/i);
+	expect(() => edit(text, 'actionName', 'invalid:selector!', first.id)).toThrow();
+	expect(() => edit(text, 'modifierFlags', 123, first.id)).toThrow();
+	expect(text).toContain(action);
+	const linked = text.replace('<navigationItem', `<connections><outlet property="alt" destination="${first.id}" id="out"/></connections><navigationItem`);
+	const retained = remove(linked, first.id);
+	expect(retained).not.toContain('property="alt"');
+	expect(value(retained, 'modifierShift', second.id)).toBe(true);
+	expect(remove(retained, second.id).replace(/>\s+</g, '><')).toBe(source.replace(/>\s+</g, '><'));
+});
+
+test('unidentified alternates edit in place and can be moved to the outline without losing unknown fields', () => {
+	const original = menu('', '<alternates><!--keep--><commandAlternate future="yes" actionName="find:"><string key="title">Find\nMore</string><keyModifierFlags key="modifierFlags" option="YES" future="YES"/></commandAlternate></alternates>');
+	expect(openDocument(original).objects.get('cmd').children).toEqual([]);
+	expect(value(original, 'alternate0Title')).toBe('Find\nMore');
+	expect(fields(original).find(field => field.id === 'alternate0Title')?.indexed).toBe(true);
+	let text = edit(original, 'alternate0Title', 'Find All');
+	text = edit(text, 'alternate0ModifierCommand', true);
+	text = edit(text, 'alternate0ModifierOption', false);
+	expect(text).toContain('<string key="title">Find All</string>');
+	expect(text).toContain('future="YES"');
+	expect(text).not.toContain('option="YES"');
+	const outlined = edit(text, 'alternate0ShowInOutline', true);
+	const id = openDocument(outlined).objects.get('cmd').children[0].id;
+	expect(outlined.replace(` id="${id}"`, '')).toBe(text);
+	expect(value(outlined, 'modifierCommand', id)).toBe(true);
+	expect(() => edit(outlined, 'alternate0Title', 'stale')).toThrow();
+	expect(remove(outlined, id)).toContain('<alternates><!--keep--></alternates>');
+});
+
+test('alternate editing rejects ambiguous owners, identities and modifier representations', () => {
+	const flags = '<keyModifierFlags key="modifierFlags" option="YES"/>';
+	const item = `<commandAlternate id="alt" actionName="copy:">${flags}</commandAlternate>`;
+	const source = menu('', `<alternates>${item}</alternates>`);
+	for (const broken of [
+		source.replace('<alternates>', '<alternates/><alternates>'),
+		source.replace('<alternates>', '<alternates ref="other">'),
+		source.replace(item, item + item),
+		source.replace('id="alt"', 'ref="other" id="alt"'),
+		source.replace('id="cmd"', 'id="owner"'),
+		source.replace('targetRuntime=', 'launchScreen="YES" targetRuntime='),
+	]) {
+		expect(kindsFor(openDocument(broken), 'cmd')).not.toContain('commandAlternate');
+		expect(() => edit(broken, 'title', 'Change', 'alt')).toThrow();
+		expect(() => remove(broken, 'alt')).toThrow();
+	}
+	for (const broken of [source.replace(flags, flags + flags), source.replace(flags, '<reference key="modifierFlags" ref="x"/>'),
+		source.replace('option="YES"', 'option="future"'), source.replace('id="alt"', 'modifierFlags="1" id="alt"')]) {
+		expect(() => edit(broken, 'modifierShift', true, 'alt')).toThrow();
+		expect(() => addAlternate(broken)).toThrow();
+	}
+	const legacy = source.replace(flags, '').replace('id="alt"', 'modifierFlags="524288" id="alt"');
+	const changed = edit(legacy, 'modifierShift', true, 'alt');
+	expect(changed).not.toContain('modifierFlags="524288"');
+	expect(value(changed, 'modifierOption', 'alt')).toBe(true);
+	expect(value(changed, 'modifierShift', 'alt')).toBe(true);
+	expect(() => edit(legacy.replace('524288', '4294967296'), 'modifierShift', true, 'alt')).toThrow();
 });

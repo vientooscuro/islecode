@@ -17,6 +17,7 @@ const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
 const { simulatedBarSection } = require('./simulated-bars');
 const { layoutFields } = require('./layout-guides');
+const { alternates, isAlternate } = require('./command-alternates');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -246,6 +247,19 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	let identity = cls?.identity ?? [];
 	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
+	if (tag === 'commandAlternate' && !isAlternate(doc, entry)) return { identity: [], sections: [] };
+	if (tag === 'command') {
+		const items = alternates(doc, entry) ?? [];
+		for (const [index, source] of items.slice(0, MAX_REPEATED).entries()) {
+			if (attr(source, 'id') !== undefined) continue;
+			const prefix = 'alternate' + index;
+			const fields = classOf('commandAlternate').sections.flatMap(section => section.fields.map(field => ({
+				...field, source, id: prefix + field.id[0].toUpperCase() + field.id.slice(1),
+			})));
+			fields.push({ id: prefix + 'ShowInOutline', type: 'bool', label: 'Show in Outline', source, showAlternate: true, def: false });
+			sections.push({ section: 'Alternate ' + (index + 1), fields });
+		}
+	}
 	if (entry.reference) {
 		return editableReference(doc, entry) ? { identity, sections } : { identity: [], sections: [] };
 	}

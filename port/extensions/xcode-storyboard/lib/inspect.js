@@ -20,7 +20,7 @@ function describeField(doc, entry, field) {
 	}
 	if (field.type === 'insets') out.directional = field.tag === 'directionalEdgeInsets';
 	if (field.required || field.configurationMode || field.viewSlot) out.required = true;
-	if (field.run || field.source?.name === 'segment' || field.source?.name === 'listContentConfiguration' || field.additional) out.indexed = true;
+	if (field.run || ['segment', 'listContentConfiguration', 'commandAlternate'].includes(field.source?.name) || field.additional) out.indexed = true;
 	out.value = readField(doc, entry, field);
 	if (field.type === 'string' && (field.id === 'propertyListString' || (entry.tag === 'label' && field.id === 'text') ||
 		(entry.tag === 'button' && ['title', 'subtitle'].includes(field.attr)) || /[\r\n]/.test(out.value ?? ''))) {

@@ -8,7 +8,7 @@ import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { parsePlist } from '../lib/plistread.js';
 import { setField } from '../lib/props.js';
-import { addObject } from '../lib/structure.js';
+import { addObject, deleteObject } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
 import { applyEdits } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
@@ -168,6 +168,52 @@ test.skipIf(!hasIbtool)('ibtool keeps a bar command property list, localization 
 	const data = await ibtool(['--export', query, written]);
 	expect(data[first]).toEqual({ ibInspectedLocalizationType: 2, propertyListString: propertyList });
 	expect(data[second.id].ibInspectedLocalizationType).toBe(1);
+}, 30000);
+
+for (const tv of [false, true]) test.skipIf(!hasIbtool)(`ibtool reopens menu alternates with and without IDs on ${tv ? 'tvOS' : 'iOS'}`, async () => {
+	const { text, button } = sample(tv);
+	const menu = addObject(openDocument(text), button, 'menu');
+	const doc = openDocument(applyEdits(text, menu.edits));
+	const command = doc.objects.get(menu.id).children[0].id;
+	const first = addObject(doc, command, 'commandAlternate');
+	const input = work.write('Alternates.storyboard', applyEdits(doc.text, first.edits));
+	const seed = work.write('Alternates.plist', `<plist version="1.0"><dict><key>${first.id}</key><dict>
+		<key>actionName</key><string>copy:</string><key>title</key><string>Old</string><key>modifierFlags</key><integer>524288</integer>
+	</dict></dict></plist>`);
+	const imported = join(work.dir, 'ImportedAlternates.storyboard');
+	await ibtool(['--import', seed, '--write', imported, input]);
+	let changed = readFileSync(imported, 'utf8');
+	expect(value(changed, 'title', first.id)).toBe('Old');
+	expect(value(changed, 'modifierOption', first.id)).toBe(true);
+	const second = addObject(openDocument(changed), command, 'commandAlternate');
+	changed = applyEdits(changed, second.edits).replace(` id="${second.id}"`, '');
+	changed = edit(changed, 'alternate1Title', 'Find All', command);
+	changed = edit(changed, 'alternate1ActionName', 'findAll:', command);
+	changed = edit(changed, 'actionName', 'find:', first.id);
+	changed = edit(changed, 'title', 'Find & Replace', first.id);
+	for (const key of ['Command', 'Control', 'Shift', 'CapsLock', 'NumericPad']) changed = edit(changed, 'modifier' + key, true, first.id);
+	const written = join(work.dir, 'ReopenedAlternates.storyboard');
+	const compiled = join(work.dir, 'ChangedAlternates.storyboardc');
+	await ibtool(['--write', written, '--compile', compiled, work.write('ChangedAlternates.storyboard', changed)]);
+	expect(existsSync(compiled)).toBe(true);
+	const saved = readFileSync(written, 'utf8');
+	expect(value(saved, 'alternate1Title', command)).toBe('Find All');
+	expect(value(saved, 'alternate1ActionName', command)).toBe('findAll:');
+	expect(value(saved, 'alternate1ModifierShift', command)).toBe(true);
+	const query = work.write('AlternateQuery.plist', `<plist version="1.0"><dict><key>IBUICommandAlternate</key>
+		<array><string>title</string><string>actionName</string><string>modifierFlags</string></array>
+	</dict></plist>`);
+	const data = await ibtool(['--export', query, written]);
+	expect(data[first.id]).toEqual({ title: 'Find & Replace', actionName: 'find:', modifierFlags: 4128768 });
+	const outlined = openDocument(edit(saved, 'alternate1ShowInOutline', true, command));
+	const deleted = applyEdits(outlined.text, deleteObject(outlined, first.id));
+	const remaining = join(work.dir, 'Remaining.storyboard');
+	await ibtool(['--write', remaining, '--compile', join(work.dir, 'Remaining.storyboardc'), work.write('Deleted.storyboard', deleted)]);
+	const reopened = openDocument(readFileSync(remaining, 'utf8'));
+	expect(reopened.objects.has(first.id)).toBe(false);
+	const items = reopened.objects.get(command).children;
+	expect(items).toHaveLength(1);
+	expect(value(reopened.text, 'title', items[0].id)).toBe('Find All');
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool imports, reopens and exports customized iOS bar items', async () => {

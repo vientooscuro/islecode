@@ -9,6 +9,7 @@
 
 const { mediaPath, detectorPath } = require('./webkit');
 const { CONTENT_TYPES } = require('./text-input');
+const { MODIFIERS } = require('./command-alternates');
 const E = (...values) => values;
 const f = (id, label, type, extra = {}) => ({ id, label, type, ...extra });
 const bool = (id, label, extra) => f(id, label, 'bool', { attr: id, ...extra });
@@ -883,16 +884,22 @@ const CLASSES = {
 			commandAttribute('destructive', 'Destructive'),
 		] },
 	] },
+	commandAlternate: { label: 'Command Alternate', uikit: 'UICommandAlternate', identity: [str('userLabel', 'Label')], sections: [
+		{ section: 'Command Alternate', fields: [
+			str('title', 'Title', { alternate: true }),
+			str('actionName', 'Selector', { alternate: true }),
+		] },
+		{ section: 'Modifiers', fields: MODIFIERS.map(([id, label, modifierBit]) =>
+			bool('modifier' + id, label, { alternate: true, modifierBit, attr: 'modifierFlags' })) },
+	] },
 	keyCommand: { label: 'Key Command', uikit: 'UIKeyCommand', identity: [str('userLabel', 'Label')], sections: [
 		{ section: 'Key Command', fields: [
 			str('discoverabilityTitle', 'Title', { keyCommand: true }),
 			str('input', 'Key', { keyCommand: true }),
 			str('actionName', 'Selector', { keyCommand: true }),
 		] },
-		{ section: 'Modifiers', fields: [
-			['Command', 'Command', 20], ['Option', 'Option', 19], ['Shift', 'Shift', 17], ['Control', 'Control', 18],
-			['CapsLock', 'Caps Lock', 16], ['NumericPad', 'Numeric Pad', 21],
-		].map(([id, label, modifierBit]) => bool('modifier' + id, label, { keyCommand: true, modifierBit, attr: 'modifierFlags' })) },
+		{ section: 'Modifiers', fields: MODIFIERS.map(([id, label, modifierBit]) =>
+			bool('modifier' + id, label, { keyCommand: true, modifierBit, attr: 'modifierFlags' })) },
 	] },
 	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Tab Bar Item', fields: [

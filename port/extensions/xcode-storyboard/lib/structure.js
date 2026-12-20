@@ -14,6 +14,7 @@ const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
 const { ITEM_CONTROLLERS } = require('./schema');
 const { newKeyCommand, isKeyCommand } = require('./key-commands');
+const { newAlternate, isAlternate } = require('./command-alternates');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -127,6 +128,7 @@ function kindsFor(doc, id) {
 	if (entry.tag === 'navigationBar' && entry.parent?.tag !== 'navigationController') result.push('navigationItem');
 	if (entry.tag === 'tabBar' && entry.parent?.tag !== 'tabBarController') result.push('tabBarItem');
 	if (entry.tag === 'menu') result.push('menu', 'command');
+	if (entry.tag === 'command' && newAlternate(doc, entry)) result.push('commandAlternate');
 	if (['button', 'barButtonItem'].includes(entry.tag) && !child(entry.el, 'menu') && !named(entry.el, 'menu') && !['flexibleSpace', 'fixedSpace'].includes(attr(entry.el, 'systemItem'))) result.push('menu');
 	return result;
 }
@@ -184,6 +186,11 @@ function addObject(doc, parentId, kind, at = {}) {
 	const entry = rootOf(selected);
 	const nextId = idFactory(doc);
 	const id = nextId();
+	if (kind === 'commandAlternate') {
+		const spec = newAlternate(doc, entry);
+		spec.attrs.push(['id', id]);
+		return { edits: insertIn(doc, entry.el, 'alternates', spec), id };
+	}
 	if (kind === 'keyCommand') {
 		const spec = newKeyCommand(doc, selected);
 		spec.attrs.push(['id', id]);
@@ -257,7 +264,7 @@ function removeMany(doc, elements) {
 	for (const [container, items] of byContainer) {
 		const all = xml.elements(container);
 		if (all.length === items.length && !container.attrs.length &&
-			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems', 'keyCommands'].includes(container.name) &&
+			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems', 'keyCommands', 'alternates'].includes(container.name) &&
 			container.kids.every(kid => kid.t === 'e' || (kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim()))) {
 			edits.push(...xml.removeElement(doc.xml, container));
 		} else {
@@ -315,9 +322,9 @@ function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	if (entry.reference && !editableReference(doc, entry)) throw new Error('Select a unique reference in a standard storyboard.');
 	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
-	const keyCommand = isKeyCommand(doc, entry);
+	const commandItem = isKeyCommand(doc, entry) || isAlternate(doc, entry);
 	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
-	if (!keyCommand && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
+	if (!commandItem && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
 		throw new Error('This object cannot be deleted here.');
 	}
@@ -325,7 +332,7 @@ function deleteObject(doc, id) {
 	const edits = removeReferences(doc, externalConstraints(doc, target, gone), { gone, target });
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
-	if (keyCommand || (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped)) edits.push(...removeMany(doc, [target]));
+	if (commandItem || (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped)) edits.push(...removeMany(doc, [target]));
 	else edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
 	if (entry.kind === 'controller' && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
