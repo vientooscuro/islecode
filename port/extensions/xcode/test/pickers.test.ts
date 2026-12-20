@@ -646,3 +646,19 @@ test('a pinned scheme switch validates the current device once and ignores a lat
 		vscode.workspace.onDidChangeConfiguration = subscribe;
 	}
 });
+
+test('confirming the first device shares the sole scheme, while cancellation leaves it unselected', async () => {
+	sweetpad();
+	destinations();
+	const discovery = exec.capture;
+	exec.capture = async (tool: string, args: string[], options: any) => args.includes('-list') ? list('GroupsApp') : discovery(tool, args, options);
+	expect(await ui.resolveSelection(env, { ask: true, allowGeneric: true })).toBeUndefined();
+	expect(saved.size).toBe(0);
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual([]);
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'Lab Sim');
+	const selection = await ui.resolveSelection(env, { ask: true, allowGeneric: true });
+	expect(selection).toMatchObject({ scheme: 'GroupsApp', destination: { id: 'Sim' } });
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual(['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select']);
+	expect(toolbar()).toMatchObject({ scheme: 'GroupsApp', destination: 'Lab Sim' });
+	expect(picks.map(menu => menu.kind)).toEqual(['destination', 'destination']);
+});
