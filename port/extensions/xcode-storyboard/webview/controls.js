@@ -47,7 +47,7 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 			h('div', {}, key('123', 2, true), key('space', 5), key('return', 2, true)));
 	}
 
-	function barItem(item, tint, tab = false, selected = false) {
+	function barItem(item, tint, tab = false, selected = false, compact = false) {
 		const d = item.draw ?? {};
 		const space = d.systemItem === 'flexibleSpace' || d.systemItem === 'fixedSpace';
 		const style = { color: colorOf(d.tint, tint) };
@@ -57,10 +57,18 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 		if (d.style === 'done') style.fontWeight = '600';
 		const custom = !tab && embeddedView(item, 'customView');
 		if (custom) return h('span', { class: 'cv-v cv-item', style, 'data-managed': 'true', 'data-id': item.id }, custom);
-		const image = asset(selected && d.selectedImage ? d.selectedImage : d, true);
+		const alternate = compact && d.landscapeImage && !(selected && d.selectedImage);
+		const image = asset(alternate ? d.landscapeImage : selected && d.selectedImage ? d.selectedImage : d, true);
+		const insets = alternate ? d.landscapeImageInsets : d.imageInsets;
+		if (image && insets) {
+			const [left, top, right, bottom] = insets;
+			image.style.transform = `translate(${(left - right) / 2}px, ${(top - bottom) / 2}px)`;
+		}
 		const title = space ? '' : itemTitle(d);
 		const badge = d.badge && h('span', { class: 'cv-badge', text: d.badge, style: { backgroundColor: colorOf(d.badgeColor, '#ff3b30') } });
 		const label = (!image || tab) && h('span', { text: title });
+		if (label && d.titleOffset) label.style.transform = `translate(${d.titleOffset[0]}px, ${d.titleOffset[1]}px)`;
+		if (tab && compact) style.flexDirection = 'row';
 		const content = badge ? h('span', { class: 'cv-badged' }, image ?? label, badge) : image;
 		return h('span', { class: 'cv-v cv-item' + (tab ? ' tab' : ''), style, 'data-managed': 'true', 'data-id': item.id },
 			content, (!badge || image) && label);
@@ -71,7 +79,7 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 		const buttons = (item.children ?? []).filter(button => button.tag === 'barButtonItem');
 		const left = buttons.filter(b => b.draw?.placement?.startsWith('left'));
 		const right = buttons.filter(b => !left.includes(b));
-		const side = group => h('div', { class: 'cv-actions' }, group.map(button => barItem(button, tint)));
+		const side = group => h('div', { class: 'cv-actions' }, group.map(button => barItem(button, tint, false, false, d.compact)));
 		const text = item.title ?? item.draw?.text ?? '';
 		const title = (style, large) => h('span', { class: 'cv-v cv-item nav' + (large ? ' large' : ''), 'data-managed': 'true', 'data-id': item.id, text,
 			style: {
@@ -111,7 +119,7 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 		div.style.borderTop = '1px solid #8e8e9344';
 		const tab = d.bar === 'tabBar';
 		for (const [index, item] of node.children.filter(item => item.tag === (tab ? 'tabBarItem' : 'barButtonItem')).entries()) {
-			div.append(barItem(item, tab && index > 0 ? '#8e8e93' : tint, tab, index === 0));
+			div.append(barItem(item, tab && index > 0 ? '#8e8e93' : tint, tab, index === 0, d.compact));
 		}
 	}
 

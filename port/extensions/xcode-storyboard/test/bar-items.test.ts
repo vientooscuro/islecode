@@ -5,6 +5,7 @@ import { addConnectionEdits, connectionElement } from '../lib/codeconn.js';
 import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
+import { drawOf } from '../lib/draw.js';
 import { openDocument } from '../lib/model.js';
 import { parsePlist } from '../lib/plistread.js';
 import { setField } from '../lib/props.js';
@@ -285,3 +286,14 @@ test.skipIf(!hasIbtool)('ibtool reopens large content images and explicit title 
 	expect(value(saved, 'largeContentSizeImageSource', tab)).toBe('system');
 	expect(value(saved, 'titlePositionMode', tab)).toBe('custom');
 }, 30000);
+
+test('compact art and title offsets reach the tab bar without replacing its regular image', () => {
+	const source = barItem('tabBarItem', ' image="Primary"', '<imageReference key="landscapeImage" image="heart" catalog="system"/>');
+	let text = edit(source, 'titlePositionMode', 'custom');
+	text = edit(edit(text, 'titlePositionX', -3), 'titlePositionY', 2);
+	text = edit(text, 'landscapeImageInsets', insets);
+	expect(drawOf(openDocument(text).objects.get('item'))).toMatchObject({
+		image: 'Primary', landscapeImage: { image: 'heart', symbol: true },
+		landscapeImageInsets: [-1.5, 2, 3, 4], titleOffset: [-3, 2],
+	});
+});

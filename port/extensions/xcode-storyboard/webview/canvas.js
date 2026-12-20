@@ -334,7 +334,7 @@
 					break;
 				}
 				default:
-					controls.paint(div, node, d);
+					controls.paint(div, node, d.bar && landscape ? { ...d, compact: Math.min(...sceneSize({})) < 600 } : d);
 			}
 		}
 
@@ -463,7 +463,7 @@
 			const navHeight = nav ? (compact ? 32 : 44) + (prompt ? 30 : 0) + (large ? 52 : 0) : 0;
 			const lowerHeight = lower ? compact ? 32 : lower.tag === 'tabBar' ? 49 : 44 : 0;
 			const keyboard = keyboardMode === 'on' ? Math.min(height * .6, tablet ? 320 : compact ? 162 : home ? 291 : 216) : undefined;
-			return { keyboard, top: statusHeight + navHeight, bottom: home + lowerHeight, left, right: left,
+			return { compact, keyboard, top: statusHeight + navHeight, bottom: home + lowerHeight, left, right: left,
 				nav, item, navHeight, large, prompt, lower, lowerHeight, status, statusHeight, home };
 		}
 
@@ -474,7 +474,7 @@
 				const content = item ?? { tag: 'navigationItem', id: body.title ? body.id : undefined, title: body.title };
 				const bar = element(nav, { height: `${navHeight}px`, top: `${statusHeight}px`,
 					gridTemplateRows: [prompt && '30px', '1fr', large && '52px'].filter(Boolean).join(' ') });
-				controls.bar(bar, { children: [content] }, { ...nav.draw, bar: 'navigationBar', prompted: prompt, showLarge: large });
+				controls.bar(bar, { children: [content] }, { ...nav.draw, compact: bars.compact, bar: 'navigationBar', prompted: prompt, showLarge: large });
 				screen.append(bar);
 			}
 			if (statusHeight && status && !['none', 'inferred'].includes(status.mode)) {
@@ -484,7 +484,7 @@
 			if (lower) {
 				const bar = element(lower, { height: `${lowerHeight + home}px`, bottom: '0px', paddingBottom: `${home}px` });
 				const buttons = body?.children.filter(child => child.tag === 'barButtonItem' || child.tag === 'tabBarItem') ?? [];
-				controls.bar(bar, { children: buttons.length ? buttons : lower.children ?? [] }, { ...lower.draw, bar: lower.tag });
+				controls.bar(bar, { children: buttons.length ? buttons : lower.children ?? [] }, { ...lower.draw, compact: bars.compact, bar: lower.tag });
 				screen.append(bar);
 			}
 			if (bars.keyboard) screen.append(controls.keyboard(bars.keyboard, home));

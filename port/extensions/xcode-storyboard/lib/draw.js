@@ -307,7 +307,14 @@ function drawOf(entry) {
 		}
 		case 'barButtonItem':
 		case 'tabBarItem':
-		case 'navigationItem':
+		case 'navigationItem': {
+			const offset = keyed(el, 'titlePositionAdjustment');
+			if (offset) d.titleOffset = [num(offset, 'horizontal') ?? 0, num(offset, 'vertical') ?? 0];
+			for (const key of ['imageInsets', 'landscapeImageInsets']) {
+				const inset = keyed(el, key);
+				if (inset) d[key] = ['minX', 'minY', 'maxX', 'maxY'].map(axis => num(inset, axis) ?? 0);
+			}
+			set('landscapeImage', imageValue(el, 'landscapeImage'));
 			set('text', attr(el, 'title'));
 			set('placement', attr(el, 'key') ?? (el.parent?.name.endsWith('BarButtonItems') ? el.parent.name : undefined));
 			set('prompt', attr(el, 'prompt'));
@@ -320,6 +327,7 @@ function drawOf(entry) {
 			set('selectedImage', imageValue(el, 'selectedImage'));
 			Object.assign(d, imageValue(el));
 			break;
+		}
 		case 'navigationBar':
 		case 'tabBar':
 		case 'toolbar':
