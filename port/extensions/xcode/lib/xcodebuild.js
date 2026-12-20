@@ -1,4 +1,5 @@
 'use strict';
+const { LOCKED } = require('./build-lock');
 
 function containerArgs(container) {
 	return [container.kind === 'workspace' ? '-workspace' : '-project', container.path];
@@ -67,7 +68,8 @@ function parseAppSettings(text) {
 }
 
 function firstError(lines) {
-	return lines.find(line => /\berror:/.test(line));
+	const errors = lines.filter(line => /\berror:/.test(line));
+	return errors.find(line => !LOCKED.test(line)) ?? errors[0];
 }
 
 module.exports = { containerArgs, parseList, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };

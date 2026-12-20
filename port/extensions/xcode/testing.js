@@ -176,14 +176,16 @@ function createController(env) {
 				throw new Error(invalid);
 			}
 			const environment = diagnostics.prefixed(diagnostics.launchEnvironment(scheme), 'TEST_RUNNER_');
-			const testArguments = tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) });
-			const finished = await exec.run(ui.tool('xcodebuild'), diagnostics.withFlags(testArguments, diagnostics.buildFlags(scheme)), {
+			const args = diagnostics.withFlags(tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), diagnostics.buildFlags(scheme));
+			// xcodebuild refuses to write over the result bundle of the attempt before.
+			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
+			const finished = await ui.waitForBuilds(env, options => exec.run(ui.tool('xcodebuild'), args, options), {
 				cwd: env.root,
 				...(Object.keys(environment).length > 0 ? { env: { ...process.env, ...environment } } : {}),
 				signal: controllerAbort.signal,
 				onStdout: line => testRun.appendOutput(`${line}\r\n`),
 				onStderr: line => testRun.appendOutput(`${line}\r\n`),
-			});
+			}, clear);
 			if (finished.aborted) {
 				return;
 			}
