@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, Pixels, Window, px};
+use gpui::{Context, Window, px};
 use serde_json::json;
 
 use super::Workbench;

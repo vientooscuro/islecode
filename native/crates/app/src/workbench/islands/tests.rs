@@ -337,6 +337,17 @@ fn the_explorer_is_the_project_with_its_path_and_24px_rows(cx: &mut TestAppConte
     assert!(shown(cx, "pane-header-workbench.explorer.fileView").is_some(), "the root row");
     let path = workbench.update_in(cx, |workbench, window, cx| workbench.folder_view_pane(window, cx).description);
     assert!(path.is_some_and(|path| path.ends_with("OzmaBot")));
+    // The path after the name is cut, not the name.
+    let name = |cx: &mut VisualTestContext| shown(cx, "pane-title-workbench.explorer.fileView").expect("the root's name").size.width;
+    let roomy = name(cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid.as_mut().unwrap().resize(Part::SideBar, 170.);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(name(cx), roomy, "a narrow side bar keeps the name");
+    let edge = part(&workbench, Part::SideBar, cx);
+    assert!(f32::from(shown(cx, "rscode.toolWindow.hideTop").unwrap().right()) <= edge[0] + edge[2], "and the Hide button");
 
     click(super::EXPAND_ALL_COMMAND, cx);
     let expanded = rows(cx);

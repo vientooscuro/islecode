@@ -418,7 +418,9 @@ impl Workbench {
         let hide = button("chrome-minimize", "Hide", super::tool_windows::HIDE_TOP_COMMAND, cx);
         let more = self.view_container_more_actions("explorer", cx);
         let more = self.action_bar_item(PROJECT_TITLE, "more", more, cx);
-        let bar = div().ml_auto().mr(px(4.)).flex_none().flex().items_center().gap(px(4.)).children(shown).child(more).child(hide);
+        // In a narrow side bar More and Hide stay, the others give way.
+        let shown = div().flex().flex_1().min_w_0().overflow_hidden().justify_end().gap(px(4.)).children(shown.into_iter().map(|action| action.flex_none()));
+        let bar = div().ml_auto().mr(px(4.)).min_w_0().flex().items_center().gap(px(4.)).child(shown).child(more.flex_none()).child(hide.flex_none());
         let bar = self.action_bar(PROJECT_TITLE, false, bar, cx);
         let menu = div()
             .id("islands-project-menu")
@@ -435,7 +437,7 @@ impl Workbench {
                 let anchor = gpui::Bounds::new(event.position(), Default::default());
                 workbench.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
             }));
-        self.side_bar_title_shared("Project".into(), false).child(menu).child(bar)
+        self.side_bar_title_shared("Project".into(), false).child(menu.flex_none()).child(bar)
     }
 
     /// The folder icon of the tree's root, in the folder pane's header.

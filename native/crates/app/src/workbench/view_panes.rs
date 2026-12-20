@@ -839,6 +839,8 @@ impl Workbench {
         let border = border.or(self.theme.color("surface.border")).filter(|_| index > 0 && !horizontal);
         let column = horizontal && !expanded;
         let chevron = if expanded { "chevron-down" } else { "chevron-right" };
+        // The root of the Project tree: its name keeps its room, the folder's path after it is cut.
+        let island_root = id == FILE_VIEW && self.islands_design();
         let dragged = DraggedPane {
             container,
             id,
@@ -876,12 +878,13 @@ impl Workbench {
                 .when(column, |header| header.child(self.icon(self.view_container_icon(id), 16., 16., foreground).flex_none().mt(px(4.)).debug_selector(move || format!("pane-icon-{id}"))))
                 .when(id == FILE_VIEW && !column, |header| header.children(self.islands_root_icon(expanded, foreground)))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
-                .when(!column, |header| header.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
+                .when(!column, |header| header.child(div().debug_selector(move || format!("pane-title-{id}")).map(|title| if island_root { title.flex_none().max_w(gpui::relative(0.7)) } else { title.min_w_0() }).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
                 .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))
                 .children(description.filter(|_| expanded).map(|description| {
-                    div().ml(px(10.)).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
+                    let gap = if island_root { 6. } else { 10. };
+                    div().ml(px(gap)).when(island_root, |path| path.flex_1().min_w_0().text_ellipsis()).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))
                 .when(id == SCM_HISTORY_VIEW, |header| header.children(self.scm_graph_outdated_badge()))
                 .children(actions.map(|actions| {
@@ -890,7 +893,7 @@ impl Workbench {
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
-                .when(id == FILE_VIEW && !self.islands_design(), |header| header.child(self.explorer_title_actions(window, cx)))
+                .when(id == FILE_VIEW && !island_root, |header| header.child(self.explorer_title_actions(window, cx)))
                 .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);
