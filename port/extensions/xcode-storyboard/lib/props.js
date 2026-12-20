@@ -712,6 +712,10 @@ function checkRelated(doc, entry, field, value, coerced) {
 		}
 	}
 	if (field.id === 'selectedSegmentIndex' && value >= segments(entry.el).length) throw new Error('This segment does not exist.');
+	if (entry.tag === 'clLocationButton' && (field.id === 'label' || field.id === 'icon') && (!coerced || coerced === 'none')) {
+		const other = attr(entry.el, field.id === 'label' ? 'icon' : 'label');
+		if (!other || other === 'none') throw new Error('A location button needs an icon or a label.');
+	}
 	if (field.id === 'selectedScopeButtonIndex') {
 		const scopes = child(entry.el, 'scopeButtonTitles');
 		if (!scopes || value >= xml.childrenNamed(scopes, 'string').length) throw new Error('This scope does not exist.');

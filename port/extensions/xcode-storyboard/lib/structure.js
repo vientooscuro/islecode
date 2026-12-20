@@ -23,6 +23,11 @@ const ALIGN_ATTRS = ['top', 'bottom', 'leading', 'trailing', 'left', 'right', 'c
 const HOSTS = new Set(['view', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionReusableView']);
 const CONTENT_HOSTS = new Set(['tableViewCell', 'collectionViewCell', 'visualEffectView']);
 const LAUNCH_KINDS = new Set(['view', 'label', 'imageView', 'stackView', 'visualEffectView', 'progressView', 'activityIndicatorView']);
+// ibtool accepts some iOS views in Apple TV files even though their classes are absent from the tvOS SDK.
+const IOS_ONLY_VIEWS = new Set([
+	'switch', 'slider', 'stepper', 'datePicker', 'pickerView', 'toolbar', 'colorWell', 'wkWebView',
+	'pasteControl', 'clLocationButton', 'arscnView', 'arskView', 'roomCaptureView',
+]);
 const ACCESSORIES = ['navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command'];
 
 const viewEntry = (doc, id) => {
@@ -90,7 +95,7 @@ function kindsFor(doc, id) {
 	const result = [];
 	if (contentOf(entry)) {
 		for (const kind of VIEW_KINDS) {
-			if (kind === 'colorWell' && doc.platform === 'tvos') continue;
+			if (doc.platform === 'tvos' && IOS_ONLY_VIEWS.has(kind)) continue;
 			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene || repeated(entry))) continue;
 			if (!doc.launchScreen || LAUNCH_KINDS.has(kind)) result.push(kind);
 		}
@@ -109,7 +114,7 @@ function kindsFor(doc, id) {
 		}
 		if (staticHost(doc, entry)) result.push('tableViewSection');
 		const controller = tableController(entry);
-		if (controller && !child(controller.el, 'refreshControl')) result.push('refreshControl');
+		if (controller && doc.platform !== 'tvos' && !child(controller.el, 'refreshControl')) result.push('refreshControl');
 	}
 	if (entry.tag === 'tableViewSection' && staticHost(doc, entry)) result.push('tableViewCell');
 	if (entry.tag === 'navigationItem' && availableBarSlot(entry)) result.push('barButtonItem');

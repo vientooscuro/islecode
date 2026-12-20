@@ -39,7 +39,9 @@ Object.assign(SIZES, {
 	stepper: [94, 32], datePicker: [260, 44], pickerView: [320, 216], searchBar: [320, 56],
 	tableView: [320, 220], collectionView: [320, 220], visualEffectView: [240, 128], containerView: [240, 180],
 	mapView: [260, 180], wkWebView: [280, 200], sceneKitView: [260, 180],
+	control: [120, 44], pasteControl: [112, 44], clLocationButton: [210, 44],
 	colorWell: [32, 32], mtkView: [260, 180], glkView: [260, 180], skView: [260, 180],
+	arscnView: [260, 180], arskView: [260, 180], arView: [260, 180], roomCaptureView: [260, 180],
 	navigationBar: [320, 44], toolbar: [320, 44], tabBar: [320, 49],
 });
 
@@ -126,8 +128,12 @@ function extendedView(kind, id, frame, nextId, options) {
 		case 'mapView':
 			attrs.push(['mapType', 'standard']);
 			break;
+		case 'control':
 		case 'colorWell':
+		case 'pasteControl':
+		case 'clLocationButton':
 			attrs.push(['contentHorizontalAlignment', 'center'], ['contentVerticalAlignment', 'center']);
+			if (kind === 'clLocationButton') attrs.push(['icon', 'arrowFilled'], ['label', 'currentLocation']);
 			break;
 		case 'mtkView':
 			attrs.push(['colorPixelFormat', 'BGRA8Unorm'], ['depthStencilPixelFormat', 'Depth32Float']);

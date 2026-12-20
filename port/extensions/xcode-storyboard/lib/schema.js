@@ -224,6 +224,15 @@ const pan = [
 const imageInsets = f('imageInsets', 'Image Insets', 'insets', { key: 'imageInsets', tag: 'inset' });
 const BLUR_STYLES = E('extraLight', 'light', 'dark', 'regular', 'prominent',
 	...['UltraThin', 'Thin', '', 'Thick', 'Chrome'].flatMap(weight => ['', 'Light', 'Dark'].map(tint => 'system' + weight + 'Material' + tint)));
+const SCENE_FIELDS = [
+	str('sceneName', 'Scene'), bool('jitteringEnabled', 'Jittering'), bool('wantsMultisampling', 'Multisampling'),
+	bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
+];
+const SPRITE_FIELDS = [
+	str('sceneName', 'Scene'), int('preferredFramesPerSecond', 'Frames per Second', { min: 1, def: 60 }),
+	bool('paused', 'Paused'), bool('asynchronous', 'Asynchronous', { def: true }), bool('allowsTransparency', 'Allows Transparency'),
+	bool('ignoresSiblingOrder', 'Ignore Sibling Order'), bool('shouldCullNonVisibleNodes', 'Cull Invisible Nodes', { def: true }),
+];
 
 const CLASSES = {
 	view: { label: 'View', uikit: 'UIView', identity: IDENTITY_VIEW, sections: VIEW },
@@ -569,6 +578,17 @@ const CLASSES = {
 		int('selectedScopeButtonIndex', 'Selected Scope', { min: 0, def: 0 }),
 		f('scopeButtonTitles', 'Scopes (One per Line)', 'text', { list: 'scopeButtonTitles' }),
 	], { section: 'Text Input Traits', fields: TRAITS }),
+	control: { label: 'Control', uikit: 'UIControl', identity: IDENTITY_VIEW, sections: [...CONTROL, ...VIEW] },
+	pasteControl: classInfo('Paste Control', 'UIPasteControl', [
+		choice('displayMode', 'Display', E('iconAndLabel', 'iconOnly', 'labelOnly'), { def: 'iconAndLabel' }),
+		choice('cornerStyle', 'Corner Style', E('dynamic', 'fixed', 'small', 'medium', 'large', 'capsule'), { def: 'dynamic' }),
+		num('cornerRadius', 'Corner Radius', { min: 0 }),
+	], ...CONTROL),
+	clLocationButton: classInfo('Location Button', 'CLLocationButton', [
+		choice('icon', 'Icon', E('none', 'arrowFilled', 'arrowOutline'), { def: 'none' }),
+		choice('label', 'Label', E('none', 'currentLocation', 'sendCurrentLocation', 'sendMyCurrentLocation', 'shareCurrentLocation', 'shareMyCurrentLocation'), { def: 'none' }),
+		num('fontSize', 'Font Size', { min: 0 }), num('cornerRadius', 'Corner Radius', { min: 0 }),
+	], ...CONTROL),
 	colorWell: classInfo('Color Well', 'UIColorWell', [
 		str('title', 'Title'), color('selectedColor', 'Selected Color'), bool('supportsAlpha', 'Supports Alpha', { def: true }),
 	], ...CONTROL),
@@ -589,15 +609,14 @@ const CLASSES = {
 	]),
 	collectionReusableView: classInfo('Reusable View', 'UICollectionReusableView', [str('reuseIdentifier', 'Identifier')]),
 	refreshControl: classInfo('Refresh Control', 'UIRefreshControl', [str('title', 'Title')], ...CONTROL),
-	sceneKitView: classInfo('SceneKit View', 'SCNView', [
-		str('sceneName', 'Scene'), bool('jitteringEnabled', 'Jittering'),
-		bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
+	sceneKitView: classInfo('SceneKit View', 'SCNView', SCENE_FIELDS),
+	skView: classInfo('SpriteKit View', 'SKView', SPRITE_FIELDS),
+	arscnView: classInfo('AR SceneKit View', 'ARSCNView', SCENE_FIELDS),
+	arskView: classInfo('AR SpriteKit View', 'ARSKView', SPRITE_FIELDS),
+	arView: classInfo('AR View', 'ARView', [
+		bool('enableRayTracedShadows', 'Ray-Traced Shadows (iOS 18 and Earlier)', { iosOnly: true }),
 	]),
-	skView: classInfo('SpriteKit View', 'SKView', [
-		str('sceneName', 'Scene'), int('preferredFramesPerSecond', 'Frames per Second', { min: 1, def: 60 }),
-		bool('paused', 'Paused'), bool('asynchronous', 'Asynchronous', { def: true }), bool('allowsTransparency', 'Allows Transparency'),
-		bool('ignoresSiblingOrder', 'Ignore Sibling Order'), bool('shouldCullNonVisibleNodes', 'Cull Invisible Nodes', { def: true }),
-	]),
+	roomCaptureView: classInfo('Room Capture View', 'RoomCaptureView', [bool('modelEnabled', 'Captured Model')]),
 	glkView: classInfo('GLKit View', 'GLKView', [
 		choice('drawableColorFormat', 'Color Format', E('RGBA8888', 'RGB565', 'SRGBA8888'), { def: 'RGBA8888' }),
 		choice('drawableDepthFormat', 'Depth Format', E('None', '16', '24'), { def: 'None' }),
