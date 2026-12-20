@@ -1,3 +1,5 @@
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+
 // 1DS/OneCollector, Application Insights, Azure Monitor, the experimentation service (TAS), GitHub Copilot telemetry, an
 // Application Insights connection string's ingestion endpoint, and the services extensions report to: Sentry, PostHog,
 // Segment, Amplitude, Mixpanel and Google Analytics.
@@ -20,4 +22,26 @@ export const gatedEndpoints = [{
 /** Why `endpoint` in `file` is no finding, or undefined when it is one. */
 export function endpointGate(file: string, endpoint: string): string | undefined {
 	return gatedEndpoints.find(gated => file.endsWith(`/${gated.file}`) && gated.endpoint === endpoint)?.gate;
+}
+
+/** The endpoints `files` name, one line per file: the findings, and those behind a gate with what opens it. */
+export function scanEndpoints(files: string[]): { findings: string[]; gated: string[] } {
+	const scanned = new Set(files.filter(file => !lstatSync(file).isSymbolicLink()).map(file => realpathSync(file)));
+	const [findings, gated]: string[][] = [[], []];
+	for (const file of files) {
+		// SweetPad's cli/sweetpad-dap is a link to the executable beside it.
+		if (lstatSync(file).isSymbolicLink() && scanned.has(realpathSync(file))) {
+			continue;
+		}
+		// latin1 keeps every byte, so a binary is searched as well as the text files.
+		const names = telemetryEndpoints(readFileSync(file, 'latin1'));
+		const open = names.filter(name => !endpointGate(file, name));
+		if (open.length) {
+			findings.push(`${file}: ${open.join(', ')}`);
+		}
+		for (const name of names.filter(name => !open.includes(name))) {
+			gated.push(`${file}: ${name}, gated: ${endpointGate(file, name)}`);
+		}
+	}
+	return { findings, gated };
 }
