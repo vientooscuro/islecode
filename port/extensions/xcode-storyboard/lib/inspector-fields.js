@@ -276,6 +276,8 @@ function fieldsOf(tag, doc, entry) {
 	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
+		// Keep the excluded keys declared so an existing iOS attribute cannot reappear as an extra tvOS field.
+		if (doc.platform === 'tvos') sections = sections.map(section => ({ ...section, fields: section.fields.filter(field => !field.iosOnly) }));
 		sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 		const actual = additionalFields(doc, entry, declared);
 		if (actual.length) sections.push({ section: 'Additional Properties', fields: actual });

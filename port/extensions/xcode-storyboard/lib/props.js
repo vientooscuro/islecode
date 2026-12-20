@@ -213,6 +213,14 @@ function readFont(el) {
 	return { kind: 'default' };
 }
 
+// UILabel's default is Standard. An explicit empty strategy means None.
+function readStrategy(node) {
+	if (!node || attr(node, 'standard') === 'YES') return 'standard';
+	const push = attr(node, 'pushOut') === 'YES';
+	if (attr(node, 'hangulWordPriority') === 'YES') return push ? 'hangulWordPriorityAndPushOut' : 'hangulWordPriority';
+	return push ? 'pushOut' : 'none';
+}
+
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
 	const el = entry.el;
@@ -230,6 +238,8 @@ function readField(doc, entry, field) {
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
 	}
 	const holder = holderOf(el, field);
+	if (field.strategies) return readStrategy(holder);
+	if (field.positionMode) return holder ? 'custom' : 'default';
 	if (field.webMask) return readWebMask(holder, field);
 	if (field.textKey || field.run) return richText.readTextField(doc, holder, field, readColor);
 	if (field.type === 'color') {
@@ -551,6 +561,47 @@ function propertyElement(doc, field, coerced) {
 	return { spec: { name: field.tag, attrs: [['key', field.key], ...sides] }, edits: [] };
 }
 
+const hasContent = (doc, node) => !node.self && doc.text.slice(node.oe, node.cs).trim() !== '';
+
+function editPositionMode(doc, el, holder, field, value) {
+	if (value === 'custom') return holder ? [] : addHolder(doc, el, field, '0.0');
+	if (!holder) return [];
+	if (hasContent(doc, holder) || holder.attrs.some(a => !['key', 'horizontal', 'vertical'].includes(a.n))) {
+		throw new Error('Resetting this position would remove other properties.');
+	}
+	return xml.removeElement(doc.xml, holder);
+}
+
+function editStrategy(doc, el, holder, field, value) {
+	if (holder && (hasContent(doc, holder) || holder.attrs.some(a => a.n !== 'key' &&
+		(!['standard', 'none', 'pushOut', 'hangulWordPriority'].includes(a.n) || !['YES', 'NO'].includes(a.v))))) {
+		throw new Error('This line break strategy has additional properties or unsupported flags.');
+	}
+	const flags = field.strategies[value || 'standard'];
+	if (!flags) return holder ? xml.removeElement(doc.xml, holder) : [];
+	const spec = { name: 'lineBreakStrategy', attrs: [['key', 'lineBreakStrategy'], ...flags.map(flag => [flag, 'YES'])] };
+	return holder ? [{ start: holder.s, end: holder.e, text: xml.render(spec, '') }] : addChild(doc, el, spec);
+}
+
+function editControlString(doc, holder, field, value) {
+	const rules = field.id === 'passwordRules';
+	if (rules && value && (!holder || attr(holder, 'secureTextEntry') !== 'YES')) {
+		throw new Error('Enable Secure Entry before setting Password Rules.');
+	}
+	if (!holder) return [];
+	const key = field.childText ?? field.attr;
+	const nodes = xml.elements(holder).filter(node => attr(node, 'key') === key);
+	// IB can emit two identical keyed strings for a multiline tooltip. Keep both copies in sync.
+	if (((rules || nodes.length) && attr(holder, key) !== undefined) || nodes.length > (rules ? 1 : 2) ||
+		nodes.some(node => node.name !== 'string' || node.attrs.length !== 1 || node.kids.some(kid => kid.t !== 't')) ||
+		(nodes.length === 2 && xml.textOf(doc.xml, nodes[0]) !== xml.textOf(doc.xml, nodes[1]))) {
+		throw new Error(`The ${field.label} value is ambiguous or contains additional metadata.`);
+	}
+	if (nodes.length) return nodes.flatMap(node => value ? editString(doc, node, value) : xml.removeElement(doc.xml, node));
+	if (!value) return xml.removeAttr(doc.xml, holder, key);
+	return rules ? addChild(doc, holder, { name: 'string', attrs: [['key', key]], text: value }) : xml.setAttr(doc.xml, holder, key, value);
+}
+
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
@@ -566,6 +617,9 @@ function editsFor(doc, entry, field, coerced) {
 		] });
 	}
 	const holder = holderOf(el, field);
+	if (field.positionMode) return editPositionMode(doc, el, holder, field, coerced);
+	if (field.strategies) return editStrategy(doc, el, holder, field, coerced);
+	if (field.id === 'toolTip' || field.id === 'passwordRules') return editControlString(doc, holder, field, coerced);
 	if (field.webMask) return editWebMask(doc, el, holder, field, coerced, { addChild, pathParent });
 	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, {
 		addChild, addHolder, editString, propertyElement, setKeyed, readFont, fontSpec, unchanged,

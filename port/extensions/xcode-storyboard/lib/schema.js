@@ -21,6 +21,10 @@ const CONTENT_MODES = E('scaleToFill', 'scaleAspectFit', 'scaleAspectFill', 'red
 const ALIGNMENTS = E('left', 'center', 'right', 'justified', 'natural');
 const CELL_STYLES = E('IBUITableViewCellStyleDefault', 'IBUITableViewCellStyleValue1', 'IBUITableViewCellStyleValue2', 'IBUITableViewCellStyleSubtitle');
 const BREAKS = E('wordWrap', 'characterWrap', 'clip', 'headTruncation', 'tailTruncation', 'middleTruncation');
+const LINE_BREAK_STRATEGIES = {
+	standard: null, none: [], pushOut: ['pushOut'], hangulWordPriority: ['hangulWordPriority'],
+	hangulWordPriorityAndPushOut: ['pushOut', 'hangulWordPriority'],
+};
 const HALIGN = E('center', 'left', 'right', 'fill', 'leading', 'trailing');
 const VALIGN = E('center', 'top', 'bottom', 'fill');
 const KEYBOARDS = E('default', 'asciiCapable', 'numbersAndPunctuation', 'URL', 'numberPad', 'phonePad', 'namePhonePad', 'emailAddress', 'decimalPad', 'twitter', 'webSearch', 'asciiCapableNumberPad');
@@ -108,6 +112,16 @@ const IDENTITY_CONTROLLER = [
 ];
 
 const font = f('font', 'Font', 'font', { key: 'fontDescription' });
+const springLoaded = bool('springLoaded', 'Spring Loaded', { iosOnly: true });
+
+const searchPosition = (id, label) => {
+	const path = [['offsetWrapper', id + 'Adjustment']];
+	return [
+		f(id + 'Mode', label + ' Position', 'enum', { path, positionMode: true, values: E('default', 'custom') }),
+		num(id + 'X', label + ' Offset X', { path, attr: 'horizontal', def: 0 }),
+		num(id + 'Y', label + ' Offset Y', { path, attr: 'vertical', def: 0 }),
+	];
+};
 
 const CONTROL = [
 	{ section: 'Control', fields: [
@@ -115,6 +129,7 @@ const CONTROL = [
 		bool('selected', 'Selected'),
 		bool('highlighted', 'Highlighted'),
 		bool('showsMenuAsPrimaryAction', 'Shows Menu on Tap'),
+		str('toolTip', 'Tooltip', { iosOnly: true, def: '' }),
 		choice('contentHorizontalAlignment', 'Horizontal Alignment', HALIGN),
 		choice('contentVerticalAlignment', 'Vertical Alignment', VALIGN),
 	] },
@@ -220,6 +235,11 @@ const CLASSES = {
 			choice('textAlignment', 'Alignment', ALIGNMENTS),
 			int('numberOfLines', 'Lines', { min: 0, def: 1 }),
 			choice('lineBreakMode', 'Line Break', BREAKS),
+			f('lineBreakStrategy', 'Line Break Strategy', 'enum', {
+				path: [['lineBreakStrategy', 'lineBreakStrategy']], strategies: LINE_BREAK_STRATEGIES, values: Object.keys(LINE_BREAK_STRATEGIES),
+			}),
+			bool('adjustsLetterSpacingToFitWidth', 'Tighten Letter Spacing'),
+			bool('showsExpansionTextWhenTruncated', 'Shows Expansion Text'),
 			bool('adjustsFontSizeToFit', 'Autoshrink', { def: true }),
 			num('minimumFontSize', 'Min Font Size', { min: 0 }),
 			num('minimumScaleFactor', 'Min Font Scale', { min: 0, max: 1, step: 0.05 }),
@@ -241,6 +261,8 @@ const CLASSES = {
 			font,
 			choice('lineBreakMode', 'Line Break', BREAKS),
 			bool('showsTouchWhenHighlighted', 'Shows Touch on Highlight'),
+			bool('pointerInteractionEnabled', 'Pointer Interaction', { attr: 'pointerInteraction', iosOnly: true }),
+			springLoaded,
 			bool('adjustsImageWhenHighlighted', 'Adjusts Highlighted Image', { def: true }),
 			bool('adjustsImageWhenDisabled', 'Adjusts Disabled Image', { def: true }),
 			bool('reversesTitleShadowWhenHighlighted', 'Reverse Title Shadow'),
@@ -312,7 +334,10 @@ const CLASSES = {
 			str('background', 'Background Image'),
 			str('disabledBackground', 'Disabled Background'),
 		] },
-		{ section: 'Text Input Traits', fields: TRAITS },
+		{ section: 'Text Input Traits', fields: [
+			...TRAITS,
+			f('passwordRules', 'Password Rules', 'string', { childText: 'passwordRules', path: [['textInputTraits', 'textInputTraits']] }),
+		] },
 		...CONTROL,
 		...VIEW,
 	] },
@@ -324,6 +349,7 @@ const CLASSES = {
 			choice('textAlignment', 'Alignment', ALIGNMENTS),
 			bool('editable', 'Editable'),
 			bool('selectable', 'Selectable'),
+			bool('findInteractionEnabled', 'Find & Replace', { iosOnly: true }),
 			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
 			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 		] },
@@ -363,6 +389,7 @@ const CLASSES = {
 			int('segmentCount', 'Segments', { min: 1, max: 256, segmentCount: true }),
 			int('selectedSegmentIndex', 'Selected Segment', { min: -1, def: -1 }),
 			bool('momentary', 'Momentary'),
+			springLoaded,
 			color('selectedSegmentTintColor', 'Selected Tint'),
 			bool('apportionsSegmentWidthsByContent', 'Size to Content'),
 			choice('segmentControlStyle', 'Style', E('plain', 'bordered', 'bar', 'bezeled')),
@@ -395,6 +422,7 @@ const CLASSES = {
 			bool('allowsMultipleSelection', 'Multiple Selection'),
 			bool('allowsSelectionDuringEditing', 'Selection While Editing'),
 			bool('allowsMultipleSelectionDuringEditing', 'Multiple Selection While Editing'),
+			springLoaded,
 			int('sectionIndexMinimumDisplayRowCount', 'Min Rows for Section Index', { min: 0 }),
 			color('sectionIndexColor', 'Section Index Color'),
 			color('sectionIndexBackgroundColor', 'Section Index Background'),
@@ -409,6 +437,7 @@ const CLASSES = {
 	collectionView: { label: 'Collection View', uikit: 'UICollectionView', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Collection View', fields: [
 			bool('prefetchingEnabled', 'Prefetching', { def: true }),
+			springLoaded,
 		] },
 		SCROLL,
 		...VIEW,
@@ -524,10 +553,13 @@ const CLASSES = {
 	], ...appearances('tabBar')),
 	searchBar: classInfo('Search Bar', 'UISearchBar', [
 		...bar,
+		bool('enabled', 'Enabled'),
 		choice('searchBarStyle', 'Style', E('default', 'prominent', 'minimal')),
 		str('text', 'Text'),
 		str('prompt', 'Prompt'),
 		str('placeholder', 'Placeholder'),
+		...searchPosition('searchTextPosition', 'Search Text'),
+		...searchPosition('searchFieldBackgroundPosition', 'Field Background'),
 		bool('showsSearchResultsButton', 'Search Results Button'),
 		bool('showsBookmarkButton', 'Bookmark Button'),
 		bool('showsCancelButton', 'Cancel Button'),
@@ -756,6 +788,7 @@ const CLASSES = {
 			int('tag', 'Tag', { def: 0 }),
 			num('width', 'Width', { min: 0, def: 0 }),
 			bool('changesSelectionAsPrimaryAction', 'Toggle Selection on Tap'),
+			springLoaded,
 			bool('hidden', 'Hidden'),
 			color('tintColor', 'Tint'),
 			imageInsets,

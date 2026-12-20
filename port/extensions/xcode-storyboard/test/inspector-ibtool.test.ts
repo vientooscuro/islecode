@@ -620,6 +620,58 @@ test.skipIf(!hasIbtool)('ibtool retains a controller freeform size and accepts t
 	await roundTrip('storyboard', converted, { [id]: { simulatedSizeMode: 'inferred' } });
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool preserves control interactions, search positions, password rules and line break strategies through reset', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = (kind: string, parent = 'Hvw-01-abc') => {
+		const result = addObject(openDocument(text), parent, kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const input = add('textField'), search = add('searchBar'), editor = add('textView'), readOnly = add('textView');
+	const segmented = add('segmentedControl'), collection = add('collectionView'), toolbar = add('toolbar');
+	const barItem = openDocument(text).objects.get(toolbar).children.find(child => child.tag === 'barButtonItem').id;
+	const changed: Record<string, Record<string, unknown>> = {
+		'Btn-01-xyz': { toolTip: 'Open & Edit', pointerInteractionEnabled: true, springLoaded: true },
+		'Tbl-01-jkl': { springLoaded: true },
+		[barItem]: { springLoaded: true },
+		[collection]: { springLoaded: true },
+		[segmented]: { springLoaded: true, toolTip: 'Choose' },
+		[editor]: { findInteractionEnabled: true },
+		[readOnly]: { editable: false, findInteractionEnabled: true },
+		[input]: { toolTip: 'Choose\nPassword', secureTextEntry: true, passwordRules: 'minlength: 12; required: upper;' },
+		[search]: {
+			enabled: false, searchTextPositionMode: 'custom', searchTextPositionX: 4, searchTextPositionY: -2,
+			searchFieldBackgroundPositionMode: 'custom', searchFieldBackgroundPositionX: 1, searchFieldBackgroundPositionY: 3,
+		},
+	};
+	const defaults: typeof changed = {
+		'Btn-01-xyz': { toolTip: '', pointerInteractionEnabled: false, springLoaded: false },
+		'Tbl-01-jkl': { springLoaded: false },
+		[barItem]: { springLoaded: false },
+		[collection]: { springLoaded: false },
+		[segmented]: { springLoaded: false, toolTip: '' },
+		[editor]: { findInteractionEnabled: false },
+		[readOnly]: { findInteractionEnabled: false, editable: true },
+		[input]: { toolTip: '', passwordRules: '', secureTextEntry: false },
+		[search]: { enabled: true, searchTextPositionMode: 'default', searchFieldBackgroundPositionMode: 'default' },
+	};
+	for (const kind of ['switch', 'slider', 'datePicker', 'stepper', 'pageControl', 'colorWell', 'refreshControl']) {
+		const id = add(kind, kind === 'refreshControl' ? 'Tbl-01-jkl' : undefined);
+		changed[id] = { toolTip: 'Help' };
+		defaults[id] = { toolTip: '' };
+	}
+	for (const lineBreakStrategy of ['none', 'pushOut', 'hangulWordPriority', 'hangulWordPriorityAndPushOut']) {
+		const id = add('label');
+		changed[id] = { lineBreakStrategy, showsExpansionTextWhenTruncated: true, adjustsLetterSpacingToFitWidth: true };
+		defaults[id] = { lineBreakStrategy: 'standard', showsExpansionTextWhenTruncated: false, adjustsLetterSpacingToFitWidth: false };
+	}
+	const styled = await roundTrip('storyboard', text, changed);
+	const restored = await roundTrip('storyboard', styled.text, defaults);
+	for (const key of ['passwordRules', 'lineBreakStrategy', 'searchTextPositionAdjustment', 'searchFieldBackgroundPositionAdjustment']) {
+		expect(restored.text).not.toContain(`key="${key}"`);
+	}
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
 	const add = (kind: string) => {

@@ -21,6 +21,95 @@ const edit = (text: string, field: string, value: unknown, id = 'test') => {
 	return applyEdits(text, setField(doc, doc.objects.get(id), message.field, message.value));
 };
 
+test('control tooltips and pointer interaction are typed, scoped and preserve keyed strings', () => {
+	const button = fixture('<button id="test"><state key="normal" title="Open"/></button>');
+	expect(value(button, 'toolTip')).toBe('');
+	expect(value(button, 'pointerInteractionEnabled')).toBe(false);
+	expect(value(button, 'springLoaded')).toBe(false);
+	const changed = edit(edit(button, 'pointerInteractionEnabled', true), 'toolTip', 'Open & Save');
+	expect(changed).toContain('pointerInteraction="YES"');
+	expect(changed).toContain('toolTip="Open &amp; Save"');
+	expect(edit(changed, 'pointerInteractionEnabled', true)).toBe(changed);
+	expect(() => edit(button, 'springLoaded', 'YES')).toThrow();
+	expect(() => edit(fixture('<view id="test"/>'), 'toolTip', 'Wrong class')).toThrow();
+	const tip = '<string key="toolTip">Line 1\nLine 2</string>';
+	const shared = fixture(`<textField id="test">${tip}${tip}</textField>`);
+	const updated = edit(shared, 'toolTip', 'Help\nMore');
+	expect(updated.match(/Help\nMore/g)).toHaveLength(2);
+	expect(edit(updated, 'toolTip', '')).not.toContain('key="toolTip"');
+	expect(() => edit(shared.replace('Line 1', 'Conflicting'), 'toolTip', 'New')).toThrow();
+	expect(() => edit(shared.replace('</textField>', tip + '</textField>'), 'toolTip', 'New')).toThrow();
+});
+
+test('tvOS excludes iOS control interactions without revealing them as additional properties', () => {
+	const button = fixture('<button id="test" toolTip="Hint" pointerInteraction="YES" springLoaded="YES"/>').replace('iOS.', 'tvOS.');
+	const text = fixture('<textView id="test" findInteractionEnabled="YES"/>').replace('iOS.', 'tvOS.');
+	for (const [source, keys] of [[button, ['pointerInteractionEnabled', 'springLoaded', 'toolTip']], [text, ['findInteractionEnabled']]] as const) {
+		expect(inspect(openDocument(source), 'test')!.sections.some(section => section.name === 'Additional Properties')).toBe(false);
+		for (const key of keys) expect(() => edit(source, key, false)).toThrow(/no such property/);
+	}
+	expect(value(button, 'enabled')).toBe(true);
+});
+
+test('label strategies distinguish the omitted standard from an empty mask and preserve line breaking', () => {
+	const plain = fixture('<label id="test" lineBreakMode="wordWrap"/>');
+	expect(value(plain, 'lineBreakStrategy')).toBe('standard');
+	expect(edit(plain, 'lineBreakStrategy', 'standard')).toBe(plain);
+	const none = edit(plain, 'lineBreakStrategy', 'none');
+	expect(none).toContain('<lineBreakStrategy key="lineBreakStrategy"/>');
+	expect(value(none, 'lineBreakStrategy')).toBe('none');
+	const indented = none.replace('key="lineBreakStrategy"/>', 'key="lineBreakStrategy">\n    </lineBreakStrategy>');
+	expect(edit(indented, 'lineBreakStrategy', 'standard')).not.toContain('lineBreakStrategy');
+	const both = edit(none, 'lineBreakStrategy', 'hangulWordPriorityAndPushOut');
+	expect(both).toContain('pushOut="YES"');
+	expect(both).toContain('hangulWordPriority="YES"');
+	const only = edit(both, 'lineBreakStrategy', 'pushOut');
+	expect(only).not.toContain('hangulWordPriority');
+	expect(edit(only, 'lineBreakStrategy', '')).not.toContain('lineBreakStrategy');
+	expect(value(only, 'lineBreakMode')).toBe('wordWrap');
+	expect(() => edit(only, 'lineBreakStrategy', 'wordWrap')).toThrow();
+	for (const extra of [' future="keep"', ' ref="target"', ' pushOut="invalid"']) {
+		expect(() => edit(none.replace('key="lineBreakStrategy"', 'key="lineBreakStrategy"' + extra), 'lineBreakStrategy', 'standard')).toThrow();
+	}
+});
+
+test('search bar position modes keep explicit zero offsets and reset the right pair only', () => {
+	const source = fixture('<searchBar id="test" placeholder="Find"/>');
+	expect(value(source, 'enabled')).toBe(true);
+	expect(value(source, 'searchTextPositionMode')).toBe('default');
+	const zero = edit(source, 'searchTextPositionMode', 'custom');
+	expect(value(zero, 'searchTextPositionMode')).toBe('custom');
+	expect(value(zero, 'searchTextPositionX')).toBe(0);
+	const moved = edit(edit(zero, 'searchTextPositionY', -2.5), 'searchFieldBackgroundPositionX', 8);
+	expect(value(moved, 'searchFieldBackgroundPositionMode')).toBe('custom');
+	expect(value(moved, 'searchTextPositionY')).toBe(-2.5);
+	const reset = edit(moved, 'searchTextPositionMode', 'default');
+	expect(reset).not.toContain('key="searchTextPositionAdjustment"');
+	expect(value(reset, 'searchFieldBackgroundPositionX')).toBe(8);
+	expect(() => edit(zero.replace('/>', '><!--keep--></offsetWrapper>'), 'searchTextPositionMode', 'default')).toThrow();
+	expect(() => edit(zero.replace('<offsetWrapper ', '<offsetWrapper future="keep" '), 'searchTextPositionMode', 'default')).toThrow();
+	expect(() => edit(zero.replace('<offsetWrapper ', '<offsetWrapper id="outside" '), 'searchTextPositionX', 1)).toThrow();
+});
+
+test('password rules use a secure text field and protect unrelated traits and referenced values', () => {
+	const field = fixture('<textField id="test" placeholder="New"><textInputTraits key="textInputTraits" keyboardType="asciiCapable"/></textField>');
+	const rule = 'minlength: 12; allowed: [a&<>];';
+	expect(value(field, 'passwordRules')).toBe('');
+	expect(() => edit(field, 'passwordRules', rule)).toThrow(/secure entry/i);
+	const secure = edit(field, 'secureTextEntry', true);
+	const saved = edit(secure, 'passwordRules', rule);
+	expect(saved).toContain('<string key="passwordRules">minlength: 12; allowed: [a&amp;&lt;&gt;];</string>');
+	expect(value(saved, 'passwordRules')).toBe(rule);
+	expect(edit(saved, 'passwordRules', rule)).toBe(saved);
+	expect(value(edit(saved, 'passwordRules', 'minlength: 8;'), 'keyboardType')).toBe('asciiCapable');
+	const removed = edit(saved, 'passwordRules', '');
+	expect(removed).not.toContain('passwordRules');
+	expect(value(removed, 'secureTextEntry')).toBe(true);
+	expect(() => edit(saved.replace('<string ', '<string ref="other" '), 'passwordRules', 'minlength: 8;')).toThrow();
+	expect(() => edit(saved.replace('</textInputTraits>', '<string key="passwordRules"/></textInputTraits>'), 'passwordRules', '')).toThrow();
+	expect(() => edit(fixture('<textView id="test"/>'), 'passwordRules', rule)).toThrow();
+});
+
 test('bar appearances keep the standard, compact and scroll edge backgrounds independent', () => {
 	const shadow = { kind: 'system', name: 'systemRedColor' };
 	const bar = '<navigationBarAppearance key="standardAppearance" shadowImage="Keep" futureFlag="YES"><future key="style"/></navigationBarAppearance>';
