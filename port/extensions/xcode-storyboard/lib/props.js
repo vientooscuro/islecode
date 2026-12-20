@@ -20,6 +20,7 @@ const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { autoshrinkMode, editAutoshrink } = require('./text-sizing');
 const { decodedInput, encodedInput, readPasswordRules, editPasswordRules } = require('./text-input');
+const { defaultElement, readTrait, checkedAccessibility, editTrait } = require('./accessibility');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
 const { layoutFields, editLayoutField } = require('./layout-guides');
@@ -251,6 +252,8 @@ function readField(doc, entry, field) {
 	}
 	const holder = holderOf(el, field);
 	if (field.id === 'passwordRules') return readPasswordRules(doc, holder);
+	if (field.under === 'traits') return readTrait(entry.tag, holder, field.attr);
+	if (field.under === 'isElement' && !holder) return defaultElement(entry.tag);
 	if (field.customAppearance) return Boolean(holder);
 	if (field.strategies) return readStrategy(holder);
 	if (field.positionMode) return holder ? 'custom' : 'default';
@@ -627,6 +630,10 @@ function editsFor(doc, entry, field, coerced) {
 		] });
 	}
 	const holder = holderOf(el, field);
+	if (field.under === 'traits' || field.under === 'isElement' || field.under === 'accessibilityConfiguration') {
+		const configuration = checkedAccessibility(el, field);
+		if (field.under === 'traits') return editTrait(doc, entry, configuration, holder, field.attr, coerced, addChild);
+	}
 	if (field.positionMode) return editPositionMode(doc, el, holder, field, coerced);
 	if (field.customAppearance) return coerced === 'YES' ? addHolder(doc, el, field) : clearAppearance(doc, holder);
 	if (field.strategies) return editStrategy(doc, el, holder, field, coerced);

@@ -85,13 +85,16 @@ const VIEW = [
 		bool('autoresizesSubviews', 'Autoresize Subviews'),
 	] },
 	{ section: 'Accessibility', fields: [
-		choice('accessibilityElement', 'Accessibility Element', E('YES', 'NO'), { under: 'isElement', attr: 'value' }),
+		choice('accessibilityElement', 'Accessibility Element', E('YES', 'NO'), {
+			under: 'isElement', attr: 'value', labels: { YES: 'Enabled', NO: 'Disabled' },
+		}),
 		...Object.entries({
 			button: 'Button', link: 'Link', image: 'Image', selected: 'Selected', playsSound: 'Plays Sound', keyboardKey: 'Keyboard Key',
-			staticText: 'Static Text', summaryElement: 'Summary Element', notEnabled: 'Not Enabled', updatesFrequently: 'Updates Frequently',
+			staticText: 'Static Text', summaryElement: 'Summary Element', updatesFrequently: 'Updates Frequently',
 			searchField: 'Search Field', startsMediaSession: 'Starts Media Session', adjustable: 'Adjustable',
 			allowsDirectInteraction: 'Allows Direct Interaction', causesPageTurn: 'Causes Page Turn', header: 'Header',
 		}).map(([attr, label]) => bool('trait' + attr[0].toUpperCase() + attr.slice(1), label, { under: 'traits', attr })),
+		bool('traitUserInteractionEnabled', 'User Interaction Enabled', { under: 'traits', attr: 'notEnabled' }),
 	] },
 ];
 

@@ -8,6 +8,7 @@ import { capture } from '../lib/exec.js';
 import { readReport } from '../lib/ibtool.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
+import { parsePlist } from '../lib/plistread.js';
 import { setField } from '../lib/props.js';
 import { addObject, addScene, deleteObject } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
@@ -65,6 +66,38 @@ test.skipIf(!hasIbtool)('ibtool reopens the edited button states, traits, bars, 
 		'Tbl-01-jkl': { allowsSelectionDuringEditing: true, estimatedSectionFooterHeight: 22, directionalLockEnabled: true },
 		'Cel-01-pqr': { editingAccessoryType: 'checkmark', showsReorderControl: true },
 	});
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool resolves complete, inherited and empty accessibility masks after reopening', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
+	const add = (tag: string) => {
+		const result = addObject(openDocument(text), 'Xvw-01-abc', tag);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const full = add('label');
+	const empty = add('label');
+	const heading = add('label');
+	const picture = add('imageView');
+	const traits = inspect(openDocument(text), full)!.sections.flatMap(section => section.fields).filter(field => field.id.startsWith('trait'));
+	await roundTrip('xib', text, {
+		[full]: Object.fromEntries(traits.map(field => [field.id, true])),
+		[empty]: { traitStaticText: false, accessibilityElement: 'NO' },
+		[heading]: { traitHeader: true, traitUserInteractionEnabled: false, accessibilityHint: 'Line 1\nLine 2' },
+		[picture]: { accessibilityElement: 'YES', traitSelected: true },
+	});
+	const query = work.write('Accessibility.plist', `<plist version="1.0"><dict><key>IBUIView</key><array>
+		<string>ibInspectedAccessibilityTraits</string><string>ibInspectedIsAccessibilityElement</string>
+	</array></dict></plist>`);
+	const result = await capture('xcrun', ['ibtool', '--export', query, join(work.dir, 'Reopened.xib')]);
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	const values = parsePlist(result.stdout)['com.apple.ibtool.document.export'];
+	expect(values[full].ibInspectedAccessibilityTraits).toBe(0x17fff);
+	expect(values[empty].ibInspectedAccessibilityTraits).toBe(256);
+	expect(values[empty].ibInspectedIsAccessibilityElement).toBe(false);
+	expect(values[heading].ibInspectedAccessibilityTraits).toBe(65536 + 64);
+	expect(values[picture].ibInspectedAccessibilityTraits).toBe(256 + 4 + 8);
+	expect(values[picture].ibInspectedIsAccessibilityElement).toBe(true);
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool converts configured buttons to classic states and back', async () => {

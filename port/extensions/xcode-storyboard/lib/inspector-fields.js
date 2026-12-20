@@ -41,6 +41,16 @@ const propertyKey = key => KEYS[key] ?? key;
 const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === propertyKey(key) || attr(kid, 'key') === undefined));
 const hasReference = el => el.attrs.some(a => ['id', 'ref', 'reference', 'target', 'source', 'destination'].includes(a.n));
 
+// A missing container can be created. A reference or competing value at the same key cannot be edited in place.
+function checkedContainer(el, key) {
+	const tag = UNDER[key];
+	const nodes = el.kids.filter(node => node.t === 'e' && (attr(node, 'key') === key ||
+		(node.name === tag && attr(node, 'key') === undefined)));
+	const holder = nodes[0];
+	if (attr(el, key) !== undefined || nodes.length > 1 || (holder && (holder.name !== tag || hasReference(holder)))) return null;
+	return holder;
+}
+
 // A missing suffix can be inserted. A different or ambiguous value at an existing key cannot.
 function pathParent(el, path) {
 	for (let index = 0; index < path.length; index++) {
@@ -183,6 +193,7 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 		const names = known.get(source);
 		for (const { n, v } of source.attrs) {
 			if (fields.length >= 512) return;
+			if (source.name === 'accessibilityTraits' && n === 'none') continue;
 			if (names?.has(n) || !forDisplay(doc, n, v) || (source.name === 'imageReference' && n === 'image' && known.get(source.parent)?.has(attr(source, 'key')))) continue;
 			fields.push({ id: id([...path, n]), label: prefix + readable(n), attr: n, type: scalarType(v), source, additional: true });
 		}
@@ -305,7 +316,8 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	const slots = viewSlotSection(doc, entry);
 	if (slots) sections.splice(1, 0, slots);
 	for (const [index, section] of sections.entries()) {
-		const fields = section.inputTraits ? inputFields(entry.el, section.fields, hasReference) : section.fields.flatMap(field => detailFields(entry.el, field));
+		const fields = section.inputTraits ? inputFields(entry.el, section.fields, checkedContainer(entry.el, 'textInputTraits')) :
+			section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length || fields.some((field, i) => field !== section.fields[i])) sections[index] = { ...section, fields };
 	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
@@ -323,4 +335,4 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	return { identity, sections, bar: appearance?.bar };
 }
 
-module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS };
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, checkedContainer, FONT_WEIGHTS };
