@@ -10,6 +10,7 @@ const { prepareForRender, sceneIdentifier } = require('./prepare');
 const { frameOf } = require('./model');
 const { documentScenes } = require('./outline');
 const { screenOf } = require('./devices');
+const { simulatedSize } = require('./simulated-size');
 const simulator = require('./simulator');
 
 const BUNDLE_ID = 'com.rscode.RenderHost';
@@ -51,7 +52,8 @@ async function run(file, args, options) {
 /** Builds the host app once per source version into `<root>/host-<hash>/RenderHost.app` and returns its path. */
 async function ensureHost(root, { signal } = {}) {
 	const source = await fs.readFile(HOST_SOURCE);
-	const hash = crypto.createHash('sha256').update(source).update(plist).digest('hex').slice(0, 12);
+	const arch = process.arch === 'x64' ? 'x86_64' : 'arm64';
+	const hash = crypto.createHash('sha256').update(arch).update(source).update(plist).digest('hex').slice(0, 12);
 	const dir = path.join(root, `host-${hash}`);
 	const app = path.join(dir, 'RenderHost.app');
 	try {
@@ -64,7 +66,7 @@ async function ensureHost(root, { signal } = {}) {
 	if (!sdk) {
 		throw new Error('The iOS Simulator SDK was not found.');
 	}
-	const built = await run('xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-sdk', sdk, '-target', 'arm64-apple-ios17.0-simulator', '-O', '-parse-as-library', '-module-name', 'RenderHost', '-o', path.join(app, 'RenderHost'), HOST_SOURCE], { signal, maxBytes: 1024 * 1024 });
+	const built = await run('xcrun', ['--sdk', 'iphonesimulator', 'swiftc', '-sdk', sdk, '-target', `${arch}-apple-ios17.0-simulator`, '-O', '-parse-as-library', '-module-name', 'RenderHost', '-o', path.join(app, 'RenderHost'), HOST_SOURCE], { signal, maxBytes: 1024 * 1024 });
 	if (built.code !== 0) {
 		await fs.rm(dir, { recursive: true, force: true });
 		throw new Error(`The render host did not build: ${built.stderr.trim().slice(-600)}`);
@@ -78,9 +80,15 @@ async function ensureHost(root, { signal } = {}) {
 }
 
 /** The items the host instantiates: each scene of a storyboard, or the top-level view of a xib. */
-function itemsOf(doc, name, screen) {
+function itemsOf(doc, name, screen, { deviceId, orientation } = {}) {
 	if (doc.kind === 'storyboard') {
-		return documentScenes(doc).filter(scene => scene.controller).map(scene => ({ id: scene.id, kind: 'storyboard', name, identifier: sceneIdentifier(scene.id), width: screen.width, height: screen.height }));
+		const rotate = orientation && orientation !== (doc.device?.orientation ?? 'portrait');
+		return documentScenes(doc).filter(scene => scene.controller).map(scene => {
+			const size = deviceId ? undefined : simulatedSize(scene.controller.el);
+			const { width, height } = size ?? screen;
+			const dimensions = size && rotate ? { width: height, height: width } : { width, height };
+			return { id: scene.id, kind: 'storyboard', name, identifier: sceneIdentifier(scene.id), ...dimensions, freeform: size ? true : undefined };
+		});
 	}
 	const view = doc.topLevel.find(entry => entry.kind === 'view' && frameOf(entry.el));
 	if (!view) {
@@ -130,9 +138,9 @@ async function renderBatch({ docs, root, simName = process.env.RSCODE_STORYBOARD
 				results[entry.key].error = `ibtool could not compile the document: ${compiled.issues.find(i => i.severity === 'error')?.message ?? compiled.stderr}`;
 				continue;
 			}
-			for (const item of itemsOf(doc, name, own)) {
+			for (const item of itemsOf(doc, name, own, { deviceId, orientation })) {
 				if (!only || only.includes(item.id)) {
-					const id = `${index}_${item.id}`;
+					const id = `${index}_${items.length}`;
 					owner.set(id, [entry.key, item.id]);
 					items.push({ ...item, id });
 				}

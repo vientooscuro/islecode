@@ -115,3 +115,28 @@ test.skipIf(!enabled)('Update Frames: the frames in the document equal those of 
 		if (first.udid) await simulator.shutdown(first.udid);
 	}
 }, 900000);
+
+test.skipIf(!enabled)('UIKit uses the edited freeform bounds and rich text without stretching ordinary scenes or nibs', async () => {
+	const controller = 'Hom-e1-vc1', label = 'Ttl-lb-001';
+	const sized = field(field(field(main, controller, 'simulatedSizeMode', 'freeform'), controller, 'freeformSizeWidth', 334), controller, 'freeformSizeHeight', 510);
+	const text = field(field(sized, label, 'textFormat', 'attributed'), label, 'textRun0Text', 'Check & Compare');
+	const batch = await renderBatch({ docs: [
+		{ key: 'custom', text, fileName: 'Freeform.storyboard' },
+		{ key: 'device', text: main, fileName: 'Main.storyboard' },
+		{ key: 'nib', text: cell, fileName: 'Cell.xib' },
+	], only: [HOME, 'xib'], root: join(work.dir, 'sizes'), simName: process.env.RSCODE_STORYBOARD_SIM_NAME });
+	try {
+		const { custom, device, nib } = batch.results;
+		expect(custom.error).toBeUndefined();
+		const scene = custom.scenes[HOME];
+		expect(scene.error).toBeUndefined();
+		expect(scene.size).toEqual([334, 510]);
+		expect(scene.frames[label].p.text).toBe('Check & Compare');
+		near(scene.frames[label].f[2], 334 - 32);
+		expect(device.scenes[HOME].size).toEqual([393, 852]);
+		const frame = frameOf(openDocument(cell).objects.get('Xvw-01-abc').el)!;
+		expect(nib.scenes.xib.size).toEqual([frame.width, frame.height]);
+	} finally {
+		if (batch.udid) await simulator.shutdown(batch.udid);
+	}
+}, 180000);

@@ -1,7 +1,7 @@
 // A tiny host app that instantiates the scenes of a compiled storyboard or the top-level view of a compiled nib, takes a PNG
 // of each and reports the frame of every object whose restorationIdentifier starts with "rsc_". The interface is a document in
 // and a PNG and frames per object id out:
-//   RenderHost <request.json>   with  { out, dark, scale, bundleDir, items: [{ id, kind, name, identifier?, width, height }] }
+//   RenderHost <request.json>   with  { out, dark, scale, bundleDir, items: [{ id, kind, name, identifier?, width, height, freeform? }] }
 //   writes <out>/<id>.png and <out>/result.json  { scenes: { <id>: { image, size, frames: { <objectId>: { f, a } }, error? } } }
 // f is the frame in the superview, a the frame in the window; both in points.
 import UIKit
@@ -11,6 +11,7 @@ struct Item: Decodable {
 	var kind: String
 	var name: String
 	var identifier: String?
+	var freeform: Bool?
 	var width: Double
 	var height: Double
 }
@@ -64,6 +65,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 	private func render(_ item: Item, _ request: Request, _ bundle: Bundle?, _ scene: UIWindowScene) -> [String: Any] {
 		guard let bundle else { return ["error": "The compiled bundle is missing."] }
+		let size = CGSize(width: item.width, height: item.height)
+		let scale = request.scale
+		guard scale > 0, scale <= 3, size.width >= 1, size.height >= 1,
+		      max(size.width, size.height) * scale <= 8192, size.width * size.height * scale * scale <= 16_777_216 else {
+			return ["error": "This canvas is too large or too small to render at the selected scale."]
+		}
 		let root: UIViewController
 		if item.kind == "storyboard" {
 			guard let identifier = item.identifier else { return ["error": "No scene identifier."] }
@@ -81,8 +88,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 		}
 		let window = UIWindow(windowScene: scene)
 		windows.append(window)
-		let full = item.kind == "storyboard"
-		window.frame = full ? scene.screen.bounds : CGRect(x: 0, y: 0, width: item.width, height: item.height)
+		let full = item.kind == "storyboard" && item.freeform != true
+		// An emulated device and a rotated preview can have different bounds from the simulator's screen.
+		window.frame = CGRect(origin: .zero, size: size)
 		window.overrideUserInterfaceStyle = request.dark ? .dark : .light
 		window.rootViewController = root
 		window.isHidden = false
