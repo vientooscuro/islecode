@@ -11,6 +11,7 @@ export const state = {
 	sweetpad: undefined as any,
 	found: [] as { fsPath: string }[],
 	files: new Map<string, string>(),
+	diagnostics: [] as [string, any[]][],
 };
 
 export function reset() {
@@ -25,6 +26,7 @@ export function reset() {
 	state.sweetpad = undefined;
 	state.found = [];
 	state.files.clear();
+	state.diagnostics.length = 0;
 }
 
 class Items {
@@ -65,6 +67,9 @@ export const vscode = {
 		createOutputChannel: () => ({ appendLine() {}, show() {} }),
 		withProgress: async (_: unknown, task: (progress: unknown, token: any) => Promise<any>) => task({}, { onCancellationRequested: () => ({ dispose() {} }) }),
 	},
+	languages: { createDiagnosticCollection: () => ({ clear() {}, set(uri: { fsPath: string }, list: any[]) { state.diagnostics.push([uri.fsPath, list]); } }) },
+	Diagnostic: class { constructor(readonly range: any, readonly message: string, readonly severity: number) {} },
+	DiagnosticSeverity: { Error: 0, Warning: 1 },
 	extensions: { getExtension: (id: string) => (id === 'sweetpad.sweetpad' ? state.sweetpad : undefined) },
 	debug: { registerDebugConfigurationProvider: (type: string, provider: any, kind: number) => (state.debugProviders.push({ type, provider, kind }), { dispose() {} }) },
 	tests: {

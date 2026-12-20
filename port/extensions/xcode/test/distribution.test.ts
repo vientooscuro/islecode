@@ -4,15 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reset, state, vscode } from './vscode-mock';
 
-const diagnostics: any[] = [];
-// The shared fake has no diagnostics API; this file adds it.
-const extended = {
-	...vscode,
-	languages: { createDiagnosticCollection: () => ({ clear() {}, set(uri: any, list: any[]) { diagnostics.push([uri.fsPath, list]); } }) },
-	Diagnostic: class { constructor(readonly range: any, readonly message: string, readonly severity: number) {} },
-	DiagnosticSeverity: { Error: 0, Warning: 1 },
-};
-mock.module('vscode', () => extended);
+mock.module('vscode', () => vscode);
 // As in exec.test.ts: the first child of bun test can go unreported.
 beforeAll(async () => {
 	const child = require('node:child_process').spawn('/usr/bin/true');
@@ -69,7 +61,6 @@ function environment() {
 beforeEach(() => {
 	reset();
 	writeFileSync(log, '');
-	diagnostics.length = 0;
 	warnings.length = 0;
 	answer = undefined;
 	state.config['sweetpad.build.destination'] = { id: 'iossimulator-U', type: 'iOSSimulator' };
@@ -87,7 +78,7 @@ test('the scheme the user chose is the scheme that is archived, for the platform
 	expect(archive).toContain('-destination generic/platform=iOS');
 	expect(archive).not.toContain('-configuration');
 	expect(archive).toMatch(/-archivePath \S+Library\/Developer\/Xcode\/Archives\/\d{4}-\d{2}-\d{2}\/ProbePlan /);
-	expect(diagnostics).toEqual([['/w/A.swift', [expect.objectContaining({ message: 'broken' })]]]);
+	expect(state.diagnostics).toEqual([['/w/A.swift', [expect.objectContaining({ message: 'broken' })]]]);
 });
 
 test('a configuration the user set goes to the archive', async () => {
