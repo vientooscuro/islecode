@@ -137,6 +137,40 @@ test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separ
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool reopens attributed labels, controls and independently edited text runs', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = (kind: string, parent = 'Hvw-01-abc') => {
+		const result = addObject(openDocument(text), parent, kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const set = (id: string, field: string, value: string | number) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(id), field, value));
+	};
+	const label = add('label');
+	const input = add('textField');
+	const body = add('textView');
+	const refresh = add('refreshControl', 'Tbl-01-jkl');
+	const button = add('button');
+	set(label, 'text', 'Hello World');
+	set(label, 'textFormat', 'attributed');
+	set(label, 'textRun0Split', 6);
+	set(input, 'text', 'User Name');
+	set(body, 'text', 'A\nB');
+	await roundTrip('storyboard', text, {
+		[label]: {
+			text: 'Hello World', textFormat: 'attributed', textRun0Text: 'Hello ', textRun1Text: 'World',
+			textRun0FontName: 'HelveticaNeue-Bold', textRun0FontSize: 19, textRun1FontName: 'HelveticaNeue', textRun1FontSize: 16,
+			textRun1Color: { kind: 'rgb', r: 0.25, g: 0.5, b: 1, a: 1, space: 'sRGB' },
+		},
+		[input]: { textFormat: 'attributed', text: 'User Name', textRun0FontName: 'HelveticaNeue', textRun0FontSize: 17 },
+		[body]: { textFormat: 'attributed', text: 'A\nB', textRun0FontName: 'HelveticaNeue', textRun0FontSize: 15 },
+		[button]: { titleFormat: 'attributed', title: 'Button', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 16 },
+		[refresh]: { title: 'Reload', titleRun0FontName: 'HelveticaNeue', titleRun0FontSize: 14 },
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
 	const add = (kind: string) => {

@@ -502,7 +502,7 @@ const CLASSES = {
 		bool('showsPointsOfInterest', 'Points of Interest', { def: true }),
 	]),
 	collectionReusableView: classInfo('Reusable View', 'UICollectionReusableView', [str('reuseIdentifier', 'Identifier')]),
-	refreshControl: { label: 'Refresh Control', uikit: 'UIRefreshControl', identity: IDENTITY_VIEW, sections: [...CONTROL, ...VIEW] },
+	refreshControl: classInfo('Refresh Control', 'UIRefreshControl', [str('title', 'Title')], ...CONTROL),
 	sceneKitView: classInfo('SceneKit View', 'SCNView', [
 		bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
 	]),

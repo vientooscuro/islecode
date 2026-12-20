@@ -6,6 +6,7 @@ const xml = require('./xml');
 const { isId } = require('./format');
 const { classOf, SIZE_FIELDS } = require('./schema');
 const { imageFields } = require('./images');
+const { textSections } = require('./rich-text');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -127,7 +128,7 @@ const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
 const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
-const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && name !== 'dataMode' && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
+const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !['dataMode', 'usesAttributedText'].includes(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
 // Only descend into property containers. Subviews, references, variations, runtime attributes and connections
 // have separate commands and must never become mutation targets of an extra field.
@@ -195,7 +196,7 @@ function additionalFields(doc, entry, declared) {
 function fieldsOf(tag, doc, entry) {
 	const cls = classOf(tag);
 	let identity = cls?.identity ?? [];
-	const sections = [...(cls?.sections ?? [])];
+	let sections = [...(cls?.sections ?? [])];
 	if (!entry) return { identity, sections };
 	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
 		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.
@@ -219,6 +220,7 @@ function fieldsOf(tag, doc, entry) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length) sections[index] = { ...section, fields };
 	}
+	sections = sections.flatMap(section => textSections(entry.el, section, holderOf));
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
 		const actual = additionalFields(doc, entry, declared);

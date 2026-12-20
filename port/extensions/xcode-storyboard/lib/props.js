@@ -5,6 +5,9 @@ const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage } = require('./images');
+const richText = require('./rich-text');
+const { textValue } = richText;
+const textRuns = (el, source, key) => richText.textRuns(el, source, key, readColor);
 const { ibNumber } = require('./format');
 const { isSystemColor, SYSTEM_COLORS } = require('./colors');
 
@@ -179,6 +182,7 @@ function readField(doc, entry, field) {
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
 	}
 	const holder = holderOf(el, field);
+	if (field.textKey || field.run) return richText.readTextField(doc, holder, field, readColor);
 	if (field.type === 'color') {
 		return readColor(holder && byKey(holder, field.key));
 	}
@@ -186,7 +190,7 @@ function readField(doc, entry, field) {
 		return readFont(holder && byKey(holder, field.key));
 	}
 	const string = actualString(holder, field);
-	if (string) return xml.textOf(doc.xml, string);
+	if (string) return textValue(holder, doc.text, field.childText ?? field.attr) ?? xml.textOf(doc.xml, string);
 	if (field.childText) return holder ? attr(holder, field.childText) ?? '' : '';
 	if (field.type === 'insets') {
 		const insets = holder && byKey(holder, field.key);
@@ -497,6 +501,7 @@ function propertyElement(doc, field, coerced) {
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	const holder = holderOf(el, field);
+	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, { addChild, addHolder, editString, propertyElement, setKeyed });
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
 	if (field.fontWeight) {
@@ -645,4 +650,4 @@ function setField(doc, entry, fieldId, value) {
 	return edits;
 }
 
-module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, imageValue, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };
+module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, imageValue, textValue, textRuns, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };
