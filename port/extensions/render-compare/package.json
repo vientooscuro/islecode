@@ -1,0 +1,172 @@
+{
+	"name": "render-compare",
+	"displayName": "Render Compare",
+	"description": "Compare two renders of the same pictures or videos, or two folders of them: side by side, swipe, onion skin, difference heat map and blink, with PSNR, SSIM, flicker and pass or fail thresholds.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Visualization",
+		"Testing",
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCommand:rscode.renderCompare.selectForCompare",
+		"onCommand:rscode.renderCompare.compareWithSelected",
+		"onCommand:rscode.renderCompare.compareSelected",
+		"onCommand:rscode.renderCompare.compare",
+		"onCommand:rscode.renderCompare.comparePaths",
+		"onUri"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": true
+		},
+		"virtualWorkspaces": false
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.renderCompare.selectForCompare",
+				"title": "Select for Render Compare",
+				"category": "Render Compare"
+			},
+			{
+				"command": "rscode.renderCompare.compareWithSelected",
+				"title": "Render Compare with Selected",
+				"category": "Render Compare"
+			},
+			{
+				"command": "rscode.renderCompare.compareSelected",
+				"title": "Render Compare Selected",
+				"category": "Render Compare"
+			},
+			{
+				"command": "rscode.renderCompare.compare",
+				"title": "Compare Two Renders...",
+				"category": "Render Compare"
+			},
+			{
+				"command": "rscode.renderCompare.comparePaths",
+				"title": "Compare Paths",
+				"category": "Render Compare"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.renderCompare.selectForCompare",
+					"when": "false"
+				},
+				{
+					"command": "rscode.renderCompare.compareWithSelected",
+					"when": "false"
+				},
+				{
+					"command": "rscode.renderCompare.compareSelected",
+					"when": "false"
+				},
+				{
+					"command": "rscode.renderCompare.comparePaths",
+					"when": "false"
+				},
+				{
+					"command": "rscode.renderCompare.compare",
+					"when": "isMac"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.renderCompare.selectForCompare",
+					"when": "isMac && !listDoubleSelection && (explorerResourceIsFolder || resourceExtname =~ /^\\.(png|jpe?g|heic|heif|avif|tiff?|bmp|gif|webp|exr|dng|jxl|tga|psd|mov|mp4|m4v|3gp)$/i)",
+					"group": "3_compare@30"
+				},
+				{
+					"command": "rscode.renderCompare.compareWithSelected",
+					"when": "isMac && rscode.renderCompare.selected && !listDoubleSelection && (explorerResourceIsFolder || resourceExtname =~ /^\\.(png|jpe?g|heic|heif|avif|tiff?|bmp|gif|webp|exr|dng|jxl|tga|psd|mov|mp4|m4v|3gp)$/i)",
+					"group": "3_compare@31"
+				},
+				{
+					"command": "rscode.renderCompare.compareSelected",
+					"when": "isMac && listDoubleSelection",
+					"group": "3_compare@32"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Render Compare",
+			"properties": {
+				"rscode.renderCompare.pixelThreshold": {
+					"type": "number",
+					"default": 2,
+					"minimum": 0,
+					"maximum": 255,
+					"markdownDescription": "A pixel counts as different when one of its channels differs by more than this many 8-bit levels (0 to 255). It sets the share of different pixels and where the difference view starts to color."
+				},
+				"rscode.renderCompare.minPsnr": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": 40,
+					"markdownDescription": "A pair fails when its PSNR, in dB over R, G and B, is lower. For a video, the lowest frame counts. `null` leaves the check out."
+				},
+				"rscode.renderCompare.minSsim": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": 0.99,
+					"minimum": 0,
+					"maximum": 1,
+					"markdownDescription": "A pair fails when its SSIM of the luma (11 × 11 Gaussian window, sigma 1.5) is lower. For a video, the lowest frame counts. `null` leaves the check out."
+				},
+				"rscode.renderCompare.maxDifferentPixels": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": 0.1,
+					"minimum": 0,
+					"maximum": 100,
+					"markdownDescription": "A pair fails when more than this percentage of its pixels differ (see `#rscode.renderCompare.pixelThreshold#`). `null` leaves the check out."
+				},
+				"rscode.renderCompare.maxAbsDifference": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": null,
+					"minimum": 0,
+					"maximum": 255,
+					"markdownDescription": "A pair fails when one channel of one pixel differs by more than this many 8-bit levels. `null` leaves the check out."
+				},
+				"rscode.renderCompare.maxMeanAbsDifference": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": null,
+					"minimum": 0,
+					"maximum": 255,
+					"markdownDescription": "A pair fails when the mean absolute difference of its channels, in 8-bit levels, is higher. `null` leaves the check out."
+				},
+				"rscode.renderCompare.maxFlicker": {
+					"type": [
+						"number",
+						"null"
+					],
+					"default": null,
+					"minimum": 0,
+					"maximum": 255,
+					"markdownDescription": "A video pair fails when a frame's flicker is higher: the mean absolute difference, in 8-bit luma levels, between how A changed from its previous frame and how B did. `null` leaves the check out."
+				}
+			}
+		}
+	}
+}

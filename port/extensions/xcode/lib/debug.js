@@ -106,9 +106,12 @@ async function prepareMacSession({ selection, adapterPath, cwd, sourceMap = [], 
 	};
 }
 
-// Both Run and Debug install the selected simulator app. Only Debug launches it paused.
-async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, ...input }) {
+// Both Run and Debug install the selected simulator app. Only Debug launches it paused. `launchEnvironment` (checked
+// by diagnostics.checkLaunchEnvironment) goes to the app on top of the scheme's, and is refused before the build when
+// both insert a library.
+async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings(() => undefined), onBuildSettings, installDelayMs, launchEnvironment, ...input }) {
 	const { runner, selection: { destination }, cwd, signal } = input;
+	const variables = diagnosticsLib.withLaunchEnvironment(diagnosticsLib.launchEnvironment(diagnostics), diagnosticsLib.checkLaunchEnvironment(launchEnvironment));
 	const text = await buildApplication({ ...input, diagnostics });
 	const app = xcodebuild.parseAppSettings(text);
 	onBuildSettings?.(text);
@@ -129,20 +132,25 @@ async function prepareSimulatorApp({ diagnostics = diagnosticsLib.fromSettings((
 	if (install.code !== 0) {
 		throw new Error(`Could not install ${app.productName}: ${install.stderr.trim()}`);
 	}
-	const environment = diagnosticsLib.prefixed(diagnosticsLib.launchEnvironment(diagnostics), 'SIMCTL_CHILD_');
+	const environment = diagnosticsLib.prefixed(variables, 'SIMCTL_CHILD_');
 	const launchOptions = Object.keys(environment).length > 0 ? { ...options, env: { ...process.env, ...environment } } : options;
 	return { app, udid, launchOptions, args: diagnosticsLib.launchArguments(diagnostics) };
 }
 
+// `output` ({ stdout, stderr } files) keeps the app's streams; onLaunch({ udid, bundleId, pid }) follows the launch.
 async function prepareSimulatorSession(options) {
-	const { runner, selection: { destination }, adapterPath, cwd, sourceMap = [], log } = options;
+	const { runner, selection: { destination }, adapterPath, cwd, sourceMap = [], log, output, onLaunch } = options;
 	const { app, udid, launchOptions, args } = await prepareSimulatorApp(options);
-	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, args), launchOptions);
+	// Written to a file, stdout is block-buffered unless Foundation turns buffering off, as Xcode asks it to.
+	const unbuffered = output && !process.env.SIMCTL_CHILD_NSUnbufferedIO && !launchOptions.env?.SIMCTL_CHILD_NSUnbufferedIO
+		? { ...launchOptions, env: { ...(launchOptions.env ?? process.env), SIMCTL_CHILD_NSUnbufferedIO: 'YES' } } : launchOptions;
+	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, args, output), unbuffered);
 	if (launch.aborted) {
 		throw aborted();
 	}
 	const { pid } = simctl.parseLaunch(launch.code === 0 ? launch.stdout : launch.stderr || launch.stdout);
 	log(`Launched ${app.bundleId}, pid ${pid}, waiting for the debugger`);
+	onLaunch?.({ udid, bundleId: app.bundleId, pid });
 	return {
 		type: 'lldb-dap',
 		request: 'attach',

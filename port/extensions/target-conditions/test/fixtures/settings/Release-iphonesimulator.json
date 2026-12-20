@@ -1,0 +1,91 @@
+[
+  {
+    "action": "build",
+    "buildSettings": {
+      "TARGET_NAME": "Alpha",
+      "PROJECT_NAME": "JourneyApp",
+      "PRODUCT_TYPE": "com.apple.product-type.application",
+      "CONFIGURATION": "Release",
+      "PLATFORM_NAME": "iphonesimulator",
+      "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+      "SWIFT_PLATFORM_TARGET_PREFIX": "ios",
+      "LLVM_TARGET_TRIPLE_SUFFIX": "-simulator",
+      "SUPPORTS_MACCATALYST": "NO",
+      "EFFECTIVE_SWIFT_VERSION": "5",
+      "SWIFT_VERSION": "5.0",
+      "ARCHS": "arm64 x86_64",
+      "NATIVE_ARCH_ACTUAL": "arm64",
+      "XCODE_VERSION_ACTUAL": "2720",
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS": " APP_ALPHA APP_ALPHA SIM_TOOLS",
+      "OTHER_SWIFT_FLAGS": " -D FEATURE_X",
+      "GCC_PREPROCESSOR_DEFINITIONS": " APP_ALPHA=1 LEVEL=2"
+    },
+    "target": "Alpha"
+  },
+  {
+    "action": "build",
+    "buildSettings": {
+      "TARGET_NAME": "JourneyAppTests",
+      "PROJECT_NAME": "JourneyApp",
+      "PRODUCT_TYPE": "com.apple.product-type.bundle.unit-test",
+      "CONFIGURATION": "Release",
+      "PLATFORM_NAME": "iphonesimulator",
+      "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+      "SWIFT_PLATFORM_TARGET_PREFIX": "ios",
+      "LLVM_TARGET_TRIPLE_SUFFIX": "-simulator",
+      "EFFECTIVE_SWIFT_VERSION": "5",
+      "SWIFT_VERSION": "5.0",
+      "ARCHS": "arm64 x86_64",
+      "NATIVE_ARCH_ACTUAL": "arm64",
+      "XCODE_VERSION_ACTUAL": "2720",
+      "OTHER_SWIFT_FLAGS": " -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing"
+    },
+    "target": "JourneyAppTests"
+  },
+  {
+    "action": "build",
+    "buildSettings": {
+      "TARGET_NAME": "Beta",
+      "PROJECT_NAME": "JourneyApp",
+      "PRODUCT_TYPE": "com.apple.product-type.application",
+      "CONFIGURATION": "Release",
+      "PLATFORM_NAME": "iphonesimulator",
+      "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+      "SWIFT_PLATFORM_TARGET_PREFIX": "ios",
+      "LLVM_TARGET_TRIPLE_SUFFIX": "-simulator",
+      "SUPPORTS_MACCATALYST": "NO",
+      "EFFECTIVE_SWIFT_VERSION": "5",
+      "SWIFT_VERSION": "5.0",
+      "ARCHS": "arm64 x86_64",
+      "NATIVE_ARCH_ACTUAL": "arm64",
+      "XCODE_VERSION_ACTUAL": "2720",
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS": " APP_BETA",
+      "OTHER_SWIFT_FLAGS": " -DFEATURE_Y -Xfrontend -warn-long-function-bodies=200",
+      "GCC_PREPROCESSOR_DEFINITIONS": " APP_BETA=1"
+    },
+    "target": "Beta"
+  },
+  {
+    "action": "build",
+    "buildSettings": {
+      "TARGET_NAME": "Alpha",
+      "PROJECT_NAME": "JourneyApp",
+      "PRODUCT_TYPE": "com.apple.product-type.application",
+      "CONFIGURATION": "Release",
+      "PLATFORM_NAME": "iphonesimulator",
+      "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator",
+      "SWIFT_PLATFORM_TARGET_PREFIX": "ios",
+      "LLVM_TARGET_TRIPLE_SUFFIX": "-simulator",
+      "SUPPORTS_MACCATALYST": "NO",
+      "EFFECTIVE_SWIFT_VERSION": "5",
+      "SWIFT_VERSION": "5.0",
+      "ARCHS": "arm64 x86_64",
+      "NATIVE_ARCH_ACTUAL": "arm64",
+      "XCODE_VERSION_ACTUAL": "2720",
+      "SWIFT_ACTIVE_COMPILATION_CONDITIONS": " APP_ALPHA APP_ALPHA SIM_TOOLS",
+      "OTHER_SWIFT_FLAGS": " -D FEATURE_X",
+      "GCC_PREPROCESSOR_DEFINITIONS": " APP_ALPHA=1 LEVEL=2"
+    },
+    "target": "Alpha"
+  }
+]

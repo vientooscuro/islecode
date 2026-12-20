@@ -1,0 +1,12 @@
+In file included from /var/folders/xy/T//sandbox/e.metal:2:
+/private/var/folders/xy/T/sandbox/inc/bad.h:2:38: error: use of undeclared identifier 'undefined_thing'
+inline float f(float x) { return x + undefined_thing; }
+                                     ^
+/private/var/folders/xy/T/sandbox/e.metal:5:16: error: expected ';' at end of declaration
+    float y = 1
+               ^
+               ;
+/private/var/folders/xy/T/sandbox/e.metal:7:9: warning: unused variable 'unused' [-Wunused-variable]
+    int unused = 3;
+        ^
+1 warning and 2 errors generated.

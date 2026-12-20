@@ -271,14 +271,18 @@ impl Workbench {
                 self.adapter_exited(handle, Some(message), window, cx);
             }
             "$acceptDAExit" => self.adapter_exited(arg(0).as_u64().unwrap_or_default() as u32, None, window, cx),
-            "$registerDebugConfigurationProvider" => self.debug.providers.push(ConfigurationProvider {
-                debug_type: arg(0).as_str().unwrap_or_default().to_owned(),
-                trigger_kind: arg(1).as_i64().unwrap_or_default(),
-                has_provide: arg(2) == true,
-                has_resolve: arg(3) == true,
-                has_resolve2: arg(4) == true,
-                handle: arg(5).as_i64().unwrap_or_default(),
-            }),
+            "$registerDebugConfigurationProvider" => {
+                let provider = ConfigurationProvider {
+                    debug_type: arg(0).as_str().unwrap_or_default().to_owned(),
+                    trigger_kind: arg(1).as_i64().unwrap_or_default(),
+                    has_provide: arg(2) == true,
+                    has_resolve: arg(3) == true,
+                    has_resolve2: arg(4) == true,
+                    handle: arg(5).as_i64().unwrap_or_default(),
+                };
+                self.debug.providers.push(provider);
+                self.select_default_dynamic(cx);
+            }
             "$unregisterDebugConfigurationProvider" => self.debug.providers.retain(|provider| Some(provider.handle) != arg(0).as_i64()),
             "$registerDebugAdapterDescriptorFactory" | "$unregisterDebugAdapterDescriptorFactory" => {}
             "$startDebugging" => {

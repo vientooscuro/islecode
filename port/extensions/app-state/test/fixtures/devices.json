@@ -1,0 +1,28 @@
+{
+  "devices" : {
+    "com.apple.CoreSimulator.SimRuntime.iOS-26-4" : [
+      {
+        "dataPath" : "/Users/dev/Library/Developer/CoreSimulator/Devices/11111111-2222-3333-4444-555555555555/data",
+        "udid" : "11111111-2222-3333-4444-555555555555",
+        "isAvailable" : true,
+        "deviceTypeIdentifier" : "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro",
+        "state" : "Booted",
+        "name" : "iPhone 16 Pro"
+      },
+      {
+        "udid" : "66666666-2222-3333-4444-555555555555",
+        "state" : "Shutdown",
+        "name" : "iPhone SE (3rd generation)"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.iOS-18-4" : [
+      {
+        "dataPath" : "/Users/dev/Library/Developer/CoreSimulator/Devices/77777777-2222-3333-4444-555555555555/data",
+        "udid" : "77777777-2222-3333-4444-555555555555",
+        "state" : "Booted",
+        "name" : "iPad Air"
+      }
+    ],
+    "com.apple.CoreSimulator.SimRuntime.xrOS-2-0" : []
+  }
+}

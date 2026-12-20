@@ -1,0 +1,49 @@
+[
+  {
+    "buildID": "9BC1239E-CDE3-11F1-B37F-DCC5CD93ECB2",
+    "canonicalName": "iphoneos27.2",
+    "displayName": "iOS 27.2",
+    "isBaseSdk": true,
+    "platform": "iphoneos",
+    "platformPath": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform",
+    "platformVersion": "27.2",
+    "productBuildVersion": "24B8118",
+    "productCopyright": "1983-2026 Apple Inc.",
+    "productName": "iPhone OS",
+    "productVersion": "27.2",
+    "sdkPath": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.2.sdk",
+    "sdkVersion": "27.2"
+  },
+  {
+    "buildID": "9BC1239E-CDE3-11F1-B37F-DCC5CD93ECB2",
+    "canonicalName": "iphonesimulator27.2",
+    "displayName": "Simulator - iOS 27.2",
+    "isBaseSdk": true,
+    "platform": "iphonesimulator",
+    "platformPath": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform",
+    "platformVersion": "27.2",
+    "productBuildVersion": "24B8118",
+    "productCopyright": "1983-2026 Apple Inc.",
+    "productName": "iPhone OS",
+    "productVersion": "27.2",
+    "sdkPath": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk",
+    "sdkVersion": "27.2"
+  },
+  {
+    "buildID": "0D3E4A50-C917-11F1-9AE8-0AC98652B6CA",
+    "canonicalName": "macosx27.2",
+    "displayName": "macOS 27.2",
+    "iOSSupportVersion": "27.2",
+    "isBaseSdk": true,
+    "platform": "macosx",
+    "platformPath": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform",
+    "platformVersion": "27.2",
+    "productBuildVersion": "26B118",
+    "productCopyright": "1983-2026 Apple Inc.",
+    "productName": "macOS",
+    "productUserVisibleVersion": "27.2",
+    "productVersion": "27.2",
+    "sdkPath": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.sdk",
+    "sdkVersion": "27.2"
+  }
+]

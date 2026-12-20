@@ -1,0 +1,13 @@
+worktree /Users/dev/src/App
+HEAD 99f81b453dd43e7543bbd26327e8a61c83556bd7
+branch refs/heads/main
+
+worktree /Users/dev/src/App-feature
+HEAD 151cbf8881aa3e7543bbd26327e8a61c83556bd7
+branch refs/heads/feature/login
+
+worktree /private/tmp/App-old
+HEAD 9addff858c1b4e5a501a6cca016188f4c5adecf0
+detached
+prunable gitdir file points to non-existent location
+

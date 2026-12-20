@@ -1,0 +1,79 @@
+/* The Frame Budget view in the panel: the theme's own colors, the chart on the left, the stage table on the right. */
+:root {
+	--surface: var(--vscode-panel-background, var(--vscode-editor-background, Canvas));
+	--ink: var(--vscode-foreground, CanvasText);
+	--muted: var(--vscode-descriptionForeground, color-mix(in srgb, var(--ink) 70%, var(--surface)));
+	--edge: var(--vscode-panel-border, color-mix(in srgb, var(--ink) 14%, var(--surface)));
+	--control-edge: var(--vscode-input-border, var(--vscode-contrastBorder, color-mix(in srgb, var(--ink) 22%, var(--surface))));
+	--hover: var(--vscode-list-hoverBackground, color-mix(in srgb, var(--ink) 6%, var(--surface)));
+	--focus: var(--vscode-focusBorder, #2479d4);
+	--bad: var(--vscode-charts-red, var(--vscode-errorForeground, #d04040));
+	--good: var(--vscode-charts-green, var(--vscode-testing-iconPassed, #388a34));
+	--mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+	color-scheme: light dark;
+}
+body.vscode-dark, body.vscode-high-contrast { color-scheme: dark; }
+body.vscode-light, body.vscode-high-contrast-light { color-scheme: light; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+	margin: 0;
+	overflow: hidden;
+	font: var(--vscode-font-size, 13px)/1.4 var(--vscode-font-family, -apple-system, system-ui, sans-serif);
+	background: var(--surface);
+	color: var(--ink);
+}
+#app { display: flex; flex-direction: column; height: 100%; }
+button { font: inherit; color: inherit; margin: 0; }
+button.action {
+	background: var(--vscode-button-secondaryBackground, transparent);
+	color: var(--vscode-button-secondaryForeground, var(--ink));
+	border: 1px solid var(--vscode-button-border, var(--control-edge));
+	border-radius: 4px;
+	padding: 1px 8px;
+	min-height: 22px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+button.action:hover { background: var(--vscode-button-secondaryHoverBackground, var(--hover)); }
+button[aria-pressed="true"] {
+	background: var(--vscode-button-background, var(--focus));
+	color: var(--vscode-button-foreground, #fff);
+	border-color: transparent;
+}
+:focus-visible { outline: 1px solid var(--focus); outline-offset: -1px; }
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--edge); }
+.toolbar .spacer { flex: 1 1 auto; }
+.summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; min-width: 0; }
+.metric { display: inline-flex; gap: 5px; white-space: nowrap; }
+.metric .label { color: var(--muted); }
+.metric .value { font-variant-numeric: tabular-nums; }
+.metric.bad .value { color: var(--bad); font-weight: 600; }
+.metric.good .value { color: var(--good); font-weight: 600; }
+.source { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40ch; }
+.empty { padding: 16px; color: var(--muted); }
+.empty-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.body { display: flex; flex: 1 1 auto; min-height: 0; }
+.chart { display: flex; flex-direction: column; flex: 1 1 60%; min-width: 200px; padding: 6px 8px; }
+.chart canvas { flex: 1 1 auto; width: 100%; min-height: 80px; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; padding-top: 4px; color: var(--muted); }
+.legend .item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
+.swatch.rest { background: var(--vscode-disabledForeground, rgba(128, 128, 128, 0.6)); }
+.side { flex: 0 1 42%; min-width: 260px; overflow: auto; border-left: 1px solid var(--edge); padding: 4px 8px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th { text-align: right; font-weight: 600; color: var(--muted); padding: 2px 6px; white-space: nowrap; border-bottom: 1px solid var(--edge); }
+td { text-align: right; padding: 2px 6px; white-space: nowrap; }
+th:first-child, td.name { text-align: left; }
+td.name { display: flex; align-items: center; gap: 6px; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
+tr.total td { font-weight: 600; border-top: 1px solid var(--edge); }
+td.share { position: relative; min-width: 9ch; }
+td.share .fill { position: absolute; left: 6px; top: 50%; height: 4px; margin-top: 6px; background: var(--focus); border-radius: 2px; max-width: calc(100% - 12px); }
+td.share .fill.over { background: var(--bad); }
+.comparison { margin-top: 10px; }
+.comparison-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 0 4px; }
+.comparison-head .title { font-weight: 600; }
+td.hint.faster { color: var(--good); }
+td.hint.slower { color: var(--bad); }
+td.missing { text-align: left; color: var(--muted); }

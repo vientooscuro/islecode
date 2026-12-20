@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>answer</key>
+	<integer>42</integer>
+	<key>big</key>
+	<integer>9007199254740993</integer>
+	<key>blob</key>
+	<data>
+	3q2+7w==
+	</data>
+	<key>config</key>
+	<dict>
+		<key>flag</key>
+		<false/>
+		<key>nested</key>
+		<dict>
+			<key>deep</key>
+			<integer>1</integer>
+			<key>when</key>
+			<date>1970-01-01T00:00:00Z</date>
+		</dict>
+	</dict>
+	<key>empty</key>
+	<string></string>
+	<key>enabled</key>
+	<true/>
+	<key>greeting</key>
+	<string>hello &lt;world&gt; &amp; "quotes"</string>
+	<key>installedAt</key>
+	<date>2026-01-01T00:00:00Z</date>
+	<key>list</key>
+	<array>
+		<string>a</string>
+		<string>b</string>
+		<integer>3</integer>
+	</array>
+	<key>none</key>
+	<array/>
+	<key>ratio</key>
+	<real>3.25</real>
+	<key>whole</key>
+	<real>2</real>
+	<key>__proto__</key>
+	<string>kept as a key</string>
+</dict>
+</plist>

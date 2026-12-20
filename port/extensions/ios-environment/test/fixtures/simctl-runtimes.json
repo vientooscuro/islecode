@@ -1,0 +1,155 @@
+{
+  "runtimes": [
+    {
+      "isAvailable": false,
+      "version": "16.4",
+      "isInternal": false,
+      "buildversion": "20E247",
+      "supportedArchitectures": [
+        "x86_64",
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 14 Pro.simdevicetype",
+          "name": "iPhone 14 Pro",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-14-Pro"
+        }
+      ],
+      "availabilityError": "The iOS 16.4 simulator runtime is not supported on hosts after macOS 26.99.99.",
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-16-4",
+      "platform": "iOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/iOS_20E247/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 16.4.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/iOS_20E247/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 16.4.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 16.4"
+    },
+    {
+      "isAvailable": true,
+      "version": "17.0",
+      "isInternal": false,
+      "buildversion": "21A328",
+      "supportedArchitectures": [
+        "x86_64",
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 15 Pro.simdevicetype",
+          "name": "iPhone 15 Pro",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro"
+        }
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-17-0",
+      "platform": "iOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/iOS_21A328/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 17.0.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/iOS_21A328/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 17.0.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 17.0"
+    },
+    {
+      "isAvailable": true,
+      "version": "27.2",
+      "isInternal": false,
+      "buildversion": "24K122",
+      "supportedArchitectures": [
+        "arm64"
+      ],
+      "supportedDeviceTypes": [],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.tvOS-27-2",
+      "platform": "tvOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/tvOS_24K122/Library/Developer/CoreSimulator/Profiles/Runtimes/tvOS 27.2.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/tvOS_24K122/Library/Developer/CoreSimulator/Profiles/Runtimes/tvOS 27.2.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "tvOS 27.2"
+    },
+    {
+      "isAvailable": true,
+      "version": "18.4",
+      "isInternal": false,
+      "buildversion": "22E238",
+      "supportedArchitectures": [
+        "x86_64",
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 16 Pro.simdevicetype",
+          "name": "iPhone 16 Pro",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro"
+        }
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-18-4",
+      "platform": "iOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/iOS_22E238/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.4.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/iOS_22E238/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 18.4.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 18.4"
+    },
+    {
+      "isAvailable": true,
+      "version": "26.4.1",
+      "isInternal": false,
+      "buildversion": "23E254a",
+      "supportedArchitectures": [
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 17 Pro.simdevicetype",
+          "name": "iPhone 17 Pro",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro"
+        }
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-4",
+      "platform": "iOS",
+      "bundlePath": "/Library/Developer/CoreSimulator/Volumes/iOS_23E254a/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.4.simruntime",
+      "runtimeRoot": "/Library/Developer/CoreSimulator/Volumes/iOS_23E254a/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.4.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 26.4"
+    },
+    {
+      "isAvailable": true,
+      "version": "27.2",
+      "isInternal": false,
+      "buildversion": "24B91016s",
+      "supportedArchitectures": [
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone Duo.simdevicetype",
+          "name": "iPhone Duo",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-Duo"
+        }
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4",
+      "platform": "iOS",
+      "bundlePath": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.2.91016.19.GQ2GXv/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime",
+      "runtimeRoot": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.2.91016.19.GQ2GXv/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 27.2"
+    },
+    {
+      "isAvailable": true,
+      "version": "27.3",
+      "isInternal": false,
+      "buildversion": "24C5037i",
+      "supportedArchitectures": [
+        "arm64"
+      ],
+      "supportedDeviceTypes": [
+        {
+          "bundlePath": "/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone 18 Pro.simdevicetype",
+          "name": "iPhone 18 Pro",
+          "productFamily": "iPhone",
+          "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+        }
+      ],
+      "identifier": "com.apple.CoreSimulator.SimRuntime.iOS-27-3",
+      "platform": "iOS",
+      "bundlePath": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.3.5037.9.011f8k/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.3.simruntime",
+      "runtimeRoot": "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.3.5037.9.011f8k/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.3.simruntime/Contents/Resources/RuntimeRoot",
+      "name": "iOS 27.3"
+    }
+  ]
+}
