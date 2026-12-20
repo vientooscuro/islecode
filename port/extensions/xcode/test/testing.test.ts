@@ -340,3 +340,125 @@ test('the test navigator reports an unfiltered first run before discovery has pr
 	expect(controller.events.filter((event: any) => event[0] === 'failed').map((event: any) => event[1])).toEqual(['ProbeTests/GreeterTests/testFailing()']);
 	expect(calls()).not.toContain('build-for-testing');
 });
+
+// The default plan enumerates the supplied targets. Picking B switches to the
+// recorded ProbeTests enumeration and the matching result bundle.
+async function withPlanPicker(initial: any[], run: (controller: any) => Promise<void>) {
+	const ui = require('../ui');
+	const runner = ui.runner;
+	const subscriptions = require('../testing').register(environment());
+	const controller = state.controllers[0];
+	state.pick = () => 'B';
+	ui.runner = (...args: any[]) => {
+		const tools = runner(...args);
+		const capture = tools.capture;
+		tools.capture = (bin: string, args: string[], options: any) => {
+			if (args.includes('-showTestPlans')) return { code: 0, stdout: JSON.stringify({ testPlans: [{ name: 'A' }, { name: 'B' }] }) };
+			if (args.includes('-enumerate-tests') && !args.includes('-testPlan')) {
+				writeFileSync(args[args.indexOf('-test-enumeration-output-path') + 1], JSON.stringify({ values: [{ children: initial }] }));
+				return { code: 0 };
+			}
+			return capture(bin, args, options);
+		};
+		return tools;
+	};
+	try {
+		await controller.resolveHandler();
+		await run(controller);
+	} finally {
+		for (const subscription of subscriptions) subscription.dispose();
+		ui.runner = runner;
+	}
+}
+
+const firstPlan = [{ name: 'FirstTests', children: [{ kind: 'test', name: 'old()' }] }];
+
+test('the test navigator reports the chosen plan instead of the automatic enumeration', async () => {
+	await withPlanPicker(firstPlan, async controller => {
+		await controller.profiles.Run.handler(new vscode.TestRunRequest(), token);
+		expect(controller.events.filter((event: any) => event[0] === 'failed').map((event: any) => event[1])).toEqual(['ProbeTests/GreeterTests/testFailing()']);
+		expect(controller.items.get('FirstTests')).toBeUndefined();
+		expect(controller.items.get('ProbeTests').children.size).toBe(2);
+		expect(controller.events.some((event: any) => event[1] === 'FirstTests/old()')).toBe(false);
+		expect(calls().split('\n').find(line => line.includes('-resultBundlePath'))).toContain('-testPlan B');
+	});
+});
+
+test('the test navigator intersects a partial selection with the chosen plan without widening it', async () => {
+	const suite = { name: 'GreeterTests', children: [{ kind: 'test', name: 'testGreeting()' }, { kind: 'test', name: 'old()' }] };
+	await withPlanPicker([{ name: 'ProbeTests', children: [suite] }], async controller => {
+		const selected = controller.items.get('ProbeTests').children.get('ProbeTests/GreeterTests');
+		await controller.profiles.Run.handler(new vscode.TestRunRequest([selected]), token);
+		const args = calls().split('\n').find(line => line.includes('-resultBundlePath'));
+		expect(args?.match(/-only-testing:\S+/g)).toEqual(['-only-testing:ProbeTests/GreeterTests/testGreeting()']);
+		expect(controller.events.filter((event: any) => event[0] === 'started').map((event: any) => event[1])).toEqual(['ProbeTests/GreeterTests/testGreeting()']);
+	});
+});
+
+test('the test navigator does not launch a missing target from a different plan', async () => {
+	await withPlanPicker(firstPlan, async controller => {
+		const selected = controller.items.get('FirstTests');
+		await controller.profiles.Run.handler(new vscode.TestRunRequest([selected]), token);
+		expect(calls()).not.toContain('-resultBundlePath');
+		expect(controller.events.at(-1)).toEqual(['end']);
+	});
+});
+
+test('the test navigator stops an open plan picker with the active run', async () => {
+	await withPlanPicker(firstPlan, async controller => {
+		const pick = vscode.window.showQuickPick;
+		let stop: (() => void) | undefined;
+		let closed = false;
+		const cancellable = { onCancellationRequested: (fn: () => void) => { stop = fn; return { dispose() { stop = undefined; } }; } };
+		(vscode.window as any).showQuickPick = async (_: string[], options: any, cancel: any) => {
+			if (options.title !== 'Choose Test Plan') return;
+			cancel?.onCancellationRequested(() => { closed = cancel.isCancellationRequested; });
+			stop?.();
+		};
+		try {
+			await controller.profiles.Run.handler(new vscode.TestRunRequest(), cancellable);
+			expect(closed).toBe(true);
+			expect(calls()).not.toContain('-resultBundlePath');
+			expect(controller.events.at(-1)).toEqual(['end']);
+		} finally {
+			vscode.window.showQuickPick = pick;
+		}
+	});
+});
+
+test('the test navigator runs an unbuilt target explicitly and attaches discovered failures', async () => {
+	writeFileSync(join(dir, 'unbuilt'), '');
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	const target = controller.items.get('ProbeTests');
+	expect(target.children.size).toBe(0);
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([target]), token);
+	const args = calls().split('\n').find(line => line.includes('-resultBundlePath'));
+	expect(args?.match(/-only-testing:\S+/g)).toEqual(['-only-testing:ProbeTests']);
+	expect(controller.items.get('ProbeTests').children.size).toBe(2);
+	expect(controller.events.filter((event: any) => event[0] === 'failed').map((event: any) => event[1])).toEqual(['ProbeTests/GreeterTests/testFailing()']);
+});
+
+test('the test navigator accepts a scheme and its launch configuration together', async () => {
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	ui.resolveSelection = (env: any, options: any) => {
+		if (options.ask && options.acceptChoice({ scheme: 'ProbePlan', configuration: 'Release' })) {
+			state.config['sweetpad.build.scheme'] = 'ProbePlan';
+			state.config['sweetpad.build.configuration'] = 'Release';
+		}
+		return resolve(env, options);
+	};
+	try {
+		await controller.profiles.Run.handler(new vscode.TestRunRequest(), token);
+		const args = calls().split('\n').find(line => line.includes('-resultBundlePath'));
+		expect(args).toContain('-scheme ProbePlan');
+		expect(args).toContain('-configuration Release');
+	} finally {
+		ui.resolveSelection = resolve;
+	}
+});
