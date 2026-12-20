@@ -48,6 +48,7 @@ pub(crate) mod debug_task_runner;
 mod debug_view;
 mod debug_variables;
 mod xcode_breakpoints;
+mod xcode_navigation;
 mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
@@ -436,6 +437,7 @@ pub struct Workbench {
     /// macOS: the traffic lights are where the islands design has them.
     islands_traffic_lights: bool,
     tool_windows: tool_windows::ToolWindows,
+    xcode_navigation: xcode_navigation::Navigation,
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
@@ -933,6 +935,7 @@ impl Workbench {
             title_bar_press: Default::default(),
             islands_traffic_lights: false,
             tool_windows: Default::default(),
+            xcode_navigation: Default::default(),
             native_title_bar: false,
             window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
@@ -1288,6 +1291,7 @@ impl Workbench {
         workbench.register_view_focus_commands();
         workbench.register_part_navigation_commands();
         workbench.register_islands_commands();
+        workbench.register_xcode_navigation();
         workbench.register_tool_window_commands();
         workbench.register_keymap_commands();
         workbench.register_move_view_actions();
@@ -2114,6 +2118,9 @@ impl Workbench {
             return container.when(!merged, |container| container.child(div().h(px(5.)).flex_none()));
         }
         if self.side_bar_view == SideBarView::Debug {
+            if self.xcode_breakpoints_page() {
+                return self.xcode_breakpoints_view(window, cx);
+            }
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {

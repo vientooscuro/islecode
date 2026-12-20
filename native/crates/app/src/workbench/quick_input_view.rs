@@ -15,6 +15,7 @@ use gpui::{
 use serde_json::Value;
 
 use super::Workbench;
+use super::xcode_navigation::picker;
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
@@ -262,7 +263,7 @@ impl Workbench {
     }
 
     /// The `blur` of the widget: it hides unless it ignores focus out.
-    fn quick_input_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quick_input_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // GPUI reports a window deactivation as focus out; the DOM keeps the active element there (dom.ts trackFocus).
         if self.quick_inputs.focus.contains_focused(window, cx) {
             return;
@@ -371,6 +372,9 @@ impl Workbench {
     }
 
     fn quick_input_page_size(&self, window: &Window) -> usize {
+        if self.quick_inputs.current().is_some_and(|input| input.xcode_picker.is_some()) {
+            return (picker::max_height(window) / picker::ROW_HEIGHT).floor().max(1.) as usize;
+        }
         (self.quick_input_list_max_height(window) / ROW_HEIGHT).floor().max(1.) as usize
     }
 
@@ -387,6 +391,9 @@ impl Workbench {
             (None, Some((input, _))) => (input.clone(), false),
             (None, None) => return None,
         };
+        if let Some(kind) = input.xcode_picker {
+            return interactive.then(|| self.xcode_picker(&input, kind, window, cx));
+        }
         // Modern UI frosted glass (frostedGlass.css), on outside high contrast themes, drops the widget's animations.
         let frosted = !self.theme.kind.is_high_contrast();
         if frosted && !interactive {
@@ -831,9 +838,14 @@ impl Workbench {
     }
 
     /// `.quick-input-list`: the visible rows, at most the layout's height, with 7px below them.
-    fn quick_input_list(&mut self, input: &QuickInput, interactive: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let heights: Vec<f32> = input.order.iter().map(|row| row_height(&input.rows[*row])).collect();
-        let height = heights.iter().sum::<f32>().min(self.quick_input_list_max_height(window)).min(20. * ROW_HEIGHT);
+    pub(super) fn quick_input_list(&mut self, input: &QuickInput, interactive: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let xcode = input.xcode_picker.is_some();
+        let heights: Vec<f32> = input.order.iter().map(|row| {
+            let row = &input.rows[*row];
+            if xcode { picker::row_height(row) } else { row_height(row) }
+        }).collect();
+        let maximum = if xcode { picker::max_height(window) } else { self.quick_input_list_max_height(window).min(20. * ROW_HEIGHT) };
+        let height = heights.iter().sum::<f32>().min(maximum);
         let inputs = &mut self.quick_inputs;
         let focused_position = input.focused.and_then(|row| input.order.iter().position(|shown| *shown == row));
         let same_input = inputs.listed.0 == Some(input.id);
@@ -859,6 +871,9 @@ impl Workbench {
         }
         let rows = list(self.quick_inputs.list.clone(), cx.processor(move |workbench: &mut Workbench, position: usize, window, cx| workbench.quick_input_row(position, interactive, window, cx)))
             .size_full();
+        if xcode {
+            return div().relative().h(px(height)).px(px(7.)).child(rows).child(self.list_scroll_layer(super::list_scroll::ListId::QuickInput, cx));
+        }
         // .monaco-list: rows show through the 7px bottom padding, but listView.ts renders only the rows that start
         // inside `renderHeight`: when a row starts right at its end, the padding stays empty (ref-dom, Customize Layout).
         let scroll_top = scroll_top_px(&self.quick_inputs.list, &heights);
@@ -893,6 +908,9 @@ impl Workbench {
             _ => return div().into_any_element(),
         };
         let Some(&row_index) = input.order.get(position) else { return div().into_any_element() };
+        if input.xcode_picker.is_some() {
+            return self.xcode_picker_row(input, row_index, cx);
+        }
         let row = &input.rows[row_index];
         let focused = input.focused == Some(row_index);
         let hovered = self.quick_inputs.hovered == Some(row_index);

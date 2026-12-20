@@ -123,6 +123,12 @@ impl Workbench {
         self.action_bars.drawn.borrow()[bar].iter().find(|item| item.focus == focus).expect("an item the last frame drew").bounds
     }
 
+    /// A menu opened by an async command can arrive after its button left the layout.
+    pub(super) fn visible_action_bar_item_bounds(&self, bar: &'static str, key: &str, cx: &App) -> Option<Bounds<Pixels>> {
+        let focus = self.action_bar_focus(bar, key, cx);
+        self.action_bars.drawn.borrow().get(bar)?.iter().find(|item| item.focus == focus).map(|item| item.bounds)
+    }
+
     /// The span of the bar's items the last frame drew.
     pub(super) fn drawn_action_bar_extent(&self, bar: &'static str) -> Option<Bounds<Pixels>> {
         let drawn = self.action_bars.drawn.borrow();

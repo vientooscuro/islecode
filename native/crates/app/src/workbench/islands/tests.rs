@@ -673,3 +673,78 @@ fn project_tabs_keep_dirty_editors_and_close_only_the_selected_project(cx: &mut 
     assert!(shown(cx, "islands-project-close").is_none());
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
+
+fn xcode_project<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (wb, cx) = window(folder, "islands", cx);
+    let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap();
+    wb.update_in(cx, |wb, window, cx| {
+        wb.set_tree_views(&[extension], cx);
+        drop(wb.execute_command("_setContext", vec![json!("rscode.xcode.active"), json!(true)], window, cx));
+        drop(wb.execute_command("_setContext", vec![json!("rscode.xcode.toolbar"), json!({
+            "scheme": "RouteKit", "schemeIcon": "app", "destination": "My Mac (Mac Catalyst)", "destinationIcon": "mac"
+        })], window, cx));
+    });
+    cx.run_until_parked();
+    (wb, cx)
+}
+
+#[gpui::test]
+fn xcode_navigation_tabs_keep_the_project_mode_and_route_focus(cx: &mut TestAppContext) {
+    let folder = Folder::new("xcode-tabs");
+    let (wb, cx) = xcode_project(&folder, cx);
+    run(&wb, "workbench.explorer.fileView.focus", cx);
+    assert!(!wb.read_with(cx, |wb, _| wb.prefer_xcode_project()));
+    for (key, id) in [("issues", "rscode.xcode.issues"), ("reports", "rscode.xcode.reports")] {
+        click(&format!("xcode-tab-{key}"), cx);
+        assert!(wb.read_with(cx, |wb, _| wb.tree_view_body_visible(id)));
+        assert!(!wb.read_with(cx, |wb, _| wb.tree_view_body_visible("rscode.xcode.project")));
+        assert!(wb.update_in(cx, |wb, window, _| wb.tree_views.focus[id].is_focused(window)));
+    }
+    click("xcode-tab-breakpoints", cx);
+    assert!(shown(cx, "xcode-breakpoints-page").is_some());
+    click("xcode-tab-debug", cx);
+    assert!(shown(cx, "xcode-breakpoints-page").is_none());
+    click("xcode-tab-project", cx);
+    assert!(shown(cx, "islands-project-menu").is_some());
+    assert!(!wb.read_with(cx, |wb, _| wb.prefer_xcode_project()));
+    wb.update_in(cx, |wb, window, cx| drop(wb.execute_command("_setContext", vec![json!("rscode.xcode.active"), json!(false)], window, cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "xcode-tab-project").is_none());
+    assert!(shown(cx, "xcode-destination").is_none());
+}
+
+#[gpui::test]
+fn xcode_navigation_picker_keeps_original_indices_after_filtering_and_esc_cancels(cx: &mut TestAppContext) {
+    let folder = Folder::new("xcode-picker");
+    let (wb, cx) = xcode_project(&folder, cx);
+    let open = |kind, cx: &mut VisualTestContext| {
+        let options = json!({ "kind": kind, "title": "Choose", "items": [
+            { "separator": true, "label": "Recent" },
+            { "label": "My Mac", "icon": "mac" },
+            { "separator": true, "label": "Simulators" },
+            { "label": "iPad Air", "icon": "ipad", "active": true },
+            { "label": "iPhone", "icon": "iphone", "description": "27.3" }
+        ] });
+        let result = wb.update_in(cx, |wb, window, cx| wb.execute_command("_islecode.xcode.pick", vec![options], window, cx));
+        cx.run_until_parked();
+        let crate::commands::Outcome::Pending(reply) = result else { panic!("the picker must wait for its choice") };
+        reply
+    };
+    let mut first = open("destination", cx);
+    let picker = shown(cx, "xcode-picker").unwrap();
+    let button = shown(cx, "xcode-destination").unwrap();
+    assert!(picker.top() >= button.bottom());
+    assert!(picker.left() < button.right() && picker.right() > button.left());
+    assert_eq!(wb.read_with(cx, |wb, _| wb.quick_inputs.current().unwrap().active_handles()), [3]);
+    cx.simulate_keystrokes("p h o n e enter");
+    cx.run_until_parked();
+    assert_eq!(first.try_recv().unwrap(), Some(Ok(json!(4))));
+    let mut second = open("scheme", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(second.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert!(shown(cx, "xcode-picker").is_none());
+    run(&wb, "workbench.action.showCommands", cx);
+    assert!(shown(cx, "xcode-picker").is_none());
+    assert!(wb.read_with(cx, |wb, _| wb.quick_inputs.current().is_some()));
+}

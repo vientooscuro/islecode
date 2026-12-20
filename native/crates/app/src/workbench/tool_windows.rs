@@ -182,6 +182,7 @@ impl Workbench {
         let compact = self.compact_activity_bar_location();
         self.island_card("sideBar.background")
             .when(compact == Some(false), |card| card.child(self.compact_activity_bar(false, cx)))
+            .children(self.xcode_tabs(cx))
             .child(self.side_bar_view(window, cx))
             .when(compact == Some(true), |card| card.child(self.compact_activity_bar(true, cx)))
             .child(self.island_bottom_corners(window))
