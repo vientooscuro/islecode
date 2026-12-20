@@ -434,6 +434,14 @@
 		{
 			"name": "tombi-toml.tombi",
 			"version": "1.11.4",
+			"sha256": {
+				"darwin-arm64": "592aaaef575d761ed58204cf502909175cf919fcd4bcb08de1f35362d18d0c4e",
+				"darwin-x64": "404a15da46a5d4e3020abb6fe34bfee177cff6929150615ce10963f153b02eec",
+				"linux-arm64": "1bc42c5ded2291b9cb3b5a86b18787c8a1e7a62a3cad37eb54fc0f2f2b5a9096",
+				"linux-x64": "3a0ed7eac19274ae32a1f65270a55a4aee5938cc4b8e2cad79945368bacd4324",
+				"win32-arm64": "30f0101553b2e43e941da8179e996a5b53aa1a6c9ae74d19e00fd65cfe4bb002",
+				"win32-x64": "57de017ef232bc650d145b13f32185efc48c1319f54dc99569b5fc2dbdaea023"
+			},
 			"activationEvents": [
 				"onLanguage:toml",
 				"onLanguage:cargoLock"
@@ -442,6 +450,7 @@
 		{
 			"name": "christian-kohler.path-intellisense",
 			"version": "2.8.0",
+			"sha256": "a856e4436f4d9b4b03d581ec10f826fe79eeb6cb34f5eb9d5b013fd817aeb940",
 			"activationEvents": [
 				"onLanguage"
 			]
@@ -494,6 +503,22 @@
 			"platforms": [
 				"darwin"
 			],
+			"download": {
+				"folder": "cli",
+				"version": "0.1.36",
+				"url": "https://github.com/sweetpad-dev/sweetpad/releases/download/cli-v0.1.36/sweetpad-cli-0.1.36-macos-universal.tar.gz",
+				"sha256": "9b07a06a13639ec1367d7f58c2ad1a5abfd04d0630bf673dc2d13535a58ba5c8",
+				"files": [
+					"sweetpad",
+					"licenses"
+				],
+				"links": {
+					"sweetpad-dap": "sweetpad"
+				},
+				"platforms": [
+					"darwin"
+				]
+			},
 			"activationEvents": [
 				"onLanguage:swift",
 				"onLanguage:objective-c",

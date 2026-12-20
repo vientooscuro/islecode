@@ -140,7 +140,7 @@ SweetPad covers schemes, destinations, build, run, stop and clean. Its debugger 
 
 | Id | Size | Failing condition | Depends on | Check |
 |---|---|---|---|---|
-| W1 | M | Without the `sweetpad` CLI on the machine, SweetPad's code intelligence and debugging fail in an Xcode project | owner: bundle the CLI or not; security | A package test for the binary, its hash and signature; the iOS fixture without Homebrew on PATH |
+| W1, packaged | M | Without the `sweetpad` CLI on the machine, SweetPad's code intelligence and debugging fail in an Xcode project | none: the owner approved bundling it on 2026-12-20; a package and a run in the app are still to check | A package test for the binary, its hash and signature; the iOS fixture without Homebrew on PATH |
 | W2 | M | Opening an Xcode project shows no Run or Stop, and F5 without launch.json does not debug on a simulator | E1 | `bun test port/extensions`; the iOS suite of the journey |
 | W3 | L | Tests in unopened files are missing, failures carry no xcresult message, no coverage | W2 | Parser tests on recorded tool output; the iOS suite |
 | W4 | M | A new file in a classic group is not compiled: no target membership | W1, W2 | Add, rename and remove in a fixture, then compare the membership |
