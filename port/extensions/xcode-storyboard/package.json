@@ -1,0 +1,64 @@
+{
+	"name": "xcode-storyboard",
+	"displayName": "Xcode Storyboards",
+	"description": "An editor for Interface Builder storyboards and xibs: outline, canvas, inspector, constraints and connections to code.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCustomEditor:rscode.storyboard"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": "limited",
+			"description": "In an untrusted workspace the editor edits the document only: it runs no Xcode tool, renders nothing on a simulator and writes no other file."
+		}
+	},
+	"contributes": {
+		"customEditors": [
+			{
+				"viewType": "rscode.storyboard",
+				"displayName": "Storyboard",
+				"selector": [
+					{
+						"filenamePattern": "*.storyboard"
+					},
+					{
+						"filenamePattern": "*.xib"
+					}
+				],
+				"priority": "default"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.xcodeStoryboard.reopenAsText",
+				"title": "Reopen as Text",
+				"category": "Xcode Storyboard",
+				"icon": "$(file-code)"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.xcodeStoryboard.reopenAsText",
+					"when": "activeCustomEditorId == rscode.storyboard",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.xcodeStoryboard.reopenAsText",
+					"when": "activeCustomEditorId == rscode.storyboard"
+				}
+			]
+		}
+	}
+}
