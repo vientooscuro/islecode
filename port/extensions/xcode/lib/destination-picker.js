@@ -27,19 +27,25 @@ function deviceIcon(destination, model) {
 }
 
 // SweetPad can return the ID as a temporary label before its cache is filled.
+function deviceName({ name, type, id }) {
+	if (typeof name !== 'string' || name.includes('/') || /[\x00-\x1f]/.test(name)) return;
+	const label = name.trim();
+	if (!label || /^(?:[a-z]+(?:simulator|device)-)?[a-f0-9-]{20,}$/i.test(label)) return;
+	const lower = label.toLowerCase();
+	if (lower !== id.toLowerCase() && lower !== `${type}-${id}`.toLowerCase()) return label;
+}
+
 function destinationName(destination) {
 	if (!destination) return 'Choose Destination';
 	if (isMac(destination)) return destination.type === 'macCatalyst' ? 'My Mac (Mac Catalyst)' : mac(destination.type).name;
-	const { id, type, name } = destination;
+	const { id, type } = destination;
 	if (isGeneric(destination)) {
 		const [, platform, simulator] = id.split('-');
 		if (platform === 'macos') return 'Any Mac';
 		const label = { ios: 'iOS', watchos: 'watchOS', tvos: 'tvOS', visionos: 'visionOS' }[platform];
 		return label ? 'Any ' + label + (simulator ? ' Simulator' : '') + ' Device' : 'Generic Device';
 	}
-	if (typeof name === 'string' && name.trim() && !name.includes('/') && !/[\x00-\x1f]/.test(name)
-		&& name.toLowerCase() !== id.toLowerCase() && !/^(?:[a-z]+(?:simulator|device)-)?[a-f0-9-]{20,}$/i.test(name)) return name.trim();
-	return type.replace(/(Device|Simulator)$/, ' $1');
+	return deviceName(destination) ?? type.replace(/(Device|Simulator)$/, ' $1');
 }
 
 function item({ destination, model, runtime }) {
@@ -100,4 +106,4 @@ function rows(available, devices, simulators, active, recent, allowGeneric, host
 	return result;
 }
 
-module.exports = { macRuntime, deviceIcon, destinationName, rows, supports };
+module.exports = { macRuntime, deviceIcon, deviceName, destinationName, rows, supports };

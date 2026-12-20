@@ -39,6 +39,11 @@ test('SweetPad status items share real choices only while an Xcode project is op
 	update({});
 	expect(second.text).toBe('My Phone');
 	expect(seen).toHaveLength(2);
+	b.text = '$(sweetpad-device-mobile-check) iosdevice-00000000-0000000000000001';
+	expect(second.text).toBe('$(sweetpad-device-mobile-question) Choose Destination');
+	update({ label: 'Lab Phone' });
+	expect(second.text).toBe('$(sweetpad-device-mobile-check) Lab Phone');
+	expect(first.text).toBe('Sample');
 	scheme = 'Another';
 	a.text = 'Updated';
 	expect(seen.at(-1)).toEqual({ scheme: 'Another' });

@@ -37,9 +37,13 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 	function render() {
 		if (disposed) return;
 		const mac = !scheme && selection?.mac;
+		const label = !scheme && selection?.label;
+		const placeholder = !scheme && /(?:^|\s)(?:[a-z]+(?:simulator|device)-)?[a-f0-9-]{20,}$/i.test(text);
 		item.command = selection ? (scheme ? 'rscode.xcode.chooseScheme' : 'rscode.xcode.chooseDestination') : command;
 		item.text = mac === 'macCatalyst' ? '$(device-desktop) Mac Catalyst'
-			: mac === 'macOS' ? '$(device-desktop) My Mac' : text;
+			: mac === 'macOS' ? '$(device-desktop) My Mac'
+			: label ? '$(sweetpad-device-mobile-check) ' + label.replaceAll('$(', '\\$(')
+			: placeholder ? '$(sweetpad-device-mobile-question) Choose Destination' : text;
 	}
 
 	extension.activate().then(exports => {

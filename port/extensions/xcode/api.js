@@ -25,10 +25,15 @@ exports.create = env => ({
 		const label = typeof destination?.type === 'string' ? require('./lib/xcodebuild').destinationLabel(destination) : undefined;
 		return env.reports.start({ action, scheme, configuration, destination: label, container: env.container, cancel });
 	},
-	/** Share only the effective Mac selection with the bundled SweetPad status item. */
+	/** Share the toolbar display name with the status item without exposing the device ID. */
 	observeDestination(listener) {
 		const vscode = require('vscode');
-		const update = () => listener(env.container ? { mac: require('./ui').selectedMac(env)?.type } : undefined);
+		const update = () => {
+			if (!env.container) return listener(undefined);
+			const { destination } = require('./ui').currentSelection(env);
+			if (require('./lib/selection').isMac(destination)) return listener({ mac: destination.type });
+			listener(destination ? { label: require('./lib/destination-picker').destinationName(destination) } : { mac: undefined });
+		};
 		env.destinationChanged ??= new vscode.EventEmitter();
 		const selection = env.destinationChanged.event(update);
 		update();

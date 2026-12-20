@@ -7,7 +7,7 @@ const xcodebuild = require('./lib/xcodebuild');
 const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
 const { pick, stillCurrent } = require('./lib/picker');
-const { deviceIcon, destinationName, supports } = require('./lib/destination-picker');
+const { deviceIcon, deviceName, destinationName, supports } = require('./lib/destination-picker');
 const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
@@ -143,7 +143,6 @@ function refreshToolbar(env) {
 		const { scheme, destination } = currentSelection(env);
 		const saved = remembered(env, 'destination');
 		const matches = destination && selection.sameDestination(destination, saved);
-		const device = matches && !destination.name ? saved : destination;
 		const product = env.productContainer === env.container.path ? env.schemeProducts?.get(scheme) : undefined;
 		if (env.registered && scheme && !product && (env.loadingProduct?.scheme !== scheme || !env.loadingProduct.current())) {
 			pending = restoreProduct(env, scheme);
@@ -152,9 +151,9 @@ function refreshToolbar(env) {
 			scheme: scheme && !/[\/\x00-\x1f]/.test(scheme) ? scheme : 'Choose Scheme',
 			schemeIcon: product?.icon ?? 'app',
 			...(product?.appIcon && { appIcon: product.appIcon }),
-			destination: destinationName(device),
-			destinationIcon: matches && saved.icon || deviceIcon(device),
-			simulator: !!device?.type.endsWith('Simulator'),
+			destination: destinationName(destination),
+			destinationIcon: matches && saved.icon || deviceIcon(destination),
+			simulator: !!destination?.type.endsWith('Simulator'),
 		};
 	} else {
 		env.loadingProduct = undefined;
@@ -219,7 +218,7 @@ async function syncBuildSelection(env, update) {
 		const previous = remembered(env, 'destination');
 		const same = selection.sameDestination(previous, next);
 		const mac = remembered(env, 'macDestination');
-		if (!same || next.name && next.name !== next.id && next.name !== previous.name) {
+		if (!same || deviceName(next) && next.name !== previous.name) {
 			choices.destination = { ...next, icon: same && previous.icon || deviceIcon(next) };
 		}
 		if (explicit || !same && (!mac || !matchesPrevious(mac, next))) {
@@ -239,6 +238,16 @@ async function syncBuildSelection(env, update) {
 	if (Array.isArray(update.schemes)) reconcileSchemes(env, update.schemes);
 }
 
+// Object settings merge across scopes. SweetPad pins only id and type, so
+// a workspace phone would otherwise inherit the name of a user-level Mac.
+function configuredDestination(build) {
+	const merged = build.get('destination');
+	if (!merged?.name && !merged?.variant) return merged;
+	const scopes = build.inspect?.('destination');
+	const pin = scopes?.workspaceFolderValue ?? scopes?.workspaceValue;
+	return pin?.type && (pin.id || selection.isMac(pin)) ? pin : merged;
+}
+
 function settingsSelection(overrides = {}) {
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
 	const read = name => overrides[name] ?? build.get(name) ?? undefined;
@@ -247,7 +256,7 @@ function settingsSelection(overrides = {}) {
 		const index = args.lastIndexOf('-' + name);
 		return overrides[name] ?? (index >= 0 && args[index + 1] || read(name));
 	};
-	return { scheme: value('scheme'), configuration: value('configuration'), destination: read('destination') };
+	return { scheme: value('scheme'), configuration: value('configuration'), destination: overrides.destination ?? configuredDestination(build) };
 }
 
 async function listContainer(env, signal) {
@@ -514,6 +523,10 @@ function rawSelection(env, container = { schemes: [], configurations: [] }, over
 	const saved = { scheme: remembered(env, 'scheme'), destination: remembered(env, 'destination') };
 	const settings = settingsSelection(overrides);
 	const chosen = selection.pick({ settings, remembered: saved, container });
+	if (chosen.destination && selection.sameDestination(chosen.destination, saved.destination) && !deviceName(chosen.destination)) {
+		const name = deviceName(saved.destination);
+		if (name) chosen.destination.name = name;
+	}
 	if (!settings.configuration && chosen.scheme) {
 		const stored = chosen.scheme === saved.scheme ? remembered(env, 'configuration') : undefined;
 		const product = env.productContainer === env.container?.path && env.schemeProducts?.get(chosen.scheme);

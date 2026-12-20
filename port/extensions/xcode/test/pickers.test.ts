@@ -113,6 +113,35 @@ test('toolbar follows external SweetPad choices by type and ID without exposing 
 	expect(env.destinationChanged.fire).toHaveBeenCalled();
 });
 
+test('a workspace phone keeps its name on both bars despite a global Mac and SweetPad ID refresh', async () => {
+	const globalValue = { id: 'macCatalyst', type: 'macCatalyst', name: 'Mac Catalyst' };
+	const workspaceValue = { id: 'iosdevice-00000000-0000000000000001', type: 'iOSDevice' };
+	const pinned = 'sweetpad.build.destination';
+	const getConfiguration = vscode.workspace.getConfiguration;
+	state.config[pinned] = { ...globalValue, ...workspaceValue };
+	vscode.workspace.getConfiguration = section => ({
+		...getConfiguration(section),
+		inspect: (key: string) => section + '.' + key === pinned ? { globalValue, workspaceValue } : undefined,
+	});
+	try {
+		const device = { ...workspaceValue, name: 'Lab Phone' };
+		await ui.syncBuildSelection(env, { destination: device });
+		expect(toolbar()).toMatchObject({ destination: 'Lab Phone', destinationIcon: 'iphone' });
+		// A newly activated SweetPad has only the configured ID until discovery finishes.
+		await ui.syncBuildSelection(env, { destination: { ...device, name: device.id } });
+		env.destinationChanged.event = () => ({ dispose() {} });
+		const status: any[] = [];
+		const subscription = require('../api').create(env).observeDestination((value: any) => status.push(value));
+		expect(status.at(-1)).toMatchObject({ label: 'Lab Phone' });
+		expect(JSON.stringify(status)).not.toContain(device.id);
+		expect(ui.currentSelection(env).destination).toMatchObject({ type: device.type, name: 'Lab Phone' });
+		expect(toolbar()).toMatchObject({ destination: 'Lab Phone' });
+		subscription.dispose();
+	} finally {
+		vscode.workspace.getConfiguration = getConfiguration;
+	}
+});
+
 test('toolbar rejects device IDs used as names and handles configured Mac variants', async () => {
 	const id = '00000000-0000-0000-0000-00000000ABCD';
 	state.config['sweetpad.build.destination'] = { type: 'iOSSimulator', id };
