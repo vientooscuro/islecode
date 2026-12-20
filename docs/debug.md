@@ -144,7 +144,7 @@ Choose 15, 30 or 60 seconds in the report. Hover over the chart or focus it and 
 | Disk | Rates from changes in bytes read and written. |
 | Network | Bytes received and sent per second. The first complete pair of counters starts the graph. |
 
-iPhone monitoring requires a paired developer device with Developer Mode, CoreDeviceProxy and Instruments services available. Keep the device connected. Missing counters, interrupted connections and resets leave gaps. If Instruments omits the app from one or two updates, monitoring waits for its return. A change in process identity or three consecutive process updates without the app ends that stream. Retry after checking the device connection. Open Instruments starts the selected Xcode's Instruments application. It does not start a recording.
+iPhone monitoring requires a paired developer device with Developer Mode, CoreDeviceProxy and Instruments services available. Keep the device connected. Missing counters, interrupted connections and resets leave gaps. After three consecutive updates without the app, IsleCode asks CoreDevice if the same executable is still running. Inactive apps can resume on the same chart. A confirmed exit or a change in process identity ends that stream. Retry after checking the device connection. Open Instruments starts the selected Xcode's Instruments application. It does not start a recording.
 
 ## Invariants
 

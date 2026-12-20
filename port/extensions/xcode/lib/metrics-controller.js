@@ -59,6 +59,7 @@ function register(env) {
 		const previous = sampler;
 		sampler = undefined;
 		clearTimeout(previous?.timer);
+		previous?.probe?.abort();
 		previous?.monitor?.dispose();
 	}
 
@@ -82,8 +83,32 @@ function register(env) {
 		const source = phone ? require('./iphone-metrics') : counters;
 		token.monitor = source.startMetrics({
 			target: entry.target, pid: entry.info.pid,
+			async onMissing() {
+				if (!phone || !current() || token.probe || token.retryAt > performance.now()) return;
+				if (!local() || !valid(entry)) return ended(entry.id);
+				const probe = token.probe = new AbortController();
+				try {
+					const running = await require('./metric-sessions').phoneStillRunning(env, entry.target, probe.signal);
+					if (probe.signal.aborted || !current()) return;
+					if (!running) return ended(entry.id);
+					// Check a suspended app only occasionally. A fresh sample cancels the check.
+					token.retryAt = performance.now() + 15000;
+				} catch {
+					if (probe.signal.aborted || !current()) return;
+					stop();
+					entry.status = 'unavailable';
+					update();
+				} finally {
+					if (token.probe === probe) token.probe = undefined;
+				}
+			},
 			onSample(sample) {
 				if (!current()) return;
+				if (phone) {
+					token.probe?.abort();
+					token.probe = undefined;
+					token.retryAt = 0;
+				}
 				if (!local() || !valid(entry)) return ended(entry.id);
 				if (!Number.isSafeInteger(sample.time) || sample.time < 0 || sample.time > 8.64e15) return;
 				const value = { time: sample.time };

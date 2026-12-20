@@ -73,7 +73,14 @@ pub async fn sample() -> Result<()> {
         let row = timeout(Duration::from_secs(6), snapshot.read(&mut tap, &key))
             .await
             .map_err(|_| "No Instruments samples")??;
-        let Some(row) = row else { return Ok(()) };
+        let Some(row) = row else {
+            // Inactive apps can disappear from Sysmontap for seconds. CoreDevice knows
+            // whether the executable is still running on this device.
+            if writeln!(io::stdout().lock(), "{{\"missing\":true}}").is_err() {
+                return Ok(());
+            }
+            continue;
+        };
         let now = clock.elapsed();
         if !row.matches(pid, name, &mut started) {
             return Ok(());

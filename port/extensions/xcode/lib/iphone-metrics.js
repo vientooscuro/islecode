@@ -7,7 +7,7 @@ const HELPER = path.join(__dirname, '..', 'metrics', 'iphone-metrics');
 const validDevice = id => typeof id === 'string' && /^(?:[0-9a-f]{8}-[0-9a-f]{16}|[0-9a-f]{40})$/i.test(id);
 
 // Keep the device identity in this process. Resuming a hidden view must not follow a reused PID.
-function startMetrics({ target, onSample, onError, onExit, helperPath = HELPER }) {
+function startMetrics({ target, onSample, onMissing, onError, onExit, helperPath = HELPER }) {
 	let helper;
 	let disposed = false;
 	function dispose() {
@@ -30,6 +30,7 @@ function startMetrics({ target, onSample, onError, onExit, helperPath = HELPER }
 			if (disposed) return;
 			try {
 				const sample = JSON.parse(line);
+				if (sample?.missing === true) return onMissing();
 				if (typeof sample?.started !== 'string' || !/^\d{1,20}$/.test(sample.started)) return finish(true);
 				if (target.started && target.started !== sample.started) return finish(false);
 				target.started = sample.started;

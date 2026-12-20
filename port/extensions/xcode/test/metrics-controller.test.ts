@@ -438,6 +438,51 @@ test('a delayed iPhone process lookup cannot create a monitor after teardown or 
 	expect(sessionMetrics.iphoneApplications(iosApps).map((a: any) => a.pid)).toEqual([41]);
 });
 
+test('a silent iPhone process stays selected until CoreDevice confirms its exit or replacement', async () => {
+	const controller = sessionMetrics.controller(env);
+	const phone = mock((_o: any) => ({ dispose: mock(() => {}) }));
+	replace(iphone, 'startMetrics', phone);
+	let listing = iosApps;
+	const capture = mock(async () => ({ code: 0, stdout: listing }));
+	replace(ui, 'runner', () => ({ capture }));
+	controller.monitor({ ...sessionMetrics.iphoneApplications(iosApps)[0], device });
+	const pane = attach();
+	const observer = phone.mock.calls[0][0];
+	await observer.onMissing();
+	await observer.onMissing();
+	expect(capture).toHaveBeenCalledTimes(1);
+	expect(capture).toHaveBeenCalledWith('xcrun', expect.arrayContaining(['--device', device, '--filter', 'processIdentifier == 41']));
+	expect(phone.mock.results[0].value.dispose).not.toHaveBeenCalled();
+	observer.onSample({ time: 20000, cpuPercent: 7, restart: true });
+	expect(pane.posted.at(-1)).toMatchObject({ type: 'sample', value: { restart: true, cpuPercent: 7 } });
+	listing = iosApps.replaceAll('TEST/', 'OTHER/');
+	await observer.onMissing();
+	expect(phone.mock.results[0].value.dispose).toHaveBeenCalledTimes(1);
+	expect(pane.posted.at(-1).sessions).toEqual([]);
+});
+
+test('resuming or hiding a process cancels late iPhone liveness replies', async () => {
+	const controller = sessionMetrics.controller(env);
+	const phone = mock((_o: any) => ({ dispose: mock(() => {}) }));
+	replace(iphone, 'startMetrics', phone);
+	const check = Promise.withResolvers<any>();
+	const signals: AbortSignal[] = [];
+	replace(ui, 'runner', (_env: any, signal: AbortSignal) => ({ capture() { signals.push(signal); return check.promise; } }));
+	controller.monitor({ ...sessionMetrics.iphoneApplications(iosApps)[0], device });
+	const pane = attach();
+	const observer = phone.mock.calls[0][0];
+	const first = observer.onMissing();
+	observer.onSample({ time: 12000, restart: true });
+	expect(signals[0].aborted).toBe(true);
+	const second = observer.onMissing();
+	pane.show(false);
+	expect(signals[1].aborted).toBe(true);
+	check.resolve({ code: 0, stdout: '{"result":{"runningProcesses":[]}}' });
+	await Promise.all([first, second]);
+	pane.show(true);
+	expect(pane.posted.at(-1).sessions[0].pid).toBe(41);
+});
+
 test('two iPhones with the same executable and PID receive separate anonymous device numbers', () => {
 	const controller = sessionMetrics.controller(env);
 	replace(iphone, 'startMetrics', () => ({ dispose() {} }));

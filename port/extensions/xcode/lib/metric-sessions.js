@@ -42,6 +42,13 @@ async function iphoneProcesses(env, device, signal, pid) {
 	return iphoneApplications(result.stdout).filter(row => !pid || row.pid === pid).map(row => ({ ...row, device }));
 }
 
+const devicePath = file => file.replace(/^\/private\/var\//, '/var/');
+
+async function phoneStillRunning(env, target, signal) {
+	const [app] = await iphoneProcesses(env, target.device, signal, target.pid);
+	return !!app && devicePath(app.program) === devicePath(target.program);
+}
+
 function macApplications(text) {
 	const result = [];
 	for (const line of text.split('\n')) {
@@ -104,7 +111,6 @@ async function phoneLaunch(env, entry, pid, signal) {
 	if (settings.code !== 0) return;
 	const { bundleId, executable } = xcode.parseAppSettings(settings.stdout);
 	if (!/^[a-z0-9.-]+$/i.test(bundleId ?? '') || !executable || /[/\0]/.test(executable)) return;
-	const normalize = file => file.replace(/^\/private\/var\//, '/var/');
 	for (const delay of [0, 250, 750]) {
 		if (delay) await require('node:timers/promises').setTimeout(delay, undefined, { signal });
 		signal.throwIfAborted();
@@ -119,7 +125,7 @@ async function phoneLaunch(env, entry, pid, signal) {
 		const product = JSON.parse(installed.stdout).result?.apps?.find(row => row.bundleIdentifier === bundleId);
 		if (!product?.url) continue;
 		const expected = path.join(fileURLToPath(product.url), executable);
-		return normalize(app.program) === normalize(expected) ? app : undefined;
+		return devicePath(app.program) === devicePath(expected) ? app : undefined;
 	}
 }
 
@@ -230,4 +236,4 @@ function registerTrackers(env) {
 	);
 }
 
-module.exports = { trackLaunch, monitor, controller, iphoneApplications, macApplications };
+module.exports = { trackLaunch, monitor, controller, iphoneApplications, phoneStillRunning, macApplications };
