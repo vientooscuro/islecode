@@ -17,11 +17,13 @@
 }
 body.vscode-dark,body.vscode-high-contrast { color-scheme:dark }
 body.vscode-light,body.vscode-high-contrast-light { color-scheme:light }
-body:is([data-vscode-theme-id="Islands Dark"],[data-vscode-theme-id="Islands Light"]) {
+body[data-isle-design="islands"]:not(.vscode-high-contrast,.vscode-high-contrast-light) {
 	--shell: var(--vscode-modernUI-shellBackground,var(--vscode-titleBar-activeBackground,var(--bg)));
 	--gap: 5px;
 	--radius: 10px;
 	--divider: none;
+}
+body:is([data-vscode-theme-id="Islands Dark"],[data-vscode-theme-id="Islands Light"]) {
 	--selected-icon: var(--link);
 	--soft: var(--vscode-editor-lineHighlightBackground,var(--bg));
 	--field: var(--vscode-charts-purple);

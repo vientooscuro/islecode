@@ -6,10 +6,14 @@ const { randomUUID } = require('node:crypto');
 const { readFileSync, existsSync } = require('node:fs');
 const path = require('node:path');
 
-function page(engines, tokenPath) {
+function design() {
+	return vscode.workspace.getConfiguration('rscode').get('design') === 'islands' ? 'islands' : 'classic';
+}
+
+function page(engines, tokenPath, layout = 'classic') {
 	const read = file => readFileSync(path.join(__dirname, file), 'utf8');
 	const nonce = randomUUID();
-	return read('panel.html').replaceAll('$nonce', nonce)
+	return read('panel.html').replaceAll('$nonce', nonce).replace('$design', layout === 'islands' ? layout : 'classic')
 		.replace('$css', () => read('panel.css'))
 		.replace('$tokens', () => readFileSync(tokenPath, 'utf8'))
 		.replace('$script', () => 'const engines = ' + JSON.stringify(engines) + ';\n' + read('panel.js'));
@@ -228,11 +232,13 @@ function activate(context, standalone = false) {
 			if (!userView) stop();
 		});
 		panel.webview.onDidReceiveMessage(message => handle(message).catch(e => send({ type: 'error', error: e.message })));
-		panel.webview.html = page(engines, tokenPath);
+		panel.webview.html = page(engines, tokenPath, design());
 		context.subscriptions.push(panel);
 	}
 
-	context.subscriptions.push({ dispose: stop });
+	context.subscriptions.push({ dispose: stop }, vscode.workspace.onDidChangeConfiguration(event => {
+		if (panel && event.affectsConfiguration('rscode.design')) send({ type: 'design', design: design() });
+	}));
 	const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 	if (!standalone) register('rscode.databases.open', engine => open(engine === 'ozma' ? engine : undefined));
 	else register('rscode.ozma.open', () => open('ozma'));

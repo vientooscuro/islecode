@@ -268,6 +268,7 @@ function applyDraft(draft) {
 }
 
 window.addEventListener('message', ({ data }) => {
+	if (data.type === 'design') { document.body.dataset.isleDesign = data.design; return; }
 	if (data.type === 'copied') { $('copy').textContent = 'Copied'; return; }
 	setBusy(false);
 	notice(data.error);
