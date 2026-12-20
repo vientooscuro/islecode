@@ -49,6 +49,14 @@ cleanup() {
     xcrun simctl shutdown "$simulator" 2>/dev/null
     xcrun simctl delete "$simulator" 2>/dev/null
   fi
+  # Only this copied project's own standard DerivedData. Do not remove an unrelated or shared location.
+  if [[ $suite == ios && -n $folder ]]; then
+    local project="$folder/workspace/JourneyApp.xcodeproj" data
+    data=$(node -e 'console.log(require("./port/tools/build/sweetpad-index.js").defaultDerivedData(process.argv[1], ""))' "$project")
+    if [[ $data == "$HOME/Library/Developer/Xcode/DerivedData/JourneyApp-"* && ! -L $data && $(plutil -extract WorkspacePath raw -o - "$data/info.plist" 2>/dev/null) == "$project" ]]; then
+      rm -rf "$data"
+    fi
+  fi
   rm -rf "$work" "$folder"
   [[ -z ${port_gui_lock:-} ]] || rm -rf "$port_gui_lock"
 }
@@ -57,7 +65,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 clone() { cp -cR "$1" "$2" 2>/dev/null || cp -R "$1" "$2"; }
-# The workspace and DerivedData sit where the real path has no alias (/tmp -> /private/tmp): Xcode records /tmp paths in
+# The workspace sits where the real path has no alias (/tmp -> /private/tmp): Xcode records /tmp paths in
 # the debug info, and lldb does not match a breakpoint on a file in the aliased folder. A short path is only for sockets.
 mkdir -p native/target
 folder=$(mktemp -d "$root/native/target/journey.XXXXXX")
@@ -93,7 +101,7 @@ fi
 if [[ -n ${JOURNEY_SETTINGS:-} ]]; then mkdir -p "$work/user-data/User" && printf '%s\n' "$JOURNEY_SETTINGS" >"$work/user-data/User/settings.json"; fi
 export SHELL=${SHELL:-/bin/zsh}
 if [[ -n $packaged ]]; then unset VSCODE_GPUI_EXTENSIONS; else export VSCODE_GPUI_EXTENSIONS=$work/builtins; fi
-export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_DERIVED_DATA=$folder/derived-data JOURNEY_USER_DATA=$work/user-data
+export JOURNEY_SUITE=$suite JOURNEY_REPORT=$work/report.txt JOURNEY_SIMULATOR_UDID=$simulator JOURNEY_USER_DATA=$work/user-data
 tests=$root/port/fixtures/extensions/swift-journey-tests
 timeout "${JOURNEY_TIMEOUT:-1800}" "$app" "$folder/workspace" --user-data-dir "$work/user-data" --extensions-dir "$work/extensions" \
   --disable-workspace-trust --skip-welcome --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$work/log" 2>&1 &

@@ -1,14 +1,26 @@
 // Xcode project fixture (port/fixtures/swift/ios-app) on the simulator named by JOURNEY_SIMULATOR_UDID, through
-// SweetPad and through lldb-dap directly. Slow, so it runs only for JOURNEY_SUITE=ios. JOURNEY_DERIVED_DATA is the
-// build folder. SweetPad's debugger and build server use its bundled `sweetpad` CLI; SWEETPAD_CLI names another one.
+// SweetPad and through lldb-dap directly. Slow, so it runs only for JOURNEY_SUITE=ios.
+// Xcode chooses DerivedData. SweetPad's debugger and build server use its bundled `sweetpad` CLI; SWEETPAD_CLI names another one.
 const { execFileSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const { vscode, step, check, sleep, waitFor, fileUri, open, at, activate, debugJourney, hoverText, folder } = require('../lib');
 
 exports.run = async () => {
 	const udid = process.env.JOURNEY_SIMULATOR_UDID;
-	const derived = process.env.JOURNEY_DERIVED_DATA;
-		check(udid && derived, 'JOURNEY_SIMULATOR_UDID and JOURNEY_DERIVED_DATA are required');
+	check(udid, 'JOURNEY_SIMULATOR_UDID is required');
+	const cwd = fileUri('.').fsPath;
+	const buildArgs = ['-project', 'JourneyApp.xcodeproj', '-scheme', 'JourneyApp', '-destination', `id=${udid}`];
+	const sh = (command, args, timeout = 540000) => execFileSync(command, args, { cwd, encoding: 'utf8', timeout });
+	let product;
+	function appPath() {
+		if (!product) {
+			const entries = JSON.parse(sh('xcodebuild', [...buildArgs, '-showBuildSettings', '-json']));
+			const app = entries.find(item => item.buildSettings?.FULL_PRODUCT_NAME === 'JourneyApp.app')?.buildSettings;
+			check(app?.TARGET_BUILD_DIR, 'No JourneyApp.app in Xcode build settings');
+			product = require('node:path').join(app.TARGET_BUILD_DIR, app.FULL_PRODUCT_NAME);
+		}
+		return product;
+	}
 
 	// Nothing is opened yet: only the workspace contents can have activated it (`**/*.xcodeproj` names a folder).
 	await step('SweetPad activates from the workspace alone', async () => {
@@ -26,7 +38,7 @@ exports.run = async () => {
 
 	const config = vscode.workspace.getConfiguration('sweetpad');
 	const update = (key, value) => config.update(key, value, vscode.ConfigurationTarget.Workspace);
-	await update('build.derivedDataPath', derived);
+	await update('build.allowProvisioningUpdates', false);
 	await update('build.destination', { id: udid, type: 'iOSSimulator' });
 	await update('build.xcodeWorkspacePath', 'JourneyApp.xcodeproj');
 	await update('build.scheme', 'JourneyApp');
@@ -78,7 +90,7 @@ exports.run = async () => {
 		});
 		await vscode.tasks.executeTask(task);
 		const code = await Promise.race([ended, finished.then(() => sleep(3000).then(() => 'no onDidEndTaskProcess')), sleep(300000).then(() => 'timeout')]);
-		const app = `${derived}/Build/Products/Debug-iphonesimulator/JourneyApp.app`;
+		const app = appPath();
 		check(existsSync(app), `exit code ${code}, no ${app}`);
 		check(code === 0, `the app exists but the task reported ${code}`);
 		return 'exit code 0, JourneyApp.app built';
@@ -98,35 +110,16 @@ exports.run = async () => {
 	await step('.m file has one language server after buildServer.json', serversForTally, 180000);
 
 	// CLI-free path: xcodebuild, simctl and the lldb-dap extension's attach by pid.
-	const sh = (command, args, timeout = 540000) => execFileSync(command, args, { cwd: fileUri('.').fsPath, encoding: 'utf8', timeout });
 	let pid;
 	await step('xcodebuild, install and launch waiting for the debugger', async () => {
-		// The build server may be preparing targets in the same derived data folder: wait for it, as rscode.xcode does.
-		for (let attempt = 0; ; attempt++) {
-			try {
-				sh('xcodebuild', ['-project', 'JourneyApp.xcodeproj', '-scheme', 'JourneyApp', '-destination', `id=${udid}`, '-derivedDataPath', derived, 'CODE_SIGNING_ALLOWED=NO', 'build', '-quiet']);
-				break;
-			} catch (error) {
-				if (attempt === 60 || !/database is locked/.test(`${error.message}${error.stdout ?? ''}${error.stderr ?? ''}`)) {
-					throw error;
-				}
-				await new Promise(resolve => setTimeout(resolve, 2000));
-			}
-		}
+		const api = await vscode.extensions.getExtension('rscode.xcode').activate();
+		const runner = api.runner(AbortSignal.timeout(540000));
+		const result = await runner.stream('xcodebuild', [...buildArgs, 'CODE_SIGNING_ALLOWED=NO', 'build', '-quiet'], { cwd, onStdout: runner.log, onStderr: runner.log });
+		check(result.code === 0, `Build failed with code ${result.code}`);
 		try { sh('xcrun', ['simctl', 'boot', udid]); } catch { /* already booted */ }
 		sh('xcrun', ['simctl', 'bootstatus', udid, '-b']);
-		for (let attempt = 1; ; attempt++) {
-			try {
-				sh('xcrun', ['simctl', 'install', udid, `${derived}/Build/Products/Debug-iphonesimulator/JourneyApp.app`]);
-				break;
-			} catch (error) {
-				// The simulator's install service drops a request now and then, as rscode.xcode's lib/debug.js says.
-				if (attempt === 3 || !/IXErrorDomain, code=2\)[\s\S]*promise/.test(`${error.message}${error.stderr ?? ''}`)) {
-					throw error;
-				}
-				await new Promise(resolve => setTimeout(resolve, 1000));
-			}
-		}
+		const installed = await api.installSimulatorApp(args => runner.capture('xcrun', args, { cwd }), udid, appPath());
+		check(installed.code === 0, `Simulator install failed: ${installed.stderr}`);
 		const out = sh('xcrun', ['simctl', 'launch', '--wait-for-debugger', udid, 'dev.rscode.journey.app']);
 		pid = Number(out.trim().split(':').pop());
 		check(pid > 0, `no pid in "${out.trim()}"`);
