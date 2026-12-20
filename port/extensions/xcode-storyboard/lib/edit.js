@@ -3,7 +3,7 @@
 // the opened document and ids from it, validates its arguments, and returns `{ start, end, text }[]`.
 const xml = require('./xml');
 const { ibNumber } = require('./format');
-const { frameOf } = require('./model');
+const { editableReference, frameOf } = require('./model');
 const { coerceColor, propertyElement, setKeyed } = require('./props');
 
 const { attr } = xml;
@@ -26,7 +26,7 @@ const finite = (value, name, limit = 1e7) => {
 function setFrame(doc, id, frame) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
 	const found = frameOf(entry.el);
-	if (!found) {
+	if (!found || entry.reference) {
 		throw new Error('This object has no frame.');
 	}
 	const edits = [];
@@ -149,6 +149,7 @@ function runtimeSpec(doc, holder, spec, previous) {
 }
 
 function canHaveRuntime(entry) {
+	if (entry.reference) return false;
 	return ['view', 'controller', 'object'].includes(entry.kind) ||
 		['barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag);
 }
@@ -168,6 +169,7 @@ function addRuntime(doc, id, spec) {
 
 function runtimeAt(doc, id, index) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (entry.reference) throw new Error('A storyboard reference cannot have runtime attributes.');
 	const holder = need(xml.child(entry.el, 'userDefinedRuntimeAttributes'), 'The attribute is gone.');
 	return { holder, item: need(xml.childrenNamed(holder, 'userDefinedRuntimeAttribute')[index], 'The attribute is gone.') };
 }
@@ -193,7 +195,8 @@ function setInitial(doc, id, initial = true) {
 	if (typeof initial !== 'boolean') throw new Error('Initial must be on or off.');
 	if (doc.kind !== 'storyboard' || !doc.supported) throw new Error('Only storyboards have an initial controller.');
 	const entry = need(doc.objects.get(id), 'The object is gone.');
-	if (entry.kind !== 'controller' || entry.scene?.controller !== entry || doc.duplicates?.includes(id)) {
+	if (entry.kind !== 'controller' || entry.scene?.controller !== entry || doc.duplicates?.includes(id) ||
+		(entry.reference && !editableReference(doc, entry))) {
 		throw new Error('Select the unique view controller of a scene.');
 	}
 	if (initial) return xml.setAttr(doc.xml, doc.root, 'initialViewController', id);

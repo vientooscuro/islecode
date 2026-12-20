@@ -5,7 +5,7 @@ const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf, readColor } = require('./props');
 const { actionEvents, connectionFields, popoverAnchor } = require('./connection-fields');
 const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
-const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
+const { editableReference, frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
 const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
@@ -97,9 +97,10 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 		generic: sections.length === 0,
 		identity: identity.map(field => describeField(doc, entry, field)),
 		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),
-		initial: doc.kind === 'storyboard' && entry.scene?.controller === entry && !doc.duplicates?.includes(id) ? doc.initialViewController === id : undefined,
+		initial: doc.kind === 'storyboard' && entry.scene?.controller === entry && !doc.duplicates?.includes(id) &&
+			(!entry.reference || editableReference(doc, entry)) ? doc.initialViewController === id : undefined,
 	};
-	if (entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'guide') {
+	if (!entry.reference && (entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'guide')) {
 		const frame = frameOf(el);
 		const parent = entry.kind === 'view' && entry.el.parent.name === 'subviews' && entry.parent?.kind === 'view' ? entry.parent : undefined;
 		out.size = {
@@ -125,7 +126,7 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 		out.connections.selected = selectedConnection;
 		out.connections.fields = connectionFields(doc, selectedConnection);
 	}
-	out.runtime = userDefinedAttributes(el).map(runtimeAttribute);
+	out.runtime = entry.reference ? [] : userDefinedAttributes(el).map(runtimeAttribute);
 	out.variations = variationsOf(el).map(v => v.key);
 	out.variationKeys = variationKeys(doc);
 	out.variationFields = variationFields(doc, entry);

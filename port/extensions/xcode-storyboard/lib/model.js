@@ -123,6 +123,8 @@ const KIND_OF = (el, parent) => {
 	if (attr(el, 'sceneMemberID') === 'viewController' || el.name.endsWith('Controller')) {
 		return 'controller';
 	}
+	// A reference missing its scene role must not become an editable view merely because it has a frame.
+	if (el.name === 'viewControllerPlaceholder') return 'object';
 	if (el.name === 'placeholder') {
 		return 'placeholder';
 	}
@@ -185,6 +187,13 @@ function register(doc, el, parent, scene) {
 function makeEntry(doc, el, parent, scene) {
 	const id = attr(el, 'id');
 	const entry = { el, source: doc.text, id, tag: el.name, parent, scene, kind: KIND_OF(el, parent), children: [], constraints: [], connections: [] };
+	if (entry.tag === 'viewControllerPlaceholder') {
+		entry.reference = {
+			storyboard: stringProperty(entry, 'storyboardName'),
+			identifier: stringProperty(entry, 'referencedIdentifier'),
+			bundle: stringProperty(entry, 'bundleIdentifier'),
+		};
+	}
 	if (id !== undefined) {
 		doc.ids.add(id);
 		// A duplicate id keeps the first entry; the checker reports the others.
@@ -195,6 +204,21 @@ function makeEntry(doc, el, parent, scene) {
 		}
 	}
 	return entry;
+}
+
+function stringProperty(entry, key) {
+	const value = attr(entry.el, key);
+	if (value !== undefined) return value;
+	const node = entry.el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
+	return node?.name === 'string' && attr(node, 'id') === undefined && node.kids.every(kid => kid.t === 't')
+		? xml.textOf({ text: entry.source }, node) : '';
+}
+
+function editableReference(doc, entry) {
+	return !!entry.reference && doc.supported && !doc.launchScreen && doc.kind === 'storyboard' &&
+		entry.scene?.controller === entry && doc.objects.get(entry.id) === entry &&
+		!doc.duplicates?.includes(entry.id) && !doc.constraints.has(entry.id) && !doc.connections.has(entry.id) &&
+		entry.scene.objects.every(item => item === entry || item.kind !== 'controller');
 }
 
 function readConstraint(el, owner) {
@@ -301,4 +325,4 @@ function* walk(entries) {
 	}
 }
 
-module.exports = { openDocument, frameOf, geometry, segues, brokenConnections, userDefinedAttributes, variationsOf, parseTraits, walk, num };
+module.exports = { openDocument, frameOf, geometry, segues, brokenConnections, userDefinedAttributes, variationsOf, parseTraits, walk, num, stringProperty, editableReference };

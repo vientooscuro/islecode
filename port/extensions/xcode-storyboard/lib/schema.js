@@ -803,6 +803,21 @@ for (const [tag, cls] of Object.entries(CLASSES)) {
 		cls.sections.push(...CLASSES.viewController.sections);
 	}
 }
+// A reference has local identity and presentation overrides, but no local view or simulated size.
+CLASSES.viewControllerPlaceholder = {
+	label: 'Storyboard Reference', uikit: 'UIViewController', identity: IDENTITY_CONTROLLER,
+	sections: [
+		{ section: 'Storyboard Reference', fields: [
+			str('storyboardName', 'Storyboard'),
+			str('referencedIdentifier', 'Referenced ID'),
+			str('bundleIdentifier', 'Bundle'),
+		] },
+		{ section: 'Presentation', fields: CLASSES.viewController.sections[0].fields.filter(field => [
+			'title', 'modalPresentationStyle', 'modalTransitionStyle', 'definesPresentationContext',
+			'providesPresentationContextTransitionStyle', 'hidesBottomBarWhenPushed',
+		].includes(field.id)) },
+	],
+};
 const ITEM_CONTROLLERS = Object.freeze([
 	'viewController', 'tableViewController', 'collectionViewController', 'splitViewController',
 	'pageViewController', 'avPlayerViewController', 'glkViewController', 'hostingController',
