@@ -566,8 +566,12 @@ fn note_formatting_keeps_markdown_source_in_the_pending_transaction(cx: &mut gpu
     cx.simulate_input("Café");
     wb.update(cx, |wb, cx| wb.edit_ozma_input(|i| i.select_all(), cx));
     click(cx, "ozma-format-bold");
-    assert!(cx.debug_bounds("ozma-live-preview").is_some());
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "Café"));
+    click(cx, "ozma-note-markdown");
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "**Café**"));
     click(cx, "ozma-note-preview");
+    assert!(cx.debug_bounds("ozma-live-preview").is_some());
+    click(cx, "ozma-note-visual");
     assert!(cx.debug_bounds("ozma-live-preview").is_none());
     click(cx, "ozma-apply");
     assert!(pending.try_recv().unwrap().is_none());

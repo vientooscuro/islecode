@@ -1,0 +1,483 @@
+//! The editable projection is a list of logical lines. Markdown delimiters and list
+//! markers never occupy a caret position. Cloned history steps share untouched lines.
+use std::{ops::Range, rc::Rc};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Link {
+    pub url: String,
+    pub title: String,
+    pub image: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Marks {
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub code: bool,
+    pub link: Option<Rc<Link>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+}
+
+impl Marks {
+    pub fn has(&self, mark: Mark) -> bool {
+        match mark {
+            Mark::Bold => self.bold,
+            Mark::Italic => self.italic,
+            Mark::Strike => self.strike,
+            Mark::Code => self.code,
+        }
+    }
+
+    pub fn set(&mut self, mark: Mark, value: bool) {
+        match mark {
+            Mark::Bold => self.bold = value,
+            Mark::Italic => self.italic = value,
+            Mark::Strike => self.strike = value,
+            Mark::Code => self.code = value,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Kind {
+    #[default]
+    Paragraph,
+    Heading(u8),
+    Bullet,
+    Number(u64),
+    Task(bool),
+    Code,
+    Table {
+        header: bool,
+    },
+    Rule,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Block {
+    pub kind: Kind,
+    pub quote: u8,
+    pub depth: u8,
+}
+
+impl Block {
+    pub fn list(self) -> bool {
+        matches!(self.kind, Kind::Bullet | Kind::Number(_) | Kind::Task(_))
+    }
+
+    pub fn next(mut self) -> Self {
+        self.kind = match self.kind {
+            Kind::Heading(_) | Kind::Rule => Kind::Paragraph,
+            Kind::Task(_) => Kind::Task(false),
+            Kind::Number(number) => Kind::Number(number.saturating_add(1)),
+            Kind::Table { .. } => Kind::Table { header: false },
+            other => other,
+        };
+        self
+    }
+}
+
+/// A source fragment is reused only if every byte of its visible text is still present
+/// contiguously. This keeps links, escapes and alternative spellings around an edit.
+#[derive(Clone, Debug)]
+pub(super) struct Fragment {
+    pub markdown: String,
+    pub len: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Run {
+    pub text: String,
+    pub marks: Marks,
+    pub original: Option<Rc<Fragment>>,
+}
+
+impl Run {
+    pub fn new(text: String, marks: Marks) -> Self {
+        Self { text, marks, original: None }
+    }
+
+    fn split(&self, range: Range<usize>) -> Self {
+        if range.start == 0 && range.end == self.text.chars().count() {
+            return self.clone();
+        }
+        Self::new(self.text.chars().skip(range.start).take(range.len()).collect(), self.marks.clone())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Line {
+    pub block: Block,
+    pub runs: Vec<Run>,
+    /// Includes the original spelling of unchanged content. Fences and table separators
+    /// stay attached to their adjacent editable line, including their line endings.
+    pub before: String,
+    pub markdown: String,
+    pub after: String,
+    pub eol: &'static str,
+    pub hard_break: bool,
+    pub join_left: bool,
+    pub join_right: bool,
+    pub indented_code: bool,
+    pub len: usize,
+}
+
+impl Line {
+    pub fn push(&mut self, run: Run) {
+        if run.text.is_empty() {
+            return;
+        }
+        self.len += run.text.chars().count();
+        if run.original.is_none()
+            && let Some(last) = self.runs.last_mut().filter(|r| r.original.is_none() && r.marks == run.marks)
+        {
+            last.text.push_str(&run.text);
+        } else {
+            self.runs.push(run);
+        }
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> Vec<Run> {
+        let mut start = 0;
+        let mut output = Vec::new();
+        for run in &self.runs {
+            if start >= range.end {
+                break;
+            }
+            let len = run.text.chars().count();
+            let from = range.start.saturating_sub(start);
+            let to = range.end.saturating_sub(start).min(len);
+            if from < to {
+                output.push(run.split(from..to));
+            }
+            start += len;
+        }
+        output
+    }
+
+    fn marks(&self, col: usize) -> Marks {
+        let mut end = 0;
+        for run in &self.runs {
+            end += run.text.chars().count();
+            if col < end {
+                return run.marks.clone();
+            }
+        }
+        Marks::default()
+    }
+
+    fn blank(&self) -> Self {
+        Self {
+            block: self.block,
+            before: self.before.clone(),
+            after: self.after.clone(),
+            eol: self.eol,
+            hard_break: self.hard_break,
+            indented_code: self.indented_code,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Document {
+    pub lines: Vec<Rc<Line>>,
+    starts: Vec<usize>,
+    pub markdown: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockEdit {
+    Set(Kind),
+    Quote,
+    Indent(bool),
+    Check,
+    Clear,
+}
+
+impl Document {
+    pub fn new(lines: Vec<Rc<Line>>) -> Self {
+        let mut doc = Self {
+            lines,
+            starts: Vec::new(),
+            markdown: String::new(),
+        };
+        doc.rebuild();
+        doc
+    }
+
+    fn rebuild(&mut self) {
+        self.starts.clear();
+        self.markdown.clear();
+        let mut offset = 0;
+        for line in &self.lines {
+            self.starts.push(offset);
+            offset += line.len + 1;
+            self.markdown.push_str(&line.before);
+            self.markdown.push_str(&line.markdown);
+            self.markdown.push_str(&line.after);
+            self.markdown.push_str(line.eol);
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let mut text = String::with_capacity(self.markdown.len());
+        for (index, line) in self.lines.iter().enumerate() {
+            if index != 0 {
+                text.push('\n');
+            }
+            for run in &line.runs {
+                text.push_str(&run.text);
+            }
+        }
+        text
+    }
+
+    pub fn position(&self, offset: usize) -> (usize, usize) {
+        let row = self.starts.partition_point(|&start| start <= offset).saturating_sub(1);
+        (row, (offset - self.starts[row]).min(self.lines[row].len))
+    }
+
+    pub fn table_cell(&self, selection: Range<usize>, previous: bool) -> Range<usize> {
+        let (row, _) = self.position(selection.start);
+        let mut first = row;
+        while first > 0 && matches!(self.lines[first - 1].block.kind, Kind::Table { .. }) {
+            first -= 1;
+        }
+        let mut cells = Vec::new();
+        for (i, line) in self.lines.iter().enumerate().skip(first).take_while(|(_, l)| matches!(l.block.kind, Kind::Table { .. })) {
+            let mut start = self.starts[i];
+            for (offset, ch) in line.runs.iter().flat_map(|r| r.text.chars()).enumerate() {
+                if ch == '\t' {
+                    let end = self.starts[i] + offset;
+                    cells.push(start..end);
+                    start = end + 1;
+                }
+            }
+            cells.push(start..self.starts[i] + line.len);
+        }
+        let index = cells.partition_point(|cell| cell.end < selection.start).min(cells.len() - 1);
+        let next = if previous { index.saturating_sub(1) } else { (index + 1).min(cells.len() - 1) };
+        cells[next].clone()
+    }
+
+    pub fn selected_lines(&self, range: &Range<usize>) -> Range<usize> {
+        let first = self.position(range.start).0;
+        let last = self.position(range.end.saturating_sub(1).max(range.start)).0;
+        first..last + 1
+    }
+
+    pub fn marks(&self, range: &Range<usize>) -> Marks {
+        let (row, col) = self.position(range.start);
+        let at = if range.is_empty() { col.saturating_sub(1) } else { col };
+        self.lines[row].marks(at)
+    }
+
+    pub fn link_range(&self, at: usize) -> Range<usize> {
+        let (row, col) = self.position(at);
+        let line = &self.lines[row];
+        let Some(link) = line.marks(col.saturating_sub(1)).link else { return at..at };
+        let mut start = 0;
+        let mut active = None;
+        for run in &line.runs {
+            if run.marks.link.as_ref() == Some(&link) {
+                active.get_or_insert(start);
+            } else if let Some(first) = active.take()
+                && start >= col
+            {
+                return self.starts[row] + first..self.starts[row] + start;
+            }
+            start += run.text.chars().count();
+        }
+        self.starts[row] + active.unwrap_or(col)..self.starts[row] + start
+    }
+
+    fn selected_columns(&self, range: &Range<usize>, row: usize) -> Range<usize> {
+        let start = self.starts[row];
+        range.start.saturating_sub(start)..range.end.saturating_sub(start).min(self.lines[row].len)
+    }
+
+    // A single emphasis or link can span soft line breaks. When editing it, rebalance
+    // the delimiters on every affected line, leaving unrelated Markdown untouched.
+    fn detach(&mut self, rows: Range<usize>) {
+        let mut from = rows.start;
+        while from > 0 && self.lines[from].join_left {
+            from -= 1;
+        }
+        let mut end = rows.end;
+        while end < self.lines.len() && self.lines[end - 1].join_right {
+            end += 1;
+        }
+        for row in (from..rows.start).chain(rows.end..end) {
+            Rc::make_mut(&mut self.lines[row]).encode();
+        }
+    }
+
+    pub fn format(&mut self, range: Range<usize>, update: impl Fn(&mut Marks)) {
+        self.detach(self.selected_lines(&range));
+        for row in self.selected_lines(&range) {
+            let source = &self.lines[row];
+            if matches!(source.block.kind, Kind::Code | Kind::Rule) {
+                continue;
+            }
+            let cols = self.selected_columns(&range, row);
+            let mut line = source.blank();
+            for run in source.slice(0..cols.start) {
+                line.push(run);
+            }
+            for mut run in source.slice(cols.clone()) {
+                let old = run.marks.clone();
+                update(&mut run.marks);
+                if run.marks != old {
+                    run.original = None;
+                }
+                line.push(run);
+            }
+            for run in source.slice(cols.end..source.len) {
+                line.push(run);
+            }
+            line.encode();
+            self.lines[row] = Rc::new(line);
+        }
+        self.rebuild();
+    }
+
+    pub fn block(&mut self, rows: Range<usize>, edit: BlockEdit) {
+        self.detach(rows.clone());
+        let remove = self.lines[rows.clone()].iter().all(|line| match edit {
+            BlockEdit::Quote => line.block.quote > 0,
+            BlockEdit::Set(kind) => matches!((kind, line.block.kind), (Kind::Number(_), Kind::Number(_)) | (Kind::Task(_), Kind::Task(_))) || kind == line.block.kind,
+            _ => false,
+        });
+        let mut number = 1;
+        for row in rows {
+            let line = Rc::make_mut(&mut self.lines[row]);
+            if matches!(line.block.kind, Kind::Code | Kind::Table { .. }) {
+                continue;
+            }
+            let block = &mut line.block;
+            match edit {
+                BlockEdit::Quote => block.quote = u8::from(!remove),
+                BlockEdit::Set(kind) => {
+                    block.kind = if remove {
+                        Kind::Paragraph
+                    } else if matches!(kind, Kind::Number(_)) {
+                        Kind::Number(number)
+                    } else {
+                        kind
+                    };
+                    if !block.list() {
+                        block.depth = 0;
+                    }
+                }
+                BlockEdit::Indent(true) if block.list() => block.depth = (block.depth + 1).min(12),
+                BlockEdit::Indent(false) if block.depth > 0 => block.depth -= 1,
+                BlockEdit::Indent(_) | BlockEdit::Clear => *block = Block::default(),
+                BlockEdit::Check => {
+                    if let Kind::Task(checked) = &mut block.kind {
+                        *checked = !*checked
+                    }
+                }
+            }
+            number += 1;
+            line.encode();
+        }
+        self.rebuild();
+    }
+
+    /// Replace a visual selection, keeping the first and last line's untouched runs.
+    /// Plain typing inherits the caret marks. Rich clipboard data supplies its own runs.
+    pub fn replace(&mut self, range: Range<usize>, text: &str, marks: Marks, paste: Option<&Document>) {
+        let (first, from) = self.position(range.start);
+        let (last, to) = self.position(range.end);
+        self.detach(first..last + 1);
+        let left = &self.lines[first];
+        let right = &self.lines[last];
+        let mut block = left.block;
+        let mut inserted = Vec::new();
+        let eol = if left.eol.is_empty() {
+            self.lines.first().map(|l| l.eol).filter(|e| !e.is_empty()).unwrap_or("\n")
+        } else {
+            left.eol
+        };
+        let mut parts = text.split('\n').enumerate().peekable();
+        while let Some((i, part)) = parts.next() {
+            let final_line = parts.peek().is_none();
+            let mut line = Line {
+                block,
+                eol,
+                indented_code: left.indented_code,
+                ..Line::default()
+            };
+            if i == 0 {
+                line.before.clone_from(&left.before);
+                for run in left.slice(0..from) {
+                    line.push(run);
+                }
+            }
+            if let Some(rich) = paste.and_then(|doc| doc.lines.get(i)) {
+                if i > 0 || (from == 0 && (rich.block != Block::default() || left.len == 0)) {
+                    line.block = rich.block;
+                    line.before.clone_from(&rich.before);
+                }
+                for run in rich.runs.iter().cloned() {
+                    line.push(run);
+                }
+                line.after.clone_from(&rich.after);
+            } else {
+                line.push(Run::new(part.to_owned(), if line.block.kind == Kind::Code { Marks::default() } else { marks.clone() }));
+            }
+            if final_line {
+                for run in right.slice(to..right.len) {
+                    line.push(run);
+                }
+                if !right.after.is_empty() && (paste.is_none() || line.after.is_empty()) {
+                    line.after.clone_from(&right.after);
+                }
+                line.eol = right.eol;
+                line.hard_break = right.hard_break;
+            } else if i == 0 && line.after.is_empty() && matches!(line.block.kind, Kind::Table { header: true }) {
+                line.after.clone_from(&left.after);
+            }
+            if line.block.kind == Kind::Rule && line.len > 0 {
+                line.block.kind = Kind::Paragraph;
+            }
+            line.encode();
+            block = line.block.next();
+            inserted.push(Rc::new(line));
+        }
+        self.lines.splice(first..=last, inserted);
+        self.rebuild();
+    }
+
+    pub fn clipboard(&self, range: Range<usize>) -> String {
+        let mut output = String::new();
+        let first = self.position(range.start).0;
+        let last = self.position(range.end).0;
+        for row in first..=last {
+            let columns = self.selected_columns(&range, row);
+            let source = &self.lines[row];
+            let mut line = Line::default();
+            if columns.start == 0 && columns.end == source.len && !matches!(source.block.kind, Kind::Code | Kind::Table { .. }) {
+                line.block = source.block;
+            }
+            for run in source.slice(columns) {
+                line.push(run);
+            }
+            line.encode();
+            if row != first {
+                output.push('\n');
+            }
+            output.push_str(&line.markdown);
+        }
+        output
+    }
+}

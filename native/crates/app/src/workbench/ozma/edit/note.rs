@@ -1,32 +1,63 @@
-//! MarkdownEditor.vue persists Markdown for both editor modes. Use the same bounded, inert
-//! preview as the saved field, without round-tripping the source through an HTML document.
+//! OzmaCRM MarkdownEditor.vue::mountEditor and FormControl.vue use one Markdown value
+//! for both modes. The native field edits a marked document or its original source.
+mod commands;
+mod document;
+mod editor;
+mod markdown;
+#[cfg(test)]
+mod model_tests;
+mod paint;
+mod source;
+
 use super::super::model;
 use super::{View, Workbench};
 use crate::{input_box::InputBox, markdown::Block};
-use gpui::{AnyElement, Context, Keystroke, Window, div, prelude::*, px};
+use commands::Command;
+use document::{BlockEdit, Kind, Mark};
+use editor::Editor;
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use std::rc::Rc;
 
 pub(super) struct Note {
-    visible: bool,
+    editor: Editor,
+    session: Rc<()>,
+    preview: bool,
     rendered: String,
     blocks: Vec<Block>,
 }
 
 impl Note {
-    pub(super) fn new(value: &str, visible: bool) -> Self {
-        let mut note = Self {
-            visible,
+    pub(super) fn new(input: &mut InputBox, visual: bool) -> Self {
+        Self {
+            editor: Editor::new(input, visual),
+            session: Rc::new(()),
+            preview: false,
             rendered: String::new(),
-            blocks: vec![],
-        };
-        note.refresh(value);
-        note
+            blocks: Vec::new(),
+        }
     }
 
-    pub(super) fn refresh(&mut self, value: &str) {
-        if !self.visible {
+    pub(super) fn markdown(&self) -> &str {
+        self.editor.markdown()
+    }
+
+    pub(super) fn visual(&self) -> bool {
+        self.editor.visual
+    }
+
+    pub(super) fn edit(&mut self, input: &mut InputBox, edit: impl FnOnce(&mut InputBox)) -> bool {
+        let changed = self.editor.edit(input, edit);
+        if changed {
+            self.refresh();
+        }
+        changed
+    }
+
+    fn refresh(&mut self) {
+        if self.visual() || !self.preview {
             return;
         }
-        let preview = model::preview(value);
+        let preview = model::preview(self.editor.markdown());
         if self.rendered != preview {
             self.blocks = model::markdown(&preview);
             self.rendered = preview.into_owned();
@@ -34,137 +65,111 @@ impl Note {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Format {
-    Wrap(&'static str),
-    Lines(&'static str),
-    Link,
-}
-
-impl Format {
-    fn apply(self, input: &mut InputBox) {
-        // InputBox selections count Unicode scalars, including in a reversed selection.
-        let mut range = input.selected_range();
-        let selected = input.selected_text();
-        let start = range.start;
-        match self {
-            Self::Wrap(marker) => {
-                let width = marker.len();
-                let remove =
-                    start >= width && input.value.chars().skip(start - width).take(width).eq(marker.chars()) && input.value.chars().skip(range.end).take(width).eq(marker.chars());
-                let delta = if remove {
-                    range.start -= width;
-                    range.end += width;
-                    input.insert_separate(Some(range), &selected);
-                    start - width
-                } else {
-                    input.insert_separate(None, &format!("{marker}{selected}{marker}"));
-                    start + width
-                };
-                input.select(delta, delta + selected.chars().count());
-            }
-            Self::Lines(prefix) => {
-                let before = input.value.chars().take(start).collect::<String>();
-                let line = before.rsplit('\n').next().unwrap_or("");
-                range.start -= line.chars().count();
-                let first = range.start;
-                let value = format!("{line}{selected}");
-                let remove = value.split('\n').all(|s| s.starts_with(prefix));
-                let edited = value
-                    .split('\n')
-                    .map(|s| if remove { s[prefix.len()..].to_owned() } else { format!("{prefix}{s}") })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                input.insert_separate(Some(range), &edited);
-                if !selected.is_empty() {
-                    input.select(first, first + edited.chars().count());
-                }
-            }
-            Self::Link => {
-                input.insert_separate(None, &format!("[{selected}](https://)"));
-                let url = range.end + 3;
-                input.select(url, url + 8);
-            }
-        }
-    }
-}
-
 impl Workbench {
-    fn ozma_format_note(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self
-            .ozma
-            .as_ref()
-            .filter(|v| v.input.view.marked.is_none() && v.text_edit.as_ref().is_some_and(|e| e.note.is_some()))
-        {
-            window.focus(&view.input.focus, cx);
-            self.edit_ozma_input(|input| format.apply(input), cx);
-        }
-    }
-
-    pub(super) fn ozma_note_shortcut(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let shortcut = if cfg!(target_os = "macos") { key.modifiers.platform } else { key.modifiers.control };
-        if !shortcut
-            || key.modifiers.alt
-            || key.modifiers.shift
-            || !self
-                .ozma
-                .as_ref()
-                .is_some_and(|v| v.input.focus.is_focused(window) && v.text_edit.as_ref().is_some_and(|e| e.note.is_some()))
-        {
-            return false;
-        }
-        let format = match key.key.as_str() {
-            "b" => Format::Wrap("**"),
-            "i" => Format::Wrap("_"),
-            _ => return false,
-        };
-        self.ozma_format_note(format, window, cx);
-        true
-    }
-
     pub(super) fn ozma_note_editor(&self, view: &View, note: &Note, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
-        let mut bar = div().id("ozma-formatting").flex().items_center().min_w_0().overflow_x_scroll().gap(px(4.));
-        for (icon, label, format) in [
-            ("bold", "Bold", Format::Wrap("**")),
-            ("italic", "Italic", Format::Wrap("_")),
-            ("strikethrough", "Strikethrough", Format::Wrap("~~")),
-            ("code", "Inline Code", Format::Wrap("`")),
-            ("link", "Link", Format::Link),
-            ("quote", "Quote", Format::Lines("> ")),
-            ("list-unordered", "Bullet List", Format::Lines("- ")),
-            ("list-ordered", "Numbered List", Format::Lines("1. ")),
-            ("tasklist", "Task List", Format::Lines("- [ ] ")),
+        let visual = note.visual();
+        let selection = view.input.input.selected_range();
+        let marks = note.editor.marks(&selection);
+        let block = note.editor.document().map(|doc| doc.lines[doc.position(selection.start).0].block).unwrap_or_default();
+        let mut tools = div().id("ozma-formatting").flex().flex_1().items_center().min_w_0().overflow_x_scroll().gap(px(2.));
+        for (icon, label, command) in [
+            ("bold", "Bold", Command::Inline(Mark::Bold)),
+            ("italic", "Italic", Command::Inline(Mark::Italic)),
+            ("strikethrough", "Strikethrough", Command::Inline(Mark::Strike)),
+            ("code", "Inline Code", Command::Inline(Mark::Code)),
+            ("link", "Link", Command::Link(false)),
+            ("file-media", "Image", Command::Link(true)),
+            ("quote", "Quote", Command::Block(BlockEdit::Quote)),
+            ("list-unordered", "Bullet List", Command::Block(BlockEdit::Set(Kind::Bullet))),
+            ("list-ordered", "Numbered List", Command::Block(BlockEdit::Set(Kind::Number(1)))),
+            ("tasklist", "Task List", Command::Block(BlockEdit::Set(Kind::Task(false)))),
+            ("table", "Insert Table", Command::Table),
         ] {
-            bar = bar.child(self.ozma_icon_button(format!("ozma-format-{icon}"), icon, label, cx, move |wb, w, cx| wb.ozma_format_note(format, w, cx)));
+            let active = match command {
+                Command::Inline(mark) => marks.has(mark),
+                Command::Link(image) => marks.link.as_ref().is_some_and(|link| link.image == image),
+                Command::Block(BlockEdit::Quote) => block.quote > 0,
+                Command::Block(BlockEdit::Set(Kind::Task(_))) => matches!(block.kind, Kind::Task(_)),
+                Command::Block(BlockEdit::Set(Kind::Number(_))) => matches!(block.kind, Kind::Number(_)),
+                Command::Block(BlockEdit::Set(kind)) => block.kind == kind,
+                Command::Table => matches!(block.kind, Kind::Table { .. }),
+                _ => false,
+            };
+            if matches!(icon, "link" | "quote") {
+                tools = tools.child(div().flex_none().mx(px(3.)).h(px(16.)).w(px(1.)).bg(p.border));
+            }
+            tools = tools.child(
+                self.ozma_icon_button(format!("ozma-format-{icon}"), icon, label, cx, move |wb, w, cx| wb.ozma_format_note(command, w, cx))
+                    .when(active, |d| d.bg(p.selected))
+                    .tooltip(self.title_tooltip(command.tooltip(label))),
+            );
         }
-        bar = bar.child(div().flex_1()).child(
-            self.ozma_button("ozma-note-preview", if note.visible { "Hide Preview" } else { "Preview" }, false, cx, |wb, w, cx| {
-                if let Some(view) = &mut wb.ozma
-                    && let Some(note) = view.text_edit.as_mut().and_then(|e| e.note.as_mut())
-                {
-                    note.visible = !note.visible;
-                    note.refresh(&view.input.input.value);
-                    w.focus(&view.input.focus, cx);
-                    cx.notify();
-                }
-            }),
-        );
+        for level in 1..=3 {
+            tools = tools.child(self.ozma_button(
+                format!("ozma-format-heading-{level}"),
+                format!("H{level}"),
+                block.kind == Kind::Heading(level),
+                cx,
+                move |wb, w, cx| {
+                    wb.ozma_format_note(Command::Block(BlockEdit::Set(Kind::Heading(level))), w, cx);
+                },
+            ));
+        }
+        for (redo, label, icon) in [(false, "Undo", "discard"), (true, "Redo", "redo")] {
+            tools = tools.child(
+                self.ozma_icon_button(format!("ozma-note-{}", label.to_ascii_lowercase()), icon, label, cx, move |wb, w, cx| {
+                    wb.ozma_format_note(Command::Undo(redo), w, cx);
+                })
+                .tooltip(self.title_tooltip(label.to_owned())),
+            );
+        }
+        let mut modes = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(px(7.))
+            .p(px(2.))
+            .bg(p.header)
+            .child(self.ozma_button("ozma-note-visual", "WYSIWYG", visual, cx, |wb, w, cx| wb.ozma_note_mode(true, w, cx)))
+            .child(self.ozma_button("ozma-note-markdown", "Markdown", !visual, cx, |wb, w, cx| wb.ozma_note_mode(false, w, cx)));
+        if !visual {
+            modes = modes.child(
+                self.ozma_button("ozma-note-preview", if note.preview { "Hide Preview" } else { "Preview" }, false, cx, |wb, w, cx| {
+                    if let Some(view) = &mut wb.ozma
+                        && let Some(note) = view.text_edit.as_mut().and_then(|e| e.note.as_mut())
+                    {
+                        note.preview = !note.preview;
+                        note.refresh();
+                        w.focus(&view.input.focus, cx);
+                        cx.notify();
+                    }
+                }),
+            );
+        }
         let narrow = window.viewport_size().width < px(800.);
+        let bar = div()
+            .flex()
+            .min_w_0()
+            .gap(px(6.))
+            .when(narrow, |d| d.flex_col())
+            .when(!narrow, |d| d.items_center())
+            .child(tools)
+            .child(modes);
         let mut editor = div()
             .flex()
             .gap(px(8.))
             .min_w_0()
             .when(narrow, |d| d.flex_col())
             .child(div().min_w_0().when(!narrow, |d| d.flex_1()).child(self.ozma_input_field(view, window, cx)));
-        if note.visible {
+        if note.preview && !visual {
             editor = editor.child(
                 div()
                     .id("ozma-live-preview")
                     .debug_selector(|| "ozma-live-preview".into())
                     .min_w_0()
                     .when(!narrow, |d| d.flex_1())
-                    .h(px(if narrow { 96. } else { 142. }))
+                    .h(px(if narrow { 96. } else { 174. }))
                     .p(px(10.))
                     .rounded(px(8.))
                     .bg(p.surface)
@@ -175,27 +180,5 @@ impl Workbench {
             );
         }
         div().flex().flex_col().gap(px(4.)).child(bar).child(editor).into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn formatting_round_trips_unicode_selections_and_has_its_own_undo_step() {
-        let mut field = InputBox::new("向 📌 Привет\nвсем".into());
-        field.select(10, 4);
-        Format::Wrap("**").apply(&mut field);
-        assert_eq!(field.value, "向 📌 **Привет**\nвсем");
-        assert_eq!(field.selected_text(), "Привет");
-        Format::Wrap("**").apply(&mut field);
-        assert_eq!(field.value, "向 📌 Привет\nвсем");
-        field.select_all();
-        Format::Lines("- ").apply(&mut field);
-        assert_eq!(field.value, "- 向 📌 Привет\n- всем");
-        field.undo(false);
-        assert_eq!(field.value, "向 📌 Привет\nвсем");
-        Format::Link.apply(&mut field);
-        assert_eq!(field.selected_text(), "https://");
     }
 }

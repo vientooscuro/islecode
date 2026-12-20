@@ -217,3 +217,33 @@ fn embedded_values_require_a_writable_binding_and_preserve_named_markup() {
     assert!(restricted.patch_embedded(0, 0, json!("Forbidden")).is_err());
     assert!(!restricted.dirty());
 }
+
+#[gpui::test]
+fn visual_child_note_undo_redo_and_save_all_target_only_the_child(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut related = open(&wb, cx, project(9, "Parent", json!({"name":"child"})));
+    sent(&mut related);
+    let mut page = project(35, "## Review\n\nReady", Value::Null);
+    page["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+    let mut pending = load(&wb, cx, page);
+    click(cx, "ozma-child-1-value-0-0");
+    wb.update(cx, |wb, cx| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert_eq!(v.input.input.value, "Review\n\nReady");
+        assert!(!v.dirty());
+        wb.edit_ozma_input(|input| input.select(8, 13), cx);
+    });
+    click(cx, "ozma-format-bold");
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-note-undo");
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-note-redo");
+    let mut saved = wb.update(cx, |wb, cx| wb.save_ozma(cx));
+    let op = sent(&mut pending);
+    assert_eq!(
+        op["operations"],
+        json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":35,"fields":{"title":"## Review\n\n**Ready**"}}])
+    );
+    reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":35}]}));
+    assert_eq!(saved.try_recv(), Ok(Some(true)));
+}
