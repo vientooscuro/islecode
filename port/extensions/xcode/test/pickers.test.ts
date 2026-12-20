@@ -195,7 +195,7 @@ test('scheme picker Edit opens only an unambiguous scheme and keeps the current 
 	expect(titles[1]).toBe('Manage Schemes');
 });
 
-function destinations() {
+function destinations(showDestinations?: string) {
 	const calls: string[] = [];
 	const physical = JSON.parse(readFileSync(import.meta.dir + '/fixtures/devicectl-list.json', 'utf8'));
 	const phone = physical.result.devices[0];
@@ -210,7 +210,7 @@ function destinations() {
 	exec.capture = async (_: string, args: string[]) => {
 		calls.push(args[0]);
 		if (args.includes('-list')) return list('GroupsApp', 'GroupsKit');
-		if (args.includes('-showdestinations')) return ok(`
+		if (args.includes('-showdestinations')) return ok(showDestinations ?? `
  Available destinations:
    { platform:iOS, id:phone:placeholder, name:Any iOS Device }
    { platform:iOS, id:${phone.hardwareProperties.udid}, name:Test Phone }
@@ -259,6 +259,53 @@ test('destination picker covers iOS-only projects, custom iPad names, filtered s
 	expect(sent.at(-1).destination.id).toBe('iossimulator-Sim');
 	expect(toolbar()).toMatchObject({ destination: 'Lab Sim', destinationIcon: 'ipad', simulator: true });
 	expect(JSON.stringify(picks)).not.toContain('iossimulator-');
+});
+
+test('a platform placeholder admits only ready devices of that platform and revalidates the selection', async () => {
+	const calls = destinations(`
+ Destinations compatible with the "GroupsApp" scheme:
+   { platform:iOS, id:phone:placeholder, name:Any iOS Device }
+ Destinations not compatible with the "GroupsApp" scheme:
+   { platform:iOS, id:PAD, name:Lab Tablet }
+`);
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	const phone = { type: 'iOSDevice', id: '00000000-0000000000000001', name: 'Test Phone' };
+	saved.set('rscode.xcode.destination', phone);
+	await command.chooseDestination(env);
+	const rows = picks[0].items;
+	expect(rows.filter((item: any) => !item.separator && item.description !== 'Build Only')).toMatchObject([
+		{ label: 'Test Phone', icon: 'iphone', active: true, description: 'iOS 27.3' },
+	]);
+	expect(calls.filter(tool => tool === 'devicectl')).toHaveLength(1);
+	choose = ({ items }) => items.findIndex((row: any) => row.label === 'GroupsKit');
+	await ui.selectScheme(env);
+	expect(ui.currentSelection(env)).toMatchObject({ scheme: 'GroupsKit', destination: phone });
+	saved.set('rscode.xcode.destination', { ...phone, id: 'unknown' });
+	await command.chooseDestination(env);
+	expect(ui.currentSelection(env).destination).toBeUndefined();
+});
+
+test('explicit hardware IDs restrict the device list even when the platform placeholder is present', async () => {
+	destinations(`
+   { platform:iOS, id:phone:placeholder, name:Any iOS Device }
+   { platform:iOS, id:Pad, name:Lab Tablet }
+`);
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	await command.chooseDestination(env);
+	const labels = picks[0].items.map((row: any) => row.label);
+	expect(labels).toContain('Lab Tablet');
+	expect(labels).not.toContain('Test Phone');
+});
+
+test('simulators put current runtimes and standard models ahead of custom names without changing Recent', () => {
+	const sim = (name: string, os: string) => ({ name, platform: 'iOS', runtime: 'iOS ' + os, udid: 'sim-' + name });
+	const sims = [sim('AAA QA', '27.3'), sim('iPad Pro', '27.3'), sim('iPhone 17', '27.2'),
+		sim('iPhone 18 Pro', '27.3'), sim('iPhone 16', '26.5'), sim('iPhone 18', '27.3'), sim('iPhone Air', '27.10')];
+	const recent = [{ type: 'iOSSimulator', id: 'sim-iPhone 16' }];
+	const rows = require('../lib/destination-picker').rows(undefined, [], sims, undefined, recent, true);
+	expect(rows.map((row: any) => row.label)).toEqual([
+		'Recent', 'iPhone 16', 'Simulators', 'iPhone Air', 'iPhone 18', 'iPhone 18 Pro', 'iPad Pro', 'AAA QA', 'iPhone 17',
+	]);
 });
 
 test('destination picker keeps the existing choice on cancel and discards stale and nonselectable rows', async () => {

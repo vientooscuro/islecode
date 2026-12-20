@@ -41,7 +41,8 @@ function parseDevices(text) {
 // The destination of a device is its UDID, which is what xcodebuild and lldb take; the CoreDevice identifier is
 // devicectl's alone.
 function toDestination(device) {
-	return { id: device.udid ?? device.id, type: TYPES[device.platform] ?? 'iOSDevice', name: device.name };
+	if (!Object.hasOwn(TYPES, device.platform)) return;
+	return { id: device.udid ?? device.id, type: TYPES[device.platform], name: device.name };
 }
 
 // Whether a device can take an app now, and the reason when it cannot.

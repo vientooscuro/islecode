@@ -52,6 +52,17 @@ const order = new Intl.Collator('en', { numeric: true });
 const compare = (a, b) => order.compare(a.label, b.label) || order.compare(b.description, a.description)
 	|| order.compare(a.destination.id, b.destination.id);
 
+function modelOrder({ label }) {
+	if (/^iPhone\b/.test(label)) return 0;
+	if (/^(iPad|Apple (Watch|TV|Vision))\b/.test(label)) return 1;
+	return 2;
+}
+
+const osVersion = row => row.description.slice(row.description.indexOf(' ') + 1);
+function compareSimulators(a, b) {
+	return order.compare(osVersion(b), osVersion(a)) || modelOrder(a) - modelOrder(b) || compare(a, b);
+}
+
 function supports(available, destination) {
 	if (!available) return false;
 	if (isMac(destination)) return available.macs.some(item => sameDestination(item, destination));
@@ -65,7 +76,7 @@ function rows(available, devices, simulators, active, recent, allowGeneric, host
 	const macs = (available?.macs ?? []).map(destination => item({ destination, runtime: host }));
 	const hardware = devices.filter(({ destination }) => supports(available, destination)).map(item).sort(compare);
 	const virtual = simulators.filter(device => !available || available.simulators.has(device.udid.toLowerCase()))
-		.map(device => item({ destination: simctl.toDestination(device), runtime: device.runtime, model: device.deviceType })).sort(compare);
+		.map(device => item({ destination: simctl.toDestination(device), runtime: device.runtime, model: device.deviceType })).sort(compareSimulators);
 	const physical = [...macs, ...hardware];
 	const all = [...physical, ...virtual];
 	const result = [];

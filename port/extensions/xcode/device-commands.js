@@ -34,7 +34,10 @@ async function destinationItems(runner, signal) {
 	}
 	return (listed.devices ?? [])
 		.filter(device => device.udid && devices.readiness(device).ready)
-		.map(device => ({ destination: devices.toDestination(device), model: device.model, runtime: `${device.platform} ${device.osVersion}`.trim() }));
+		.flatMap(device => {
+			const destination = devices.toDestination(device);
+			return destination ? [{ destination, model: device.model, runtime: `${device.platform} ${device.osVersion}`.trim() }] : [];
+		});
 }
 
 async function pair(env) {

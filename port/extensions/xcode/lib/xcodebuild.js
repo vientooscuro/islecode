@@ -61,12 +61,21 @@ function schemeDestinations(text) {
 	const simulators = new Set();
 	const devices = new Set();
 	const physical = new Map();
+	const excluded = new Set();
+	let ineligible = false;
 	const generic = new Map();
 	for (const line of text.split('\n')) {
-		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) break;
+		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) {
+			ineligible = true;
+			continue;
+		}
 		const platform = /^\s*\{\s*platform:\s*([^,}]+)/.exec(line)?.[1].trim();
 		const id = /,\s*id:\s*([^,}\s]+)/.exec(line)?.[1];
-		if (!platform || /,\s*error:/.test(line)) continue;
+		if (!platform) continue;
+		if (ineligible || /,\s*error:/.test(line)) {
+			if (id) excluded.add(id.toLowerCase());
+			continue;
+		}
 		const anyMac = platform === 'macOS' && !id && !/,\s*variant:/.test(line) && /,\s*name:\s*Any Mac\s*}/.test(line);
 		if (!id && !anyMac) continue;
 		if (anyMac || id.endsWith(':placeholder')) {
@@ -94,7 +103,7 @@ function schemeDestinations(text) {
 		const type = variant ? 'macCatalyst' : 'macOS';
 		hosts.set(type, mac(type));
 	}
-	return { macs: [...hosts.values()], simulators, devices, physical, generic: [...generic.values()] };
+	return { macs: [...hosts.values()], simulators, devices, physical, excluded, generic: [...generic.values()] };
 }
 
 function macProduct(text, selection) {

@@ -285,7 +285,7 @@ async function changeScheme(env, scheme, delegate, valid, current, signal) {
 	const original = rawSelection(env).scheme;
 	const candidate = () => rawSelection(env, undefined, { scheme }).destination;
 	const previous = candidate();
-	const available = previous && await compatibleDestinations(env, scheme, signal);
+	const available = previous && await compatibleDestinations(env, scheme, signal, previous);
 	if (!valid() || !selection.sameDestination(previous, candidate())) return;
 	if ((delegate && !await applyChoice(env, delegate, scheme, valid)) || !current()) return;
 	const latest = rawSelection(env).scheme;
@@ -308,12 +308,37 @@ async function selectScheme(env, delegate, signal) {
 	await changeScheme(env, scheme, delegate, valid, current, signal);
 }
 
-async function compatibleDestinations(env, scheme, signal) {
+// Xcode can return only a platform placeholder even with connected phones.
+// Fill only those platforms from CoreDevice, retaining explicit Xcode restrictions.
+async function deviceRows(env, available, signal) {
+	if (!available.devices.size) return [];
+	if (available.deviceRows) return available.deviceRows;
+	const rows = await require('./device-commands').destinationItems(runner(env, signal), signal);
+	signal?.throwIfAborted();
+	for (const type of available.devices) {
+		if (available.physical.has(type)) continue;
+		const ids = new Set();
+		for (const { destination } of rows) {
+			const id = destination.id.toLowerCase();
+			if (destination.type === type && !available.excluded.has(id)) ids.add(id);
+		}
+		available.physical.set(type, ids);
+	}
+	available.deviceRows = rows;
+	return rows;
+}
+
+async function compatibleDestinations(env, scheme, signal, previous) {
 	if (!scheme || !env.container) return;
 	const args = [...xcodebuild.containerArgs(env.container), '-scheme', scheme, '-showdestinations'];
 	const result = await exec.capture(tool('xcodebuild'), args, { cwd: env.root, signal });
 	signal?.throwIfAborted();
-	if (result.code === 0) return xcodebuild.schemeDestinations(result.stdout);
+	if (result.code !== 0) return;
+	const available = xcodebuild.schemeDestinations(result.stdout);
+	if (available.devices.has(previous?.type) && !available.physical.has(previous.type)) {
+		await deviceRows(env, available, signal);
+	}
+	return available;
 }
 
 async function validateExternalChoice(env) {
@@ -328,7 +353,7 @@ async function validateExternalChoice(env) {
 	env.running?.add(controller);
 	request.done = (async () => {
 		try {
-			const available = await compatibleDestinations(env, scheme, controller.signal);
+			const available = await compatibleDestinations(env, scheme, controller.signal, destination);
 			const latest = rawSelection(env);
 			if (!current() || scheme !== latest.scheme || !selection.sameDestination(destination, latest.destination)) return;
 			await saveChoices(env, { unavailable: supports(available, destination) ? undefined : { scheme, destination } });
@@ -360,7 +385,7 @@ async function pickDestination(signal, env, scheme, compatible, allowGeneric) {
 	const picker = require('./lib/destination-picker');
 	const [listed, devices, host] = await Promise.all([
 		available.simulators.size ? exec.capture(tool('xcrun'), simctl.listArgs(), { signal }) : undefined,
-		available.physical.size ? require('./device-commands').destinationItems(runner(env, signal), signal) : [],
+		deviceRows(env, available, signal),
 		available.macs.length ? picker.macRuntime() : undefined,
 	]);
 	if (!current()) return;
@@ -455,7 +480,7 @@ async function selectDestination(env, delegate, chooseScheme, signal) {
 	// A valid known scheme needs just one xcodebuild. List schemes only when
 	// choosing one or recovering after a rename in the project.
 	let scheme = currentSelection(env).scheme;
-	const available = await compatibleDestinations(env, scheme, signal);
+	const available = await compatibleDestinations(env, scheme, signal, previous.destination);
 	if (!valid()) return;
 	if (available && previous.destination) {
 		const unavailable = supports(available, previous.destination) ? undefined : { scheme, destination: previous.destination };
