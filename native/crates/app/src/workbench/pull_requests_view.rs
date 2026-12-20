@@ -153,7 +153,7 @@ impl PullRequestsView {
 impl Workbench {
     /// Whether the window has the container: only the islands design does.
     pub(super) fn pull_requests_shown(&self) -> bool {
-        self.setting("rscode.design") == "islands"
+        self.islands_design()
     }
 
     pub(super) fn register_pull_requests_commands(&mut self) {
