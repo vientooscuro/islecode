@@ -530,7 +530,7 @@
 				return { node: h('div', { class: 'value' }, input), set: value => { input.checked = Boolean(value); }, focusable: input };
 			}
 			case 'enum': {
-				const input = h('select', { ...base, onchange: () => send({ ...editFor(field, id), value: input.value }) }, !field.required && h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
+				const input = h('select', { ...base, onchange: () => send({ ...editFor(field, id), value: input.value }) }, !field.required && h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: field.labels?.[value] ?? value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'number':
@@ -720,7 +720,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 

@@ -11,6 +11,7 @@ const { configurationMode, configurationOf, editConfigurationMode } = require('.
 const { addViewSlot } = require('./view-slots');
 const { readWebMask, editWebMask } = require('./webkit');
 const { readModifier, editKeyCommand } = require('./key-commands');
+const { readSplit, editSplit } = require('./split-controller');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -229,6 +230,7 @@ function readField(doc, entry, field) {
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
+	if (field.split) return readSplit(entry, field);
 	if (field.contentSize) return !!byKey(el, field.key);
 	if (field.simulatedMode) return simulatedSizeMode(el);
 	if (field.simulatedBar || field.buttonGroup || field.viewSlot) return field.def;
@@ -626,6 +628,7 @@ function editsFor(doc, entry, field, coerced) {
 	});
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
 	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
+	if (field.split) return editSplit(doc, entry, field, coerced);
 	if (field.contentSize || field.contentAxis) return editPreferredContentSize(doc, el, field, coerced);
 	if (field.simulatedMode || field.under === 'freeformSize') return editSimulatedSize(doc, entry, field, coerced);
 	if (field.simulatedBar) return editSimulatedBar(doc, el, field.simulatedBar, coerced, addChild);

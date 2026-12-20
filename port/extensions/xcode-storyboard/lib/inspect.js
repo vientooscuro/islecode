@@ -12,12 +12,12 @@ const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
 	const out = { id: field.id, label: field.label, type: field.type };
-	for (const key of ['values', 'min', 'max', 'step', 'optionalEmpty']) {
+	for (const key of ['values', 'min', 'max', 'step', 'optionalEmpty', 'labels']) {
 		if (field[key] !== undefined) {
 			out[key] = field[key];
 		}
 	}
-	if (field.configurationMode || field.viewSlot) out.required = true;
+	if (field.required || field.configurationMode || field.viewSlot) out.required = true;
 	if (field.run || field.source?.name === 'segment' || field.additional) out.indexed = true;
 	out.value = readField(doc, entry, field);
 	if (field.type === 'string' && ((entry.tag === 'label' && field.id === 'text') ||

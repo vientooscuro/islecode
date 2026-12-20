@@ -752,3 +752,19 @@ test.skipIf(!hasIbtool)('ibtool reopens page, media, split view and tab item pro
 		'Tab-00-abc': { badgeValue: '42', imageInsets: { top: 2, leading: 1, bottom: 3, trailing: 4 }, titlePositionX: 3, titlePositionY: 2 },
 	});
 }, 30000);
+
+test.skipIf(!hasIbtool)('ibtool preserves split columns, compact scenes and the matching display behavior', async () => {
+	const source = newStoryboard();
+	const { id, edits } = addScene(openDocument(source), 'splitViewController');
+	const triple = await roundTrip('storyboard', applyEdits(source, edits), {
+		[id]: { splitStyle: 'tripleColumn', separateCompactController: true, preferredSplitBehavior: 'displace', preferredDisplayMode: 'twoDisplace' },
+	});
+	expect(triple.objects.get(id).connections.map(c => c.relationship).sort()).toEqual([
+		'compactViewController', 'detailViewController', 'masterViewController', 'supplementaryViewController',
+	]);
+	const double = await roundTrip('storyboard', triple.text, {
+		[id]: { splitStyle: 'doubleColumn', separateCompactController: false, preferredSplitBehavior: 'tile', preferredDisplayMode: 'beside' },
+	});
+	expect(double.objects.get(id).connections.map(c => c.relationship).sort()).toEqual(['detailViewController', 'masterViewController']);
+	expect(double.scenes.map(s => s.controller?.id)).toEqual(triple.scenes.map(s => s.controller?.id));
+}, 30000);
