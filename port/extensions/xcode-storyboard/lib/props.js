@@ -8,6 +8,7 @@ const { imageField, imageValue, editImage, pairedIndicator } = require('./images
 const { addCellSlot } = require('./cell-fields');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
+const { addViewSlot } = require('./view-slots');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -200,7 +201,7 @@ function readField(doc, entry, field) {
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar || field.buttonGroup) return field.def;
+	if (field.simulatedBar || field.buttonGroup || field.viewSlot) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -528,6 +529,7 @@ function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
+	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.newBackButton) {
 		if (!coerced) return [];
@@ -591,6 +593,9 @@ function checkRelated(doc, entry, field, value, coerced) {
 		}
 	}
 	if (coerced && ['barButtonItem', 'tabBarItem'].includes(entry.tag)) {
+		if (field.id === 'systemItem' && (attr(entry.el, 'customView') !== undefined || byKey(entry.el, 'customView'))) {
+			throw new Error('Remove the custom view before choosing a System Item.');
+		}
 		// IB accepts the XML for a system item with a title or an image, then ignores the custom value.
 		if (field.id === 'systemItem' && (textValue(entry.el, doc.text, 'title') || imageValue(entry.el))) {
 			throw new Error('Clear Title and Image before choosing a System Item.');
@@ -599,7 +604,8 @@ function checkRelated(doc, entry, field, value, coerced) {
 			throw new Error('Clear System Item before choosing a custom title or image.');
 		}
 	}
-	if (field.id === 'reuseIdentifier' && (entry.el.parent?.name === 'prototypes' || (entry.el.parent?.name === 'cells' && entry.parent?.tag === 'collectionView'))) {
+	if (field.id === 'reuseIdentifier' && (entry.el.parent?.name === 'prototypes' || (entry.el.parent?.name === 'cells' && entry.parent?.tag === 'collectionView') ||
+		(entry.tag === 'collectionReusableView' && entry.parent?.tag === 'collectionView'))) {
 		if (!value.trim()) throw new Error('A prototype must have a reuse identifier.');
 		if (entry.parent?.children.some(sibling => sibling !== entry && sibling.tag === entry.tag && attr(sibling.el, 'reuseIdentifier') === value)) {
 			throw new Error('Another prototype already has this reuse identifier.');

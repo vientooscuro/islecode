@@ -9,7 +9,7 @@ import { openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
 import { addObject, addScene } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
-import { applyEdits } from '../lib/xml.js';
+import { applyEdits, attr } from '../lib/xml.js';
 import { hasIbtool, scratch, warmUp } from './helpers';
 
 warmUp();
@@ -102,6 +102,68 @@ test.skipIf(!hasIbtool)('ibtool converts configured buttons to classic states an
 	expect(fields(main)).toMatchObject({ title: 'Go', font, image: 'heart', imageSource: 'system', titleColor: blue, backgroundColor: red, backgroundImage: 'Backdrop' });
 	expect(fields(plain)).toMatchObject({ title: 'Button', disabledTitle: 'Unavailable', configurationStyle: 'plain' });
 	expect(fields(styled)).toMatchObject({ title: 'Styled', titleFormat: 'attributed', titleRun0FontSize: 17 });
+}, 30000);
+
+function slotFixture(file: string) {
+	let text = readFileSync(join(import.meta.dir, 'fixtures', file), 'utf8');
+	const add = (owner: string, kind: string) => {
+		const result = addObject(openDocument(text), owner, kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const set = (owner: string, key: string, value: string) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(owner), key, value));
+	};
+	const slot = (owner: string, key: string, kind: string) => {
+		set(owner, key, kind);
+		return openDocument(text).objects.get(owner).children.find(kid => attr(kid.el, 'key') === key).id;
+	};
+	return { add, set, slot, get text() { return text; } };
+}
+
+test.skipIf(!hasIbtool)('ibtool creates supplementary views and custom controls under their exact owners', async () => {
+	const fixture = slotFixture('Main.storyboard');
+	const { add, set, slot } = fixture;
+	const nav = 'Nvi-01-wxy';
+	const table = 'Tbl-01-jkl';
+	const grid = add('Hvw-01-abc', 'collectionView');
+	const layout = openDocument(fixture.text).objects.get(grid).children.find(kid => kid.tag === 'collectionViewFlowLayout').id;
+	const bar = add(nav, 'barButtonItem');
+	set(bar, 'title', '');
+	const title = slot(nav, 'titleView', 'label');
+	const button = slot(bar, 'customView', 'button');
+	const top = slot(table, 'tableHeaderView', 'view');
+	const bottom = slot(table, 'tableFooterView', 'imageView');
+	const header = slot(grid, 'sectionHeaderView', 'collectionReusableView');
+	const footer = slot(grid, 'sectionFooterView', 'collectionReusableView');
+	const label = add(header, 'label');
+	const doc = await roundTrip('storyboard', fixture.text, {
+		[title]: { text: 'Home Title' }, [button]: { title: 'Edit' }, [top]: { userLabel: 'Filter Area' }, [bottom]: { image: 'Logo' },
+		[header]: { reuseIdentifier: 'SectionTitle' }, [footer]: { reuseIdentifier: 'SectionEnd' }, [label]: { text: 'Newest' },
+	});
+	for (const [owner, id, key] of [[table, top, 'tableHeaderView'], [table, bottom, 'tableFooterView'], [nav, title, 'titleView'],
+		[bar, button, 'customView'], [grid, header, 'sectionHeaderView'], [grid, footer, 'sectionFooterView']]) {
+		expect(doc.objects.get(id).parent.id).toBe(owner);
+		expect(attr(doc.objects.get(id).el, 'key')).toBe(key);
+	}
+	expect(doc.objects.get(label).parent.id).toBe(header);
+	const fields = Object.fromEntries(inspect(doc, layout)!.sections.flatMap(s => s.fields.map(f => [f.id, f.value])));
+	expect(fields).toMatchObject({ headerReferenceSizeHeight: 44, footerReferenceSizeHeight: 44 });
+}, 30000);
+
+test.skipIf(!hasIbtool)('ibtool reopens table and navigation custom views in a XIB', async () => {
+	const fixture = slotFixture('Cell.xib');
+	const { add, slot } = fixture;
+	const table = add('Xvw-01-abc', 'tableView');
+	const bar = add('Xvw-01-abc', 'navigationBar');
+	const nav = openDocument(fixture.text).objects.get(bar).children[0].id;
+	const top = slot(table, 'tableHeaderView', 'stackView');
+	const bottom = slot(table, 'tableFooterView', 'label');
+	const title = slot(nav, 'titleView', 'view');
+	await roundTrip('xib', fixture.text, {
+		[top]: { spacing: 8 }, [bottom]: { text: 'End of List' }, [title]: { userLabel: 'Custom Title' },
+	});
 }, 30000);
 
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {

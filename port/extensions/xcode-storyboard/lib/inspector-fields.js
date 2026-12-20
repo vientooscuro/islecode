@@ -9,6 +9,7 @@ const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
 const { buttonCounts } = require('./button-groups');
+const { viewSlotSection } = require('./view-slots');
 const { simulatedBarSection } = require('./simulated-bars');
 
 const { attr, child, childrenNamed } = xml;
@@ -257,6 +258,8 @@ function fieldsOf(tag, doc, entry) {
 		const fields = buttonCounts(doc, entry);
 		if (fields.length) sections.splice(1, 0, { section: 'Bar Buttons', fields });
 	}
+	const slots = viewSlotSection(doc, entry);
+	if (slots) sections.splice(1, 0, slots);
 	for (const [index, section] of sections.entries()) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length || fields.some((field, i) => field !== section.fields[i])) sections[index] = { ...section, fields };
