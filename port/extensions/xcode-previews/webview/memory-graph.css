@@ -1,0 +1,28 @@
+@import url("../../xcode/webview/ui/islands.css");
+
+html, body, #app { height: 100%; }
+#app { box-sizing: border-box; display: grid; grid-template-columns: minmax(260px, 1fr) clamp(230px, 32%, 390px); grid-template-rows: minmax(0, 1fr) auto; gap: 10px; padding: 10px; overflow: auto; }
+section { min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--edge); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; padding: 12px 12px 4px; }
+input[type="search"] { margin: 6px 12px 10px; }
+#tree { flex: 1 1 auto; min-height: 0; overflow: auto; border-top: 1px solid var(--edge); }
+#tree:focus-visible { outline-offset: -2px; }
+.spacer { position: relative; }
+.row { position: absolute; left: 0; right: 0; display: flex; gap: 6px; align-items: center; height: 26px; padding-right: 8px; cursor: default; white-space: nowrap; }
+.row:hover { background: var(--hover); }
+.row[aria-selected="true"] { background: var(--vscode-list-activeSelectionBackground, var(--tint)); color: var(--vscode-list-activeSelectionForeground, var(--ink)); }
+.twist { width: 16px; flex: none; text-align: center; cursor: pointer; }
+.type, .address, .bytes { overflow: hidden; text-overflow: ellipsis; }
+.type { flex: 1 1 auto; }
+.address, .bytes { font: var(--small) var(--mono); color: var(--muted); max-width: 32%; }
+.bytes { min-width: min(72px, 22%); text-align: right; }
+.row[aria-selected="true"] :is(.address, .bytes) { color: inherit; }
+#details { display: block; padding: 12px; overflow: auto; overflow-wrap: anywhere; }
+#details h3 { margin: 14px 0 6px; border-top: 1px solid var(--edge); padding-top: 10px; }
+#details code { display: block; margin-top: 4px; color: var(--muted); }
+#details .link { display: block; font-family: var(--mono); text-align: left; }
+#app > p { grid-column: 1 / -1; margin: 0 4px; font-size: var(--small); }
+
+@media (max-width: 590px) {
+	#app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(145px, 57%) minmax(105px, 1fr) auto; gap: 6px; padding: 6px; }
+}
