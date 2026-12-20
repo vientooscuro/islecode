@@ -64,12 +64,7 @@ impl Model {
                 amount: None,
                 card_text: None,
                 display: String::new(),
-                editable: writable
-                    && attrs["soft_disabled"] != true
-                    && !matches!(
-                        attrs["control"].as_str(),
-                        Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode")
-                    ),
+                editable: writable && insert_control_enabled(attrs) && !(self.attrs["type"] == "board" && attrs["read_only"] == true),
                 nullable,
                 dirty: false,
                 field: writable.then(|| Field(record.clone(), name.into())),
@@ -155,6 +150,19 @@ impl Model {
             buttons(self.attrs.get("buttons").unwrap_or(&self.attrs["panel_buttons"]), Some(&ids), &mut actions);
         }
         actions
+    }
+
+    // Only an authorized mainField has a binding in the insert template.
+    pub(in crate::workbench::ozma) fn board_default(&self, col: usize, raw: &Value) -> Result<(String, Value), String> {
+        let cell = self.field_cell(None, col).ok_or("This view does not allow inserts.")?;
+        let attrs = &self.column_attrs[col];
+        let field = cell
+            .field
+            .as_ref()
+            .filter(|_| insert_control_enabled(attrs) && (attrs["board_group"] == true || attrs["board_order"] == true))
+            .ok_or_else(|| format!("{} does not allow inserts.", self.columns[col]))?;
+        let value = default_value(&cell.kind, raw, cell.nullable).ok_or_else(|| format!("Invalid board value for {}.", self.columns[col]))?;
+        Ok((field.1.clone(), value))
     }
 
     pub fn insert(&mut self, preselect: &Value, values: Vec<(usize, Value)>) -> Result<usize, String> {
@@ -311,6 +319,11 @@ impl Model {
     }
 }
 
+fn insert_control_enabled(attrs: &Value) -> bool {
+    attrs["soft_disabled"] != true
+        && !matches!(attrs["control"].as_str(), Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode"))
+}
+
 fn default_value(kind: &Value, raw: &Value, nullable: bool) -> Option<Value> {
     if raw.is_null() {
         nullable.then_some(Value::Null)
@@ -365,16 +378,19 @@ pub(in crate::workbench::ozma) mod tests {
 
     #[test]
     fn disabled_controls_retain_authorized_defaults_without_becoming_editable() {
-        let mut data = writable();
-        data["result"]["columnAttributes"][1]["soft_disabled"] = true.into();
-        let mut model = Model::parse(&data).unwrap();
-        let row = model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
-        assert!(model.edit(row, 1, Some("new")).is_err());
-        assert_eq!(model.operations()[0]["fields"]["stage"], "done");
-        data["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["insert"] = false.into();
-        let mut model = Model::parse(&data).unwrap();
-        model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
-        assert_eq!(model.operations()[0]["fields"], json!({"title":"A"}));
+        for (layout, guard) in [("table", "soft_disabled"), ("board", "read_only")] {
+            let mut data = writable();
+            data["result"]["attributes"]["type"] = layout.into();
+            data["result"]["columnAttributes"][1][guard] = true.into();
+            let mut model = Model::parse(&data).unwrap();
+            let row = model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
+            assert!(model.edit(row, 1, Some("new")).is_err());
+            assert_eq!(model.operations()[0]["fields"]["stage"], "done");
+            data["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["insert"] = false.into();
+            let mut model = Model::parse(&data).unwrap();
+            model.insert(&json!({"stage":"done"}), vec![(0, json!("A"))]).unwrap();
+            assert_eq!(model.operations()[0]["fields"], json!({"title":"A"}));
+        }
     }
 
     #[test]

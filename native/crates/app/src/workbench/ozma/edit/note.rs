@@ -85,8 +85,7 @@ impl Note {
 impl Model {
     // MarkdownEditor.vue::mountEditor gives a full editor at least 205px including its toolbar.
     pub(in crate::workbench::ozma) fn note_control_height(&self, row: usize, col: usize) -> f32 {
-        let height = self.attr(row, col, "control_height");
-        height.as_f64().or_else(|| height.as_str()?.parse().ok()).filter(|h| h.is_finite()).unwrap_or(205.).clamp(205., 600.) as f32
+        self.control_height(row, col).unwrap_or(205.).max(205.)
     }
 }
 

@@ -306,16 +306,15 @@ impl Workbench {
                 wb.ozma_restore(scope, row, cx)
             });
         }
-        let table_row = view.layout_at(scope) != Layout::Form && view.detail_at(scope).is_none();
+        let board_card = view.layout_at(scope) == Layout::Board && view.detail_at(scope).is_none();
+        let table_row = !board_card && view.layout_at(scope) != Layout::Form && view.detail_at(scope).is_none();
+        let hide_tools = if board_card { model.row_actions[row].is_empty() } else { table_row && !view.grid_at(scope).selected.contains(&row) };
         let contextual = |button: gpui::Stateful<Div>| {
-            button.when(
-                table_row && view.design.cards() && !view.grid_at(scope).selected.contains(&row) && !self.theme.kind.is_high_contrast(),
-                |d| {
-                    d.opacity(0.)
-                        .group_hover("ozma-row", |d| d.opacity(1.))
-                        .focus_visible(|d| d.opacity(1.).bg(self.color("list.focusBackground")))
-                },
-            )
+            button.when(hide_tools && view.design.cards() && !self.theme.kind.is_high_contrast(), |d| {
+                d.opacity(0.)
+                    .group_hover(if board_card { "ozma-card" } else { "ozma-row" }, |d| d.opacity(1.))
+                    .focus_visible(|d| d.opacity(1.).bg(self.color("list.focusBackground")))
+            })
         };
         let mut bar = if table_row {
             div().flex().items_center().gap(px(2.))

@@ -1,6 +1,7 @@
 //! OzmaCRM utils_colors.ts::editorialThemes and styles/editorial_table_list.scss.
-use super::{View, Workbench};
-use crate::theme::{color_mix, parse_hex};
+use super::{Model, View, Workbench};
+use crate::theme::{color_mix, contrast_ratio, make_opaque};
+use crate::workbench::editor_view::parse_css_color;
 use gpui::{Rgba, rgb};
 use serde_json::Value;
 
@@ -89,7 +90,50 @@ pub(super) struct Palette {
     pub selected: Rgba,
 }
 
+impl Palette {
+    // FormGridBlock.vue::sectionTitleStyle colors the heading, not the controls underneath.
+    pub(super) fn section_fill(&self, section: &super::form::geometry::Section, design: Design, high_contrast: bool) -> Option<Rgba> {
+        let Some(color) = section.color.filter(|_| !high_contrast) else {
+            return (design.native() && section.title.is_some()).then_some(self.header);
+        };
+        if section.title.is_none() {
+            return Some(Rgba { a: (color.a * 4.).min(0.6), ..color });
+        }
+        let base = if design.native() { self.header } else { self.surface };
+        let alpha = if design.native() { color.a.min(0.18) } else { color.a };
+        let tint = make_opaque(Rgba { a: alpha, ..color }, base);
+        Some(if contrast_ratio(tint, self.text) >= 4.5 { tint } else { base })
+    }
+
+    pub(super) fn status_fill(&self, color: Rgba) -> Rgba {
+        // Preserve the hue of pale CRM statuses on either surface. Reference chips
+        // paint their own link color over this fill.
+        let tint = gpui::Hsla { l: 0.5, a: color.a.min(0.16), ..color.into() };
+        let fill = make_opaque(tint.into(), self.surface);
+        if contrast_ratio(fill, self.link) >= 4.5 && contrast_ratio(fill, self.text) >= 4.5 {
+            fill
+        } else {
+            make_opaque(gpui::Hsla { a: tint.a * 0.5, ..tint }.into(), self.surface)
+        }
+    }
+}
+
 impl Workbench {
+    pub(super) fn ozma_cell_colors(&self, model: &Model, row: usize, col: usize, p: &Palette) -> (Option<Rgba>, Option<Rgba>) {
+        if self.theme.kind.is_high_contrast() {
+            return (None, None);
+        }
+        let (bg, fg) = variant(model.attr(row, col, "cell_variant"));
+        let bg = bg.or_else(|| model.attr(row, col, "cell_color").as_str().and_then(parse_css_color));
+        if self.ozma.as_ref().is_some_and(|view| !view.design.native()) {
+            return (bg, fg);
+        }
+        let bg = bg.filter(|color| color.a > 0.).map(|color| p.status_fill(color));
+        let surface = bg.unwrap_or(p.surface);
+        let fg = fg.filter(|color| contrast_ratio(make_opaque(*color, surface), surface) >= 4.5);
+        (bg, fg)
+    }
+
     pub(super) fn ozma_design(&self) -> Design {
         Design::from_key(self.profile_storage.lock().unwrap().get(DESIGN_KEY))
     }
@@ -180,10 +224,10 @@ pub(super) fn variant(value: &Value) -> (Option<Rgba>, Option<Rgba>) {
             "info" => rgb(0x0dcaf0),
             "light" => rgb(0xf8f9fa),
             "dark" => rgb(0x212529),
-            _ => return (parse_hex(name), None),
+            _ => return (parse_css_color(name), None),
         };
         (Some(background), Some(rgb(if matches!(name, "light" | "warning" | "info") { 0x141413 } else { 0xffffff })))
     } else {
-        (value["background"].as_str().and_then(parse_hex), value["foreground"].as_str().and_then(parse_hex))
+        (value["background"].as_str().and_then(parse_css_color), value["foreground"].as_str().and_then(parse_css_color))
     }
 }

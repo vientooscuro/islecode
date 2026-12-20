@@ -1,8 +1,9 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
 //! Keep GPUI list state in the window, separate from the cached projection.
 use super::super::{View, Workbench, variant};
-use super::{Board, Model};
-use crate::theme::{color_mix, is_lighter, parse_hex};
+use super::{Board, MIN_CARD_HEIGHT, Model};
+use crate::theme::{color_mix, is_lighter, make_opaque};
+use crate::workbench::editor_view::parse_css_color;
 use gpui::{
     AnyElement, App, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, ListAlignment, ListState, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
 };
@@ -68,7 +69,7 @@ struct Colors {
 impl Colors {
     fn resolve(self, variant_attr: &Value, legacy: &Value, darker: bool) -> Self {
         let (bg, fg) = variant(variant_attr);
-        let bg = bg.or_else(|| legacy.as_str().and_then(parse_hex)).unwrap_or(self.bg);
+        let bg = bg.or_else(|| legacy.as_str().and_then(parse_css_color)).map_or(self.bg, |color| make_opaque(color, self.bg));
         let fg = fg.unwrap_or_else(|| {
             if is_lighter(bg) == is_lighter(self.fg) {
                 if is_lighter(bg) { rgb(0x212529) } else { rgb(0xe8e6e3) }
@@ -255,7 +256,7 @@ impl Workbench {
         if let Some(link) = board.create_link(model, &defaults) {
             self.ozma_link_at(scope, link, None, window, cx);
         } else if model.can_insert() {
-            self.ozma_insert_at(scope, defaults, cx);
+            self.ozma_insert_row(scope, cx, |model, preselect| model.insert_board_card(preselect, defaults));
         }
     }
 
@@ -291,16 +292,19 @@ impl Workbench {
         let attrs = |key: &str| model.row_attrs[row].get(key).unwrap_or(&model.attrs[key]);
         let hc = self.theme.kind.is_high_contrast();
         let colors = if hc { base } else { base.resolve(attrs("card_variant"), attrs("card_color"), true) };
-        let label: SharedString = card
-            .lines
-            .iter()
-            .map(|&c| model.rows[row][c].card_text())
-            .find(|s| !s.is_empty())
-            .unwrap_or("No Title")
-            .to_owned()
-            .into();
+        let label: SharedString = card.lines.first().map_or("No Title", |&c| model.rows[row][c].card_text()).to_owned().into();
         let focus = self.color("focusBorder");
-        let active = view.idle() && view.can_edit_at(scope) && model.attrs["soft_disabled"] != true;
+        let board_enabled = view.idle() && view.allows_actions_at(scope) && model.attrs["soft_disabled"] != true;
+        let can_edit = board_enabled && view.can_edit_at(scope);
+        // The gap before this card belongs to the lane. Only the dragged row changes.
+        let accepts_drop = can_edit && board.can_rank(view, scope);
+        let enabled = board_enabled && model.row_attrs[row]["soft_disabled"] != true;
+        let active = enabled && can_edit;
+        let edit = active && card.editable;
+        let link = enabled.then(|| model.row_link(row)).flatten();
+        let linked = link.is_some();
+        let detail = enabled && (edit || !linked);
+        let overlay = active && card.tools && model.row_actions[row].is_empty();
         let mut item = div()
             .id(("ozma-board-card", row))
             .relative()
@@ -308,16 +312,15 @@ impl Workbench {
             .debug_selector(move || format!("ozma-board-card-{row}"))
             .role(Role::ListItem)
             .aria_label(label.clone())
-            .min_h(px(58.))
             .rounded(px(8.))
             .bg(colors.bg)
             .text_color(colors.fg)
             .when(hc, |v| v.border_1().border_color(self.color("contrastBorder")))
-            .when(active && board.can_rank(view, scope), |item| {
+            .when(accepts_drop, |item| {
                 item.drag_over::<DraggedCard>(move |s, _, _, _| s.border_t_2().border_color(focus))
                     .on_drop(cx.listener(move |wb, drag: &DraggedCard, _, cx| wb.drop_board_card(scope, drag, index, pos, cx)))
             });
-        if active && board.can_rank(view, scope) && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
+        if active && accepts_drop && (model.rows[row][board.group].editable || board.order.is_some_and(|order| model.rows[row][order].editable)) {
             let payload = DraggedCard {
                 row,
                 workbench: cx.entity_id(),
@@ -349,9 +352,15 @@ impl Workbench {
                     wb.drop_board_card(scope, &keyboard, lane, gap, cx);
                 }));
         }
-        let mut body = div().id(("ozma-board-content", row)).p(px(12.)).flex().flex_col().gap(px(8.));
-        if let Some(col) = card.link.filter(|_| view.idle() && view.allows_actions_at(scope)) {
-            let link = super::super::navigation::with_id(model.attr(row, col, "row_link"), model.rows[row][col].origin);
+        let mut body = div()
+            .id(("ozma-board-content", row))
+            .min_h(px(MIN_CARD_HEIGHT))
+            .p(px(12.))
+            .pr(px(12. + if detail { 28. } else { 0. } + if overlay { 28. } else { 0. }))
+            .flex()
+            .flex_col()
+            .gap(px(8.));
+        if let Some(link) = link {
             body = body
                 .tab_index(0)
                 .role(Role::Link)
@@ -363,10 +372,11 @@ impl Workbench {
         for &col in &card.lines {
             let cell = &model.rows[row][col];
             let variant_attr = model.attr(row, col, "cell_variant");
-            let line = if hc || variant_attr.is_null() {
+            let color = model.attr(row, col, "cell_color");
+            let line = if hc || (variant_attr.is_null() && color.is_null()) {
                 colors
             } else {
-                colors.resolve(variant_attr, &Value::Null, true)
+                colors.resolve(variant_attr, color, true)
             };
             let mut field = div()
                 .id(("ozma-board-cell", col))
@@ -379,9 +389,7 @@ impl Workbench {
                 .rounded(px(8.))
                 .text_color(line.fg)
                 .bg(line.bg);
-            if !cell.card_text().is_empty()
-                && let Some(icon) = model.attr(row, col, "icon").as_str()
-            {
+            if let Some(icon) = model.attr(row, col, "icon").as_str() {
                 if let Some(name) = board_icon(icon) {
                     field = field.child(self.icon(name, 20., 18., line.fg));
                 } else if !icon.is_ascii() {
@@ -389,46 +397,55 @@ impl Workbench {
                 }
             }
             field = field.child(div().min_w_0().flex_1().truncate().child(cell.card_text().to_owned()));
-            if cell.editable && active {
-                let open = cx.listener(move |wb, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    wb.ozma_edit_at(scope, row, col, window, cx);
-                });
-                if card.link.is_some() {
-                    field = field.child(
-                        self.icon("edit", 18., 14., line.fg)
-                            .id(("edit", col))
-                            .tab_index(0)
-                            .role(Role::Button)
-                            .aria_label(model.columns[col].clone())
-                            .cursor_pointer()
-                            .focus_visible(move |s| s.border_1().border_color(focus))
-                            .on_click(open),
-                    );
-                } else {
-                    field = field
-                        .role(Role::Button)
-                        .aria_label(format!("{} {}", model.columns[col], cell.card_text()))
-                        .tab_index(0)
-                        .focus_visible(move |s| s.border_1().border_color(focus))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(color_mix(line.fg, 0.08, line.bg)))
-                        .on_click(open);
-                }
+            if !linked && active && cell.editable && model.control(row, col) != "iframe" {
+                field = field
+                    .role(Role::Button)
+                    .aria_label(format!("{} {}", model.columns[col], cell.card_text()))
+                    .tab_index(0)
+                    .focus_visible(move |s| s.border_1().border_color(focus))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(color_mix(line.fg, 0.08, line.bg)))
+                    .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        wb.ozma_edit_at(scope, row, col, window, cx);
+                    }));
             }
             body = body.child(field);
         }
         item = item.child(body);
-        if card.tools && view.idle() {
-            let overlay = view.design.cards() && model.row_actions[row].is_empty();
+        if detail {
+            let generation = board.generation.clone();
+            let (id, icon, title) = if edit {
+                (format!("ozma-board-edit-{row}"), "edit", "Edit Card")
+            } else {
+                (format!("ozma-open-{row}"), "open-preview", "Open Record")
+            };
+            let button = self.ozma_icon_button(model.ui_id(id), icon, title, cx, move |wb, _, cx| {
+                let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && (!edit || v.can_edit_at(scope)) && v.allows_actions_at(scope)) else { return };
+                if let Some(board) = view.model_at(scope).and_then(|m| Board::get(m).ok())
+                    && Arc::ptr_eq(&generation, &board.generation)
+                {
+                    view.set_detail(scope, Some(row));
+                    view.load_visible(scope);
+                    cx.notify();
+                }
+            });
+            item = item.child(
+                button
+                    .absolute()
+                    .right(px(4.))
+                    .top(px(4.))
+                    .when(!hc && !card.lines.is_empty() && view.design.cards(), |d| d.opacity(0.).group_hover("ozma-card", |s| s.opacity(1.)))
+                    .focus_visible(move |s| s.opacity(1.).border_1().border_color(focus)),
+            );
+        }
+        if card.tools && active {
             item = item.child(
                 div()
                     .id("ozma-board-tools")
-                    .mx(px(8.))
-                    .bg(colors.bg)
                     .rounded(px(6.))
-                    .when(overlay, |el| el.absolute().right_0().top(px(4.)).invisible().group_hover("ozma-card", |d| d.visible()))
-                    .when(!overlay, |el| el.pb(px(8.)).overflow_x_scroll())
+                    .when(overlay, |el| el.absolute().right(px(if detail { 32. } else { 4. })).top(px(4.)))
+                    .when(!overlay, |el| el.mx(px(8.)).pb(px(8.)).overflow_x_scroll())
                     .child(self.ozma_row_tools_at(scope, row, cx)),
             );
         }

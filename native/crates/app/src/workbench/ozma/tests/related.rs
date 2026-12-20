@@ -44,6 +44,297 @@ fn type_in(cx: &mut VisualTestContext, selector: &'static str, value: &str) {
     cx.run_until_parked();
 }
 
+fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
+    if theme == "Default High Contrast" {
+        let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();
+        wb.color_themes.extend(crate::theme::color_themes(&[defaults]).unwrap());
+    }
+    wb.set_color_theme(theme, crate::workbench::themes::SettingTarget::Preview, cx);
+    assert_eq!(wb.theme.settings_id, theme);
+}
+
+#[gpui::test]
+fn form_section_colors_tint_headings_in_both_islands_themes_and_respect_high_contrast(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Title", Value::Null);
+    page["result"]["attributes"]["sub_block_titles"] = json!([["Summary","Progress"]]);
+    page["result"]["attributes"]["sub_block_colors"] = json!([["rgba(99,120,200,0.09)","rgba(245,156,25,0.09)"]]);
+    page["result"]["columnAttributes"][0] = json!({"form_sub_block":0});
+    page["result"]["columnAttributes"][1] = json!({"form_sub_block":1});
+    let _pending = open(&wb, cx, page);
+    for theme in ["Islands Dark", "Islands Light", "Default High Contrast"] {
+        let (p, [blue, amber]) = wb.update(cx, |wb, cx| {
+            preview_theme(wb, theme, cx);
+            let view = wb.ozma.as_ref().unwrap();
+            let sections = &view.form_layout(view.model.as_ref().unwrap(), 0)[0].sections;
+            let p = wb.ozma_palette();
+            let fills = [0, 1].map(|index| p.section_fill(&sections[index], view.design, wb.theme.kind.is_high_contrast()).unwrap());
+            (p, fills)
+        });
+        cx.run_until_parked();
+        let entry = cx.debug_bounds("ozma-entry-0").unwrap();
+        let [first, second] = ["ozma-section-0-0-0", "ozma-section-0-0-1"].map(|id| cx.debug_bounds(id).unwrap());
+        assert!(entry.contains(&first.center()) && entry.contains(&second.center()) && first.bottom() <= second.top());
+        if theme == "Default High Contrast" {
+            assert_eq!([blue, amber], [p.header; 2]);
+        } else {
+            assert!(blue.b > amber.b && blue.r < amber.r, "{theme}: {blue:?} {amber:?}");
+        }
+        for fill in [blue, amber] {
+            assert!(crate::theme::contrast_ratio(p.text, fill) >= 4.5, "{theme}: {fill:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn ozma_cell_colors_keep_statuses_and_reference_links_readable(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Title", Value::Null);
+    page["result"]["attributes"]["type"] = "table".into();
+    page["info"]["columns"][2] = json!({"name":"owner","valueType":{"type":"reference"}});
+    page["result"]["columnAttributes"][2] = json!({"link":{"ref":{"name":"person"}}});
+    page["result"]["rows"][0]["values"][2] = json!({"value":12,"pun":"Owner"});
+    let mut model = Model::parse(&page).unwrap();
+    wb.update(cx, |wb, cx| {
+        for theme in ["Islands Dark", "Islands Light"] {
+            preview_theme(wb, theme, cx);
+            let p = wb.ozma_palette();
+            for css in ["#EAF7EE", "#FDEBEC", "#DDEBD6", "#ffc107", "#3b82f6", "#22282c", "rgba(99,120,200,0.09)"] {
+                for (col, fallback) in [(0, p.text), (2, p.link)] {
+                    model.column_attrs[col]["cell_color"] = css.into();
+                    let (bg, fg) = wb.ozma_cell_colors(&model, 0, col, &p);
+                    let fill = bg.expect("status color");
+                    let ink = fg.unwrap_or(fallback);
+                    assert!(crate::theme::contrast_ratio(fill, ink) >= 4.5, "{theme}: {css} on column {col}, {ink:?} over {fill:?}");
+                    assert_eq!(crate::theme::is_lighter(fill), wb.theme.kind.is_light());
+                    assert_ne!(fill, p.surface);
+                }
+            }
+        }
+        preview_theme(wb, "Default High Contrast", cx);
+        assert_eq!(wb.ozma_cell_colors(&model, 0, 2, &wb.ozma_palette()), (None, None));
+    });
+}
+
+#[gpui::test]
+fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    for count in [1, 11] {
+        let (wb, cx) = fixture(cx);
+        let groups: Vec<_> = (0..count).map(|i| json!({
+            "name":format!("Group {i}"),
+            "content":[{"name":"Open","ref":{"name":"open"}},{"name":"History","ref":{"name":"history"}}]
+        })).collect();
+        let mut request = open(&wb, cx, json!({
+            "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}]},
+            "result":{"attributes":{"type":"menu","menu_centered":true},"rows":[{"values":[{"value":groups}]}]}
+        }));
+        let viewport = cx.debug_bounds("ozma-menu").unwrap();
+        let first = cx.debug_bounds("ozma-menu-entry-0").unwrap();
+        assert!(first.top() >= viewport.top(), "first group starts above the scroll area: {first:?} {viewport:?}");
+        if count == 1 {
+            assert!(first.contains(&viewport.center()));
+            continue;
+        }
+        let scroll = |cx: &mut VisualTestContext, dy| {
+            cx.simulate_event(ScrollEvent { position: viewport.center(), delta: ScrollDelta::Pixels(point(px(0.), px(dy))), ..Default::default() });
+            cx.run_until_parked();
+        };
+        scroll(cx, -5000.);
+        assert!(viewport.contains(&cx.debug_bounds("ozma-menu-entry-32").unwrap().center()));
+        scroll(cx, 5000.);
+        assert_eq!(cx.debug_bounds("ozma-menu-entry-0"), Some(first));
+        click(cx, "ozma-menu-entry-1");
+        assert_eq!(sent(&mut request)["target"]["name"], "open");
+    }
+}
+
+#[gpui::test]
+fn board_empty_cards_keep_their_links_and_editable_fields_without_blank_lines(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"] = json!({"type":"board","board_columns":["new"]});
+    page["result"]["columnAttributes"][0] = json!({"row_link":{"ref":{"name":"deal"}}});
+    page["result"]["columnAttributes"][1] = json!({"board_group":true,"visible":false});
+    page["result"]["rows"] = Value::Array((1..=4).map(|id| json!({
+        "mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},
+        "values":[
+            {"value":if id == 1 { Some("Renewal") } else { None }, "attributes":{"soft_disabled":id == 4}},
+            {"value":"new"},
+            {"value":if id == 1 { "Owner" } else { " " }}
+        ]
+    })).collect());
+    let mut request = open(&wb, cx, page);
+    let drawn = cx.all_debug_bounds();
+    let count = |prefix: &str| drawn.iter().filter(|(name, _)| name.starts_with(prefix)).count();
+    assert_eq!(count("ozma-board-card-"), 4);
+    assert_eq!(count("ozma-board-cell-"), 2);
+    assert_eq!(count("ozma-board-edit-"), 3);
+    assert!(cx.debug_bounds("ozma-board-edit-3").is_none());
+    click(cx, "ozma-board-edit-1");
+    assert!(request.try_recv().unwrap().is_none());
+    type_in(cx, "ozma-value-1-0", "Selected");
+    click(cx, "ozma-done");
+    assert!(cx.debug_bounds("ozma-board-cell-1-0").is_some());
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!(model.value(1, 0), "Selected");
+        assert_eq!(model.operations()[0]["id"], 2);
+    });
+    click(cx, "ozma-discard");
+    click(cx, "ozma-board-card-2");
+    assert_eq!(sent(&mut request)["target"]["args"]["id"], 3);
+}
+
+#[gpui::test]
+fn board_guard_edit_card_keeps_the_displayed_rank_read_only(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = board::tests::data();
+    page["result"]["columnAttributes"][0]["visible"] = true.into();
+    page["result"]["columnAttributes"][1] = json!({"board_order":true,"visible":true,"read_only":true});
+    let mut request = open(&wb, cx, page);
+    click(cx, "ozma-board-edit-0");
+    click(cx, "ozma-value-0-1");
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_mut().unwrap();
+        assert!(view.text_edit.is_none());
+        let model = view.model.as_mut().unwrap();
+        assert!(model.rows[0][0].editable);
+        assert!(!model.rows[0][1].editable);
+        assert!(model.edit(0, 1, Some("42")).is_err());
+        assert!(!model.dirty());
+    });
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+fn board_record() -> Value {
+    let mut page = project(7, "Title", Value::Null);
+    page["result"]["attributes"] = json!({"type":"board","board_columns":["new"]});
+    page["result"]["columnAttributes"][1]["board_group"] = true.into();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["update"] = false.into();
+    page
+}
+
+#[gpui::test]
+fn board_guard_records_without_update_or_link_can_still_be_opened(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, board_record());
+    assert!(cx.debug_bounds("ozma-board-edit-0").is_none());
+    assert!(cx.debug_bounds("ozma-delete-0").is_some());
+    click(cx, "ozma-open-0");
+    assert!(cx.debug_bounds("ozma-value-0-0").is_some());
+    click(cx, "ozma-done");
+    assert!(cx.debug_bounds("ozma-board-card-0").is_some());
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn board_guard_row_link_keeps_the_record_id_before_a_computed_column(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = board_record();
+    page["result"]["rows"][0]["attributes"] = json!({"row_link":{"ref":{"name":"deal"}}});
+    page["result"]["columnAttributes"][2] = json!({});
+    page["result"]["rows"][0]["values"][2]["value"] = "Computed".into();
+    let mut request = open(&wb, cx, page);
+    click(cx, "ozma-board-card-0");
+    assert_eq!(sent(&mut request)["target"]["args"]["id"], 7);
+}
+
+#[gpui::test]
+fn board_guard_disabled_row_blocks_moves_deletion_and_actions_only_for_itself(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = board::tests::data();
+    page["permissions"]["crm.deal"]["access"]["delete"] = true.into();
+    for row in 0usize..2 {
+        page["result"]["rows"][row]["attributes"] = json!({
+            "soft_disabled":row == 0,
+            "buttons":[{"caption":"Archive","action":{"schema":"crm","name":"archive"},"args":{"id":row + 1}}]
+        });
+    }
+    let mut request = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-action-Some(0)-0").is_none());
+    assert!(cx.debug_bounds("ozma-delete-0").is_none());
+    assert!(cx.debug_bounds("ozma-delete-1").is_some());
+    drag_board_card(cx, "ozma-board-card-0", "ozma-board-column-2");
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_mut().unwrap().model.as_mut().unwrap();
+        assert!(model.row_actions[0].is_empty());
+        assert!(model.delete(0).is_err());
+        assert_eq!(model.value(0, 0), "new");
+        assert!(!model.dirty());
+    });
+    assert!(request.try_recv().unwrap().is_none());
+    click(cx, "ozma-action-Some(1)-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let action = sent(&mut request);
+    assert_eq!(action["name"], "archive");
+    assert_eq!(action["args"], json!({"id":2}));
+}
+
+#[gpui::test]
+fn board_position_drop_before_a_disabled_card_updates_only_the_source(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = board::tests::data();
+    page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":true});
+    let mut request = open(&wb, cx, page);
+    drag_board_card(cx, "ozma-board-card-1", "ozma-board-card-0");
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut request)["operations"], json!([{
+        "type":"update","entity":{"schema":"crm","name":"deal"},"id":2,"fields":{"stage":"new","rank":3.0}
+    }]));
+}
+
+#[gpui::test]
+fn board_position_add_uses_only_authorized_lane_defaults_for_read_only_fields(cx: &mut gpui::TestAppContext) {
+    let mut page = board::tests::data();
+    page["result"]["attributes"].as_object_mut().unwrap().remove("card_create_view");
+    page["info"]["mainEntity"]["forInsert"] = true.into();
+    page["permissions"]["crm.deal"]["isAbstract"] = false.into();
+    page["permissions"]["crm.deal"]["access"]["insert"] = true.into();
+    for (col, name) in ["stage", "rank"].into_iter().enumerate() {
+        page["permissions"]["crm.deal"]["columnFields"][name]["access"]["insert"] = true.into();
+        page["info"]["columns"][col]["mainField"]["field"]["access"]["insert"] = true.into();
+        page["result"]["columnAttributes"][col]["read_only"] = true.into();
+    }
+    let title = json!({"fieldType":{"type":"string"},"access":{"insert":true}});
+    page["permissions"]["crm.deal"]["columnFields"]["title"] = title.clone();
+    page["info"]["columns"][2]["mainField"] = json!({"name":"title","field":title});
+    page["result"]["columnAttributes"][2]["default_value"] = "Draft".into();
+    for (insert_rank, valid_stage) in [(false, true), (true, false), (true, true)] {
+        let (wb, cx) = fixture(cx);
+        let mut data = page.clone();
+        let fields = &mut data["permissions"]["crm.deal"]["columnFields"];
+        fields["rank"]["access"]["insert"] = insert_rank.into();
+        if !valid_stage {
+            fields["stage"]["fieldType"]["values"] = json!(["doing","done"]);
+        }
+        let mut request = open(&wb, cx, data);
+        click(cx, "ozma-card-add-0");
+        assert!(request.try_recv().unwrap().is_none());
+        if !insert_rank || !valid_stage {
+            wb.update(cx, |wb, _| {
+                let view = wb.ozma.as_ref().unwrap();
+                assert!(view.detail.is_none() && !view.dirty());
+                assert_eq!(view.model_at(0).unwrap().rows.len(), 3);
+            });
+            continue;
+        }
+        wb.update(cx, |wb, _| {
+            let view = wb.ozma.as_mut().unwrap();
+            assert_eq!(view.detail, Some(3));
+            let model = view.model.as_mut().unwrap();
+            assert!(!model.rows[3][0].editable && !model.rows[3][1].editable);
+            assert!(model.patch(vec![(3, 1, json!(42))]).is_err());
+            assert!(model.insert(&Value::Null, vec![(0, json!("done"))]).is_err());
+        });
+        click(cx, "ozma-save");
+        assert_eq!(sent(&mut request)["operations"], json!([{
+            "type":"insert","entity":{"schema":"crm","name":"deal"},"fields":{"stage":"new","rank":5.0,"title":"Draft"}
+        }]));
+    }
+}
+
 #[gpui::test]
 fn cell_links_use_the_value_and_preserve_explicit_query_arguments(cx: &mut gpui::TestAppContext) {
     for (layout, value, link, args) in [
@@ -620,8 +911,10 @@ fn empty_markdown_form_starts_in_source_mode_and_can_show_the_preview_before_typ
 fn empty_form_text_areas_use_the_declared_or_default_height_and_accept_input(cx: &mut gpui::TestAppContext) {
     for (kind, height, expected) in [
         ("multiline", json!(70), 70.),
+        ("multiline", json!("250"), 250.),
         ("multiline", Value::Null, 80.),
         ("codeeditor", json!(120), 120.),
+        ("codeeditor", json!("210"), 210.),
         ("codeeditor", Value::Null, 160.),
     ] {
         let (wb, cx) = fixture(cx);

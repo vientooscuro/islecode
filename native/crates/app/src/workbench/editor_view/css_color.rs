@@ -6,7 +6,7 @@ use gpui::Rgba;
 
 use crate::theme::{from_hsla, parse_hex};
 
-pub(super) fn css_color(css: &str) -> Option<Rgba> {
+pub(in crate::workbench) fn css_color(css: &str) -> Option<Rgba> {
     let css = css.trim();
     if css.starts_with('#') {
         return parse_hex(css);

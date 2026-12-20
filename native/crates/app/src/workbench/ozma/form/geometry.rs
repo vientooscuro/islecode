@@ -1,6 +1,8 @@
 //! OzmaCRM Form.vue::gridBlocks, form_modes.ts and FormEntry.vue::shownBlocks.
 //! Geometry is resolved per record. Column indices always point to the original UserView.
 use super::super::model::label;
+use crate::workbench::editor_view::parse_css_color;
+use gpui::Rgba;
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -13,7 +15,7 @@ pub(in crate::workbench::ozma) struct Block {
 pub(in crate::workbench::ozma) struct Section {
     pub span: usize,
     pub title: Option<String>,
-    pub color: Option<String>,
+    pub color: Option<Rgba>,
     pub collapsible: bool,
     pub fields: Vec<Field>,
     pub right: Vec<Field>,
@@ -123,8 +125,8 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
         for group in entries.chunk_by(|a, b| a.section == b.section) {
             let section = group[0].section;
             let get_section = |key: &str| section.filter(|s| *s >= 0).map_or(&Value::Null, |s| keyed(at_block(key), s));
-            let mut title = get_section("sub_block_titles").as_str().map(str::to_owned);
-            let collapsible = title.as_ref().is_some_and(|text| !text.is_empty()) && get_section("form_sub_block_collapsible") == true;
+            let mut title = get_section("sub_block_titles").as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned);
+            let collapsible = title.is_some() && get_section("form_sub_block_collapsible") == true;
             let mut fields = Vec::with_capacity(group.len());
             for entry in group {
                 let col = entry.col;
@@ -168,7 +170,7 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
                     std::mem::swap(&mut fields, &mut right);
                 }
             }
-            let color = get_section("sub_block_colors").as_str().map(str::to_owned);
+            let color = get_section("sub_block_colors").as_str().and_then(parse_css_color).filter(|c| c.a > 0.);
             let paired = pair.is_some() && previous.zip(section) == pair;
             if paired && let Some(last) = sections.last_mut() {
                 last.span = 6;
@@ -250,7 +252,7 @@ mod tests {
         assert_eq!(blocks.iter().map(|block| block.span).collect::<Vec<_>>(), [8, 4]);
         let name = &blocks[0].sections[0];
         assert!(name.collapsible);
-        assert_eq!(name.color.as_deref(), Some("#bdeeee"));
+        assert_eq!(name.color, Some(gpui::rgb(0xbdeeee)));
         assert_eq!(name.span, 6);
         assert_eq!(name.fields.iter().map(|field| field.col).collect::<Vec<_>>(), [3, 2]);
         assert!(name.fields[0].disabled);

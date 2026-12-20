@@ -17,23 +17,6 @@ enum Item<'a> {
     Link { raw: &'a Value, icon: Option<&'a str>, badge: Option<&'a Value> },
 }
 
-fn title<'a>(raw: &'a Value, language: &str) -> Option<&'a str> {
-    if let Some(title) = raw.as_str() {
-        return Some(title);
-    }
-    let strings = raw.get("strings").unwrap_or(raw).as_object()?;
-    strings
-        .get(language)
-        .and_then(Value::as_str)
-        .or_else(|| strings.get("en")?.as_str())
-        .or_else(|| raw.get("message")?.as_str())
-        .or_else(|| {
-            let default = raw.get("default")?.as_str()?;
-            strings.get(default).and_then(Value::as_str).or(Some(default))
-        })
-        .or_else(|| strings.values().find_map(Value::as_str))
-}
-
 fn has_target(value: &Value) -> bool {
     value.is_string()
         || value["href"].is_string()
@@ -44,15 +27,15 @@ fn has_target(value: &Value) -> bool {
             .any(|key| value.get(*key).is_some_and(|v| !v.is_null()))
 }
 
-fn menu_entry<'a>(raw: &'a Value, language: &str) -> Option<Entry<'a>> {
-    let name = title(&raw["name"], language)?;
+fn menu_entry<'a>(model: &'a Model, raw: &'a Value) -> Option<Entry<'a>> {
+    let name = model.user_label(&raw["name"])?;
     let size = raw["size"]
         .as_u64()
         .or_else(|| raw["size"].as_str()?.parse().ok())
         .filter(|v| (1..=12).contains(v))
         .unwrap_or(12) as u8;
     let item = if let Some(content) = raw.get("content") {
-        Item::Group(content.as_array()?.iter().filter_map(|entry| menu_entry(entry, language)).collect())
+        Item::Group(content.as_array()?.iter().filter_map(|entry| menu_entry(model, entry)).collect())
     } else if has_target(raw) {
         Item::Link {
             raw,
@@ -65,7 +48,7 @@ fn menu_entry<'a>(raw: &'a Value, language: &str) -> Option<Entry<'a>> {
     Some(Entry { name, size, item })
 }
 
-fn entries<'a>(model: &'a Model, language: &str) -> Result<Vec<Entry<'a>>, &'static str> {
+fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
     let mut result = Vec::new();
     match model.column_info.as_slice() {
         [col] if col["valueType"]["type"] == "json" => {
@@ -75,8 +58,8 @@ fn entries<'a>(model: &'a Model, language: &str) -> Result<Vec<Entry<'a>>, &'sta
                 }
                 let value = model.value(row, 0);
                 if let Some(items) = value.as_array() {
-                    result.extend(items.iter().filter_map(|entry| menu_entry(entry, language)));
-                } else if let Some(entry) = menu_entry(value, language) {
+                    result.extend(items.iter().filter_map(|entry| menu_entry(model, entry)));
+                } else if let Some(entry) = menu_entry(model, value) {
                     result.push(entry);
                 }
             }
@@ -145,8 +128,7 @@ struct MenuStyle {
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_menu(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
-        let language = &exthost::language_packs::nls().language;
-        let entries = match entries(model, language) {
+        let entries = match entries(model) {
             Ok(entries) => entries,
             Err(message) => return div().p(px(12.)).child(message).into_any_element(),
         };
@@ -159,18 +141,20 @@ impl Workbench {
         };
         let centered = model.attrs["menu_centered"] == true && !style.grid;
         let mut serial = 0;
+        // Auto margins only divide spare height. Centering the scroll container loses the top of a tall menu.
         let body = self
             .ozma_menu_group(&entries, 0, &style, &mut serial, cx)
-            .when(centered, |el| el.justify_center().max_w(px(1200.)));
+            .when(centered, |el| el.my_auto().justify_center().max_w(px(1200.)));
         div()
             .id("ozma-menu")
+            .debug_selector(|| "ozma-menu".into())
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
-            .when(centered, |el| el.items_center().justify_center())
+            .when(centered, |el| el.items_center())
             .when(style.editorial, |el| el.pt(px(8.)).px(px(if style.native { 0. } else { 24. })).pb(px(24.)))
             .when(!style.editorial, |el| el.pt(px(48.)).px(px(64.)).pb(px(39.)))
             .child(body)
@@ -309,6 +293,7 @@ impl Workbench {
             };
             group = group.child(
                 div()
+                    .debug_selector(move || format!("ozma-menu-entry-{id}"))
                     .min_w_0()
                     .when(grid, |el| el.flex_grow(1.).flex_basis(px(286.)).max_w_full())
                     .when(!grid, |el| el.w(relative(f32::from(entry.size) / 12.)).when(depth == 0, |el| el.px(px(5.)).mt(px(10.))))
@@ -326,16 +311,23 @@ mod tests {
 
     #[test]
     fn json_menu_keeps_nested_actions_badges_and_translations() {
-        let source = json!({"name":{"en":"Sales","ru":"Продажи"},"size":"6","content":[
-            {"name":"Orders","ref":{"schema":"crm","name":"orders"},"badge":{"value":0}},
+        let source = json!({"name":{"strings":{"ru":"Продажи"}},"size":"6","content":[
+            {"name":{"schema":"crm","message":"Orders"},"ref":{"schema":"crm","name":"orders"},"badge":{"value":0}},
             {"name":"Tools","content":[{"name":"Refresh","action":{"schema":"crm","name":"refresh"}}]},
             {"name":"Missing target"},null
         ]});
-        let root = menu_entry(&source, "ru").unwrap();
+        let model = Model::parse(&json!({
+            "userStrings":{"crm":{"Orders":"Заказы"}},
+            "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}]},
+            "result":{"rows":[{"values":[{"value":source}]}]}
+        })).unwrap();
+        let root = entries(&model).unwrap().pop().unwrap();
         assert_eq!(root.name, "Продажи");
         assert_eq!(root.size, 6);
         let Item::Group(items) = root.item else { panic!("expected a category") };
         assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "Заказы");
+        assert!(matches!(&items[0].item, Item::Link { raw, .. } if raw["name"]["message"] == "Orders" && raw["ref"]["name"] == "orders"));
         assert!(matches!(items[0].item, Item::Link {badge:Some(value),..} if value["value"]==0));
         assert!(matches!(&items[1].item, Item::Group(children) if children.len()==1));
         assert_eq!(menu_icon(Some("../invalid"), false), "chevron-right");
@@ -352,7 +344,7 @@ mod tests {
             ]}
         });
         let model = Model::parse(&source).unwrap();
-        let menu = entries(&model, "en").unwrap();
+        let menu = entries(&model).unwrap();
         assert_eq!(menu.iter().map(|entry| entry.name).collect::<Vec<_>>(), vec!["B", "A"]);
         assert!(matches!(&menu[0].item, Item::Group(children) if children.len()==2 && children[1].name=="Three"));
     }

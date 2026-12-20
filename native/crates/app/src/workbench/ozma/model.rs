@@ -367,6 +367,7 @@ impl Model {
         let attrs = &model.attrs;
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         let form = attrs["type"] == "form";
+        let board = attrs["type"] == "board";
         buttons(panel, None, &mut model.actions);
 
         model.prepare_records(payload);
@@ -378,7 +379,9 @@ impl Model {
             let mut actions = Vec::new();
 
             let row_attrs = &row["attributes"];
-            buttons(&row_attrs["buttons"], None, &mut actions);
+            if !board || !model.board_row_disabled(row_index) {
+                buttons(&row_attrs["buttons"], None, &mut actions);
+            }
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));
             let mut cells = Vec::with_capacity(columns.len());
             for (i, col) in columns.iter().enumerate() {
@@ -441,7 +444,8 @@ impl Model {
                     editable: field.is_some()
                         && !disabled
                         && !matches!(control.as_str(), Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode"))
-                        && !model.attrs["read_only"].as_bool().unwrap_or(false),
+                        && attrs["read_only"] != true
+                        && !(board && inherited("read_only").is_some_and(|value| value == true)),
                     nullable: column["isNullable"] == true,
                     dirty: false,
                     field,

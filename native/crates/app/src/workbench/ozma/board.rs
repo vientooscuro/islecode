@@ -31,9 +31,30 @@ struct Card {
     row: usize,
     rank: Option<f64>,
     lines: Vec<usize>,
-    link: Option<usize>,
+    editable: bool,
     tools: bool,
 }
+
+impl Model {
+    pub(super) fn board_row_disabled(&self, row: usize) -> bool {
+        self.attrs["soft_disabled"] == true || self.row_attrs[row]["soft_disabled"] == true
+    }
+
+    // A lane supplies initial values, even for fields locked against subsequent edits.
+    fn insert_board_card(&mut self, preselect: Value, position: Vec<(usize, Value)>) -> Result<usize, String> {
+        let mut defaults = match preselect {
+            Value::Object(values) => values,
+            _ => Default::default(),
+        };
+        for (col, raw) in position {
+            let (name, value) = self.board_default(col, &raw)?;
+            defaults.insert(name, value);
+        }
+        self.insert(&Value::Object(defaults), vec![])
+    }
+}
+
+const MIN_CARD_HEIGHT: f32 = 36.;
 
 type Patch = Vec<(usize, usize, Value)>;
 
@@ -141,21 +162,23 @@ impl Board {
             if kind["type"] == "reference" && !cells[group].dirty && !cells[group].display.is_empty() && lane.title == raw.to_string() {
                 lane.title = cells[group].display.clone();
             }
-            let mut link = None;
             let mut lines = Vec::new();
-            for col in 0..cells.len() {
-                if !model.attr(row, col, "row_link").is_null() {
-                    link = Some(col);
-                }
+            let mut editable = false;
+            for (col, cell) in cells.iter().enumerate() {
                 let visible = model.attr(row, col, "visible").as_bool().unwrap_or(col != group && Some(col) != order);
                 if visible && model.attr(row, col, "control") != "buttons" {
-                    lines.push(col);
+                    // Empty fields still belong to the record form, even when no line is drawn.
+                    editable |= cell.editable && model.control(row, col) != "iframe";
+                    if !cell.card_text().trim().is_empty() {
+                        lines.push(col);
+                    }
                 }
             }
             let rank = order.and_then(|col| model.value(row, col).as_f64());
-            let tools = model.can_delete(row) || model.is_new(row) || !model.row_actions[row].is_empty();
-            lane.height += (16. + 32. * lines.len() as f32 + if tools { 40. } else { 0. }).max(58.) + 8.;
-            lane.cards.push(Card { row, rank, lines, link, tools });
+            let actions = !model.row_actions[row].is_empty();
+            let tools = model.can_delete(row) || model.is_new(row) || actions;
+            lane.height += (16. + 32. * lines.len() as f32).max(MIN_CARD_HEIGHT) + 8. + if actions { 40. } else { 0. };
+            lane.cards.push(Card { row, rank, lines, editable, tools });
         }
         if order.is_some() {
             for lane in &mut lanes {
@@ -212,7 +235,7 @@ impl Board {
         let Some(cells) = model.rows.get(row).filter(|_| !model.deleted(row)) else {
             return Ok(vec![]);
         };
-        if model.attrs["soft_disabled"] == true || gap > lane.cards.len() {
+        if model.board_row_disabled(row) || gap > lane.cards.len() {
             return Ok(vec![]);
         }
         let mut patch = Vec::new();
@@ -302,7 +325,7 @@ pub(super) mod tests {
         let cards = &board.lanes[0].cards;
         assert_eq!(cards.iter().map(|c| c.row).collect::<Vec<_>>(), [2, 0]);
         assert_eq!(cards[0].lines, [2]);
-        assert_eq!(cards[0].link, Some(2));
+        assert_eq!(model.row_link(cards[0].row).unwrap()["ref"]["name"], "deal_form");
         assert!(board.lanes[2].cards.is_empty());
         let defaults = board.create_defaults(&board.lanes[0]).unwrap();
         let link = board.create_link(&model, &defaults).unwrap();

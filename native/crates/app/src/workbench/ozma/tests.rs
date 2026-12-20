@@ -814,9 +814,21 @@ fn timeline_sends_one_comment_and_keeps_rejected_drafts_out_of_later_sends(cx: &
     assert_eq!(retry.try_recv().unwrap().unwrap().unwrap()["operations"].as_array().unwrap().len(), 2);
 }
 
+fn drag_board_card(cx: &mut gpui::VisualTestContext, source: &'static str, target: &'static str) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let from = cx.debug_bounds(source).unwrap().center();
+    let to = cx.debug_bounds(target).unwrap().center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(15.), px(5.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn board_drag_commits_the_source_record_with_the_new_lane_and_rank(cx: &mut gpui::TestAppContext) {
-    use gpui::{Modifiers, MouseButton, point, px};
     let (wb, cx) = fixture(cx);
     let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
     invoke(cx, json!({"session":"board","open":true,"title":"Deals"}));
@@ -830,15 +842,7 @@ fn board_drag_commits_the_source_record_with_the_new_lane_and_rank(cx: &mut gpui
         panic!()
     };
     cx.run_until_parked();
-    let from = cx.debug_bounds("ozma-board-card-0").unwrap().center();
-    let to = cx.debug_bounds("ozma-board-column-2").unwrap().center();
-    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(from + point(px(15.), px(5.)), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
-    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
+    drag_board_card(cx, "ozma-board-card-0", "ozma-board-column-2");
     assert!(save.try_recv().unwrap().is_none());
     click(cx, "ozma-save");
     let op = save.try_recv().unwrap().unwrap().unwrap();

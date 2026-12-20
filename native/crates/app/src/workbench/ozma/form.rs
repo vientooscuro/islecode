@@ -119,6 +119,7 @@ impl Workbench {
                     && section.right.is_empty()
                     && matches!(model.control(row, section.fields[0].col), "user_view" | "iframe");
                 let embedded = scope != 0 && editorial && section.title.is_none();
+                let fill = p.section_fill(section, view.design, self.theme.kind.is_high_contrast());
                 let mut section_view = div()
                     .w_full()
                     .when(editorial && !standalone && !embedded, |d| {
@@ -131,11 +132,11 @@ impl Workbench {
                     })
                     .flex()
                     .flex_col()
-                    .min_w_0()
-                    .when_some(section.color.as_deref().and_then(crate::theme::parse_hex), |el, c| el.bg(c).rounded(px(8.)));
+                    .min_w_0();
                 if let Some(title) = &section.title {
                     let mut heading = div()
                         .id(model.ui_id(format!("ozma-section-{row}-{block_index}-{sec}")))
+                        .debug_selector(move || format!("ozma-section-{row}-{block_index}-{sec}"))
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -146,8 +147,8 @@ impl Workbench {
                                 .border_b_1()
                                 .border_color(p.border)
                                 .text_size(px(12.))
-                                .when(view.design.native(), |d| d.bg(p.header))
                         })
+                        .when_some(fill, |el, color| el.bg(color))
                         .font_weight(FontWeight::BOLD);
                     if section.collapsible {
                         heading = heading
@@ -171,6 +172,8 @@ impl Workbench {
                             }));
                     }
                     section_view = section_view.child(heading.child(if editorial && !view.design.native() { title.to_uppercase() } else { title.clone() }));
+                } else if let Some(stripe) = fill {
+                    section_view = section_view.relative().child(div().absolute().left_0().top_0().w_full().h(px(3.)).bg(stripe));
                 }
                 if !collapsed {
                     let split = !section.right.is_empty() && wide;

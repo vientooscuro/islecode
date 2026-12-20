@@ -115,7 +115,7 @@ impl Grid {
 
 impl Model {
     pub(super) fn table_media_height(&self, row: usize, col: usize) -> f32 {
-        self.attr(row, col, "control_height").as_f64().unwrap_or(36.).clamp(26., 48.) as f32
+        self.control_height(row, col).unwrap_or(36.).min(48.)
     }
 }
 
@@ -219,8 +219,7 @@ impl Workbench {
                 return base.into_any_element();
             }
             let cell = &model.rows[row][col];
-            let (background, fg) = super::variant(model.attr(row, col, "cell_variant"));
-            let background = background.or_else(|| model.attr(row, col, "cell_color").as_str().and_then(crate::theme::parse_hex));
+            let (background, fg) = self.ozma_cell_colors(model, row, col, &p);
             return base
                 .when_some(background, |el, color| el.bg(color))
                 .when_some(fg, |el, color| el.text_color(color))
@@ -270,12 +269,12 @@ impl Workbench {
         let mut height = view.design.row_height(row.is_none(), view.compact);
         if let Some(r) = row {
             let attr = |key: &str| model.row_attrs[r].get(key).unwrap_or(&model.attrs[key]);
-            if !selected {
+            if !selected && !self.theme.kind.is_high_contrast() {
                 if let Some(color) = super::variant(attr("row_variant"))
                     .0
-                    .or_else(|| attr("row_color").as_str().and_then(crate::theme::parse_hex))
+                    .or_else(|| attr("row_color").as_str().and_then(crate::workbench::editor_view::parse_css_color))
                 {
-                    bg = color;
+                    bg = if view.design.native() { p.status_fill(color) } else { color };
                 }
             }
             if let Some(h) = attr("row_height").as_f64() {

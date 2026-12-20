@@ -143,6 +143,10 @@ impl Workbench {
     }
 
     pub(super) fn ozma_insert_at(&mut self, scope: usize, prefill: Vec<(usize, Value)>, cx: &mut Context<Self>) {
+        self.ozma_insert_row(scope, cx, |model, defaults| model.insert(&defaults, prefill));
+    }
+
+    pub(super) fn ozma_insert_row(&mut self, scope: usize, cx: &mut Context<Self>, insert: impl FnOnce(&mut Model, Value) -> Result<usize, String>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
@@ -155,7 +159,7 @@ impl Workbench {
             model.blank = false;
             Ok(0)
         } else {
-            model.insert(&defaults, prefill)
+            insert(model, defaults)
         };
         match result {
             Ok(row) => {

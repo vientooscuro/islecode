@@ -5,10 +5,18 @@ use super::{
     model::{Model, label},
     variant,
 };
-use crate::theme::{color_mix, parse_hex};
+use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
 use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use serde_json::Value;
+
+impl Model {
+    // FormControl.vue::customHeight accepts numbers encoded as strings.
+    pub(super) fn control_height(&self, row: usize, col: usize) -> Option<f32> {
+        let height = self.attr(row, col, "control_height");
+        height.as_f64().or_else(|| height.as_str()?.trim().parse().ok()).filter(|h| h.is_finite()).map(|h| h.clamp(26., 600.) as f32)
+    }
+}
 
 fn markdown_link(wb: &mut Workbench, href: &str, window: &mut Window, cx: &mut Context<Workbench>) {
     wb.ozma_link(Value::from(href), None, window, cx);
@@ -103,7 +111,7 @@ impl Workbench {
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         let selector = id.clone();
-        let height = attr("control_height").as_f64().map(|h| h.clamp(26., 600.) as f32);
+        let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
         let mut content = div()
             .id(id.clone())
@@ -201,11 +209,9 @@ impl Workbench {
                 .hover(|el| el.underline())
                 .on_click(cx.listener(move |wb, _: &ClickEvent, w, cx| wb.ozma_cell_link(scope, row, col, w, cx)));
         }
-        let (bg, fg) = variant(attr("cell_variant"));
         if form {
-            content = content
-                .when_some(bg.or_else(|| attr("cell_color").as_str().and_then(parse_hex)), |el, c| el.bg(c))
-                .when_some(fg, |el, c| el.text_color(c));
+            let (bg, fg) = self.ozma_cell_colors(model, row, col, &p);
+            content = content.when_some(bg, |el, c| el.bg(c)).when_some(fg, |el, c| el.text_color(c));
         }
         if let Some(icon) = attr("icon").as_str().filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
             content = content.child(self.icon(icon, 16., 14., p.muted));
