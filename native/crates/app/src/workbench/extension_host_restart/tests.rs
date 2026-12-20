@@ -158,9 +158,9 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
     let dir = std::env::temp_dir().join(format!("rscode-restart-providers-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
-    workbench.update(cx, |workbench, cx| {
+    workbench.update_in(cx, |workbench, window, cx| {
         workbench.language_features.register("$registerHoverProvider", vec![json!(1), json!("*")]);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(window, cx);
     });
     workbench.read_with(cx, |workbench, _| {
         assert!(workbench.language_features.registration(1).is_none(), "the host's provider goes");
@@ -208,6 +208,90 @@ fn a_debug_session_vetoes_the_restart_until_confirmed(cx: &mut TestAppContext) {
     restart(cx);
     answer(0, ("Erweiterungen neu starten?", Some("Eine Debugsitzung läuft noch.")), cx);
     assert!(stopped());
+    // mainThreadDebugService.ts `dispose`: the adapters went with the host.
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.debug.sessions.is_empty(), "the session ends with its host");
+        let messages: Vec<_> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+        assert_eq!(messages, ["Debug adapter process has terminated unexpectedly (Extension host shut down)"]);
+    });
+}
+
+/// A window whose calls to the host arrive at the returned receiver; its host restarts without a process.
+fn recorded_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Receiver<crate::host_sync::HostMessage>) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-restart-{name}-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
+    (workbench, cx, receiver)
+}
+
+/// A call of the extension host to one of the workbench's MainThread* proxies.
+fn host_calls(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, proxy: &'static str, method: &str, args: serde_json::Value) {
+    let request = exthost::session::ForwardedRequest { req: 1, proxy, method: method.into(), args: args.as_array().unwrap().clone() };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
+    cx.run_until_parked();
+}
+
+/// mainThreadDebugService.ts `dispose` (rscode#1280): the new host numbers its configuration providers from 0 again, so
+/// a provider left from the old one sent `$resolveDebugConfiguration` to a provider without that method.
+#[gpui::test]
+fn a_restarted_host_resolves_only_with_its_own_debug_providers(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = recorded_host_window(cx, "debug-providers");
+    // extHostDebugService.ts: type, trigger kind, hasProvide, hasResolve, hasResolve2, handle. One provider of CodeLLDB
+    // resolves, the other only provides the dynamic configurations.
+    let register = |resolving: i64, providing: i64, cx: &mut gpui::VisualTestContext| {
+        host_calls(&workbench, cx, "MainThreadDebugService", "$registerDebugConfigurationProvider", json!(["lldb", 1, true, true, true, resolving]));
+        host_calls(&workbench, cx, "MainThreadDebugService", "$registerDebugConfigurationProvider", json!(["lldb", 2, true, false, false, providing]));
+    };
+    register(0, 1, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    register(1, 0, cx);
+    host_calls(&workbench, cx, "MainThreadDebugService", "$startDebugging", json!([null, { "type": "lldb", "request": "launch", "name": "Launch" }, {}]));
+    let mut asked = Vec::new();
+    loop {
+        let messages: Vec<_> = receiver.try_iter().collect();
+        if messages.is_empty() {
+            break;
+        }
+        for message in messages {
+            let resolves = message.method == "$resolveDebugConfiguration";
+            if resolves {
+                asked.push(message.args[0].clone());
+            }
+            if let Some(reply) = message.reply {
+                let _ = reply.send(Ok(if resolves { message.args[2].clone() } else { serde_json::Value::Null }));
+            }
+        }
+        cx.run_until_parked();
+    }
+    assert_eq!(asked, [json!(1)], "the handles asked to resolve");
+}
+
+/// The `dispose` of mainThreadDebugService.ts, mainThreadTask.ts and mainThreadTesting.ts.
+#[gpui::test]
+fn a_host_stop_takes_its_debug_types_task_providers_and_test_controllers(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = recorded_host_window(cx, "registrations");
+    host_calls(&workbench, cx, "MainThreadDebugService", "$registerDebugTypes", json!([["lldb"]]));
+    host_calls(&workbench, cx, "MainThreadTask", "$registerTaskProvider", json!([0, "swift"]));
+    host_calls(&workbench, cx, "MainThreadTesting", "$registerTestController", json!(["swift", "Swift", 0]));
+    host_calls(&workbench, cx, "MainThreadTesting", "$subscribeToDiffs", json!([]));
+    host_calls(&workbench, cx, "MainThreadTesting", "$publishTestRunProfile", json!([{ "controllerId": "swift", "profileId": 1, "label": "Run", "group": 2, "isDefault": true }]));
+    host_calls(&workbench, cx, "MainThreadTesting", "$publishDiff", json!(["swift", [{ "op": 0, "item": { "expand": 0, "item": { "extId": "swift", "label": "Swift" } } }]]));
+    let registered = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let testing = &workbench.testing;
+            [workbench.debug.adapter_types.len(), workbench.tasks.providers.len(), testing.controllers.len(), testing.profiles.len(), testing.collection.roots.len()]
+        })
+    };
+    assert_eq!(registered(cx), [1; 5]);
+    _ = receiver.try_iter().count();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(registered(cx), [0; 5], "debug types, task providers, test controllers, run profiles, test roots");
+    assert!(receiver.try_iter().all(|message| message.method != "$acceptDiff"), "the stopped host no longer observes the tests");
 }
 
 /// The peer of the host the window starts next without being asked to, as `restart_silent_host` answers an asked one.

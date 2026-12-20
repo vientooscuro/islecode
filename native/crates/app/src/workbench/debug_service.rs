@@ -327,6 +327,18 @@ impl Workbench {
         Outcome::done()
     }
 
+    /// mainThreadDebugService.ts `dispose`: the host's configuration providers and debug types go, as the next host
+    /// numbers its providers from 0 again, and its adapters fail. The visualizers stay: `_toDispose` does not hold them.
+    pub(super) fn dispose_host_debug_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug.providers.clear();
+        self.debug.adapter_types.clear();
+        let adapters: Vec<u32> = self.debug.sessions.iter().map(|session| session.handle).collect();
+        for handle in adapters {
+            self.adapter_exited(handle, Some("Extension host shut down".into()), window, cx);
+        }
+        self.debug.known_sessions.clear();
+    }
+
     /// `$registerBreakpoints`: source breakpoints by resource, function and data breakpoints.
     fn register_host_breakpoints(&mut self, dtos: &[Value], cx: &mut Context<Self>) {
         let mut change = BreakpointsChange::default();
