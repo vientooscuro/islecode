@@ -148,8 +148,14 @@ function runtimeSpec(doc, holder, spec, previous) {
 	return { item: out, edits };
 }
 
+function canHaveRuntime(entry) {
+	return ['view', 'controller', 'object'].includes(entry.kind) ||
+		['barButtonItem', 'tabBarItem', 'navigationItem'].includes(entry.tag);
+}
+
 function addRuntime(doc, id, spec) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
+	if (!canHaveRuntime(entry)) throw new Error('This object cannot have runtime attributes.');
 	const holder = xml.child(entry.el, 'userDefinedRuntimeAttributes');
 	const { item, edits } = runtimeSpec(doc, holder, spec);
 	if (holder) {
@@ -196,4 +202,4 @@ function setInitial(doc, id, initial = true) {
 	return xml.removeAttr(doc.xml, doc.root, 'initialViewController');
 }
 
-module.exports = { RUNTIME_AXES, setFrame, setConstraint, removeConstraint, removeConnection, addRuntime, setRuntime, removeRuntime, setInitial, removeFromContainer, need, finite };
+module.exports = { RUNTIME_AXES, canHaveRuntime, setFrame, setConstraint, removeConstraint, removeConnection, addRuntime, setRuntime, removeRuntime, setInitial, removeFromContainer, need, finite };

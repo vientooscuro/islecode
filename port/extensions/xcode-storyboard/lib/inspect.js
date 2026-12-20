@@ -4,7 +4,7 @@ const { attr, child } = require('./xml');
 const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf, readColor } = require('./props');
 const { actionEvents, connectionFields, popoverAnchor } = require('./connection-fields');
-const { RUNTIME_AXES } = require('./edit');
+const { RUNTIME_AXES, canHaveRuntime } = require('./edit');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
 const { kindsFor, VIEW_KINDS, GESTURE_KINDS, tableModes } = require('./structure');
@@ -129,7 +129,7 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 	out.variations = variationsOf(el).map(v => v.key);
 	out.variationKeys = variationKeys(doc);
 	out.variationFields = variationFields(doc, entry);
-	out.canHaveRuntime = entry.kind === 'view' || entry.kind === 'controller' || entry.kind === 'object';
+	out.canHaveRuntime = canHaveRuntime(entry);
 	return out;
 }
 

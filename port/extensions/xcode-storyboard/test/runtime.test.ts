@@ -69,3 +69,18 @@ test('a runtime color edit preserves Display P3, numeric precision and unrelated
 	const updated = applyEdits(text, edit.setRuntime(openDocument(text), 'example', 0, spec));
 	expect(updated).toBe(text.replace('keyPath="fill"', 'keyPath="fillColor"').replace('alpha="1"', 'alpha="0.5"'));
 });
+
+test('navigation and bar item custom classes expose and retain runtime attributes', () => {
+	for (const name of ['navigationItem', 'barButtonItem', 'tabBarItem']) {
+		const file = `<document targetRuntime="iOS.CocoaTouch"><objects><${name} id="item" title="Account" customClass="AccountItem"/></objects></document>`;
+		const doc = openDocument(file);
+		expect(inspect(doc, 'item')!.canHaveRuntime).toBe(true);
+		const spec = { type: 'string', keyPath: 'nickname', value: 'First' };
+		const added = applyEdits(file, edit.addRuntime(doc, 'item', spec));
+		const next = applyEdits(added, edit.setRuntime(openDocument(added), 'item', 0, { ...spec, value: 'Second' }));
+		expect(inspect(openDocument(next), 'item')!.runtime).toEqual([{ ...spec, index: 0, value: 'Second' }]);
+		expect(next).toContain('title="Account" customClass="AccountItem"');
+	}
+	const guide = '<document targetRuntime="iOS.CocoaTouch"><objects><viewLayoutGuide key="safeArea" id="safe"/></objects></document>';
+	expect(() => edit.addRuntime(openDocument(guide), 'safe', specs[1])).toThrow(/runtime/i);
+});
