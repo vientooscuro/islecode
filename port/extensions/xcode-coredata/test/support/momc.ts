@@ -1,6 +1,6 @@
 // Core Data's own reading of a model: momc compiles it, a small Swift program loads the .mom and prints it.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export const haveXcode = process.platform === 'darwin' && spawnSync('xcrun', ['--find', 'momc']).status === 0;
@@ -45,4 +45,17 @@ export function writeModel(dir: string, name: string, files: Record<string, stri
 		writeFileSync(full, text);
 	}
 	return folder;
+}
+
+/** What `momc --action generate` writes for a model whose entities are all Class Definition: file name to text. */
+export function momcGenerate(modelPath: string): Record<string, string> {
+	mkdirSync(root, { recursive: true });
+	const out = mkdtempSync(join(root, 'gen-'));
+	try {
+		const result = spawnSync('xcrun', ['momc', '--action', 'generate', modelPath, out], { encoding: 'utf8' });
+		if (result.status !== 0) throw new Error(`momc generate failed: ${result.stdout}${result.stderr}`);
+		return Object.fromEntries(readdirSync(out).map(file => [file, readFileSync(join(out, file), 'utf8')]));
+	} finally {
+		rmSync(out, { recursive: true, force: true });
+	}
 }
