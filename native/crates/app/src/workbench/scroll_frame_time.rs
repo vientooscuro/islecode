@@ -22,12 +22,17 @@ use crate::theme::load_theme;
 const FRAMES: usize = 600;
 const FRAME_BUDGET_MS: f64 = 8.;
 
-fn check_scroll_frame_times(label: &str, times: &mut [f64]) {
+fn report_frame_times(label: &str, times: &mut [f64]) -> bool {
     times.sort_by(f64::total_cmp);
     let count = times.len();
     let (median, p95, p99, max) = (times[count / 2], times[count * 95 / 100], times[count * 99 / 100], times[count - 1]);
     eprintln!("{label}: median {median:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, max {max:.2} ms");
-    assert!(median < FRAME_BUDGET_MS && p95 < FRAME_BUDGET_MS && p99 < FRAME_BUDGET_MS, "{label}: median {median:.2} ms, p95 {p95:.2} ms, p99 {p99:.2} ms, the gate is {FRAME_BUDGET_MS} ms");
+    median < FRAME_BUDGET_MS && p95 < FRAME_BUDGET_MS && p99 < FRAME_BUDGET_MS
+}
+
+fn check_scroll_frame_times(label: &str, times: &mut [f64]) {
+    let count = times.len();
+    assert!(report_frame_times(label, times), "{label}: median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, the gate is {FRAME_BUDGET_MS} ms", times[count / 2], times[count * 95 / 100], times[count * 99 / 100]);
 }
 
 #[test]
@@ -483,4 +488,96 @@ fn git_log_scroll_frame_time() {
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.git_log_center()).unwrap();
     fixture.measure("Git log of 100,000 commits", position, 10_000., Workbench::git_log_scrolled);
+}
+
+
+/// Measure painting after a SourceKit response, independently of provider and build-server latency.
+fn swift_editor(styled: bool) {
+    use crate::semantic_tokens::{SemanticToken, TokenStyle};
+
+    let mut fixture = fixture(if styled { "swift-styled" } else { "swift-plain" }, "{}");
+    let file = fixture.dir.join("folder/Large.swift");
+    let text: String = (0..20_000).map(|line| format!("let sample{line:05} = RGBColor(red: {line}, green: 128, blue: 32)\\n")).collect();
+    std::fs::write(&file, text).unwrap();
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    if styled {
+        fixture.window.update(&mut fixture.cx, |workbench, _, cx| {
+            let editor = workbench.editors.active_mut().unwrap();
+            let tokens = (0..20_000).flat_map(|line| [(4, 15, "#9CDCFE"), (18, 26, "#4EC9B0")].map(move |(start, end, color)| {
+                SemanticToken { line, start, end, style: TokenStyle { foreground: Some(color.into()), ..Default::default() } }
+            })).collect();
+            editor.text_model_mut().semantic_tokens.set(tokens, true);
+            workbench.install_scroll_fixture_hints((1..=20_000).map(|line| json!({
+                "position": {"lineNumber": line, "column": 16}, "label": ": RGBColor", "kind": 1
+            })));
+            assert_eq!(workbench.semantic_token_styles(workbench.editors.active().unwrap(), 1000, 4).len(), 2);
+            assert_eq!(workbench.inlay_hints_for_line(1000).len(), 1);
+            cx.notify();
+        }).unwrap();
+    }
+    let label = if styled { "Swift, 40000 semantic tokens and 20000 inlay hints" } else { "Swift, no semantic overlays" };
+    fixture.measure(label, point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
+#[test]
+#[ignore]
+fn swift_plain_scroll_frame_time() {
+    swift_editor(false);
+}
+
+#[test]
+#[ignore]
+fn swift_styled_scroll_frame_time() {
+    swift_editor(true);
+}
+
+/// Scroll the same Locals tree and redraw it after each new frame's decoded DAP reply.
+#[test]
+#[ignore]
+fn swift_variables_scroll_frame_time() {
+    use super::debug_service::DebugFocus;
+    use super::debug_view::VARIABLES_VIEW;
+    use crate::debug::session::{Session, Variable};
+
+    let mut fixture = fixture("swift-variables", r#"{ "rscode.design": "islands" }"#);
+    let children = |step: usize| (0..2000).map(|i| Variable {
+        name: format!("entry{i:04}"), value: (i + step).to_string(), type_name: Some("Swift.Int".into()), ..Default::default()
+    }).collect::<Vec<_>>();
+    fixture.window.update(&mut fixture.cx, |workbench, _, cx| {
+        let mut session = Session::new("sim".into(), 1, json!({"name":"Fixture","type":"lldb-dap","request":"attach"}), json!({"type":"rscode-xcode"}), None, json!({}));
+        session.initialized = true;
+        workbench.debug.sessions.push(session);
+        workbench.debug.focus = DebugFocus { session: Some("sim".into()), thread: Some(1), frame: Some(9) };
+        workbench.debug.scopes = vec![Variable { name: "Locals".into(), variables_reference: 4, ..Variable::default() }];
+        workbench.debug.children.insert(("sim".into(), 4), children(0));
+        workbench.debug_view.expanded.insert("scope/Locals".into());
+        workbench.show_debug_view(cx);
+        cx.notify();
+    }).unwrap();
+    fixture.cx.run_until_parked();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle(VARIABLES_VIEW).bounds().center()).unwrap();
+    let mut redraw = Vec::with_capacity(FRAMES);
+    let mut scroll = Vec::with_capacity(FRAMES);
+    for step in 1..=FRAMES {
+        let variables = children(step);
+        let start = Instant::now();
+        fixture.window.update(&mut fixture.cx, |workbench, _, cx| {
+            workbench.debug.children.insert(("sim".into(), 4), variables);
+            cx.notify();
+        }).unwrap();
+        fixture.frame(None);
+        redraw.push(start.elapsed().as_secs_f64() * 1000.);
+        scroll.push(fixture.frame(Some(position)));
+    }
+    let moved = fixture.window.update(&mut fixture.cx, |workbench, _, _| {
+        assert_eq!(workbench.debug.children[&("sim".into(), 4)][1999].value, (FRAMES + 1999).to_string());
+        f32::from(-workbench.scrollable_handle(VARIABLES_VIEW).offset().y)
+    }).unwrap();
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+    assert!(moved > 5000., "Variables scrolled {moved}");
+    let scroll_ok = report_frame_times(&format!("Variables, 2000 rows, scrolled {moved}"), &mut scroll);
+    let redraw_ok = report_frame_times("Variables, 2000 rows replaced after stepping", &mut redraw);
+    assert!(scroll_ok && redraw_ok, "the gate is {FRAME_BUDGET_MS} ms");
 }

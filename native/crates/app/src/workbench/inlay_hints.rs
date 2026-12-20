@@ -333,6 +333,14 @@ impl Workbench {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn install_scroll_fixture_hints(&mut self, hints: impl Iterator<Item = Value>) {
+        let editor = self.editors.active().unwrap();
+        let items = hints.map(|hint| hint_item(&editor.document(), &self.languages, &self.theme, 1, hint)).collect();
+        self.inlay_hints.model_id = Some(editor.model_id);
+        self.render_inlay_hints(items);
+    }
+
     /// `_updateHintsDecorators` over the whole model: one injected text per hint, its width the label's (cut at
     /// `maximumLength` per line, or at the length it had before the cursor right after an edit) plus padding.
     fn render_inlay_hints(&mut self, items: Vec<HintItem>) {
