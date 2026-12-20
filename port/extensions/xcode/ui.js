@@ -544,7 +544,7 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 		if (!destination || !allowGeneric && selection.isGeneric(destination) || !current()) return;
 		const latest = choose();
 		if (latest.scheme !== chosen.scheme || latest.configuration !== chosen.configuration || latest.destination) return;
-		if (!acceptChoice({ scheme: chosen.scheme, destination })) return;
+		if (!acceptChoice({ scheme: chosen.scheme, configuration: chosen.configuration, destination })) return;
 		if (selection.isMac(destination)) {
 			await saveChoices(env, { scheme: chosen.scheme });
 			const afterSave = choose();
@@ -556,12 +556,15 @@ async function resolveSelection(env, { ask, overrides, signal, allowGeneric = fa
 					const now = choose();
 					return current() && now.scheme === chosen.scheme && now.configuration === chosen.configuration && !now.destination;
 				};
+				// A single scheme is implicit in -list. Commit it only after
+				// the user confirms a destination, never on cancellation.
+				if (!rawSelection(env).scheme && (!await applyChoice(env, require('./commands').applyScheme, chosen.scheme, valid) || !valid())) return;
 				if (!await applyChoice(env, require('./commands').applyDestination, destination, valid) || !current()) return;
 				const now = choose();
 				if (now.scheme !== chosen.scheme || now.configuration !== chosen.configuration
 					|| now.destination && !selection.sameDestination(now.destination, destination)) return;
 			}
-			await rememberDevice(env, undefined, destination, picked.icon);
+			await rememberDevice(env, share ? chosen.scheme : undefined, destination, picked.icon);
 		}
 		if (!current()) return;
 		const result = choose();
