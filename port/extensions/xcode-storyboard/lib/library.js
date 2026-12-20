@@ -127,6 +127,7 @@ function extendedView(kind, id, frame, nextId, options) {
 			break;
 		case 'mapView':
 			attrs.push(['mapType', 'standard']);
+			if (options.platform === 'tvos') attrs.push(['rotateEnabled', 'NO'], ['pitchEnabled', 'NO']);
 			break;
 		case 'control':
 		case 'colorWell':
@@ -154,6 +155,7 @@ function make(kind, id, at, nextId, options = {}) {
 	}
 	if (!Object.hasOwn(TEMPLATES, kind)) return extendedView(kind, id, frameOf(kind, at), nextId, options);
 	const spec = TEMPLATES[kind](id);
+	if (kind === 'textView' && options.platform === 'tvos') spec.attrs.unshift(['editable', 'NO']);
 	const frame = spec.kids.find(kid => kid.name === 'rect');
 	frame.attrs = [['key', 'frame'], ...rectAttrs(frameOf(kind, at))];
 	return spec;

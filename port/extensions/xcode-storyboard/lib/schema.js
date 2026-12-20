@@ -338,6 +338,11 @@ const SPRITE_FIELDS = [
 
 const CLASSES = {
 	view: { label: 'View', uikit: 'UIView', identity: IDENTITY_VIEW, sections: VIEW },
+	window: classInfo('Window', 'UIWindow', [
+		bool('visibleAtLaunch', 'Visible at Launch', { def: false, omitDefault: true }),
+		bool('resizesToFullScreen', 'Full Screen at Launch', { def: true, omitDefault: true }),
+	]),
+	customObject: { label: 'Custom Object', uikit: 'NSObject', identity: IDENTITY_VIEW.slice(0, 4), sections: [] },
 	label: { label: 'Label', uikit: 'UILabel', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Label', fields: [
 			str('text', 'Text'),
@@ -710,8 +715,8 @@ const CLASSES = {
 		choice('mapType', 'Map Type', E('standard', 'satellite', 'hybrid', 'satelliteFlyover', 'hybridFlyover', 'mutedStandard')),
 		bool('zoomEnabled', 'Zoom', { def: true }),
 		bool('scrollEnabled', 'Scrolling'),
-		bool('rotateEnabled', 'Rotation', { def: true }),
-		bool('pitchEnabled', 'Pitch', { def: true }),
+		bool('rotateEnabled', 'Rotation', { def: true, iosOnly: true }),
+		bool('pitchEnabled', 'Pitch', { def: true, iosOnly: true }),
 		bool('showsCompass', 'Compass', { def: true }),
 		bool('showsScale', 'Scale'),
 		bool('showsBuildings', 'Buildings', { def: true }),

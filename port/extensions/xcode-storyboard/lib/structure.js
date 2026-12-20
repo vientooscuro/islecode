@@ -9,6 +9,7 @@ const { pinGuides } = require('./layout-guides');
 const { gestureKinds } = require('./gestures');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
+const { editableXib, rootSpec, checkRootDeletion } = require('./xib');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { collectionContent, isCollectionContent } = require('./collection-cell');
@@ -23,7 +24,7 @@ const EDGES = ['top', 'bottom', 'leading', 'trailing', 'left', 'right'];
 const SIZE_ATTRS = ['width', 'height'];
 const ALIGN_ATTRS = ['top', 'bottom', 'leading', 'trailing', 'left', 'right', 'centerX', 'centerY', 'firstBaseline', 'baseline'];
 
-const HOSTS = new Set(['view', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionReusableView']);
+const HOSTS = new Set(['view', 'window', 'stackView', 'scrollView', 'tableViewCellContentView', 'collectionReusableView']);
 const CONTENT_HOSTS = new Set(['tableViewCell', 'visualEffectView']);
 const LAUNCH_KINDS = new Set(['view', 'label', 'imageView', 'stackView', 'visualEffectView', 'progressView', 'activityIndicatorView']);
 // ibtool accepts some iOS views in Apple TV files even though their classes are absent from the tvOS SDK.
@@ -93,6 +94,27 @@ function repeated(entry) {
 		if (['tableViewCell', 'collectionViewCell', 'collectionReusableView'].includes(current.tag)) return true;
 	}
 	return false;
+}
+
+/** Top-level XIB objects are independent of the selection and of File's Owner. */
+function topLevelKinds(doc) {
+	if (!editableXib(doc)) return [];
+	if (doc.launchScreen) return doc.topLevel.every(entry => entry.kind === 'placeholder') ? ['view'] : [];
+	const kinds = ['view', 'window', 'customObject', ...sceneKinds(doc).filter(kind => kind !== 'viewControllerPlaceholder'),
+		'tableViewCell', 'collectionViewCell', 'collectionReusableView'];
+	if (doc.platform !== 'tvos') kinds.push('refreshControl');
+	for (const kind of VIEW_KINDS) {
+		if (kind !== 'view' && kind !== 'containerView' && !(doc.platform === 'tvos' && IOS_ONLY_VIEWS.has(kind))) kinds.push(kind);
+	}
+	return kinds;
+}
+
+function addTopLevel(doc, kind) {
+	if (!topLevelKinds(doc).includes(kind)) throw new Error('This object cannot be added at the top level of this XIB.');
+	const nextId = idFactory(doc);
+	const id = nextId();
+	const spec = rootSpec(doc, kind, id, nextId);
+	return { edits: insertIn(doc, doc.root, 'objects', spec, undefined, ['resources']), id };
 }
 
 /** Exact targets for both the palette and host-side validation. A layout object is never a drop target. */
@@ -211,7 +233,7 @@ function addObject(doc, parentId, kind, at = {}) {
 	}
 	const parent = containerOf(doc, parentId);
 	const position = { x: finite(at.x ?? 20, 'X'), y: finite(at.y ?? 20, 'Y') };
-	const options = { prototypes: doc.kind === 'storyboard' };
+	const options = { platform: doc.platform, prototypes: doc.kind === 'storyboard' };
 	const edits = [];
 	if (kind === 'containerView') {
 		const [width, height] = SIZES.containerView;
@@ -220,7 +242,6 @@ function addObject(doc, parentId, kind, at = {}) {
 		edits.push(...embedded.edits);
 	}
 	const spec = make(kind, id, position, nextId, options);
-	if (kind === 'textView' && doc.platform === 'tvos') spec.attrs.unshift(['editable', 'NO']);
 	if (parent.tag === 'stackView') spec.attrs = spec.attrs.filter(([name]) => name !== 'fixedFrame');
 	return { edits: [...edits, ...insertSubview(doc, parent, spec)], id };
 }
@@ -321,18 +342,24 @@ function deleteObject(doc, id) {
 	if (entry.tag === 'tableViewCellContentView') throw new Error('A table cell needs its content view.');
 	if (isCollectionContent(entry)) throw new Error('A collection cell needs its content view.');
 	const keyCommand = isKeyCommand(doc, entry);
-	const target = entry.kind === 'controller' ? need(entry.scene, 'This controller has no scene.').el : entry.el;
-	if (!keyCommand && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
+	const xibRoot = doc.kind === 'xib' && !entry.parent && doc.topLevel.includes(entry);
+	const scene = !xibRoot && entry.kind === 'controller';
+	const target = scene ? need(entry.scene, 'This controller has no scene.').el : entry.el;
+	if (!keyCommand && !(xibRoot && entry.tag === 'customObject') && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
 		throw new Error('This object cannot be deleted here.');
 	}
 	const gone = idsUnder(target);
+	if (xibRoot) {
+		if (ambiguousIds(doc).has(id)) throw new Error('This XIB identifier is ambiguous.');
+		checkRootDeletion(doc, entry, gone);
+	}
 	const edits = removeReferences(doc, externalConstraints(doc, target, gone), { gone, target });
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
 	if (keyCommand || (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped)) edits.push(...removeMany(doc, [target]));
-	else edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
-	if (entry.kind === 'controller' && doc.initialViewController === id) {
+	else edits.push(...xml.removeElement(doc.xml, target, { withComment: scene }));
+	if (scene && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
 	}
 	return edits;
@@ -749,4 +776,4 @@ function addConstraint(doc, spec) {
 	return { edits, id };
 }
 
-module.exports = { addObject, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS, sceneKinds };
+module.exports = { addObject, addTopLevel, topLevelKinds, deleteObject, removeConstraint, duplicate, reorder, embed, embedInNavigation, moveTo, addConstraint, addScene, kindsFor, tableModes, changeTableMode, KINDS, VIEW_KINDS, GESTURE_KINDS, SCENE_KINDS, sceneKinds };

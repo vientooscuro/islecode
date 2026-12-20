@@ -58,7 +58,7 @@ const mask = () => ({ name: 'autoresizingMask', attrs: [['key', 'autoresizingMas
 function rootView(doc, kind, controller, nextId, size) {
 	const list = kind === 'tableViewController' || kind === 'collectionViewController';
 	const name = kind === 'viewController' ? 'view' : kind.replace('Controller', '');
-	const parts = list ? listParts(name, nextId, size.width, true) : { attrs: [['contentMode', 'scaleToFill']], kids: [] };
+	const parts = list ? listParts(name, nextId, size.width, doc.kind === 'storyboard') : { attrs: [['contentMode', 'scaleToFill']], kids: [] };
 	const attrs = [['key', 'view'], ...parts.attrs, ['id', nextId()]];
 	const kids = [frame(size.width, size.height), mask()];
 	if (!list && attr(doc.root, 'useSafeAreas') === 'YES') kids.push({ name: 'viewLayoutGuide', attrs: [['key', 'safeArea'], ['id', nextId()]] });
@@ -73,6 +73,21 @@ function rootView(doc, kind, controller, nextId, size) {
 		})) });
 	}
 	return { name, attrs, kids };
+}
+
+// A XIB stores the same owned view or bar, without scenes, child controllers or relationship segues.
+function controllerSpec(doc, kind, id, nextId, size) {
+	const kids = [];
+	if (kind === 'navigationController' || kind === 'tabBarController') {
+		const tabs = kind === 'tabBarController';
+		const bar = tabs ? 'tabBar' : 'navigationBar';
+		kids.push({ name: bar, attrs: [['key', bar], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [
+			frame(size.width, tabs ? 49 : 44, tabs ? size.height - 49 : 0), { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] },
+		] });
+	} else if (['viewController', 'tableViewController', 'collectionViewController', 'glkViewController'].includes(kind)) {
+		kids.push(rootView(doc, kind, id, nextId, size));
+	}
+	return { name: kind, attrs: [...(DEFAULTS[kind] ?? []), ['id', id]], kids };
 }
 
 function scene(nextId, kind, controller, position, kids, identifier, title) {
@@ -117,14 +132,10 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 	const at = { x: doc.scenes.length ? (rightmost?.x ?? 0) + gap : 0, y: rightmost?.y ?? 0 };
 	const identifier = embeddedSize ? undefined : storyboardIdentifier(doc, kind);
 	const children = [];
-	const kids = [];
+	const { kids } = controllerSpec(doc, kind, id, nextId, size);
 	if (kind === 'navigationController' || kind === 'tabBarController' || kind === 'splitViewController') {
 		const tabs = kind === 'tabBarController';
 		const split = kind === 'splitViewController';
-		const bar = tabs ? 'tabBar' : 'navigationBar';
-		if (!split) kids.push({ name: bar, attrs: [['key', bar], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [
-			frame(size.width, tabs ? 49 : 44, tabs ? size.height - 49 : 0), { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] },
-		] });
 		const links = [];
 		const destinations = tabs ? [['First', 'viewControllers'], ['Second', 'viewControllers']] :
 			split ? [['Primary', 'masterViewController'], ['Detail', 'detailViewController']] : [['Root', 'rootViewController']];
@@ -138,12 +149,10 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 			links.push({ name: 'segue', attrs: [['destination', destination], ['kind', 'relationship'], ['relationship', relationship], ['id', nextId()]] });
 		}
 		kids.push({ name: 'connections', kids: links });
-	} else if (!['pageViewController', 'avPlayerViewController', 'lookAroundViewController', 'viewControllerPlaceholder'].includes(kind)) {
-		kids.push(rootView(doc, kind, id, nextId, size));
 	}
 	const edits = insertScenes(doc, [scene(nextId, kind, id, at, kids, identifier), ...children]);
 	if (!doc.scenes.length && !embeddedSize) edits.push(...xml.setAttr(doc.xml, doc.root, 'initialViewController', id));
 	return { edits, id };
 }
 
-module.exports = { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec };
+module.exports = { addScene, SCENE_KINDS, sceneKinds, controllerSpec, idFactory, insertSpec };
