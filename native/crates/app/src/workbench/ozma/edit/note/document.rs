@@ -228,7 +228,7 @@ impl Document {
         doc
     }
 
-    fn rebuild(&mut self) {
+    pub(super) fn rebuild(&mut self) {
         self.starts.clear();
         self.markdown.clear();
         let mut offset = 0;
@@ -315,14 +315,43 @@ impl Document {
         (output != text).then_some((output, caret))
     }
 
-    pub fn table_cell(&self, selection: Range<usize>, previous: bool) -> Range<usize> {
-        let (row, _) = self.position(selection.start);
+    pub(super) fn row_start(&self, row: usize) -> usize {
+        self.starts[row]
+    }
+
+    pub(super) fn table_rows(&self, row: usize) -> Option<Range<usize>> {
+        if !matches!(self.lines[row].block.kind, Kind::Table { .. }) {
+            return None;
+        }
         let mut first = row;
-        while first > 0 && matches!(self.lines[first - 1].block.kind, Kind::Table { .. }) {
+        while first > 0 && self.continues_container(first) {
             first -= 1;
         }
+        if self.lines[first].block.kind != (Kind::Table { header: true }) {
+            return None;
+        }
+        let mut end = row + 1;
+        while self.continues_container(end) {
+            end += 1;
+        }
+        Some(first..end)
+    }
+
+    pub fn last_table_cell(&self, selection: &Range<usize>) -> bool {
+        let (row, column) = self.position(selection.start);
+        let line = &self.lines[row];
+        matches!(line.block.kind, Kind::Table { .. })
+            && !self.continues_container(row + 1)
+            && selection.end <= self.starts[row] + line.len
+            && !line.runs.iter().flat_map(|run| run.text.chars()).skip(column).any(|ch| ch == '\t')
+    }
+
+    pub fn table_cell(&self, selection: Range<usize>, previous: bool) -> Range<usize> {
+        let (row, _) = self.position(selection.start);
+        let Some(rows) = self.table_rows(row) else { return selection };
         let mut cells = Vec::new();
-        for (i, line) in self.lines.iter().enumerate().skip(first).take_while(|(_, l)| matches!(l.block.kind, Kind::Table { .. })) {
+        for i in rows {
+            let line = &self.lines[i];
             let mut start = self.starts[i];
             for (offset, ch) in line.runs.iter().flat_map(|r| r.text.chars()).enumerate() {
                 if ch == '\t' {
@@ -376,7 +405,7 @@ impl Document {
 
     // A single emphasis or link can span soft line breaks. When editing it, rebalance
     // the delimiters on every affected line, leaving unrelated Markdown untouched.
-    fn detach(&mut self, rows: Range<usize>) {
+    pub(super) fn detach(&mut self, rows: Range<usize>) {
         let mut from = rows.start;
         while from > 0 && self.lines[from].join_left {
             from -= 1;
@@ -472,6 +501,49 @@ impl Document {
             (Kind::Table { .. }, Kind::Table { header: false }) => true,
             _ => false,
         }
+    }
+
+    pub(super) fn code_rows(&self, row: usize) -> Option<Range<usize>> {
+        if self.lines[row].block.kind != Kind::Code {
+            return None;
+        }
+        let mut range = row..row + 1;
+        while self.continues_container(range.start) {
+            range.start -= 1;
+        }
+        while self.continues_container(range.end) {
+            range.end += 1;
+        }
+        Some(range)
+    }
+
+    /// A user can type a closing fence after creating the block. Keep the opener's
+    /// language and the closer's indentation, and widen just this pair if needed.
+    fn protect_fence(&mut self, changed: Range<usize>) {
+        let candidates = self.lines[changed.clone()]
+            .iter()
+            .map(|line| line.markdown.trim())
+            .filter(|text| text.len() >= 3 && text.starts_with(['`', '~']));
+        if candidates.clone().next().is_none() {
+            return;
+        }
+        let Some(rows) = self.code_rows(changed.start) else { return };
+        let opener = self.lines[rows.start].before.trim_start();
+        let Some(marker @ ('`' | '~')) = opener.chars().next() else { return };
+        let width = opener.chars().take_while(|&c| c == marker).count();
+        let Some(longest) = candidates.filter(|text| text.chars().all(|c| c == marker)).map(str::len).max().filter(|&n| n >= width) else {
+            return;
+        };
+        let fence = marker.to_string().repeat(longest + 1);
+        let replace = |s: &mut String| {
+            let start = s.len() - s.trim_start().len();
+            let len = s[start..].chars().take_while(|&c| c == marker).count();
+            if len > 0 && len < fence.len() {
+                s.replace_range(start..start + len, &fence);
+            }
+        };
+        replace(&mut Rc::make_mut(&mut self.lines[rows.start]).before);
+        replace(&mut Rc::make_mut(&mut self.lines[rows.end - 1]).after);
     }
 
     /// Only ordinary paragraphs and lines of a single code block can be joined.
@@ -576,7 +648,11 @@ impl Document {
             block = line.block.next();
             inserted.push(Rc::new(line));
         }
+        let changed = first..first + inserted.len();
         self.lines.splice(first..=last, inserted);
+        if self.lines[first].block.kind == Kind::Code {
+            self.protect_fence(changed);
+        }
         self.rebuild();
         true
     }

@@ -583,6 +583,12 @@ impl Line {
         } else if self.hard_break {
             output.push_str("  ");
         }
+        // Four spaces or a tab at the start of a plain paragraph would turn it
+        // back into code when the user reopens the field.
+        if self.block == Block::default() && (output.starts_with("    ") || output.trim_start_matches(' ').starts_with('\t')) {
+            let leading = if output.starts_with('\t') { "&#9;" } else { "&#32;" };
+            output.replace_range(..1, leading);
+        }
         self.markdown = output;
     }
 }

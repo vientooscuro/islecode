@@ -4,6 +4,23 @@ use super::document::{BlockEdit, Document, Kind, Link, Mark, Marks};
 use crate::input_box::{InputBox, InputChange};
 use std::{ops::Range, rc::Rc};
 
+#[path = "model_commands.rs"]
+mod model_commands;
+
+#[derive(Clone, Copy)]
+pub(super) enum Structure {
+    CodeBlock,
+    Rule,
+    Clear,
+    RowAbove,
+    RowBelow,
+    ColumnBefore,
+    ColumnAfter,
+    DeleteRow,
+    DeleteColumn,
+    DeleteTable,
+}
+
 #[derive(Clone)]
 enum Value {
     Markdown(Rc<str>),
@@ -205,6 +222,23 @@ impl Editor {
             self.checkpoint(input);
             self.value.document().format(range, |m| m.set(mark, enabled));
         }
+    }
+
+    pub fn structure(&mut self, input: &mut InputBox, command: Structure) -> bool {
+        let Some(doc) = self.document() else { return false };
+        let Some((next, selection)) = model_commands::apply(doc, input, command) else {
+            if matches!(command, Structure::Clear) && self.pending.as_ref().is_some_and(|m| m != &Marks::default()) {
+                self.pending = Some(Marks::default());
+                input.finish_typing();
+                return true;
+            }
+            return false;
+        };
+        self.checkpoint(input);
+        input.value = next.text();
+        input.selection = selection;
+        self.value = Value::Rich(Rc::new(next));
+        true
     }
 
     pub fn block(&mut self, input: &mut InputBox, edit: BlockEdit) {
