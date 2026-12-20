@@ -491,7 +491,7 @@ impl Workbench {
         ));
     }
 
-    /// tasks.json of each folder through the configuration service (`.vscode/` and `.rscode/`), then
+    /// tasks.json of each folder through the configuration service, then
     /// `_computeWorkspaceFileTasks`: the workspace file under its first folder, then
     /// `_computeUserTasks`: the profile's tasks.json in the first folder, or the user home in an empty window.
     pub(super) fn configured_tasks(&mut self) -> Vec<Task> {

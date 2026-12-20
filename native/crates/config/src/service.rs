@@ -59,13 +59,13 @@ enum Editable {
     WorkspaceFolder,
 }
 
-/// Port decision, not upstream: a folder's configuration is read from each, the later winning per key. `.vsrustium`
-/// is the folder of the port's name before RSCode.
-pub const FOLDER_CONFIG_DIRS: [&str; 3] = [".vscode", ".vsrustium", ".rscode"];
+const FOLDER_WRITE_DIR: &str = ".islecode";
 
-/// Where UI writes a folder's configuration: `.rscode` when that folder exists, else `.vsrustium`, else `.vscode`.
+/// Port decision: later directories win per key. Legacy directories are read only for compatibility.
+pub const FOLDER_CONFIG_DIRS: [&str; 4] = [".vscode", ".vsrustium", ".rscode", FOLDER_WRITE_DIR];
+
 pub fn folder_config_dir(folder: &Path) -> PathBuf {
-    [".rscode", ".vsrustium"].map(|dir| folder.join(dir)).into_iter().find(|dir| dir.is_dir()).unwrap_or_else(|| folder.join(".vscode"))
+    folder.join(FOLDER_WRITE_DIR)
 }
 
 /// `TASKS_DEFAULT`: what configurationEditing.ts writes into a new tasks.json before editing it.
@@ -538,7 +538,7 @@ impl Settings {
         models[0].merge(&models[1..])
     }
 
-    /// `.vscode/settings.json` with WORKSPACE_SCOPES in a folder window and FOLDER_SCOPES in a workspace (the window
+    /// Each directory's `settings.json` with WORKSPACE_SCOPES in a folder window and FOLDER_SCOPES in a workspace (the window
     /// is trusted, as the reference runs with workspace trust off), plus tasks.json, launch.json and mcp.json.
     fn load_folder_dir(&self, directory: &Path) -> ConfigurationModel {
         self.folder_dir_model(&|name| std::fs::read_to_string(directory.join(name)).ok())
@@ -938,7 +938,7 @@ mod tests {
         }
 
         fn folder(&self, name: &str) -> PathBuf {
-            self.root.join("folder/.vscode").join(name)
+            self.root.join("folder/.islecode").join(name)
         }
 
         fn write(&mut self, key: &str, value: Option<Value>, target: Target) -> Result<Change, String> {
@@ -1083,39 +1083,29 @@ mod tests {
     }
 
     #[test]
-    fn rscode_wins_over_vscode_and_takes_writes_when_present() {
-        let mut fixture = Fixture::new("rscode", true);
-        let (test, two) = (Some("configurationEditing.service.testSetting"), Some("configurationEditing.service.testSettingTwo"));
-        write_file(&fixture.folder("settings.json"), r#"{ "configurationEditing.service.testSetting": "vscode", "configurationEditing.service.testSettingTwo": "vscode" }"#);
-        fixture.settings.reload_changed_files().unwrap();
-        fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .rscode writes go to .vscode");
+    fn islecode_overrides_legacy_settings_without_modifying_them() {
+        let mut fixture = Fixture::new("islecode", true);
+        let key = "configurationEditing.service.testSetting";
+        let two = "configurationEditing.service.testSettingTwo";
+        let value = |fixture: &Fixture| fixture.settings.get_value(Some(key), &Overrides::default());
+        for dir in [".vscode", ".vsrustium", ".rscode"] {
+            let path = fixture.root.join("folder").join(dir).join("settings.json");
+            write_file(&path, &json!({ key: dir }).to_string());
+            fixture.settings.reload_changed_files().expect("legacy settings are watched");
+            assert_eq!(value(&fixture), Some(json!(dir)));
+        }
 
-        let rscode = fixture.root.join("folder/.rscode/settings.json");
-        write_file(&rscode, r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
-        fixture.settings.reload_changed_files().expect("the .rscode file is watched");
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
-        assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("vscode")));
+        fixture.write(key, Some(json!("written")), Target::Workspace).unwrap();
+        assert_eq!(parsed(&fixture.folder("settings.json"))[key], "written");
+        assert_eq!(value(&fixture), Some(json!("written")));
+        for dir in [".vscode", ".vsrustium", ".rscode"] {
+            assert_eq!(parsed(&fixture.root.join("folder").join(dir).join("settings.json")), json!({ key: dir }));
+        }
 
-        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&rscode)["configurationEditing.service.testSettingTwo"], "written");
-        assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("written")));
-    }
-
-    #[test]
-    fn a_vsrustium_folder_is_read_and_written_until_an_rscode_folder_exists() {
-        let mut fixture = Fixture::new("vsrustium", true);
-        let test = Some("configurationEditing.service.testSetting");
-        let legacy = fixture.root.join("folder/.vsrustium/settings.json");
-        write_file(&legacy, r#"{ "configurationEditing.service.testSetting": "vsrustium" }"#);
-        fixture.settings.reload_changed_files().expect("the .vsrustium file is watched");
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vsrustium")));
-        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&legacy)["configurationEditing.service.testSettingTwo"], "written");
-
-        write_file(&fixture.root.join("folder/.rscode/settings.json"), r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
-        fixture.settings.reload_changed_files().unwrap();
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
+        write_file(&fixture.folder("settings.json"), &json!({ two: "new" }).to_string());
+        fixture.settings.reload_changed_files().expect(".islecode settings are watched");
+        assert_eq!(value(&fixture), Some(json!(".rscode")));
+        assert_eq!(fixture.settings.get_value(Some(two), &Overrides::default()), Some(json!("new")));
     }
 
     #[test]
@@ -1311,7 +1301,8 @@ mod tests {
 
         let resource = fixture.root.join("folder2/a.txt");
         fixture.settings.update_value("configurationEditing.service.languageSetting", Some(&json!("two")), Target::WorkspaceFolder, Some(&resource), &[]).unwrap();
-        assert_eq!(parsed(&folder2)["configurationEditing.service.languageSetting"], "two");
+        assert_eq!(parsed(&folder2)["configurationEditing.service.languageSetting"], "folder2");
+        assert_eq!(parsed(&fixture.root.join("folder2/.islecode/settings.json"))["configurationEditing.service.languageSetting"], "two");
         let error = fixture.settings.update_value("configurationEditing.service.testSetting", Some(&json!("two")), Target::WorkspaceFolder, Some(&resource), &[]).unwrap_err();
         assert_eq!(error, "Unable to write to Folder Settings because configurationEditing.service.testSetting does not support the folder resource scope.");
     }
@@ -1356,6 +1347,7 @@ mod tests {
         assert_eq!(value(&fixture), Some(json!("provider")), "read again from the provider's files, not the disk");
         assert!(fixture.settings.watched_files().iter().all(|file| !file.starts_with(&folder)));
         assert!(Settings::folder_config_files().contains(&".vscode/settings.json".to_owned()));
+        assert!(Settings::folder_config_files().contains(&".islecode/settings.json".to_owned()));
     }
 
     /// workspace.ts `IWorkspaceFolder` of another scheme: its files are behind its file system provider, so the
@@ -1408,7 +1400,7 @@ mod tests {
         fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace(&root)));
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
-        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.vscode/settings.json"))));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.islecode/settings.json"))));
         // preferences.contribution.ts `_workbench.action.openFolderSettings` of the vfs folder targets that folder, not the
         // `file` folder around it.
         let vfs = root.join("folder/vfs");
@@ -1419,6 +1411,6 @@ mod tests {
         let mut both = workspace(&root);
         both.folders.push(WorkspaceFolder::file(vfs.clone(), "local".into()));
         fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(both));
-        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".vscode/settings.json"))));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".islecode/settings.json"))));
     }
 }

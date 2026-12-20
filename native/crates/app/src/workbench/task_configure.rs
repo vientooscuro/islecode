@@ -73,7 +73,7 @@ impl Workbench {
         // With only user tasks configured, the template entry shows too; without a folder it opens the user tasks.
         if needs_create_or_open || user == configured {
             let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
-            let exists = folder.as_ref().is_some_and(|folder| folder.join(".vscode/tasks.json").exists());
+            let exists = folder.as_ref().is_some_and(|folder| config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| folder.join(dir).join("tasks.json").exists()));
             let label = if exists { crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.openJsonFile"), "Open tasks.json file") } else { crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskService.createJsonFile"), "Create tasks.json file from template") };
             if !entries.is_empty() {
                 entries.push(Entry::Separator(None));
@@ -233,7 +233,7 @@ impl Workbench {
 
     /// `_getResourceForTask` and the `tasks` configuration of that file: the profile's tasks.json for a user task
     /// (written in ConfigurationTarget.USER), else the folder's.
-    fn task_file(&self, task: &Task) -> Option<TasksFile> {
+    fn task_file(&mut self, task: &Task) -> Option<TasksFile> {
         let settings = self.settings.lock().unwrap();
         if task.is_user() {
             let path = settings.user_files().tasks.clone();
@@ -243,13 +243,17 @@ impl Workbench {
         let folder = task.workspace_folder.clone()?;
         let inspected = settings.configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(&folder), override_identifier: None });
         let config = inspected.workspace_folder.value.or(inspected.workspace.value);
-        let path = match config {
-            Some(_) => config::service::folder_config_dir(&folder).join("tasks.json"),
-            None => folder.join(".vscode").join("tasks.json"),
+        drop(settings);
+        let path = match super::configuration::editable_folder_file(&folder, Path::new("tasks.json")) {
+            Ok(path) => path,
+            Err(error) => {
+                self.notify_error(error.to_string());
+                return None;
+            }
         };
         let multi_root = self.workspace().is_some_and(|workspace| workspace.file.is_some());
         let target = if multi_root { Target::WorkspaceFolder } else { Target::Workspace };
-        let has_parse_errors = has_parse_errors(&config::service::folder_config_dir(&folder).join("tasks.json"));
+        let has_parse_errors = has_parse_errors(&path);
         Some(TasksFile { path, config, has_parse_errors, target, resource: Some(folder) })
     }
 
