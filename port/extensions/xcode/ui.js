@@ -210,12 +210,12 @@ async function compatibleDestinations(env, scheme, signal) {
 
 function recentChoices(env, destination) {
 	const choices = remembered(env, 'recent') ?? [];
-	if (!destination) return choices;
+	if (!destination || selection.isGeneric(destination)) return choices;
 	const { type, id } = destination;
 	return [{ type, id }, ...choices.filter(item => !selection.sameDestination(item, destination))].slice(0, 3);
 }
 
-async function pickDestination(signal, env, scheme, compatible) {
+async function pickDestination(signal, env, scheme, compatible, allowGeneric) {
 	const current = stillCurrent(env, signal);
 	const available = compatible === undefined ? await compatibleDestinations(env, scheme, signal) : compatible;
 	if (!current()) return;
@@ -226,7 +226,7 @@ async function pickDestination(signal, env, scheme, compatible) {
 	if (!current()) return;
 	const simulators = listed?.code === 0 ? simctl.parseDevices(listed.stdout, { includeDeviceType: true }) : [];
 	const active = currentSelection(env, undefined, { scheme }).destination;
-	const items = require('./lib/destination-picker').rows(available, devices, simulators, active, recentChoices(env));
+	const items = require('./lib/destination-picker').rows(available, devices, simulators, active, recentChoices(env), allowGeneric);
 	if (!items.length) {
 		vscode.window.showInformationMessage('No compatible destinations are available for this scheme.');
 		return;
@@ -303,7 +303,7 @@ async function selectDestination(env, delegate, chooseScheme, signal) {
 		scheme = currentSelection(env, info).scheme ?? await require('./lib/scheme-picker').choose(env, info.schemes, undefined, signal);
 	}
 	if (!scheme || !valid()) return;
-	const picked = await pickDestination(signal, env, scheme, scheme === previous.scheme ? available ?? null : undefined);
+	const picked = await pickDestination(signal, env, scheme, scheme === previous.scheme ? available ?? null : undefined, true);
 	if (!picked || !valid()) return;
 	const { icon, ...destination } = picked;
 	if (scheme !== previous.scheme && chooseScheme) {
@@ -330,12 +330,19 @@ function currentSelection(env, container = { schemes: [], configurations: [] }, 
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
-async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
+async function resolveSelection(env, { ask, overrides, signal, allowGeneric = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
 	const current = stillCurrent(env, signal);
 	if (!current()) return;
 	const info = await listContainer(env, signal);
 	if (!current()) return;
-	const choose = () => currentSelection(env, info, overrides);
+	const choose = () => {
+		const value = currentSelection(env, info, overrides);
+		if (!allowGeneric && selection.isGeneric(value.destination)) {
+			value.destination = undefined;
+			value.missing.push('destination');
+		}
+		return value;
+	};
 	let chosen = choose();
 	if (chosen.missing.length === 0 || !ask) {
 		return chosen;
@@ -350,9 +357,10 @@ async function resolveSelection(env, { ask, overrides, signal, pickDestination: 
 		if (chosen.scheme !== scheme) return;
 	}
 	if (!chosen.destination) {
-		const picked = await chooseDestination(signal, env, chosen.scheme);
+		if (selection.isGeneric(overrides?.destination)) return;
+		const picked = await chooseDestination(signal, env, chosen.scheme, undefined, allowGeneric);
 		const destination = selection.normalizeDestination(picked);
-		if (!destination || !current()) return;
+		if (!destination || !allowGeneric && selection.isGeneric(destination) || !current()) return;
 		const latest = choose();
 		if (latest.scheme !== chosen.scheme || latest.configuration !== chosen.configuration || latest.destination) return;
 		if (!acceptChoice({ scheme: chosen.scheme, destination })) return;

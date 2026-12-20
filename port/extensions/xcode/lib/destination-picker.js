@@ -1,8 +1,12 @@
 'use strict';
-const { isMac, mac, sameDestination } = require('./selection');
+const { isMac, isGeneric, mac, sameDestination } = require('./selection');
 const simctl = require('./simctl');
 
 function deviceIcon(destination, model) {
+	if (isGeneric(destination)) {
+		const platform = destination.id.split('-')[1];
+		return { macos: 'mac', watchos: 'watch', tvos: 'tv', visionos: 'vision' }[platform] ?? 'iphone';
+	}
 	const type = destination?.type ?? '';
 	if (isMac(destination)) return 'mac';
 	if (type.startsWith('watchOS')) return 'watch';
@@ -16,6 +20,12 @@ function destinationName(destination) {
 	if (!destination) return 'Choose Destination';
 	if (isMac(destination)) return mac(destination.type).name;
 	const { id, type, name } = destination;
+	if (isGeneric(destination)) {
+		const [, platform, simulator] = id.split('-');
+		if (platform === 'macos') return 'Any Mac';
+		const label = { ios: 'iOS', watchos: 'watchOS', tvos: 'tvOS', visionos: 'visionOS' }[platform];
+		return label ? 'Any ' + label + (simulator ? ' Simulator' : '') + ' Device' : 'Generic Device';
+	}
 	if (typeof name === 'string' && name.trim() && !name.includes('/') && !/[\x00-\x1f]/.test(name)
 		&& name.toLowerCase() !== id.toLowerCase() && !/^(?:[a-z]+(?:simulator|device)-)?[a-f0-9-]{20,}$/i.test(name)) return name.trim();
 	return type.replace(/(Device|Simulator)$/, ' $1');
@@ -31,7 +41,7 @@ const order = new Intl.Collator('en', { numeric: true });
 const compare = (a, b) => order.compare(a.label, b.label) || order.compare(b.description, a.description)
 	|| order.compare(a.destination.id, b.destination.id);
 
-function rows(available, devices, simulators, active, recent) {
+function rows(available, devices, simulators, active, recent, allowGeneric) {
 	const macs = (available?.macs ?? []).map(destination => item({ destination, runtime: 'macOS' }));
 	const hardware = devices.filter(({ destination: { id, type } }) =>
 		!available || available.devices.has(type) && (available.physical.get(type)?.has(id.toLowerCase()) ?? true)).map(item).sort(compare);
@@ -56,6 +66,7 @@ function rows(available, devices, simulators, active, recent) {
 	group('Recent', recent.map(value => all.find(row => sameDestination(value, row.destination))));
 	group('Devices', physical);
 	group('Simulators', virtual);
+	if (allowGeneric) group('Generic', (available?.generic ?? []).map(destination => item({ destination, runtime: 'Build Only' })));
 	return result;
 }
 
