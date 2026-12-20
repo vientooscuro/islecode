@@ -162,7 +162,9 @@ function register(doc, el, parent, scene) {
 					}
 					current.connections.push(item);
 				}
-			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children') || (current.tag === 'tableView' && kid.name === 'sections')) {
+			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children') || (current.tag === 'tableView' && kid.name === 'sections') ||
+				(current.kind === 'controller' && kid.name === 'toolbarItems') ||
+				(current.tag === 'navigationItem' && ['leftBarButtonItems', 'rightBarButtonItems'].includes(kid.name))) {
 				for (const sub of elements(kid)) {
 					const made = makeEntry(doc, sub, current, scene);
 					current.children.push(made);

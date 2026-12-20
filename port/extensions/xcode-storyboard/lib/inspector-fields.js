@@ -8,6 +8,7 @@ const { classOf, SIZE_FIELDS } = require('./schema');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { cellSections } = require('./cell-fields');
+const { buttonCounts } = require('./button-groups');
 const { simulatedBarSection } = require('./simulated-bars');
 
 const { attr, child, childrenNamed } = xml;
@@ -244,6 +245,18 @@ function fieldsOf(tag, doc, entry) {
 	if (entry.tag === 'navigationItem') {
 		const title = backButtonTitle(doc, entry);
 		if (title) sections[0] = { ...sections[0], fields: [...sections[0].fields, title] };
+	}
+	if (entry.tag === 'barButtonItem' && entry.parent?.tag === 'navigationItem') {
+		const fields = sections[0].fields.map(field => {
+			if (field.id === 'style') return { ...field, values: ['bordered', 'done'], def: 'bordered' };
+			if (field.id === 'systemItem') return { ...field, values: field.values.filter(item => !['flexibleSpace', 'fixedSpace'].includes(item)) };
+			return field;
+		});
+		sections[0] = { ...sections[0], fields };
+	}
+	if (entry.tag === 'navigationItem' || entry.kind === 'controller') {
+		const fields = buttonCounts(doc, entry);
+		if (fields.length) sections.splice(1, 0, { section: 'Bar Buttons', fields });
 	}
 	for (const [index, section] of sections.entries()) {
 		const fields = section.fields.flatMap(field => detailFields(entry.el, field));

@@ -672,7 +672,7 @@ const CLASSES = {
 		{ section: 'Tab Bar Item', fields: [
 			str('title', 'Title'),
 			str('image', 'Image'),
-			choice('systemItem', 'System Item', E('more', 'favorites', 'featured', 'topRated', 'recents', 'contacts', 'history', 'bookmarks', 'search', 'downloads', 'mostRecent', 'mostViewed')),
+			choice('systemItem', 'System Item', E('more', 'favorites', 'featured', 'topRated', 'recents', 'contacts', 'history', 'bookmarks', 'search', 'downloads', 'mostRecent', 'mostViewed'), { optionalEmpty: true }),
 			int('tag', 'Tag'),
 			str('selectedImage', 'Selected Image'),
 			str('badgeValue', 'Badge'),
@@ -694,7 +694,7 @@ const CLASSES = {
 			bool('hidden', 'Hidden'),
 			color('tintColor', 'Tint'),
 			imageInsets,
-			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo', 'close')),
+			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo', 'close'), { optionalEmpty: true }),
 			bool('enabled', 'Enabled'),
 		] },
 	] },

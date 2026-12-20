@@ -6,6 +6,7 @@ const { SIZE_FIELDS } = require('./schema');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { addCellSlot } = require('./cell-fields');
+const { addButtons } = require('./button-groups');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
@@ -197,7 +198,7 @@ function readField(doc, entry, field) {
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.simulatedMode) return simulatedSizeMode(el);
-	if (field.simulatedBar) return field.def;
+	if (field.simulatedBar || field.buttonGroup) return field.def;
 	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
@@ -268,6 +269,7 @@ function coerce(field, value) {
 			return value;
 		case 'number':
 		case 'int':
+			if (field.buttonGroup && typeof value === 'number' && value < field.min) fail('Select the button and use Delete to remove it.');
 			if (typeof value !== 'number' || !Number.isFinite(value) || (field.type === 'int' && !Number.isInteger(value)) || (field.min !== undefined && value < field.min) || (field.max !== undefined && value > field.max) || Math.abs(value) > 1e9) {
 				fail(`${field.label} is not a valid number.`);
 			}
@@ -523,6 +525,7 @@ function propertyElement(doc, field, coerced) {
 function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	if (field.newSlot) return addCellSlot(doc, entry, field, coerced);
+	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.newBackButton) {
 		if (!coerced) return [];
 		return addChild(doc, el, { name: 'barButtonItem', attrs: [
@@ -577,6 +580,15 @@ function editsFor(doc, entry, field, coerced) {
 
 function checkRelated(doc, entry, field, value, coerced) {
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
+	if (coerced && ['barButtonItem', 'tabBarItem'].includes(entry.tag)) {
+		// IB accepts the XML for a system item with a title or an image, then ignores the custom value.
+		if (field.id === 'systemItem' && (textValue(entry.el, doc.text, 'title') || imageValue(entry.el))) {
+			throw new Error('Clear Title and Image before choosing a System Item.');
+		}
+		if (['title', 'image'].includes(field.attr) && attr(entry.el, 'systemItem')) {
+			throw new Error('Clear System Item before choosing a custom title or image.');
+		}
+	}
 	if (field.id === 'reuseIdentifier' && (entry.el.parent?.name === 'prototypes' || (entry.el.parent?.name === 'cells' && entry.parent?.tag === 'collectionView'))) {
 		if (!value.trim()) throw new Error('A prototype must have a reuse identifier.');
 		if (entry.parent?.children.some(sibling => sibling !== entry && sibling.tag === entry.tag && attr(sibling.el, 'reuseIdentifier') === value)) {

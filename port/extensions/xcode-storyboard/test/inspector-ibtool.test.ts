@@ -251,6 +251,24 @@ test.skipIf(!hasIbtool)('ibtool reopens navigation items, back titles and contro
 	expect(doc.duplicates).toBeUndefined();
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool reopens button groups, controller toolbars and individual item bindings', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const nav = 'Nvi-01-wxy';
+	const right = addObject(openDocument(text), nav, 'barButtonItem');
+	text = applyEdits(text, right.edits);
+	const source = openDocument(text);
+	text = applyEdits(text, setField(source, source.objects.get(right.id), 'title', ''));
+	const doc = await roundTrip('storyboard', text, {
+		[nav]: { leftBarButtonCount: 1, rightBarButtonCount: 3, backButtonTitle: 'Home' },
+		[right.id]: { systemItem: 'save', style: 'done' },
+		'Hom-e1-vc1': { toolbarButtonCount: 2 },
+		'Det-a1-vc2': { toolbarButtonCount: 1 },
+	});
+	expect(doc.objects.get(right.id).parent.id).toBe(nav);
+	expect(doc.objects.get(nav).children.filter(item => item.tag === 'barButtonItem')).toHaveLength(5);
+	expect(doc.duplicates).toBeUndefined();
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool keeps lazy text, detail and image slots in built-in table cells', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const row = () => {

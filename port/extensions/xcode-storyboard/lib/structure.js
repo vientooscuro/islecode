@@ -8,6 +8,7 @@ const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = r
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
 const { CELL_REFS, slotOf } = require('./cell-fields');
+const { buttonGroup } = require('./button-groups');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -236,7 +237,7 @@ function removeMany(doc, elements) {
 	for (const [container, items] of byContainer) {
 		const all = xml.elements(container);
 		if (all.length === items.length && !container.attrs.length &&
-			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children'].includes(container.name) &&
+			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems'].includes(container.name) &&
 			container.kids.every(kid => kid.t === 'e' || (kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim()))) {
 			edits.push(...xml.removeElement(doc.xml, container));
 		} else {
@@ -288,7 +289,8 @@ function deleteObject(doc, id) {
 	const edits = removeMany(doc, doomed.filter(el => el !== target));
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
-	edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
+	if (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped) edits.push(...removeMany(doc, [target]));
+	else edits.push(...(entry.kind === 'controller' ? xml.removeElement(doc.xml, target, { withComment: true }) : xml.removeElement(doc.xml, target)));
 	if (entry.kind === 'controller' && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
 	}
@@ -356,10 +358,11 @@ function duplicate(doc, id) {
 /** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
 function reorder(doc, id, direction) {
 	const selected = doc.objects.get(id);
-	const tableItem = canReorderTableItem(doc, selected);
-	const entry = tableItem ? selected : viewEntry(doc, id);
+	const button = selected?.tag === 'barButtonItem' && buttonGroup(doc, selected.parent, selected.el.parent.name)?.grouped;
+	const orderedItem = button || canReorderTableItem(doc, selected);
+	const entry = orderedItem ? selected : viewEntry(doc, id);
 	const holder = entry.el.parent;
-	if (!tableItem && holder.name !== 'subviews') {
+	if (!orderedItem && holder.name !== 'subviews') {
 		throw new Error('Only sibling views, rows or sections can change order.');
 	}
 	const siblings = xml.elements(holder);
