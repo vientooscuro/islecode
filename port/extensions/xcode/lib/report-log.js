@@ -1,0 +1,160 @@
+'use strict';
+// Keep recognized xcodebuild events only. Compiler invocations, environment dumps,
+// arbitrary script output, test arguments and full paths never belong in a report.
+const path = require('node:path');
+const { stripVTControlCharacters } = require('node:util');
+const { parseIssue } = require('./archive');
+const { LOCKED } = require('./build-lock');
+const { absolutePath, projectPath } = require('./safe');
+
+const MAX_STEPS = 2000;
+const MAX_ISSUES = 500;
+const PRIVATE = /(?:authorization|bearer|password|passwd|passphrase|credential|cookie|(?:private|api|access)[ _-]?key|authenticationkey|(?:token|secret|udid)\b\s*[:= ]\s*\S|(?:https?|ssh|git|file):\/\/|[\w.+-]+@[\w.-]+|(?:^|\s)[\w-]+\s*=\s*\S|[a-z0-9+_-]{32,})/i;
+const DEVICE = /\b(?:[0-9a-f]{8}-(?:[0-9a-f]{16}|(?:[0-9a-f]{4}-){3}[0-9a-f]{12})|[0-9a-f]{40})\b/gi;
+
+function text(value, limit = 384) {
+	if (typeof value !== 'string') return '';
+	const clean = stripVTControlCharacters(value.slice(0, 1024))
+		.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ' ').trim();
+	if (PRIVATE.test(clean)) return '[Details withheld]';
+	return clean.replace(DEVICE, '[Device]').replace(/(?:~?\/(?:Users|home|private|Volumes|var)\/).*$/ig, '[Path]')
+		.replace(/(^|[\s("'=])\/[^\s)"']+/g, '$1[Path]').slice(0, limit);
+}
+
+// Keep source coordinates on the host. A folder index and a relative path are
+// valid only for the workspace snapshot in which the report was created.
+function sourceAt(roots, file, line, column) {
+	const name = absolutePath(file);
+	if (!name || name.length > 2048 || ![line, column].every(n => Number.isInteger(n) && n > 0 && n <= 0x7fffffff)) return;
+	const root = roots.findIndex(folder => name.startsWith(folder.endsWith('/') ? folder : folder + '/'));
+	if (root === -1) return;
+	return { root, relative: path.relative(roots[root], name), line, column };
+}
+
+function location(source) {
+	return source ? `${text(path.basename(source.relative), 100)}:${source.line}:${source.column}` : '';
+}
+
+function issueKey({ severity, message, source, project, target }) {
+	return JSON.stringify([severity, message, ...(source ? [source.root, source.relative, source.line, source.column] : [project, target])]);
+}
+
+const STEPS = new Map(Object.entries({
+	ComputeTargetDependencyGraph: 'Compute Target Dependency Graph',
+	ComputePackagePrebuildTargetDependencyGraph: 'Compute Package Dependencies',
+	CreateBuildDescription: 'Create Build Description', CreateBuildDirectory: 'Create Build Directory',
+	CreateBuildRequest: 'Create Build Request', SendProjectDescription: 'Send Project Description',
+	CreateBuildOperation: 'Create Build Operation', GatherProvisioningInputs: 'Gather Provisioning Inputs',
+	ClangStatCache: 'Prepare Clang Cache', ProcessProductPackaging: 'Process Product Packaging',
+	WriteAuxiliaryFile: 'Write Auxiliary File', SwiftDriver: 'Plan Swift Compilation',
+	SwiftEmitModule: 'Emit Swift Module', SwiftDriverJobDiscovery: 'Discover Swift Jobs',
+	SwiftCompile: 'Compile Swift', CompileSwift: 'Compile Swift', CompileSwiftSources: 'Compile Swift Sources',
+	CompileC: 'Compile', PrecompileModule: 'Precompile Module', CompileAssetCatalog: 'Compile Asset Catalog',
+	CompileAssetCatalogVariant: 'Compile Asset Catalog', LinkAssetCatalog: 'Link Asset Catalog',
+	CompileStoryboard: 'Compile Storyboard', CompileXIB: 'Compile XIB',
+	CompileXCStrings: 'Compile String Catalog', CompileDataModel: 'Compile Data Model',
+	ProcessInfoPlistFile: 'Process Info.plist', GenerateAssetSymbols: 'Generate Asset Symbols',
+	ExtractAppIntentsMetadata: 'Extract App Intents Metadata', GenerateDSYMFile: 'Generate Debug Symbols',
+	CopySwiftLibs: 'Copy Swift Libraries', Copy: 'Copy', CpResource: 'Copy Resource',
+	Ld: 'Link', Libtool: 'Create Library', CodeSign: 'Sign', Validate: 'Validate',
+	PhaseScriptExecution: 'Run Build Script', Touch: 'Touch', RegisterWithLaunchServices: 'Register App',
+	RmDir: 'Remove Directory', Clean: 'Clean', MkDir: 'Create Directory',
+}));
+const PHASES = new Map([
+	['Resolve Package Graph', 'Resolve Package Graph'], ['Prepare packages', 'Prepare Packages'],
+	['Resolved source packages:', 'Resolved Source Packages'], ['Testing started', 'Testing Started'],
+	['note: Building targets in dependency order', 'Build Targets in Dependency Order'],
+]);
+
+function step(line) {
+	if (PHASES.has(line)) return { text: PHASES.get(line) };
+	const test = /^Test [Cc]ase '([^']+)' (passed|failed|skipped)(?: on '[^']*')? \((\d{1,8}(?:\.\d+)?) seconds?\)/.exec(line);
+	if (test) {
+		const name = test[1].replace(/\(.*\)/, '()');
+		return { text: `Test ${text(name, 128)}`, status: test[2], seconds: Number(test[3]) };
+	}
+	const timing = /^(\w+) \((\d+) tasks?\) \|\s+(\d{1,8}(?:\.\d+)?) seconds?/.exec(line);
+	if (timing && STEPS.has(timing[1])) return { text: `${STEPS.get(timing[1])} (${timing[2]} tasks)`, seconds: Number(timing[3]) };
+	const command = line.split(' ', 1)[0];
+	const label = STEPS.get(command);
+	if (!label) return;
+	let detail;
+	if (/^(SwiftCompile|CompileSwift|CompileC|CompileStoryboard|CompileXIB|CompileXCStrings)$/.test(command)) {
+		const file = /(?:^|[\s/])((?:[\p{L}\d_.+-]|\\ )+\.(?:swift|m|mm|c|cc|cpp|storyboard|xib|xcstrings))(?=$|[\s,])/u.exec(line);
+		detail = file?.[1].replaceAll('\\ ', ' ');
+	} else if (/^(Ld|CodeSign|Validate|Touch|Copy|CpResource|Libtool|GenerateDSYMFile)$/.test(command)) {
+		const file = /^\w+ (\/(?:\\ |[^\s])+)/.exec(line);
+		if (file) detail = path.basename(file[1].replaceAll('\\ ', ' '));
+	} else if (command === 'SwiftEmitModule') {
+		detail = /\bEmitting\\? module ([\p{L}\d_]+)/u.exec(line)?.[1];
+	}
+	return { text: detail ? `${label} ${text(detail, 100)}` : label };
+}
+
+function diagnostic(line, cwd) {
+	if (LOCKED.test(line)) return { severity: 'error', message: 'The Build Database Is Locked' };
+	const issue = parseIssue(line);
+	if (issue) return issue;
+	const match = /^(?:(.+?):(\d+)(?::(\d+))?:\s*|(?:xcodebuild|ld|clang|swiftc|[^:]+\.xcodeproj):\s*)?(?:fatal )?(error|warning):\s*(.+)$/.exec(line);
+	if (match) {
+		return { severity: match[4], message: match[5], file: projectPath(match[1], cwd), line: Number(match[2]), column: Number(match[3] ?? 1) };
+	}
+}
+
+function createLog({ roots, cwd, project }) {
+	const rows = [], groups = [], issues = new Map(), sources = new Map();
+	const log = { rows, groups, issues, sources, append, retry, truncated: false };
+	const ids = new Map();
+	let current, attempts = 1, issueCount = 0;
+	function add(entry, group = current) {
+		if (entry.severity ? issueCount >= MAX_ISSUES : rows.length - issueCount >= MAX_STEPS) {
+			log.truncated = true;
+			return;
+		}
+		const key = JSON.stringify([attempts, group?.project, group?.target]);
+		if (!ids.has(key)) {
+			ids.set(key, groups.length);
+			groups.push({ project: group?.project ?? project, target: group?.target, attempt: attempts });
+		}
+		const row = { id: rows.length + 1, group: ids.get(key), ...entry };
+		rows.push(row);
+		if (entry.severity) issueCount++;
+		return row;
+	}
+	function append(raw) {
+		if (typeof raw !== 'string' || !raw) return;
+		const line = stripVTControlCharacters(raw.slice(0, 8192)).trim();
+		const heading = /^=== BUILD TARGET (.+?) OF PROJECT (.+?) WITH CONFIGURATION /.exec(line);
+		const suffix = / \(in target '([^']+)' from project '([^']+)'\)$/.exec(line);
+		const target = heading ?? suffix;
+		if (target) current = { target: text(target[1], 96), project: text(target[2], 96) };
+		if (heading) return add({ text: 'Build Target' });
+		const body = suffix ? line.slice(0, suffix.index) : line;
+		const issue = diagnostic(body, cwd);
+		if (issue) {
+			const source = sourceAt(roots, issue.file, issue.line, issue.column);
+			const message = text(issue.message);
+			const value = { project, ...current, severity: issue.severity, message, source };
+			const key = issueKey(value);
+			if (issues.has(key)) return;
+			const row = add({ text: message, location: location(source), severity: issue.severity });
+			if (row) {
+				if (source) sources.set(row.id, source);
+				issues.set(key, { ...value, id: row.id });
+			}
+			return row;
+		}
+		const event = step(body);
+		if (!event) return;
+		return add(event);
+	}
+	function retry() {
+		issues.clear();
+		current = undefined;
+		attempts++;
+		add({ text: 'Retry After Build Database Lock' });
+	}
+	return log;
+}
+
+module.exports = { createLog, issueKey, location, sourceAt, text };
