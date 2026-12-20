@@ -776,7 +776,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values, f.labels] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 

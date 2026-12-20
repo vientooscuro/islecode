@@ -284,6 +284,10 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 			if (fields.length) sections.push({ section: section.section, fields });
 		}
 	}
+	if (tag === 'pasteControl') {
+		const target = require('./connection-fields').pasteTargetField(doc, entry);
+		if (target) sections[0] = { ...sections[0], fields: [target, ...sections[0].fields] };
+	}
 	if (tag === 'splitViewController') sections[0] = { ...sections[0], fields: [...splitFields(doc, entry), ...sections[0].fields] };
 	if (entry.kind === 'controller' && cls) {
 		const rootView = byKey(entry.el, 'view') || entry.connections.some(c => c.kind === 'outlet' && c.property === 'view');

@@ -236,6 +236,7 @@ function readStrategy(node) {
 function readField(doc, entry, field) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return field.layoutMode;
+	if (field.pasteTarget) return field.def;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
 	if (field.newSlot || field.newBackButton) return;
@@ -619,6 +620,7 @@ function editControlString(doc, holder, field, value) {
 function editsFor(doc, entry, field, coerced) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return editLayout(doc, entry, coerced);
+	if (field.pasteTarget) return require('./connection-fields').editPasteTarget(doc, entry, field, coerced);
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.layout) return editLayoutField(doc, entry, field, coerced);
 	if (field.gesture) return editGesture(doc, entry, field, coerced, addChild);

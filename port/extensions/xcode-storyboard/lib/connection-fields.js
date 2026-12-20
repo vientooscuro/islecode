@@ -120,6 +120,37 @@ function relationships(doc, owner, replacing) {
 	return { roles, choices };
 }
 
+function pasteTargets(doc, entry) {
+	return references(doc).sceneOf(entry.scene).outlets.filter(({ value }) => {
+		const item = doc.objects.get(value);
+		return item && item !== entry && (item.kind === 'view' || item.kind === 'controller' ||
+			xml.attr(item.el, 'placeholderIdentifier') === 'IBFilesOwner' || item.tag === 'customObject');
+	});
+}
+
+function pasteTargetField(doc, entry) {
+	if (!doc.supported || doc.platform !== 'ios' || doc.launchScreen || !validId(entry.id) ||
+		references(doc).duplicates.has(entry.id) || xml.childrenNamed(entry.el, 'connections').length > 1) return;
+	const outlets = entry.connections.filter(c => c.property === 'target');
+	const current = outlets[0];
+	if (outlets.length > 1 || current && (current.kind !== 'outlet' || !validId(current.id) ||
+		doc.connections.get(current.id) !== current || references(doc).duplicates.has(current.id))) return;
+	const choices = pasteTargets(doc, entry);
+	const labels = Object.fromEntries(choices.map(({ value, label }) => [value, label]));
+	const values = choices.map(item => item.value);
+	if (current && !values.includes(current.destination)) return;
+	return { id: 'pasteTarget', type: 'enum', label: 'Target', labels: { ...labels, '': 'None' }, values: ['', ...values],
+		required: true, pasteTarget: true, link: current?.id, def: current?.destination ?? '' };
+}
+
+function editPasteTarget(doc, entry, field, value) {
+	if (field.link) return value ? setConnection(doc, field.link, 'destination', value) : require('./edit').removeConnection(doc, field.link);
+	if (!value) return [];
+	const { connectionElement, addConnectionEdits } = require('./codeconn');
+	const { owner, spec } = connectionElement(doc, 'outlet', { source: value, controller: entry.id, name: 'target' });
+	return addConnectionEdits(doc, owner, spec);
+}
+
 function connectionFields(doc, id) {
 	const c = doc.connections.get(id);
 	if (!c || !validId(id) || !doc.supported || doc.launchScreen || xml.attr(doc.root, 'launchScreen') === 'YES') return [];
@@ -139,7 +170,7 @@ function connectionFields(doc, id) {
 		if (events.length) list('eventType', 'Event', events);
 	} else if (c.kind === 'outlet' || c.kind === 'outletCollection') {
 		text('property', 'Property');
-		target(sceneOf(c.owner.scene).outlets);
+		target(c.owner.tag === 'pasteControl' && c.property === 'target' ? pasteTargets(doc, c.owner) : sceneOf(c.owner.scene).outlets);
 	} else if (c.el.name === 'segue') {
 		const kind = c.segueKind;
 		const tv = doc.platform === 'tvos';
@@ -259,4 +290,4 @@ function setConnection(doc, id, field, value) {
 	return edits;
 }
 
-module.exports = { relationships, isRelationship, connectionFields, setConnection, popoverAnchor, actionEvents };
+module.exports = { pasteTargetField, editPasteTarget, relationships, isRelationship, connectionFields, setConnection, popoverAnchor, actionEvents };

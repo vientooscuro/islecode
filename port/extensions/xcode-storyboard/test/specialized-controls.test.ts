@@ -124,6 +124,40 @@ test.skipIf(!hasIbtool)('ibtool keeps Mac appearance, SceneKit API, selection an
 	for (const [id, settings] of checks) expect(values(result, id)).toMatchObject(settings);
 }, 30000);
 
+test('the Paste Control target picker uses local responders and edits a single outlet', () => {
+	const button = add(openDocument(newStoryboard()), 'pasteControl');
+	const field = add(button.doc, 'textField');
+	const view = add(field.doc, 'textView');
+	const added = addScene(view.doc, 'viewController');
+	const doc = openDocument(applyEdits(view.doc.text, added.edits));
+	const target = (d: typeof doc) => inspect(d, button.id)!.sections.flatMap(s => s.fields).find(f => f.id === 'pasteTarget');
+	expect(target(doc)?.values).toContain(field.id);
+	expect(target(doc)?.values).not.toContain(button.id);
+	expect(target(doc)?.values).not.toContain(added.id);
+	expect(() => change(doc, button.id, 'pasteTarget', added.id)).toThrow();
+	const first = change(doc, button.id, 'pasteTarget', field.id);
+	const link = first.objects.get(button.id)!.connections[0];
+	expect(link).toMatchObject({ kind: 'outlet', property: 'target', destination: field.id });
+	const last = change(first, button.id, 'pasteTarget', view.id);
+	expect(target(last)?.value).toBe(view.id);
+	expect(last.objects.get(button.id)!.connections).toHaveLength(1);
+	expect(last.connections.get(link.id)!.destination).toBe(view.id);
+	expect(change(last, button.id, 'pasteTarget', '').text).toBe(doc.text);
+	const duplicate = openDocument(first.text.replace('</connections>', '<outlet property="target" id="dup" destination="' + view.id + '"/></connections>'));
+	expect(target(duplicate)).toBeUndefined();
+	const launch = openDocument(doc.text.replace('<document ', '<document launchScreen="YES" '));
+	expect(target(launch)).toBeUndefined();
+});
+
+test.skipIf(!hasIbtool)('ibtool preserves the paste target after reconnecting to another responder', async () => {
+	const paste = add(openDocument(newStoryboard()), 'pasteControl');
+	const label = add(paste.doc, 'textField');
+	const view = add(label.doc, 'textView');
+	const one = change(view.doc, paste.id, 'pasteTarget', label.id);
+	const two = change(one, paste.id, 'pasteTarget', view.id);
+	expect(values(await reopen('PasteTarget', two.text), paste.id).pasteTarget).toBe(view.id);
+}, 30000);
+
 const views: Record<string, { cls: string; changes: Record<string, unknown> }> = {
 	control: { cls: 'UIControl', changes: { enabled: false, highlighted: true, contentHorizontalAlignment: 'leading' } },
 	pasteControl: { cls: 'UIPasteControl', changes: {
