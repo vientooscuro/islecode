@@ -370,7 +370,7 @@ impl Workbench {
         match reason {
             ShutdownReason::Quit | ShutdownReason::Reload => true,
             ShutdownReason::Close if in_workspace && hot_exit == "onExitAndWindowClose" => true,
-            ShutdownReason::Close => cfg!(not(target_os = "macos")) && cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() <= 1,
+            ShutdownReason::Close => cfg!(not(target_os = "macos")) && self.inactive_projects().next().is_none() && cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() <= 1,
             ShutdownReason::Load => in_workspace && hot_exit == "onExitAndWindowClose",
         }
     }

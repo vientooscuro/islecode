@@ -33,6 +33,17 @@ pub(super) struct EditorInset {
     shown: bool,
 }
 
+impl EditorInset {
+    pub(super) fn hide_for_project_switch(&self) {
+        if let Some(view) = &self.webview {
+            view.hide();
+        }
+        if let Some(clip) = &self.clip {
+            clip.hide();
+        }
+    }
+}
+
 impl Drop for EditorInset {
     fn drop(&mut self) {
         if let Some(clip) = &self.clip {
@@ -134,10 +145,7 @@ impl Workbench {
             inset.shown = shown;
             match (&inset.webview, &inset.clip, shown) {
                 (None, _, true) => created.push(index),
-                (Some(webview), Some(clip), false) => {
-                    webview.hide();
-                    clip.hide();
-                }
+                (Some(_), Some(_), false) => inset.hide_for_project_switch(),
                 _ => {}
             }
         }

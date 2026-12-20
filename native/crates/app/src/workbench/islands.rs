@@ -104,6 +104,12 @@ fn project_initials(name: &str) -> String {
     initials
 }
 
+fn project_badge(name: &str, active: bool) -> Div {
+    div().when(active, |badge| badge.debug_selector(|| "islands-project-badge".into()))
+        .size(px(20.)).flex_none().rounded(px(4.)).flex().items_center().justify_center()
+        .bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name))
+}
+
 /// The branch of a checkout command's title, `$(git-branch) main*`, without its icon and dirty marks.
 fn branch_name(title: &str) -> &str {
     let name = title.trim_start();
@@ -547,27 +553,80 @@ impl Workbench {
         self.run_widget(cx).map(IntoElement::into_any_element)
     }
 
-    /// The title bar's left: the project with its badge and the branch, each opening its picker.
+    fn project_chip(&self, index: usize, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+        let entry = &self.project_tabs.entries()[index];
+        let active = entry.id == cx.entity_id();
+        let id = if active { gpui::SharedString::from("islands-project") } else { format!("islands-project-tab-{index}").into() };
+        let chip = self.title_widget(id.clone(), entry.label.clone(), cx)
+            .role(gpui::Role::Tab)
+            .aria_selected(active)
+            .aria_description(entry.path.clone())
+            .flex_none()
+            .max_w_full()
+            .pl(px(6.))
+            .pr(px(if active { 4. } else { 8. }))
+            .child(project_badge(&entry.label, active))
+            .child(div().ml(px(6.)).min_w_0().max_w(px(118.)).truncate().child(entry.label.clone()))
+            .child(self.hover_target(id, HoverContent::Text(entry.path.clone()), HoverOptions::instant()));
+        if !active {
+            return chip.on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                drop(workbench.execute_command("workbench.action.switchProjectTab", vec![json!(index)], window, cx));
+            }));
+        }
+        let close = self.title_widget("islands-project-close", "Close Project Tab", cx)
+            .ml(px(4.))
+            .size(px(20.))
+            .flex_none()
+            .child(self.icon("close", 20., 14., foreground))
+            .child(self.action_hover("Close Project Tab", "workbench.action.closeWindow", HoverOptions::instant()))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx));
+            }));
+        chip.bg(self.color("tab.activeBackground"))
+            .child(close)
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))))
+    }
+
     pub(super) fn islands_title_left(&self, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let chevron = || self.icon("chevron-down", 16., 14., foreground);
-        let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
-        let project = self.title_widget("islands-project", "Open Recent", cx).pl(px(6.)).pr(px(4.)).map(|widget| match &name {
-            Some(name) => {
-                let badge = div().debug_selector(|| "islands-project-badge".into()).size(px(20.)).flex_none().rounded(px(4.)).flex().items_center().justify_center().bg(project_color(name)).text_color(gpui::white()).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).child(project_initials(name));
-                widget.child(badge).child(div().ml(px(6.)).max_w(px(240.)).truncate().child(name.clone()))
-            }
-            None => widget.child(crate::product::name_long().to_string()),
-        });
-        let project = project
-            .child(chevron())
-            .child(self.action_hover("Open Recent", "workbench.action.openRecent", HoverOptions::instant()))
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))));
+        let entries = self.project_tabs.entries();
+        let projects = if entries.len() > 1 {
+            div().id("islands-project-tabs")
+                .role(gpui::Role::TabList)
+                .aria_label("Projects")
+                .flex_initial()
+                .min_w_0()
+                .flex()
+                .gap(px(4.))
+                .overflow_x_scroll()
+                .track_scroll(&self.project_tabs.scroll)
+                .children((0..entries.len()).map(|index| self.project_chip(index, foreground, cx)))
+        } else {
+            let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
+            self.title_widget("islands-project", "Open Recent", cx).min_w_0().pl(px(6.)).pr(px(4.))
+                .map(|widget| match name {
+                    Some(name) => widget.child(project_badge(&name, true)).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
+                    None => widget.child(div().min_w_0().truncate().child(crate::product::name_long().to_string())),
+                })
+                .child(chevron())
+                .child(self.action_hover("Open Recent", "workbench.action.openRecent", HoverOptions::instant()))
+                .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openRecent", Vec::new(), window, cx))))
+        };
+        let add = self.title_widget("islands-project-add", "Open Project in New Tab", cx)
+            .flex_none()
+            .child(self.icon("add", CELL_SIZE, ICON_SIZE, foreground))
+            .child(self.action_hover("Open Project in New Tab", "workbench.action.openProjectTab", HoverOptions::instant()))
+            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command("workbench.action.openProjectTab", Vec::new(), window, cx))));
         let checkout = self.active_scm_provider().and_then(|provider| provider.status_bar_commands.first()).filter(|command| command["title"].as_str().is_some_and(|title| !branch_name(title).is_empty()));
         let branch = checkout.map(|command| {
             let title = branch_name(command["title"].as_str().unwrap_or_default()).to_owned();
             let tooltip = command["tooltip"].as_str().unwrap_or(&title).to_owned();
             let (id, arguments) = (command["id"].as_str().unwrap_or_default().to_owned(), command["arguments"].as_array().cloned().unwrap_or_default());
             self.title_widget("islands-branch", "Branch", cx)
+                .min_w_0()
+                .max_w(gpui::relative(0.35))
+                .overflow_hidden()
                 .aria_description(title.clone())
                 .px(px(6.))
                 .child(self.icon("git-branch", 16., 16., foreground))
@@ -582,14 +641,15 @@ impl Workbench {
                     }))
                 })
         });
-        self.action_bar("islands-title", false, div().h_full().flex().items_center().gap(px(10.)).text_size(px(13.)).text_color(foreground).child(project).children(branch), cx)
+        self.action_bar("islands-title", false, div().h_full().min_w_0().flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground).child(projects).child(add).children(branch), cx)
     }
 
     /// A 30px button of the title bar's left, which keeps the press from dragging the window.
-    fn title_widget(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn title_widget(&self, id: impl Into<gpui::SharedString>, label: impl Into<gpui::SharedString>, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover = self.color("toolbar.hoverBackground");
-        self.action_bar_item("islands-title", id, div().id(id), cx)
-            .debug_selector(move || id.to_owned())
+        let id = id.into();
+        self.action_bar_item("islands-title", &id, div().id(id.clone()), cx)
+            .debug_selector(move || id.to_string())
             .role(gpui::Role::Button)
             .aria_label(label)
             .h(px(CELL_SIZE))

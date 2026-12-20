@@ -20,9 +20,9 @@ One app process owns every window. `app/src/main.rs::main` is the entry point of
 - The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over the socket named by `app/src/launch.rs::socket_path` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.
 - The update helper. `app/src/update/install.rs::apply_update` waits for the app to quit, replaces the bundle and starts the app again. `app/src/update.rs` finds and downloads the update.
 
-Each window has its own child processes:
+Each workbench has its own child processes. A window starts with one workbench and can host more in project tabs.
 
-- The extension host: one Bun process per window (Node with `--node`). A thread named `exthost-session` owns the connection (`app/src/extension_host_start.rs::run_extension_host`). See "Extension host bridge".
+- The extension host: one Bun process per workbench (Node with `--node`). A thread named `exthost-session` owns the connection (`app/src/extension_host_start.rs::run_extension_host`). See "Extension host bridge".
 - Terminals: one shell per terminal behind a pty (`app/src/terminal/pty.rs::Pty`, ConPTY in `app/src/terminal/pty/conpty.rs`). Three threads per terminal read output, write input and wait for exit.
 - Search: one ripgrep process per search (`search/src/ripgrep.rs::run`).
 - Webviews: a native web view inside the app window. The OS web engine runs its own content processes.
@@ -62,7 +62,7 @@ GPUI comes from gpui-fast, a Zed GPUI fork with Retained Mode (a frame redraws o
 `app/src` has two levels, and the split is the main rule of the crate.
 
 - Models: the files directly in `app/src`, and `app/src/editor`, `app/src/terminal` and the other folders beside them. A model is plain data with functions: `app/src/explorer.rs::FileTree`, `app/src/editor.rs::TextModel`, `app/src/terminal.rs::TerminalInstance`, `app/src/scm.rs`, `app/src/keybindings.rs::Resolver`. Most models do not import GPUI. Their tests are plain `#[test]` functions, usually upstream's cases.
-- The workbench: `app/src/workbench.rs` and `app/src/workbench`. `app/src/workbench.rs::Workbench` is one GPUI entity per window. It owns every model of the window as a field. The files in `app/src/workbench` are `impl Workbench` blocks: one file per part, view or contribution, with the drawing, the input handling and the commands of that feature.
+- The workbench: `app/src/workbench.rs` and `app/src/workbench`. `app/src/workbench.rs::Workbench` is one GPUI entity per project tab. It owns the models of that project. The files in `app/src/workbench` are `impl Workbench` blocks: one file per part, view or contribution, with the drawing, the input handling and the commands of that feature.
 
 Upstream's `src/vs` layout maps onto this as follows:
 
@@ -97,7 +97,7 @@ The sequence is in `app/src/main.rs`. `app/src/perf.rs::mark` records the same `
 1. `main` finds the user data folder (`~/.rscode`) and the app root. The app root is `Resources/app` in a packaged app, else the upstream checkout. `app/src/product.rs::load` reads `product.json` with the overlay `port/product.json`.
 2. `main` handles the short-lived modes of "Process model". Then it resolves the shell environment (`app/src/shell_env.rs`), the display language (`exthost/src/language_packs.rs::resolve_nls`) and scans the built-in extensions (`app/src/main.rs::scan_system_extensions`).
 3. GPUI starts. The callback of `run` opens the windows of the last session (`app/src/windows_state.rs`) or the window of the command line, each with `app/src/main.rs::open_window`.
-4. `open_window` builds what one window owns: the profile, the user extensions, the storage (`exthost/src/main_thread_storage.rs::MainThreadStorage`), the settings (`config/src/service.rs::Settings`), the workspace trust and the theme. Then it opens the GPUI window and makes the `Workbench`.
+4. `open_window` builds what one workbench owns: the profile, the user extensions, the storage (`exthost/src/main_thread_storage.rs::MainThreadStorage`), the settings (`config/src/service.rs::Settings`), the workspace trust and the theme. Then `app/src/workbench/project_tabs.rs::open_workbench` creates the `Workbench` in a new window or an existing one.
 5. Inside the window callback the workbench loads keybindings, starts the watchers, restores its state from storage and opens the editors (`app/src/workbench.rs::restore_profile_state`, `open_command_line_files`). The first frame draws after this callback returns. This is "window" in the benchmark.
 6. The same callback starts the `exthost-session` thread. The window does not wait for it. The thread starts the host, completes the handshake and activates the eager extensions. The mark `code/didLoadExtensions` is the handshake. "Ready" in the benchmark is later: the first two seconds in which the process tree is idle.
 
@@ -107,7 +107,7 @@ The sequence is in `app/src/main.rs`. `app/src/perf.rs::mark` records the same `
 
 GPUI gives entities (state the app context owns), a `render` function per view that returns an element tree, and `notify` to draw a view again. The port uses a small part of it, on purpose.
 
-- Entities. One `Workbench` per window holds the state. `app/src/workbench/part_view.rs::PartView` is a thin view per workbench part (title bar, side bar, editor, panel, status bar) that draws its part from the `Workbench` and lets GPUI cache it. Other entities are rare: `app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`, `app/src/update.rs::UpdateService`.
+- Entities. Each project tab owns a `Workbench`. The selected workbench is the GPUI window root and holds the other entities in `app/src/workbench/project_tabs.rs::ProjectTabs`. `app/src/workbench/part_view.rs::PartView` is a thin view per workbench part (title bar, side bar, editor, panel, status bar) that draws its part from the `Workbench` and lets GPUI cache it. Other entities are rare: `app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`, `app/src/update.rs::UpdateService`.
 - Render. `Workbench::render` in `app/src/workbench.rs` builds the grid of parts from `app/src/workbench/layout.rs`. Sizes are upstream's CSS pixels. Render functions read state and build elements. They must not do I/O.
 - Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`. A change several parts read notifies those parts: `app/src/workbench/part_view.rs::notify_parts`.
 - Keys. The port does not use GPUI's action and keymap system for commands. `app/src/workbench.rs` intercepts every keystroke and `app/src/workbench/keyboard.rs::dispatch_key` resolves it as upstream does: `app/src/keybindings.rs::Resolver` over the default, extension and user keybindings, with the `when` clauses of `app/src/contextkey.rs` evaluated against `app/src/workbench/keyboard.rs::key_context`. A key that no keybinding takes goes to the focused element (`app/src/workbench/text_input.rs`).
@@ -135,8 +135,8 @@ The host is upstream's extension host code, bundled by `port/tools/build/build-e
 
 All user data is under `~/.rscode` (`--user-data-dir` changes it), in upstream's layout, so a VS Code user data folder has the same shape.
 
-- Settings. `config/src/registry.rs::Registry` holds every registered setting. `config/src/service.rs::Settings` holds the layers of one window (defaults, policy, user, workspace, folder) and merges them as upstream does (`config/src/configuration.rs::Configuration`). One `Arc<Mutex<Settings>>` per window is shared with the session thread. The workbench watches the settings files and reloads (`app/src/workbench/configuration.rs::watch_settings_files`).
-- Storage. `storage/src/lib.rs::Storage` is upstream's SQLite `state.vscdb` with a cache in front. A window has three: application (one file for all windows, read by each window into its own cache), profile and workspace. UI state uses upstream's storage keys, so the keys in a state database match VS Code's.
+- Settings. `config/src/registry.rs::Registry` holds every registered setting. `config/src/service.rs::Settings` holds the layers of one workbench (defaults, policy, user, workspace, folder) and merges them as upstream does (`config/src/configuration.rs::Configuration`). One `Arc<Mutex<Settings>>` per workbench is shared with the session thread. The workbench watches the settings files and reloads (`app/src/workbench/configuration.rs::watch_settings_files`).
+- Storage. `storage/src/lib.rs::Storage` is upstream's SQLite `state.vscdb` with a cache in front. A workbench has three: application (one file for all windows, read by each window into its own cache), profile and workspace. UI state uses upstream's storage keys, so the keys in a state database match VS Code's.
 - State file. `storage/src/state.rs::FileStorage` is `storage.json`: the windows of the last session and other state the app needs before a window exists.
 - Profiles. `storage/src/profiles.rs::Profiles` and `app/src/user_data_profile.rs`.
 - Dirty files. `app/src/backups.rs` writes working copy backups (hot exit). `app/src/workbench/backup_tracker.rs` restores them.

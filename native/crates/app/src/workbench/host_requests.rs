@@ -497,7 +497,7 @@ impl Workbench {
             };
             editor.reveal_range(start, end, reveal, viewport);
         }
-        if options["preserveFocus"] != json!(true) {
+        if options["preserveFocus"] != json!(true) && Self::owns_window_focus(window, cx) {
             window.focus(&self.editor_focus, cx);
         }
         self.editors_changed(cx);
@@ -687,7 +687,9 @@ impl Workbench {
         if version.as_u64() != Some(editor.text_model().version_id.into()) {
             return Ok(json!(false));
         }
-        window.focus(&self.editor_focus, cx);
+        if Self::owns_window_focus(window, cx) {
+            window.focus(&self.editor_focus, cx);
+        }
         if self.active_editor_readonly().is_some() {
             return Ok(json!(true));
         }

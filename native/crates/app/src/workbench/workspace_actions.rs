@@ -55,6 +55,7 @@ pub(super) struct OpenConfig {
     pub no_recent_entry: bool,
     pub profile: CliProfile,
     pub api: bool,
+    pub project_tab: bool,
 }
 
 impl OpenConfig {
@@ -86,6 +87,9 @@ impl OpenConfig {
 
 impl Workbench {
     pub(super) fn register_workspace_commands(&mut self) {
+        self.commands.register("workbench.action.openProjectTab", |workbench, _, window, cx| {
+            workbench.pick_with_config(Pick::Folder, OpenConfig { project_tab: true, ..Default::default() }, window, cx)
+        });
         self.commands.register("workbench.action.files.openFileFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::FileFolder, false, window, cx));
         self.commands.register("workbench.action.files.openFile", |workbench, _, window, cx| workbench.pick_and_open(Pick::File, false, window, cx));
         self.commands.register("workbench.action.files.openFolder", |workbench, _, window, cx| workbench.pick_and_open(Pick::Folder, false, window, cx));
@@ -99,7 +103,7 @@ impl Workbench {
                 None => Value::Null,
             };
             let profile = CliProfile { name: options["forceProfile"].as_str().map(String::from), temp: options["forceTempProfile"] == true, ..CliProfile::default() };
-            let config = OpenConfig { force_new_window: options["forceNewWindow"] == true, force_reuse_window: options["forceReuseWindow"] == true, no_recent_entry: options["noRecentEntry"] == true, profile, api: true };
+            let config = OpenConfig { force_new_window: options["forceNewWindow"] == true, force_reuse_window: options["forceReuseWindow"] == true, no_recent_entry: options["noRecentEntry"] == true, profile, api: true, project_tab: false };
             let Some(uri) = args.first().filter(|uri| uri.is_object()) else {
                 return workbench.pick_and_open(Pick::Folder, config.force_new_window, window, cx);
             };
@@ -199,6 +203,10 @@ impl Workbench {
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
     /// opens with the options' `forceNewWindow`, `false` from the menus.
     fn pick_and_open(&mut self, pick: Pick, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.pick_with_config(pick, OpenConfig { force_new_window, ..Default::default() }, window, cx)
+    }
+
+    fn pick_with_config(&mut self, pick: Pick, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let picked = self.pick_to_open(pick, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
@@ -206,7 +214,7 @@ impl Workbench {
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                workbench.open_window(paths.into_iter().map(Openable::of).collect(), None, force_new_window, window, cx);
+                workbench.open_window_with(paths.into_iter().map(Openable::of).collect(), None, config, window, cx);
             });
         })
         .detach();
@@ -268,6 +276,10 @@ impl Workbench {
                 if let Some(files) = files.take() {
                     self.open_command_line_files(files, None, window, cx);
                 }
+            } else if config.project_tab || self.project_on(&path, cx).is_some() {
+                let mut request = config.window_request(files.take().unwrap_or_default());
+                request.project_tab = window.window_handle().downcast::<Workbench>().map(|handle| super::project_tabs::TabTarget { handle, index: None });
+                super::host::open_window_request(Some(Openable::Workspace(path)), request, cx);
             } else if folder_in_new_window || super::host::window_on(&path, Some(window.window_handle()), cx).is_some() {
                 // `doOpen`: a window already on the workspace takes the files and comes to the front, even when this
                 // one would be reused.

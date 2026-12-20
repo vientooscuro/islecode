@@ -200,7 +200,7 @@ impl Workbench {
     pub(super) fn update_menubar(&mut self, window: &Window, cx: &mut Context<Self>) {
         // The application menu is the focused window's (menubar.ts `onDidChangeWindowFocus`); a window in the
         // background installs its menu again once it comes to the front.
-        if !window.is_window_active() && cx.windows().len() > 1 {
+        if !Self::owns_window_focus(window, cx) || !window.is_window_active() && cx.windows().len() > 1 {
             self.installed_menubar = None;
             return;
         }

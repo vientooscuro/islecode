@@ -374,9 +374,7 @@ fn main() -> anyhow::Result<()> {
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
-        for window in restored {
-            open_window_or_log(restored_request(window), cx);
-        }
+        restore_project_windows(restored, cx, open_window);
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
             std::process::exit(1);
@@ -427,6 +425,7 @@ impl gpui::Global for AppState {}
 /// development, URL, capture and export flags.
 #[derive(Default)]
 pub(crate) struct WindowRequest {
+    pub project_tab: Option<workbench::project_tabs::TabTarget>,
     pub workspace: Option<Workspace>,
     pub files: workbench::command_line::FilesToOpen,
     pub development: Option<ExtensionDevelopment>,
@@ -515,7 +514,7 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
+    let WindowRequest { project_tab, workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -656,7 +655,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
-        cx.open_window_sync(options, |window, cx| {
+        workbench::project_tabs::open_workbench(project_tab, options, cx, |window, cx| {
             perf::mark("code/willStartWorkbench");
             cx.new(|cx| {
                 let languages = Languages::new(&extensions);
@@ -721,7 +720,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.shared_storage = shared_storage;
                 workbench.watch_recently_opened(window, cx);
                 workbench.watch_window_focus(window, cx);
-                workbench.watch_window_close(window, cx);
+                if project_tab.is_none() {
+                    workbench.watch_window_close(window, cx);
+                }
                 workbench.set_installed_extensions(builtins.clone(), user_extensions.clone_for_profile(), developed.clone(), cx);
                 workbench.start_extensions_watcher(cx);
                 workbench.set_user_data_profiles(profile, cx);
@@ -993,6 +994,29 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
         ui.mode = windows_state::NORMAL;
     }
     windows
+}
+
+fn restore_project_windows(
+    restored: Vec<windows_state::WindowState>,
+    cx: &mut App,
+    mut open: impl FnMut(WindowRequest, &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>>,
+) {
+    let mut groups = std::collections::HashMap::new();
+    for state in restored {
+        let tab = state.project_tab;
+        let mut request = restored_request(state);
+        if let Some((group, index)) = tab {
+            request.project_tab = groups.get(&group).map(|&handle| workbench::project_tabs::TabTarget { handle, index: Some(index) });
+        }
+        match open(request, cx) {
+            Ok(handle) => {
+                if let Some((group, _)) = tab {
+                    groups.insert(group, handle);
+                }
+            }
+            Err(error) => eprintln!("[windows] restoring a project: {error:#}"),
+        }
+    }
 }
 
 /// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI

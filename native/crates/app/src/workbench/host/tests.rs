@@ -205,9 +205,13 @@ fn a_debugged_extension_host_start_attaches_its_session(cx: &mut TestAppContext)
 
 /// `open_window_or_log` for a test: an empty workbench window with the request's files.
 pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::App) {
+    build_test_window(request, cx).unwrap();
+}
+
+fn build_test_window(request: crate::WindowRequest, cx: &mut gpui::App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let opened = cx.open_window_sync(gpui::WindowOptions::default(), |window, cx| {
+    crate::workbench::project_tabs::open_workbench(request.project_tab, gpui::WindowOptions::default(), cx, |window, cx| {
         cx.new(|cx| {
             let mut workbench = Workbench::new(theme, app_root, request.workspace, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.open_command_line_files(request.files, None, window, cx);
@@ -218,8 +222,7 @@ pub(crate) fn open_request_window(request: crate::WindowRequest, cx: &mut gpui::
             workbench.cli_profile = request.profile;
             workbench
         })
-    });
-    opened.unwrap();
+    })
 }
 
 /// windowActions.ts `BaseSwitchWindow`: each window with its close button, the next window active, and a row's
@@ -481,5 +484,34 @@ fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
     assert_eq!(crate::backups::list(&dir.join("Backups").join(&new)).len(), 1, "the backup is under the restored window's id");
     let state = |id: &str| std::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
     assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn project_tabs_restore_order_and_route_files_to_the_deepest_project(cx: &mut TestAppContext) {
+    let (dir, parent, _) = local_and_vfs("project-tabs-cli");
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let child = config::workspace::Workspace::folder(dir.join("p/sub"));
+    let state = |workspace, index| WindowState { project_tab: Some((7, index)), ..WindowState::of(Some(workspace), None, None) };
+    let active = state(&parent, 0);
+    crate::windows_state::save(&dir, Some(&active), &[state(&child, 1), active.clone()], None);
+    cx.update(|cx| crate::restore_project_windows(crate::last_session_windows(&dir, false, false), cx, build_test_window));
+    assert_eq!(open_workspaces(cx), [Some(parent.clone())]);
+    let handle = workbenches(cx)[0];
+    let current = cx.update(|cx| handle.entity(cx).unwrap());
+    current.read_with(cx, |workbench, _| assert_eq!(workbench.project_tabs.entries()[0].id, current.entity_id()));
+    let cli = |path: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| super::start_open_window(vec![String::new(), "--reuse-window".into(), path.into()], dir.clone(), false, true, cx));
+        cx.run_until_parked();
+    };
+    cli("p/sub/deep.txt", cx);
+    assert_eq!(open_workspaces(cx), [Some(child)]);
+    cx.update(|cx| assert_eq!(handle.read(cx).unwrap().editors.active().unwrap().document().path, dir.join("p/sub/deep.txt")));
+    cli("p", cx);
+    assert_eq!(open_workspaces(cx), [Some(parent)]);
+    cx.update(|cx| {
+        assert_eq!(handle.entity(cx).unwrap().entity_id(), current.entity_id());
+        assert_eq!(handle.read(cx).unwrap().inactive_projects().count(), 1);
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

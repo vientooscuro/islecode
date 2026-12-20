@@ -28,7 +28,7 @@ pub enum ShutdownReason {
 #[derive(Default)]
 pub struct Lifecycle {
     /// A shutdown waits for its vetoes.
-    shutting_down: bool,
+    pub(super) shutting_down: bool,
     /// The window passed its vetoes and closes now.
     pub(super) window_closed: bool,
     pub(super) backups: super::backup_tracker::BackupTracker,
@@ -86,21 +86,22 @@ impl Workbench {
     /// The window's close button asks the lifecycle first, as Electron's `close` event does in windowImpl.ts.
     pub fn watch_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(LastClosedWindow(None));
-        let workbench = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            let _ = workbench.update(cx, |workbench, cx| {
+        window.on_window_should_close(cx, |window, cx| {
+            let Some(Some(root)) = window.root::<Workbench>() else { return true };
+            root.update(cx, |workbench, cx| {
                 if workbench.lifecycle.window_closed {
-                    return;
+                    return true;
                 }
                 workbench.close_window(window, cx);
-            });
-            workbench.upgrade().is_none_or(|workbench| workbench.read(cx).lifecycle.window_closed)
+                false
+            })
         });
     }
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shutdown(ShutdownReason::Close, window, cx, |workbench, window, cx| {
-            if cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() == 1 {
+            let kept_window = workbench.detach_project_tab(window, cx);
+            if !kept_window && cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() == 1 {
                 let state = workbench.window_state(window, cx);
                 cx.set_global(LastClosedWindow(Some(state)));
 
@@ -112,21 +113,27 @@ impl Workbench {
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
-            window.remove_window();
+            if !kept_window {
+                window.remove_window();
+            }
         });
     }
 
     /// `lifecycleService.shutdown`: the `onBeforeShutdown` vetoes, then `then` unless one vetoed.
     pub(super) fn shutdown(&mut self, reason: ShutdownReason, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Self>) + 'static) {
+        if !Self::owns_window_focus(window, cx) {
+            return;
+        }
         let veto = self.veto_shutdown(reason, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if veto.await == Ok(false) {
                 let Ok(drain) = workbench.update(cx, |workbench, cx| workbench.drain_extension_locks(cx)) else { return };
                 drain.await;
                 let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    workbench.lifecycle.shutting_down = false;
                     workbench.will_save_state();
                     let window_count = cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count();
-                    workbench.persist_terminal_state_on_shutdown(reason, window_count);
+                    workbench.persist_terminal_state_on_shutdown(reason, window_count + workbench.inactive_projects().count());
                     then(workbench, window, cx)
                 });
             }
@@ -155,7 +162,10 @@ impl Workbench {
         let keyboard = window.modifiers().modified();
         cx.spawn_in(window, async move |workbench, cx| {
             let veto = before_shutdown(&workbench, reason, keyboard, cx).await;
-            let _ = workbench.update(cx, |workbench, _| workbench.lifecycle.shutting_down = false);
+            // Close and reload must keep the target selected while its extension locks drain.
+            if veto || reason == ShutdownReason::Quit {
+                let _ = workbench.update(cx, |workbench, _| workbench.lifecycle.shutting_down = false);
+            }
             let _ = sender.send(veto);
         })
         .detach();
@@ -218,24 +228,42 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
         windows
     });
     let windows = windows.unwrap_or_default();
+    let mut projects = Vec::new();
     for handle in &windows {
-        let Ok(veto) = handle.update(cx, |workbench, window, cx| workbench.veto_shutdown(ShutdownReason::Quit, window, cx)) else { continue };
-        if veto.await.unwrap_or(true) {
-            return false;
+        // Ask the originally selected project last so it remains selected for session restore.
+        let Ok(tabs) = handle.update(cx, |workbench, _, cx| workbench.inactive_projects().cloned().chain([cx.entity()]).collect::<Vec<_>>()) else { continue };
+        for tab in tabs {
+            let id = tab.entity_id();
+            let _ = handle.update(cx, |workbench, window, cx| {
+                if id != cx.entity_id() {
+                    workbench.activate_project_tab(id, window, cx);
+                }
+            });
+            let Ok(Some(veto)) = handle.update(cx, |workbench, window, cx| (id == cx.entity_id()).then(|| workbench.veto_shutdown(ShutdownReason::Quit, window, cx))) else { return false };
+            if veto.await.unwrap_or(true) {
+                return false;
+            }
+            projects.push(tab);
         }
     }
     // Only after every veto has cleared, drain all hosts in parallel before removing their windows.
-    let drains = windows.into_iter().filter_map(|handle| handle.update(cx, |workbench, _, cx| workbench.drain_extension_locks(cx)).ok()).collect::<Vec<_>>();
+    let drains = projects.iter().map(|project| project.update(cx, |workbench, cx| workbench.drain_extension_locks(cx))).collect::<Vec<_>>();
     futures::future::join_all(drains).await;
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
     AsyncApp::update(cx, |cx| {
-        save_windows_state(cx);
+        // A folder opened during a prompt or host drain has not passed its own shutdown vetoes.
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+            if !handle.update(cx, |workbench, _, cx| projects.contains(&cx.entity()) && workbench.inactive_projects().all(|tab| projects.contains(tab))).unwrap_or(false) {
+                return false;
+            }
+        }
+        save_windows_state(cx);
+        for project in projects {
+            project.update(cx, |workbench, _| workbench.delete_wait_markers());
         }
         cx.quit();
-    });
-    true
+        true
+    })
 }
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
@@ -247,17 +275,32 @@ fn save_windows_state(cx: &mut App) {
     let mut opened = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
         let _ = handle.update(cx, |workbench, window, cx| {
-            if workbench.extension_development {
-                return;
+            let minimized = exact.is_some() && windows_state::is_minimized(window);
+            let state_for = |project: &Workbench| {
+                let mut state = project.window_state(window, cx);
+                if let Some(ui) = &mut state.ui {
+                    ui.minimized = minimized;
+                }
+                state
+            };
+            // Open the selected project last on restore, inserting it at its original index.
+            let tab_index = |id| workbench.project_tabs.entries().iter().position(|entry| entry.id == id).map(|index| (handle.window_id().as_u64(), index));
+            for project in workbench.inactive_projects() {
+                let inactive = project.read(cx);
+                if !inactive.extension_development {
+                    let mut state = state_for(inactive);
+                    state.project_tab = tab_index(project.entity_id());
+                    opened.push(state);
+                }
             }
-            let mut state = workbench.window_state(window, cx);
-            if let Some(ui) = &mut state.ui {
-                ui.minimized = exact.is_some() && windows_state::is_minimized(window);
+            if !workbench.extension_development {
+                let mut state = state_for(workbench);
+                state.project_tab = tab_index(cx.entity_id());
+                if window.is_window_active() {
+                    active = Some(state.clone());
+                }
+                opened.push(state);
             }
-            if window.is_window_active() {
-                active = Some(state.clone());
-            }
-            opened.push(state);
         });
     }
     last_active = last_active.or(active).or_else(|| opened.first().cloned());

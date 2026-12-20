@@ -27,6 +27,8 @@ pub struct WindowState {
     pub folder: Option<Uri>,
     pub backup_path: Option<PathBuf>,
     pub ui: Option<UiState>,
+    /// Session-local window identifier and the tab's position in its title bar.
+    pub project_tab: Option<(u64, usize)>,
 }
 
 impl WindowState {
@@ -37,6 +39,7 @@ impl WindowState {
             folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
             backup_path,
             ui,
+            project_tab: None,
         }
     }
 }
@@ -253,12 +256,17 @@ fn parse(window: &Value) -> WindowState {
     };
     // `restoreWindowState`: `URI.parse` of the folder, any scheme.
     let folder = window["folder"].as_str().and_then(|uri| Uri::parse(uri).ok());
-    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder, backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
+    let tab = &window["projectTab"];
+    let project_tab = tab["group"].as_u64().zip(tab["index"].as_u64().and_then(|index| usize::try_from(index).ok()));
+    WindowState { project_tab, workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder, backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
 }
 
 fn serialize(window: &WindowState) -> Value {
     let uri = |path: &PathBuf| json!(Uri::file(&path.to_string_lossy()).to_string(false));
     let mut state = json!({});
+    if let Some((group, index)) = window.project_tab {
+        state["projectTab"] = json!({ "group": group, "index": index });
+    }
     if let Some(workspace) = &window.workspace {
         let id = window.backup_path.as_ref().and_then(|path| path.file_name()).map(|id| id.to_string_lossy().into_owned());
         state["workspaceIdentifier"] = json!({ "id": id, "configURIPath": uri(workspace) });
