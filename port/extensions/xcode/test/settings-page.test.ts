@@ -190,3 +190,26 @@ document.body.textContent = JSON.stringify([retry, sent.slice(1)]);
 		{ type: 'setBuildSetting', key: 'OTHER_SWIFT_FLAGS', level: 'project', configuration: 'Release', value: '-DDEMO' },
 	]]);
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('Signing highlights configuration differences without requesting profiles until asked', () => {
+	expect(runPage(`
+const target = { name: 'Debug', platform: 'iOS', style: 'Automatic', team: 'Shared', identity: 'Developer', signingAllowed: true };
+const state = { target: 'App', project: 'App.xcodeproj', targets:['App', 'Kit'], configurations:[target, { ...target, name: 'Release', identity: 'Distribution' }] };
+const post = profiles => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state, profiles } }));
+post();
+const action = text => Array.from(document.querySelectorAll('button')).find(el => el.textContent.trim() === text)?.click();
+action('Differences Only');
+const visible = document.body.innerText;
+action('Read Profiles');
+action('Read Profiles');
+window.dispatchEvent(new MessageEvent('message', {data:{type:'failed', request:'readProfiles'}}));
+action('Read Profiles');
+const empty = { problems: ['Missing profile'], diff: [], outside: [], candidates: 0 };
+post({ Debug: { ...empty, outside: [{ what: 'Keys', why: 'Set permissions', key: 'keys' }] }, Release: empty });
+document.querySelector('[role="link"]')?.click();
+action('Target Settings');
+document.body.textContent = JSON.stringify([visible.includes('Shared'), visible.includes('Distribution'), document.body.innerText.includes('Missing profile'), sent]);
+`, 'signing')).toEqual([false, true, true, [
+		{ type: 'ready' }, { type: 'readProfiles' }, { type: 'readProfiles' }, { type: 'openLink', key: 'keys' }, { type: 'openSettings' },
+	]]);
+}, 25000);

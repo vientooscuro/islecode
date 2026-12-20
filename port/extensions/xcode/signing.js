@@ -152,6 +152,9 @@ async function openSigning(env, projectPath, targetName, context) {
 					break;
 			}
 		} catch (error) {
+			if (message?.type === 'readProfiles' || message?.type === 'listIdentities') {
+				webview.postMessage({ type: 'failed', request: message.type });
+			}
 			vscode.window.showErrorMessage(error.message);
 		}
 	});
