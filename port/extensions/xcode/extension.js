@@ -20,11 +20,25 @@ function createEnvironment(context) {
 			return output;
 		},
 		get root() {
-			return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			const folders = vscode.workspace.workspaceFolders;
+			const file = this.container?.path;
+			let best;
+			for (const { uri } of folders ?? []) {
+				if (file?.startsWith(uri.fsPath + '/') && (!best || best.length < uri.fsPath.length)) best = uri.fsPath;
+			}
+			return best ?? folders?.[0]?.uri.fsPath;
 		},
 		get container() {
 			const configured = vscode.workspace.getConfiguration('sweetpad.build').get('xcodeWorkspacePath');
-			return preferred(this.containers, typeof configured === 'string' ? configured : undefined, this.root ?? '/');
+			if (typeof configured === 'string' && configured) {
+				for (const { uri } of vscode.workspace.workspaceFolders ?? []) {
+					const path = require('node:path').resolve(uri.fsPath, configured);
+					const container = this.containers.find(item => item.path === path);
+					if (container) return container;
+				}
+				return this.containers[0];
+			}
+			return preferred(this.containers, this.sweetpadWorkspace, '/');
 		},
 	};
 }

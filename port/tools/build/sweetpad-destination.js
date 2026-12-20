@@ -8,17 +8,32 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 
 	const reports = observeBuilds?.(vscode, manager);
 	let command, text = '', selection, api, subscription, disposed = false;
-	function sync(explicit = false) {
+	function sync(explicit = false, schemes) {
 		if (disposed || !selection || !manager || !api?.syncBuildSelection || !vscode.workspace.isTrusted) return;
 		const value = scheme ? { scheme: manager.getDefaultSchemeForBuild() }
-			: { destination: manager.getSelectedXcodeDestinationForBuild(), ...(explicit && { explicit }) };
+			: { destination: manager.getSelectedXcodeDestinationForBuild() };
+		if (explicit) value.explicit = true;
+		if (manager.workspaceState) {
+			const pinned = vscode.workspace.getConfiguration?.('sweetpad.build').get('xcodeWorkspacePath');
+			if (!pinned) value.workspacePath = manager.workspaceState.get('build.xcodeWorkspacePath');
+			if (scheme) {
+				const root = manager.workspaceContext?.root ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+				const path = pinned && root ? require('node:path').resolve(root, pinned) : value.workspacePath;
+				value.configuration = manager.workspaceState.get('build.xcodeConfigurationByScheme')?.[path]?.[value.scheme];
+				if (schemes) value.schemes = schemes.map(item => item.name);
+			}
+		}
 		Promise.resolve(api.syncBuildSelection(value)).catch(error => console.error(error));
 	}
 	// Re-selecting the same simulator in SweetPad also replaces a Mac override.
 	// A status text refresh alone must preserve it.
-	const changes = scheme ? undefined : manager?.emitter;
-	const selected = () => { if (selection?.mac) sync(true); };
-	changes?.on('xcodeDestinationForBuildUpdated', selected);
+	const changes = manager?.emitter;
+	const listeners = scheme ? {
+		defaultSchemeForBuildUpdated: () => sync(true),
+		refreshSchemesCompleted: schemes => sync(false, schemes),
+		defaultConfigurationForBuildUpdated: () => sync(),
+	} : { xcodeDestinationForBuildUpdated: () => sync(true) };
+	for (const [event, listener] of Object.entries(listeners)) changes?.on(event, listener);
 	function render() {
 		if (disposed) return;
 		const mac = !scheme && selection?.mac;
@@ -46,7 +61,7 @@ function share(vscode, item, manager, scheme, observeBuilds) {
 		show() { item.show(); },
 		dispose() {
 			disposed = true;
-			changes?.off('xcodeDestinationForBuildUpdated', selected);
+			for (const [event, listener] of Object.entries(listeners)) changes?.off(event, listener);
 			subscription?.dispose();
 			reports?.dispose();
 			item.dispose();

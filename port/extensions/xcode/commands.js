@@ -30,7 +30,8 @@ async function delegate(key, { trusted = true, destination, scheme, current } = 
 	if (destination) {
 		// SweetPad's tree-item command accepts a destination with the same prefixed ID as its own picker.
 		const prefix = destination.type === 'visionOSSimulator' ? 'visionsimulator' : destination.type.toLowerCase();
-		await vscode.commands.executeCommand(id, { destination: { ...destination, id: prefix + '-' + destination.id } });
+		const value = destination.type === 'generic' ? destination : { ...destination, id: prefix + '-' + destination.id };
+		await vscode.commands.executeCommand(id, { destination: value });
 		return true;
 	}
 	return vscode.commands.executeCommand(id);
@@ -140,4 +141,4 @@ async function profileInstruments(env) {
 	return require('./device-commands').profile(env);
 }
 
-module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, openInXcode, openSimulator, pairDevice, profileInstruments };
+module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

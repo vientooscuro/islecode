@@ -51,3 +51,31 @@ test('SweetPad status items share real choices only while an Xcode project is op
 	expect(report.dispose).toHaveBeenCalledTimes(1);
 	expect(second.dispose).toHaveBeenCalledTimes(1);
 });
+
+test('SweetPad workspace and configuration updates are reported even when scheme names stay the same', async () => {
+	const { EventEmitter } = require('node:events');
+	const emitter = new EventEmitter();
+	const state: any = {
+		'build.xcodeWorkspacePath': '/A.xcworkspace',
+		'build.xcodeConfigurationByScheme': { '/A.xcworkspace': { Demo: 'Alpha' }, '/B.xcworkspace': { Demo: 'Beta' } },
+	};
+	const manager = { emitter, workspaceState: { get: (key: string) => state[key] }, getDefaultSchemeForBuild: () => 'Demo' };
+	const seen: any[] = [];
+	const api = {
+		observeDestination(listener: Function) { listener({}); return { dispose() {} }; },
+		syncBuildSelection(value: any) { seen.push(value); },
+	};
+	const vscode = { extensions: { getExtension: () => ({ activate: async () => api }) }, workspace: { isTrusted: true } };
+	const proxy = adapter.scheme(vscode, { dispose() {} }, manager);
+	await Promise.resolve();
+	expect(seen.at(-1)).toMatchObject({ workspacePath: '/A.xcworkspace', scheme: 'Demo', configuration: 'Alpha' });
+	state['build.xcodeWorkspacePath'] = '/B.xcworkspace';
+	emitter.emit('refreshSchemesCompleted', [{ name: 'Demo' }]);
+	expect(seen.at(-1)).toMatchObject({ workspacePath: '/B.xcworkspace', scheme: 'Demo', configuration: 'Beta', schemes: ['Demo'] });
+	delete state['build.xcodeConfigurationByScheme']['/B.xcworkspace'];
+	emitter.emit('defaultConfigurationForBuildUpdated');
+	expect(seen.at(-1).configuration).toBeUndefined();
+	proxy.dispose();
+	expect(emitter.listenerCount('defaultConfigurationForBuildUpdated')).toBe(0);
+	expect(emitter.listenerCount('refreshSchemesCompleted')).toBe(0);
+});
