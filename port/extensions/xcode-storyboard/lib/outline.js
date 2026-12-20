@@ -4,6 +4,7 @@
 const { attr } = require('./xml');
 const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
+const { drawOf } = require('./draw');
 
 const PLACEHOLDERS = { IBFirstResponder: 'First Responder', IBUnwindPlaceholder: 'Exit', IBFilesOwner: "File's Owner", IBProxy: 'Proxy' };
 const GUIDES = { safeArea: 'Safe Area', topLayoutGuide: 'Top Layout Guide', bottomLayoutGuide: 'Bottom Layout Guide', keyboard: 'Keyboard Layout Guide', readableContent: 'Readable Content Guide' };
@@ -100,7 +101,7 @@ function sceneTitle(scene) {
 /** The outline tree under one scene; every node carries only what the page needs. */
 function sceneOutline(doc, scene) {
 	const node = entry => {
-		const frame = entry.kind === 'view' ? frameOf(entry.el) : undefined;
+		const frame = entry.kind === 'view' || entry.kind === 'item' ? frameOf(entry.el) : undefined;
 		return {
 			id: entry.id,
 			tag: entry.tag,
@@ -108,6 +109,7 @@ function sceneOutline(doc, scene) {
 			name: nameOf(entry),
 			cls: uikitName(entry.tag),
 			frame: frame && [frame.x, frame.y, frame.width, frame.height],
+			draw: frame ? drawOf(entry) : undefined,
 			constraints: entry.constraints.map(c => ({ id: c.id, label: constraintLabel(doc, c), broken: Boolean(c.first && !doc.objects.has(c.first)) })),
 			links: entry.connections.filter(c => c.kind === 'segue' || c.kind === 'relationship').map(c => ({ id: c.id, label: connectionLabel(doc, c), kind: c.segueKind, broken: c.destination !== undefined && !doc.objects.has(c.destination) })),
 			children: entry.children.map(node),

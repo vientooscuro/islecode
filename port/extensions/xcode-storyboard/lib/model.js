@@ -173,7 +173,7 @@ function register(doc, el, parent, scene) {
 
 function makeEntry(doc, el, parent, scene) {
 	const id = attr(el, 'id');
-	const entry = { el, id, tag: el.name, parent, scene, kind: KIND_OF(el, parent), children: [], constraints: [], connections: [] };
+	const entry = { el, source: doc.text, id, tag: el.name, parent, scene, kind: KIND_OF(el, parent), children: [], constraints: [], connections: [] };
 	if (id !== undefined) {
 		doc.ids.add(id);
 		// A duplicate id keeps the first entry; the checker reports the others.
