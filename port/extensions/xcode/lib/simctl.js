@@ -40,6 +40,7 @@ function parseLaunch(text) {
 }
 
 const launchArgs = (udid, bundleId, appArgs = []) => ['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', udid, bundleId, ...appArgs];
+const runArgs = (udid, bundleId, args) => ['simctl', 'launch', '--console', udid, bundleId, ...args];
 const installArgs = (udid, appPath) => ['simctl', 'install', udid, appPath];
 const bootArgs = udid => ['simctl', 'boot', udid];
 const listArgs = () => ['simctl', 'list', 'devices', 'available', '-j'];
@@ -58,4 +59,4 @@ async function installApp(capture, udid, appPath, delayMs = 1000) {
 	}
 }
 
-module.exports = { installApp, runtimeName, parseDevices, toDestination, parseLaunch, launchArgs, installArgs, bootArgs, listArgs };
+module.exports = { installApp, runtimeName, parseDevices, toDestination, parseLaunch, launchArgs, runArgs, installArgs, bootArgs, listArgs };

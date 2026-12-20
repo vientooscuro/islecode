@@ -64,8 +64,8 @@ function aborted() {
 	return new Error('Cancelled');
 }
 
-// xcodebuild build, simctl install, simctl launch --wait-for-debugger; the result attaches lldb-dap to the paused process.
-async function prepareSimulatorSession({ runner, container, selection, adapterPath, cwd, derivedDataPath, signal, log, lastError, onBuildSettings, diagnostics = diagnosticsLib.fromSettings(() => undefined), sourceMap = [], installDelayMs }) {
+// Both Run and Debug build and install the selected app. Only Debug launches it paused.
+async function prepareSimulatorApp({ runner, container, selection, cwd, derivedDataPath, signal, log, lastError, onBuildSettings, diagnostics = diagnosticsLib.fromSettings(() => undefined), installDelayMs }) {
 	const { scheme, configuration, destination } = selection;
 	const invalid = diagnosticsLib.validate(diagnostics);
 	if (invalid) {
@@ -75,7 +75,7 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 	const options = { cwd, signal };
 	log(`Building ${scheme} (${configuration}) for ${destination.name ?? destination.id}`);
 	const build = await runner.stream('xcodebuild', diagnosticsLib.withFlags(xcodebuild.buildArgs(target), diagnosticsLib.buildFlags(diagnostics)), { ...options, onStdout: log, onStderr: log });
-	if (build.aborted) {
+	if (build.aborted || signal?.aborted) {
 		throw aborted();
 	}
 	if (build.code !== 0) {
@@ -83,19 +83,25 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 		throw new Error(`Build failed${detail ? `: ${detail}` : ` (exit ${build.code})`}`);
 	}
 	const settings = await runner.capture('xcodebuild', xcodebuild.settingsArgs(target), options);
-	if (settings.aborted) {
+	if (settings.aborted || signal?.aborted) {
 		throw aborted();
+	}
+	if (settings.code !== 0) {
+		throw new Error('Could not read the build settings.');
 	}
 	const app = xcodebuild.parseAppSettings(settings.stdout);
 	onBuildSettings?.(settings.stdout);
 	const udid = destination.id;
 	// 149: already booted.
 	const boot = await runner.capture('xcrun', simctl.bootArgs(udid), options);
+	if (boot.aborted || signal?.aborted) {
+		throw aborted();
+	}
 	if (boot.code !== 0 && boot.code !== 149) {
 		throw new Error(`Could not boot the simulator: ${boot.stderr.trim()}`);
 	}
 	const install = await simctl.installApp(args => runner.capture('xcrun', args, options), udid, app.appPath, installDelayMs);
-	if (install.aborted) {
+	if (install.aborted || signal?.aborted) {
 		throw aborted();
 	}
 	if (install.code !== 0) {
@@ -103,7 +109,13 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 	}
 	const environment = diagnosticsLib.prefixed(diagnosticsLib.launchEnvironment(diagnostics), 'SIMCTL_CHILD_');
 	const launchOptions = Object.keys(environment).length > 0 ? { ...options, env: { ...process.env, ...environment } } : options;
-	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, diagnosticsLib.launchArguments(diagnostics)), launchOptions);
+	return { app, udid, launchOptions, args: diagnosticsLib.launchArguments(diagnostics) };
+}
+
+async function prepareSimulatorSession(options) {
+	const { runner, selection: { destination }, adapterPath, cwd, sourceMap = [], log } = options;
+	const { app, udid, launchOptions, args } = await prepareSimulatorApp(options);
+	const launch = await runner.capture('xcrun', simctl.launchArgs(udid, app.bundleId, args), launchOptions);
 	if (launch.aborted) {
 		throw aborted();
 	}
@@ -121,4 +133,4 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 	};
 }
 
-module.exports = { DEBUG_TYPE, dynamicConfigurations, chooseDebugRoute, deviceSessionConfig, sweetpadBuildArgs, prepareSimulatorSession };
+module.exports = { DEBUG_TYPE, dynamicConfigurations, chooseDebugRoute, deviceSessionConfig, sweetpadBuildArgs, prepareSimulatorApp, prepareSimulatorSession };

@@ -24,15 +24,25 @@ async function delegate(key, { trusted = true } = {}) {
 	return vscode.commands.executeCommand(id);
 }
 
-const run = () => delegate('run');
+async function run(env) {
+	if (await ui.requireTrust()) {
+		return require('./run').run(env, () => delegate('run', { trusted: false }));
+	}
+}
+
 const build = () => delegate('build');
 const clean = () => delegate('clean');
-// Stop also ends the runs and builds of this extension: the process trees it started.
+// When the console owns Run, leave unrelated builds, debug preparations and SweetPad sessions alone.
 const stop = env => {
+	const runs = env.runSignals;
 	for (const controller of env.running) {
-		controller.abort();
+		if (!runs?.size || runs.has(controller.signal)) {
+			controller.abort();
+		}
 	}
-	return delegate('stop', { trusted: false });
+	if (!runs?.size) {
+		return delegate('stop', { trusted: false });
+	}
 };
 const chooseScheme = () => delegate('chooseScheme');
 const chooseDestination = () => delegate('chooseDestination');

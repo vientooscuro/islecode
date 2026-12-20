@@ -83,7 +83,7 @@ async function pickDestination(signal) {
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
-async function resolveSelection(env, { ask, overrides, signal }) {
+async function resolveSelection(env, { ask, overrides, signal, pickDestination: chooseDestination = pickDestination }) {
 	const state = env.context.workspaceState;
 	const remembered = { scheme: state.get(KEY('scheme')), configuration: state.get(KEY('configuration')), destination: state.get(KEY('destination')) };
 	const info = await listContainer(env, signal);
@@ -99,7 +99,7 @@ async function resolveSelection(env, { ask, overrides, signal }) {
 		await state.update(KEY('scheme'), scheme);
 	}
 	if (!chosen.destination) {
-		const destination = await pickDestination(signal);
+		const destination = await chooseDestination(signal);
 		if (!destination) {
 			return undefined;
 		}

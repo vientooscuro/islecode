@@ -1,6 +1,6 @@
 'use strict';
 // The scheme's Diagnostics options (Xcode: Edit Scheme > Run > Diagnostics, and Arguments), kept as settings under
-// rscode.xcode.diagnostics.* and applied to Debug and Test. Pure: the settings reader is passed in.
+// rscode.xcode.diagnostics.* and applied to Run, Debug and Test. Pure: the settings reader is passed in.
 
 const BOOLEANS = ['addressSanitizer', 'threadSanitizer', 'undefinedBehaviorSanitizer', 'mainThreadChecker', 'mallocScribble', 'mallocGuardEdges', 'mallocStackLogging', 'zombieObjects'];
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
