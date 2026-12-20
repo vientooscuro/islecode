@@ -110,10 +110,10 @@ fn an_extension_development_window_closes_when_its_current_host_exits(cx: &mut T
 fn the_exit_of_a_stopped_host_leaves_an_extension_development_window_open(cx: &mut TestAppContext) {
     let (workbench, window) = empty_window(cx);
     let vcx = &mut VisualTestContext::from_window(window, cx);
-    let start = workbench.update(vcx, |workbench, cx| {
+    let start = workbench.update_in(vcx, |workbench, window, cx| {
         workbench.extension_development = true;
         let start = workbench.extension_host_started(cx);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(window, cx);
         start
     });
     workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
@@ -127,10 +127,10 @@ fn the_exit_of_a_stopped_host_leaves_an_extension_development_window_open(cx: &m
 fn a_host_stopped_during_its_activations_is_not_started(cx: &mut TestAppContext) {
     let (workbench, window) = empty_window(cx);
     let vcx = &mut VisualTestContext::from_window(window, cx);
-    workbench.update(vcx, |workbench, cx| {
+    workbench.update_in(vcx, |workbench, window, cx| {
         let start = workbench.extension_host_started(cx);
         workbench.extension_host_activated(start, cx);
-        workbench.stop_extension_host(cx);
+        workbench.stop_extension_host(window, cx);
     });
     vcx.run_until_parked();
     assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the stopped host counts as started");

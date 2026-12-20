@@ -110,11 +110,11 @@ impl Workbench {
             }
             let Ok((start, drain)) = workbench.update(cx, |workbench, cx| (workbench.extension_host_starts, workbench.drain_extension_locks(cx))) else { return false };
             drain.await;
-            workbench.update(cx, |workbench, cx| {
+            workbench.update_in(cx, |workbench, window, cx| {
                 if workbench.extension_host_starts != start {
                     return false;
                 }
-                workbench.stop_extension_host(cx);
+                workbench.stop_extension_host(window, cx);
                 true
             }).unwrap_or(false)
         })
@@ -134,7 +134,7 @@ impl Workbench {
         self.register_word_based_provider();
     }
 
-    pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_extension_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.extension_locks.dispose(cx);
         self.host.stop_extension_host();
         if let Some(host) = &self.lifecycle.host_shutdown {
@@ -157,6 +157,9 @@ impl Workbench {
         self.webview_views = Default::default();
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        self.dispose_host_debug_service(window, cx);
+        self.tasks.dispose_host_providers();
+        self.dispose_host_testing(window, cx);
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();
@@ -261,7 +264,7 @@ impl Workbench {
         if !self.is_current_host(start) {
             return;
         }
-        self.stop_extension_host(cx);
+        self.stop_extension_host(window, cx);
         if !self.extension_development {
             return self.extension_host_crashed(window, cx);
         }
@@ -290,7 +293,7 @@ impl Workbench {
                 Some(0) => drop(workbench.execute_command("extension.bisect.start", Vec::new(), window, cx)),
                 Some(1) => {
                     // `startExtensionHosts` stops a host that was started since, without the vetoes of the command.
-                    workbench.stop_extension_host(cx);
+                    workbench.stop_extension_host(window, cx);
                     workbench.start_extension_hosts(window, cx);
                 }
                 Some(2) => cx.open_url("https://aka.ms/vscode-extension-bisect"),

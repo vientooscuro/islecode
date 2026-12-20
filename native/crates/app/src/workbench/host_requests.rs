@@ -506,24 +506,16 @@ impl Workbench {
     /// `api_open_editor` of a resource no model holds yet and no file is: its text comes from the extension host's
     /// content or file system provider first (textFileEditorModel.ts reads through `fileService`).
     pub(super) fn api_open_editor_resolving(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let unresolved = match uri_parts(args.first().unwrap_or(&Value::Null)) {
-            Ok((scheme, path)) => !matches!(scheme, "file" | "untitled" | "command") && self.editors.model(scheme, &path).is_none(),
-            Err(_) => false,
-        };
-        if !unresolved {
+        let Some(model) = self.resolve_text_model(args.first().unwrap_or(&Value::Null), cx) else {
             return Outcome::Ready(self.api_open_editor(&args, window, cx));
-        }
-        let content = self.host.call("workbench", "resolveTextContent", vec![args[0].clone()]);
+        };
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let content = content.await.ok().and_then(Result::ok);
-            let result = workbench.update_in(cx, |workbench, window, cx| {
-                if let Some(content) = content {
-                    workbench.try_open_document(&args[0], &Value::Null, &content, false, cx)?;
-                }
-                workbench.api_open_editor(&args, window, cx)
-            });
-            drop(sender.send(result.unwrap_or_else(|_| Err(serialized_error("Canceled")))));
+            let result = match model.await {
+                Ok(()) => workbench.update_in(cx, |workbench, window, cx| workbench.api_open_editor(&args, window, cx)).unwrap_or_else(|_| Err(serialized_error("Canceled"))),
+                Err(error) => Err(error),
+            };
+            drop(sender.send(result));
         })
         .detach();
         Outcome::Pending(receiver)

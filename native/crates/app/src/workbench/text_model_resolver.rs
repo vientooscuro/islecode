@@ -1,8 +1,17 @@
 //! textModelResolverService.ts `ResourceModelCollection.providers`: the text content providers extensions register
 //! with `$registerTextContentProvider`, asked newest first for the text of a resource of their scheme. The model
-//! lifetime of `ResourceModelCollection` is `EditorGroup::release_models`.
+//! lifetime of `ResourceModelCollection` is `EditorGroup::release_models`. The providers live on the session thread
+//! (main_thread.rs), so `resolve_text_model` asks them for a model the workbench needs without blocking.
 
+use config::service::layout::LAYOUT_SETTINGS_SCHEME;
+use exthost::main_thread::serialized_error;
+use gpui::{Context, Task, Window};
 use serde_json::Value;
+
+use super::Workbench;
+use super::host_requests::uri_parts;
+use crate::editor::on_disk;
+use crate::notebook::CELL_SCHEME;
 
 /// Handles and schemes, newest first.
 #[derive(Default)]
@@ -25,6 +34,44 @@ impl ContentProviders {
 
     pub fn handles(&self, scheme: &str) -> Vec<Value> {
         self.0.iter().filter(|(_, registered)| registered == scheme).map(|(handle, _)| handle.clone()).collect()
+    }
+}
+
+impl Workbench {
+    /// `createModelReference` of a resource no model holds: its text comes from the content or file system provider the
+    /// extension host has for its scheme. `None` when a model holds it or the workbench reads its scheme itself.
+    pub(super) fn resolve_text_model(&mut self, resource: &Value, cx: &mut Context<Self>) -> Option<Task<Result<(), Value>>> {
+        let (scheme, path) = uri_parts(resource).ok()?;
+        if on_disk(scheme) || matches!(scheme, "untitled" | "command" | LAYOUT_SETTINGS_SCHEME | CELL_SCHEME) || self.editors.model(scheme, &path).is_some() {
+            return None;
+        }
+        let content = self.host.call("workbench", "resolveTextContent", vec![resource.clone()]);
+        let resource = resource.clone();
+        Some(cx.spawn(async move |workbench, cx| {
+            let content = content.await.unwrap_or_else(|_| Err(serialized_error("Canceled")))?;
+            workbench.update(cx, |workbench, cx| workbench.try_open_document(&resource, &Value::Null, &content, false, cx)).unwrap_or_else(|_| Err(serialized_error("Canceled"))).map(drop)
+        }))
+    }
+
+    /// codeEditorService.ts `openCodeEditor`: the resource's model resolved, then shown with `options`; `then` hears
+    /// whether it was, at once when there was nothing to resolve.
+    pub(super) fn open_code_editor(&mut self, resource: &Value, options: Value, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static) {
+        let Some(model) = self.resolve_text_model(resource, cx) else {
+            let shown = self.try_show_text_document(resource, &options, window, cx).is_ok();
+            return then(self, shown, window, cx);
+        };
+        let resource = resource.clone();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let resolved = model.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                let shown = resolved.and_then(|()| workbench.try_show_text_document(&resource, &options, window, cx));
+                if let Err(error) = &shown {
+                    workbench.notify_error(error["message"].as_str().unwrap_or_default().to_owned());
+                }
+                then(workbench, shown.is_ok(), window, cx);
+            });
+        })
+        .detach();
     }
 }
 
