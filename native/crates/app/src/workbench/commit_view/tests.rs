@@ -710,6 +710,41 @@ fn the_classic_design_has_none_of_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_long_branch_keeps_the_push_target_visible_and_editable(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[], cx);
+    let branch = "feature/automatic-import-of-external-events-into-the-scheduling-calendar";
+    fixture.git(&["checkout", "-q", "-b", branch]);
+    let remote = fixture.folder.join("remote.git").to_string_lossy().into_owned();
+    fixture.git(&["init", "-q", "--bare", "-b", "main", &remote]);
+    fixture.git(&["remote", "add", "origin", &remote]);
+    fixture.run(PUSH);
+    let mut window = fixture.window(true);
+    let (width, height) = push_dialog::MIN_SIZE;
+    window.simulate_resize(size(px(width), px(height)));
+    fixture.settle();
+    let list = window.debug_bounds("push-list").unwrap();
+    let target = window.debug_bounds("push-target-0").unwrap();
+    assert!(target.size.width >= px(80.) && list.contains(&target.center()) && target.right() <= list.right(), "{target:?} inside {list:?}");
+    window.simulate_mouse_move(target.center(), None, Modifiers::none());
+    window.run_until_parked();
+    window.executor().advance_clock(Duration::from_millis(1500));
+    window.run_until_parked();
+    assert!(window.debug_bounds("workbench-hover").is_some());
+    fixture.workbench.read_with(fixture.cx, |workbench, _| assert_eq!(workbench.hovers.shown_text(), Some(format!("origin : {branch}").as_str())));
+    window.simulate_click(target.center(), Modifiers::none());
+    fixture.settle();
+    fixture.workbench.read_with(fixture.cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("target opens the branch field");
+        assert_eq!(input.input_box.value, branch);
+    });
+    window.simulate_input("release/next");
+    window.simulate_keystrokes("enter");
+    fixture.settle();
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.push_dialog_states()), ["origin/release/next"]);
+    assert_eq!(fixture.git(&["--git-dir", &remote, "for-each-ref"]), "");
+}
+
+#[gpui::test]
 fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
     let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
     let remote = fixture.folder.join("remote.git").to_string_lossy().into_owned();
