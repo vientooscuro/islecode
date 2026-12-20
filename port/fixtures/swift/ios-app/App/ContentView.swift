@@ -14,3 +14,7 @@ struct ContentView: View {
         .padding()
     }
 }
+
+#Preview("Journey") {
+    ContentView()
+}

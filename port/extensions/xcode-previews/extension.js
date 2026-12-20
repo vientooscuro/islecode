@@ -46,7 +46,7 @@ exports.activate = async context => {
 		vscode.commands.registerCommand('rscode.xcodePreviews.show', async (uri, line) => {
 			const document = uri instanceof vscode.Uri ? await vscode.workspace.openTextDocument(uri) : undefined;
 			if (!closing) {
-				await panel().show({ document, line });
+				return panel().show({ document, line });
 			}
 		}),
 		vscode.commands.registerCommand('rscode.xcodePreviews.refresh', () => panel().refresh()),

@@ -53,6 +53,48 @@ exports.run = async () => {
 		return `${commands.length} commands`;
 	}, 120000);
 
+	const command = (id, ...args) => vscode.commands.executeCommand(id, ...args);
+	const allTabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs);
+	const panelTab = view => allTabs().find(tab => tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith(view));
+	const close = async () => {
+		await command('workbench.action.closeAllEditors');
+		await waitFor(() => !allTabs().length, 15000, 'editor tabs to close');
+	};
+	await step('Xcode Project navigator, target settings and signing panels', async () => {
+		const target = { type: 'target', project: { path: fileUri('JourneyApp.xcodeproj').fsPath }, target: { name: 'JourneyApp' } };
+		await command('rscode.xcode.project.focus');
+		for (const view of ['rscode.xcode.targetSettings', 'rscode.xcode.signing']) {
+			try {
+				await command(view, target);
+				const tab = await waitFor(() => panelTab(view), 30000, view);
+				check(tab.isActive && !tab.isDirty, `${view} did not open a clean, active tab`);
+			} finally {
+				await close();
+			}
+		}
+		return 'both target panels opened, no signing changes';
+	}, 120000);
+
+	for (const [file, viewType] of [
+		['Assets.xcassets/Accent.colorset/Contents.json', 'rscode.xcassets'],
+		['Localizable.xcstrings', 'rscode.xcstrings'],
+		['Models.xcdatamodeld/Shop 3.xcdatamodel/contents', 'rscode.coredata'],
+		['Main.storyboard', 'rscode.storyboard'],
+		['Cell.xib', 'rscode.storyboard'],
+	]) {
+		await step(`Xcode resource editor for ${file}`, async () => {
+			const uri = fileUri(`Interface/${file}`);
+			try {
+				await command('vscode.open', uri);
+				const tab = await waitFor(() => allTabs().find(tab => tab.isActive && tab.input instanceof vscode.TabInputCustom && tab.input.uri.toString() === uri.toString()), 20000, `custom editor for ${file}`);
+				check(tab.input.viewType === viewType && !tab.isDirty, `expected ${viewType}, got ${tab.input.viewType}`);
+				return tab.input.viewType;
+			} finally {
+				await close();
+			}
+		});
+	}
+
 	// A .m file must be served by one language server: clangd or sourcekit-lsp, never both. Hovers of every provider are merged.
 	const serversForTally = async () => {
 		const tally = await open('App/Tally.m');
@@ -152,6 +194,20 @@ exports.run = async () => {
 
 	await debugJourney('sweetpad-lldb debug', { ...sweetpadRun, config: { type: 'sweetpad-lldb', request: 'launch', name: 'journey sweetpad' } });
 	try { sh('xcrun', ['simctl', 'terminate', udid, 'dev.rscode.journey.app'], 30000); } catch { /* not running */ }
+
+	await step('Show Preview selects a SwiftUI declaration in the simulator catalog', async () => {
+		const view = await open('App/ContentView.swift');
+		const line = at(view, '#Preview').line;
+		try {
+			const result = await command('rscode.xcodePreviews.show', view.uri, line);
+			await waitFor(() => panelTab('rscode.xcodePreviews'), 15000, 'the preview editor beside the source');
+			check(result?.line === line + 1 && result.count === 1, 'the simulator did not select the source preview');
+			return `one preview on line ${result.line}`;
+		} finally {
+			await command('rscode.xcodePreviews.stop');
+			await waitFor(() => !panelTab('rscode.xcodePreviews'), 15000, 'the preview editor to close');
+		}
+	}, 540000);
 
 	await step('Xcode Tests discover and run the test target', async () => {
 		const bundles = `${process.env.JOURNEY_USER_DATA}/User/globalStorage/rscode.xcode/xcresult`;

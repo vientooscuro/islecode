@@ -88,6 +88,14 @@ fi
 
 [[ $suite != objc ]] || make -C "$folder/workspace" >"$work/make.log" 2>&1 || { cat "$work/make.log"; exit 2; }
 if [[ $suite == ios ]]; then
+  # Keep editor fixtures out of JourneyApp's target membership and use the same inputs as the editor tests.
+  resources="$folder/workspace/Interface"
+  mkdir -p "$resources/Assets.xcassets/Accent.colorset" || exit 2
+  clone port/extensions/xcode-catalogs/test/fixtures/color.colorset.json "$resources/Assets.xcassets/Accent.colorset/Contents.json" || exit 2
+  clone port/extensions/xcode-catalogs/test/fixtures/basic.xcstrings "$resources/Localizable.xcstrings" || exit 2
+  clone port/extensions/xcode-coredata/test/fixtures/versioned.xcdatamodeld "$resources/Models.xcdatamodeld" || exit 2
+  clone port/extensions/xcode-storyboard/test/fixtures/Main.storyboard "$resources/Main.storyboard" || exit 2
+  clone port/extensions/xcode-storyboard/test/fixtures/Cell.xib "$resources/Cell.xib" || exit 2
   # The newest iOS runtime and the highest plain "iPhone N" it supports.
   read -r runtime type < <(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and .platform == "iOS")] | sort_by(.version | split(".") | map(tonumber)) | last
     | [.identifier, ([.supportedDeviceTypes[] | select(.productFamily == "iPhone" and (.name | test("^iPhone [0-9]+$")))] | sort_by(.name | ltrimstr("iPhone ") | tonumber) | last | .identifier)] | join(" ")')

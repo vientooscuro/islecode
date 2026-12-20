@@ -66,6 +66,11 @@ class PreviewPanel {
 		} else {
 			this.syncFile();
 		}
+		// Expose only the matched source location, never the preview ID or an image from the simulator.
+		const selected = this.items.find(item => item.id === this.selected);
+		if (selected && !this.error && !this.stale && this.file === doc && this.generation === generation) {
+			return { line: selected.line, count: this.items.length };
+		}
 	}
 
 	create() {

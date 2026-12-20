@@ -48,7 +48,7 @@ afterEach(async () => {
 });
 
 test('a lens, save, empty file and return show one preview apiece and ignore late frames', async () => {
-	await panel.show({ document, line: 1 });
+	expect(await panel.show({ document, line: 1 })).toEqual({ line: 2, count: 2 });
 	expect(show.mock.calls.map(([item]: any[]) => item.id)).toEqual(['two']);
 	await panel.refresh();
 	expect(show).toHaveBeenCalledTimes(2);
