@@ -20,8 +20,8 @@ exports.run = async () => {
 	}, 300000);
 
 	await step('diagnostics for a type error, then cleared', async () => {
-		// The SDK step switches the editor, which closes the earlier document objects: take fresh ones.
-		const main = await open(MAIN), greeter = await open(GREETER);
+		// The language client asks for diagnostics of a changed document only while it is the active editor's.
+		const main = await open(MAIN);
 		await withAppended(main, '\nlet broken: Int = "text"\n', async () => {
 			const found = await waitFor(() => errors(main.uri)[0], 60000, 'an error diagnostic');
 			context.error = `${found.source ?? '?'}: ${found.message}`;
