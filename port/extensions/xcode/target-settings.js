@@ -7,6 +7,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const plans = require('./lib/settings-plans');
 const { createSession } = require('./lib/settings-session');
+const { isEdit } = require('./lib/settings-messages');
 const { loadXcconfig } = require('./lib/build-settings');
 const { page, makeNonce } = require('./lib/webview-page');
 const { insideWorkspace } = require('./lib/safe');
@@ -38,6 +39,7 @@ function sessionDeps(env, projectPath, panel) {
 			if (!result) {
 				throw new Error('The project was not changed.');
 			}
+			await require('./signing').refreshSigning(projectPath);
 			return result;
 		},
 		resolve: async (project, target, configuration) => {
@@ -108,11 +110,24 @@ async function openSettings(env, projectPath, targetName, context) {
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('target-settings.js'), styleUri: uri('target-settings.css'), title: `${targetName} Settings` });
 	const session = createSession({ targetName, deps: sessionDeps(env, projectPath, () => panel) });
+	const writes = new Set();
 	const subscriptions = [
-		webview.onDidReceiveMessage(message => {
-			if (message?.type === 'switchTarget') return navigate(env, projectPath, message.target, 'settings');
-			if (message?.type === 'openSigning') return navigate(env, projectPath, targetName, 'signing');
-			return session.onMessage(message);
+		webview.onDidReceiveMessage(async message => {
+			if (message?.type === 'switchTarget' || message?.type === 'openSigning') {
+				// Clicking a navigation button blurs the current field, posting its write immediately first.
+				await Promise.allSettled(writes);
+				if (open.get(key) !== panel) return;
+				return message.type === 'switchTarget' ? navigate(env, projectPath, message.target, 'settings')
+					: navigate(env, projectPath, targetName, 'signing');
+			}
+			const task = session.onMessage(message);
+			if (!isEdit(message?.type)) return task;
+			writes.add(task);
+			try {
+				await task;
+			} finally {
+				writes.delete(task);
+			}
 		}),
 		// The project changed on disk (Xcode, Git, another command): show it.
 		vscode.workspace.createFileSystemWatcher(`**/${projectPath.split('/').pop()}/project.pbxproj`).onDidChange(() => {

@@ -75,3 +75,55 @@ test('settings and signing open targets only inside their own trusted project an
 		reset();
 	}
 });
+
+test('Signing follows a just-committed Team, visible edits and a repeated reveal without reading profiles again', async () => {
+	reset();
+	const copy = workCopy({ plain: true });
+	const profiles = require('../lib/profiles');
+	const dirs = profiles.profileDirs;
+	let reads = 0;
+	profiles.profileDirs = () => { reads++; return []; };
+	try {
+		state.folders = [copy.dir];
+		const original = copy.text();
+		const setTeam = (team: string) => writeFileSync(copy.file, original.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;', `PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;\n\t\t\t\tDEVELOPMENT_TEAM = ${team};`));
+		const env = {
+			context: { extensionUri: vscode.Uri.file('/extension') },
+			editor: {
+				apply: async (_project: any, work: any) => {
+					await work({ cli: async (_command: any, _options: any, args: string[]) => setTeam(args[0].split('=')[1]) });
+					return { value: true };
+				},
+			},
+		};
+		require('../target-settings').register(env);
+		await state.registered.get('rscode.xcode.targetSettings')!({ type: 'target', project: copy.model(), target: { name: 'GroupsApp' } });
+		const settings = state.panels[0];
+		await settings.receive({ type: 'ready' });
+		const open = () => settings.receive({ type: 'openSigning' });
+		await open();
+		const signing = state.panels[1];
+		signing.visible = true;
+		await signing.receive({ type: 'ready' });
+		await signing.receive({ type: 'readProfiles' });
+		const change = (value: string) => settings.receive({ type: 'setField', id: 'team', value });
+		const shown = () => signing.posted.at(-1).state.configurations[0].team;
+		const teamsAtReveal: string[] = [];
+		signing.reveal = () => teamsAtReveal.push(copy.model().configurations(copy.model().targets[0].id)[0].settings.DEVELOPMENT_TEAM);
+		await Promise.all([change('AAAAAAAAAA'), open()]);
+		expect(shown()).toBe('AAAAAAAAAA');
+		expect(teamsAtReveal).toEqual(['AAAAAAAAAA']);
+		await change('BBBBBBBBBB');
+		expect(shown()).toBe('BBBBBBBBBB');
+		setTeam('CCCCCCCCCC');
+		await open();
+		expect(shown()).toBe('CCCCCCCCCC');
+		expect(signing.posted.at(-1).profiles.Debug).toBeDefined();
+		expect(reads).toBe(1);
+	} finally {
+		profiles.profileDirs = dirs;
+		for (const panel of state.panels) for (const dispose of panel.disposeHandlers) dispose();
+		rmSync(copy.dir, { recursive: true, force: true });
+		reset();
+	}
+});
