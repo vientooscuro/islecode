@@ -162,22 +162,125 @@ test('native draft loads a bounded page and fails closed on missing permissions'
 	});
 });
 
-test('native updates require matching confirmations and actions receive the argument object', async () => {
+test('native linked view overrides its parent draft and loads insert/delete permissions on an empty page', async () => {
+	const mainEntity = { entity: { schema: 'crm', name: 'accounts' }, forInsert: true };
+	const permission = { access: { select: true, insert: true, delete: false }, isFrozen: false, isAbstract: false,
+		columnFields: { name: { access: { insert: true } } } };
+	const calls = [];
+	let partial = false;
+	await fixture(async (url, options) => {
+		calls.push([new URL(url).pathname, options.method, options.body && JSON.parse(options.body)]);
+		if (options.method === 'GET') return Response.json(partial ? { columnFields: permission.columnFields } : permission);
+		return Response.json({ info: { mainEntity }, result: { rows: [] } });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const target = { schema: 'crm', name: 'accounts_form', args: { owner: 7 } };
+		const load = () => db.userView({ text: 'select 1', args: { id: 1 }, operation: { type: 'load', target, offset: 0, limit: 20 } });
+		const page = await load();
+		assert.deepEqual(calls, [
+			['/views/by_name/crm/accounts_form/entries', 'POST', { args: target.args, chunk: { offset: 0, limit: 21 } }],
+			['/entities/crm/accounts/info', 'GET', undefined],
+		]);
+		assert.deepEqual(page.view.permissions['crm.accounts'], permission);
+		assert.equal(page.restricted, false);
+		partial = true;
+		const restricted = await load();
+		assert.equal(restricted.restricted, true);
+		assert.deepEqual(restricted.view.permissions, {});
+	});
+});
+
+test('native transactions admit only row mutations and preserve ordered server confirmations for Rust', async () => {
 	const entity = { schema: 'crm', name: 'deals' };
-	const operations = [{ type: 'update', entity, id: 3, fields: { score: 12 } }];
+	const operations = [
+		{ type: 'insert', entity, fields: { title: 'Draft', owner: null } },
+		{ type: 'update', entity, id: 3, fields: { score: 12 } },
+		{ type: 'delete', entity, id: 4 },
+	];
+	const results = [{ type: 'insert', id: null }, { type: 'update', id: 3 }, { type: 'delete' }];
+	const writes = [];
 	await fixture(async (url, options) => {
 		if (url.endsWith('/transaction/')) {
-			assert.deepEqual(JSON.parse(options.body), { operations });
-			return Response.json({ results: [{ id: 4 }] });
+			writes.push(JSON.parse(options.body));
+			return Response.json({ results, extra: 'omitted' });
 		}
 		assert.ok(url.endsWith('/actions/crm/submit/run'));
 		assert.deepEqual(JSON.parse(options.body), { id: 3 });
 		return Response.json({ result: 12 });
 	}, async () => {
 		const db = await connect({ host: 'sample' });
-		await assert.rejects(db.userView({ operation: { type: 'save', operations: [{ type: 'delete', id: 3 }] } }), /Invalid/);
-		await assert.rejects(db.userView({ operation: { type: 'save', operations } }), /not confirmed/);
+		const save = ops => db.userView({ operation: { type: 'save', operations: ops } });
+		for (const invalid of [
+			{ type: 'command', command: 'select 1' }, { type: 'recursiveDelete', entity, id: 3 },
+			{ ...operations[2], recursive: true }, { type: 'delete', id: 3 }, { ...operations[2], id: 4.5 },
+			{ ...operations[2], entity: { ...entity, name: '' } }, { ...operations[0], id: 7 },
+			{ ...operations[1], fields: [] }, { ...operations[1], fields: null }, null,
+		]) await assert.rejects(save([operations[0], invalid]), /Invalid/);
+		assert.deepEqual(await save(operations), { results });
+		assert.deepEqual(writes, [{ operations }]);
 		const result = await db.userView({ operation: { type: 'action', schema: 'crm', name: 'submit', args: { id: 3 } } });
 		assert.equal(result.action.result, 12);
+	});
+});
+
+test('native writes distinguish ambiguous completion from rejection and never retry', async () => {
+	const operation = { type: 'save', operations: [{ type: 'insert', entity: { schema: 'crm', name: 'deals' }, fields: {} }] };
+	const replies = [
+		() => { throw Error('connection lost'); }, () => new Response('', { status: 503 }),
+		() => new Response(''), () => Response.json({}), () => new Response('', { status: 403 }),
+	];
+	let count = 0;
+	await fixture(async () => replies[count++](), async () => {
+		const db = await connect({ host: 'sample' });
+		for (let i = 0; i < 4; i++) assert.deepEqual(await db.userView({ operation }), { uncertain: true });
+		await assert.rejects(db.userView({ operation }), /403/);
+		assert.equal(count, 5);
+	});
+});
+
+test('native reference options use scoped domains, linked option views or quoted entity queries', async () => {
+	const entity = { schema: 'crm', name: 'deals' };
+	const calls = [];
+	await fixture(async (url, options) => {
+		calls.push([new URL(url).pathname, JSON.parse(options.body)]);
+		if (url.includes('/domains/')) return Response.json({ values: [{ value: 2, pun: 'Team' }, { value: 3, pun: null }, { value: 4 }] });
+		if (url.includes('/by_name/')) return entries(['pun', 'value'], [['Ana', 17]]);
+		return entries(['id', 'main'], [[6, 'Accounts']]);
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const options = (source, search = '') => db.userView({ operation: { type: 'options', source, search, offset: 4, limit: 2 } });
+		const domain = { entity, field: 'team', rowId: 9 };
+		assert.deepEqual(await options(domain, 'a%_\\'), { options: [{ id: 2, label: 'Team' }, { id: 3, label: '3' }], more: true });
+		assert.deepEqual(calls[0], ['/domains/crm/deals/team/entries', {
+			rowId: 9, chunk: { offset: 4, limit: 3, where: {
+				expression: '(pun :: string) ilike $search',
+				arguments: { search: { type: 'string', value: '%a\\%\\_\\\\%' } },
+			} },
+		}]);
+		const view = { schema: 'crm', name: 'owners', args: { active: true } };
+		assert.deepEqual(await options({ ...domain, view }), { options: [{ id: 17, label: 'Ana' }], more: false });
+		assert.deepEqual(calls[1], ['/views/by_name/crm/owners/entries', { args: view.args, chunk: { offset: 4, limit: 3 } }]);
+		assert.deepEqual(await options({ entity: { schema: 'crm', name: 'team"details' } }, 'Ac'), {
+			options: [{ id: 6, label: 'Accounts' }], more: false,
+		});
+		assert.deepEqual(calls[2], ['/views/anonymous/entries', {
+			query: 'select id, __main :: string as main from "crm"."team""details"', args: {}, chunk: { search: 'Ac', offset: 4, limit: 3 },
+		}]);
+	});
+});
+
+test('native reference search never replaces a denied domain with a wider source', async () => {
+	const source = { entity: { schema: 'crm', name: 'deals' }, field: 'team' };
+	const calls = [];
+	await fixture(async url => {
+		calls.push(new URL(url).pathname);
+		return new Response('', { status: 403 });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const operation = { type: 'options', source, search: '', offset: 0, limit: 20 };
+		await assert.rejects(db.userView({ operation }), /403/);
+		await assert.rejects(db.userView({ operation: { ...operation, limit: 5000 } }), /Invalid/);
+		await assert.rejects(db.userView({ operation: { ...operation, source: { ...source, field: '' } } }), /Invalid/);
+		assert.deepEqual(calls, ['/domains/crm/deals/team/entries']);
 	});
 });

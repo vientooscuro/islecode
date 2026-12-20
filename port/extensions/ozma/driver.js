@@ -20,10 +20,42 @@ function endpoint(input) {
 	return url.href.replace(/\/+$/, '');
 }
 
+function validName(name) {
+	return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !/[\/\\\x00 ]|__/.test(name);
+}
+
 function segment(name) {
-	if (!name || name === '.' || name === '..') throw new Error('Invalid view name.');
+	if (!validName(name)) throw new Error('Invalid Ozma name.');
 	return encodeURIComponent(name);
 }
+
+function refPath(ref) {
+	return segment(ref?.schema) + '/' + segment(ref?.name);
+}
+
+function chunkFor({ offset, limit }) {
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 250) throw Error('Invalid page.');
+	return { offset, limit: limit + 1 };
+}
+
+function object(value) {
+	return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasKeys(value, ...keys) {
+	return object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+function rowMutation(op) {
+	const entity = op?.entity;
+	if (!hasKeys(entity, 'schema', 'name') || !validName(entity.schema) || !validName(entity.name)) return false;
+	if (op.type === 'delete') return hasKeys(op, 'type', 'entity', 'id') && Number.isSafeInteger(op.id);
+	if (!object(op.fields) || !Object.keys(op.fields).every(validName)) return false;
+	if (op.type === 'insert') return hasKeys(op, 'type', 'entity', 'fields');
+	return op.type === 'update' && hasKeys(op, 'type', 'entity', 'id', 'fields') && Number.isSafeInteger(op.id);
+}
+
+class InconclusiveResponse extends Error {}
 
 function diagnostics(result) {
 	const rows = [...result.errors, ...(result.warnings ?? [])]
@@ -50,16 +82,17 @@ async function connect({ host, user, database }, password = '') {
 		const response = await fetch(url, {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
-		}).catch(() => { throw new Error('Ozma request failed. Check the endpoint, TLS and connection.'); });
+		}).catch(() => { throw new InconclusiveResponse('Ozma request failed. Check the endpoint, TLS and connection.'); });
 		if (!response.ok) {
-			await response.body?.cancel();
+			await response.body?.cancel().catch(() => {});
 			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
 			const hint = response.status === 403 ? ' Check permissions.' :
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
-			throw new Error(`${target} HTTP ${response.status}.${hint}`);
+			const Failure = response.status === 408 || response.status >= 500 ? InconclusiveResponse : Error;
+			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
 		}
-		try { return await response.json(); } catch { throw new Error('Expected an Ozma JSON response.'); }
+		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
 	}
 
 	async function request(path, data, method) {
@@ -71,11 +104,15 @@ async function connect({ host, user, database }, password = '') {
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
 		}
-		return post(base + path, data, token, method);
+		// A lost reply can follow a committed insert. OAuth failures above happen before the write.
+		return post(base + path, data, token, method).catch(error => {
+			if (path === '/transaction/' && error instanceof InconclusiveResponse) return { uncertain: true };
+			throw error;
+		});
 	}
 
 	async function entries({ limit, offset, render, ...body }, item) {
-		const path = item ? 'by_name/' + segment(item.schema) + '/' + segment(item.name) : 'anonymous';
+		const path = item ? 'by_name/' + refPath(item) : 'anonymous';
 		const { info, result } = await request('/views/' + path + '/entries', { args: {}, ...body, chunk: { limit, offset } });
 		const visible = info.columns.map((column, index) => ({ column, index, attrs: result.columnAttributes?.[index] }))
 			.filter(({ attrs }) => !render || attrs?.visible !== false);
@@ -187,19 +224,60 @@ async function connect({ host, user, database }, password = '') {
 		if (response.results?.length !== 1 || response.results[0]?.id !== item.id) throw Error('Unconfirmed update. Check the server before retrying.');
 	}
 
+	// OzmaCRM state/entries.ts scopes a reference to an options view or the referring row's
+	// domain. Only array references without a field use the referenced entity directly.
+	async function referenceOptions(operation) {
+		const { source, search = '', limit } = operation;
+		const { entity, field, rowId, view } = source;
+		const chunk = chunkFor(operation);
+		if (typeof search !== 'string' || !validName(entity?.schema) || !validName(entity?.name)) throw Error('Invalid reference source.');
+		if (search && (view != null || field != null)) {
+			chunk.where = {
+				expression: '(pun :: string) ilike $search',
+				arguments: { search: { type: 'string', value: '%' + search.replaceAll(/[\\%_]/g, '\\$&') + '%' } },
+			};
+		}
+		let rows;
+		if (view != null) {
+			const result = await request('/views/by_name/' + refPath(view) + '/entries', { args: view.args ?? {}, chunk });
+			const id = result.info.columns.findIndex(col => col.name === 'value' || col.name === 'id');
+			const pun = result.info.columns.findIndex(col => col.name === 'pun' || col.name === 'name');
+			if (id < 0 || pun < 0) throw Error('Expected value and pun columns in the options view.');
+			rows = result.result.rows.map(row => [row.values[id].value, row.values[pun].value]);
+		} else if (field != null) {
+			if (rowId != null && !Number.isSafeInteger(rowId)) throw Error('Invalid reference row.');
+			const path = '/domains/' + refPath(entity) + '/' + segment(field) + '/entries';
+			const result = await request(path, { rowId: rowId ?? undefined, chunk });
+			rows = result.values.map(row => [row.value, row.pun]);
+		} else {
+			if (search) chunk.search = search;
+			const quote = name => '"' + name.replaceAll('"', '""') + '"';
+			const query = 'select id, __main :: string as main from ' + quote(entity.schema) + '.' + quote(entity.name);
+			const result = await request('/views/anonymous/entries', { query, args: {}, chunk });
+			rows = result.result.rows.map(row => [row.values[0].value, row.values[1].value]);
+		}
+		const options = rows.slice(0, limit).map(([id, label]) => {
+			if (!Number.isSafeInteger(id)) throw Error('Expected a numeric reference ID.');
+			return { id, label: label && typeof label === 'object' ? JSON.stringify(label) : String(label ?? id) };
+		});
+		return { options, more: rows.length > limit };
+	}
+
 	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
 	async function userView({ item, text, args, operation }) {
 		switch (operation.type) {
 			case 'load': {
-				const { offset, limit } = operation;
-				if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 250) throw Error('Invalid page.');
-				const path = text ? 'anonymous' : 'by_name/' + segment(item.schema) + '/' + segment(item.name);
+				const { target, limit } = operation;
+				const draft = target == null && text;
+				const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
 				const view = await request('/views/' + path + '/entries', {
-					...(text ? { query: text } : {}), args, chunk: { offset, limit: limit + 1 }
+					...(draft ? { query: text } : {}), args: target == null ? args : target.args ?? {}, chunk: chunkFor(operation)
 				});
 				const more = view.result.rows.length > limit;
 				if (more) view.result.rows.length = limit;
 				const entities = new Map();
+				const main = view.info.mainEntity?.entity;
+				if (main) entities.set(main.schema + '.' + main.name, main);
 				for (const row of view.result.rows) {
 					if (row.domainId == null) continue;
 					for (const binding of Object.values(view.info.domains?.[row.domainId] || {})) {
@@ -217,29 +295,29 @@ async function connect({ host, user, database }, password = '') {
 					while (queue.length) {
 						const [key, entity] = queue.pop();
 						try {
-							const ref = segment(entity.schema) + '/' + segment(entity.name);
-							const { isFrozen, columnFields } = await request('/entities/' + ref + '/info', undefined, 'GET');
-							view.permissions[key] = { isFrozen, columnFields };
+							const { access, isFrozen, isAbstract, columnFields } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
+							if (!object(access) || !object(columnFields) || typeof isFrozen !== 'boolean' || typeof isAbstract !== 'boolean') {
+								restricted = true;
+								continue;
+							}
+							view.permissions[key] = { access, isFrozen, isAbstract, columnFields };
 						} catch { restricted = true; }
 					}
 				}
 				await Promise.all(Array.from({ length: Math.min(4, queue.length) }, loadPermissions));
 				return { view, more, restricted };
 			}
+			case 'options': return referenceOptions(operation);
 			case 'save': {
 				const { operations } = operation;
-				if (!Array.isArray(operations) || !operations.length || operations.some(op => op.type !== 'update' || !Number.isSafeInteger(op.id))) {
-					throw Error('Invalid UserView update.');
+				if (!Array.isArray(operations) || !operations.length || !operations.every(rowMutation)) {
+					throw Error('Invalid UserView transaction.');
 				}
 				const result = await request('/transaction/', { operations });
-				if (result.results?.length !== operations.length || operations.some((op, i) => op.id !== result.results[i]?.id)) {
-					throw Error('Save was not confirmed. Check the server before retrying.');
-				}
-				return { saved: true };
+				return Array.isArray(result?.results) ? { results: result.results } : { uncertain: true };
 			}
 			case 'action': {
-				const ref = segment(operation.schema) + '/' + segment(operation.name);
-				return { action: await request('/actions/' + ref + '/run', operation.args) };
+				return { action: await request('/actions/' + refPath(operation) + '/run', operation.args) };
 			}
 			default: throw Error('Unknown UserView operation.');
 		}
