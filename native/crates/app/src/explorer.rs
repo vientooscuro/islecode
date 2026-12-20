@@ -593,6 +593,16 @@ impl FileTree {
         self.set_expanded(folder, !expanded);
     }
 
+    /// Expands folders already read elsewhere, without reading them here.
+    pub fn expand_all(&mut self, folders: Vec<PathBuf>) {
+        self.invalidate_rows();
+        for folder in &folders {
+            self.collapsed_nests.remove(folder);
+        }
+        self.expanded.extend(folders);
+        self.select_compact_rows();
+    }
+
     pub fn set_expanded(&mut self, path: &Path, expanded: bool) {
         self.invalidate_rows();
         match expanded {

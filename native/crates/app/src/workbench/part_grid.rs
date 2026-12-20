@@ -197,6 +197,9 @@ impl Workbench {
             return;
         }
         let was_hidden = !self.is_part_visible(part);
+        if part == Part::SideBar && !hidden {
+            self.side_bar_shown_again();
+        }
         if part == Part::Panel && hidden && self.is_panel_maximized() {
             self.toggle_maximized_panel(cx);
         }
@@ -583,7 +586,8 @@ impl Workbench {
                 // The gaps above and, without a status bar, below the card.
                 CardStyle::Islands => super::layout::ISLANDS_TOP_GAP + if status_bar_height > 0. { 0. } else { super::layout::ISLANDS_GAP },
             };
-            self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
+            let cards_height = parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap;
+            self.layout_view_panes(self.top_tool_window_height(cards_height), cx);
         }
         self.sync_tree_views(cx);
         let mut section = div().relative().h(px(height)).flex_none();

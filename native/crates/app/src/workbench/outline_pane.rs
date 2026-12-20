@@ -17,7 +17,6 @@ use crate::editor::{Selection, VerticalReveal};
 use crate::outline_model::{OutlineChildren, OutlineElement, OutlineMarker, OutlineModel, Range};
 
 /// documentSymbolsTree.ts `DocumentSymbolVirtualDelegate.getHeight`.
-const ROW_HEIGHT: f32 = 22.;
 /// MarkerSeverity.Error.
 const ERROR: u32 = 8;
 /// SymbolTag.Deprecated.
@@ -191,17 +190,18 @@ impl Workbench {
         let selected_rows = &self.outline_pane.selected;
         let active: Vec<usize> = (0..rows.len()).filter(|&index| Some(rows[index].id) == focused_row || selected_rows.iter().any(|id| id == rows[index].id)).collect();
         let group = gpui::SharedString::from("outline-tree");
-        let guides = self.tree_guides_in_group(group.clone(), rows.iter().map(|row| row.depth).collect(), &active);
+        let guides = self.tree_guides_in_group(group.clone(), rows.iter().map(|row| row.depth).collect(), &active).with_indent(self.list_indent(super::list_scroll::ListId::Outline));
         let inset = self.pane_row_inset();
+        let row_height = self.tree_row_height(super::list_scroll::ListId::Outline);
         // listView.ts renders only the rows in view; the window's height bounds the view before its first paint.
         let list_scroll = self.outline_list_scroll(rows.len());
-        let first = ((list_scroll.scroll_top.max(0.) / ROW_HEIGHT) as usize).min(rows.len());
-        let end = (first + (f32::from(window.viewport_size().height) / ROW_HEIGHT).ceil() as usize + 1).min(rows.len());
-        let mut elements = vec![div().h(px(ROW_HEIGHT * first as f32)).flex_none().into_any_element()];
+        let first = ((list_scroll.scroll_top.max(0.) / row_height) as usize).min(rows.len());
+        let end = (first + (f32::from(window.viewport_size().height) / row_height).ceil() as usize + 1).min(rows.len());
+        let mut elements = vec![div().h(px(row_height * first as f32)).flex_none().into_any_element()];
         for (index, row) in rows.iter().enumerate().take(end).skip(first) {
-            elements.push(div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset)).into_any_element());
+            elements.push(div().relative().flex_none().child(self.outline_row(model_id, row, index, focused, focused_row == Some(row.id), query.as_ref(), cx)).children(guides.row(index, inset + self.outline_twistie_left() - 11.)).into_any_element());
         }
-        elements.push(div().h(px(ROW_HEIGHT * (rows.len() - end) as f32)).flex_none().into_any_element());
+        elements.push(div().h(px(row_height * (rows.len() - end) as f32)).flex_none().into_any_element());
         let list = super::list_scroll::ListId::Outline;
         let sticky = if self.outline_pane.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list, &rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
         let sticky_elements = sticky.iter().map(|sticky_row| self.outline_row(model_id, &rows[sticky_row.index], sticky_row.index, focused, focused_row == Some(rows[sticky_row.index].id), query.as_ref(), cx)).collect();
@@ -215,7 +215,7 @@ impl Workbench {
             .track_scroll(&self.outline_pane.scroll)
             // `AbstractFindController.open`: `paddingTop: 30` under the widget.
             .when(self.outline_pane.find.is_open(), |tree| tree.pt(px(30.)))
-            .line_height(px(ROW_HEIGHT))
+            .line_height(px(row_height))
             .children(elements)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| {
                 if workbench.outline_key_down(event.keystroke.key.as_str(), window, cx) {
@@ -276,11 +276,16 @@ impl Workbench {
     }
 
     /// `DocumentSymbolRenderer`: twistie, colored symbol icon, name and detail, and the problem badge.
+    /// Where a row's twistie starts: 3px row inset and 8px base indent, at the row's edge in the islands design.
+    fn outline_twistie_left(&self) -> f32 {
+        if self.islands_design() { 0. } else { 11. }
+    }
+
     fn outline_row(&self, model_id: u32, row: &Row, index: usize, tree_focused: bool, row_focused: bool, query: Option<&super::outline_find::OutlineQuery>, cx: &mut Context<Self>) -> AnyElement {
         let highlights = query.and_then(|query| query.matches(row.label())).unwrap_or_default();
         let id = row.id.to_string();
         let selected = self.outline_pane.selected.iter().any(|id| id == row.id);
-        let indent = self.tree_indent();
+        let indent = self.list_indent(super::list_scroll::ListId::Outline);
         let twistie = match row.has_children {
             true => {
                 let expanded = self.outline_row_expanded(model_id, &id);
@@ -318,7 +323,7 @@ impl Workbench {
             })
             .debug_selector(move || format!("outline-row-{index}"))
             .relative()
-            .h(px(ROW_HEIGHT))
+            .h(px(self.tree_row_height(super::list_scroll::ListId::Outline)))
             .flex_none()
             .flex()
             .items_center()
@@ -327,7 +332,7 @@ impl Workbench {
             .rounded(px(4.))
             // monaco-tl-twistie: 3px row inset and 8px base indent, then the indent per level. Its box is 16px and 6px
             // padding-right, drawn translateX(3px), so the contents start 3px after the drawn chevron.
-            .pl(px(11. + indent * row.depth as f32))
+            .pl(px(self.outline_twistie_left() + indent * row.depth as f32))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
             .when_some(focus_background, |row, color| row.bg(color))
@@ -364,7 +369,10 @@ impl Workbench {
         div()
             .overflow_hidden()
             .whitespace_nowrap()
-            .when(self.setting("outline.icons") != false, |label| label.child(self.icon(codicon, 16., 16., icon_color).mr(px(6.)).flex_none()))
+            .when(self.setting("outline.icons") != false, |label| label.child(match self.islands_design() {
+                true => super::islands::symbol_badge(symbol.kind, icon_color),
+                false => self.icon(codicon, 16., 16., icon_color),
+            }.mr(px(6.)).flex_none()))
             .child(icon_label)
             .children(badge)
     }
@@ -484,9 +492,10 @@ impl Workbench {
         let padding = if self.outline_pane.find.is_open() { 30. } else { 0. };
         let icon = if self.setting("outline.icons") != false { 22. } else { 0. };
         let inset = self.pane_row_inset();
-        let left = inset + 11. + self.tree_indent() * rows[index].depth as f32 + 16. + 3. + icon;
-        let top = list.top() + px(padding + ROW_HEIGHT * index as f32) + self.outline_pane.scroll.offset().y;
-        let bounds = gpui::Bounds::new(gpui::point(list.left() + px(left), top), gpui::size(list.size.width - px(left + inset), px(ROW_HEIGHT)));
+        let row_height = self.tree_row_height(super::list_scroll::ListId::Outline);
+        let left = inset + self.outline_twistie_left() + self.list_indent(super::list_scroll::ListId::Outline) * rows[index].depth as f32 + 16. + 3. + icon;
+        let top = list.top() + px(padding + row_height * index as f32) + self.outline_pane.scroll.offset().y;
+        let bounds = gpui::Bounds::new(gpui::point(list.left() + px(left), top), gpui::size(list.size.width - px(left + inset), px(row_height)));
         let id = gpui::SharedString::from(format!("outline-hover-{}", element.id));
         self.show_managed_hover(id, content, HoverOptions::mouse(), bounds, window, cx);
     }
@@ -666,7 +675,7 @@ impl Workbench {
     pub(super) fn outline_list_scroll(&self, count: usize) -> crate::list_tree::ListScroll {
         let padding_top = if self.outline_pane.find.is_open() { 30. } else { 0. };
         let scroll = &self.outline_pane.scroll;
-        crate::list_tree::ListScroll { count, row_height: ROW_HEIGHT, viewport: f32::from(scroll.bounds().size.height), scroll_top: -f32::from(scroll.offset().y) - padding_top }
+        crate::list_tree::ListScroll { count, row_height: self.tree_row_height(super::list_scroll::ListId::Outline), viewport: f32::from(scroll.bounds().size.height), scroll_top: -f32::from(scroll.offset().y) - padding_top }
     }
 
     /// Writes the scroll top of `outline_list_scroll`; at the first row the padding above it shows too.
