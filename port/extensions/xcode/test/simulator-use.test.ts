@@ -1,0 +1,200 @@
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
+import { copyFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { reset, state, vscode } from './vscode-mock';
+
+mock.module('vscode', () => vscode);
+const exec = require('../lib/exec');
+const provider = require('../debug-provider');
+const { PreviewSession } = require('../../xcode-previews/lib/session');
+const originals = { getExtension: vscode.extensions.getExtension, capture: exec.capture, run: exec.run };
+const fixture = (name: string) => join(import.meta.dir, 'fixtures', name);
+const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+const destination = (id: string) => ({ type: 'iOSSimulator', id });
+const events = new EventEmitter();
+const calls: string[] = [];
+let env: any;
+let api: any;
+let tests: any;
+let enumerate: (signal: AbortSignal) => Promise<boolean>;
+let buildForTesting: (signal: AbortSignal) => Promise<void>;
+
+beforeEach(() => {
+	reset();
+	calls.length = 0;
+	state.config['sweetpad.build.destination'] = destination('iossimulator-a');
+	state.config['rscode.xcode.testPlan'] = 'Plan';
+	const event = (name: string) => (fn: () => void) => {
+		events.on(name, fn);
+		return { dispose: () => events.off(name, fn) };
+	};
+	Object.assign(vscode.debug, {
+		registerDebugAdapterTrackerFactory: () => ({ dispose() {} }),
+		onDidStartDebugSession: event('start'), onDidTerminateDebugSession: event('end'),
+	});
+	vscode.extensions.getExtension = () => ({});
+	env = {
+		context: { subscriptions: [], workspaceState: { get() {} } },
+		container: { kind: 'project', path: '/w/Probe.xcodeproj' }, root: '/w', running: new Set(),
+		output: { appendLine() {}, show() {} },
+	};
+	api = require('../api').create(env);
+	env.context.subscriptions.push(...require('../testing').register(env));
+	tests = state.controllers[0];
+	enumerate = async () => true;
+	buildForTesting = async () => {};
+	exec.capture = async (_: string, args: string[], { signal }: any) => {
+		if (args.includes('-list')) return ok('{"project":{"schemes":["Probe"],"configurations":["Debug"]}}');
+		if (args.includes('-showBuildSettings')) return ok(readFileSync(fixture('xcodebuild-showbuildsettings.json'), 'utf8'));
+		if (args.includes('-enumerate-tests')) {
+			calls.push('enumerate');
+			if (!(await enumerate(signal))) return { ...ok(), code: 1, stderr: 'Missing tests' };
+			copyFileSync(fixture('enumerate-tests.json'), args[args.indexOf('-test-enumeration-output-path') + 1]);
+			return ok();
+		}
+		if (args[1] === 'install') calls.push('install ' + args[2].toUpperCase());
+		if (args[1] === 'launch') return ok('dev.example.Probe: ' + (args.includes('B') ? '22' : '11'));
+		if (['-f', 'simctl'].includes(args[0])) return ok();
+		throw new Error('Unexpected command ' + args.join(' '));
+	};
+	exec.run = async (_: string, args: string[], { signal }: any) => {
+		if (args.at(-1) === 'build-for-testing') {
+			calls.push('build-for-testing');
+			await buildForTesting(signal);
+		}
+		return ok();
+	};
+});
+
+afterEach(() => {
+	for (const disposable of env.context.subscriptions) disposable.dispose();
+	Object.assign(exec, { capture: originals.capture, run: originals.run });
+	vscode.extensions.getExtension = originals.getExtension;
+	for (const name of ['registerDebugAdapterTrackerFactory', 'onDidStartDebugSession', 'onDidTerminateDebugSession']) delete (vscode.debug as any)[name];
+});
+
+function debug(id = 'A', token?: any) {
+	return provider.resolve(env, undefined, { destination: destination(id) }, token);
+}
+
+test('F5 drains discovery before installation on the same simulator without delaying another destination', async () => {
+	const started = Promise.withResolvers<AbortSignal>();
+	const done = Promise.withResolvers<boolean>();
+	enumerate = signal => { started.resolve(signal); return done.promise; };
+	const discovery = tests.resolveHandler();
+	const signal = await started.promise;
+	const first = debug();
+	const second = await debug('B');
+	const before = calls.slice();
+	done.resolve(true);
+	const [attach] = await Promise.all([first, discovery]);
+	expect(state.messages).toEqual([]);
+	expect(second.pid).toBe(22);
+	expect(signal.aborted).toBe(false);
+	expect(before).toEqual(['enumerate', 'install B']);
+	expect(attach.pid).toBe(11);
+	expect(calls).toEqual(['enumerate', 'install B', 'install A']);
+	expect(tests.items.size).toBeGreaterThan(0);
+});
+
+test('pending F5, an active session and immediate restart defer repeated resolves until the simulator is free', async () => {
+	const first = debug();
+	await tests.resolveHandler();
+	const session = { id: 'first', type: 'lldb-dap', configuration: await first };
+	events.emit('start', session);
+	await Promise.all([tests.resolveHandler(), tests.resolveHandler(), tests.refreshHandler()]);
+	events.emit('end', session);
+	session.configuration = await debug();
+	events.emit('start', session);
+	const resumed = Promise.withResolvers<void>();
+	enumerate = async () => { resumed.resolve(); return true; };
+	expect(calls).toEqual(['install A', 'install A']);
+	events.emit('end', session);
+	await resumed.promise;
+	await tests.resolveHandler();
+	expect(calls).toEqual(['install A', 'install A', 'enumerate']);
+	expect(tests.items.size).toBeGreaterThan(0);
+});
+
+test('Run cannot interrupt a requested build-for-testing and its reservation ends when SweetPad finishes', async () => {
+	const started = Promise.withResolvers<AbortSignal>();
+	const built = Promise.withResolvers<void>();
+	const running = Promise.withResolvers<void>();
+	const finished = Promise.withResolvers<void>();
+	enumerate = async () => false;
+	buildForTesting = signal => { started.resolve(signal); return built.promise; };
+	const refreshing = tests.refreshHandler();
+	const signal = await started.promise;
+	const run = require('../run').run(env, async () => { calls.push('run'); running.resolve(); await finished.promise; });
+	await Bun.sleep(0);
+	const before = calls.slice();
+	built.resolve();
+	await running.promise;
+	await refreshing;
+	await tests.resolveHandler();
+	finished.resolve();
+	await run;
+	expect(signal.aborted).toBe(false);
+	expect(before).toEqual(['enumerate', 'build-for-testing']);
+	expect(calls).toEqual(['enumerate', 'build-for-testing', 'run']);
+	enumerate = async () => true;
+	await tests.refreshHandler();
+	expect(calls.at(-1)).toBe('enumerate');
+});
+
+test('a cancelled F5 cannot launch after discovery finishes and a disposed controller publishes nothing', async () => {
+	const started = Promise.withResolvers<AbortSignal>();
+	const done = Promise.withResolvers<boolean>();
+	enumerate = signal => { started.resolve(signal); return done.promise; };
+	const discovery = tests.resolveHandler();
+	const signal = await started.promise;
+	let cancel = () => {};
+	const launch = debug('A', { onCancellationRequested(fn: () => void) { cancel = fn; return { dispose() {} }; } });
+	await Bun.sleep(0);
+	cancel();
+	env.tests.dispose();
+	done.resolve(true);
+	await discovery;
+	expect(await launch).toBeUndefined();
+	expect(signal.aborted).toBe(true);
+	expect(tests.items.size).toBe(0);
+	expect(calls).toEqual(['enumerate']);
+	expect(api.isDebuggingSimulator('A')).toBe(false);
+	expect(state.messages).toEqual([]);
+});
+
+test('an attach ending before its start event releases only its pending simulator', async () => {
+	const configuration = await debug();
+	const session = { id: 'failed', type: 'lldb-dap', configuration };
+	events.emit('end', { ...session, configuration: { ...configuration, pid: 100 } });
+	await tests.resolveHandler();
+	expect(calls).toEqual(['install A']);
+	events.emit('end', session);
+	await tests.refreshHandler();
+	expect(calls).toEqual(['install A', 'enumerate']);
+	expect(api.isDebuggingSimulator('a')).toBe(false);
+});
+
+test('a preview waits for discovery and protects its own simulator without blocking F5', async () => {
+	const started = Promise.withResolvers<void>();
+	const done = Promise.withResolvers<boolean>();
+	enumerate = async () => { started.resolve(); return done.promise; };
+	const discovery = tests.resolveHandler();
+	await started.promise;
+	const preview = new PreviewSession({ api });
+	preview.udid = 'a';
+	preview.compile = async () => {};
+	preview.launch = async () => { calls.push('preview'); };
+	const opening = preview.buildAndLaunch();
+	await Bun.sleep(0);
+	const before = calls.slice();
+	done.resolve(true);
+	await Promise.all([opening, discovery]);
+	await tests.resolveHandler();
+	const attach = await debug();
+	await preview.stop();
+	expect(before).toEqual(['enumerate']);
+	expect(attach.pid).toBe(11);
+	expect(calls).toEqual(['enumerate', 'preview', 'install A']);
+});

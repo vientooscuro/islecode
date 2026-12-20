@@ -8,6 +8,7 @@ const exec = require('./lib/exec');
 const tests = require('./lib/tests');
 const coverage = require('./lib/coverage');
 const diagnostics = require('./lib/diagnostics');
+const simulatorUse = require('./lib/simulator-use');
 const ui = require('./ui');
 
 const KEEP_BUNDLES = 3;
@@ -60,51 +61,110 @@ function createController(env) {
 	const reportPaths = new WeakMap();
 	let bundleFolder;
 
-	const disposables = [controller];
 	const base = () => ({ container: env.container });
+	const lifetime = new AbortController();
+	let active, deferred, retry;
 
-	async function discover({ ask, build }) {
-		if (!vscode.workspace.isTrusted) {
-			return;
+	// Coalesce repeated root expansions and let a manual refresh upgrade a pending lookup.
+	// A root resolution must finish even if the user keeps a debug session open for hours.
+	function discover(options, token) {
+		if (!vscode.workspace.isTrusted || lifetime.signal.aborted || token?.isCancellationRequested) return;
+		if (active) {
+			if (options.build && !active.build) return active.promise.then(() => discover(options, token));
+			return active.promise;
 		}
-		await ui.withProgress(env, 'Xcode: discovering tests', async signal => {
-			const selection = await ui.resolveSelection(env, { ask, signal });
-			if (!selection || selection.missing.length > 0) {
-				return;
-			}
-			const runner = ui.runner(env, signal);
-			const testPlan = await chooseTestPlan(env, selection, runner, ask);
-			const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
-			try {
-				const output = path.join(folder, 'tests.json');
-				const target = { ...base(), ...selection, testPlan, derivedDataPath: ui.derivedDataPath(env) };
-				const enumerate = async () => {
-					await fs.promises.rm(output, { force: true });
-					const result = await runner.capture('xcodebuild', tests.enumerateArgs({ ...target, output }), { cwd: env.root });
-					return fs.existsSync(output) ? tests.parseEnumeration(await fs.promises.readFile(output, 'utf8')) : { errors: [result.stderr.trim().split('\n').at(-1) || `xcodebuild exited ${result.code}`], targets: [] };
-				};
-				let found = await enumerate();
-				if (found.errors.length > 0 && build) {
-					env.output.show(true);
-					const built = await runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) });
-					if (!built.aborted && built.code === 0) {
-						found = await enumerate();
-					}
-				}
-				if (found.errors.length > 0) {
-					env.output.appendLine(`Test discovery: ${found.errors.join('; ')}`);
-					if (ask) {
-						vscode.window.showWarningMessage('Xcode could not list the tests. Build the scheme for testing and refresh. See the Xcode output.');
-					}
-				}
-				await show(tests.flatten(found));
-			} finally {
-				await fs.promises.rm(folder, { recursive: true, force: true });
-			}
+		clearTimeout(retry);
+		const preferred = simulatorUse.preferredSimulator(env);
+		if (deferred?.id === preferred && deferred?.options.build && !deferred.token?.isCancellationRequested && !options.build) {
+			({ options, token } = deferred);
+		}
+		deferred = undefined;
+		const defer = id => {
+			if (!lifetime.signal.aborted && !token?.isCancellationRequested) deferred = { id, options, token };
+		};
+		if (simulatorUse.busy(env, preferred)) return defer(preferred);
+		const cancellation = new AbortController();
+		const listener = token?.onCancellationRequested(() => cancellation.abort());
+		let signal;
+		const promise = ui.withProgress(env, 'Xcode: discovering tests', async progress => {
+			signal = AbortSignal.any([progress, lifetime.signal, cancellation.signal]);
+			if (!signal.aborted) await discoverTests(options, signal, defer);
+		}).catch(error => {
+			if (!signal?.aborted) throw error;
+		}).finally(() => {
+			listener?.dispose();
+			active = undefined;
 		});
+		active = { promise, build: options.build };
+		return promise;
 	}
 
-	async function show(flat) {
+	function simulatorIdle(id) {
+		if (deferred?.id !== id || lifetime.signal.aborted) return;
+		// A restart ends the old session before requesting a new one. Let the next launch
+		// reclaim its simulator before resuming the deferred lookup.
+		clearTimeout(retry);
+		retry = setTimeout(() => {
+			if (deferred?.id !== id) return;
+			const { options, token } = deferred;
+			deferred = undefined;
+			// A manual build request belonged to the destination selected at the time.
+			const retryOptions = simulatorUse.preferredSimulator(env) === id ? options : { ask: false, build: false };
+			Promise.resolve(discover(retryOptions, token)).catch(error => env.output.appendLine(`Test discovery: ${error.message}`));
+		}, 750).unref();
+	}
+
+	async function discoverTests({ ask, build }, signal, defer) {
+		const selection = await ui.resolveSelection(env, { ask, signal });
+		if (signal.aborted || !selection || selection.missing.length > 0) {
+			return;
+		}
+		const id = simulatorUse.simulatorId(selection.destination);
+		if (simulatorUse.busy(env, id)) return defer(id);
+		const launch = async run => {
+			signal.throwIfAborted();
+			const result = await simulatorUse.discover(env, id, run, defer);
+			signal.throwIfAborted();
+			return result;
+		};
+		const runner = ui.runner(env, signal);
+		const testPlan = await chooseTestPlan(env, selection, runner, ask);
+		if (signal.aborted) return;
+		const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
+		try {
+			const output = path.join(folder, 'tests.json');
+			const target = { ...base(), ...selection, testPlan, derivedDataPath: ui.derivedDataPath(env) };
+			const enumerate = async () => {
+				await fs.promises.rm(output, { force: true });
+				const result = await launch(() => runner.capture('xcodebuild', tests.enumerateArgs({ ...target, output }), { cwd: env.root }));
+				if (!result || result.aborted) return;
+				return fs.existsSync(output) ? tests.parseEnumeration(await fs.promises.readFile(output, 'utf8')) : { errors: [result.stderr.trim().split('\n').at(-1) || `xcodebuild exited ${result.code}`], targets: [] };
+			};
+			let found = await enumerate();
+			if (!found) return;
+			if (found.errors.length > 0 && build) {
+				env.output.show(true);
+				const built = await launch(() => runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) }));
+				if (!built || built.aborted) return;
+				if (built.code === 0) {
+					found = await enumerate();
+					if (!found) return;
+				}
+			}
+			if (signal.aborted) return;
+			if (found.errors.length > 0) {
+				env.output.appendLine(`Test discovery: ${found.errors.join('; ')}`);
+				if (ask) {
+					vscode.window.showWarningMessage('Xcode could not list the tests. Build the scheme for testing and refresh. See the Xcode output.');
+				}
+			}
+			await show(tests.flatten(found), signal);
+		} finally {
+			await fs.promises.rm(folder, { recursive: true, force: true });
+		}
+	}
+
+	async function show(flat, signal) {
 		controller.items.replace([]);
 		itemById.clear();
 		for (const entry of flat) {
@@ -115,19 +175,21 @@ function createController(env) {
 			itemById.set(entry.id, item);
 			(entry.parent ? itemById.get(entry.parent).children : controller.items).add(item);
 		}
-		await place(flat.map(entry => entry.id));
+		await place(flat.map(entry => entry.id), signal);
 	}
 
 	// The enumeration carries no locations: find the declarations in the Swift sources, once per discovery.
-	async function place(ids) {
+	async function place(ids, signal) {
 		const files = await vscode.workspace.findFiles('**/*.swift', '**/{.build,Pods,Carthage,DerivedData,SourcePackages,node_modules}/**', SOURCE_LIMIT);
 		const sources = [];
 		for (const file of files) {
+			if (signal.aborted) return;
 			const text = Buffer.from(await vscode.workspace.fs.readFile(file)).toString('utf8');
 			if (/import\s+(XCTest|Testing)\b/.test(text)) {
 				sources.push({ path: file.fsPath, text });
 			}
 		}
+		if (signal.aborted) return;
 		for (const [id, where] of Object.entries(tests.locate(sources, ids))) {
 			const item = itemById.get(id);
 			if (item) {
@@ -146,17 +208,20 @@ function createController(env) {
 	}
 
 	async function run(request, token, withCoverage, debugging = false) {
+		if (lifetime.signal.aborted || token.isCancellationRequested) return;
 		const testRun = controller.createTestRun(request);
 		const controllerAbort = new AbortController();
 		env.running.add(controllerAbort);
-		token.onCancellationRequested(() => controllerAbort.abort());
+		const abort = () => controllerAbort.abort();
+		const cancel = token.onCancellationRequested(abort);
+		lifetime.signal.addEventListener('abort', abort, { once: true });
 		const excluded = new Set((request.exclude ?? []).map(item => item.id));
 		const included = (request.include ?? []).map(item => item.id).filter(id => !excluded.has(id));
 		const leaves = [];
 		const collect = item => (item.children.size === 0 ? leaves.push(item) : item.children.forEach(collect));
 		(request.include ?? [...controller.items].map(([, item]) => item)).filter(item => !excluded.has(item.id)).forEach(collect);
 		leaves.forEach(item => testRun.enqueued(item));
-		let debugSession;
+		let debugSession, use;
 		try {
 			if (!(await ui.requireTrust())) {
 				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The workspace is not trusted.')));
@@ -181,6 +246,9 @@ function createController(env) {
 			if (debugging) {
 				debugSession = await require('./test-debug').prepare({ env, runner, selection, testPlan, args, signal: controllerAbort.signal, output: line => testRun.appendOutput(`${line}\r\n`) });
 				args = debugSession.args;
+			} else {
+				use = simulatorUse.hold(env, simulatorUse.simulatorId(selection.destination));
+				await use.ready(controllerAbort.signal);
 			}
 			// xcodebuild refuses to write over the result bundle of the attempt before.
 			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
@@ -205,11 +273,17 @@ function createController(env) {
 				await addCoverage(testRun, resultBundlePath, runner);
 			}
 		} catch (error) {
-			leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
+			if (!controllerAbort.signal.aborted) leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
 		} finally {
-			await debugSession?.stop();
+			use?.dispose();
+			cancel?.dispose();
+			lifetime.signal.removeEventListener('abort', abort);
 			env.running.delete(controllerAbort);
-			testRun.end();
+			try {
+				await debugSession?.stop();
+			} finally {
+				testRun.end();
+			}
 		}
 	}
 
@@ -263,7 +337,7 @@ function createController(env) {
 	}
 
 	controller.resolveHandler = item => (item ? undefined : discover({ ask: false, build: false }));
-	controller.refreshHandler = () => discover({ ask: true, build: true });
+	controller.refreshHandler = token => discover({ ask: true, build: true }, token);
 	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => run(request, token, false), true);
 	controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (request, token) => run(request, token, false, true), false);
 	const coverageProfile = controller.createRunProfile('Coverage', vscode.TestRunProfileKind.Coverage, (request, token) => run(request, token, true), false);
@@ -279,7 +353,14 @@ function createController(env) {
 	};
 
 	return {
-		dispose: () => disposables.forEach(item => item.dispose()),
+		dispose() {
+			if (lifetime.signal.aborted) return;
+			lifetime.abort();
+			clearTimeout(retry);
+			deferred = undefined;
+			controller.dispose();
+		},
+		simulatorIdle,
 		// The Test command: every test through the Run profile.
 		runAll: () => run(new vscode.TestRunRequest(undefined, undefined, runProfile), new vscode.CancellationTokenSource().token, false),
 		discover,

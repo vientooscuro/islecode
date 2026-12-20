@@ -6,6 +6,7 @@ const devices = require('./lib/devices');
 const diagnostics = require('./lib/diagnostics');
 const xcodebuild = require('./lib/xcodebuild');
 const sweetpad = require('./lib/sweetpad');
+const simulatorUse = require('./lib/simulator-use');
 const ui = require('./ui');
 
 const LLDB_DAP = 'llvm-vs-code-extensions.lldb-dap';
@@ -24,6 +25,12 @@ function simulatorAttach(env, session) {
 function isSimulatorDebugSession(env, session) {
 	const app = simulatorAttach(env, session);
 	return Boolean(app?.inspectable && app.sessionId === session.id);
+}
+
+function release(sessions, app) {
+	clearTimeout(app.timeout);
+	sessions.delete(app);
+	app.use.dispose();
 }
 
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
@@ -58,42 +65,47 @@ function simulatorSessions(env) {
 			}),
 			vscode.debug.onDidTerminateDebugSession(session => {
 				env.metrics?.ended(session.id);
+				// A failed attach can terminate before onDidStartDebugSession.
+				const pending = simulatorAttach(env, session);
 				for (const app of sessions) {
-					if (app.sessionId === session.id) {
-						sessions.delete(app);
+					if ((app.sessionId && app.sessionId === session.id) || app === pending) {
+						release(sessions, app);
 					}
 				}
 			}),
 			{ dispose: () => {
 				env.metrics?.dispose();
 				for (const app of sessions) {
-					clearTimeout(app.timeout);
+					release(sessions, app);
 				}
-				sessions.clear();
 			} },
 		);
 	}
 	return env.simulators;
 }
 
-async function resolveSimulator(env, folder, chosen, signal) {
+async function resolveSimulator(env, folder, chosen, signal, use) {
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		vscode.window.showErrorMessage('Debugging a simulator needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 		return undefined;
 	}
 	const sessions = simulatorSessions(env);
-	const app = { udid: chosen.destination.id.replace(/^iossimulator-/i, '') };
+	const app = { udid: chosen.destination.id.replace(/^iossimulator-/i, ''), use };
 	if (env.runSimulators?.has(app.udid.toUpperCase())) {
 		throw new Error('Stop the running app on this simulator before starting a debug session.');
 	}
 	sessions.add(app);
 	try {
+		use.select(app.udid.toUpperCase());
+		await use.ready(signal);
+		if (!sessions.has(app)) throw new Error('Cancelled');
 		app.attach = await prepareAttach(env, folder, chosen, signal, app);
+		if (signal.aborted || !sessions.has(app)) throw new Error('Cancelled');
 		// A cancelled attach has no termination event.
-		app.timeout = setTimeout(() => sessions.delete(app), 60_000).unref();
+		app.timeout = setTimeout(() => release(sessions, app), 60_000).unref();
 		return app.attach;
 	} catch (error) {
-		sessions.delete(app);
+		release(sessions, app);
 		throw error;
 	}
 }
@@ -156,13 +168,20 @@ async function resolveDevice(env, folder, chosen, signal) {
 
 // Builds and launches on the chosen simulator, then answers an lldb-dap attach configuration for the paused process;
 // on a device it hands over to SweetPad.
-async function resolve(env, folder, config) {
-	if (!(await ui.requireTrust())) {
+async function resolve(env, folder, config, token) {
+	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
 	}
+	const cancelled = new AbortController();
+	const listener = token?.onCancellationRequested(() => cancelled.abort());
+	const use = simulatorUse.hold(env, simulatorUse.preferredSimulator(env, config.destination));
+	let attached = false;
+	let signal = cancelled.signal;
 	try {
-		return await ui.withProgress(env, 'Xcode: preparing the debug session', async signal => {
+		return await ui.withProgress(env, 'Xcode: preparing the debug session', async progress => {
+			signal = AbortSignal.any([progress, cancelled.signal]);
 			const chosen = await ui.resolveSelection(env, { ask: true, overrides: { scheme: config.scheme, configuration: config.configuration, destination: config.destination }, signal });
+			signal.throwIfAborted();
 			if (!chosen || chosen.missing.length > 0) {
 				return undefined;
 			}
@@ -171,8 +190,11 @@ async function resolve(env, folder, config) {
 				throw new Error(invalid);
 			}
 			switch (chooseDebugRoute({ destination: chosen.destination })) {
-				case 'lldb-dap-simulator':
-					return resolveSimulator(env, folder, chosen, signal);
+				case 'lldb-dap-simulator': {
+					const result = await resolveSimulator(env, folder, chosen, signal, use);
+					attached = Boolean(result);
+					return result;
+				}
 				case 'sweetpad-lldb-device':
 					return resolveDevice(env, folder, chosen, signal);
 				default:
@@ -180,10 +202,13 @@ async function resolve(env, folder, config) {
 			}
 		});
 	} catch (error) {
-		if (!/^Cancelled$/.test(error.message)) {
+		if (!signal.aborted && !/^Cancelled$/.test(error.message)) {
 			vscode.window.showErrorMessage(`Xcode: ${error.message}`);
 		}
 		return undefined;
+	} finally {
+		listener?.dispose();
+		if (!attached) use.dispose();
 	}
 }
 

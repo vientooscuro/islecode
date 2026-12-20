@@ -36,6 +36,8 @@ exports.create = env => ({
 	runner: signal => require('./ui').runner(env, signal),
 	installSimulatorApp: require('./lib/simctl').installApp,
 	parseLaunch: text => require('./lib/simctl').parseLaunch(text),
+	/** Defer automatic test discovery for this preview until its simulator work is done. */
+	holdSimulator: udid => require('./lib/simulator-use').hold(env, udid.toUpperCase()),
 	isDebuggingSimulator: udid => env.runSimulators?.has(udid.toUpperCase()) || [...(env.simulators ?? [])].some(app => app.udid.toUpperCase() === udid.toUpperCase()),
 	isSimulatorDebugSession: session => require('./debug-provider').isSimulatorDebugSession(env, session),
 	simulatorStop: session => require('./debug-provider').simulatorAttach(env, session)?.stop,

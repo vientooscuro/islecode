@@ -120,11 +120,19 @@ class PreviewSession extends EventEmitter {
 		await this.compile();
 		await this.closeChannel();
 		try {
+			this.simulatorUse ??= this.api.holdSimulator?.(this.udid);
+			await this.simulatorUse?.ready(this.controller.signal);
 			await this.launch();
 		} catch (error) {
 			await this.closeChannel();
+			if (!this.controller.signal.aborted) this.releaseSimulator();
 			throw error;
 		}
+	}
+
+	releaseSimulator() {
+		this.simulatorUse?.dispose();
+		this.simulatorUse = undefined;
 	}
 
 	async closeChannel() {
@@ -310,6 +318,7 @@ class PreviewSession extends EventEmitter {
 		}
 		const channel = this.channel;
 		this.state = 'crashed';
+		this.releaseSimulator();
 		this.emit('lost');
 		const diagnosis = await this.diagnose().catch(() => ({ message: 'The preview ended unexpectedly.' }));
 		if (this.state === 'crashed' && this.channel === channel) {
@@ -388,7 +397,7 @@ class PreviewSession extends EventEmitter {
 	}
 
 	stop({ terminate = true } = {}) {
-		this.closing ??= this.cleanup(terminate);
+		this.closing ??= this.cleanup(terminate).finally(() => this.releaseSimulator());
 		return this.closing;
 	}
 
@@ -398,10 +407,17 @@ class PreviewSession extends EventEmitter {
 		await this.busy;
 		// EOF exits just our preview host. A new process may already own the same bundle id.
 		await this.closeChannel();
-		if (this.previewId) {
+		// A crashed preview has already released its reservation. Avoid shutting down
+		// a simulator another tool has since started using for test discovery.
+		let idle = true;
+		if (!this.simulatorUse && (this.previewId || this.bootedByUs)) {
+			this.simulatorUse = this.api.holdSimulator?.(this.udid);
+			await this.simulatorUse?.ready(AbortSignal.timeout(5000)).catch(() => { idle = false; });
+		}
+		if (idle && this.previewId) {
 			await this.api.runner(AbortSignal.timeout(5000)).capture('xcrun', ['simctl', 'uninstall', this.udid, this.previewId]).catch(() => {});
 		}
-		if (terminate && this.bootedByUs && !this.api.isDebuggingSimulator(this.udid)) {
+		if (idle && terminate && this.bootedByUs && !this.api.isDebuggingSimulator(this.udid)) {
 			await this.api.runner(AbortSignal.timeout(5000)).capture('xcrun', ['simctl', 'shutdown', this.udid]).catch(() => {});
 		}
 		if (this.workDir) {
