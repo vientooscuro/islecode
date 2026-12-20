@@ -16,35 +16,58 @@ struct Layout {
 
 enum Row {
     Section(ChangeSet),
-    Entry(ChangeSet, Tree),
+    Entry { set: ChangeSet, node: Tree, parent: usize },
+}
+
+/// The keyboard sees one tree. Each section keeps its own viewport below a fixed header.
+#[derive(Default)]
+struct Rows {
+    items: Vec<Row>,
+    sections: Vec<(ChangeSet, Range<usize>)>,
 }
 
 impl Layout {
-    fn rows(&self, changes: &WorkingChanges) -> Vec<Row> {
-        let mut rows = Vec::new();
+    fn rows(&self, changes: &WorkingChanges) -> Rows {
+        let mut rows = Rows::default();
         for set in [ChangeSet::Conflicts, ChangeSet::Unstaged, ChangeSet::Staged] {
             let files = changes.files(set);
             if set == ChangeSet::Conflicts && files.is_empty() {
                 continue;
             }
-            rows.push(Row::Section(set));
-            if self.folded.contains(&set) || files.is_empty() {
-                continue;
+            let header = rows.items.len();
+            rows.items.push(Row::Section(set));
+            if !self.folded.contains(&set) && !files.is_empty() {
+                self.add_files(set, files, header, &mut rows.items);
             }
-            let mut ordered = (0..files.len()).collect::<Vec<_>>();
-            if self.descending {
-                ordered.reverse();
-            }
-            if self.tree {
-                let names: Vec<_> = ordered.iter().map(|&index| (index, files[index].path.label())).collect();
-                let names: Vec<_> = names.iter().map(|(index, name)| (*index, name.as_ref())).collect();
-                let nodes = tree(&names, true, &format!("{set:?}"), 0, &|key| !self.closed.contains(key));
-                rows.extend(nodes.into_iter().map(|entry| Row::Entry(set, entry)));
-            } else {
-                rows.extend(ordered.into_iter().map(|index| Row::Entry(set, Tree { item: TreeItem::Leaf(index), depth: 0, label: String::new() })));
-            }
+            rows.sections.push((set, header..rows.items.len()));
         }
         rows
+    }
+
+    fn add_files(&self, set: ChangeSet, files: &[Change], header: usize, rows: &mut Vec<Row>) {
+        let mut ordered = (0..files.len()).collect::<Vec<_>>();
+        if self.descending {
+            ordered.reverse();
+        }
+        if self.tree {
+            let names: Vec<_> = ordered.iter().map(|&index| (index, files[index].path.label())).collect();
+            let names: Vec<_> = names.iter().map(|(index, name)| (*index, name.as_ref())).collect();
+            let nodes = tree(&names, true, &format!("{set:?}"), 0, &|key| !self.closed.contains(key));
+            // Remember the parent while flattening, so Left never has to search a whole directory.
+            let mut parents = vec![header];
+            for node in nodes {
+                parents.truncate(node.depth + 1);
+                let parent = parents[node.depth];
+                if matches!(node.item, TreeItem::Folder { .. }) {
+                    parents.push(rows.len());
+                }
+                rows.push(Row::Entry { set, node, parent });
+            }
+        } else {
+            rows.extend(ordered.into_iter().map(|index| Row::Entry {
+                set, node: Tree { item: TreeItem::Leaf(index), depth: 0, label: String::new() }, parent: header,
+            }));
+        }
     }
 }
 
@@ -66,9 +89,10 @@ pub(super) struct Pane {
     loading: Option<Task<()>>,
     error: Option<String>,
     layout: Layout,
-    rows: Vec<Row>,
+    rows: Rows,
     focused: Option<usize>,
-    scroll: UniformListScrollHandle,
+    scroll: [UniformListScrollHandle; 3],
+    form: gpui::ScrollHandle,
     pub(super) pinned: bool,
     pub(super) summary: Field,
     pub(super) description: Field,
@@ -87,9 +111,10 @@ impl Pane {
             loading: None,
             error: None,
             layout: Layout::default(),
-            rows: Vec::new(),
+            rows: Rows::default(),
             focused: None,
-            scroll: UniformListScrollHandle::new(),
+            scroll: std::array::from_fn(|_| UniformListScrollHandle::new()),
+            form: gpui::ScrollHandle::default(),
             pinned: false,
             summary: Field::new(cx),
             description: Field::new(cx),
@@ -140,14 +165,88 @@ impl Pane {
         self.focused = None;
     }
 
+    fn page_size(&self, id: &str) -> usize {
+        let current = self.focused.unwrap_or(0);
+        let mut lists = self.rows.sections.iter().filter(|(_, range)| range.len() > 1);
+        let section = match id {
+            "list.focusPageDown" => lists.find(|(_, range)| range.end > current + 1),
+            "list.focusPageUp" => lists.rfind(|(_, range)| range.start < current),
+            _ => None,
+        };
+        let Some((set, _)) = section else { return 1 };
+        let height = self.scroll[*set as usize].0.borrow().base_handle.bounds().size.height;
+        (f32::from(height) / TREE_ROW).floor().max(1.) as usize
+    }
+
+    fn reveal(&self, row: usize) {
+        let mut slot = 0;
+        for (set, range) in &self.rows.sections {
+            if !range.contains(&row) {
+                slot += range.len().min(2);
+                continue;
+            }
+            if range.len() > 1 {
+                self.scroll[*set as usize].scroll_to_item(row.saturating_sub(range.start + 1), ScrollStrategy::Nearest);
+            }
+            slot += usize::from(row != range.start);
+            break;
+        }
+        // When the form overflows each section has just its header and at most one visible file.
+        if self.form.max_offset().y > px(0.) {
+            let Some(files) = self.form.bounds_for_item(1) else { return };
+            let viewport = self.form.bounds();
+            if files.size.height <= viewport.size.height {
+                self.form.scroll_to_item(1);
+            } else {
+                let top = files.top() - viewport.top() + px(slot as f32 * TREE_ROW);
+                let bottom = top + px(TREE_ROW);
+                let offset = self.form.offset();
+                self.form.set_offset(point(offset.x, offset.y.max(viewport.size.height - bottom).min(-top)));
+            }
+        }
+    }
+
+    fn open(&self, row: usize) -> Option<bool> {
+        match self.rows.items.get(row)? {
+            Row::Section(set) if !self.changes.as_ref()?.files(*set).is_empty() => Some(!self.layout.folded.contains(set)),
+            Row::Entry { node: Tree { item: TreeItem::Folder { open, .. }, .. }, .. } => Some(*open),
+            _ => None,
+        }
+    }
+
+    pub(super) fn list_context(&self, context: &mut crate::contextkey::KeyContext) {
+        let Some(row) = self.focused else { return };
+        let open = self.open(row);
+        context.insert("treeElementCanCollapse".into(), json!(open == Some(true)));
+        context.insert("treeElementCanExpand".into(), json!(open == Some(false)));
+        context.insert("treeElementHasChild".into(), json!(open == Some(true)));
+        context.insert("treeElementHasParent".into(), json!(matches!(self.rows.items.get(row), Some(Row::Entry { .. }))));
+    }
+
+    // listCommands.ts moves to the first child or parent when there is nothing to expand or collapse.
+    fn navigate(&mut self, row: usize, id: &str) {
+        match (id, self.open(row)) {
+            ("list.expand", Some(true)) => self.focused = Some(row + 1),
+            ("list.collapse", None | Some(false)) => {
+                let Some(Row::Entry { parent, .. }) = self.rows.items.get(row) else { return };
+                self.focused = Some(*parent);
+            }
+            (_, Some(_)) => self.toggle(row),
+            _ => return,
+        }
+        if let Some(target) = self.focused {
+            self.reveal(target);
+        }
+    }
+
     fn toggle(&mut self, row: usize) {
-        match self.rows.get(row) {
+        match self.rows.items.get(row) {
             Some(Row::Section(set)) => {
                 if !self.layout.folded.remove(set) {
                     self.layout.folded.insert(*set);
                 }
             }
-            Some(Row::Entry(_, Tree { item: TreeItem::Folder { key, .. }, .. })) => {
+            Some(Row::Entry { node: Tree { item: TreeItem::Folder { key, .. }, .. }, .. }) => {
                 if !self.layout.closed.remove(key) {
                     self.layout.closed.insert(key.clone());
                 }
@@ -199,7 +298,7 @@ impl Workbench {
                     Err(error) => {
                         pane.changes = None;
                         pane.error = Some(error.message);
-                        pane.rows.clear();
+                        pane.rows = Rows::default();
                         pane.focused = None;
                     }
                     Ok(None) => return,
@@ -233,16 +332,15 @@ impl Workbench {
 
     pub(super) fn working_list_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let pane = &mut self.git.working;
-        let page = (f32::from(pane.scroll.0.borrow().base_handle.bounds().size.height) / TREE_ROW).floor().max(1.) as usize;
-        if let Some(target) = list_target(id, pane.focused, pane.rows.len(), page) {
+        if let Some(target) = list_target(id, pane.focused, pane.rows.items.len(), pane.page_size(id)) {
             pane.focused = Some(target);
-            pane.scroll.scroll_to_item(target, ScrollStrategy::Nearest);
+            pane.reveal(target);
             cx.notify();
         } else if let Some(row) = pane.focused {
             match id {
                 "list.select" => self.open_working_row(row, window, cx),
                 "list.expand" | "list.collapse" | "list.toggleExpand" => {
-                    pane.toggle(row);
+                    pane.navigate(row, id);
                     cx.notify();
                 }
                 _ => return false,
@@ -253,7 +351,7 @@ impl Workbench {
 
     fn open_working_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let pane = &mut self.git.working;
-        let Some(Row::Entry(set, Tree { item: TreeItem::Leaf(index), .. })) = pane.rows.get(row) else {
+        let Some(Row::Entry { set, node: Tree { item: TreeItem::Leaf(index), .. }, .. }) = pane.rows.items.get(row) else {
             pane.toggle(row);
             cx.notify();
             return;

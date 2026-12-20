@@ -15,16 +15,28 @@ const TOGGLE: &str = "rscode.toolWindow.git";
 
 /// A window of the islands design with the repository in its source control.
 fn window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    window_with_keymap(repository, None, cx)
+}
+
+fn window_with_keymap<'a>(repository: &TestRepository, keymap: Option<exthost::scan::ScannedExtension>, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = PathBuf::from(env!("VSCODE_SRC"));
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let user = std::env::temp_dir().join(format!("rscode-git-log-view-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let islands = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/islands"), true).unwrap();
-    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[("rscode.islands", &*islands.description)]), user, None)));
+    let mut extensions = vec![("rscode.islands", &*islands.description)];
+    if let Some(keymap) = &keymap {
+        extensions.push((keymap.id.as_str(), &*keymap.description));
+    }
+    let keys = user.join("keybindings.json");
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&extensions), user, None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     cx.simulate_resize(gpui::size(px(1800.), px(1000.)));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.skip_dialogs = true;
+        if let Some(keymap) = keymap {
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[keymap]), keys);
+        }
         let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
         drop(workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": repository.root }), Value::Null, input], window, cx));
     });
@@ -220,6 +232,138 @@ fn the_working_copy_uses_the_real_index_and_keeps_the_draft_across_history(cx: &
     assert_eq!(test.read("src/one.rs"), "later");
     assert_eq!(subjects(&workbench, cx)[0], "Use the staged version");
     assert!(workbench.read_with(cx, |workbench, _| workbench.git.field(GitField::Summary).input.value.is_empty()));
+}
+
+fn working_window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+    let keymap = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/idea-keymap"), true).unwrap();
+    window_with_keymap(repository, Some(keymap), cx)
+}
+
+#[gpui::test]
+fn the_staged_and_unstaged_lists_scroll_independently_with_one_keyboard_focus(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("working lists");
+    for index in 0..36 {
+        test.write(&format!("ready-{index:02}.rs"), "stage");
+        test.write(&format!("draft-{index:02}.rs"), "keep");
+    }
+    test.git(&["add", "--", "ready-*.rs"]);
+    let (workbench, cx) = working_window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    let visible = |cx: &mut VisualTestContext, item: &'static str| {
+        let bounds = cx.debug_bounds(item).unwrap_or_else(|| panic!("{item} is missing"));
+        let files = cx.debug_bounds("git-working-files").unwrap();
+        assert!(bounds.top() >= files.top() && bounds.bottom() <= files.bottom(), "{item}: {bounds:?} outside {files:?}");
+        bounds
+    };
+    let first = visible(cx, "git-Unstaged-0");
+    let staged = visible(cx, "git-Staged-0");
+    assert!(first.bottom() < staged.top());
+    assert!(cx.debug_bounds("git-Staged-35").is_none());
+    click("git-working-row", cx);
+    let press = |cx: &mut VisualTestContext, key| {
+        cx.simulate_keystrokes(key);
+        settle(cx);
+    };
+    press(cx, "end");
+    visible(cx, "git-Staged-35");
+    assert_eq!(visible(cx, "git-Unstaged-0"), first);
+    visible(cx, "git-unstage-all");
+    press(cx, "home");
+    visible(cx, "git-Staged-35");
+    press(cx, "left");
+    assert!(cx.debug_bounds("git-Unstaged-0").is_none());
+    press(cx, "left");
+    assert!(cx.debug_bounds("git-Unstaged-0").is_none());
+    assert!(visible(cx, "git-unstage-all").bottom() < staged.top());
+    press(cx, "right");
+    assert_eq!(visible(cx, "git-Unstaged-0"), first);
+    click("git-unstage-all", cx);
+    assert!(test.git(&["diff", "--cached", "--name-only"]).is_empty());
+    assert!(!test.git(&["status", "--porcelain"]).is_empty());
+}
+
+#[gpui::test]
+fn working_copy_pages_past_empty_sections(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("page changes");
+    for index in 0..36 {
+        test.write(&format!("ready-{index:02}.rs"), "stage");
+    }
+    test.git(&["add", "--", "ready-*.rs"]);
+    let (workbench, cx) = working_window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    run(&workbench, "workbench.action.toggleMaximizedPanel", cx);
+    click("git-working-row", cx);
+    cx.simulate_keystrokes("home pagedown");
+    settle(cx);
+    run(&workbench, "list.collapse", cx);
+    assert!(cx.debug_bounds("git-Staged-0").is_some(), "Page Down must pass the Staged header");
+    click("git-unstage-all", cx);
+    click("git-working-row", cx);
+    cx.simulate_keystrokes("end pageup");
+    settle(cx);
+    assert!(cx.debug_bounds("git-Unstaged-35").is_none(), "Page Up must move beyond the last file");
+    cx.simulate_keystrokes("end up");
+    settle(cx);
+    assert!(cx.debug_bounds("git-Unstaged-35").is_some());
+}
+
+#[gpui::test]
+fn working_copy_arrows_navigate_folders_and_sections(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("working folders");
+    test.write("src/one.rs", "later");
+    let (workbench, cx) = working_window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    click("git-working-tree", cx);
+    click("git-working-row", cx);
+    cx.simulate_keystrokes("home right right left left");
+    settle(cx);
+    assert!(cx.debug_bounds("git-working-file-2").is_some(), "the Staged header must stay below the src folder");
+    assert!(cx.debug_bounds("git-Unstaged-0").is_none());
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    assert!(cx.debug_bounds("git-Unstaged-0").is_some());
+    cx.simulate_keystrokes("left left left");
+    settle(cx);
+    assert!(cx.debug_bounds("git-working-file-2").is_none(), "the section should collapse");
+}
+
+#[gpui::test]
+fn working_copy_home_reveals_the_file_list_in_a_short_panel(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("short changes");
+    test.write("staged.rs", "stage");
+    test.git(&["add", "--", "staged.rs"]);
+    test.write("later.rs", "keep");
+    let (workbench, cx) = working_window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.part_grid.grid.as_mut().unwrap().resize(Part::Panel, 178.);
+        cx.notify();
+    });
+    click("git-working-row", cx);
+    let top = cx.debug_bounds("git-working-pane").unwrap().top();
+    let header = "git-stage-all";
+    let position = cx.debug_bounds(header).unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-400.))), ..Default::default() });
+    settle(cx);
+    assert!(cx.debug_bounds(header).unwrap().top() < top);
+    cx.simulate_keystrokes("home");
+    settle(cx);
+    assert!(cx.debug_bounds(header).unwrap().top() >= top);
+    assert!(cx.debug_bounds("git-Unstaged-0").unwrap().bottom() <= cx.debug_bounds("git-working-pane").unwrap().bottom());
+    act(&workbench, cx, |workbench, _, cx| {
+        workbench.part_grid.grid.as_mut().unwrap().resize(Part::Panel, 88.);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("end");
+    settle(cx);
+    let staged = cx.debug_bounds("git-Staged-0").unwrap();
+    let pane = cx.debug_bounds("git-working-pane").unwrap();
+    assert!(staged.top() >= pane.top() && staged.bottom() <= pane.bottom(), "{staged:?} outside {pane:?}");
 }
 
 #[gpui::test]
