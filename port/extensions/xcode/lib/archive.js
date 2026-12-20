@@ -72,15 +72,16 @@ function exportArgs({ archivePath, exportPath, optionsPath, auth = [] }) {
 
 // The Xcode account signed in on this Mac is the default. An API key is the user's own setting: its path and ids go to
 // xcodebuild as given, and a half-set key is refused instead of falling back to another credential.
-function authArgs({ keyPath, keyId, issuerId }) {
+function authArgs({ keyPath, keyId, issuerId, provisioning = true }) {
+	const updates = provisioning ? ['-allowProvisioningUpdates'] : [];
 	if (!keyPath && !keyId && !issuerId) {
-		return { args: ['-allowProvisioningUpdates'], source: 'Xcode account' };
+		return { args: updates, source: 'Xcode account' };
 	}
 	const missing = [keyPath ? undefined : 'rscode.xcode.distribution.apiKeyPath', keyId ? undefined : 'rscode.xcode.distribution.apiKeyId', issuerId ? undefined : 'rscode.xcode.distribution.apiKeyIssuerId'].filter(Boolean);
 	if (missing.length > 0) {
 		return { error: `An App Store Connect API key needs its path, key ID and issuer ID. Set ${missing.join(' and ')}, or clear the others to use the Xcode account.` };
 	}
-	return { args: ['-allowProvisioningUpdates', '-authenticationKeyPath', keyPath, '-authenticationKeyID', keyId, '-authenticationKeyIssuerID', issuerId], source: 'App Store Connect API key' };
+	return { args: [...updates, '-authenticationKeyPath', keyPath, '-authenticationKeyID', keyId, '-authenticationKeyIssuerID', issuerId], source: 'App Store Connect API key' };
 }
 
 function exportMethods(platformName) {

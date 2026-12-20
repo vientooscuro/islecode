@@ -39,6 +39,9 @@ test('export arguments', () => {
 
 test('the Xcode account is the default, an API key is passed through as a path and ids, half a key is refused', () => {
 	expect(a.authArgs({})).toEqual({ args: ['-allowProvisioningUpdates'], source: 'Xcode account' });
+	// Turned off in sweetpad.build.allowProvisioningUpdates: no change to the profiles and certificates of the account.
+	expect(a.authArgs({ provisioning: false })).toEqual({ args: [], source: 'Xcode account' });
+	expect(a.authArgs({ keyPath: '/k/AuthKey.p8', keyId: 'K1', issuerId: 'I1', provisioning: false }).args).not.toContain('-allowProvisioningUpdates');
 	expect(a.authArgs({ keyPath: '/k/AuthKey.p8', keyId: 'K1', issuerId: 'I1' })).toEqual({ args: ['-allowProvisioningUpdates', '-authenticationKeyPath', '/k/AuthKey.p8', '-authenticationKeyID', 'K1', '-authenticationKeyIssuerID', 'I1'], source: 'App Store Connect API key' });
 	expect(a.authArgs({ keyPath: '/k/AuthKey.p8' })).toEqual({ error: expect.stringMatching(/rscode\.xcode\.distribution\.apiKeyId.*apiKeyIssuerId/s) });
 	expect(a.authArgs({ keyId: 'K1', issuerId: 'I1' })).toEqual({ error: expect.stringMatching(/apiKeyPath/) });

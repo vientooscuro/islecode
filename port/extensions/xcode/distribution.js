@@ -14,6 +14,9 @@ const archivesRoot = () => path.join(os.homedir(), 'Library/Developer/Xcode/Arch
 const MAX_LISTED = 50;
 const settings = () => vscode.workspace.getConfiguration('rscode.xcode.distribution');
 
+// Whether xcodebuild may create and update profiles, app ids and certificates in the user's Apple account.
+const allowsProvisioning = () => vscode.workspace.getConfiguration('sweetpad.build').get('allowProvisioningUpdates') !== false;
+
 function problems(env) {
 	env.issues ??= vscode.languages.createDiagnosticCollection('Xcode Distribution');
 	return env.issues;
@@ -84,7 +87,7 @@ async function pickArchive(env, title) {
 
 function authOrExplain() {
 	const config = settings();
-	const auth = archive.authArgs({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined });
+	const auth = archive.authArgs({ keyPath: config.get('apiKeyPath') || undefined, keyId: config.get('apiKeyId') || undefined, issuerId: config.get('apiKeyIssuerId') || undefined, provisioning: allowsProvisioning() });
 	if (auth.error) {
 		vscode.window.showErrorMessage(auth.error);
 		return undefined;
@@ -131,7 +134,6 @@ async function archiveCommand(env) {
 	}
 	const archivePath = archive.archivePathFor({ home: os.homedir(), scheme: chosen.scheme, date: new Date() });
 	await fs.promises.mkdir(path.dirname(archivePath), { recursive: true });
-	const sweetpad = vscode.workspace.getConfiguration('sweetpad.build');
 	const args = archive.archiveArgs({
 		container: env.container,
 		scheme: chosen.scheme,
@@ -139,7 +141,7 @@ async function archiveCommand(env) {
 		destination: chosen.destination,
 		archivePath,
 		derivedDataPath: ui.derivedDataPath(env),
-		extra: sweetpad.get('allowProvisioningUpdates') === false ? [] : ['-allowProvisioningUpdates'],
+		extra: allowsProvisioning() ? ['-allowProvisioningUpdates'] : [],
 	});
 	const result = await stream(env, `Archiving ${chosen.scheme}`, args);
 	if (result.aborted) {
