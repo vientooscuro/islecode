@@ -149,7 +149,8 @@ test('date pickers reject illegal dates, intervals and inverted bounds', () => {
 test('custom scalar properties on nested IB values stay with their own holder', () => {
 	const text = fixture('<button id="test"><state key="normal" title="Normal" tracking="0.5"/><state key="disabled" tracking="1.5"><string key="tooltip">Disabled</string></state><buttonConfiguration key="configuration" style="tinted" supportsBadges="YES"><imageReference key="image" catalog="system" image="pencil" symbolScale="large"/></buttonConfiguration><variation key="heightClass=compact" future="text"/><connections><outlet id="one" property="name" destination="gone" future="secret"/></connections></button>');
 	const extras = inspect(openDocument(text), 'test')!.sections.find(section => section.name === 'Additional Properties')!.fields;
-	expect(extras.map(item => item.value)).toEqual([0.5, 1.5, 'Disabled', true, 'large']);
+	expect(extras.map(item => item.value)).toEqual([0.5, 1.5, 'Disabled', true]);
+	expect(value(text, 'configurationImageSymbolScale')).toBe('large');
 	const after = edit(edit(text, extras[1].id, 2), extras[2].id, 'Not & Now');
 	expect(after).toBe(text.replace('1.5', '2').replace('>Disabled<', '>Not &amp; Now<'));
 	expect(() => edit(after, extras[2].id, 'abc-de-fgh')).toThrow();
@@ -181,6 +182,93 @@ test('editing one aspect of a font or color keeps its other attributes and unrec
 	expect(color).toBe(text.replace('green="0.0"', 'green="0.1"'));
 	const search = fixture('<searchBar id="test"><scopeButtonTitles marker="A"><string>One</string><!-- keep --><string>Two</string></scopeButtonTitles></searchBar>');
 	expect(edit(search, 'scopeButtonTitles', 'One\nChanges')).toBe(search.replace('>Two<', '>Changes<'));
+});
+
+test('system font weight follows the font and preserves the point size and private metadata', () => {
+	const label = fixture('<label id="test"><fontDescription key="fontDescription" type="system" pointSize="17.0" extension="A"/></label>');
+	expect(value(label, 'fontWeight')).toBe('regular');
+	const weighted = edit(label, 'fontWeight', 'semibold');
+	expect(value(weighted, 'font')).toEqual({ kind: 'system', size: 17, weight: 'semibold' });
+	expect(edit(weighted, 'fontWeight', 'semibold')).toBe(weighted);
+	const bold = edit(weighted, 'fontWeight', 'bold');
+	expect(bold).toBe(label.replace('type="system"', 'type="boldSystem"'));
+	expect(value(bold, 'fontWeight')).toBe('bold');
+	expect(edit(bold, 'fontWeight', 'regular')).toBe(label);
+	expect(() => edit(label, 'fontWeight', 'unknown')).toThrow();
+	expect(() => edit(label, 'font', { kind: 'system', size: 17, weight: 'bad' })).toThrow();
+	expect(() => edit(label.replace('type="system"', 'type="italicSystem"'), 'fontWeight', 'bold')).toThrow();
+});
+
+test('a symbol scale belongs to its exact state and never turns an asset into a symbol', () => {
+	const text = fixture('<button id="test"><state key="normal" image="asset"/><state key="selected"><imageReference key="image" image="star" catalog="system"/></state><buttonConfiguration key="configuration"><imageReference key="image" image="heart" catalog="system" symbolScale="small"/></buttonConfiguration></button>');
+	expect(value(text, 'selectedImageSymbolScale')).toBe('default');
+	expect(edit(text, 'configurationImageSymbolScale', 'large')).toBe(text.replace('small', 'large'));
+	expect(() => edit(text, 'imageSymbolScale', 'small')).toThrow();
+	expect(() => edit(text, 'selectedImageSymbolScale', 'huge')).toThrow();
+	expect(() => edit(edit(text, 'selectedImage', ''), 'selectedImageSymbolScale', 'small')).toThrow();
+});
+
+test('the first configured background creates only the required parents and validates its values', () => {
+	const button = fixture('<button id="test"><state key="normal" title="Legacy"/><connections><action selector="next:" destination="other" id="abc-de-fgh"/></connections></button>');
+	let text = edit(button, 'configurationStrokeWidth', 2);
+	expect(text).toContain('<buttonConfiguration key="configuration" style="plain">');
+	expect(text).toContain('<backgroundConfiguration key="background" strokeWidth="2"/>');
+	text = edit(text, 'configurationCornerRadius', 10);
+	const color = { kind: 'system', name: 'systemBlueColor' };
+	text = edit(text, 'configurationStrokeColor', color);
+	expect(value(text, 'title')).toBe('Legacy');
+	expect(value(text, 'configurationStrokeColor')).toEqual(color);
+	expect(text.match(/<backgroundConfiguration /g)).toHaveLength(1);
+	expect(text).toContain('<action selector="next:" destination="other" id="abc-de-fgh"/>');
+	expect(() => edit(text, 'configurationStrokeWidth', -1)).toThrow();
+	expect(() => edit(text, 'configurationStyle', 'borderedProminent')).toThrow();
+});
+
+test('cell fields can only follow the unique label or image inside this content view', () => {
+	const cell = 'Cel-01-pqr';
+	expect(value(story, 'cellText', cell)).toBe('Title');
+	expect(edit(story, 'cellText', 'One & Two', cell)).toBe(story.replace('text="Title"', 'text="One &amp; Two"'));
+	expect(() => edit(story.replace('textLabel="Cl1-01-mno"', 'textLabel="Ttl-lb-001"'), 'cellText', 'Other', cell)).toThrow();
+	expect(() => edit(story.replace('id="Lb1-01-pqr"', 'id="Cl1-01-mno"'), 'cellText', 'Other', cell)).toThrow();
+	const content = '<label id="detail" text="Second"/><imageView id="photo" image="avatar"/>';
+	const detail = fixture(`<tableViewCell id="test" detailTextLabel="detail" imageView="photo"><tableViewCellContentView key="contentView" id="content" tableViewCell="test"><subviews>${content}</subviews></tableViewCellContentView></tableViewCell>`);
+	expect(edit(detail, 'cellDetailText', 'New')).toBe(detail.replace('Second', 'New'));
+	expect(edit(detail, 'cellImage', 'person')).toBe(detail.replace('avatar', 'person'));
+});
+
+test('a prototype keeps a unique identifier and its data source structure', () => {
+	const table = fixture('<tableView id="table" dataMode="prototypes"><prototypes><tableViewCell id="test" reuseIdentifier="First"/><tableViewCell id="two" reuseIdentifier="Second"/></prototypes></tableView>');
+	expect(() => edit(table, 'reuseIdentifier', 'Second')).toThrow();
+	expect(() => edit(table, 'reuseIdentifier', ' ')).toThrow();
+	expect(edit(table, 'reuseIdentifier', 'Third')).toBe(table.replace('First', 'Third'));
+	expect(() => edit(table, 'dataMode', 'static', 'table')).toThrow();
+	expect(fields(table, 'table').map(field => field.value)).not.toContain('prototypes');
+});
+
+test('setting and resetting a collection size preserves the other axis and never drops unknown metadata', () => {
+	const cell = fixture('<collectionViewCell id="test"><rect key="frame" x="0" y="0" width="128" height="72"/></collectionViewCell>');
+	const custom = edit(cell, 'customSizeWidth', 186);
+	expect(value(custom, 'customSizeHeight')).toBe(72);
+	expect(value(custom, 'customSizeMode')).toBe('custom');
+	expect(edit(custom, 'customSizeMode', 'default').replace(/>\s+</g, '><')).toBe(cell);
+	expect(() => edit(cell, 'customSizeWidth', 0)).toThrow();
+	expect(() => edit(custom.replace('key="customSize"', 'key="customSize" future="keep"'), 'customSizeMode', 'default')).toThrow();
+	const layout = fixture('<collectionViewFlowLayout id="test"><size key="itemSize" width="100" height="46"/></collectionViewFlowLayout>');
+	const auto = edit(layout, 'estimatedItemSizeMode', 'automatic');
+	expect(auto).toContain('<size key="estimatedItemSize" width="-1" height="-1"/>');
+	const sized = edit(auto, 'estimatedItemSizeHeight', 58);
+	expect(value(sized, 'estimatedItemSizeWidth')).toBe(100);
+	expect(value(sized, 'estimatedItemSizeMode')).toBe('custom');
+	expect(edit(sized, 'estimatedItemSizeMode', 'none').replace(/>\s+</g, '><')).toBe(layout);
+});
+
+test('menu fields keep the command action separate from edit values', () => {
+	const text = fixture('<menu id="menu" title="Menu"><children><command title="Open" id="test"><connections><action selector="open:" destination="owner" id="abc-de-fgh"/></connections></command></children></menu>');
+	expect(value(text, 'menuElementState')).toBe('off');
+	expect(edit(text, 'title', 'Open & Save')).toBe(text.replace('title="Open"', 'title="Open &amp; Save"'));
+	expect(edit(text, 'menuIdentifier', 'app.menu', 'menu')).toContain('identifier="app.menu"');
+	for (const key of ['selector', 'action', 'destination', 'id', 'input', 'image']) expect(() => edit(text, key, 'other')).toThrow();
+	expect(() => edit(text, 'menuElementState', 'selected')).toThrow();
 });
 
 test('range, zoom and page changes never persist an out-of-bounds selection', () => {

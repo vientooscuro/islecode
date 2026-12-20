@@ -3,7 +3,7 @@
 // field's type here, and the page never names an attribute. Look up the field again on the current object.
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
-const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf } = require('./inspector-fields');
+const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, actualImage, FONT_WEIGHTS } = require('./inspector-fields');
 const { ibNumber } = require('./format');
 const { isSystemColor, SYSTEM_COLORS } = require('./colors');
 
@@ -46,16 +46,44 @@ function addHolder(doc, el, field, value, kids) {
 	const parentKey = PARENT[key];
 	if (parentKey) {
 		const parent = keyed(el, parentKey);
-		return parent ? addChild(doc, parent, spec) : addChild(doc, el, { name: UNDER[parentKey], attrs: [['key', propertyKey(parentKey)]], kids: [spec] });
+		if (parent) return addChild(doc, parent, spec);
+		const attrs = [['key', propertyKey(parentKey)]];
+		if (parentKey === 'configuration') attrs.push(['style', 'plain']);
+		return addChild(doc, el, { name: UNDER[parentKey], attrs, kids: [spec] });
 	}
 	return addChild(doc, field.source ?? el, spec);
 }
 
-function actualImage(el, field) {
-	if (el && field.attr && /(?:^image|Image|^background|^disabledBackground)$/.test(field.attr) && attr(el, field.attr) === undefined) {
-		const ref = byKey(el, field.attr);
-		if (ref?.name === 'imageReference') return ref;
+function sizeMode(el, key) {
+	const node = keyed(el, key);
+	if (key === 'customSize') return node ? 'custom' : 'default';
+	if (!node || (Number(attr(node, 'width')) === 0 && Number(attr(node, 'height')) === 0)) return 'none';
+	return Number(attr(node, 'width')) === -1 && Number(attr(node, 'height')) === -1 ? 'automatic' : 'custom';
+}
+
+// IB uses (-1,-1) for an automatic estimate. Changing one axis also takes the other axis
+// out of automatic mode, using the item's actual dimensions rather than a negative size.
+function editSize(doc, el, field, value) {
+	const key = field.sizeMode ?? field.under;
+	const node = byKey(el, key);
+	if (node && (node.name !== 'size' || attr(node, 'id') !== undefined || xml.elements(node).length)) {
+		throw new Error('This size contains another object.');
 	}
+	if (field.sizeMode && (!value || value === 'none' || value === 'default')) {
+		if (!node) return [];
+		if (node.kids.length || node.attrs.some(a => !['key', 'width', 'height'].includes(a.n))) throw new Error('The size contains additional properties.');
+		return xml.removeElement(doc.xml, node);
+	}
+	const base = byKey(el, key === 'customSize' ? 'frame' : 'itemSize');
+	const dimensions = ['width', 'height'].map(axis => {
+		if (value === 'automatic') return [axis, '-1'];
+		if (axis === field.attr) return [axis, value];
+		if (node && Number(attr(node, axis)) > 0) return [axis, attr(node, axis)];
+		const fallback = base && Number(attr(base, axis));
+		return [axis, ibNumber(fallback > 0 && fallback <= 1e9 ? fallback : DEFAULT_COORDS.itemSize[axis])];
+	});
+	if (node) return dimensions.flatMap(([axis, dimension]) => xml.setAttr(doc.xml, node, axis, dimension));
+	return addChild(doc, el, { name: 'size', attrs: [['key', key], ...dimensions] });
 }
 
 function actualString(el, field) {
@@ -127,6 +155,10 @@ function readFont(el) {
 		return { kind: 'style', style: attr(el, 'style') };
 	}
 	if (type === 'system' || type === 'boldSystem' || type === 'italicSystem') {
+		const weight = attr(el, 'weight');
+		if (type === 'system' && FONT_WEIGHTS.includes(weight) && weight !== 'regular') {
+			return weight === 'bold' ? { kind: 'boldSystem', size } : { kind: type, size, weight };
+		}
 		return { kind: type, size };
 	}
 	if (attr(el, 'name') !== undefined) {
@@ -139,6 +171,8 @@ function readFont(el) {
 function readField(doc, entry, field) {
 	const el = entry.el;
 	if (field.segmentCount) return segments(el).length;
+	if (field.sizeMode) return sizeMode(el, field.sizeMode);
+	if (field.under === 'estimatedItemSize' && sizeMode(el, field.under) !== 'custom') return undefined;
 	if (field.list) {
 		const list = child(el, field.list);
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
@@ -262,6 +296,7 @@ function coerceFont(value) {
 	}
 	const size = value.size;
 	const okSize = typeof size === 'number' && Number.isFinite(size) && size > 0 && size <= 1000;
+	if (value.weight !== undefined && (value.kind !== 'system' || !FONT_WEIGHTS.includes(value.weight))) throw new Error('The font weight is not valid.');
 	switch (value.kind) {
 		case 'default':
 			return { kind: 'default' };
@@ -271,7 +306,8 @@ function coerceFont(value) {
 			if (!okSize) {
 				throw new Error('The font size is not valid.');
 			}
-			return { kind: value.kind, size };
+			if (value.weight === 'bold') return { kind: 'boldSystem', size };
+			return value.weight ? { kind: value.kind, size, weight: value.weight } : { kind: value.kind, size };
 		case 'style':
 			if (!FONT_STYLES.includes(value.style)) {
 				throw new Error('Unknown text style.');
@@ -314,7 +350,7 @@ function fontSpec(key, font) {
 		case 'custom':
 			return { name: 'fontDescription', attrs: [['key', key], ['name', font.name], ['family', font.name.split('-')[0]], ['pointSize', size]] };
 		default:
-			return { name: 'fontDescription', attrs: [['key', key], ['type', font.kind], ['pointSize', size]] };
+			return { name: 'fontDescription', attrs: [['key', key], ['type', font.kind], ...(font.weight ? [['weight', font.weight]] : []), ['pointSize', size]] };
 	}
 }
 
@@ -460,6 +496,12 @@ function editsFor(doc, entry, field, coerced) {
 	const el = entry.el;
 	const holder = holderOf(el, field);
 	if (field.segmentCount) return editSegments(doc, el, Number(coerced));
+	if (field.sizeMode || field.under === 'customSize' || field.under === 'estimatedItemSize') return editSize(doc, el, field, coerced);
+	if (field.fontWeight) {
+		const type = coerced === 'bold' ? 'boldSystem' : 'system';
+		const weight = !coerced || coerced === 'regular' || coerced === 'bold' ? xml.removeAttr(doc.xml, holder, 'weight') : xml.setAttr(doc.xml, holder, 'weight', coerced);
+		return [...xml.setAttr(doc.xml, holder, 'type', type), ...weight];
+	}
 	if (field.list) return editStrings(doc, el, field.list, coerced);
 	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color' || field.type === 'font' || field.type === 'insets') {
@@ -495,6 +537,12 @@ function editsFor(doc, entry, field, coerced) {
 
 function checkRelated(doc, entry, field, value, coerced) {
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
+	if (field.id === 'reuseIdentifier' && ['prototypes', 'cells'].includes(entry.el.parent?.name)) {
+		if (!value.trim()) throw new Error('A prototype must have a reuse identifier.');
+		if (entry.parent?.children.some(sibling => sibling !== entry && sibling.tag === entry.tag && attr(sibling.el, 'reuseIdentifier') === value)) {
+			throw new Error('Another prototype already has this reuse identifier.');
+		}
+	}
 	if (field.id === 'selectedSegmentIndex' && value >= segments(entry.el).length) throw new Error('This segment does not exist.');
 	if (field.id === 'selectedScopeButtonIndex') {
 		const scopes = child(entry.el, 'scopeButtonTitles');

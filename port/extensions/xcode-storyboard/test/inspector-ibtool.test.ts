@@ -62,6 +62,50 @@ test.skipIf(!hasIbtool)('ibtool reopens the edited button states, traits, bars, 
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
+	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const add = (kind: string, owner = 'Hvw-01-abc') => {
+		const result = addObject(openDocument(text), owner, kind);
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const menu = add('menu', 'Btn-01-xyz');
+	const command = openDocument(text).objects.get(menu).children[0].id;
+	const collection = add('collectionView');
+	const item = add('collectionViewCell', collection);
+	const layout = openDocument(text).objects.get(collection).children.find(kid => kid.tag === 'collectionViewFlowLayout').id;
+	const input = add('textField');
+	const search = add('searchBar');
+	const button = add('button');
+	const blue = { kind: 'system', name: 'systemBlueColor' };
+	text = text.replace('style="UICTFontTextStyleTitle2"', 'type="system" pointSize="18"')
+		.replace('<state key="normal" title="Button"/>', '<state key="normal" title="Button"><imageReference key="image" image="heart" catalog="system"/></state>')
+		.replace('<resources>', '<resources><image catalog="system" name="heart" width="14" height="12"/>');
+	await roundTrip('storyboard', text, {
+		[menu]: { title: 'More', menuIdentifier: 'app.menu', userLabel: 'More Menu' },
+		[command]: { title: 'Save', discoverabilityTitle: 'Save Item', menuElementState: 'mixed', userLabel: 'Save Command' },
+		[collection]: { prefetchingEnabled: false },
+		[layout]: { estimatedItemSizeMode: 'automatic' },
+		[item]: { reuseIdentifier: 'Thumbnail', customSizeWidth: 130, customSizeHeight: 78, customSizeMode: 'custom' },
+		[input]: { showsMenuAsPrimaryAction: true },
+		[search]: { backgroundImage: 'Search', scopeBarBackgroundImage: 'Scope' },
+		[button]: {
+			configurationStrokeWidth: 2, configurationStrokeOutset: 1, configurationStrokeColor: blue,
+			configurationCorner: 'fixed', configurationCornerRadius: 12, configurationBackgroundColor: blue,
+			configurationBackgroundImage: 'Header', configurationBackgroundImageMode: 'scaleAspectFill',
+			configurationStyle: 'gray', configurationTitle: 'Open', configurationTitleFont: { kind: 'system', size: 19, weight: 'medium' },
+			configurationTitleFontWeight: 'medium', configurationSubtitleFont: { kind: 'boldSystem', size: 15 },
+			configurationSubtitleFontWeight: 'bold', preferredBehavioralStyle: 'pad',
+		},
+		'Btn-01-xyz': { imageSymbolScale: 'large' },
+		'Ttl-lb-001': { fontWeight: 'semibold', adjustsFontSizeToFit: true, minimumScaleFactor: 0.5, baselineAdjustment: 'alignCenters' },
+		'Cel-01-pqr': {
+			cellText: 'Sample', cellTextColor: blue, cellFont: { kind: 'system', size: 17, weight: 'heavy' },
+			focusStyle: 'custom', separatorInset: { top: 0, leading: 11, bottom: 0, trailing: 17 },
+		},
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool reopens segment changes, text input traits, date, stepper, search and scroll settings in a XIB', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Cell.xib'), 'utf8');
 	const add = (kind: string) => {

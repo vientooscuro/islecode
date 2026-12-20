@@ -8,10 +8,12 @@ const { classOf, SIZE_FIELDS } = require('./schema');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
+const FONT_WEIGHTS = ['ultraLight', 'thin', 'light', 'regular', 'medium', 'semibold', 'bold', 'heavy', 'black'];
 
 const UNDER = {
 	accessibilityConfiguration: 'accessibility', traits: 'accessibilityTraits', isElement: 'bool',
 	textInputTraits: 'textInputTraits', configuration: 'buttonConfiguration', dataDetectorTypes: 'dataDetectorType',
+	configurationBackground: 'backgroundConfiguration', customSize: 'size',
 	autoresizingMask: 'autoresizingMask',
 	shadowOffset: 'size', titleShadowOffset: 'size', contentOffset: 'size', edgesForExtendedLayout: 'extendedEdge',
 	titlePositionAdjustment: 'offsetWrapper', locale: 'locale', webConfiguration: 'wkWebViewConfiguration', preferences: 'wkPreferences',
@@ -21,8 +23,9 @@ const UNDER = {
 
 const byKey = (el, key) => el.kids.find(kid => kid.t === 'e' && attr(kid, 'key') === key);
 
-const PARENT = { isElement: 'accessibilityConfiguration', traits: 'accessibilityConfiguration', preferences: 'webConfiguration' };
-const propertyKey = key => key === 'webConfiguration' ? 'configuration' : key;
+const PARENT = { isElement: 'accessibilityConfiguration', traits: 'accessibilityConfiguration', preferences: 'webConfiguration', configurationBackground: 'configuration' };
+const KEYS = { webConfiguration: 'configuration', configurationBackground: 'background' };
+const propertyKey = key => KEYS[key] ?? key;
 const keyed = (el, key) => el.kids.find(kid => kid.t === 'e' && kid.name === UNDER[key] && (attr(kid, 'key') === propertyKey(key) || attr(kid, 'key') === undefined));
 
 function holderOf(el, field) {
@@ -36,6 +39,54 @@ function holderOf(el, field) {
 		return el.kids.find(kid => kid.t === 'e' && kid.name === 'state' && attr(kid, 'key') === field.state);
 	}
 	return el;
+}
+
+function actualImage(el, field) {
+	if (el && field.attr && /(?:^image|Image|^background|^disabledBackground)$/.test(field.attr) && attr(el, field.attr) === undefined) {
+		const ref = byKey(el, field.attr);
+		if (ref?.name === 'imageReference') return ref;
+	}
+}
+
+function detailFields(el, field) {
+	if (field.type !== 'font' && field.type !== 'string') return [field];
+	const holder = holderOf(el, field);
+	if (!holder) return [field];
+	const source = field.type === 'font' ? byKey(holder, field.key) : actualImage(holder, field);
+	if (!source || attr(source, 'id') !== undefined || xml.elements(source).length || attr(source, 'ref') !== undefined) return [field];
+	if (source.name === 'fontDescription' && ['system', 'boldSystem'].includes(attr(source, 'type')) && !attr(source, 'style') && !attr(source, 'name')) {
+		return [field, {
+			id: field.id + 'Weight', type: 'enum', label: field.label + ' Weight', values: FONT_WEIGHTS,
+			attr: 'weight', source, fontWeight: true, def: attr(source, 'type') === 'boldSystem' ? 'bold' : 'regular',
+		}];
+	}
+	if (source.name === 'imageReference' && attr(source, 'catalog') === 'system') {
+		return [field, {
+			id: field.id + 'SymbolScale', type: 'enum', label: field.label + ' Symbol Scale', values: ['default', 'small', 'medium', 'large'],
+			attr: 'symbolScale', source, def: 'default',
+		}];
+	}
+	return [field];
+}
+
+// IB stores a built-in cell's text and image on the referenced subviews. Never follow a reference
+// outside the cell, even if a malformed file points at a valid object of the right type elsewhere.
+function cellSections(doc, entry) {
+	const content = entry.children.find(kid => kid.tag === 'tableViewCellContentView' && attr(kid.el, 'key') === 'contentView');
+	if (!content || (attr(content.el, 'tableViewCell') ?? entry.id) !== entry.id) return [];
+	const sections = [];
+	for (const [ref, title, prefix] of [['textLabel', 'Text Label', 'cell'], ['detailTextLabel', 'Detail Label', 'cellDetail'], ['imageView', 'Cell Image', 'cell']]) {
+		const id = attr(entry.el, ref);
+		const target = doc.objects.get(id);
+		const image = ref === 'imageView';
+		if (!target || target.parent !== content || target.tag !== (image ? 'imageView' : 'label') || doc.duplicates?.includes(id)) continue;
+		const names = image ? ['image', 'highlightedImage'] : ['text', 'font', 'textColor', 'textAlignment', 'numberOfLines', 'lineBreakMode', 'adjustsFontForContentSizeCategory'];
+		const fields = classOf(target.tag).sections[0].fields.filter(field => names.includes(field.id));
+		sections.push({ section: title, fields: fields.map(field => ({
+			...field, source: target.el, id: prefix + field.id[0].toUpperCase() + field.id.slice(1),
+		})) });
+	}
+	return sections;
 }
 
 function segments(el) {
@@ -87,7 +138,7 @@ const referenceValue = (doc, value) => isId(value) || doc.ids.has(value) || doc.
 const readable = name => name.replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/[-_]+/g, ' ').replace(/^./, c => c.toUpperCase());
 const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const scalarType = value => value === 'YES' || value === 'NO' ? 'bool' : number.test(value) && Math.abs(Number(value)) <= 1e9 ? 'number' : /[\n\r]/.test(value) ? 'text' : 'string';
-const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
+const forDisplay = (doc, name, value) => /^[A-Za-z][A-Za-z0-9_-]{0,95}$/.test(name) && name !== 'dataMode' && !RESERVED.test(name) && !REFERENCE.test(name) && value.length <= 100000 && !referenceValue(doc, value);
 
 // Only descend into property containers. Subviews, references, variations, runtime attributes and connections
 // have separate commands and must never become mutation targets of an extra field.
@@ -174,6 +225,11 @@ function fieldsOf(tag, doc, entry) {
 		const items = segments(entry.el);
 		sections.splice(1, 0, ...items.slice(0, MAX_REPEATED).map(segmentFields));
 	}
+	if (entry.tag === 'tableViewCell') sections.splice(1, 0, ...cellSections(doc, entry));
+	for (const [index, section] of sections.entries()) {
+		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
+		if (fields.length !== section.fields.length) sections[index] = { ...section, fields };
+	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {
 		const declared = [...identity, ...sections.flatMap(section => section.fields), ...SIZE_FIELDS];
 		const actual = additionalFields(doc, entry, declared);
@@ -182,4 +238,4 @@ function fieldsOf(tag, doc, entry) {
 	return { identity, sections };
 }
 
-module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf };
+module.exports = { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, actualImage, FONT_WEIGHTS };
