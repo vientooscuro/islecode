@@ -338,6 +338,21 @@ fn installed_keymap() -> ScannedExtension {
     ScannedExtension { id: "someone.idea-keys".into(), description: std::sync::Arc::new(json!({ "isBuiltin": false, "contributes": { "keybindings": rules } })), ..keymap() }
 }
 
+/// The islands design has a Commit window where the classic one has Source Control; the terminal keeps its key.
+#[test]
+fn the_commit_keys_follow_the_design() {
+    let resolver = resolver(Os::Macintosh, "idea", &[installed_keymap()], Vec::new());
+    let pressed = |design: &str, keys: &[&str]| {
+        let mut context = context("idea", keys);
+        context.insert("config.rscode.design".to_owned(), json!(design));
+        ["cmd+k", "cmd+0", "cmd+alt+k"].map(|key| press(&resolver, &context, key))
+    };
+    assert_eq!(pressed("classic", EDITOR), ["workbench.view.scm", "workbench.view.scm", "nothing"]);
+    assert_eq!(pressed("islands", EDITOR), ["rscode.commit.open", "rscode.commit.open", "nothing"]);
+    assert_eq!(pressed("islands", &["commitFocus"]), ["rscode.commit.open", "rscode.commit.close", "rscode.commit.commitAndPush"]);
+    assert_ne!(pressed("islands", &["terminalFocus"])[0], "rscode.commit.open");
+}
+
 /// The owner's case: the selected keymap wins over an installed one whatever their sizes, which answers where ours has
 /// nothing, and wins again once VS Code's keymap is selected.
 #[test]

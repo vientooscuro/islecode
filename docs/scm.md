@@ -66,6 +66,18 @@ Which repositories show after a restart is `scm:view:visibleRepositories` in wor
 
 **Invariant:** Check Out and Open Changes run no hooks: `app/src/pull_requests.rs::NoHooks` points git at an empty folder of the user's own.
 
+### The Commit window
+
+`app/src/workbench/commit_view.rs` with the model `app/src/git_commit.rs`. `rscode.git.push` opens its Push dialog.
+
+**Invariant:** a commit never goes through the real index. `app/src/git_commit.rs::commit` fills a second index from HEAD and the checked files, runs `git commit` on it, and then moves only the committed paths of the real index, whose lock it holds meanwhile. Use `update-index -z --stdin`, not `git add`: a pathspec also takes a folder's files.
+
+**Invariant:** the repository says whether a commit or a push happened, not git's exit: a hook's background program can hold its output open.
+
+**Trap:** `git checkout HEAD -- path` replaces whatever is at the path, ignored files and folders too. Call `app/src/git_commit.rs::check_restorable` first.
+
+**Trap:** a file name can hold any byte but NUL. Read `-z` output field by field, and show names through `app/src/git_commit.rs::one_line`.
+
 ## Traps
 
 - git names the ref in the query of a `git:` URI. A text model keys on scheme and path, so a non-file URI's query is kept after a `?` inside the model's path, which keeps two refs of one file apart. Code that needs the file's path or name calls `app/src/editor.rs::split_query` first. `files/src/lib.rs::Resource` carries the query too, because git's file system provider fails without it.

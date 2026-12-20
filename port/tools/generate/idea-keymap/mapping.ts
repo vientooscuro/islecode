@@ -345,6 +345,16 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'git.push', when: `${GIT} && gitOpenRepositoryCount != 0` },
 		{ command: 'rscode.git.push', when: `${GIT} && gitOpenRepositoryCount != 0 && ${ISLANDS}` },
 	],
+	CheckinProject: [
+		{ command: 'workbench.view.scm', when: ANYWHERE },
+		{ command: 'rscode.commit.open', when: ISLANDS },
+	],
+	ActivateCommitToolWindow: [
+		...sideBar('workbench.view.scm', "focusedView == 'workbench.scm'"),
+		{ command: 'rscode.commit.open', when: ISLANDS },
+		{ command: 'rscode.commit.close', when: `commitFocus && ${ISLANDS}` },
+	],
+	'Git.Commit.And.Push.Executor': { command: 'rscode.commit.commitAndPush', when: 'commitFocus' },
 	'Vcs.Log.Refresh': { command: 'rscode.git.refresh', when: 'rscode.gitWindowFocus' },
 	'Vcs.RollbackChangedLines': { command: 'git.revertSelectedRanges', when: `${GIT} && ${EDIT} && resourceScheme == file` },
 	'Vcs.QuickListPopupAction': { command: 'workbench.action.quickOpen', args: '>Git: ', when: `${GIT} && ${PALETTE}` },
@@ -426,14 +436,10 @@ export const mapping: Record<string, Rule | Rule[]> = {
 };
 
 /**
- * PENDING: the Commit window, still in work on another branch. Each command is the closest one there is today; `final` is what
- * the merge has to fill in. Once it exists, move the action to `mapping` and delete it here.
+ * Actions that wait for a command still in work on another branch. `rules` is the closest there is today, `final` what
+ * replaces it. Once the command exists, move the action to `mapping` and delete it here.
  */
-export const pending: Record<string, { rules: Rule[]; final: string }> = {
-	CheckinProject: { rules: [{ command: 'workbench.view.scm', when: ANYWHERE }], final: 'open the Commit window' },
-	ActivateCommitToolWindow: { rules: sideBar('workbench.view.scm', "focusedView == 'workbench.scm'"), final: 'toggle the Commit tool window' },
-	'Git.Commit.And.Push.Executor': { rules: [], final: 'Commit and Push, while the Commit window has the focus' },
-};
+export const pending: Record<string, { rules: Rule[]; final: string }> = {};
 
 /** Actions whose key VS Code's own widgets already answer, by name or by a prefix that ends in `*`. */
 export const native: Record<string, string> = {

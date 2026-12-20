@@ -220,8 +220,6 @@ These keys keep what VS Code does with them, unless another action is mapped to 
 
 ## The Commit Window, in Work
 
-- `CheckinProject`: macOS `cmd+k`, Windows and Linux `ctrl+k`. To come: open the Commit window.
-- `ActivateCommitToolWindow`: macOS `cmd+0`, Windows and Linux `alt+0`. To come: toggle the Commit tool window.
-- `Git.Commit.And.Push.Executor`: macOS `alt+cmd+k`, Windows and Linux `ctrl+alt+k`. To come: Commit and Push, while the Commit window has the focus.
+
 
 <!-- end of generated -->
