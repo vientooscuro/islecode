@@ -33,7 +33,13 @@ class InspectSession extends PreviewSession {
 				this.off('hierarchy', onHierarchy);
 				error ? reject(error) : resolve(file);
 			};
-			const onHierarchy = message => (message.error ? done(new Error(message.error)) : done(undefined, message.file));
+			const onHierarchy = message => {
+				if (message.error || message.file !== `${dir}/hierarchy.json`) {
+					done(new Error(message.error || 'The inspector did not return the requested file.'));
+				} else {
+					done(undefined, message.file);
+				}
+			};
 			this.on('hierarchy', onHierarchy);
 			this.channel.send({ type: 'hierarchy', dir });
 		});

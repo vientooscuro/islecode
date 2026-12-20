@@ -8,6 +8,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { page, makeNonce } = require('./lib/page');
 const { readHierarchy } = require('./lib/hierarchy-model');
+const { readOutput } = require('./lib/output');
 const { dumpThroughDebugger } = require('./lib/debugger-eval');
 const { ensureKit } = require('./lib/kit-build');
 
@@ -57,7 +58,7 @@ async function run(context, api) {
 			await fs.promises.rm(dir, { recursive: true, force: true });
 			return;
 		}
-		await open(context, dir, file);
+		await open(context, dir);
 	} catch (error) {
 		await fs.promises.rm(dir, { recursive: true, force: true });
 		vscode.window.showErrorMessage(`View hierarchy: ${error.message}`);
@@ -83,8 +84,8 @@ async function inspectRunning(context, api, dir) {
 	});
 }
 
-async function open(context, dir, file) {
-	const model = readHierarchy(JSON.parse(await fs.promises.readFile(file, 'utf8')));
+async function open(context, dir) {
+	const model = readHierarchy(JSON.parse(await readOutput(path.join(dir, 'hierarchy.json'), 32 * 1024 * 1024)));
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcodePreviews.hierarchy', `View Hierarchy: ${model.app || 'App'}`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder, vscode.Uri.file(dir)], retainContextWhenHidden: false });
 	panels.add(panel);

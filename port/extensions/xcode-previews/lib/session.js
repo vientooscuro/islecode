@@ -10,6 +10,7 @@ const { Channel } = require('./channel');
 const { ensureKit } = require('./kit-build');
 const build = require('./build');
 const crash = require('./crash');
+const { readOutput } = require('./output');
 
 const CONNECT_TIMEOUT_MS = 60_000;
 const BOOTED = 149;
@@ -180,11 +181,10 @@ class PreviewSession extends EventEmitter {
 
 	/** What killed the app: the runtime's message with file and line, else the first frame in the workspace. */
 	async diagnose() {
-		const read = file => fs.promises.readFile(file, 'utf8').catch(() => '');
 		// simctl copies stderr to its file a moment after the process ended.
 		await new Promise(resolve => setTimeout(resolve, 300));
-		const [stderr, frames] = await Promise.all([read(this.stderrPath), read(this.crashPath)]);
-		const runtime = crash.parseStderr(stderr.slice(-20_000));
+		const [stderr, frames] = await Promise.all([readOutput(this.stderrPath, 20_000, 'tail').catch(() => ''), readOutput(this.crashPath, 128 * 1024, 'head').catch(() => '')]);
+		const runtime = crash.parseStderr(stderr);
 		const parsed = crash.parseCrashFile(frames);
 		let location;
 		if (runtime?.file && runtime.line) {

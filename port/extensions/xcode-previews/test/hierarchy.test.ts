@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test';
+import { mkdtempSync, writeFileSync, symlinkSync, rmSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const { readHierarchy } = require('../lib/hierarchy-model');
 const { dumpThroughDebugger, dumpExpression, dlopenExpression, resultNumber, assertPath } = require('../lib/debugger-eval');
 
@@ -79,4 +82,47 @@ test('declining the library leaves the app as it was', async () => {
 	const session = fakeSession(['(int) $0 = 0'], false);
 	expect(await dumpThroughDebugger(session, '/tmp/rsh-3', { loadKit: async () => undefined, wait: async () => {} })).toEqual({ declined: true });
 	expect(session.calls.at(-1)).toBe('continue');
+});
+
+test('an error while entering the main thread resumes only a pause made by the inspector', async () => {
+	const calls: string[] = [];
+	const request = async (command: string) => {
+		calls.push(command);
+		if (command === 'threads') throw new Error('notStopped');
+	};
+	await expect(dumpThroughDebugger({ customRequest: request }, '/tmp/rsh-4', { settleMs: 0 })).rejects.toThrow('did not stop');
+	expect(calls).toEqual(['threads', 'pause', 'continue']);
+	calls.length = 0;
+	const notRunning = async (command: string) => {
+		calls.push(command);
+		throw new Error('No adapter');
+	};
+	await expect(dumpThroughDebugger({ customRequest: notRunning }, '/tmp/rsh-4')).rejects.toThrow('No adapter');
+	expect(calls).toEqual(['threads']);
+});
+
+test('the debugger can only acknowledge the hierarchy file in the requested folder', async () => {
+	const session = fakeSession(['(int) $0 = 1', '(const char *) $1 = 0x1 "/tmp/rsh-other/hierarchy.json"'], true);
+	await expect(dumpThroughDebugger(session, '/tmp/rsh-5')).rejects.toThrow('inspector');
+	expect(session.calls).not.toContain('continue');
+});
+
+test('the inspector reads only a regular bounded file and limits both ends of crash logs', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'rsh-test-'));
+	const file = join(dir, 'hierarchy.json');
+	try {
+		const { readOutput } = require('../lib/output');
+		writeFileSync(file, 'abcdefgh');
+		expect(await readOutput(file, 8)).toBe('abcdefgh');
+		await expect(readOutput(file, 4)).rejects.toThrow('too large');
+		expect(await readOutput(file, 3, 'head')).toBe('abc');
+		expect(await readOutput(file, 3, 'tail')).toBe('fgh');
+		unlinkSync(file);
+		writeFileSync(join(dir, 'other'), 'abc');
+		symlinkSync('other', file);
+		await expect(readOutput(file, 8)).rejects.toThrow();
+		await expect(readOutput(dir, 8)).rejects.toThrow();
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

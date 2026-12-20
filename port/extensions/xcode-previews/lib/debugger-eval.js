@@ -31,28 +31,46 @@ function resultNumber(text) {
  */
 async function enterMainThread(session, { settleMs = 3000, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
 	// lldb-dap answers "notStopped" while the app runs, and an empty stack from a thread that is not stopped.
+	let threadId = 1;
 	const stopped = async () => {
+		try {
+			return await topFrame();
+		} catch (error) {
+			if (!/\bnotStopped\b/i.test(error.message)) {
+				throw error;
+			}
+			return undefined;
+		}
+	};
+	const topFrame = async () => {
 		const { threads } = await session.customRequest('threads');
 		// lldb-dap names threads by index: "Thread 1" is the main thread.
-		const main = threads.find(thread => /main|^Thread 1\b/i.test(thread.name)) ?? threads[0];
-		const frame = main ? (await session.customRequest('stackTrace', { threadId: main.id, startFrame: 0, levels: 1 })).stackFrames?.[0] : undefined;
-		return frame ? { main, frame } : undefined;
-	};
-	let found = await stopped().catch(() => undefined);
-	let paused = false;
-	if (!found) {
-		await session.customRequest('pause', { threadId: 1 });
-		paused = true;
-		for (const end = Date.now() + settleMs; !found && Date.now() < end; ) {
-			await wait(50);
-			found = await stopped().catch(() => undefined);
+		const main = threads.find(thread => /\bmain\b|^Thread 1\b/i.test(thread.name)) ?? threads[0];
+		if (!main) {
+			return undefined;
 		}
+		threadId = main.id;
+		return (await session.customRequest('stackTrace', { threadId, startFrame: 0, levels: 1 })).stackFrames?.[0];
+	};
+	const frame = await stopped();
+	if (frame) {
+		return { frameId: frame.id, paused: false, resume: async () => {} };
 	}
-	if (!found) {
+	await session.customRequest('pause', { threadId });
+	const resume = () => session.customRequest('continue', { threadId });
+	try {
+		for (const end = Date.now() + settleMs; Date.now() < end; ) {
+			await wait(50);
+			const top = await stopped();
+			if (top) {
+				return { frameId: top.id, paused: true, resume };
+			}
+		}
 		throw new Error('The app did not stop in time.');
+	} catch (error) {
+		await resume();
+		throw error;
 	}
-	const { main, frame } = found;
-	return { frameId: frame.id, paused, resume: paused ? () => session.customRequest('continue', { threadId: main.id }).catch(() => {}) : async () => {} };
 }
 
 async function evaluate(session, frameId, expression) {
@@ -82,13 +100,13 @@ async function dumpThroughDebugger(session, dir, { loadKit, waitForFile = waitFo
 			if (resultNumber(await evaluate(session, frameId, requestExpression(dir))) !== 1) {
 				throw new Error('The inspector did not accept the request.');
 			}
-			await resume();
 			resumed = true;
+			await resume();
 			return { file: await waitForFile(`${dir}/hierarchy.json`) };
 		}
 		const answer = (await evaluate(session, frameId, dumpExpression(dir))).trim();
 		const file = /"(\/[^"]+hierarchy\.json)"/.exec(answer)?.[1];
-		if (!file) {
+		if (file !== `${dir}/hierarchy.json`) {
 			throw new Error(`The inspector did not answer: ${answer.slice(0, 200)}`);
 		}
 		return { file };
