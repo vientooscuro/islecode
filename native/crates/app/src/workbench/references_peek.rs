@@ -228,11 +228,21 @@ impl Workbench {
         widget.expanded[group] = true;
         if widget.revealed != Some(reference) {
             widget.revealed = Some(reference);
-            let mut documents = std::mem::take(&mut widget.documents);
-            self.read_peek_document(&location.uri, &location.resource, &mut documents);
-            self.references_peek.widget.as_mut().expect("checked above").documents = documents;
-            self.show_peek_preview(reference, body_height);
-            self.send_host_changes();
+            let zone = widget.layout.zone_id;
+            match self.resolve_text_model(&location.resource, cx) {
+                None => self.show_peek_preview(reference, body_height),
+                Some(model) => cx
+                    .spawn(async move |workbench, cx| {
+                        let _ = model.await;
+                        let _ = workbench.update(cx, |workbench, cx| {
+                            if workbench.references_peek.widget.as_ref().is_some_and(|widget| widget.layout.zone_id == zone && widget.revealed == Some(reference)) {
+                                workbench.show_peek_preview(reference, body_height);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach(),
+            }
         }
         let rows = self.peek_rows();
         let widget = self.references_peek.widget.as_mut().expect("checked above");
@@ -246,6 +256,10 @@ impl Workbench {
     fn show_peek_preview(&mut self, reference: usize, body_height: f32) {
         let widget = self.references_peek.widget.as_mut().expect("revealed in the open widget");
         let location = widget.model.references[reference].location.clone();
+        let mut documents = std::mem::take(&mut widget.documents);
+        self.read_peek_document(&location.uri, &location.resource, &mut documents);
+        let widget = self.references_peek.widget.as_mut().expect("checked above");
+        widget.documents = documents;
         let decorated: Vec<_> = widget.model.groups[widget.model.references[reference].group].children.iter().map(|&child| widget.model.references[child].location.selection()).collect();
         let (scheme, path) = super::host_requests::uri_parts(&location.resource).map(|(scheme, path)| (scheme.to_string(), path)).unwrap_or_default();
         if let Some(index) = widget.documents.iter().position(|document| document.is(&scheme, &path))
@@ -261,10 +275,13 @@ impl Workbench {
         peek.viewport = viewport;
         let preview = &mut peek.editor;
         if !preview.document().is(&scheme, &path) {
-            return preview.replace_decorations(REFERENCE_DECORATION, Vec::new());
+            preview.replace_decorations(REFERENCE_DECORATION, Vec::new());
+            return self.send_host_changes();
         }
+        // A provider's text can be shorter than the location says.
+        let last_line = preview.document().lines.len() - 1;
         let position = |(line, column): (usize, usize)| {
-            let line = line - 1;
+            let line = (line - 1).min(last_line);
             Position::new(line, char_column(&preview.document().lines[line], column - 1))
         };
         // referencesWidget.ts `DecorationsManager.DecorationOptions`.
@@ -273,6 +290,7 @@ impl Workbench {
         preview.replace_decorations(REFERENCE_DECORATION, decorations);
         preview.set_selections(vec![Selection::caret(start)]);
         preview.reveal_range(start, start, VerticalReveal::Center, viewport);
+        self.send_host_changes();
     }
 
     fn preview_document(&self, uri: &str) -> Option<super::peek_view::PeekDocument<'_>> {
@@ -320,7 +338,7 @@ impl Workbench {
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }
-        let _ = self.try_show_text_document(&location.resource, &options, window, cx);
+        self.open_code_editor(&location.resource, options, window, cx, |_, _, _, _| {});
     }
 
     /// `_gotoReference`: the editor moves to the reference; in its own file the peek shows again there, in another
@@ -332,12 +350,14 @@ impl Workbench {
         self.drop_peek_editor(PeekOwner::References);
         let range = location.selection();
         let selection = json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.start.0, "endColumn": range.start.1 });
-        if self.try_show_text_document(&location.resource, &json!({ "selection": selection, "pinned": pinned }), window, cx).is_err() {
-            return;
-        }
-        let head = self.editors.active().expect("just shown").selection().head;
-        let model = ReferencesModel::new(widget.model.references.iter().map(|reference| reference.location.clone()).collect(), &widget.model.title);
-        self.open_references_peek(model, head..head, widget.peek_mode, window, cx);
+        self.open_code_editor(&location.resource, json!({ "selection": selection, "pinned": pinned }), window, cx, move |workbench, opened, window, cx| {
+            if !opened {
+                return;
+            }
+            let head = workbench.editors.active().expect("just shown").selection().head;
+            let model = ReferencesModel::new(widget.model.references.iter().map(|reference| reference.location.clone()).collect(), &widget.model.title);
+            workbench.open_references_peek(model, head..head, widget.peek_mode, window, cx);
+        });
     }
 
     /// `goToNextOrPreviousReference`: from the reference nearest the zone to the next or previous one.
@@ -452,7 +472,7 @@ impl Workbench {
     fn references_peek_title(&self, widget: &PeekWidget, cx: &mut Context<Self>) -> Stateful<Div> {
         let (file_name, folder) = match widget.revealed.map(|reference| &widget.model.references[reference].location) {
             Some(location) => {
-                let path = super::host_requests::uri_parts(&location.resource).map(|(_, path)| path).unwrap_or_default();
+                let path = resource_path(&location.resource);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 // referencesWidget.ts `getUriLabel(dirname(uri))`: not relative, so the whole folder.
                 (name, path.parent().map(|folder| self.tildify(folder)).unwrap_or_default())
@@ -545,7 +565,7 @@ impl Workbench {
         let (twistie, depth, content) = match row {
             TreeRow::File(group) => {
                 let file = &widget.model.groups[group];
-                let path = super::host_requests::uri_parts(&file.resource).map(|(_, path)| path).unwrap_or_default();
+                let path = resource_path(&file.resource);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let folder = path.parent().unwrap_or(std::path::Path::new(""));
                 let count = file.children.len();
@@ -658,6 +678,11 @@ enum Selected {
     Open,
     Side,
     Goto,
+}
+
+/// The resource's path without its query, for the names shown.
+fn resource_path(resource: &serde_json::Value) -> std::path::PathBuf {
+    super::host_requests::uri_parts(resource).map(|(scheme, path)| crate::editor::split_query(scheme, &path).0.to_path_buf()).unwrap_or_default()
 }
 
 /// `tree.reveal`: the row scrolled into the tree's view.

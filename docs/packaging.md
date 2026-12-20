@@ -38,7 +38,9 @@ The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/packa
 
 **Invariant:** a new file the app reads at run time is added to `copyAppFiles`. A checkout run reads it from `upstream/`, so every test passes and only the packaged app fails. `port/tools/checks/app-smoke` starts the package from outside the checkout to catch this.
 
-**Invariant:** every native binary in a package has the package's arch. `port/tools/macos/package-app` rebuilds a `.node` of another arch with `node-gyp` and then fails on any Mach-O that `lipo -archs` reports as another arch; `port/tools/linux/package-linux` does the same for ELF files. There are no universal builds.
+**Invariant:** every native binary in a package has the package's arch. `port/tools/macos/package-app` rebuilds a `.node` of another arch with `node-gyp`, cuts every universal one (SweetPad's module and its CLI) to the package's arch (`port/tools/macos/thin.ts::thin`) and then fails on any Mach-O that `lipo -archs` reports as another arch; `port/tools/linux/package-linux` does the same for ELF files. There are no universal builds.
+
+A package holds only what a hash in the repository names: `port/tools/build/fetch-builtin-extensions` refuses a built-in extension or a `download` without its pinned SHA-256 (`docs/extensions.md`, "Built-in extensions"), because step 1 of the signing puts our identity on the executables inside. To move the `sweetpad` CLI to another version, run `gh attestation verify <archive> --repo sweetpad-dev/sweetpad` on the new archive before its hash goes into `port/product.json`, since a GitHub release can change after it is published, then read its network calls again for `port/tools/privacy/telemetry-endpoints.ts::gatedEndpoints`.
 
 **Trap:** `port/tools/macos/package-app` fails when `out-exthost` is older than `port/tools/build/build-exthost`, `port/product.json` or a `port/patches/src-*.patch`. It compares with the port's inputs only, so after a change in `upstream/` run `port/tools/build/build-exthost` yourself.
 
@@ -46,7 +48,7 @@ The packaged TypeScript extension starts tsrs over stdio. `port/tools/tsrs/packa
 
 All of it is in `port/tools/macos/package-app`, in this order. The order is the contract: each step seals what the earlier ones wrote.
 
-1. Sign every Mach-O in the app folder (native modules, ripgrep), with the hardened runtime and no entitlements.
+1. Sign every Mach-O in the app folder (native modules, ripgrep, the `sweetpad` CLI), with the hardened runtime and no entitlements. The CLI is a native Rust program without a JIT, its author signs it without entitlements too, and it starts that way. Our signature replaces the author's.
 2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
 3. Sign the bundle, with the same entitlements.
 4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.

@@ -1,0 +1,13 @@
+{
+  "devices": {
+    "com.apple.CoreSimulator.SimRuntime.iOS-27-3": [
+      {
+        "udid": "00000000-0000-0000-0000-00000000AAAA",
+        "state": "Booted",
+        "name": "rscode-xcode-dev",
+        "isAvailable": true,
+        "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"
+      }
+    ]
+  }
+}

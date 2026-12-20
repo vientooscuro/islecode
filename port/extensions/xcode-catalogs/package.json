@@ -1,0 +1,89 @@
+{
+	"name": "xcode-catalogs",
+	"displayName": "Xcode Catalogs",
+	"description": "Editors for Xcode String Catalogs (.xcstrings) and Asset Catalogs (.xcassets).",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onCustomEditor:rscode.xcstrings",
+		"onCustomEditor:rscode.xcassets",
+		"onCommand:rscode.xcodeCatalogs.newAsset"
+	],
+	"contributes": {
+		"customEditors": [
+			{
+				"viewType": "rscode.xcstrings",
+				"displayName": "String Catalog",
+				"selector": [
+					{
+						"filenamePattern": "*.xcstrings"
+					}
+				],
+				"priority": "default"
+			},
+			{
+				"viewType": "rscode.xcassets",
+				"displayName": "Asset Catalog",
+				"selector": [
+					{
+						"filenamePattern": "**/*.imageset/Contents.json"
+					},
+					{
+						"filenamePattern": "**/*.appiconset/Contents.json"
+					},
+					{
+						"filenamePattern": "**/*.colorset/Contents.json"
+					}
+				],
+				"priority": "default"
+			}
+		],
+		"commands": [
+			{
+				"command": "rscode.xcodeCatalogs.reopenAsText",
+				"title": "Reopen as Text",
+				"category": "Xcode Catalogs",
+				"icon": "$(file-code)"
+			},
+			{
+				"command": "rscode.xcodeCatalogs.newAsset",
+				"title": "New Asset...",
+				"category": "Xcode Catalogs"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.xcodeCatalogs.reopenAsText",
+					"when": "activeCustomEditorId == rscode.xcstrings || activeCustomEditorId == rscode.xcassets",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.xcodeCatalogs.reopenAsText",
+					"when": "activeCustomEditorId == rscode.xcstrings || activeCustomEditorId == rscode.xcassets"
+				},
+				{
+					"command": "rscode.xcodeCatalogs.newAsset",
+					"when": "false"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.xcodeCatalogs.newAsset",
+					"when": "explorerResourceIsFolder && resourcePath =~ /\\.xcassets(\\/|$)/",
+					"group": "2_workspace@10"
+				}
+			]
+		}
+	}
+}

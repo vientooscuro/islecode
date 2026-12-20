@@ -23,7 +23,7 @@ pub enum Readonly {
     Session,
     Configured,
     Locked,
-    /// The editor itself is read-only (`readOnly` without `readOnlyMessage`): the Output view.
+    /// The editor itself is read-only (`readOnly` without `readOnlyMessage`): the Output view, a content provider's document.
     Editor,
 }
 
@@ -109,6 +109,14 @@ impl Workbench {
     /// `files.readonlyInclude` minus `files.readonlyExclude`; then a file without the owner's write permission
     /// under `files.readonlyFromPermissions`. Untitled models are never read-only.
     pub(super) fn readonly(&self, scheme: &str, path: &Path) -> Option<Readonly> {
+        if !crate::editor::on_disk(scheme) && self.editors.model(scheme, path).is_some_and(|model| model.text_model().content_provided) {
+            return Some(Readonly::Editor);
+        }
+        self.file_readonly(scheme, path)
+    }
+
+    /// `readonly` without a content provider's model, which only its editor knows to be read-only.
+    fn file_readonly(&self, scheme: &str, path: &Path) -> Option<Readonly> {
         if scheme == "untitled" {
             return None;
         }
@@ -141,7 +149,7 @@ impl Workbench {
 
     /// mainThreadDocuments.ts `isDocumentReadonly`: the file's read-only state, not the editor's (`Readonly::Editor`).
     pub(super) fn document_readonly(&self, editor: &crate::editor::OpenEditor) -> bool {
-        self.readonly(&editor.document().scheme, &editor.document().path).is_some_and(|readonly| readonly != Readonly::Editor)
+        self.file_readonly(&editor.document().scheme, &editor.document().path).is_some_and(|readonly| readonly != Readonly::Editor)
     }
 
     /// mainThreadDocuments.ts `_updateReadonlyState` on `onDidChangeReadonly`.

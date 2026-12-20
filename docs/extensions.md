@@ -124,7 +124,44 @@ Trusted publishers (`extensions.trustedPublishers`) are keyed by `GalleryExtensi
 
 ## Built-in extensions
 
-The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions), which `port/tools/build/fetch-builtin-extensions` puts in place.
+The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src/scan.rs::scan_builtin_extensions` takes every child folder with a `package.json`, in name order, except two lists: `REMOVED_BUILTINS` (sign-in, AI and tunnels, which the port does not ship) and `TEST_BUILTINS` (upstream's product leaves them out too). `scan_dev_system_extensions` adds the extensions product.json downloads (js-debug and its companions) and those of port/product.json `portBuiltInExtensions`, which `port/tools/build/fetch-builtin-extensions` puts in place.
+
+The port's list, with the reasons in `port/notes.md`, "Built-in extensions of the port":
+
+| Extension | Platforms | For |
+|---|---|---|
+| `tombi-toml.tombi` | all | TOML |
+| `christian-kohler.path-intellisense` | all | paths in strings |
+| `swiftlang.swift-vscode` | macOS | Swift, C and Objective-C through Xcode's sourcekit-lsp, SwiftPM, tests |
+| `llvm-vs-code-extensions.lldb-dap` | macOS | the `lldb-dap` debug type, with Xcode's adapter, without the stock extension's URI handler |
+| `llvm-vs-code-extensions.vscode-clangd` | macOS | C, C++ and Objective-C outside a project sourcekit-lsp knows |
+| `sweetpad.sweetpad` | macOS | Xcode projects: schemes, simulators, devices, build and run |
+
+An entry names `name`, `version` and `sha256`, the VSIX's hash: one string, or an object with one per target platform for an extension that has a VSIX for each (tombi). The fetch fails on another hash and on an entry without one for the target, upstream's entries included. It records the hashes of what is in place in `.<name>.sha256` beside the extension's folder, so a folder of the right version from another source is fetched again. Optionally an entry also has:
+
+- `download`: a `.tar.gz` that ships inside the extension, with its own `version`, `url`, `sha256` and `platforms`. The fetch checks the hash, then unpacks only the archive's `files` into `folder` and makes the `links` itself.
+- `platforms`: the first part of VS Code's target platform names (`darwin`, `linux`, `win32`) the extension is for. Another target neither fetches nor ships it (`port/tools/package/shipped-files.ts::fetchedBuiltinNames`). The app scans the names that exist on disk.
+- `activationEvents`: replaces the manifest's. The events of commands, views and task types come from `contributes` and stay. A `workspaceContains` glob matches files, never a folder, and searches the whole workspace folder; a plain name costs a stat.
+- `configurationDefaults`: added to the manifest's `contributes.configurationDefaults`.
+
+Two patches of the fetch change what a stock extension does, and each refuses a version whose text it does not find:
+
+- `remove_uri_handler`: lldb-dap registers no URI handler. A `/start` link could name the debug adapter to run, so a web page could run a command.
+- `own_c_family`: swift-vscode and vscode-clangd take their `vscode` from `port/tools/build/c-family-owner.js`, copied next to each bundle, so each C-family file has one language server. The nearest marker up to the workspace folder decides:
+
+| Nearest marker | Server |
+|---|---|
+| `compile_commands.json` (also in `build` and `out`), `compile_flags.txt`, `.clangd` | clangd |
+| `Package.swift`, `buildServer.json`, `.bsp/*.json` | sourcekit-lsp |
+| none, or a file outside every workspace folder | clangd |
+| a compilation database or `compile_flags.txt` beside a project's marker | clangd |
+| `.clangd` beside a project's marker | sourcekit-lsp, which reads it too |
+
+A server the user disabled leaves its files to the other one. The check: `bun test port/tools/build`.
+
+SweetPad's `download` is the `sweetpad` CLI, in `cli/`: its build server (`sweetpad bsp serve`, started by sourcekit-lsp from `buildServer.json`) and its debugger (`sweetpad dap`, in front of Xcode's `lldb-dap`) run through it. `port/tools/build/fetch-builtin-extensions::patch_cli_lookup` changes the one function of SweetPad's bundle both paths share, and fails when a new version no longer matches. The order is the setting `sweetpad.debugger.cliPath`, then the bundled CLI, then `sweetpad` on `PATH`. The setting counts for the build server too.
+
+**Invariant:** `buildServer.json` never holds a path inside the app. That file is in the user's repository, and the app moves, updates and runs from a random folder under App Translocation. `port/tools/build/sweetpad-cli.js` answers with a link, `~/.local/state/sweetpad/rscode/sweetpad` (or under `XDG_STATE_HOME`), and points it at the running app's CLI at each lookup. A link left dangling by a move is repaired when SweetPad activates (`repairStaleBuildServerConfig` in its `src/build/utils.ts`).
 
 - A built-in cannot be uninstalled, and the workbench refuses a gallery install of its id (`install_from_gallery_verifying`). A VSIX or a CLI install of the same id becomes a user extension that shadows it, and uninstalling that copy puts the built-in back (`WindowExtensions::run`, `Job::Uninstall`).
 - To drop a built-in from the product, add its folder name to `REMOVED_BUILTINS`. `port/tools/package/shipped-files.ts` reads the two lists from `scan.rs`, so the package follows.

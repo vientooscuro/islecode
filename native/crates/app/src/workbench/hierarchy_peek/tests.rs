@@ -85,3 +85,21 @@ fn prepare_call_hierarchy_finds_a_model_in_another_group(cx: &mut TestAppContext
     let prepared = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executePrepareCallHierarchy", vec![uri, json!({ "lineNumber": 1, "column": 1 })], window, cx));
     assert!(matches!(prepared, Outcome::Ready(Ok(ref roots)) if *roots == json!([])));
 }
+
+/// callHierarchyPeek.ts `_updatePreview`: the preview's model comes from the content provider of the item's scheme.
+#[gpui::test]
+fn the_preview_of_a_content_provider_s_item_shows_once_its_text_arrives(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "hierarchy-provider", "main\n");
+    workbench.update(cx, |workbench, _| workbench.language_features.register(CALLS.register, vec![json!(9), json!("*")]));
+    run(&workbench, cx, "editor.showCallHierarchy");
+    answer(&receiver, "$prepareCallHierarchy", json!([item(&dir, "main", 1)]), cx);
+    let mut caller = item(&dir, "caller", 1);
+    caller["uri"] = json!({ "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": "/UIKit.swiftinterface", "query": "moduleName=UIKit" });
+    let call = json!({ "startLineNumber": 1, "startColumn": 6, "endLineNumber": 1, "endColumn": 10 });
+    answer(&receiver, "$provideCallHierarchyIncomingCalls", json!([{ "from": caller, "fromRanges": [call] }]), cx);
+    let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(crate::editor::PeekOwner::Hierarchy).map(|preview| preview.document().lines[0].clone()));
+    assert_eq!(shown(cx), None, "no text yet");
+    answer(&receiver, "resolveTextContent", json!("open class View {}"), cx);
+    assert_eq!(shown(cx).as_deref(), Some("open class View {}"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

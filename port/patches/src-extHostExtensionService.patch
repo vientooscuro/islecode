@@ -1,12 +1,12 @@
 diff --git a/src/vs/workbench/api/node/extHostExtensionService.ts b/src/vs/workbench/api/node/extHostExtensionService.ts
-index bda1104..7845c49 100644
+index bda1104..0a5467a 100644
 --- a/src/vs/workbench/api/node/extHostExtensionService.ts
 +++ b/src/vs/workbench/api/node/extHostExtensionService.ts
 @@ -20,11 +20,17 @@ import { realpathSync } from '../../../base/node/pfs.js';
  import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
  import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
  import nodeModule from 'node:module';
-+import { readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
++import { existsSync, readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
 +import { join } from 'node:path';
 +import { normalizeDriveLetter } from '../../../base/common/labels.js';
 +import { escapeRegExpCharacters } from '../../../base/common/strings.js';
@@ -29,12 +29,19 @@ index bda1104..7845c49 100644
  
  	private readonly _store = new DisposableStore();
  
-@@ -62,8 +69,24 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -62,8 +69,31 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			return originalLookup.call(this, applyAlternatives(request), parent);
  		};
  
 +		// Bun's require() skips Module._load, so on Bun the factories are served from here through require.cache.
 +		const bunModuleKeys = new Map<unknown, string>();
++		// A checkout's <appRoot>/node_modules/node-pty is upstream's build for Electron, whose processes never start on Bun:
++		// port/node-pty, which build-exthost puts beside the bundle, stands in. A package has it in node_modules already.
++		const ownNodePty = join(import.meta.dirname, 'node-pty/index.js');
++		if (process.versions.bun && existsSync(ownNodePty)) {
++			const appModules = join(this._initData.environment.appRoot?.fsPath ?? '', 'node_modules');
++			this._alternatives.push(request => request === `${appModules}/node-pty` || request === `${appModules}.asar/node-pty` ? ownNodePty : undefined);
++		}
  		const originalResolveFilename = node_module._resolveFilename;
 -		node_module._resolveFilename = function resolveFilename(request: string, parent: unknown, isMain: boolean, options?: { paths?: string[] }) {
 +		node_module._resolveFilename = function resolveFilename(request: string, parent: { filename: string } | undefined, isMain: boolean, options?: { paths?: string[] }) {
@@ -55,7 +62,7 @@ index bda1104..7845c49 100644
  			if (request === 'vsda' && Array.isArray(options?.paths) && options.paths.length === 0) {
  				// ESM: ever since we moved to ESM, `require.main` will be `undefined` for extensions
  				// Some extensions have been using `require.resolve('vsda', { paths: require.main.paths })`
-@@ -128,12 +151,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -128,12 +158,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			}
  			return scriptDataUrlSrc;
  		};
@@ -84,7 +91,7 @@ index bda1104..7845c49 100644
  				return {
  					url: otherUrl,
  					shortCircuit: true,
-@@ -144,6 +181,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -144,6 +188,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  }
  
@@ -160,7 +167,7 @@ index bda1104..7845c49 100644
  export class ExtHostExtensionService extends AbstractExtHostExtensionService {
  
  	readonly extensionRuntime = ExtensionRuntime.Node;
-@@ -205,7 +311,8 @@ export class ExtHostExtensionService extends AbstractExtHostExtensionService {
+@@ -205,7 +318,8 @@ export class ExtHostExtensionService extends AbstractExtHostExtensionService {
  			if (mode === 'esm') {
  				r = <T>await import(module.toString(true));
  			} else {

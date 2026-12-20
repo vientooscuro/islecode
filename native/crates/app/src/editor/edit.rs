@@ -161,6 +161,9 @@ impl OpenEditor {
         if self.document().scheme == "untitled" {
             return self.text_model().associated_file || self.document().lines != [""];
         }
+        if self.text_model().content_provided {
+            return false;
+        }
         // A notebook cell's text is no working copy: its notebook is the one dirty. Nor is a playground snippet's or a comment input's.
         if matches!(self.document().scheme.as_str(), crate::notebook::CELL_SCHEME | crate::workbench::interactive::INPUT_SCHEME | crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME) {
             return false;

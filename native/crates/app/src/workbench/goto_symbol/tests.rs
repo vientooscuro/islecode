@@ -262,3 +262,188 @@ fn the_definition_preview_of_a_dirty_file_in_another_group_is_its_unsaved_text(c
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A location of sourcekit-lsp in an interface it generated, which the Swift extension serves through a
+/// `TextDocumentContentProvider` (rscode#1150).
+fn generated(module: &str, line: usize) -> Value {
+    json!({
+        "uri": { "$mid": 1, "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": format!("/{module}.swiftinterface"), "query": format!("moduleName={module}") },
+        "range": { "startLineNumber": line, "startColumn": 12, "endLineNumber": line, "endColumn": 16 },
+    })
+}
+
+const GENERATED_URI: &str = "sourcekit-lsp://generated-swift-interface/UIKit.swiftinterface?moduleName%3DUIKit";
+
+/// Answers the one `resolveTextContent` call waiting, and returns the resource it asked for.
+fn provide_text(receiver: &Receiver<HostMessage>, answer: Result<Value, Value>, cx: &mut VisualTestContext) -> Value {
+    let mut asked: Vec<_> = receiver.try_iter().filter(|message| message.method == "resolveTextContent").collect();
+    assert_eq!(asked.len(), 1, "the provider is asked once");
+    let message = asked.remove(0);
+    let _ = message.reply.expect("a call").send(answer);
+    cx.run_until_parked();
+    message.args[0].clone()
+}
+
+/// goToCommands.ts `_openReference`: `openCodeEditor` resolves the model (`createModelReference`) through its content
+/// provider, then selects and highlights the range; the document has the language of its extension.
+#[gpui::test]
+fn a_definition_in_a_content_provider_s_document_opens_once_its_text_arrives(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider", "view\n");
+    workbench.update(cx, |workbench, _| {
+        // The `languages` the Swift extension contributes.
+        let description = json!({ "contributes": { "languages": [{ "id": "swift", "aliases": ["Swift"], "extensions": [".swiftinterface", ".swift"] }] } });
+        workbench.languages = Languages::new(&[exthost::scan::ScannedExtension { id: "swiftlang.swift-vscode".into(), location: dir.clone(), description: description.into() }]);
+    });
+    run(&workbench, cx, "editor.action.revealDefinition");
+    let definition = generated("UIKit", 2);
+    answer(&receiver, "$provideDefinition", json!([definition]), cx);
+    assert_eq!(provide_text(&receiver, Ok(json!("import Foundation\nopen class View {}\n")), cx), definition["uri"]);
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(editor.document().uri_string(), GENERATED_URI);
+        assert_eq!(editor.document().language_id, "swift");
+        assert_eq!((editor.selection().anchor, editor.selection().head), (Position::new(1, 11), Position::new(1, 11)));
+        assert_eq!(workbench.goto_symbol.highlight.map(|highlight| (highlight.0, highlight.1, highlight.2)), Some((editor.model_id, Position::new(1, 11), Position::new(1, 15))));
+    });
+    // Its model is open now: the provider is not asked again.
+    run(&workbench, cx, "workbench.action.previousEditor");
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([definition]), cx);
+    assert!(receiver.try_iter().all(|message| message.method != "resolveTextContent"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorPanes.ts `openEditor`: an error opens the ErrorPlaceholderEditor in the place of the editor. Its Try Again, and
+/// going to the definition again, ask the provider once more.
+#[gpui::test]
+fn a_definition_whose_content_provider_fails_opens_the_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-fails", "view\n");
+    let shown = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            assert!(workbench.notifications.model.items.is_empty());
+            let editor = workbench.editors.active().unwrap();
+            (editor.document().uri_string(), editor.document().open_error.clone(), editor.document().lines.join("\n"), editor.is_dirty())
+        })
+    };
+    let failed = (GENERATED_URI.to_owned(), Some(crate::editor::OpenError::Failed), String::new(), false);
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([generated("UIKit", 2)]), cx);
+    provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(shown(cx), failed);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 2);
+
+    let retry = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
+        cx.run_until_parked();
+    };
+    retry(cx);
+    provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(shown(cx), failed);
+    retry(cx);
+    provide_text(&receiver, Ok(json!("import Foundation\nopen class View {}\n")), cx);
+    assert_eq!(shown(cx), (GENERATED_URI.to_owned(), None, "import Foundation\nopen class View {}\n".to_owned(), false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The placeholder is no model the next Go to Definition can use.
+#[gpui::test]
+fn going_to_a_definition_again_replaces_its_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-recovers", "view\n");
+    for text in [Err(json!({ "message": "no interface" })), Ok(json!("import Foundation\nopen class View {}\n"))] {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+        run(&workbench, cx, "editor.action.revealDefinition");
+        answer(&receiver, "$provideDefinition", json!([generated("UIKit", 2)]), cx);
+        provide_text(&receiver, text, cx);
+    }
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!((editor.document().uri_string().as_str(), editor.document().open_error.clone()), (GENERATED_URI, None));
+        assert_eq!(editor.selection().head, Position::new(1, 11));
+        assert_eq!(workbench.editors.editors.len(), 2);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// extHostApiCommands.ts `vscode.open` reaches the same editor panes, so the command resolves with the placeholder shown.
+#[gpui::test]
+fn vscode_open_of_a_failing_content_provider_opens_the_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-open-fails", "view\n");
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![generated("UIKit", 1)["uri"].clone()], window, cx));
+    let Outcome::Pending(mut opened) = outcome else { panic!("the open waits for the provider") };
+    provide_text(&receiver, Err(json!({ "message": "no interface" })), cx);
+    assert_eq!(opened.try_recv().unwrap(), Some(Ok(Value::Null)));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(crate::editor::OpenError::Failed)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same error placeholder for a file that cannot be read, whose reason textFileEditor.ts `handleSetInputError` tells.
+#[gpui::test]
+fn a_definition_in_a_missing_file_opens_the_error_placeholder(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "missing-file", "foo\n");
+    let shown = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let document = workbench.editors.active().unwrap().document();
+            (document.name(), document.open_error.clone())
+        })
+    };
+    let target = |name: &str| json!({ "uri": exthost::scan::file_uri(&dir.join(name)), "range": { "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 2 } });
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([target("gone.txt")]), cx);
+    assert_eq!(shown(cx), ("gone.txt".to_owned(), Some(crate::editor::OpenError::NotFound)));
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![target("lost.txt")["uri"].clone()], window, cx));
+    assert!(matches!(outcome, Outcome::Ready(Ok(Value::Null))));
+    assert_eq!(shown(cx), ("lost.txt".to_owned(), Some(crate::editor::OpenError::NotFound)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// symbolNavigation.ts `revealNext` across documents of a content provider: the walk knows them by their whole URI.
+#[gpui::test]
+fn f12_walks_through_the_documents_of_a_content_provider(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-walk", "view\n");
+    workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().update_value("editor.gotoLocation.multipleDefinitions", Some(&json!("goto")), config::service::Target::User, None, &[]).unwrap();
+    });
+    run(&workbench, cx, "editor.action.revealDefinition");
+    answer(&receiver, "$provideDefinition", json!([generated("UIKit", 1), generated("WebKit", 1)]), cx);
+    provide_text(&receiver, Ok(json!("open class View {}")), cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active().unwrap().document().uri_string(), GENERATED_URI);
+        assert!(workbench.goto_symbol.navigation.is_some(), "the cursor is on a result");
+    });
+    run(&workbench, cx, "editor.gotoNextSymbolFromResult");
+    provide_text(&receiver, Ok(json!("open class View {}")), cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.active().unwrap().document().uri_string(), GENERATED_URI.replace("UIKit", "WebKit"));
+        assert!(workbench.goto_symbol.navigation.is_some());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// goToDefinitionAtPosition.ts `startFindDefinition`: the target's model is resolved for the preview of the link, and
+/// a Cmd+click opens it.
+#[gpui::test]
+fn cmd_over_a_word_previews_a_content_provider_s_document_and_cmd_click_opens_it(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "provider-link", "view\n");
+    workbench.update(cx, |workbench, cx| workbench.definition_link_mouse_moved(0, 1.2, cmd(), false, cx));
+    cx.run_until_parked();
+    answer(&receiver, "$provideDefinition", json!([generated("UIKit", 1)]), cx);
+    provide_text(&receiver, Ok(json!("open class View {}")), cx);
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(workbench.definition_link_styles(editor, 0, 4).iter().map(|(range, _)| range.clone()).collect::<Vec<_>>(), [0..4]);
+        let anchor = super::super::content_hover::Anchor { model_id: editor.model_id, line: 0, start: 1, end: 2 };
+        let parts = workbench.definition_link_hover_parts(editor, anchor);
+        let super::super::content_hover::PartContent::Markdown(value) = &parts[0].content else { panic!("a markdown part") };
+        assert!(value[0]["value"].as_str().unwrap().contains("View"), "{value:?}");
+    });
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.definition_link_mouse_down(0, cmd());
+        workbench.definition_link_mouse_up(0, 1.2, cmd(), 1, window, cx);
+    });
+    cx.run_until_parked();
+    answer(&receiver, "$provideDefinition", json!([generated("UIKit", 1)]), cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().uri_string(), GENERATED_URI));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -151,3 +151,27 @@ fn closing_a_peek_from_another_group_removes_its_zone(cx: &mut TestAppContext) {
     let zones = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().find(|editor| editor.model_id == peek_editor).unwrap().view_zones.len());
     assert_eq!(zones, 0);
 }
+
+/// referencesWidget.ts `_revealReference`: the preview's model comes from the content provider of the reference's scheme,
+/// and a reference past the end of the text it gave shows at its last line (`validateRange`).
+#[gpui::test]
+fn the_preview_of_a_content_provider_s_document_shows_once_its_text_arrives(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver, dir) = open(cx, "peek-provider", "view\n");
+    let uri = json!({ "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": "/UIKit.swiftinterface", "query": "moduleName=UIKit" });
+    let reference = |line: usize| json!({ "uri": uri, "range": { "startLineNumber": line, "startColumn": 6, "endLineNumber": line, "endColumn": 10 } });
+    run(&workbench, cx, "editor.action.peekDefinition");
+    answer(&receiver, "$provideDefinition", json!([reference(1), reference(9)]), cx);
+    let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(PeekOwner::References).map(|preview| (preview.document().lines[0].clone(), preview.selection().head)));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.references_peek_visible()), "the peek opens at once");
+    assert_eq!(shown(cx), None, "no text yet");
+    answer(&receiver, "resolveTextContent", json!("open class View {}"), cx);
+    assert_eq!(shown(cx), Some(("open class View {}".into(), Position::new(0, 5))));
+    let preview = |index: usize, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.peek_reference_preview(&workbench.references_peek.widget.as_ref().unwrap().model.references[index].location));
+    assert_eq!(preview(0, cx).map(|parts| parts.1), Some("clas".into()), "the tree row shows the line");
+    workbench.update(cx, |workbench, cx| workbench.reveal_peek_reference(1, cx));
+    assert_eq!(shown(cx).unwrap().1.line, 0);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_peek_reference(0, false, true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().uri(), json!({ "$mid": 1, "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": "/UIKit.swiftinterface", "query": "moduleName=UIKit", "fragment": "" })));
+    std::fs::remove_dir_all(dir).unwrap();
+}

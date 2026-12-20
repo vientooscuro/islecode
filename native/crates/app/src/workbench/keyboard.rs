@@ -742,6 +742,7 @@ impl Workbench {
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
                 // editor.contribution.ts: `TextResourceEditor` shows `UntitledTextEditorInput`.
                 "untitled" => "workbench.editors.textResourceEditor",
+                _ if editor.text_model().content_provided => "workbench.editors.textResourceEditor",
                 // textfiles.ts `TEXT_FILE_EDITOR_ID`.
                 _ => "workbench.editors.files.textFileEditor",
             };
@@ -761,12 +762,13 @@ impl Workbench {
             }
             self.insert_multi_diff_editor_context(&mut context, window);
             self.insert_merge_editor_context(&mut context, window);
-            // The port opens only files, never untitled editors (editorGroupView.ts).
-            context.insert("activeEditorCanRevert".into(), json!(true));
+            // resourceEditorInput.ts `capabilities`: a content provider's input is `Untitled` and not `Readonly`.
+            let content_provided = editor.text_model().content_provided;
+            context.insert("activeEditorCanRevert".into(), json!(!content_provided));
             let readonly = self.active_editor_readonly().is_some();
             context.insert("editorReadonly".into(), json!(readonly));
-            context.insert("activeEditorIsReadonly".into(), json!(readonly));
-            context.insert("activeEditorCanToggleReadonly".into(), json!(editor.document().scheme != "untitled"));
+            context.insert("activeEditorIsReadonly".into(), json!(readonly && !content_provided));
+            context.insert("activeEditorCanToggleReadonly".into(), json!(editor.document().scheme != "untitled" && !content_provided));
             context.insert("messageVisible".into(), json!(self.editor_message_visible()));
             context.insert("markersNavigationVisible".into(), json!(self.markers_navigation_visible()));
             context.insert("dirtyDiffVisible".into(), json!(self.quick_diff_visible()));
@@ -820,8 +822,8 @@ impl Workbench {
                 context.insert("historyNavigationBackwardsEnabled".into(), json!(true));
             }
             context.insert("isFileSystemResource".into(), json!(crate::editor::on_disk(&resource.scheme)));
-            let path = &resource.path;
-            context.insert("resource".into(), json!(crate::editor::uri_string(&resource.scheme, path)));
+            context.insert("resource".into(), json!(resource.uri_string()));
+            let (path, _) = crate::editor::split_query(&resource.scheme, &resource.path);
             context.insert("resourceScheme".into(), json!(resource.scheme));
             context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
             context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));

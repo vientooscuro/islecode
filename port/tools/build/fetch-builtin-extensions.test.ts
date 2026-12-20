@@ -1,0 +1,294 @@
+import { expect, setDefaultTimeout, test } from 'bun:test';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+const root = join(import.meta.dir, '../../..');
+
+// A test runs the script up to eight times, over the default 5 s on a loaded machine.
+setDefaultTimeout(60_000);
+
+/** The hash of the VSIX the `curl` of `checkout` serves. */
+const vsix = new Bun.CryptoHasher('sha256').update('vsix\n').digest('hex');
+
+/** A checkout with the script, `extensions` as port/product.json's list, and a `curl` and `unzip` that serve `files` without the network. */
+function checkout(extensions: object[], files: Record<string, string>) {
+	const tmp = mkdtempSync(join(tmpdir(), 'fetch-builtins-'));
+	const write = (path: string, content: string) => {
+		mkdirSync(dirname(join(tmp, path)), { recursive: true });
+		writeFileSync(join(tmp, path), content);
+	};
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
+		mkdirSync(dirname(join(tmp, path)), { recursive: true });
+		cpSync(join(root, path), join(tmp, path));
+	}
+	write('upstream/product.json', '{}');
+	write('port/product.json', JSON.stringify({ portBuiltInExtensions: extensions.map(extension => ({ sha256: vsix, ...extension })) }));
+	Object.entries(files).forEach(([path, content]) => write(`vsix/extension/${path}`, content));
+	// Logs its arguments. The file after -o gets the archive a file URL names, or a VSIX; without -o it is Open VSX's answer.
+	write('bin/curl', `#!/usr/bin/env bash\necho "$*" >>'${tmp}/curl.log'\nurl=\${@: -1}\nwhile [[ $# -gt 0 && $1 != -o ]]; do shift; done\nif [[ $# -eq 0 ]]; then echo '{"downloads":{"universal":"https://example.invalid/x.vsix"}}'; elif [[ $url == file://* ]]; then cp "\${url#file://}" "$2"; else echo vsix >"$2"; fi\n`);
+	write('bin/unzip', `#!/usr/bin/env bash\ncp -R '${tmp}/vsix/extension' "\${@: -1}/"\n`);
+	['curl', 'unzip'].forEach(name => chmodSync(join(tmp, 'bin', name), 0o755));
+	const fetch = (target: string) => Bun.spawnSync(['bash', join(tmp, 'port/tools/build/fetch-builtin-extensions'), join(tmp, 'out'), target], {
+		env: { ...process.env, VSCODE_SRC: 'upstream', PATH: `${join(tmp, 'bin')}:${process.env.PATH}` },
+	});
+	return { tmp, fetch, out: join(tmp, 'out'), remove: () => rmSync(tmp, { recursive: true, force: true }) };
+}
+
+test('an extension with platforms is fetched for those targets only', () => {
+	const { fetch, out, remove } = checkout([{ name: 'a.mac', version: '1.0.0', platforms: ['darwin'] }, { name: 'a.all', version: '1.0.0' }], { 'package.json': '{"version":"1.0.0"}' });
+	expect(fetch('linux-x64').exitCode).toBe(0);
+	expect([existsSync(join(out, 'a.mac')), existsSync(join(out, 'a.all'))]).toEqual([false, true]);
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	expect(existsSync(join(out, 'a.mac'))).toBe(true);
+	remove();
+});
+
+test("activation events and configuration defaults of port/product.json replace the manifest's", () => {
+	const manifest = { version: '1.0.0', activationEvents: ['*'], contributes: { commands: [], configurationDefaults: { 'a.kept': 1, 'a.enable': true } } };
+	const extension = { name: 'a.b', version: '1.0.0', activationEvents: ['onLanguage:c', 'workspaceContains:*.x/y z'], configurationDefaults: { 'a.enable': false } };
+	const { fetch, out, remove } = checkout([extension], { 'package.json': JSON.stringify(manifest) });
+	// The second run finds the version in place and patches again.
+	for (const _ of [1, 2]) {
+		expect(fetch('linux-x64').exitCode).toBe(0);
+		expect(JSON.parse(readFileSync(join(out, 'a.b/package.json'), 'utf8'))).toEqual({
+			version: '1.0.0', activationEvents: extension.activationEvents, contributes: { commands: [], configurationDefaults: { 'a.kept': 1, 'a.enable': false } },
+		});
+	}
+	remove();
+});
+
+// The bundle's two questions to the CLI, its version and its path, and the Tools view's check, as 0.2.21 has them.
+const lookup = [
+	'function zy(){let e=V(`debugger.cliPath`)?.trim();if(e)return e}',
+	'async function Tf(){try{let e=(await q({command:`sweetpad`,args:[`--version`],cwd:null})).trim();return e.length>0?e:void 0}catch{return}}',
+	'async function Ef(){try{let e=(await q({command:`which`,args:[`sweetpad`],cwd:null})).trim();return e.length>0?e:void 0}catch{return}}\n',
+	'async function tools(e){return await q({command:e.check.command,args:e.check.args,cwd:null}),!0}\n',
+].join('');
+const dsn = 'this.dsn=`https://0a1b@o12.ingest.us.sentry.io/345`;';
+
+test("SweetPad's error reporting endpoint is removed, and a bundle without it is refused", () => {
+	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
+	const bundle = (dsn: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': `this.dsn=\`${dsn}\`,run()${lookup}` });
+	const known = checkout([extension], bundle('https://0a1b@o12.ingest.us.sentry.io/345'));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+		expect(readFileSync(join(known.out, 'sweetpad.sweetpad/out/extension.js'), 'utf8')).toStartWith('this.dsn=``,run()');
+	}
+	known.remove();
+
+	const moved = checkout([extension], bundle('https://reports.example.invalid/345'));
+	for (const _ of [1, 2]) {
+		expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+		expect(existsSync(join(moved.out, 'sweetpad.sweetpad'))).toBe(false);
+	}
+	moved.remove();
+});
+
+test("lldb-dap registers no URI handler, the rest of the statement stays, and a bundle with another text is refused", () => {
+	const extension = { name: 'llvm-vs-code-extensions.lldb-dap', version: '1.0.0' };
+	const bundle = (handler: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/lldb-dap.vsix': 'the stock extension', 'out/extension.js': `class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g),${handler}),t(e)}}` });
+	const known = checkout([extension], bundle('v.window.registerUriHandler(new $e)'));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+		const patched = readFileSync(join(known.out, extension.name, 'out/extension.js'), 'utf8');
+		expect(patched).toBe('class A{constructor(){this.push(v.window.registerTreeDataProvider("m",new g)),t(e)}}');
+		// Parses without running.
+		new Bun.Transpiler({ loader: 'js' }).transformSync(patched);
+	}
+	// The package holds its own stock copy, with the handler.
+	expect(existsSync(join(known.out, extension.name, 'out/lldb-dap.vsix'))).toBe(false);
+	known.remove();
+
+	for (const handler of ['v.window.registerUriHandler(makeHandler())', 'v.window.registerUriHandler(new a),w.registerUriHandler(b)', 'nothing()']) {
+		const moved = checkout([extension], bundle(handler));
+		for (const _ of [1, 2]) {
+			expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+			expect(existsSync(join(moved.out, extension.name))).toBe(false);
+		}
+		moved.remove();
+	}
+});
+
+test('swift-vscode and vscode-clangd take their vscode from the shared owner of C files, and a bundle with another text is refused', () => {
+	const cases = [
+		{ name: 'swiftlang.swift-vscode', file: 'dist/src/extension.js', side: 'sourcekit', rest: '', patched: '' },
+		{
+			name: 'llvm-vs-code-extensions.vscode-clangd', file: 'out/bundle.js', side: 'clangd',
+			rest: 'async function f(t){let i=!1;if(W.workspace.getConfiguration("clangd").get("enable")&&(r=await _l.create(t.globalStoragePath,e),r&&t.subscriptions.push(r),i=g()),i){}}',
+			patched: 'async function f(t){let i=!1;if(require("./c-family-owner.js").start(),W.workspace.getConfiguration("clangd").get("enable")&&(i=g()),i){}}',
+		},
+	];
+	for (const { name, file, side, rest, patched } of cases) {
+		const extension = { name, version: '1.0.0' };
+		const known = checkout([extension], { 'package.json': '{"version":"1.0.0"}', [file]: `var a=require("vscode"),b=m(require("vscode"));${rest}` });
+		for (const _ of [1, 2]) {
+			expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+			const bundle = readFileSync(join(known.out, name, file), 'utf8');
+			const vscode = `require("./c-family-owner.js").vscodeFor("${side}")`;
+			expect(bundle).toBe(`var a=${vscode},b=m(${vscode});${patched}`);
+			new Bun.Transpiler({ loader: 'js' }).transformSync(bundle);
+			expect(readFileSync(join(known.out, name, dirname(file), 'c-family-owner.js'), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build/c-family-owner.js'), 'utf8'));
+		}
+		known.remove();
+		const moved = checkout([extension], { 'package.json': '{"version":"1.0.0"}', [file]: rest ? 'var a=require("vscode");start()' : "var a=require('vscode')" });
+		for (const _ of [1, 2]) {
+			expect(moved.fetch('darwin-arm64').exitCode).not.toBe(0);
+			expect(existsSync(join(moved.out, name))).toBe(false);
+		}
+		moved.remove();
+	}
+});
+
+test('the CLI lookup of SweetPad asks for the configured and the bundled CLI before PATH, and a bundle where it moved is refused', async () => {
+	const extension = { name: 'sweetpad.sweetpad', version: '1.0.0' };
+	const files = (code: string) => ({ 'package.json': '{"version":"1.0.0"}', 'out/extension.js': dsn + code });
+	const known = checkout([extension], files(lookup));
+	for (const _ of [1, 2]) {
+		expect(known.fetch('darwin-arm64').exitCode).toBe(0);
+	}
+	const bundle = readFileSync(join(known.out, 'sweetpad.sweetpad/out/extension.js'), 'utf8');
+	expect(existsSync(join(known.out, 'sweetpad.sweetpad/out/sweetpad-cli.js'))).toBe(true);
+	// Runs the patched code with `installed` as the only commands of the login shell.
+	const ask = async (installed: Record<string, string>, bundled?: string, setting?: string) => {
+		const ran: string[] = [];
+		const q = async ({ command, args }: { command: string; args: string[] }) => {
+			const output = command === 'which' ? installed[args[0]] : 'sweetpad 1';
+			if (!output) {
+				throw new Error('exit 1');
+			}
+			if (command !== 'which') {
+				ran.push(command);
+			}
+			return `${output}\n`;
+		};
+		const helper = () => (configured?: string) => configured ?? bundled;
+		const { version, path, tools } = new Function('q', 'V', 'require', `${bundle};return{version:Tf,path:Ef,tools}`).call({}, q, () => setting, helper);
+		await version();
+		await tools({ id: 'sweetpad-cli', check: { command: 'sweetpad', args: [] } });
+		await tools({ id: 'brew', check: { command: 'brew', args: [] } });
+		return { found: await path(), ran };
+	};
+	const onPath = { sweetpad: '/usr/bin/sweetpad' };
+	expect(await ask(onPath, '/bundled', '/configured')).toEqual({ found: '/configured', ran: ['/configured', '/configured', 'brew'] });
+	expect(await ask(onPath, '/bundled')).toEqual({ found: '/bundled', ran: ['/bundled', '/bundled', 'brew'] });
+	expect(await ask(onPath)).toEqual({ found: '/usr/bin/sweetpad', ran: ['/usr/bin/sweetpad', '/usr/bin/sweetpad', 'brew'] });
+	expect(await ask({})).toEqual({ found: undefined, ran: ['sweetpad', 'sweetpad', 'brew'] });
+	known.remove();
+
+	for (const moved of [lookup.replace('`which`', '`command`'), lookup.replace('debugger.cliPath', 'cliPath'), lookup.replace('e.check.command', 'e.command'), lookup + lookup]) {
+		const changed = checkout([extension], files(moved));
+		const run = changed.fetch('darwin-arm64');
+		expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining('CLI lookup')]);
+		expect(existsSync(join(changed.out, 'sweetpad.sweetpad'))).toBe(false);
+		changed.remove();
+	}
+});
+
+/** A `download` of port/product.json: an archive at `<tmp>/<version>.tar.gz` laid out as SweetPad's, with a file too many. */
+function packCli(tmp: string, version: string) {
+	const [source, archive] = [join(tmp, `cli-${version}`), join(tmp, `${version}.tar.gz`)];
+	mkdirSync(join(source, 'licenses/lzraven'), { recursive: true });
+	writeFileSync(join(source, 'sweetpad'), `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+	symlinkSync('/etc/passwd', join(source, 'sweetpad-dap'));
+	writeFileSync(join(source, 'licenses/lzraven/LICENSE'), 'license');
+	writeFileSync(join(source, 'extra'), '');
+	expect(Bun.spawnSync(['tar', '-czf', archive, '-C', source, 'sweetpad', 'sweetpad-dap', 'licenses', 'extra']).exitCode).toBe(0);
+	const sha256 = new Bun.CryptoHasher('sha256').update(readFileSync(archive)).digest('hex');
+	return { folder: 'cli', version, url: `file://${archive}`, sha256, files: ['sweetpad', 'licenses'], links: { 'sweetpad-dap': 'sweetpad' }, platforms: ['darwin'] };
+}
+
+test("an extension's download is unpacked only with its pinned hash, for its platforms, and only the files named", () => {
+	const { tmp, out, fetch, remove } = checkout([], { 'package.json': '{"version":"1.0.0"}' });
+	const declare = (download: object) => writeFileSync(join(tmp, 'port/product.json'), JSON.stringify({ portBuiltInExtensions: [{ name: 'a.b', version: '1.0.0', sha256: vsix, download }] }));
+	const cli = join(out, 'a.b/cli');
+	const first = packCli(tmp, '2.0.0');
+
+	declare({ ...first, sha256: '0'.repeat(64) });
+	const refused = fetch('darwin-arm64');
+	expect([refused.exitCode === 0, refused.stderr.toString()]).toEqual([false, expect.stringContaining(first.sha256)]);
+	expect(existsSync(cli)).toBe(false);
+	declare({ ...first, sha256: undefined });
+	const unpinned = fetch('darwin-arm64');
+	expect([unpinned.exitCode === 0, unpinned.stderr.toString()]).toEqual([false, expect.stringContaining('no sha256')]);
+	expect(existsSync(cli)).toBe(false);
+
+	declare(first);
+	expect(fetch('linux-x64').exitCode).toBe(0);
+	expect([existsSync(join(out, 'a.b')), existsSync(cli)]).toEqual([true, false]);
+
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	expect(readdirSync(cli).sort()).toEqual(['licenses', 'sweetpad', 'sweetpad-dap']);
+	expect(statSync(join(cli, 'sweetpad')).mode & 0o777).toBe(0o755);
+	expect([lstatSync(join(cli, 'sweetpad-dap')).isSymbolicLink(), readlinkSync(join(cli, 'sweetpad-dap'))]).toEqual([true, 'sweetpad']);
+	expect(readFileSync(join(cli, 'licenses/lzraven/LICENSE'), 'utf8')).toBe('license');
+
+	// In place: not downloaded again. A new pin: replaced as a whole.
+	rmSync(join(tmp, '2.0.0.tar.gz'));
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	writeFileSync(join(cli, 'stale'), '');
+	declare(packCli(tmp, '2.1.0'));
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	expect([readFileSync(join(cli, 'sweetpad'), 'utf8'), existsSync(join(cli, 'stale'))]).toEqual(['#!/bin/sh\necho 2.1.0\n', false]);
+	remove();
+});
+
+test('an extension without a pinned hash for the target is refused', () => {
+	for (const sha256 of [null, { 'linux-x64': vsix }]) {
+		const { fetch, out, remove } = checkout([{ name: 'a.b', version: '1.0.0', sha256 }], { 'package.json': '{"version":"1.0.0"}' });
+		const run = fetch('darwin-arm64');
+		expect([run.exitCode === 0, run.stderr.toString()]).toEqual([false, expect.stringContaining('a.b 1.0.0: no sha256 for darwin-arm64')]);
+		expect(existsSync(join(out, 'a.b'))).toBe(false);
+		remove();
+	}
+	const { fetch, remove } = checkout([{ name: 'a.b', version: '1.0.0', sha256: { 'linux-x64': vsix } }], { 'package.json': '{"version":"1.0.0"}' });
+	expect(fetch('linux-x64').exitCode).toBe(0);
+	remove();
+});
+
+test('a folder of the right version is kept only when it came from the pinned hash', () => {
+	const { tmp, fetch, out, remove } = checkout([{ name: 'a.b', version: '1.0.0' }], { 'package.json': '{"version":"1.0.0"}' });
+	const planted = join(out, 'a.b/planted');
+	const plant = () => {
+		mkdirSync(join(out, 'a.b'), { recursive: true });
+		writeFileSync(join(out, 'a.b/package.json'), '{"version":"1.0.0"}');
+		writeFileSync(planted, '');
+	};
+	// No record of its hash, as a folder from before the records.
+	plant();
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	expect(existsSync(planted)).toBe(false);
+	// With its record it stays, and the record is not in the extension, so it does not ship.
+	plant();
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	expect([existsSync(planted), readdirSync(join(out, 'a.b')).sort()]).toEqual([true, ['package.json', 'planted']]);
+	// Another pin of the same version: not what is in place, and the download does not match it either.
+	writeFileSync(join(tmp, 'port/product.json'), JSON.stringify({ portBuiltInExtensions: [{ name: 'a.b', version: '1.0.0', sha256: 'f'.repeat(64) }] }));
+	expect(fetch('darwin-arm64').exitCode).not.toBe(0);
+	remove();
+});
+
+test('every request stays on HTTPS, its redirects included', () => {
+	const { tmp, fetch, remove } = checkout([], { 'package.json': '{"version":"1.0.0"}' });
+	writeFileSync(join(tmp, 'port/product.json'), JSON.stringify({ portBuiltInExtensions: [{ name: 'a.b', version: '1.0.0', sha256: vsix, download: packCli(tmp, '2.0.0') }] }));
+	expect(fetch('darwin-arm64').exitCode).toBe(0);
+	const requests = readFileSync(join(tmp, 'curl.log'), 'utf8').trim().split('\n');
+	expect(requests.length).toBe(3);
+	for (const request of requests) {
+		expect(request).toContain('--proto =https --proto-redir =https');
+	}
+	remove();
+});
+
+test('port/product.json pins every extension on every target a package is built for', () => {
+	const product = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8'));
+	for (const { name, sha256, platforms, download } of product.portBuiltInExtensions) {
+		const targets = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'].filter(target => platforms?.includes(target.split('-')[0]) ?? true);
+		for (const target of targets) {
+			expect([name, target, typeof sha256 === 'string' ? sha256 : sha256?.[target]]).toEqual([name, target, expect.stringMatching(/^[0-9a-f]{64}$/)]);
+		}
+		if (download) {
+			expect(download.sha256).toMatch(/^[0-9a-f]{64}$/);
+		}
+	}
+});

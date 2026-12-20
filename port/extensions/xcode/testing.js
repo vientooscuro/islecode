@@ -1,0 +1,270 @@
+'use strict';
+// The "Xcode Tests" controller: discovery by `xcodebuild -enumerate-tests`, runs with a result bundle, failures
+// and coverage read from it. The parsing is in lib/tests.js and lib/coverage.js.
+const fs = require('node:fs');
+const path = require('node:path');
+const vscode = require('vscode');
+const exec = require('./lib/exec');
+const tests = require('./lib/tests');
+const coverage = require('./lib/coverage');
+const ui = require('./ui');
+
+const KEEP_BUNDLES = 3;
+const SOURCE_LIMIT = 2000;
+
+function enabled() {
+	return vscode.workspace.getConfiguration('rscode.xcode').get('tests') !== false;
+}
+
+function register(env) {
+	let current;
+	const apply = () => {
+		if (enabled() && !current) {
+			current = createController(env);
+			env.tests = current;
+		} else if (!enabled() && current) {
+			current.dispose();
+			current = undefined;
+			env.tests = undefined;
+		}
+	};
+	apply();
+	return [vscode.workspace.onDidChangeConfiguration(event => event.affectsConfiguration('rscode.xcode.tests') && apply()), { dispose: () => current?.dispose() }];
+}
+
+async function chooseTestPlan(env, selection, runner, ask) {
+	const configured = vscode.workspace.getConfiguration('rscode.xcode').get('testPlan');
+	if (configured) {
+		return configured;
+	}
+	const listed = await runner.capture('xcodebuild', tests.showTestPlansArgs({ container: env.container, ...selection }), { cwd: env.root });
+	const plans = listed.code === 0 ? tests.parseTestPlans(listed.stdout) : [];
+	const remembered = env.context.workspaceState.get('rscode.xcode.testPlan');
+	if (plans.length < 2) {
+		return undefined;
+	}
+	if (plans.includes(remembered)) {
+		return remembered;
+	}
+	const plan = ask ? await vscode.window.showQuickPick(plans, { title: 'Choose Test Plan' }) : undefined;
+	if (plan) {
+		await env.context.workspaceState.update('rscode.xcode.testPlan', plan);
+	}
+	return plan;
+}
+
+function createController(env) {
+	const controller = vscode.tests.createTestController('rscode.xcode.tests', 'Xcode Tests');
+	const itemById = new Map();
+	const reportPaths = new WeakMap();
+	let bundleFolder;
+
+	const disposables = [controller];
+	const base = () => ({ container: env.container });
+
+	async function discover({ ask, build }) {
+		if (!vscode.workspace.isTrusted) {
+			return;
+		}
+		await ui.withProgress(env, 'Xcode: discovering tests', async signal => {
+			const selection = await ui.resolveSelection(env, { ask, signal });
+			if (!selection || selection.missing.length > 0) {
+				return;
+			}
+			const runner = ui.runner(env, signal);
+			const testPlan = await chooseTestPlan(env, selection, runner, ask);
+			const folder = await fs.promises.mkdtemp(path.join(require('node:os').tmpdir(), 'rscode-xcode-'));
+			try {
+				const output = path.join(folder, 'tests.json');
+				const target = { ...base(), ...selection, testPlan, derivedDataPath: ui.derivedDataPath(env) };
+				const enumerate = async () => {
+					await fs.promises.rm(output, { force: true });
+					const result = await runner.capture('xcodebuild', tests.enumerateArgs({ ...target, output }), { cwd: env.root });
+					return fs.existsSync(output) ? tests.parseEnumeration(await fs.promises.readFile(output, 'utf8')) : { errors: [result.stderr.trim().split('\n').at(-1) || `xcodebuild exited ${result.code}`], targets: [] };
+				};
+				let found = await enumerate();
+				if (found.errors.length > 0 && build) {
+					env.output.show(true);
+					const built = await runner.stream('xcodebuild', [...require('./lib/xcodebuild').selectionArgs({ ...base(), ...selection }), ...(target.derivedDataPath ? ['-derivedDataPath', target.derivedDataPath] : []), 'build-for-testing'], { cwd: env.root, onStdout: line => env.output.appendLine(line), onStderr: line => env.output.appendLine(line) });
+					if (!built.aborted && built.code === 0) {
+						found = await enumerate();
+					}
+				}
+				if (found.errors.length > 0) {
+					env.output.appendLine(`Test discovery: ${found.errors.join('; ')}`);
+					if (ask) {
+						vscode.window.showWarningMessage('Xcode could not list the tests. Build the scheme for testing and refresh. See the Xcode output.');
+					}
+				}
+				await show(tests.flatten(found));
+			} finally {
+				await fs.promises.rm(folder, { recursive: true, force: true });
+			}
+		});
+	}
+
+	async function show(flat) {
+		controller.items.replace([]);
+		itemById.clear();
+		for (const entry of flat) {
+			const item = controller.createTestItem(entry.id, entry.label);
+			if (entry.disabled) {
+				item.description = 'Skipped by the test plan';
+			}
+			itemById.set(entry.id, item);
+			(entry.parent ? itemById.get(entry.parent).children : controller.items).add(item);
+		}
+		await place(flat.map(entry => entry.id));
+	}
+
+	// The enumeration carries no locations: find the declarations in the Swift sources, once per discovery.
+	async function place(ids) {
+		const files = await vscode.workspace.findFiles('**/*.swift', '**/{.build,Pods,Carthage,DerivedData,SourcePackages,node_modules}/**', SOURCE_LIMIT);
+		const sources = [];
+		for (const file of files) {
+			const text = Buffer.from(await vscode.workspace.fs.readFile(file)).toString('utf8');
+			if (/import\s+(XCTest|Testing)\b/.test(text)) {
+				sources.push({ path: file.fsPath, text });
+			}
+		}
+		for (const [id, where] of Object.entries(tests.locate(sources, ids))) {
+			const item = itemById.get(id);
+			if (item) {
+				item.uri = vscode.Uri.file(where.path);
+				item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
+			}
+		}
+	}
+
+	async function resultFolder() {
+		bundleFolder ??= path.join(env.context.globalStorageUri.fsPath, 'xcresult');
+		await fs.promises.mkdir(bundleFolder, { recursive: true });
+		const old = (await fs.promises.readdir(bundleFolder)).sort().slice(0, -(KEEP_BUNDLES - 1));
+		await Promise.all(old.map(name => fs.promises.rm(path.join(bundleFolder, name), { recursive: true, force: true })));
+		return bundleFolder;
+	}
+
+	async function run(request, token, withCoverage) {
+		const testRun = controller.createTestRun(request);
+		const controllerAbort = new AbortController();
+		env.running.add(controllerAbort);
+		token.onCancellationRequested(() => controllerAbort.abort());
+		const excluded = new Set((request.exclude ?? []).map(item => item.id));
+		const included = (request.include ?? []).map(item => item.id).filter(id => !excluded.has(id));
+		const leaves = [];
+		const collect = item => (item.children.size === 0 ? leaves.push(item) : item.children.forEach(collect));
+		(request.include ?? [...controller.items].map(([, item]) => item)).filter(item => !excluded.has(item.id)).forEach(collect);
+		leaves.forEach(item => testRun.enqueued(item));
+		try {
+			if (!(await ui.requireTrust())) {
+				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The workspace is not trusted.')));
+				return;
+			}
+			const selection = await ui.resolveSelection(env, { ask: true, signal: controllerAbort.signal });
+			if (!selection || selection.missing.length > 0) {
+				leaves.forEach(item => testRun.skipped(item));
+				return;
+			}
+			const runner = ui.runner(env, controllerAbort.signal);
+			const testPlan = await chooseTestPlan(env, selection, runner, true);
+			const resultBundlePath = path.join(await resultFolder(), `${new Date().toISOString().replace(/[-:.]/g, '')}.xcresult`);
+			leaves.forEach(item => testRun.started(item));
+			const finished = await exec.run(ui.tool('xcodebuild'), tests.testArgs({ ...base(), ...selection, testPlan, coverage: withCoverage, only: included, resultBundlePath, derivedDataPath: ui.derivedDataPath(env) }), {
+				cwd: env.root,
+				signal: controllerAbort.signal,
+				onStdout: line => testRun.appendOutput(`${line}\r\n`),
+				onStderr: line => testRun.appendOutput(`${line}\r\n`),
+			});
+			if (finished.aborted) {
+				return;
+			}
+			if (!fs.existsSync(resultBundlePath)) {
+				leaves.forEach(item => testRun.errored(item, new vscode.TestMessage('The build failed before the tests ran. See the test output.')));
+				return;
+			}
+			const results = tests.parseResults((await runner.capture('xcrun', tests.resultArgs(resultBundlePath), {})).stdout);
+			report(testRun, leaves, results);
+			if (withCoverage) {
+				await addCoverage(testRun, resultBundlePath, runner);
+			}
+		} catch (error) {
+			leaves.forEach(item => testRun.errored(item, new vscode.TestMessage(error.message)));
+		} finally {
+			env.running.delete(controllerAbort);
+			testRun.end();
+		}
+	}
+
+	function message(entry) {
+		const diff = tests.splitEqualFailure(entry.text);
+		const result = diff ? vscode.TestMessage.diff(entry.text, diff.expected, diff.actual) : new vscode.TestMessage(entry.text);
+		if (entry.file) {
+			result.location = new vscode.Location(vscode.Uri.file(entry.file), new vscode.Position(Math.max((entry.line ?? 1) - 1, 0), 0));
+		}
+		return result;
+	}
+
+	function report(testRun, leaves, results) {
+		const byId = new Map(results.map(result => [result.id, result]));
+		for (const item of leaves) {
+			const result = byId.get(item.id);
+			const ms = result?.duration === undefined ? undefined : result.duration * 1000;
+			switch (result?.result) {
+				case 'passed':
+					testRun.passed(item, ms);
+					break;
+				case 'failed':
+					testRun.failed(item, result.messages.length > 0 ? result.messages.map(message) : [new vscode.TestMessage('The test failed.')], ms);
+					break;
+				case 'errored':
+					testRun.errored(item, new vscode.TestMessage('The test errored.'), ms);
+					break;
+				default:
+					testRun.skipped(item);
+			}
+			// A parameterized test reports each argument as a child.
+			for (const argument of result?.arguments ?? []) {
+				const child = controller.createTestItem(`${item.id}#${argument.name}`, argument.name);
+				item.children.add(child);
+				const argMs = argument.duration * 1000;
+				argument.result === 'passed' ? testRun.passed(child, argMs) : argument.result === 'skipped' ? testRun.skipped(child) : testRun.failed(child, new vscode.TestMessage('The argument failed.'), argMs);
+			}
+		}
+	}
+
+	async function addCoverage(testRun, bundle, runner) {
+		const report = await runner.capture('xcrun', coverage.reportArgs(bundle), {});
+		if (report.code !== 0) {
+			return;
+		}
+		for (const file of coverage.parseReport(report.stdout)) {
+			const detail = new vscode.FileCoverage(vscode.Uri.file(file.path), new vscode.TestCoverageCount(file.covered, file.total));
+			reportPaths.set(detail, { bundle, path: file.path });
+			testRun.addCoverage(detail);
+		}
+	}
+
+	controller.resolveHandler = item => (item ? undefined : discover({ ask: false, build: false }));
+	controller.refreshHandler = () => discover({ ask: true, build: true });
+	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => run(request, token, false), true);
+	const coverageProfile = controller.createRunProfile('Coverage', vscode.TestRunProfileKind.Coverage, (request, token) => run(request, token, true), false);
+	coverageProfile.loadDetailedCoverage = async (_testRun, fileCoverage, token) => {
+		const source = reportPaths.get(fileCoverage);
+		if (!source) {
+			return [];
+		}
+		const abort = new AbortController();
+		token.onCancellationRequested(() => abort.abort());
+		const result = await exec.capture(ui.tool('xcrun'), coverage.fileArgs(source.bundle, source.path), { signal: abort.signal });
+		return result.code === 0 ? coverage.parseFileLines(result.stdout).map(line => new vscode.StatementCoverage(line.count, new vscode.Position(line.line - 1, 0))) : [];
+	};
+
+	return {
+		dispose: () => disposables.forEach(item => item.dispose()),
+		// The Test command: every test through the Run profile.
+		runAll: () => run(new vscode.TestRunRequest(undefined, undefined, runProfile), new vscode.CancellationTokenSource().token, false),
+		discover,
+	};
+}
+
+module.exports = { register };

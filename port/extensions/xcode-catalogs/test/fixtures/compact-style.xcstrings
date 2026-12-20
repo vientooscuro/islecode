@@ -1,0 +1,165 @@
+{
+  "futureTop": {
+    "a": 1
+  },
+  "sourceLanguage": "en",
+  "strings": {
+    "%@": {
+
+    },
+    "Apply \"filter\"": {
+      "comment": "Button\nlabel",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply \"filter\""
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Применить фильтр"
+          }
+        }
+      }
+    },
+    "files.count": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld file"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "ru": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "state": "new",
+                  "value": "%lld файла"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld файл"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "needs_review",
+                  "value": "%lld файлов"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "greeting": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "device": {
+              "iphone": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Hi"
+                }
+              },
+              "mac": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Hello"
+                }
+              }
+            }
+          }
+        }
+      },
+      "shouldTranslate": false
+    },
+    "old.key": {
+      "extractionState": "stale",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Old"
+          }
+        }
+      }
+    },
+    "url/path": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a/b é 😀 \\ tab\t"
+          }
+        }
+      }
+    },
+    "with.subs": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "one"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "many"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "zzz.unknown": {
+      "futureField": [1, 2],
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "extra": true,
+            "state": "translated",
+            "value": "Z"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

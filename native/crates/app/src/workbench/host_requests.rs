@@ -211,6 +211,7 @@ impl Workbench {
         let model = &mut self.editors.models[index];
         model.text_model_mut().add_host_reference(Instant::now());
         model.text_model_mut().associated_file = scheme == "untitled";
+        model.text_model_mut().content_provided = provider_content.is_string();
         self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
         if scheme == "untitled" {
@@ -409,7 +410,8 @@ impl Workbench {
     /// written. extension_host_restart.rs `serve_main_thread_requests` awaits the answer.
     pub(crate) fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> Result<futures::channel::oneshot::Receiver<bool>, Value> {
         let (scheme, ref path) = uri_parts(uri)?;
-        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
+        // textFileService.ts `save`: a content provider's model is none of its models.
+        let Some(model) = self.editors.model_mut(scheme, path).filter(|model| !model.text_model().content_provided) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
         if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
             return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
@@ -506,24 +508,20 @@ impl Workbench {
     /// `api_open_editor` of a resource no model holds yet and no file is: its text comes from the extension host's
     /// content or file system provider first (textFileEditorModel.ts reads through `fileService`).
     pub(super) fn api_open_editor_resolving(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let unresolved = match uri_parts(args.first().unwrap_or(&Value::Null)) {
-            Ok((scheme, path)) => !matches!(scheme, "file" | "untitled" | "command") && self.editors.model(scheme, &path).is_none(),
-            Err(_) => false,
-        };
-        if !unresolved {
+        let Some(model) = self.resolve_text_model(args.first().unwrap_or(&Value::Null), cx) else {
             return Outcome::Ready(self.api_open_editor(&args, window, cx));
-        }
-        let content = self.host.call("workbench", "resolveTextContent", vec![args[0].clone()]);
+        };
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn_in(window, async move |workbench, cx| {
-            let content = content.await.ok().and_then(Result::ok);
-            let result = workbench.update_in(cx, |workbench, window, cx| {
-                if let Some(content) = content {
-                    workbench.try_open_document(&args[0], &Value::Null, &content, false, cx)?;
-                }
-                workbench.api_open_editor(&args, window, cx)
-            });
-            drop(sender.send(result.unwrap_or_else(|_| Err(serialized_error("Canceled")))));
+            let result = match model.await {
+                Ok(()) => workbench.update_in(cx, |workbench, window, cx| workbench.api_open_editor(&args, window, cx)),
+                Err(error) => workbench.update_in(cx, |workbench, window, cx| {
+                    workbench.open_error_placeholder(&args[0], &open_options(&args), &error, window, cx);
+                    Ok(Value::Null)
+                }),
+            };
+            let result = result.unwrap_or_else(|_| Err(serialized_error("Canceled")));
+            drop(sender.send(result));
         })
         .detach();
         Outcome::Pending(receiver)
@@ -547,13 +545,12 @@ impl Workbench {
             "untitled" => drop(self.try_open_document(resource, &Value::Null, &Value::Null, false, cx)?),
             _ => {}
         }
-        let column_and_options = args.get(1).unwrap_or(&Value::Null);
-        let mut options = column_and_options[1].clone();
-        // `_workbench.open` and `_workbench.openWith` carry the column in the options already.
-        if (options.is_object() || options.is_null()) && options["position"].is_null() {
-            options["position"] = column_and_options[0].clone();
+        let options = open_options(args);
+        if let Err(error) = self.try_show_text_document(resource, &options, window, cx)
+            && !self.open_error_placeholder(resource, &options, &error, window, cx)
+        {
+            return Err(error);
         }
-        self.try_show_text_document(resource, &options, window, cx)?;
         Ok(Value::Null)
     }
 
@@ -656,6 +653,10 @@ impl Workbench {
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
             self.editor_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
+        // codeEditorWidget.ts `executeEdits`: no edit in a read-only editor, which the extension does not hear.
+        if self.active_editor_readonly().is_some() {
+            return Ok(json!(true));
+        }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let edits = edits
             .as_array()
@@ -687,6 +688,10 @@ impl Workbench {
             return Ok(json!(false));
         }
         window.focus(&self.editor_focus, cx);
+        if self.active_editor_readonly().is_some() {
+            return Ok(json!(true));
+        }
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let mut ranges: Vec<(Position, Position)> = ranges.as_array().into_iter().flatten().map(|value| range(editor, value)).collect();
         if ranges.is_empty() {
             ranges = editor.selections.iter().map(|selection| (selection.start(), selection.end())).collect();
@@ -698,6 +703,17 @@ impl Workbench {
         self.insert_snippets(insert, cx);
         Ok(json!(true))
     }
+}
+
+/// The editor options of `_workbench.open`'s arguments, the column as their `position`.
+fn open_options(args: &[Value]) -> Value {
+    let column_and_options = args.get(1).unwrap_or(&Value::Null);
+    let mut options = column_and_options[1].clone();
+    // `_workbench.open` and `_workbench.openWith` carry the column in the options already.
+    if (options.is_object() || options.is_null()) && options["position"].is_null() {
+        options["position"] = column_and_options[0].clone();
+    }
+    options
 }
 
 /// `SnippetSession`: each template, with whitespace adjusted unless kept, replaces its range; the selections are

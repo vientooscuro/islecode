@@ -45,24 +45,22 @@ impl Location {
     }
 }
 
-/// `URI.toString()` of `UriComponents`, enough to compare and group.
+/// `URI.toString()` of `UriComponents`: the `uri_string` of the resource's document, so a location finds its open model
+/// (`/d:/a` is `file:///d%3A/a` there) and keeps apart the documents whose URIs differ in the query.
 pub fn uri_key(uri: &Value) -> Option<String> {
     let part = |key: &str| uri[key].as_str().unwrap_or_default();
     let scheme = part("scheme");
     if scheme.is_empty() {
         return None;
     }
-    // A document's `uri_string`, so a location finds its open model (`/d:/a` is `file:///d%3A/a` there).
-    if scheme == "file" && part("authority").is_empty() {
-        return Some(crate::editor::uri_string(scheme, std::path::Path::new(&crate::uri::json_fs_path(uri))));
+    if scheme == "file" {
+        return Some(match part("authority") {
+            "" => crate::editor::uri_string(scheme, std::path::Path::new(&crate::uri::json_fs_path(uri))),
+            authority => format!("file://{authority}{}", part("path")),
+        });
     }
-    let mut key = format!("{scheme}:");
-    if !part("authority").is_empty() || scheme == "file" {
-        key.push_str("//");
-        key.push_str(part("authority"));
-    }
-    key.push_str(part("path"));
-    Some(key)
+    let (_, path) = crate::workbench::host_requests::uri_parts(uri).ok()?;
+    Some(crate::editor::uri_string(scheme, &path))
 }
 
 pub struct Reference {

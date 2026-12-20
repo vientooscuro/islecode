@@ -1,0 +1,20 @@
+[
+  {
+    "action": "build",
+    "target": "Probe",
+    "buildSettings": {
+      "PRODUCT_TYPE": "com.apple.product-type.application",
+      "TARGET_BUILD_DIR": "/work/DD/Build/Products/Debug-iphonesimulator",
+      "FULL_PRODUCT_NAME": "Probe.app",
+      "WRAPPER_NAME": "Probe.app",
+      "WRAPPER_EXTENSION": "app",
+      "EXECUTABLE_NAME": "Probe",
+      "PRODUCT_NAME": "Probe",
+      "PRODUCT_BUNDLE_IDENTIFIER": "dev.example.Probe",
+      "PLATFORM_NAME": "iphonesimulator",
+      "SDK_NAME": "iphonesimulator27.3",
+      "CONFIGURATION": "Debug",
+      "BUILT_PRODUCTS_DIR": "/work/DD/Build/Products/Debug-iphonesimulator"
+    }
+  }
+]

@@ -1,16 +1,16 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fetchedBuiltinNames, shipsFetchedFile } from './shipped-files.ts';
+import { copyFetchedBuiltin, fetchedBuiltinNames, shipsFetchedFile } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
 	const [upstream, port] = [join(tmp, 'upstream.json'), join(tmp, 'port.json')];
 	writeFileSync(upstream, JSON.stringify({ builtInExtensions: [{ name: 'ms-vscode.js-debug' }] }));
 	writeFileSync(port, JSON.stringify({ portBuiltInExtensions: [{ name: 'tombi-toml.tombi' }] }));
-	expect(fetchedBuiltinNames(upstream, port)).toEqual(['ms-vscode.js-debug', 'tombi-toml.tombi']);
-	expect(fetchedBuiltinNames(port, port)).toEqual(['tombi-toml.tombi']);
+	expect(fetchedBuiltinNames(upstream, port, 'linux-x64')).toEqual(['ms-vscode.js-debug', 'tombi-toml.tombi']);
+	expect(fetchedBuiltinNames(port, port, 'linux-x64')).toEqual(['tombi-toml.tombi']);
 	rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -19,4 +19,40 @@ test("a package ships js-debug's Windows module of its own target only", () => {
 	expect([shipsFetchedFile(module('x64'), 'win32-x64'), shipsFetchedFile(module('arm64'), 'win32-x64')]).toEqual([true, false]);
 	expect([shipsFetchedFile(module('x64'), 'linux-x64'), shipsFetchedFile(module('arm64'), 'darwin-arm64')]).toEqual([false, false]);
 	expect([shipsFetchedFile('js-debug/src/extension.js', 'linux-x64'), shipsFetchedFile('js-debug/src/extension.js.map', 'linux-x64')]).toEqual([true, false]);
+});
+
+test('a built-in with platforms ships on those targets only', () => {
+	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
+	const [upstream, port] = [join(tmp, 'upstream.json'), join(tmp, 'port.json')];
+	writeFileSync(upstream, '{}');
+	writeFileSync(port, JSON.stringify({ portBuiltInExtensions: [{ name: 'a.mac', platforms: ['darwin'] }, { name: 'a.all' }] }));
+	expect(fetchedBuiltinNames(upstream, port, 'darwin-x64')).toEqual(['a.mac', 'a.all']);
+	expect(fetchedBuiltinNames(upstream, port, 'linux-x64')).toEqual(['a.all']);
+	expect(fetchedBuiltinNames(upstream, port, 'win32-arm64')).toEqual(['a.all']);
+	rmSync(tmp, { recursive: true, force: true });
+});
+
+test("a package ships the copy of SweetPad's native module its bundle loads, not the build folder", () => {
+	const ships = (path: string) => shipsFetchedFile(`builtins/sweetpad.sweetpad/${path}`, 'darwin-arm64');
+	expect([ships('out/lib/index.js'), ships('out/lib/sweetpad-native.darwin-universal.node')]).toEqual([true, true]);
+	expect([ships('native'), ships('native/sweetpad-native.darwin-x64.node')]).toEqual([false, false]);
+});
+
+test("a package ships SweetPad's CLI with its mode bits, its relative link and its licenses", () => {
+	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
+	const [source, target] = [join(tmp, 'sweetpad.sweetpad'), join(tmp, 'app/sweetpad.sweetpad')];
+	for (const folder of ['cli/licenses/lzraven', 'native']) {
+		mkdirSync(join(source, folder), { recursive: true });
+	}
+	writeFileSync(join(source, 'cli/sweetpad'), 'binary', { mode: 0o755 });
+	symlinkSync('sweetpad', join(source, 'cli/sweetpad-dap'));
+	writeFileSync(join(source, 'cli/licenses/lzraven/LICENSE'), 'license');
+	writeFileSync(join(source, 'native/a.node'), '');
+	copyFetchedBuiltin(source, target, 'darwin-arm64');
+	expect(readdirSync(target)).toEqual(['cli']);
+	expect(readdirSync(join(target, 'cli')).sort()).toEqual(['licenses', 'sweetpad', 'sweetpad-dap']);
+	expect(statSync(join(target, 'cli/sweetpad')).mode & 0o777).toBe(0o755);
+	expect([lstatSync(join(target, 'cli/sweetpad-dap')).isSymbolicLink(), readlinkSync(join(target, 'cli/sweetpad-dap'))]).toEqual([true, 'sweetpad']);
+	expect(readdirSync(join(target, 'cli/licenses/lzraven'))).toEqual(['LICENSE']);
+	rmSync(tmp, { recursive: true, force: true });
 });
