@@ -5,6 +5,7 @@
 // them back without running anything.
 const { summarizePlan } = require('./plan');
 const { summarizeRuns } = require('./stats');
+const format = require('../webview/format');
 
 const ACTIONS = new Set(['load', 'plan', 'measure']);
 const UNITS = ['cpuOnly', 'cpuAndGPU', 'cpuAndNeuralEngine', 'all'];
@@ -98,8 +99,8 @@ class InspectorSession {
 				if (!units.length) throw Object.assign(new Error('Choose at least one compute unit setting.'), { code: 'bad-request' });
 				const iterations = clampIterations(options.iterations, this.services.iterations());
 				const onProgress = progress => {
-					const phase = progress.phase === 'load' ? 'loading' : progress.phase === 'done' ? 'done' : `${progress.done} of ${progress.total}`;
-					this.status(action, `Measuring ${progress.computeUnits}: ${phase}`, { running: true, progress });
+					const phase = progress.phase === 'load' ? 'loading' : progress.phase === 'done' ? 'done' : `prediction ${progress.done} of ${progress.total}`;
+					this.status(action, `Measuring ${format.COMPUTE_UNITS[progress.computeUnits] ?? progress.computeUnits}: ${phase}`, { running: true, progress });
 				};
 				result = summarizeRuns(await this.services.request('measure', { path: compiled, computeUnits: units, iterations, warmup: 3 }, { signal, onProgress, onBuild }));
 			}

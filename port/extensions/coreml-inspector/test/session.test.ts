@@ -22,6 +22,7 @@ function setup(overrides: Record<string, any> = {}) {
 			if (overrides.request) return overrides.request(method, params, options);
 			if (method === 'describe') return { loadMs: 12, description: { inputs: [{ name: 'x' }] } };
 			if (method === 'computePlan') return { structure: 'program', loadMs: 3, rows: [['conv', 'neuralEngine', ['cpu', 'neuralEngine'], 1, 'c', 'main']] };
+			options.onProgress?.({ computeUnits: 'cpuAndNeuralEngine', phase: 'predict', done: 12, total: 50 });
 			return { iterations: params.iterations, warmup: params.warmup, runs: params.computeUnits.map((unit: string) => ({ computeUnits: unit, loadMs: 1, firstMs: 2, samples: [1, 2, 3] })) };
 		},
 	};
@@ -59,6 +60,7 @@ test('Load compiles then describes; Compute Plan sends its summary; Measure Late
 	await session.onMessage({ type: 'run', action: 'measure', options: { computeUnits: ['all', 'bogus', 'cpuOnly'], iterations: 999999 } });
 	expect(calls.at(-1)).toEqual(['measure', { path: '/cache/A.mlmodelc', computeUnits: ['cpuOnly', 'all'], iterations: 10000, warmup: 3 }]);
 	expect(posted.at(-1).result.runs.map((run: any) => [run.computeUnits, run.stats.median])).toEqual([['cpuOnly', 2], ['all', 2]]);
+	expect(posted.some(message => message.text === 'Measuring CPU and Neural Engine: prediction 12 of 50')).toBe(true);
 	// A page recreated after hiding gets the results back.
 	await session.onMessage({ type: 'ready' });
 	expect(Object.keys(posted.at(-1).results).sort()).toEqual(['load', 'measure', 'plan']);
