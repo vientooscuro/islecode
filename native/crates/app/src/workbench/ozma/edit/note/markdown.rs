@@ -89,10 +89,14 @@ impl Document {
                         Tag::Strikethrough => marks.strike = true,
                         Tag::Link { dest_url, title, .. } | Tag::Image { dest_url, title, .. } => {
                             marks.link = Some(Rc::new(Link {
-                                url: dest_url.to_string(),
+                                url: dest_url.as_ref().into(),
                                 title: title.to_string(),
                                 image,
                             }));
+                            if image && raw.starts_with("![]") {
+                                // Provide a selectable caption while retaining the empty alt in the original fragment.
+                                lines[row].push(Run::new("Image".into(), marks.clone()));
+                            }
                         }
                         _ => unreachable!(),
                     }
@@ -395,7 +399,11 @@ impl Wrapper {
                 if quote {
                     output.push('<');
                 }
-                output.push_str(&link.url.replace('\\', "\\\\").replace('<', "%3C").replace('>', "%3E"));
+                if link.url.contains(['\\', '<', '>']) {
+                    output.push_str(&link.url.replace('\\', "\\\\").replace('<', "%3C").replace('>', "%3E"));
+                } else {
+                    output.push_str(&link.url);
+                }
                 if quote {
                     output.push('>');
                 }

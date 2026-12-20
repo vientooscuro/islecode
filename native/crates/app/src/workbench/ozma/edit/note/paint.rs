@@ -14,6 +14,7 @@ impl Note {
     pub(in crate::workbench::ozma::edit) fn styles(&self, palette: &Palette) -> Option<RichInput> {
         Some(RichInput {
             content: self.editor.shared_document()?,
+            pictures: self.pictures.clone(),
             link: palette.link,
             muted: palette.muted,
             surface: palette.header,
@@ -86,7 +87,18 @@ impl InputDocument for Document {
                 run
             })
             .collect();
+        let mut images = Vec::new();
+        for run in &line.runs {
+            if let Some(link) = &run.marks.link
+                && link.image
+                && super::pictures::embedded_source(&link.url)
+                && images.last().is_none_or(|last| !std::sync::Arc::ptr_eq(last, &link.url))
+            {
+                images.push(link.url.clone());
+            }
+        }
         InputParagraph {
+            images,
             runs,
             size,
             marker,
@@ -108,6 +120,7 @@ mod tests {
         let doc = std::rc::Rc::new(Document::parse("# Заголовок\n\n**📐** _тест_ ~~x~~ `π` [Go](https://example.org)\n\n- [x] Done"));
         let theme = RichInput {
             content: doc.clone(),
+            pictures: std::rc::Rc::new(super::super::pictures::Pictures::default()),
             link: gpui::rgb(0x0066cc),
             muted: gpui::rgb(0x666666),
             surface: gpui::rgb(0xf1f1f1),

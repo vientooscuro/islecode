@@ -67,8 +67,13 @@ impl Workbench {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(form, |d| d.rounded(px(7.)).border_1().border_color(p.control));
-        if form && let Some(blocks) = &model.rows[row][col].rich {
+            .when(form, |d| {
+                d.rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 7. }))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.card_border)
+            });
+        if form && let Some(preview) = &model.rows[row][col].rich {
             body = body.child(
                 div()
                     .id("ozma-embedded-preview")
@@ -76,7 +81,7 @@ impl Workbench {
                     .py(px(8.))
                     .max_h(px(200.))
                     .overflow_y_scroll()
-                    .child(self.markdown_blocks(&id, blocks, p.markdown_style(), "plaintext", cx)),
+                    .child(self.markdown_blocks(&id, &preview.blocks, p.markdown_style(), "plaintext", cx)),
             );
         }
         let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));

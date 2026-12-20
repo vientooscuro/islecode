@@ -1,10 +1,10 @@
 //! The editable projection is a list of logical lines. Markdown delimiters and list
 //! markers never occupy a caret position. Cloned history steps share untouched lines.
-use std::{ops::Range, rc::Rc};
+use std::{cell::OnceCell, ops::Range, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Link {
-    pub url: String,
+    pub url: std::sync::Arc<str>,
     pub title: String,
     pub image: bool,
 }
@@ -201,11 +201,23 @@ impl Line {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Document {
     pub lines: Vec<Rc<Line>>,
     starts: Vec<usize>,
-    pub markdown: String,
+    pub source_len: usize,
+    source: OnceCell<String>,
+}
+
+impl Clone for Document {
+    fn clone(&self) -> Self {
+        Self {
+            lines: self.lines.clone(),
+            starts: self.starts.clone(),
+            source_len: self.source_len,
+            source: OnceCell::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,7 +234,8 @@ impl Document {
         let mut doc = Self {
             lines,
             starts: Vec::new(),
-            markdown: String::new(),
+            source_len: 0,
+            source: OnceCell::new(),
         };
         doc.rebuild();
         doc
@@ -230,20 +243,43 @@ impl Document {
 
     pub(super) fn rebuild(&mut self) {
         self.starts.clear();
-        self.markdown.clear();
+        self.source.take();
+        self.source_len = 0;
         let mut offset = 0;
         for line in &self.lines {
             self.starts.push(offset);
             offset += line.len + 1;
-            self.markdown.push_str(&line.before);
-            self.markdown.push_str(&line.markdown);
-            self.markdown.push_str(&line.after);
-            self.markdown.push_str(line.eol);
+            self.source_len += line.before.len() + line.markdown.len() + line.after.len() + line.eol.len();
         }
     }
 
+    // A visual edit shares the unchanged lines with history. Assemble the complete
+    // Markdown (including embedded pictures) only on a source switch, copy or save.
+    fn fragments(&self) -> impl Iterator<Item = &str> {
+        self.lines
+            .iter()
+            .flat_map(|line| [line.before.as_str(), line.markdown.as_str(), line.after.as_str(), line.eol])
+    }
+
+    pub fn markdown(&self) -> &str {
+        self.source.get_or_init(|| {
+            let mut value = String::with_capacity(self.source_len);
+            value.extend(self.fragments());
+            value
+        })
+    }
+
+    pub fn matches_source(&self, mut original: &str) -> bool {
+        self.source_len == original.len()
+            && self.fragments().all(|part| {
+                let Some(rest) = original.strip_prefix(part) else { return false };
+                original = rest;
+                true
+            })
+    }
+
     pub fn text(&self) -> String {
-        let mut text = String::with_capacity(self.markdown.len());
+        let mut text = String::with_capacity(self.starts.last().copied().unwrap_or_default() + self.lines.last().map_or(0, |line| line.len));
         for (index, line) in self.lines.iter().enumerate() {
             if index != 0 {
                 text.push('\n');

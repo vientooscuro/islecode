@@ -86,7 +86,10 @@ impl View {
     }
 
     pub(in crate::workbench::ozma) fn text_dirty(&self) -> bool {
-        self.text_edit.as_ref().is_some_and(|e| e.original != e.text(&self.input.input))
+        self.text_edit.as_ref().is_some_and(|edit| match &edit.note {
+            Some(note) => note.differs_from_initial(&edit.original),
+            None => edit.original != self.input.input.value,
+        })
     }
 
     pub(in crate::workbench::ozma) fn reset_input(&mut self) {

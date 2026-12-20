@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">
+<style>
+:where(:root){color-scheme:light dark;background:var(--isle-editor-background,transparent);color:var(--isle-foreground,CanvasText);accent-color:var(--isle-focusBorder,auto)}
+:where(body){font:13px/1.45 system-ui}
+:where(a){color:var(--isle-textLink-foreground,LinkText)}
+:where(input,button,select,textarea){font:inherit;border:1px solid var(--isle-input-border,ButtonBorder);border-radius:6px;padding:5px 9px}
+:where(input,select,textarea){background:var(--isle-input-background,Field);color:var(--isle-input-foreground,FieldText)}
+:where(button){background:var(--isle-button-background,ButtonFace);color:var(--isle-button-foreground,ButtonText);cursor:pointer}
+:where(:focus-visible){outline:2px solid var(--isle-focusBorder,Highlight)}
+</style><script>addEventListener('message',e=>{
+    if(e.source!==parent||e.data?.type!=='islecode.appearance')return;
+    const style=document.documentElement.style;
+    style.colorScheme=e.data.light?'light':'dark';
+    for(const [key,color] of Object.entries(e.data.colors))style.setProperty('--isle-'+key,color);
+})</script>

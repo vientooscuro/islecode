@@ -49,9 +49,9 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
             }
             // srcdoc inherits the wrapper's CSP. It can use self-contained HTML/JS/CSS only.
             let client = if markup.contains("ozma-embedded") || markup.contains("Ozma") { CLIENT } else { "" };
-            let page = format!(
-                r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">{APPEARANCE}{client}{markup}"#
-            );
+            // Defaults from the parent are low specificity so the markup's own styles win.
+            let header = include_str!("control.html");
+            let page = format!("{header}{client}{markup}");
             ("Embedded Control".to_owned(), "null".to_owned(), "about:".to_owned(), "allow-scripts", "srcdoc", page)
         }
         Source::Url(raw) => {
@@ -67,13 +67,7 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
     let settings = json!({"session":session,"origin":origin,"attribute":attribute,"page":page,"limit":MAX_MESSAGE})
         .to_string()
         .replace('<', "\\u003c");
-    let html = format!(
-        r#"<!doctype html><html><head>
-<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; frame-src {policy}; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
-<style>html,body,iframe{{display:block;width:100%;height:100%;margin:0;padding:0;border:0;overflow:hidden}}body.vscode-dark,body.vscode-high-contrast{{color-scheme:dark}}body.vscode-light,body.vscode-high-contrast-light{{color-scheme:light}}</style>
-</head><body><iframe title="Embedded Control" sandbox="{sandbox}" referrerpolicy="no-referrer" allow="clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'"></iframe>
-<script>({TRANSPORT})({settings})</script></body></html>"#
-    );
+    let html = format!(include_str!("host.html"), policy = policy, sandbox = sandbox, transport = TRANSPORT, settings = settings);
     Ok(Document { html, title })
 }
 
@@ -120,23 +114,6 @@ const TRANSPORT: &str = r#"({session,origin,attribute,page,limit}) => {
     }
     frame[attribute] = page;
 }"#;
-
-// Use low-specificity defaults so the control's own styles always win. Only the
-// local sandbox receives these presentation values. Network pages own their CSS.
-const APPEARANCE: &str = r#"<style>
-:where(:root){color-scheme:light dark;background:var(--isle-editor-background,transparent);color:var(--isle-foreground,CanvasText);accent-color:var(--isle-focusBorder,auto)}
-:where(body){font:13px/1.45 system-ui}
-:where(a){color:var(--isle-textLink-foreground,LinkText)}
-:where(input,button,select,textarea){font:inherit;border:1px solid var(--isle-input-border,ButtonBorder);border-radius:6px;padding:5px 9px}
-:where(input,select,textarea){background:var(--isle-input-background,Field);color:var(--isle-input-foreground,FieldText)}
-:where(button){background:var(--isle-button-background,ButtonFace);color:var(--isle-button-foreground,ButtonText);cursor:pointer}
-:where(:focus-visible){outline:2px solid var(--isle-focusBorder,Highlight)}
-</style><script>addEventListener('message',e=>{
-    if(e.source!==parent||e.data?.type!=='islecode.appearance')return;
-    const style=document.documentElement.style;
-    style.colorScheme=e.data.light?'light':'dark';
-    for(const [key,color] of Object.entries(e.data.colors))style.setProperty('--isle-'+key,color);
-})</script>"#;
 
 // Supply the browser client locally to markup that normally imports ozma-embedded.min.js.
 // Only the request transport lives here. The Rust controller owns validation and replies.

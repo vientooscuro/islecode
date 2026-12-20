@@ -11,6 +11,8 @@ mod model;
 mod navigation;
 mod nested;
 mod palette;
+mod pictures;
+mod preview;
 mod special;
 mod table;
 mod transaction;
@@ -98,6 +100,7 @@ pub(super) struct View {
     return_to: Option<(Layout, Option<i64>)>,
     nested: nested::Nested,
     frames: frame::Frames,
+    pictures: std::rc::Rc<pictures::Pictures>,
     grid: Grid,
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
@@ -142,6 +145,7 @@ impl View {
             return_to: None,
             nested: Default::default(),
             frames: Default::default(),
+            pictures: Default::default(),
             schema,
             grid: Grid::default(),
             input: edit::input::new_input(cx),

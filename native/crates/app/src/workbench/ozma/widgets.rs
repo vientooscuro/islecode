@@ -198,12 +198,11 @@ impl Workbench {
         if let Some(icon) = attr("icon").as_str().filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) {
             content = content.child(self.icon(icon, 16., 14., p.muted));
         }
-        if rich && let Some(blocks) = &cell.rich {
-            let style = p.markdown_style();
+        if rich && let Some(preview) = &cell.rich {
             return content
                 .max_h(px(height.unwrap_or(220.)))
                 .overflow_y_scroll()
-                .child(self.markdown_blocks(&id, blocks, style, "plaintext", cx).flex_1().min_w_0())
+                .child(self.ozma_preview(&id, preview, &view.pictures, cx).flex_1().min_w_0())
                 .into_any_element();
         }
         let numeric = matches!(kind, "int" | "decimal") && attr("text_align").as_str().is_none_or(|s| s == "right");

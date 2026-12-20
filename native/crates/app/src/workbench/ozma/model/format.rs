@@ -1,4 +1,5 @@
 //! Format on load and edit, never from the row paint path. Keep raw values for transactions.
+use super::super::preview::Preview;
 use super::*;
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 
@@ -148,7 +149,7 @@ impl Model {
     }
 
     pub(super) fn format_cell(&mut self, row: usize, col: usize) {
-        let display = self.formatted(row, col, None);
+        let mut display = self.formatted(row, col, None);
         // Switching to a table or opening a card as a form always uses the normal display text.
         let layout = self.attrs["type"].as_str();
         let card_text = if matches!(layout, Some("board" | "timeline"))
@@ -171,9 +172,14 @@ impl Model {
         let text_type = self.attr(row, col, "text_type").as_str();
         let rich = if self.control(row, col) == "iframe" {
             super::super::markup::preview(self, row, col)
+        } else if matches!(text_type, Some("markdown" | "wysiwyg")) {
+            let (body, compact) = Preview::note(&display);
+            if let Some(compact) = compact {
+                display = compact;
+            }
+            Some(std::sync::Arc::new(body))
         } else {
             match text_type {
-                Some("markdown" | "wysiwyg") => Some(markdown(&preview(&display))),
                 Some("codeeditor") => Some(vec![crate::markdown::Block::Code {
                     language: self.attr(row, col, "language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql").to_owned(),
                     text: preview(&display).into_owned(),
@@ -184,6 +190,7 @@ impl Model {
                 }]),
                 _ => None,
             }
+            .map(Preview::plain)
             .map(std::sync::Arc::new)
         };
         let amount = match self.attr(row, col, "editorial_amount_sign").as_str() {

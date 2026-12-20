@@ -107,7 +107,7 @@ fn quote_lists_tasks_and_multiline_delete_never_put_markers_in_the_input() {
 fn links_code_and_rich_clipboard_round_trip() {
     let (mut editor, mut input) = visual("See also");
     let link = Rc::new(Link {
-        url: "https://example.org/a(b)".to_owned(),
+        url: "https://example.org/a(b)".into(),
         title: String::new(),
         image: false,
     });
@@ -490,4 +490,38 @@ fn unwrapping_code_keeps_table_examples_as_literal_paragraphs() {
     let reopened = Document::parse(editor.markdown());
     assert_eq!(reopened.text(), input.value);
     assert!(reopened.lines.iter().all(|line| line.block.kind == Kind::Paragraph));
+}
+
+#[test]
+fn empty_image_caption_and_stale_async_paste_keep_the_markdown_intact() {
+    let (mut editor, mut input) = visual("![](https://example.org/plan.png)\n\nNext");
+    assert_eq!(input.value, "Image\n\nNext");
+    input.select(0, 0);
+    let at_start = editor.paste_target(&input);
+    input.select(7, 7);
+    assert!(!at_start(&editor, &input));
+    let before = editor.paste_target(&input);
+    editor.edit(&mut input, |i| i.insert(None, "The "));
+    input.select(7, 7);
+    assert!(!before(&editor, &input));
+    assert_document(&editor, &input, "![](https://example.org/plan.png)\n\nThe Next");
+}
+
+#[test]
+fn large_notes_track_dirty_and_undo_without_serializing_untouched_images() {
+    let original = format!("![Photo](data:image/png;base64,{})\n\nPlan", "a".repeat(50000));
+    let (mut editor, mut input) = visual(&original);
+    assert!(!editor.differs_from_initial(&original));
+    editor.edit(&mut input, |i| i.select(i.len(), i.len()));
+    editor.edit(&mut input, |i| i.insert(None, "s"));
+    assert!(editor.differs_from_initial(&original));
+    assert_eq!(editor.markdown(), format!("{original}s"));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert!(!editor.differs_from_initial(&original));
+    assert_eq!(editor.markdown(), original);
+    let at = input.len();
+    editor.edit(&mut input, |i| i.insert_separate(Some(at - 1..at), "y"));
+    assert!(editor.differs_from_initial(&original));
+    editor.switch(&mut input, false);
+    assert_eq!(input.value, format!("{}y", &original[..original.len() - 1]));
 }

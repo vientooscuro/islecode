@@ -55,10 +55,12 @@ pub(super) fn prepare(control: &str, value: &Value, entity: &Value, format: Opti
     Some(Media(content))
 }
 
-fn image_data(src: &str) -> Option<Image> {
+pub(super) const MAX_IMAGE_SOURCE: usize = 4 * 1024 * 1024;
+
+fn image_source(src: &str) -> Option<(image::ImageReader<Cursor<Vec<u8>>>, ImageFormat)> {
     // Never pass a database string to img as a path, URL or SVG. Inspect the header
     // before giving the compressed bytes to GPUI's asynchronous image decoder.
-    if src.len() > 4 * 1024 * 1024 {
+    if src.len() > MAX_IMAGE_SOURCE {
         return None;
     }
     let (header, encoded) = src.split_once(',')?;
@@ -69,7 +71,10 @@ fn image_data(src: &str) -> Option<Image> {
         "data:image/webp;base64" => (image::ImageFormat::WebP, ImageFormat::Webp),
         _ => return None,
     };
-    let bytes = STANDARD.decode(encoded).ok()?;
+    Some((bounded_raster(STANDARD.decode(encoded).ok()?, format)?, native))
+}
+
+pub(super) fn bounded_raster(bytes: Vec<u8>, format: image::ImageFormat) -> Option<image::ImageReader<Cursor<Vec<u8>>>> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes.as_slice()), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
@@ -80,15 +85,35 @@ fn image_data(src: &str) -> Option<Image> {
     if w == 0 || h == 0 || w > 4096 || h > 4096 || w * h > 4 * 1024 * 1024 {
         return None;
     }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits);
+    Some(reader)
+}
+
+pub(super) fn thumbnail(src: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let (reader, _) = image_source(src)?;
+    let image = reader.decode().ok()?;
+    let mut pixels = if image.width() > 720 || image.height() > 320 {
+        image.thumbnail(720, 320)
+    } else {
+        image
+    }
+    .into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(gpui::RenderImage::new([image::Frame::new(pixels)])))
+}
+
+fn image_data(src: &str) -> Option<Image> {
+    let (reader, native) = image_source(src)?;
     // A static_image never needs animation. Limit decoding to one frame before handing it to GPUI.
     if matches!(native, ImageFormat::Gif | ImageFormat::Webp) {
-        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-        reader.limits(limits);
         let mut png = Cursor::new(Vec::new());
         reader.decode().ok()?.write_to(&mut png, image::ImageFormat::Png).ok()?;
         return Some(Image::from_bytes(ImageFormat::Png, png.into_inner()));
     }
-    Some(Image::from_bytes(native, bytes))
+    Some(Image::from_bytes(native, reader.into_inner().into_inner()))
 }
 
 fn qr(value: &Value, entity: &Value) -> Option<Code> {

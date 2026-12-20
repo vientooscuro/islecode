@@ -218,7 +218,13 @@ impl Workbench {
         let input = &view.input.input;
         let (range, old) = note.editor.link(input);
         let caption = input.value.chars().skip(range.start).take(range.len()).collect::<String>();
-        let address = old.as_ref().map_or("https://", |link| &link.url).to_owned();
+        let embedded = old.as_ref().is_some_and(|link| link.image && link.url.starts_with("data:image/"));
+        let address = if embedded {
+            "Embedded Image"
+        } else {
+            old.as_ref().map_or("https://", |link| &link.url)
+        }
+        .to_owned();
         let mut prompt = dialog(
             if image { "Image URL" } else { "Link URL" }.to_owned(),
             if old.is_some() {
@@ -254,7 +260,8 @@ impl Workbench {
                 };
                 let url = url.trim();
                 let remove = url.is_empty() && old.is_some();
-                if !remove && !valid_address(url, image) {
+                let retained = embedded && image && url == "Embedded Image";
+                if !retained && !remove && !valid_address(url, image) {
                     view.status = if image {
                         "Use an HTTP or HTTPS image URL."
                     } else {
@@ -269,7 +276,7 @@ impl Workbench {
                     let title = old.as_ref().map(|link| link.title.clone()).unwrap_or_default();
                     let link = (!remove).then(|| {
                         Rc::new(Link {
-                            url: url.to_owned(),
+                            url: if retained { old.as_ref().unwrap().url.clone() } else { url.into() },
                             title,
                             image,
                         })
@@ -313,15 +320,19 @@ impl Workbench {
         }
     }
 
-    pub(in crate::workbench) fn ozma_paste_note(&mut self, text: &str, metadata: Option<&str>, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workbench) fn ozma_paste_note(&mut self, text: &str, item: Option<&ClipboardItem>, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.ozma.as_mut().filter(|v| v.input.view.marked.is_none()) else {
             return false;
         };
         let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()) else {
             return false;
         };
-        if note.visual()
-            && let Some(doc) = metadata.and_then(|m| clipboard_document(text, m))
+        if text.is_empty()
+            && let Some([gpui::ClipboardEntry::Image(image)]) = item.map(ClipboardItem::entries)
+        {
+            self.paste_ozma_picture(image, cx);
+        } else if note.visual()
+            && let Some(doc) = item.and_then(|item| item.metadata()).and_then(|m| clipboard_document(text, m))
         {
             note.editor.paste(&mut view.input.input, &doc);
             view.input.view.reveal_caret();
@@ -335,6 +346,9 @@ impl Workbench {
 }
 
 fn valid_address(raw: &str, image: bool) -> bool {
+    if image && raw.starts_with("data:image/") {
+        return super::pictures::embedded_source(raw);
+    }
     !raw.chars().any(char::is_control)
         && url::Url::parse(raw).is_ok_and(|u| {
             (matches!(u.scheme(), "http" | "https") && u.username().is_empty() && u.password().is_none()) || (!image && u.scheme() == "mailto" && !u.path().is_empty())
@@ -342,7 +356,7 @@ fn valid_address(raw: &str, image: bool) -> bool {
 }
 
 fn clipboard_document(text: &str, metadata: &str) -> Option<Document> {
-    if metadata.len() > 1024 * 1024 || text.is_empty() {
+    if metadata.len() > super::pictures::MAX_SOURCE + 65536 || text.is_empty() {
         return None;
     }
     let metadata: serde_json::Value = serde_json::from_str(metadata).ok()?;

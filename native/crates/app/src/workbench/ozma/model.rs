@@ -31,7 +31,7 @@ pub struct Cell {
     pub origin: Option<i64>,
     pub required: bool,
     pub media: Option<super::media::Media>,
-    pub rich: Option<std::sync::Arc<Vec<crate::markdown::Block>>>,
+    pub(super) rich: Option<std::sync::Arc<super::preview::Preview>>,
     pub display: String,
     pub amount: Option<String>,
     card_text: Option<Box<str>>,

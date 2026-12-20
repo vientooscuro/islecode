@@ -447,3 +447,58 @@ fn note_toolbar_heading_and_code_block_keep_visible_text(cx: &mut gpui::TestAppC
     click(cx, "ozma-save");
     assert_eq!(sent(&mut save)["operations"][0]["fields"]["title"], "#### Summary\n\n```\nlet x = 1\n```");
 }
+
+#[gpui::test]
+fn pasted_picture_stays_in_the_child_and_the_caret_skips_the_preview(cx: &mut gpui::TestAppContext) {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, project(8, "Parent", json!({"name":"child"})));
+    sent(&mut request);
+    let mut page = project(21, "Sketch\nNext", Value::Null);
+    page["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+    let mut pending = load(&wb, cx, page);
+    click(cx, "ozma-child-1-value-0-0");
+    click(cx, "ozma-note-expand");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(64, 32, image::Rgba([252, 123, 6, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    let expected = format!("![Image](data:image/png;base64,{})\nNext", STANDARD.encode(&png));
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.edit_ozma_input(|i| i.select(0, 6), cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        assert!(wb.input_text_command("editor.action.clipboardPasteAction", window, cx).is_some());
+    });
+    cx.run_until_parked();
+    wb.update(cx, |wb, cx| {
+        assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "Image\nNext");
+        wb.edit_ozma_input(|i| i.select(0, 0), cx);
+    });
+    cx.run_until_parked();
+    let first = wb.update(cx, |wb, _| {
+        let id = wb.ozma.as_ref().unwrap().input_id();
+        assert_eq!(wb.input_vertical_target(id, true), Some((6, None)));
+        wb.input_drawn_rows(id).2
+    });
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let next = wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.input.input.selection, (6, 6));
+        wb.input_drawn_rows(view.input_id()).2
+    });
+    assert!(next.y > first.y + gpui::px(100.));
+    cx.simulate_click(next, gpui::Modifiers::none());
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.selection, (6, 6)));
+    click(cx, "ozma-note-undo");
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-note-redo");
+    let _save = wb.update(cx, |wb, cx| wb.save_ozma(cx));
+    assert_eq!(
+        sent(&mut pending)["operations"],
+        json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":21,"fields":{"title":expected}}])
+    );
+}

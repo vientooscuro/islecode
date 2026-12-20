@@ -152,7 +152,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .border_1()
-            .rounded(px(if view.design.native() { 6. } else { 9. }))
+            .rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 9. }))
             .border_color(p.card_border)
             .bg(p.surface)
             .overflow_hidden()

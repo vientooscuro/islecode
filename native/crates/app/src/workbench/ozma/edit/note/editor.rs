@@ -31,7 +31,14 @@ impl Value {
     fn markdown(&self) -> &str {
         match self {
             Self::Markdown(raw) => raw,
-            Self::Rich(doc) => &doc.markdown,
+            Self::Rich(doc) => doc.markdown(),
+        }
+    }
+
+    fn source_len(&self) -> usize {
+        match self {
+            Self::Markdown(raw) => raw.len(),
+            Self::Rich(doc) => doc.source_len,
         }
     }
 
@@ -53,6 +60,7 @@ struct Step {
 
 pub(super) struct Editor {
     value: Value,
+    dirty: std::cell::Cell<Option<bool>>,
     pub visual: bool,
     pending: Option<Marks>,
     undo: Vec<Step>,
@@ -66,6 +74,7 @@ impl Editor {
         let mut editor = Self {
             value: Value::Markdown(Rc::from(input.value.as_str())),
             visual: false,
+            dirty: std::cell::Cell::new(Some(false)),
             pending: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -79,6 +88,18 @@ impl Editor {
 
     pub fn markdown(&self) -> &str {
         self.value.markdown()
+    }
+
+    pub fn differs_from_initial(&self, initial: &str) -> bool {
+        if let Some(dirty) = self.dirty.get() {
+            return dirty;
+        }
+        let changed = match &self.value {
+            Value::Rich(doc) => !doc.matches_source(initial),
+            Value::Markdown(raw) => raw.as_ref() != initial,
+        };
+        self.dirty.set(Some(changed));
+        changed
     }
 
     pub fn document(&self) -> Option<&Document> {
@@ -95,6 +116,20 @@ impl Editor {
         }
     }
 
+    /// An asynchronous paste is valid only for the original value, editor mode and selection.
+    pub fn paste_target(&self, input: &InputBox) -> impl FnOnce(&Self, &InputBox) -> bool + use<> {
+        let snapshot = self.snapshot(input);
+        move |editor, input| {
+            snapshot.visual == editor.visual
+                && snapshot.selection == input.selection
+                && match (&snapshot.value, &editor.value) {
+                    (Value::Markdown(old), Value::Markdown(now)) => Rc::ptr_eq(old, now),
+                    (Value::Rich(old), Value::Rich(now)) => Rc::ptr_eq(old, now),
+                    _ => false,
+                }
+        }
+    }
+
     fn snapshot(&self, input: &InputBox) -> Step {
         Step {
             value: self.value.clone(),
@@ -105,8 +140,23 @@ impl Editor {
     }
 
     fn record(&mut self, step: Step, coalesced: bool) {
+        self.dirty.set(None);
         if !coalesced || self.undo.is_empty() {
             self.undo.push(step);
+            // A single source transition may retain an entire embedded image.
+            let mut bytes = 0;
+            let keep = self
+                .undo
+                .iter()
+                .rev()
+                .take(256)
+                .take_while(|step| {
+                    bytes += step.value.source_len();
+                    bytes <= 24 * 1024 * 1024
+                })
+                .count()
+                .max(1);
+            self.undo.drain(..self.undo.len() - keep);
         }
         self.redo.clear();
     }
@@ -123,7 +173,7 @@ impl Editor {
         }
         let doc = self.value.document();
         input.selection = doc.project(input.selection, visual);
-        input.value = if visual { doc.text() } else { doc.markdown.clone() };
+        input.value = if visual { doc.text() } else { doc.markdown().to_owned() };
         input.finish_typing();
         self.visual = visual;
         self.pending = None;
@@ -134,6 +184,7 @@ impl Editor {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         let Some(step) = from.pop() else { return };
         to.push(current);
+        self.dirty.set(None);
         self.value = step.value;
         self.pending = step.pending;
         input.selection = step.selection;
@@ -269,6 +320,28 @@ impl Editor {
         (range, link)
     }
 
+    pub fn insert_image(&mut self, input: &mut InputBox, url: String) -> bool {
+        let range = input.selected_range();
+        let Some(doc) = self.document() else { return false };
+        if matches!(doc.lines[doc.position(range.start).0].block.kind, Kind::Code) {
+            return false;
+        }
+        let image = Link {
+            url: url.into(),
+            title: String::new(),
+            image: true,
+        };
+        let marks = Marks {
+            link: Some(Rc::new(image)),
+            ..Marks::default()
+        };
+        if !self.insert(input, range, "Image", marks, None) {
+            return false;
+        }
+        self.pending = Some(Marks::default());
+        true
+    }
+
     pub fn set_link(&mut self, input: &mut InputBox, range: Range<usize>, caption: &str, link: Option<Rc<Link>>) {
         if input.value.chars().skip(range.start).take(range.len()).eq(caption.chars()) {
             self.checkpoint(input);
@@ -305,7 +378,7 @@ impl Editor {
         let prefix = start > 0 && !structural(target.lines[first].block.kind) && structural(doc.lines[0].block.kind);
         let suffix = end < target.lines[last].len && !structural(target.lines[last].block.kind) && structural(doc.lines.last().unwrap().block.kind);
         // A fence or table always starts and ends on a line of its own.
-        let padded = (prefix || suffix).then(|| Document::parse(&format!("{}{}{}", if prefix { "\n" } else { "" }, doc.markdown, if suffix { "\n" } else { "" })));
+        let padded = (prefix || suffix).then(|| Document::parse(&format!("{}{}{}", if prefix { "\n" } else { "" }, doc.markdown(), if suffix { "\n" } else { "" })));
         let doc = padded.as_ref().unwrap_or(doc);
         self.insert(input, range, &doc.text(), Marks::default(), Some(doc))
     }

@@ -1,5 +1,6 @@
 //! OzmaCRM MarkdownEditor.vue::mountEditor and FormControl.vue use one Markdown value
 //! for both modes. The native field edits a marked document or its original source.
+mod clipboard;
 mod commands;
 mod document;
 mod editor;
@@ -9,9 +10,9 @@ mod model_tests;
 mod paint;
 mod source;
 
-use super::super::model;
+use super::super::{pictures, preview::Preview};
 use super::{View, Workbench};
-use crate::{input_box::InputBox, markdown::Block};
+use crate::input_box::InputBox;
 use commands::Command;
 use document::{BlockEdit, Kind, Mark};
 use editor::{Editor, Structure};
@@ -26,27 +27,31 @@ enum Panel {
 
 pub(super) struct Note {
     editor: Editor,
+    pictures: Rc<pictures::Pictures>,
     session: Rc<()>,
     preview: bool,
     panel: Option<Panel>,
-    rendered: String,
-    blocks: Vec<Block>,
+    preview_body: Preview,
 }
 
 impl Note {
     pub(super) fn new(input: &mut InputBox, visual: bool) -> Self {
         Self {
             editor: Editor::new(input, visual),
+            pictures: Rc::default(),
             session: Rc::new(()),
             preview: false,
             panel: None,
-            rendered: String::new(),
-            blocks: Vec::new(),
+            preview_body: Preview::default(),
         }
     }
 
     pub(super) fn markdown(&self) -> &str {
         self.editor.markdown()
+    }
+
+    pub(super) fn differs_from_initial(&self, initial: &str) -> bool {
+        self.editor.differs_from_initial(initial)
     }
 
     pub(super) fn visual(&self) -> bool {
@@ -73,11 +78,7 @@ impl Note {
         if self.visual() || !self.preview {
             return;
         }
-        let preview = model::preview(self.editor.markdown());
-        if self.rendered != preview {
-            self.blocks = model::markdown(&preview);
-            self.rendered = preview.into_owned();
-        }
+        self.preview_body = Preview::note(self.editor.markdown()).0;
     }
 }
 
@@ -227,7 +228,7 @@ impl Workbench {
                     .border_1()
                     .border_color(p.border)
                     .overflow_y_scroll()
-                    .child(self.markdown_blocks("ozma-note", &note.blocks, p.markdown_style(), "plaintext", cx)),
+                    .child(self.ozma_preview("ozma-note", &note.preview_body, &note.pictures, cx)),
             );
         }
         let mut field = div().flex().w_full().min_w_0().flex_col().gap(px(6.)).child(bar);

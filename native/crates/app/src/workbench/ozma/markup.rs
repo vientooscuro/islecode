@@ -1,6 +1,6 @@
 //! Keep a bounded native fallback and the source for explicit activation, including
 //! script-only documents that do not produce any text for the preview.
-use super::Model;
+use super::{Model, preview::Preview};
 use crate::markdown::{Block, Inline, Span};
 use quick_xml::{Reader, events::Event};
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTr
 
 pub(super) struct Cached {
     source: Arc<str>,
-    blocks: Option<Arc<Vec<Block>>>,
+    blocks: Option<Arc<Preview>>,
 }
 
 impl Cached {
@@ -29,7 +29,7 @@ impl Cached {
         }
         Ok(Self {
             source: source.into(),
-            blocks: parse(source).map(Arc::new),
+            blocks: parse(source).map(Preview::plain).map(Arc::new),
         })
     }
 }
@@ -114,14 +114,14 @@ pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
     }
 }
 
-pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Vec<Block>>> {
+pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Preview>> {
     if model.attr(row, col, "visible") == false {
         return None;
     }
     if let Some((schema, name)) = reference(model, row, col) {
         return model.frame_markup.get(schema)?.get(name)?.blocks.clone();
     }
-    parse(model.attr(row, col, "iframe_srcdoc").as_str()?).map(Arc::new)
+    parse(model.attr(row, col, "iframe_srcdoc").as_str()?).map(Preview::plain).map(Arc::new)
 }
 
 #[derive(Default)]

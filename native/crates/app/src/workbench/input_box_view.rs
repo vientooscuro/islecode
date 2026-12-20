@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -145,6 +146,7 @@ pub(super) type InputColors = Rc<Vec<(Range<usize>, Rgba)>>;
 #[derive(Clone)]
 pub(super) struct RichInput {
     pub content: Rc<dyn InputDocument>,
+    pub pictures: Rc<dyn InputPictures>,
     pub link: Rgba,
     pub muted: Rgba,
     pub surface: Rgba,
@@ -161,7 +163,12 @@ pub(super) trait InputDocument {
     fn paragraph(&self, row: usize, base: TextRun, size: Pixels, theme: &RichInput) -> InputParagraph;
 }
 
+pub(super) trait InputPictures {
+    fn paint(&self, sources: &[Arc<str>], bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &mut gpui::App);
+}
+
 pub(super) struct InputParagraph {
+    pub images: Vec<Arc<str>>,
     pub runs: Vec<TextRun>,
     pub size: Pixels,
     pub marker: Option<String>,
@@ -216,7 +223,13 @@ impl InputParagraph {
     }
 }
 
+// A thumbnail strip stays attached to the last wrap of its caption. It has
+// no text positions of its own, so arrows and IME offsets still follow text.
+const PICTURE_ROWS: usize = 5;
+
 struct RowDecoration {
+    visual_row: usize,
+    images: Vec<Arc<str>>,
     marker: Option<Box<ShapedLine>>,
     indent: f32,
     quote: bool,
@@ -363,6 +376,14 @@ struct ShapedInputLine {
 }
 
 impl ShapedInputLine {
+    fn visual_row(&self, row: usize) -> usize {
+        self.decoration.as_ref().map_or(row, |d| d.visual_row)
+    }
+
+    fn height_rows(&self) -> usize {
+        if self.decoration.as_ref().is_some_and(|d| !d.images.is_empty()) { 1 + PICTURE_ROWS } else { 1 }
+    }
+
     fn indent(&self) -> f32 {
         self.decoration.as_ref().map_or(0., |d| d.indent)
     }
@@ -394,6 +415,18 @@ struct InputText {
 }
 
 impl InputText {
+    fn visual_rows(&self) -> usize {
+        self.lines.last().map_or(0, |line| line.visual_row(self.lines.len() - 1) + line.height_rows())
+    }
+
+    fn row_at(&self, position: f32) -> usize {
+        let row = position.floor().max(0.) as usize;
+        if self.visual_rows() == self.lines.len() {
+            return row;
+        }
+        self.lines.partition_point(|line| line.decoration.as_ref().is_some_and(|d| d.visual_row <= row)).saturating_sub(1)
+    }
+
     /// The char offset after row `row`, when the line goes on in the next row.
     fn wraps_at(&self, row: usize) -> Option<usize> {
         let entry = self.lines.get(row)?;
@@ -418,7 +451,7 @@ impl InputText {
 
     /// The char offset closest to a window point, and the `row_end` of a caret there.
     fn index_at(&self, x: f32, y: f32) -> (usize, Option<usize>) {
-        let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
+        let row = self.row_at((y - self.top) / self.line_height);
         let row = row.min(self.lines.len().saturating_sub(1));
         let Some(entry) = self.lines.get(row) else { return (0, None) };
         let byte = entry.line.closest_index_for_x(px(x - self.left + self.scroll - entry.indent()));
@@ -980,7 +1013,7 @@ impl Workbench {
         let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
         if id == InputId::Ozma(true)
             && command == "editor.action.clipboardPasteAction"
-            && self.ozma_paste_note(&pasted, clipboard.as_ref().and_then(|item| item.metadata()).map(String::as_str), cx)
+            && self.ozma_paste_note(&pasted, clipboard.as_ref(), cx)
         {
             let view = self.input_view_mut(id);
             view.caret_moved = cx.background_executor().now();
@@ -1188,7 +1221,7 @@ impl Workbench {
             (true, row) => row + 1,
             (false, row) => row - 1,
         };
-        Some(text.index_at(x, text.top + (target as f32 + 0.5) * text.line_height))
+        Some(text.index_at(x, text.top + (text.lines[target].visual_row(target) as f32 + 0.5) * text.line_height))
     }
 
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
@@ -1451,6 +1484,7 @@ impl Workbench {
                         if !cache_hit {
                             let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
                             let mut lines = Vec::new();
+                            let mut extra_rows = 0;
                             let mut content_width: f32 = 0.;
                             let (mut byte_start, mut char_start) = (0, 0);
                             // Each row, and whether its logical line ends with it.
@@ -1518,7 +1552,16 @@ impl Workbench {
                                         } else {
                                             Vec::new()
                                         };
+                                        let visual_row = lines.len() + extra_rows;
+                                        let images = if line_ends && !p.images.is_empty() {
+                                            extra_rows += PICTURE_ROWS;
+                                            p.images.clone()
+                                        } else {
+                                            Vec::new()
+                                        };
                                         Box::new(RowDecoration {
+                                            visual_row,
+                                            images,
                                             indent: p.indent,
                                             marker,
                                             quote: p.quote,
@@ -1590,13 +1633,13 @@ impl Workbench {
                         let pitch = f32::from(line_height);
                         if multiline {
                             let height = f32::from(bounds.size.height);
-                            max_scroll_y = (text.lines.len() as f32 * pitch + 4. - height).max(0.);
+                            max_scroll_y = (text.visual_rows() as f32 * pitch + 4. - height).max(0.);
                             scroll_y = text.scroll_y;
                             if !text.wheel_scrolled {
                                 // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
                                 let caret_line = &caret_entry.line;
                                 let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
-                                let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
+                                let caret_top = 2. + caret_entry.visual_row(caret_row) as f32 * pitch + (pitch - glyph_height) / 2.;
                                 scroll_y = scroll_y.max(caret_top + glyph_height - height).min(caret_top);
                             }
                             scroll_y = scroll_y.clamp(0., max_scroll_y);
@@ -1604,13 +1647,13 @@ impl Workbench {
                         let top = f32::from(content_top) - scroll_y;
                         let viewport_top = f32::from(bounds.origin.y);
                         let viewport_bottom = f32::from(bounds.bottom());
-                        let first_row = if pitch > 0. { ((viewport_top - top) / pitch).floor().max(0.) as usize } else { 0 };
+                        let first_row = if pitch > 0. { text.row_at((viewport_top - top) / pitch) } else { 0 };
                         for (row, entry) in text.lines.iter().enumerate().skip(first_row) {
-                            let row_top_f = top + row as f32 * pitch;
+                            let row_top_f = top + entry.visual_row(row) as f32 * pitch;
                             if row_top_f >= viewport_bottom {
                                 break;
                             }
-                            if row_top_f + pitch <= viewport_top {
+                            if row_top_f + pitch * entry.height_rows() as f32 <= viewport_top {
                                 continue;
                             }
                             let row_top = px(row_top_f);
@@ -1622,6 +1665,10 @@ impl Workbench {
                                 let edge = bounds.origin.x;
                                 let width = bounds.size.width;
                                 let quad = |x, y, w, h| gpui::Bounds::new(point(x, y), size(w, h));
+                                if !decoration.images.is_empty() {
+                                    let rect = quad(px(left), row_top + line_height, (bounds.right() - px(left)).max(px(0.)), line_height * PICTURE_ROWS as f32);
+                                    theme.pictures.paint(&decoration.images, rect, window, cx);
+                                }
                                 if decoration.shaded {
                                     window.paint_quad(fill(quad(edge, row_top, width, line_height), theme.surface));
                                 }
@@ -1648,7 +1695,7 @@ impl Workbench {
                             let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
                         if caret_on && selection.is_empty() {
-                            let caret_top = px(top + caret_row as f32 * pitch);
+                            let caret_top = px(top + caret_entry.visual_row(caret_row) as f32 * pitch);
                             let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
@@ -1718,7 +1765,7 @@ impl Workbench {
         let view = self.input_view(id);
         let text = view.text.borrow();
         let row = text.row_of(self.input_box(id).unwrap().selection.1, view.row_end).unwrap();
-        (text.lines.iter().map(|entry| entry.line.text.to_string()).collect(), row, point(px(text.left), px(text.top + (row as f32 + 0.5) * text.line_height)))
+        (text.lines.iter().map(|entry| entry.line.text.to_string()).collect(), row, point(px(text.left), px(text.top + (text.lines[row].visual_row(row) as f32 + 0.5) * text.line_height)))
     }
 }
 

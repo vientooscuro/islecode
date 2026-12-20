@@ -33,7 +33,7 @@ pub(super) fn apply(source: &Document, input: &InputBox, command: Structure) -> 
             (caret, caret)
         }
     };
-    (doc.markdown != source.markdown).then_some((doc, selection))
+    (doc.source_len != source.source_len || !doc.matches_source(source.markdown())).then_some((doc, selection))
 }
 
 fn newline(doc: &Document, row: usize) -> &'static str {
