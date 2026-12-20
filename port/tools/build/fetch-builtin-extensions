@@ -82,7 +82,7 @@ own_c_family() {
     rm -rf "${folder:?}/$name"
     exit 1
   fi
-  cp "$tools/c-family-owner.js" "$(dirname "$bundle")/"
+  cp "$tools/c-family-owner.js" "$tools/swift-restart.js" "$(dirname "$bundle")/"
 }
 
 # SweetPad finds the `sweetpad` CLI in one function, which the build server's setup and the debugger share

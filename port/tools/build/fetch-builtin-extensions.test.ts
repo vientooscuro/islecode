@@ -18,7 +18,7 @@ function checkout(extensions: object[], files: Record<string, string>) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		writeFileSync(join(tmp, path), content);
 	};
-	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
+	for (const path of ['port/tools/build/fetch-builtin-extensions', 'port/tools/build/c-family-owner.js', 'port/tools/build/swift-restart.js', 'port/tools/build/sweetpad-cli.js', 'port/tools/lib/vscode-src.sh']) {
 		mkdirSync(dirname(join(tmp, path)), { recursive: true });
 		cpSync(join(root, path), join(tmp, path));
 	}
@@ -128,7 +128,9 @@ test('swift-vscode and vscode-clangd take their vscode from the shared owner of 
 			const vscode = `require("./c-family-owner.js").vscodeFor("${side}")`;
 			expect(bundle).toBe(`var a=${vscode},b=m(${vscode});${patched}`);
 			new Bun.Transpiler({ loader: 'js' }).transformSync(bundle);
-			expect(readFileSync(join(known.out, name, dirname(file), 'c-family-owner.js'), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build/c-family-owner.js'), 'utf8'));
+			for (const helper of ['c-family-owner.js', 'swift-restart.js']) {
+				expect(readFileSync(join(known.out, name, dirname(file), helper), 'utf8')).toBe(readFileSync(join(root, 'port/tools/build', helper), 'utf8'));
+			}
 		}
 		known.remove();
 		const moved = checkout([extension], { 'package.json': '{"version":"1.0.0"}', [file]: rest ? 'var a=require("vscode");start()' : "var a=require('vscode')" });
