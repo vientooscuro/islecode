@@ -187,6 +187,31 @@ test.skipIf(!hasIbtool)('ibtool preserves editable collection backgrounds and em
 	await roundTrip('xib', xib.text, { [image]: { image: 'Backdrop' } });
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool preserves Color Well, graphics, map and picker properties', async () => {
+	const fixture = slotFixture('Main.storyboard');
+	const add = (tag: string) => fixture.add('Hvw-01-abc', tag);
+	const well = add('colorWell');
+	const metal = add('mtkView');
+	const gl = add('glkView');
+	const sprite = add('skView');
+	const scene = add('sceneKitView');
+	const map = add('mapView');
+	const picker = add('pickerView');
+	const blue = { kind: 'system', name: 'systemBlueColor' };
+	await roundTrip('storyboard', fixture.text, {
+		[well]: { title: 'Choose Ink', selectedColor: blue, supportsAlpha: false, contentHorizontalAlignment: 'leading', enabled: false },
+		[metal]: {
+			colorPixelFormat: 'BGRA8Unorm_sRGB', depthStencilPixelFormat: 'Depth32Float_Stencil8', sampleCount: '4', clearColor: blue,
+			clearDepth: 0.5, clearStencil: 7, preferredFramesPerSecond: 30, paused: true, autoResizeDrawable: false, enableSetNeedsDisplay: true,
+		},
+		[gl]: { drawableColorFormat: 'RGB565', drawableDepthFormat: '24', drawableStencilFormat: '8', drawableMultisample: '4X', enableSetNeedsDisplay: false },
+		[sprite]: { sceneName: 'Level1', preferredFramesPerSecond: 30, asynchronous: false, allowsTransparency: true, paused: true, ignoresSiblingOrder: true, shouldCullNonVisibleNodes: false },
+		[scene]: { sceneName: 'Demo.scn', jitteringEnabled: true, playing: true, allowsCameraControl: true, autoenablesDefaultLighting: true },
+		[map]: { showsUserTrackingButton: true, pitchButtonVisibility: 'adaptive', mapType: 'mutedStandard', showsCompass: false, showsScale: true },
+		[picker]: { accessibilityIdentifier: 'options', accessibilityLabel: 'Options', accessibilityHint: 'Pick a value', accessibilityElement: 'YES', traitAdjustable: true },
+	});
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {

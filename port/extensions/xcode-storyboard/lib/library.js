@@ -39,6 +39,7 @@ Object.assign(SIZES, {
 	stepper: [94, 32], datePicker: [260, 44], pickerView: [320, 216], searchBar: [320, 56],
 	tableView: [320, 220], collectionView: [320, 220], visualEffectView: [240, 128], containerView: [240, 180],
 	mapView: [260, 180], wkWebView: [280, 200], sceneKitView: [260, 180],
+	colorWell: [32, 32], mtkView: [260, 180], glkView: [260, 180], skView: [260, 180],
 	navigationBar: [320, 44], toolbar: [320, 44], tabBar: [320, 49],
 });
 
@@ -124,6 +125,12 @@ function extendedView(kind, id, frame, nextId, options) {
 			break;
 		case 'mapView':
 			attrs.push(['mapType', 'standard']);
+			break;
+		case 'colorWell':
+			attrs.push(['contentHorizontalAlignment', 'center'], ['contentVerticalAlignment', 'center']);
+			break;
+		case 'mtkView':
+			attrs.push(['colorPixelFormat', 'BGRA8Unorm'], ['depthStencilPixelFormat', 'Depth32Float']);
 			break;
 		case 'wkWebView':
 			kids.push({ name: 'wkWebViewConfiguration', attrs: [['key', 'configuration']], kids: [{ name: 'wkPreferences', attrs: [['key', 'preferences']] }] });

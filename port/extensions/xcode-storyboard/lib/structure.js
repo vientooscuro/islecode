@@ -87,6 +87,7 @@ function kindsFor(doc, id) {
 	const result = [];
 	if (contentOf(entry)) {
 		for (const kind of VIEW_KINDS) {
+			if (kind === 'colorWell' && doc.platform === 'tvos') continue;
 			if (kind === 'containerView' && (doc.kind !== 'storyboard' || !entry.scene || repeated(entry))) continue;
 			if (!doc.launchScreen || LAUNCH_KINDS.has(kind)) result.push(kind);
 		}

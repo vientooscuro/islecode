@@ -534,6 +534,9 @@ const CLASSES = {
 		int('selectedScopeButtonIndex', 'Selected Scope', { min: 0, def: 0 }),
 		f('scopeButtonTitles', 'Scopes (One per Line)', 'text', { list: 'scopeButtonTitles' }),
 	], { section: 'Text Input Traits', fields: TRAITS }),
+	colorWell: classInfo('Color Well', 'UIColorWell', [
+		str('title', 'Title'), color('selectedColor', 'Selected Color'), bool('supportsAlpha', 'Supports Alpha', { def: true }),
+	], ...CONTROL),
 	mapView: classInfo('Map View', 'MKMapView', [
 		choice('mapType', 'Map Type', E('standard', 'satellite', 'hybrid', 'satelliteFlyover', 'hybridFlyover', 'mutedStandard')),
 		bool('zoomEnabled', 'Zoom', { def: true }),
@@ -545,12 +548,36 @@ const CLASSES = {
 		bool('showsTraffic', 'Traffic'),
 		bool('showsBuildings', 'Buildings', { def: true }),
 		bool('showsUserLocation', 'User Location'),
+		bool('showsUserTrackingButton', 'User Tracking Button'),
+		choice('pitchButtonVisibility', 'Pitch Button', E('hidden', 'adaptive', 'visible'), { def: 'hidden' }),
 		bool('showsPointsOfInterest', 'Points of Interest', { def: true }),
 	]),
 	collectionReusableView: classInfo('Reusable View', 'UICollectionReusableView', [str('reuseIdentifier', 'Identifier')]),
 	refreshControl: classInfo('Refresh Control', 'UIRefreshControl', [str('title', 'Title')], ...CONTROL),
 	sceneKitView: classInfo('SceneKit View', 'SCNView', [
+		str('sceneName', 'Scene'), bool('jitteringEnabled', 'Jittering'),
 		bool('playing', 'Playing'), bool('allowsCameraControl', 'Allow Camera Control'), bool('autoenablesDefaultLighting', 'Automatic Lighting'),
+	]),
+	skView: classInfo('SpriteKit View', 'SKView', [
+		str('sceneName', 'Scene'), int('preferredFramesPerSecond', 'Frames per Second', { min: 1, def: 60 }),
+		bool('paused', 'Paused'), bool('asynchronous', 'Asynchronous', { def: true }), bool('allowsTransparency', 'Allows Transparency'),
+		bool('ignoresSiblingOrder', 'Ignore Sibling Order'), bool('shouldCullNonVisibleNodes', 'Cull Invisible Nodes', { def: true }),
+	]),
+	glkView: classInfo('GLKit View', 'GLKView', [
+		choice('drawableColorFormat', 'Color Format', E('RGBA8888', 'RGB565', 'SRGBA8888'), { def: 'RGBA8888' }),
+		choice('drawableDepthFormat', 'Depth Format', E('None', '16', '24'), { def: 'None' }),
+		choice('drawableStencilFormat', 'Stencil Format', E('None', '8'), { def: 'None' }),
+		choice('drawableMultisample', 'Multisampling', E('None', '4X'), { def: 'None' }),
+		bool('enableSetNeedsDisplay', 'Set Needs Display', { def: true }),
+	]),
+	mtkView: classInfo('MetalKit View', 'MTKView', [
+		choice('colorPixelFormat', 'Color Pixel Format', E('BGRA8Unorm', 'BGRA8Unorm_sRGB', 'BGRA10_XR', 'BGRA10_XR_sRGB', 'BGR10_XR', 'BGR10_XR_sRGB'), { def: 'BGRA8Unorm' }),
+		choice('depthStencilPixelFormat', 'Depth and Stencil', E('Invalid', 'Depth32Float', 'Stencil8', 'Depth32Float_Stencil8'), { def: 'Depth32Float' }),
+		choice('sampleCount', 'Sample Count', E('1', '2', '4', '8'), { def: '1' }),
+		color('clearColor', 'Clear Color'), num('clearDepth', 'Clear Depth', { min: 0, max: 1, def: 1 }),
+		int('clearStencil', 'Clear Stencil', { min: 0, max: 255, def: 0 }),
+		int('preferredFramesPerSecond', 'Frames per Second', { min: 1, def: 60 }), bool('paused', 'Paused'),
+		bool('enableSetNeedsDisplay', 'Set Needs Display'), bool('autoResizeDrawable', 'Resize Drawable', { def: true }),
 	]),
 	visualEffectView: classInfo('Visual Effect View', 'UIVisualEffectView', [
 		choice('blurStyle', 'Blur', BLUR_STYLES, { under: 'blurEffect', attr: 'style', def: 'regular' }),
