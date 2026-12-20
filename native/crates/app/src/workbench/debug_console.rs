@@ -21,6 +21,7 @@ use super::view_filter::ViewFilter;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
+mod edit;
 mod lldb;
 #[cfg(test)]
 mod lldb_tests;
@@ -280,7 +281,9 @@ impl Workbench {
 
     /// Entry points such as Selection to Debug Console and the variable menu bypass the input widget.
     pub(super) fn repl_writable(&self) -> bool {
-        self.repl_matches_focus() && (self.workspace_trust.is_trusted() || !self.debug.focused_session().is_some_and(lldb_adapter))
+        self.repl_matches_focus() && self.debug.focused_session().is_none_or(|session| {
+            !lldb_adapter(session) || (!session.terminated && self.workspace_trust.is_trusted())
+        })
     }
 
     fn shown_repl_elements(&self) -> Vec<&ReplElement> {

@@ -328,13 +328,19 @@ fn lldb_escape_blur_and_untrusted_workspaces_cancel_pending_members(cx: &mut Tes
 }
 
 #[gpui::test]
-fn lldb_a_fully_typed_command_runs_instead_of_reinserting_itself(cx: &mut TestAppContext) {
+fn lldb_a_fully_typed_command_runs_and_a_bare_print_opens_a_block(cx: &mut TestAppContext) {
     let (wb, host, cx) = lldb_console(cx, json!({}));
     for command in ["bt", "p", "po"] {
+        wb.update(cx, |wb, _| wb.debug_console.input = crate::input_box::InputBox::default());
         type_text(&wb, cx, command);
         assert!(labels(&wb, cx).iter().any(|label| label == command));
         cx.simulate_keystrokes("enter");
         let calls = requests(&host);
+        if command != "bt" {
+            assert!(calls.is_empty());
+            wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, format!("{command}\n")));
+            continue;
+        }
         assert_eq!(calls.len(), 1, "{command}");
         assert_eq!(calls[0]["command"], "evaluate");
         assert_eq!(calls[0]["arguments"]["expression"], command);
@@ -472,7 +478,7 @@ fn lldb_multiline_enter_submits_the_block_unless_a_suggestion_was_selected(cx: &
         ])).unwrap();
         assert_eq!(args, json!({ "text": block, "line": 2, "column": 11 }));
         if navigate {
-            assert_eq!(labels(&wb, cx), ["island", "islet", "let a = 1⏎po 🌊 + is + 1"]);
+            assert_eq!(labels(&wb, cx), ["island", "islet"]);
             cx.simulate_keystrokes("down enter");
             wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "let a = 1\npo 🌊 + islet + 1"));
             assert!(requests(&host).is_empty());
@@ -539,5 +545,25 @@ fn lldb_a_late_target_cannot_steal_a_click_from_another_member(cx: &mut TestAppC
     let second = cx.debug_bounds("repl-suggest-row-1").unwrap().center();
     cx.simulate_click(second, gpui::Modifiers::none());
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po obj.b01"));
+    assert!(requests(&host).is_empty());
+}
+
+#[gpui::test]
+fn lldb_block_completion_includes_draft_bindings_and_frame_locals_without_execution(cx: &mut TestAppContext) {
+    let (wb, host, cx) = lldb_console(cx, json!({}));
+    let draft = "po\nlet anchor = \"{\"\nvar angle = 0\nif true { let another = 2 }\n/* let antique = 4 */\nlet b = an";
+    wb.update(cx, |wb, _| {
+        pause(wb, json!([{"name":"answer","type":"Int"}]));
+        wb.debug_console.history.add(draft);
+        wb.debug_console.input.set_value(draft.into());
+    });
+    cx.simulate_keystrokes("ctrl-space");
+    let mut suggestions = labels(&wb, cx);
+    suggestions.sort();
+    assert_eq!(suggestions, ["anchor", "angle", "answer"]);
+    cx.simulate_keystrokes("escape");
+    wb.update(cx, |wb, _| wb.debug_console.input.set_value("po\nlet answer = 1\nanswer.".into()));
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(labels(&wb, cx).is_empty());
     assert!(requests(&host).is_empty());
 }

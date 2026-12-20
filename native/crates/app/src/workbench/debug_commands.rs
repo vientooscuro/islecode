@@ -555,6 +555,12 @@ impl Workbench {
             for key in ["textInputFocus", "inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {
                 context.insert(key.into(), json!(true));
             }
+            // These describe the focused console, not the selection or providers of the source file.
+            context.insert("editorHasSelection".into(), json!(!self.debug_console.input.selected_range().is_empty()));
+            for key in ["editorHasMultipleSelections", "editorColumnSelection", "inSnippetMode", "hasOtherSuggestions", "atEndOfWord", "editorHasCodeActionsProvider"] {
+                context.insert(key.into(), json!(false));
+            }
+            context.remove("supportedCodeAction");
             self.lldb_input_context(context);
             self.repl_suggest_context(context);
         }

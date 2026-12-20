@@ -28,7 +28,7 @@ impl Workbench {
             let variables = previous.filter(|old| old.request.same_frame(self, session)
                 && old.request.lldb.as_ref().is_some_and(|old| old.receiver == query.receiver))
                 .map(|old| old.variables).unwrap_or_default();
-            let mut local = query.commands();
+            let mut local = query.local_items();
             let (fields, next) = variables.items(self, query);
             local.extend(fields);
             local.extend(self.repl_history_items(&request));

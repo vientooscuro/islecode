@@ -433,7 +433,7 @@ impl Workbench {
                 self.log_keybinding(&format!("+ Invoking command {command}."));
                 // The REPL advertises textInputFocus. Its editor commands belong to the draft,
                 // even when a source editor behind it still has an active document.
-                if self.debug_console.input_focus.is_focused(window) && self.lldb_input_active() && self.lldb_edit_key(&command, window, cx) {
+                if self.debug_console.input_focus.is_focused(window) && self.repl_edit_key(&command, window, cx) {
                     return true;
                 }
                 self.keybindings.dispatching = Some(command.clone());

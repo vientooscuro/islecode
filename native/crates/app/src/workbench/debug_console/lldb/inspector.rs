@@ -123,7 +123,7 @@ impl Workbench {
 
     pub(in crate::workbench::debug_console) fn collapse_lldb_trees(&mut self) {
         let Some(shown) = self.shown_repl_session() else { return };
-        if !self.lldb_repl(&shown) {
+        if self.shown_lldb_session(&shown).is_none() {
             return;
         }
         let ids: Vec<_> = self.debug.repl.iter().filter(|element| self.repl_owner(repl_element_session(element)) == shown).map(ReplElement::id).collect();
@@ -317,12 +317,12 @@ impl Workbench {
 
     pub(super) fn focus_last_lldb_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.shown_repl_session() else { return };
-        if self.debug_console.find.open || !self.lldb_repl(&shown) {
+        if self.debug_console.find.open || self.shown_lldb_session(&shown).is_none() {
             return;
         }
         if let Some(index) = (0..self.debug.repl.len()).rev().find(|index| self.lldb_tree_visible(&shown, *index)) {
             self.focus_lldb_node(Key { id: self.debug.repl[index].id(), node: 0 }, window, cx);
-        } else {
+        } else if self.debug_console.input_view.at_outer_rows(self.debug_console.input.selection.1).0 {
             self.walk_repl_history(true, cx);
         }
     }

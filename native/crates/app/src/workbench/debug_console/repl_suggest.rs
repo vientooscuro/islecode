@@ -457,8 +457,15 @@ fn adapter_items(request: &Request, targets: &[Value]) -> Vec<ReplItem> {
 
 fn history_items(request: &Request, history: &[String]) -> Vec<ReplItem> {
     let mut items = Vec::new();
+    // A whole history entry would duplicate the suffix while editing the middle of a block.
+    if request.lldb.is_some() && request.caret() != request.text.chars().count() {
+        return items;
+    }
     let digits = history.len().to_string().len();
     for (index, entry) in history.iter().enumerate() {
+        if request.lldb.is_some() && entry == &request.text {
+            continue;
+        }
         let Some((insert_text, range)) = history_completion(&request.text, request.caret(), entry) else { continue };
         items.push(ReplItem {
             id: super::next_repl_id(),

@@ -300,3 +300,71 @@ fn lldb_editing_keys_keep_selection_and_deletion_in_the_console(cx: &mut TestApp
     wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.selected_text(), "🌊\""));
     assert!(adapter_traffic(&receiver).0.is_empty());
 }
+
+#[gpui::test]
+fn lldb_editing_keys_never_modify_the_source_behind_the_console(cx: &mut TestAppContext) {
+    let (wb, _receiver, cx) = lldb_workbench(cx);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.open_untitled(None, window, cx);
+        drop(wb.execute_command("type", vec![json!({"text":"ab"})], window, cx));
+        drop(wb.execute_command("cursorLeft", Vec::new(), window, cx));
+    });
+    start_input(&wb, cx);
+    type_text(&wb, cx, "po\nlet a = 1\nprint(a)");
+    cx.simulate_keystrokes("up");
+    let before = wb.read_with(cx, |wb, _| wb.debug_console.input.selection);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-l" } else { "ctrl-l" });
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.selected_text(), "let a = 1\n"));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-shift-k" } else { "ctrl-shift-k" });
+    wb.update_in(cx, |wb, window, cx| {
+        assert_eq!(wb.debug_console.input.value, "po\nprint(a)");
+        wb.input_text_command("undo", window, cx).unwrap();
+        assert_eq!(wb.debug_console.input.value, "po\nlet a = 1\nprint(a)");
+        assert_eq!(wb.debug_console.input.selection, (3, 13));
+        wb.debug_console.input.select(before.0, before.1);
+    });
+    #[cfg(target_os = "macos")]
+    {
+        cx.simulate_keystrokes("home right ctrl-t cmd-u");
+        wb.read_with(cx, |wb, _| assert!(wb.debug_console.input.value.contains("elt a = 1")));
+    }
+    wb.update(cx, |wb, _| wb.debug.sessions[0].terminated = true);
+    let draft = wb.read_with(cx, |wb, _| wb.debug_console.input.value.clone());
+    cx.simulate_keystrokes("backspace delete");
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.debug_console.input.value, draft);
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().lines, ["ab"]);
+        assert_eq!(editor.selections[0].head.column, 1);
+    });
+}
+
+#[gpui::test]
+fn lldb_alt_up_preserves_a_block_in_another_session_and_finds_merged_results(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    start_input(&wb, cx);
+    wb.update_in(cx, |wb, window, cx| wb.evaluate_in_repl("po point".into(), window, cx));
+    let request = adapter_traffic(&receiver).0.remove(0);
+    answer(&wb, cx, &request, json!({"result":"(Point) (x = 1, y = 2)","variablesReference":9}));
+    wb.update(cx, |wb, cx| {
+        let mut other = crate::debug::session::Session::new("b".into(), 8, json!({"type":"lldb-dap"}), json!({}), None, json!({}));
+        other.initialized = true;
+        wb.debug.sessions.push(other);
+        wb.debug.focus.session = Some("b".into());
+        wb.debug_console.input.set_value("po\nlet x = 1\nx".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-up");
+    wb.update(cx, |wb, cx| {
+        assert_eq!(wb.debug_console.input.value, "po\nlet x = 1\nx");
+        wb.debug.sessions[1].configuration["type"] = json!("node");
+        wb.debug.sessions[0].parent = Some("b".into());
+        wb.debug.sessions[0].options["repl"] = json!("mergeWithParent");
+        wb.debug.focus.session = Some("a".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("alt-up");
+    wb.update_in(cx, |wb, window, _| assert!(wb.debug_console.focus.is_focused(window)));
+}

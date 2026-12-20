@@ -13,6 +13,7 @@ pub(super) struct Query {
     pub prefix: String,
     /// Command words before this word, e.g. "frame " for "frame v".
     command: Option<String>,
+    bindings: Vec<String>,
     /// None for commands, empty for frame locals, otherwise the receiver's path from the frame.
     pub receiver: Option<Vec<String>>,
     pub space_after: bool,
@@ -24,13 +25,14 @@ impl Query {
     pub fn new(input: &InputBox, escape: &str) -> Self {
         let cursor = input.selected_range().start;
         let at = input.value.char_indices().nth(cursor).map_or(input.value.len(), |(at, _)| at);
-        let line = input.value[..at].rsplit('\n').next().unwrap_or_default().trim_start();
+        let (previous, line) = input.value[..at].rsplit_once('\n').map_or((None, &input.value[..at]), |(head, line)| (Some(head), line));
+        let line = line.trim_start();
         let line = line.strip_prefix(escape).unwrap_or(line).trim_start();
         let mut before = line.trim_end_matches(is_word_char);
         let mut words = before.split_whitespace();
         let first = words.next();
         let frame_variables = matches!(first, Some("frame" | "fr" | "f")) && matches!(words.next(), Some("var" | "variable"));
-        let expression = frame_variables || matches!(first, Some(
+        let expression = previous.is_some() || frame_variables || matches!(first, Some(
             "p" | "po" | "e" | "expr" | "expression" | "v" | "print" | "parray" | "poarray" | "dwim-print"
         ));
         if (!expression || frame_variables) && before.ends_with('-') {
@@ -38,7 +40,7 @@ impl Query {
         }
         let prefix = &line[before.len()..];
         let head = before.trim_end();
-        let options = frame_variables && before.ends_with(char::is_whitespace)
+        let options = previous.is_none() && frame_variables && before.ends_with(char::is_whitespace)
             && head.split_whitespace().count() == 2 && (prefix.is_empty() || prefix.starts_with('-'));
         let command = if options {
             Some("frame variable ".into())
@@ -55,10 +57,12 @@ impl Query {
         } else {
             None
         };
+        let bindings: Vec<_> = previous.into_iter().flat_map(super::super::lldb::block_names).map(str::to_owned).collect();
         let receiver = if options && prefix.starts_with('-') {
             None
         } else if before.ends_with('.') || before.ends_with("->") {
-            receiver_path(before)
+            // A variable in this draft can shadow an object in the paused frame.
+            receiver_path(before).filter(|path| path.first().is_none_or(|name| !bindings.contains(name)))
         } else if expression || before.is_empty() || command.is_none() {
             Some(Vec::new())
         } else {
@@ -70,14 +74,20 @@ impl Query {
             word: cursor - prefix.chars().count()..cursor,
             prefix: prefix.into(),
             command,
+            bindings,
             receiver,
             space_after: input.value[at..].starts_with(char::is_whitespace),
             accept_on_enter: !input.value.contains('\n') && !matches!(draft.trim_end(), "p" | "po" | "expr" | "expression"),
         }
     }
 
-    pub fn commands(&self) -> Vec<ReplItem> {
-        let Some(head) = &self.command else { return Vec::new() };
+    pub fn local_items(&self) -> Vec<ReplItem> {
+        let Some(head) = &self.command else {
+            if self.receiver.as_ref().is_none_or(|path| !path.is_empty()) {
+                return Vec::new();
+            }
+            return self.bindings.iter().rev().map(|name| ReplItem::new(name, "variable", self.word.clone(), Some("Local to Block"))).collect();
+        };
         INSERTIONS.iter().enumerate().filter_map(|(order, (command, description))| {
             let text = command.strip_prefix(head)?;
             let label = text.trim_end();

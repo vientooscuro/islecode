@@ -9,8 +9,7 @@ use super::super::lldb_adapter;
 use crate::commands::Outcome;
 use crate::contextkey::{Expr, KeyContext};
 use crate::debug::session::Session;
-use crate::input_box::Motion;
-use crate::keybindings::{Item, parse_keybinding};
+use crate::keybindings::{Item, parse_keybinding, primary_keys};
 
 const NEW_LINE: &str = "islecode.lldb.insertLineBreak";
 const FOCUS_RESULT: &str = "islecode.lldb.focusResult";
@@ -19,8 +18,10 @@ const LINE: f32 = 19.;
 pub(in crate::workbench) fn lldb_input_keys() -> Vec<Item> {
     [
         ("shift+enter", NEW_LINE, "isleLLDBInputFocus"),
+        // The Islands Push shortcut shares the editor's Delete Line chord.
+        ("secondary-shift-k", "editor.action.deleteLines", "isleLLDBInputFocus"),
         ("alt+up", FOCUS_RESULT, "isleLLDBInputFocus && isleLLDBHasResults && !suggestWidgetVisible"),
-    ].into_iter().map(|(keys, command, when)| Item::new(parse_keybinding(keys), command, None, Expr::deserialize(when), true)).collect()
+    ].into_iter().map(|(keys, command, when)| Item::new(parse_keybinding(&primary_keys(keys)), command, None, Expr::deserialize(when), true)).collect()
 }
 
 fn block_command(session: &Session, head: &str) -> bool {
@@ -60,61 +61,6 @@ impl Workbench {
             }
             Outcome::done()
         });
-    }
-
-    pub(in crate::workbench) fn lldb_edit_key(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let id = InputId::DebugConsole;
-        let action = command.strip_suffix("Select").unwrap_or(command);
-        let extend = action != command;
-        let motion = match action {
-            "cursorUp" | "cursorDown" => {
-                if let Some((target, _)) = self.input_vertical_target(id, action == "cursorDown") {
-                    self.edit_input_box(id, window, cx, |input| {
-                        input.select(if extend { input.selection.0 } else { target }, target);
-                    });
-                }
-                return true;
-            }
-            "cursorLeft" | "deleteLeft" => Motion::Left,
-            "cursorRight" | "deleteRight" => Motion::Right,
-            "cursorWordLeft" | "cursorWordPartLeft" | "cursorWordAccessibilityLeft" | "deleteWordLeft" | "deleteWordPartLeft" => Motion::WordLeft,
-            "cursorWordEndRight" | "cursorWordRight" | "cursorWordPartRight" | "cursorWordAccessibilityRight" | "deleteWordRight" | "deleteWordPartRight" => Motion::WordRight,
-            "cursorHome" | "cursorLineStart" | "deleteAllLeft" => Motion::Home,
-            "cursorEnd" | "cursorLineEnd" | "deleteAllRight" => Motion::End,
-            "cursorPageUp" | "cursorTop" => Motion::ValueStart,
-            "cursorPageDown" | "cursorBottom" => Motion::ValueEnd,
-            "lineBreakInsert" => {
-                self.edit_input_box(id, window, cx, |input| input.insert_separate(None, "\n"));
-                return true;
-            }
-            "expandLineSelection" | "editor.action.deleteLines" => {
-                self.edit_input_box(id, window, cx, |input| {
-                    let range = input.selected_range();
-                    input.select(range.start, range.start);
-                    input.move_caret(Motion::Home, false);
-                    input.select(input.selection.0, range.end);
-                    input.move_caret(Motion::End, true);
-                    if input.selection.1 < input.len() {
-                        input.move_caret(Motion::Right, true);
-                    } else if action == "editor.action.deleteLines" {
-                        input.select(input.selection.0.saturating_sub(1), input.selection.1);
-                    }
-                    if action == "editor.action.deleteLines" {
-                        input.insert_separate(None, "");
-                    }
-                });
-                return true;
-            }
-            _ => return false,
-        };
-        self.edit_input_box(id, window, cx, |input| {
-            if action.starts_with("delete") {
-                input.delete(motion);
-            } else {
-                input.move_caret(motion, extend);
-            }
-        });
-        true
     }
 
     pub(in crate::workbench::debug_console) fn start_lldb_block(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

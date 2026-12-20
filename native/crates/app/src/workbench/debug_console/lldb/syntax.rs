@@ -103,14 +103,16 @@ pub(super) fn tokens(text: &str, source: Source) -> Tokens {
     let text = &text[..text.floor_char_boundary(MAX_BYTES)];
     let mut tokens = Vec::new();
     let mut start = 0;
+    let mut comments = 0usize;
+    let mut string = false;
     for line in text.split('\n') {
         let mut pos = line.len() - line.trim_start().len();
-        let prompt = line[pos..].starts_with("(lldb)");
+        let prompt = comments == 0 && !string && line[pos..].starts_with("(lldb)");
         if prompt {
             tokens.push((start + pos..start + pos + 6, Kind::Command));
             pos += 6;
         }
-        let mut first = prompt || source == Source::Input;
+        let mut first = prompt || (source == Source::Input && start == 0);
         let mut flags = false;
         let mut sub = false;
         while pos < line.len() && tokens.len() < MAX_TOKENS {
@@ -122,6 +124,33 @@ pub(super) fn tokens(text: &str, source: Source) -> Tokens {
             }
             let word_start = pos;
             let mut kind = None;
+            if source == Source::Input && (comments > 0 || !string && tail.starts_with("/*")) {
+                let block = line.as_bytes();
+                while pos < line.len() {
+                    if block[pos..].starts_with(b"/*") {
+                        comments += 1;
+                        pos += 2;
+                    } else if block[pos..].starts_with(b"*/") {
+                        comments -= 1;
+                        pos += 2;
+                        if comments == 0 { break; }
+                    } else {
+                        pos += 1;
+                    }
+                }
+                tokens.push((start + word_start..start + pos, Kind::Comment));
+                continue;
+            }
+            if source == Source::Input && (string || tail.starts_with("\"\"\"")) {
+                if !string {
+                    pos += 3;
+                }
+                let end = line[pos..].find("\"\"\"");
+                string = end.is_none();
+                pos = end.map_or(line.len(), |len| pos + len + 3);
+                tokens.push((start + word_start..start + pos, Kind::String));
+                continue;
+            }
             if first && byte == b'`' {
                 pos += 1;
                 continue;
@@ -168,7 +197,7 @@ pub(super) fn tokens(text: &str, source: Source) -> Tokens {
                     kind = Some(Kind::Error);
                 } else if word == "warning" && tail[len..].starts_with(':') {
                     kind = Some(Kind::Warning);
-                } else if matches!(word, "true" | "false" | "nil" | "null" | "nullptr" | "YES" | "NO" | "NULL" | "as" | "is" | "let" | "var" | "try" | "await" | "return" | "const" | "struct" | "class" | "enum" | "some" | "any") {
+                } else if matches!(word, "true" | "false" | "nil" | "null" | "nullptr" | "YES" | "NO" | "NULL" | "as" | "is" | "let" | "var" | "try" | "await" | "return" | "const" | "struct" | "class" | "enum" | "some" | "any" | "if" | "else" | "for" | "in" | "while" | "switch" | "case" | "guard" | "func" | "throw" | "catch" | "do" | "defer" | "async") {
                     kind = Some(Kind::Keyword);
                 } else if source != Source::Output || prompt {
                     kind = if word.chars().next().is_some_and(char::is_uppercase) || matches!(word, "int" | "long" | "short" | "float" | "double" | "unsigned" | "char" | "bool" | "void" | "id") {
@@ -194,6 +223,43 @@ pub(super) fn tokens(text: &str, source: Source) -> Tokens {
     tokens
 }
 
+/// The adapter cannot see the user's unexecuted declarations. Offer simple Swift bindings
+/// from complete lines without evaluating code, skipping comments, strings and closed scopes.
+pub(in crate::workbench::debug_console) fn block_names(previous: &str) -> Vec<&str> {
+    if previous.len() > MAX_BYTES {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    let mut scopes = Vec::new();
+    let mut at = 0;
+    let mut tokens = tokens(previous, Source::Input);
+    if tokens.len() == MAX_TOKENS {
+        return names;
+    }
+    tokens.push((previous.len()..previous.len(), Kind::Comment));
+    for (span, kind) in tokens {
+        for byte in previous.as_bytes()[at..span.start].iter() {
+            match byte {
+                b'{' => scopes.push(names.len()),
+                b'}' => names.truncate(scopes.pop().unwrap_or(0)),
+                _ => {}
+            }
+        }
+        at = span.end;
+        if kind != Kind::Keyword || !matches!(&previous[span], "let" | "var") {
+            continue;
+        }
+        let tail = previous[at..].split('\n').next().unwrap_or_default();
+        let word = tail.trim_start();
+        if tail.len() > word.len() && word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+            let name = &word[..identifier_end(word)];
+            if name != "_" {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
 
 #[cfg(test)]
 mod tests {

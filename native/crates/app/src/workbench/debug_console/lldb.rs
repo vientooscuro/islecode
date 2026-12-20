@@ -21,6 +21,7 @@ mod tree_view;
 
 pub(in crate::workbench) use input::lldb_input_keys;
 pub(super) use inspector::Row;
+pub(super) use syntax::block_names;
 pub(super) use tree::Trees;
 
 pub(in crate::workbench) const TOOLBAR: &str = "lldb-toolbar";
@@ -129,13 +130,14 @@ impl View<'_> {
 }
 
 impl Workbench {
+    fn shown_lldb_session(&self, shown: &str) -> Option<&Session> {
+        self.debug.focused_session().filter(|session| self.repl_owner(&session.id) == shown)
+            .or_else(|| self.debug.sessions.iter().chain(&self.debug.inactive_sessions).find(|session| session.id == shown))
+            .filter(|session| self.lldb_session(session))
+    }
+
     pub(super) fn lldb_view(&self, shown: Option<&str>) -> Option<View<'_>> {
-        let shown = shown?;
-        let session = self.debug.focused_session().filter(|session| self.repl_owner(&session.id) == shown)
-            .or_else(|| self.debug.sessions.iter().chain(&self.debug.inactive_sessions).find(|session| session.id == shown))?;
-        if !self.lldb_session(session) {
-            return None;
-        }
+        let session = self.shown_lldb_session(shown?)?;
 
         let handle = self.scrollable_handle("repl-tree");
         let following = handle.max_offset().y + handle.offset().y <= px(1.);
