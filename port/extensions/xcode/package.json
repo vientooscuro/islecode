@@ -874,6 +874,14 @@
 			}
 		],
 		"views": {
+			"debug": [
+				{
+					"id": "rscode.xcode.process",
+					"name": "Process",
+					"type": "webview",
+					"when": "rscode.xcode.active && rscode.xcode.simulatorDebug"
+				}
+			],
 			"explorer": [
 				{
 					"id": "rscode.xcode.project",

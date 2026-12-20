@@ -50,9 +50,14 @@ function simulatorSessions(env) {
 				if (app) {
 					clearTimeout(app.timeout);
 					app.sessionId = session.id;
+					if (app.inspectable && vscode.window.registerWebviewViewProvider) {
+						env.metrics ??= require('./lib/metrics-controller').register(env);
+						env.metrics.started(session);
+					}
 				}
 			}),
 			vscode.debug.onDidTerminateDebugSession(session => {
+				env.metrics?.ended(session.id);
 				for (const app of sessions) {
 					if (app.sessionId === session.id) {
 						sessions.delete(app);
@@ -60,6 +65,7 @@ function simulatorSessions(env) {
 				}
 			}),
 			{ dispose: () => {
+				env.metrics?.dispose();
 				for (const app of sessions) {
 					clearTimeout(app.timeout);
 				}
