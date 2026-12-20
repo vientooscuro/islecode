@@ -95,6 +95,18 @@ test('a cancelled picker releases the session and allows a new attempt', async (
 	expect(panel.selected).toBe('one');
 });
 
+test('a package file in another product does not reuse a preview with the same file name', async () => {
+	await panel.show({ document });
+	expect(panel.session.previewFile).toBe(document.uri.fsPath);
+	panel.session.selection = { includesFile: (file: string) => file === document.uri.fsPath };
+	const other = { ...document, uri: vscode.Uri.file('/w/Other/Card.swift') };
+	editor({ document: other });
+	expect(panel.selected).toBeUndefined();
+	await panel.show({ document: other });
+	expect(start).toHaveBeenCalledTimes(2);
+	expect(panel.session.previewFile).toBe(other.uri.fsPath);
+});
+
 test('a save while choosing a simulator does not reopen a cancelled picker', async () => {
 	const started = Promise.withResolvers<void>();
 	const cancel = Promise.withResolvers<void>();
