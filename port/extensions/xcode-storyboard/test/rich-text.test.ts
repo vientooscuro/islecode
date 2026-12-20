@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { drawOf } from '../lib/draw.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { setField, textRuns, textValue } from '../lib/props.js';
@@ -91,6 +92,7 @@ test('a styled label transfers its font, color, alignment and line break in both
 	expect(value(styled, 'textRun0Alignment')).toBe('right');
 	expect(value(styled, 'textRun0LineBreakMode')).toBe('truncatingHead');
 	expect(textRuns(entry(styled).el, styled)).toEqual([{ text: 'One & Two', font: semibold, color: red, alignment: 'right' }]);
+	expect(drawOf(entry(styled)).align).toBe('right');
 	expect(styled).not.toContain('fontDescription');
 	expect(styled).not.toContain('key="textColor"');
 	expect(edit(styled, 'textFormat', 'attributed')).toBe(styled);

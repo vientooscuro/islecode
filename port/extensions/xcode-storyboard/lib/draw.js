@@ -107,7 +107,7 @@ function drawOf(entry) {
 			set('runs', textRuns(el, entry.source));
 			set('font', fontOf(el));
 			set('color', (yes(el, 'highlighted') ? keep(color(el, 'highlightedColor')) : undefined) ?? keep(color(el, 'textColor')));
-			set('align', attr(el, 'textAlignment'));
+			set('align', d.runs?.[0]?.alignment ?? attr(el, 'textAlignment'));
 			set('lines', num(el, 'numberOfLines'));
 			if (entry.tag === 'textField') {
 				set('placeholder', textValue(el, entry.source, 'placeholder'));

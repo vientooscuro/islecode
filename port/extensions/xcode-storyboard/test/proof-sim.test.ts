@@ -119,7 +119,8 @@ test.skipIf(!enabled)('Update Frames: the frames in the document equal those of 
 test.skipIf(!enabled)('UIKit uses the edited freeform bounds and rich text without stretching ordinary scenes or nibs', async () => {
 	const controller = 'Hom-e1-vc1', label = 'Ttl-lb-001';
 	const sized = field(field(field(main, controller, 'simulatedSizeMode', 'freeform'), controller, 'freeformSizeWidth', 334), controller, 'freeformSizeHeight', 510);
-	const text = field(field(sized, label, 'textFormat', 'attributed'), label, 'textRun0Text', 'Check & Compare');
+	const typography = field(sized, label, 'font', { kind: 'system', size: 22 });
+	const text = field(field(typography, label, 'textFormat', 'attributed'), label, 'textRun0Text', 'Check & Compare');
 	const batch = await renderBatch({ docs: [
 		{ key: 'custom', text, fileName: 'Freeform.storyboard' },
 		{ key: 'device', text: main, fileName: 'Main.storyboard' },
