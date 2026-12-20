@@ -325,13 +325,13 @@ impl Workbench {
 
     pub(super) fn check_out_git_reference(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(to) = self.git.refs.get(&name).map(|reference| reference.id) else { return };
-        self.leave_git_head("Checkout", to, window, cx, move |workbench, leaving, window, cx| {
+        self.leave_git_head("Checkout", to, None, window, cx, move |workbench, leaving, window, cx| {
             workbench.run_git(window, cx, "Checkout", move |repository| repository.check_out(&name, &leaving), |workbench, name, _, _| workbench.inform_git(format!("Checked out {name}.")));
         });
     }
 
     /// Runs `run` at once, or with a detached HEAD whose commits nothing else has, after the user agrees to leave them.
-    fn leave_git_head(&mut self, label: &'static str, to: Oid, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, Vec<Oid>, &mut Window, &mut Context<Workbench>) + 'static) {
+    fn leave_git_head(&mut self, label: &'static str, to: Oid, proposed: Option<String>, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workbench, Vec<Oid>, &mut Window, &mut Context<Workbench>) + 'static) {
         if self.git.refs.branch.is_some() {
             return run(self, Vec::new(), window, cx);
         }
@@ -341,15 +341,19 @@ impl Workbench {
             let detail = format!("No branch or tag has {} of the detached HEAD:\n{}\n\nOnce HEAD moves away they are hard to find again, and git removes them in time.", counted(commits.len()), named(&commits));
             let dialog = cancel_by_default("Leave these commits behind?".to_owned(), detail, &["New Branch...", "Leave Them"]);
             workbench.ask_git_dialog(dialog, window, cx, move |workbench, answer, window, cx| match answer.button {
-                1 => workbench.new_git_branch(head, "HEAD", window, cx),
+                1 => workbench.ask_new_git_branch(head, "HEAD", proposed.as_deref().unwrap_or_default(), window, cx),
                 _ => run(workbench, leaving, window, cx),
             });
         });
     }
 
     pub(super) fn new_git_branch(&mut self, start: Oid, from: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_git(&format!("Name of the new branch from {from}"), "", window, cx, move |workbench, name, window, cx| {
-            workbench.leave_git_head("New Branch", start, window, cx, move |workbench, leaving, window, cx| {
+        self.ask_new_git_branch(start, from, "", window, cx);
+    }
+
+    fn ask_new_git_branch(&mut self, start: Oid, from: &str, proposed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_git(&format!("Name of the new branch from {from}"), proposed, window, cx, move |workbench, name, window, cx| {
+            workbench.leave_git_head("New Branch", start, Some(name.clone()), window, cx, move |workbench, leaving, window, cx| {
                 workbench.run_git(window, cx, "New Branch", move |repository| repository.create_branch(&name, start, true, &leaving), |_, (), _, _| {});
             });
         });
@@ -516,7 +520,7 @@ impl Workbench {
     }
 
     fn check_out_git_commit(&mut self, id: Oid, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_git_head("Checkout Revision", id, window, cx, move |workbench, leaving, window, cx| {
+        self.leave_git_head("Checkout Revision", id, None, window, cx, move |workbench, leaving, window, cx| {
             workbench.run_git(window, cx, "Checkout Revision", move |repository| repository.check_out_commit(id, &leaving), move |workbench, (), _, _| {
                 workbench.inform_git(format!("Checked out {}. No branch is checked out now.", id.short()));
             });

@@ -524,6 +524,31 @@ fn leaving_a_detached_head_asks_about_its_commits(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn keeping_a_detached_head_preserves_the_proposed_branch_name(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let test = repository("keep branch name");
+    let base = test.head();
+    test.git(&["checkout", "-q", "--detach"]);
+    let own = test.commit("own", "x", "only here");
+    let (workbench, cx) = window(&test, cx);
+    run(&workbench, TOGGLE, cx);
+    act(&workbench, cx, |workbench, window, cx| workbench.new_git_branch(base, "main", window, cx));
+    cx.simulate_input("topic/keep");
+    run(&workbench, "quickInput.accept", cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.dialog_texts().is_some()));
+    act(&workbench, cx, |workbench, _, cx| workbench.close_custom_dialog(1, cx));
+    let (prompt, name) = workbench.update(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current_mut().expect("confirm the new base");
+        (input.prompt.clone(), input.input_box.value.clone())
+    });
+    assert!(prompt.unwrap().contains("HEAD"));
+    assert_eq!(name, "topic/keep");
+    run(&workbench, "quickInput.accept", cx);
+    assert_eq!((test.git(&["symbolic-ref", "--short", "HEAD"]).as_str(), test.head()), ("topic/keep", own));
+    assert_eq!(test.git(&["rev-parse", "main"]), base.to_string());
+}
+
+#[gpui::test]
 fn a_refused_message_comes_back_to_its_form(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let test = repository("typed");
