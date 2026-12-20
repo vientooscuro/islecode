@@ -60,7 +60,8 @@ function nameOf(entry) {
 		const input = attr(el, 'input');
 		return input ? `${title} · ${prefix}${input === ' ' ? 'Space' : input.toUpperCase()}` : title;
 	}
-	const text = contentText(el, entry.source);
+	const representative = entry.tag === 'barButtonItemGroup' && entry.children.find(child => attr(child.el, 'key') === 'representativeItem');
+	const text = contentText(representative ? representative.el : el, entry.source);
 	return text ? `${base} - ${text.length > 40 ? `${text.slice(0, 40)}…` : text}` : base;
 }
 

@@ -30,6 +30,13 @@ function readableIdentifier(el) {
 
 function collection(doc, owner) {
 	const { tag } = owner;
+	if (tag === 'navigationItem' && doc.platform === 'ios') {
+		return { id: 'centerGroupCount', label: 'Center Groups', name: 'centerItemGroups', kind: 'barButtonItemGroup' };
+	}
+	if (tag === 'barButtonItemGroup' && doc.platform === 'ios' && owner.parent?.tag === 'navigationItem' &&
+		itemGroup(doc, owner.parent)?.node === owner.el.parent) {
+		return { id: 'itemCount', label: 'Buttons', name: 'barButtonItems', kind: 'barButtonItem' };
+	}
 	if (BARS.has(tag)) {
 		// Controller-owned bars get their items from the child controllers.
 		if (owner.parent?.kind === 'controller' || (tag === 'toolbar' && doc.platform === 'tvos')) return;
@@ -100,7 +107,12 @@ function appendItems(doc, owner, group, count) {
 	for (let i = group.count; i < count; i++) {
 		const id = nextId();
 		firstId ??= id;
-		if (kind === 'tableViewSection') {
+		if (kind === 'barButtonItemGroup') {
+			items.push({ name: kind, attrs: [['id', id]], kids: [
+				{ name: 'barButtonItem', attrs: [['key', 'representativeItem'], ['title', 'Group ' + (i + 1)], ['id', nextId()]] },
+				{ name: 'barButtonItems', kids: [titleItem('barButtonItem', 'Item 1', nextId())] },
+			] });
+		} else if (kind === 'tableViewSection') {
 			items.push({ name: kind, attrs: [['id', id]] });
 		} else if (kind === 'tableViewCell' || kind === 'collectionViewCell') {
 			items.push(cellSpec(kind, id, nextId, nextIdentifier?.(), width));

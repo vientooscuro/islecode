@@ -109,3 +109,51 @@ test('ambiguous button lists cannot hijack a keyed item or overwrite metadata', 
 	expect(text).toContain('<!-- keep -->');
 	expect(field(text, 'leftBarButtonCount')!.value).toBe(2);
 });
+
+test('center groups edit a representative independently from ordered button actions', () => {
+	let doc = openDocument(story);
+	expect(kindsFor(doc, nav)).toContain('barButtonItemGroup');
+	const created = addObject(doc, nav, 'barButtonItemGroup');
+	const group = created.id;
+	let text = applyEdits(story, created.edits);
+	expect(field(text, 'centerGroupCount')?.value).toBe(1);
+	expect(field(text, 'itemCount', group)?.value).toBe(1);
+	text = edit(text, 'itemCount', 2, group);
+	text = edit(text, 'collapsedTitle', 'Format', group);
+	text = edit(text, 'customizationDisposition', 'movable', group);
+	text = edit(text, 'shouldAlsoShowInOverflow', true, group);
+	text = edit(text, 'customizationIdentifier', 'format-tools', group);
+	doc = openDocument(text);
+	const [representative, first, second] = doc.objects.get(group).children;
+	expect(attr(representative.el, 'key')).toBe('representativeItem');
+	expect(attr(representative.el, 'title')).toBe('Format');
+	text = edit(text, 'title', 'Style', representative.id);
+	expect(field(text, 'collapsedTitle', group)?.value).toBe('Style');
+	text = edit(text, 'title', 'Bold', first.id);
+	text = edit(text, 'title', 'Italic', second.id);
+	text = applyEdits(text, reorder(openDocument(text), second.id, 'back'));
+	expect(text.indexOf(second.id)).toBeLessThan(text.indexOf(first.id));
+	text = edit(text, 'centerGroupCount', 2);
+	doc = openDocument(text);
+	const other = doc.objects.get(nav).children.find(item => item.tag === 'barButtonItemGroup' && item.id !== group);
+	expect(doc.duplicates).toBeUndefined();
+	expect(() => edit(text, 'customizationIdentifier', 'format-tools', other.id)).toThrow(/identifier/i);
+	expect(() => edit(text, 'customizationDisposition', 'random', group)).toThrow();
+	text = applyEdits(text, reorder(doc, other.id, 'back'));
+	expect(text.indexOf(other.id)).toBeLessThan(text.indexOf(group));
+	text = applyEdits(text, deleteObject(openDocument(text), group));
+	expect(text).not.toContain(first.id);
+	expect(field(text, 'centerGroupCount')?.value).toBe(1);
+	text = applyEdits(text, deleteObject(openDocument(text), other.id));
+	expect(text).not.toContain('centerItemGroups');
+});
+
+test('ambiguous center collections and representative references stay untouched', () => {
+	const aliased = wrap('<centerItemGroups ref="remote"/>');
+	expect(field(aliased, 'centerGroupCount')).toBeUndefined();
+	expect(kindsFor(openDocument(aliased), nav)).not.toContain('barButtonItemGroup');
+	const text = wrap('<centerItemGroups><barButtonItemGroup id="Grp-01-foo"><barButtonItem key="representativeItem" ref="other"/></barButtonItemGroup></centerItemGroups>');
+	expect(field(text, 'collapsedTitle', 'Grp-01-foo')).toBeUndefined();
+	expect(() => edit(text, 'collapsedTitle', 'Oops', 'Grp-01-foo')).toThrow();
+	expect(kindsFor(openDocument(story.replace('iOS.CocoaTouch', 'AppleTV')), nav)).not.toContain('barButtonItemGroup');
+});

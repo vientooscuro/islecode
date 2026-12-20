@@ -250,3 +250,24 @@ test.skipIf(!hasIbtool)('ibtool preserves specialized views and their edited pro
 		expect(values(written, id)).toMatchObject(changes);
 	}
 }, 30000);
+
+test('legacy web view playback and pagination are distinct from WebKit configuration', () => {
+	let text = '<document targetRuntime="iOS.CocoaTouch"><objects><webView id="legacy"/><wkWebView id="modern"/></objects></document>';
+	const fields = (id: string) => inspect(openDocument(text), id)!.sections.flatMap(s => s.fields);
+	const change = (key: string, value: unknown) => {
+		const model = openDocument(text);
+		text = applyEdits(text, setField(model, model.objects.get('legacy'), key, value));
+	};
+	expect(fields('legacy').find(f => f.id === 'allowsInlineMediaPlayback')?.value).toBe(true);
+	expect(fields('modern').find(f => f.id === 'paginationMode')).toBeUndefined();
+	for (const [key, value] of Object.entries({ allowsInlineMediaPlayback: false, mediaPlaybackAllowsAirPlay: false,
+		paginationMode: 'leftToRight', paginationBreakingMode: 'column', pageLength: 304.5, gapBetweenPages: 14 })) {
+		change(key, value);
+		expect(fields('legacy').find(f => f.id === key)?.value).toBe(value);
+	}
+	expect(() => change('pageLength', -1)).toThrow();
+	expect(() => change('paginationMode', 'unknown')).toThrow();
+	change('paginationMode', 'unpaginated');
+	expect(text).not.toContain('paginationMode=');
+	expect(text).toContain('pageLength="304.5"');
+});

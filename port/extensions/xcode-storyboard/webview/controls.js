@@ -76,7 +76,8 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 
 	function navigation(div, item, tint, d = {}) {
 		if (!item) return;
-		const buttons = (item.children ?? []).filter(button => button.tag === 'barButtonItem');
+		const groups = (item.children ?? []).filter(child => child.tag === 'barButtonItemGroup');
+		const buttons = (item.children ?? []).filter(button => button.tag === 'barButtonItem' && button.draw?.placement !== 'backBarButtonItem');
 		const left = buttons.filter(b => b.draw?.placement?.startsWith('left'));
 		const right = buttons.filter(b => !left.includes(b));
 		const side = group => h('div', { class: 'cv-actions' }, group.map(button => barItem(button, tint, false, false, d.compact)));
@@ -88,7 +89,16 @@ globalThis.StoryboardControls = function ({ h, svg, asset, colorOf, label, accen
 				textShadow: style?.shadow ? `${style.x ?? 0}px ${style.y ?? 0}px ${colorOf(style.shadow)}` : '',
 			} });
 		if (d.prompted) div.append(h('span', { class: 'cv-nav-prompt', text: item.draw?.prompt ?? '' }));
-		const center = embeddedView(item, 'titleView') ?? (d.showLarge ? h('span', {}) : title(d.titleStyle, false));
+		const grouped = groups.length ? h('div', { class: 'cv-center' }, groups.map(group => {
+			const items = group.children.filter(child => child.tag === 'barButtonItem');
+			const representative = items.find(button => button.draw?.placement === 'representativeItem');
+			const members = items.filter(button => button !== representative);
+			const draw = button => barItem(button, tint, false, false, d.compact);
+			return h('span', { class: 'cv-v cv-item cv-group', 'data-managed': 'true', 'data-id': group.id },
+				representative && h('span', { class: 'cv-collapsed' }, draw(representative)),
+				members.length > 0 && h('span', { class: 'cv-members' }, members.map(draw)));
+		})) : undefined;
+		const center = embeddedView(item, 'titleView') ?? grouped ?? (d.showLarge ? h('span', {}) : title(d.titleStyle, false));
 		div.append(side(left), center, side(right));
 		if (d.showLarge) div.append(title(d.largeStyle, true));
 	}

@@ -334,6 +334,10 @@ test.skipIf(!existsSync(chrome))('Design reserves simulated bars, renders groupe
 		let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 		text = text.replace('title="Home" id="Nvi-01-wxy"/>', `title="Home" prompt="Summary" id="Nvi-01-wxy">
 			<leftBarButtonItems><barButtonItem title="Back" id="Lft-01-btn"/><barButtonItem title="Edit" id="Lft-02-btn"/></leftBarButtonItems>
+			<centerItemGroups><barButtonItemGroup id="Grp-01-bar">
+				<barButtonItem key="representativeItem" id="Rep-01-bar" title="Format"/>
+				<barButtonItems><barButtonItem title="Bold" id="Bld-01-bar"/><barButtonItem title="Italic" id="Ita-01-bar"/></barButtonItems>
+			</barButtonItemGroup></centerItemGroups>
 			<barButtonItem key="rightBarButtonItem" title="Done" id="Rgt-01-btn"/>
 		</navigationItem>
 		<toolbarItems><barButtonItem title="Save" id="Sav-00-btn"/></toolbarItems>
@@ -348,14 +352,18 @@ window.addEventListener('load', () => setTimeout(() => {
 	const screen = document.querySelector('[data-scene="Hsc-02-def"] .cv-screen');
 	const title = value => screen.querySelector(value)?.textContent;
 	const read = () => [...screen.querySelectorAll('.cv-actions')].map(group => group.textContent);
-	const result = [read(), title('.cv-nav-prompt'), title('[data-id="Sav-00-btn"]'), title('.cv-status-bar'), screen.querySelector('[data-id="Ttl-lb-001"]').style.borderRadius];
+	const group = screen.querySelector('[data-id="Grp-01-bar"]');
+	const visible = () => [...group.querySelectorAll('.cv-item')].filter(node => node.getBoundingClientRect().width > 0).map(node => node.textContent);
+	const narrow = visible();
+	group.closest('.cv-nav').style.width = '844px';
+	const result = [read(), narrow, visible(), title('.cv-nav-prompt'), title('[data-id="Sav-00-btn"]'), title('.cv-status-bar'), screen.querySelector('[data-id="Ttl-lb-001"]').style.borderRadius];
 	const mode = document.querySelector('[aria-label="Drawing"]');
 	mode.value = 'frames'; mode.dispatchEvent(new Event('change'));
 	document.title = JSON.stringify([...result, read()]);
 }, 500));`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1200,820', '--virtual-time-budget=1300', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([['BackEdit', 'Done'], 'Summary', 'Save', '9:41', '3.5px', []]);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([['BackEdit', 'Done'], ['Format'], ['Bold', 'Italic'], 'Summary', 'Save', '9:41', '3.5px', []]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}

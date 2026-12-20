@@ -779,10 +779,18 @@ const CLASSES = {
 		bool(id, label, { path: detectorPath, webMask: 'detector', attr: attr === 'shipmentTrackingNumber' ? 'trackingNumber' : attr })) }),
 	webView: classInfo('Web View', 'UIWebView', [
 		bool('scalesPageToFit', 'Scale to Fit'),
+		bool('allowsInlineMediaPlayback', 'Allows Inline Playback', { def: true }),
+		bool('mediaPlaybackAllowsAirPlay', 'Playback Allows AirPlay', { def: true }),
 		bool('mediaPlaybackRequiresUserAction', 'Playback Requires User Action', { def: true }),
 		bool('suppressesIncrementalRendering', 'Suppress Incremental Rendering'),
 		bool('keyboardDisplayRequiresUserAction', 'Keyboard Requires User Action', { def: true }),
-	], DETECTORS),
+	], { section: 'Pagination', fields: [
+		choice('paginationMode', 'Mode', E('unpaginated', 'leftToRight', 'topToBottom', 'bottomToTop', 'rightToLeft'),
+			{ def: 'unpaginated', required: true, omitDefault: true }),
+		choice('paginationBreakingMode', 'Breaking Mode', E('page', 'column'), { def: 'page', required: true, omitDefault: true }),
+		num('pageLength', 'Page Length', { min: 0, def: 0 }),
+		num('gapBetweenPages', 'Page Gap', { min: 0, def: 0 }),
+	] }, DETECTORS),
 	viewController: { label: 'View Controller', uikit: 'UIViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'View Controller', fields: [
 			str('title', 'Title'),
@@ -931,6 +939,15 @@ const CLASSES = {
 			...barOffset('titlePosition', 'Title Position', [], 'titlePositionAdjustment'),
 			springLoaded,
 			bool('enabled', 'Enabled'),
+		] },
+	] },
+	barButtonItemGroup: { label: 'Bar Button Item Group', uikit: 'UIBarButtonItemGroup', identity: IDENTITY_VIEW.slice(0, 4), sections: [
+		{ section: 'Bar Button Item Group', fields: [
+			choice('customizationDisposition', 'Disposition', E('fixed', 'movable', 'default', 'optional'), {
+				def: 'default', required: true, omitDefault: true, labels: { default: 'Removable', optional: 'Addable' }, iosOnly: true,
+			}),
+			bool('shouldAlsoShowInOverflow', 'Also Show in Overflow', { iosOnly: true }),
+			str('customizationIdentifier', 'Customization Identifier', { iosOnly: true, def: '' }),
 		] },
 	] },
 	barButtonItem: { label: 'Bar Button Item', uikit: 'UIBarButtonItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [

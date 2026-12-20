@@ -106,13 +106,15 @@ function detailFields(el, field) {
 	return [field];
 }
 
-// Interface Builder ignores the SDK's backButtonTitle attribute. It stores a separate keyed item.
-function backButtonTitle(doc, entry) {
-	const key = 'backBarButtonItem';
-	if (doc.duplicates?.includes(entry.id) || attr(entry.el, key) !== undefined || attr(entry.el, 'backButtonTitle') !== undefined) return;
+// The back and collapsed titles belong to a separate keyed button in Interface Builder.
+function keyedButtonTitle(doc, entry) {
+	const back = entry.tag === 'navigationItem';
+	const key = back ? 'backBarButtonItem' : 'representativeItem';
+	const field = back ? { id: 'backButtonTitle', type: 'string', label: 'Back Button Title' } :
+		{ id: 'collapsedTitle', type: 'string', label: 'Collapsed Title' };
+	if (doc.duplicates?.includes(entry.id) || attr(entry.el, key) !== undefined || attr(entry.el, field.id) !== undefined) return;
 	const items = xml.elements(entry.el).filter(item => attr(item, 'key') === key);
-	const field = { id: 'backButtonTitle', type: 'string', label: 'Back Button Title' };
-	if (items.length === 0) return { ...field, newBackButton: true };
+	if (items.length === 0) return { ...field, newKeyedButton: key };
 	const source = items[0];
 	const id = attr(source, 'id');
 	if (items.length !== 1 || source.name !== 'barButtonItem' || !id || doc.duplicates?.includes(id)) return;
@@ -369,8 +371,8 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 		const bars = simulatedBarSection(doc, entry);
 		if (bars) sections.push(bars);
 	}
-	if (entry.tag === 'navigationItem' && doc.platform !== 'tvos') {
-		const title = backButtonTitle(doc, entry);
+	if (['navigationItem', 'barButtonItemGroup'].includes(entry.tag) && doc.platform === 'ios') {
+		const title = keyedButtonTitle(doc, entry);
 		if (title) sections[0] = { ...sections[0], fields: [...sections[0].fields, title] };
 	}
 	if (entry.tag === 'barButtonItem' && entry.parent?.tag === 'navigationItem') {

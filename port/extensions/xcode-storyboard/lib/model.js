@@ -131,7 +131,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name === 'viewLayoutGuide' || el.name === 'keyboardLayoutGuide' || el.name === 'viewControllerLayoutGuide' || el.name === 'layoutGuide') {
 		return 'guide';
 	}
-	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command', 'commandAlternate', 'keyCommand'].includes(el.name)) return 'item';
+	if (el.name.endsWith('Item') || ['toolbarItems', 'barButtonItemGroup', 'menu', 'command', 'commandAlternate', 'keyCommand'].includes(el.name)) return 'item';
 	if (el.name === 'tableViewSection') return 'object';
 	if (VIEW_TAGS.has(el.name)) return 'view';
 	if (el.name === 'gestureRecognizer' || el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
@@ -169,7 +169,8 @@ function register(doc, el, parent, scene) {
 			} else if (CONTAINERS.has(kid.name) || (current.tag === 'menu' && kid.name === 'children') || (current.tag === 'tableView' && kid.name === 'sections') ||
 				(current.kind === 'controller' && ['toolbarItems', 'keyCommands'].includes(kid.name)) ||
 				(current.tag === 'command' && kid.name === 'alternates') ||
-				(current.tag === 'navigationItem' && ['leftBarButtonItems', 'rightBarButtonItems'].includes(kid.name))) {
+				(current.tag === 'barButtonItemGroup' && kid.name === 'barButtonItems') ||
+				(current.tag === 'navigationItem' && ['leftBarButtonItems', 'rightBarButtonItems', 'centerItemGroups'].includes(kid.name))) {
 				for (const sub of elements(kid)) {
 					// Alternates without IDs are edited inline on their command.
 					if (kid.name === 'alternates' && (sub.name !== 'commandAlternate' || !attr(sub, 'id'))) continue;

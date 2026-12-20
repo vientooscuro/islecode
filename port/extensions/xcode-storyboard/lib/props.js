@@ -244,7 +244,7 @@ function readField(doc, entry, field) {
 	if (field.pasteTarget) return field.def;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
-	if (field.newSlot || field.newBackButton) return;
+	if (field.newSlot || field.newKeyedButton) return;
 	if (field.listStyle) return field.current;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return field.alternate ? readAlternateModifier(field.source ?? el, field.modifierBit) : readModifier(el, field.modifierBit);
@@ -661,10 +661,10 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.itemGroup) return appendItems(doc, entry, field.itemGroup, Number(coerced)).edits;
-	if (field.newBackButton) {
+	if (field.newKeyedButton) {
 		if (!coerced) return [];
 		return addChild(doc, el, { name: 'barButtonItem', attrs: [
-			['key', 'backBarButtonItem'], ['title', coerced], ['id', idFactory(doc)()],
+			['key', field.newKeyedButton], ['title', coerced], ['id', idFactory(doc)()],
 		] });
 	}
 	const holder = holderOf(el, field);
@@ -764,15 +764,16 @@ function checkRelated(doc, entry, field, value, coerced) {
 		throw new Error('Another scene already uses that Storyboard ID.');
 	}
 	if (field.additional && typeof coerced === 'string' && referenceValue(doc, coerced)) throw new Error('A scalar property cannot be an object reference.');
-	if (field.id === 'customizationIdentifier' && entry.tag === 'navigationItem') {
+	if (field.id === 'customizationIdentifier' && ['navigationItem', 'barButtonItemGroup'].includes(entry.tag)) {
 		const values = xml.elements(entry.el).filter(node => attr(node, 'key') === field.attr);
 		if (values.length && (values.length !== 1 || values[0] !== actualString(entry.el, field) || values[0].attrs.length !== 1)) {
 			throw new Error('The customization identifier contains other objects or additional metadata.');
 		}
 		if (coerced) {
 			for (const item of doc.objects.values()) {
-				if (item !== entry && item.tag === 'navigationItem' && stringProperty(item, field.attr) === coerced) {
-					throw new Error('Another navigation item already uses that customization identifier.');
+				if (item === entry || item.tag !== entry.tag || (entry.tag === 'barButtonItemGroup' && item.parent !== entry.parent)) continue;
+				if (stringProperty(item, field.attr) === coerced) {
+					throw new Error('Another item already uses that customization identifier.');
 				}
 			}
 		}

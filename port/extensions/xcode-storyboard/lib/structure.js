@@ -34,7 +34,7 @@ const IOS_ONLY_VIEWS = new Set([
 	'switch', 'slider', 'stepper', 'datePicker', 'pickerView', 'toolbar', 'colorWell', 'wkWebView',
 	'pasteControl', 'clLocationButton', 'arscnView', 'arskView', 'roomCaptureView',
 ]);
-const ACCESSORIES = ['navigationItem', 'barButtonItem', 'tabBarItem', 'menu', 'command'];
+const ACCESSORIES = ['navigationItem', 'barButtonItemGroup', 'barButtonItem', 'tabBarItem', 'menu', 'command'];
 
 const viewEntry = (doc, id) => {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
@@ -264,7 +264,7 @@ function removeMany(doc, elements) {
 	for (const [container, items] of byContainer) {
 		const all = xml.elements(container);
 		if (all.length === items.length && !container.attrs.length &&
-			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'toolbarItems', 'keyCommands', 'alternates'].includes(container.name) &&
+			['constraints', 'connections', 'subviews', 'userDefinedRuntimeAttributes', 'cells', 'prototypes', 'items', 'children', 'leftBarButtonItems', 'rightBarButtonItems', 'centerItemGroups', 'barButtonItems', 'toolbarItems', 'keyCommands', 'alternates'].includes(container.name) &&
 			container.kids.every(kid => kid.t === 'e' || (kid.t === 't' && !doc.text.slice(kid.s, kid.e).trim()))) {
 			edits.push(...xml.removeElement(doc.xml, container));
 		} else {
@@ -331,6 +331,13 @@ function removeConstraint(doc, id) {
 	return removeReferences(doc, [constraint]);
 }
 
+function groupedButton(doc, entry) {
+	if (!entry || !['barButtonItem', 'barButtonItemGroup'].includes(entry.tag)) return false;
+	const holder = entry.el.parent;
+	if (holder.name === 'barButtonItems' || holder.name === 'centerItemGroups') return itemGroup(doc, entry.parent)?.node === holder;
+	return entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, holder.name)?.grouped;
+}
+
 /** Deletes a view (or a scene's controller with its scene), with the constraints and connections that point at it. */
 function deleteObject(doc, id) {
 	const entry = need(doc.objects.get(id), 'The object is gone.');
@@ -353,7 +360,7 @@ function deleteObject(doc, id) {
 	const edits = removeReferences(doc, externalConstraints(doc, target, gone), { gone, target });
 	const slot = slotOf(entry);
 	if (slot) for (const key of slot.keys) edits.push(...xml.removeAttr(doc.xml, slot.cell.el, key));
-	if (commandItem || (entry.tag === 'barButtonItem' && buttonGroup(doc, entry.parent, target.parent.name)?.grouped)) edits.push(...removeMany(doc, [target]));
+	if (commandItem || groupedButton(doc, entry)) edits.push(...removeMany(doc, [target]));
 	else edits.push(...xml.removeElement(doc.xml, target, { withComment: scene }));
 	if (scene && doc.initialViewController === id) {
 		edits.push(...xml.removeAttr(doc.xml, doc.root, 'initialViewController'));
@@ -442,8 +449,7 @@ function duplicate(doc, id) {
 /** Moves a view within its siblings: 'forward', 'backward', 'front' or 'back' (the last sibling is drawn on top). */
 function reorder(doc, id, direction) {
 	const selected = doc.objects.get(id);
-	const button = selected?.tag === 'barButtonItem' && buttonGroup(doc, selected.parent, selected.el.parent.name)?.grouped;
-	const orderedItem = button || canReorderTableItem(doc, selected);
+	const orderedItem = groupedButton(doc, selected) || canReorderTableItem(doc, selected);
 	const entry = orderedItem ? selected : viewEntry(doc, id);
 	const holder = entry.el.parent;
 	if (!orderedItem && holder.name !== 'subviews') {

@@ -865,3 +865,16 @@ test.skipIf(!hasIbtool)('ibtool reopens preferred SF Symbol sizes, per-state wei
 			configurationSymbolWeight: 'semibold', configurationSymbolScale: 'small' },
 	});
 }, 30000);
+
+test.skipIf(!hasIbtool)('ibtool keeps center item groups with editable collapsed titles, overflow, customization and button styles', async () => {
+	const source = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
+	const item = addObject(openDocument(source), 'Nvi-01-wxy', 'barButtonItemGroup');
+	let text = applyEdits(source, item.edits);
+	const button = addObject(openDocument(text), item.id, 'barButtonItem');
+	text = applyEdits(text, button.edits);
+	await roundTrip('storyboard', text, {
+		'Nvi-01-wxy': { style: 'editor', customizationIdentifier: 'editor-tools' },
+		[item.id]: { collapsedTitle: 'Format', shouldAlsoShowInOverflow: true, customizationDisposition: 'optional', customizationIdentifier: 'format-tools', itemCount: 2 },
+		[button.id]: { title: 'Bold', style: 'done' },
+	});
+});
