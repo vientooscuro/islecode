@@ -43,12 +43,12 @@ async function cargo(dir, config, run, pick) {
 	return (items.length === 1 ? items[0] : await pick('Select Rust Executable', items))?.program;
 }
 
-async function prepare({ id, root, file, config, run, pick, outputDir }) {
+async function prepare({ id, root, file, config, run, pick, outputDir, manifestDir }) {
 	root = resolve(root);
 	if (config.program) return resolve(root, config.program);
 	const rust = id === 'rust';
 	if (rust) {
-		const dir = await cargoRoot(root, file);
+		const dir = manifestDir === undefined ? await cargoRoot(root, file) : manifestDir;
 		if (dir) return cargo(dir, config, run, pick);
 	}
 	if (!file || !(rust ? /\.rs$/i : /\.(cpp|cxx|cc|c\+\+|C)$/).test(file)) {
@@ -65,4 +65,4 @@ async function prepare({ id, root, file, config, run, pick, outputDir }) {
 	return program;
 }
 
-module.exports = { prepare };
+module.exports = { prepare, cargoRoot };

@@ -64,16 +64,26 @@ function buildConfig({ root, file, config }) {
 
 async function configure(input) {
 	const { id, file, root, config } = input;
+	if (id === 'jvm') return require('./jvm').configure(input);
 	const result = { ...config, cwd: config.cwd || root };
+	const formatRust = id === 'rust' && config.rustFormatters !== false && !config.noDebug;
+	const manifestDir = id === 'rust' && (formatRust || !config.program) ? await require('./native').cargoRoot(root, file) || null : undefined;
 	if (config.program && !config.program.includes('${')) result.program = resolve(root, config.program);
 	if (config.request === 'launch' && !config.program && !(id === 'python' && config.module)) {
-		if (id === 'rust' || id === 'cpp') result.program = await require('./native').prepare({ ...input, config: buildConfig(input) });
+		if (id === 'rust' || id === 'cpp') result.program = await require('./native').prepare({ ...input, manifestDir, config: buildConfig(input) });
 		else if (id === 'csharp') result.program = await dotnet({ ...input, config: buildConfig(input) });
 		else {
 			if (!file?.endsWith(id === 'python' ? '.py' : '.dart')) throw new Error('Open a source file or specify program.');
 			result.program = file;
 		}
 		if (!result.program) return;
+	}
+	if (formatRust) {
+		if (config.compiler) {
+			if (!file && /\$\{file(?:Dirname)?\}/.test(config.compiler)) return result;
+			result.compiler = buildConfig({ root, file, config: { compiler: config.compiler } }).compiler;
+		}
+		return require('./rust').withFormatters(result, manifestDir || root, input.probe || input.run);
 	}
 	if (id === 'python') {
 		result.python ||= await python(root);
@@ -95,14 +105,16 @@ async function adapter(id, config) {
 }
 
 function activate(context, vscode = require('vscode')) {
-	const [{ type, label, languages: [id] }] = context.extension.packageJSON.contributes.debuggers;
+	const [{ type, label, languages }] = context.extension.packageJSON.contributes.debuggers;
+	const id = type.slice('isle-'.length);
+	if (id === 'jvm') context.subscriptions.push(require('./jvm').registerNavigation(vscode));
 	const native = id === 'rust' || id === 'cpp';
 	const pick = (title, items) => vscode.window.showQuickPick(items, { title });
 	const provider = {
 		async resolveDebugConfiguration(folder, config, token) {
 			if (!vscode.workspace.isTrusted || token?.isCancellationRequested) return;
 			const editor = vscode.window.activeTextEditor?.document;
-			const active = editor?.languageId === id && editor.uri.scheme === 'file' ? editor.uri : undefined;
+			const active = languages.includes(editor?.languageId) && editor.uri.scheme === 'file' ? editor.uri : undefined;
 			const owner = active && vscode.workspace.getWorkspaceFolder(active);
 			// Without launch.json the workbench may supply the first folder of a multi-root workspace.
 			if (!config.type && !config.request && active) folder = owner;
@@ -117,7 +129,9 @@ function activate(context, vscode = require('vscode')) {
 			const cancel = token?.onCancellationRequested(() => controller.abort());
 			try {
 				const result = await configure({
-					id, file, root, pick, outputDir: context.globalStorageUri.fsPath,
+					id, file, root, pick, document: editor, vscode,
+					probe: (cmd, args, dir) => run(cmd, args, dir, controller.signal),
+					outputDir: context.globalStorageUri.fsPath,
 					config: { name: label, type, request: 'launch', ...config },
 					run: (cmd, args, dir) => vscode.window.withProgress({
 						location: vscode.ProgressLocation.Notification, title: 'Building ' + label, cancellable: true,
@@ -142,14 +156,14 @@ function activate(context, vscode = require('vscode')) {
 	};
 	context.subscriptions.push(
 		vscode.debug.registerDebugConfigurationProvider(type, provider),
-		vscode.debug.registerDebugAdapterDescriptorFactory(type, {
+		...(id === 'jvm' ? [] : [vscode.debug.registerDebugAdapterDescriptorFactory(type, {
 			async createDebugAdapterDescriptor(session) {
 				return new vscode.DebugAdapterExecutable(...await adapter(id, session.configuration));
 			},
-		}),
+		})]),
 		vscode.commands.registerCommand(type + '.start', async () => {
 			const doc = vscode.window.activeTextEditor?.document;
-			if (!doc || doc.languageId !== id || doc.uri.scheme !== 'file') throw new Error('Open a local ' + label + ' source file.');
+			if (!doc || !languages.includes(doc.languageId) || doc.uri.scheme !== 'file') throw new Error('Open a local ' + label + ' source file.');
 			if (doc.isDirty && !await doc.save()) return;
 			return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), { type, request: 'launch', name: label });
 		}),

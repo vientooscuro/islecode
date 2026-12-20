@@ -6,7 +6,8 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 HERE = Path(__file__).resolve().parent
 LANGUAGES = {
-    "rust": ("Rust", "LLDB", ["cargoArgs", "compiler", "compilerArgs"]),
+    "jvm": ("Java and Kotlin", "JVM", ["mainClass", "projectRoot", "vmArguments"]),
+    "rust": ("Rust", "LLDB", ["cargoArgs", "compiler", "compilerArgs", "rustFormatters", "initCommands"]),
     "cpp": ("C++", "LLDB", ["compiler", "compilerArgs"]),
     "python": ("Python", "debugpy", ["python", "module", "justMyCode"]),
     "csharp": ("C#", "NetCoreDbg", ["project", "framework"]),
@@ -15,9 +16,9 @@ LANGUAGES = {
 
 
 def schema(key):
-    if key == "args" or key.endswith("Args"):
+    if key in ("initCommands", "args") or key.endswith("Args"):
         return {"type": "array", "items": {"type": "string"}}
-    if key in ("justMyCode", "debugSdkLibraries", "stopOnEntry"):
+    if key in ("rustFormatters", "justMyCode", "debugSdkLibraries", "stopOnEntry"):
         return {"type": "boolean"}
     return {"type": "string"}
 
@@ -30,8 +31,8 @@ def manifest(language, title, engine, options):
     keys = ["program", "cwd", "args", "adapterPath", *options]
     if language != "dart":
         keys.append("stopOnEntry")
-    return {
-        "name": kind + "-debug", "publisher": "islecode", "version": "1.0.0",
+    data = {
+        "name": kind + "-debug", "publisher": "islecode", "version": "1.1.0" if language == "rust" else "1.0.0",
         "displayName": "IsleCode Debug for " + title,
         "description": "Launch and inspect " + title + " programs with " + engine + ".",
         "license": "LicenseRef-IsleCode-1.0", "engines": {"vscode": "^1.148.0"},
@@ -52,6 +53,33 @@ def manifest(language, title, engine, options):
             }],
         },
     }
+
+    if language == "jvm":
+        data["extensionPack"] = ["redhat.java", "vscjava.vscode-java-debug", "fwcd.kotlin"]
+        data["activationEvents"] += ["onLanguage:java", "onLanguage:kotlin"]
+        data["displayName"] = "IsleCode Java and Kotlin"
+        contributions = data["contributes"]
+        languages = ["java", "kotlin"]
+        contributions["breakpoints"] = [{"language": name} for name in languages]
+        contributions["commands"][0].update(title="Debug JVM Main", enablement="isWorkspaceTrusted && editorLangId =~ /^(java|kotlin)$/")
+        contributions["menus"]["editor/title"][0]["when"] = "resourceLangId =~ /^(java|kotlin)$/ && !inDebugMode"
+        debugger = contributions["debuggers"][0]
+        debugger["languages"] = languages
+        engine = {"type": "string", "enum": ["java", "kotlin"]}
+        debugger["configurationAttributes"] = {
+            "launch": {"properties": {**{key: schema(key) for key in options},
+                                      "engine": engine, "build": {"type": "boolean", "default": True}}},
+            "attach": {"required": ["port"], "properties": {
+                "engine": engine, "hostName": {"type": "string", "default": "localhost"},
+                "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+                "projectRoot": {"type": "string"}, "timeout": {"type": "integer"},
+            }},
+        }
+        debugger["configurationSnippets"].append({
+            "label": "Attach to JVM", "body": {"name": "Attach to JVM", "type": kind,
+                                                "request": "attach", "hostName": "localhost", "port": 5005},
+        })
+    return data
 
 
 CONTENT_TYPES = """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -82,6 +110,8 @@ def package(output, language, data):
     }
     if language in ("rust", "cpp"):
         files["extension/native.js"] = (HERE / "native.js").read_bytes()
+    if language in ("rust", "jvm"):
+        files[f"extension/{language}.js"] = (HERE / f"{language}.js").read_bytes()
     path = output / f"{data['name']}-{data['version']}.vsix"
     with ZipFile(path, "w") as archive:
         for name, content in files.items():
