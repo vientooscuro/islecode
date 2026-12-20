@@ -309,18 +309,43 @@ impl Workbench {
         }
     }
 
+    fn lldb_tree_visible(&self, shown: &str, index: usize) -> bool {
+        let element = &self.debug.repl[index];
+        self.debug_console.trees.entries.get(&element.id()).is_some_and(|tree| !tree.raw)
+            && self.repl_owner(repl_element_session(element)) == shown && self.repl_element_visible(element)
+    }
+
+    pub(super) fn focus_last_lldb_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self.shown_repl_session() else { return };
+        if self.debug_console.find.open || !self.lldb_repl(&shown) {
+            return;
+        }
+        if let Some(index) = (0..self.debug.repl.len()).rev().find(|index| self.lldb_tree_visible(&shown, *index)) {
+            self.focus_lldb_node(Key { id: self.debug.repl[index].id(), node: 0 }, window, cx);
+        } else {
+            self.walk_repl_history(true, cx);
+        }
+    }
+
+    fn focus_lldb_node(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_console.trees.focus = Some(key);
+        self.debug_console.trees.reveal.set(true);
+        self.hide_repl_suggest();
+        window.focus(&self.debug_console.focus, cx);
+        cx.notify();
+    }
+
     pub(in crate::workbench::debug_console) fn lldb_tree_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let console = &self.debug_console;
         if console.find.open || console.trees.entries.is_empty() || !self.text_selection.is_collapsed() {
             return false;
         }
-        let enter = console.input_focus.is_focused(window) && key.modifiers == gpui::Modifiers::alt() && key.key == "up" && console.suggest.is_none();
-        if !enter && !console.focus.is_focused(window) {
+        if !console.focus.is_focused(window) {
             return false;
         }
         let copy = key.key == "c" && (key.modifiers == gpui::Modifiers::command() || key.modifiers == gpui::Modifiers::control());
         let more = key.key == "right" && key.modifiers == gpui::Modifiers::alt();
-        if !enter && !copy && !more && (key.modifiers.modified() || !matches!(key.key.as_str(), "left" | "right" | "up" | "down" | "enter" | "space" | "home" | "end" | "escape")) {
+        if !copy && !more && (key.modifiers.modified() || !matches!(key.key.as_str(), "left" | "right" | "up" | "down" | "enter" | "space" | "home" | "end" | "escape")) {
             return false;
         }
         let Some(shown) = self.shown_repl_session() else { return false };
@@ -329,76 +354,61 @@ impl Workbench {
             let element = &self.debug.repl[index];
             Row { index, id: element.id(), node: Some(node), result: matches!(element, ReplElement::Evaluation { .. }) }
         };
-        let available = |index: &usize| {
-            let element = &self.debug.repl[*index];
-            console.trees.entries.get(&element.id()).is_some_and(|tree| !tree.raw)
-                && self.repl_owner(repl_element_session(element)) == shown && self.repl_element_visible(element)
-        };
-        let mut next = if enter {
-            let Some(index) = (0..self.debug.repl.len()).rev().find(available) else { return false };
-            row_at(index, 0)
-        } else {
-            let Some(key) = current else { return false };
-            let Some(index) = self.repl_row_index(usize::MAX, key.id).filter(available) else { return false };
-            row_at(index, key.node)
-        };
-        if !enter {
-            let tree = &console.trees.entries[&next.id];
-            let Some(node) = tree.nodes.get(next.key().node) else { return false };
-            if copy {
-                self.lldb_action(COPY_VALUE, next, window, cx);
-                return true;
-            }
-            if more || node.open && matches!(node.state, Children::Retry(_)) && key.key == "right" {
-                self.expand_lldb(next, true, window, cx);
-                return true;
-            }
-            match key.key.as_str() {
-                "escape" => {
-                    self.debug_console.trees.focus = None;
-                    window.focus(&self.debug_console.input_focus, cx);
-                    cx.notify();
-                    return true;
-                }
-                "enter" if !node.branch() => {
-                    self.lldb_action(INSERT, next, window, cx);
-                    return true;
-                }
-                "left" if !node.open => next.node = Some(node.parent.unwrap_or(next.key().node)),
-                "right" if node.open => next.node = Some(node.children.first().copied().unwrap_or(next.key().node)),
-                "left" | "right" | "space" | "enter" => {
-                    self.expand_lldb(next, false, window, cx);
-                    return true;
-                }
-                "up" | "down" | "home" | "end" => {
-                    let visible = tree.visible();
-                    let Some(index) = visible.iter().position(|row| row.0 == next.key().node) else { return false };
-                    match key.key.as_str() {
-                        "up" if index == 0 => {
-                            if let Some(previous) = (0..next.index).rev().find(available) {
-                                let previous_tree = &console.trees.entries[&self.debug.repl[previous].id()];
-                                next = row_at(previous, previous_tree.visible().last().unwrap().0);
-                            }
-                        }
-                        "down" if index + 1 == visible.len() => {
-                            if let Some(after) = (next.index + 1..self.debug.repl.len()).find(available) {
-                                next = row_at(after, 0);
-                            }
-                        }
-                        "up" => next.node = Some(visible[index - 1].0),
-                        "down" => next.node = Some(visible[index + 1].0),
-                        "home" => next.node = Some(0),
-                        _ => next.node = Some(visible.last().unwrap().0),
-                    }
-                }
-                _ => return false,
-            }
+        let available = |index: &usize| self.lldb_tree_visible(&shown, *index);
+        let Some(key_id) = current else { return false };
+        let Some(index) = self.repl_row_index(usize::MAX, key_id.id).filter(available) else { return false };
+        let mut next = row_at(index, key_id.node);
+        let tree = &console.trees.entries[&next.id];
+        let Some(node) = tree.nodes.get(next.key().node) else { return false };
+        if copy {
+            self.lldb_action(COPY_VALUE, next, window, cx);
+            return true;
         }
-        self.debug_console.trees.focus = Some(next.key());
-        self.debug_console.trees.reveal.set(true);
-        self.hide_repl_suggest();
-        window.focus(&self.debug_console.focus, cx);
-        cx.notify();
+        if more || node.open && matches!(node.state, Children::Retry(_)) && key.key == "right" {
+            self.expand_lldb(next, true, window, cx);
+            return true;
+        }
+        match key.key.as_str() {
+            "escape" => {
+                self.debug_console.trees.focus = None;
+                window.focus(&self.debug_console.input_focus, cx);
+                cx.notify();
+                return true;
+            }
+            "enter" if !node.branch() => {
+                self.lldb_action(INSERT, next, window, cx);
+                return true;
+            }
+            "left" if !node.open => next.node = Some(node.parent.unwrap_or(next.key().node)),
+            "right" if node.open => next.node = Some(node.children.first().copied().unwrap_or(next.key().node)),
+            "left" | "right" | "space" | "enter" => {
+                self.expand_lldb(next, false, window, cx);
+                return true;
+            }
+            "up" | "down" | "home" | "end" => {
+                let visible = tree.visible();
+                let Some(index) = visible.iter().position(|row| row.0 == next.key().node) else { return false };
+                match key.key.as_str() {
+                    "up" if index == 0 => {
+                        if let Some(previous) = (0..next.index).rev().find(available) {
+                            let previous_tree = &console.trees.entries[&self.debug.repl[previous].id()];
+                            next = row_at(previous, previous_tree.visible().last().unwrap().0);
+                        }
+                    }
+                    "down" if index + 1 == visible.len() => {
+                        if let Some(after) = (next.index + 1..self.debug.repl.len()).find(available) {
+                            next = row_at(after, 0);
+                        }
+                    }
+                    "up" => next.node = Some(visible[index - 1].0),
+                    "down" => next.node = Some(visible[index + 1].0),
+                    "home" => next.node = Some(0),
+                    _ => next.node = Some(visible.last().unwrap().0),
+                }
+            }
+            _ => return false,
+        }
+        self.focus_lldb_node(next.key(), window, cx);
         true
     }
 }

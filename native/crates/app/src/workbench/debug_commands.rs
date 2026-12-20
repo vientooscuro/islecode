@@ -555,6 +555,7 @@ impl Workbench {
             for key in ["textInputFocus", "inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {
                 context.insert(key.into(), json!(true));
             }
+            self.lldb_input_context(context);
             self.repl_suggest_context(context);
         }
         context.insert("breakpointWidgetVisible".into(), json!(self.breakpoint_widget.is_some()));

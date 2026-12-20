@@ -165,6 +165,7 @@ impl Workbench {
         self.keybindings.defaults = self.with_user_keybindings_resource(defaults);
         // Last of the defaults: over every extension's, under the user's.
         self.keybindings.defaults.extend(super::commit_view::keybindings());
+        self.keybindings.defaults.extend(super::debug_console::lldb_input_keys());
     }
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
@@ -430,6 +431,11 @@ impl Workbench {
                     cx.stop_propagation();
                 }
                 self.log_keybinding(&format!("+ Invoking command {command}."));
+                // The REPL advertises textInputFocus. Its editor commands belong to the draft,
+                // even when a source editor behind it still has an active document.
+                if self.debug_console.input_focus.is_focused(window) && self.lldb_input_active() && self.lldb_edit_key(&command, window, cx) {
+                    return true;
+                }
                 self.keybindings.dispatching = Some(command.clone());
                 let outcome = self.execute_command(&command, args.into_iter().collect(), window, cx);
                 self.keybindings.dispatching = None;

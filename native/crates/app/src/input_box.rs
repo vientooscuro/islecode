@@ -70,6 +70,13 @@ impl InputBox {
         self.selection = (caret, caret);
     }
 
+    /// Keep pasted text and explicit line breaks separate from typing on either side.
+    pub fn insert_separate(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
+        self.typing = false;
+        self.insert(range, text);
+        self.typing = false;
+    }
+
     /// Moves the caret, or with `extend` the selection's moving end.
     pub fn move_caret(&mut self, motion: Motion, extend: bool) {
         let range = self.selected_range();

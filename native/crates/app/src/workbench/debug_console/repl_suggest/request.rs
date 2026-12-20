@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{Request, Workbench, adapter_items, lldb::Query, variables};
 use crate::debug::repl_completions::completion_position;

@@ -72,7 +72,7 @@ impl Query {
             command,
             receiver,
             space_after: input.value[at..].starts_with(char::is_whitespace),
-            accept_on_enter: !input.value.contains('\n') && !matches!(draft, "p" | "po"),
+            accept_on_enter: !input.value.contains('\n') && !matches!(draft.trim_end(), "p" | "po" | "expr" | "expression"),
         }
     }
 

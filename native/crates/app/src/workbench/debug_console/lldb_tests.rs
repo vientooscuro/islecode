@@ -103,7 +103,10 @@ fn lldb_reference_loads_once_and_cannot_read_a_reused_handle_after_a_step(cx: &m
 #[gpui::test]
 fn lldb_object_keyboard_navigation_preserves_the_command_draft(cx: &mut TestAppContext) {
     let (wb, receiver, cx) = lldb_workbench(cx);
-    wb.update_in(cx, |wb, window, cx| wb.evaluate_in_repl("po stops".into(), window, cx));
+    wb.update_in(cx, |wb, window, cx| {
+        wb.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        wb.evaluate_in_repl("po stops".into(), window, cx);
+    });
     let request = adapter_traffic(&receiver).0.remove(0);
     answer(&wb, cx, &request, json!({"result":"▿ 1 element\n  ▿ 0 : Stop\n    - name : \"Havn\"\n\n"}));
     cx.simulate_keystrokes("alt-up");
@@ -167,4 +170,133 @@ fn lldb_lazy_evaluations_wait_for_expansion_and_do_not_survive_clear(cx: &mut Te
     let requests = adapter_traffic(&receiver).0;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["arguments"]["variablesReference"], 8);
+}
+
+fn type_text(wb: &Entity<Workbench>, cx: &mut VisualTestContext, text: &str) {
+    wb.update_in(cx, |wb, window, cx| {
+        wb.input_replace(InputId::DebugConsole, None, text, false, window, cx);
+    });
+    cx.run_until_parked();
+}
+
+fn start_input(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    wb.update_in(cx, |wb, window, cx| {
+        wb.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
+        wb.debug_console.input = InputBox::default();
+        window.focus(&wb.debug_console.input_focus, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn lldb_block_executes_once_and_history_keeps_the_header_on_its_own_line(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    start_input(&wb, cx);
+    let single = cx.debug_bounds("lldb-editor").unwrap().size.height;
+    type_text(&wb, cx, "p");
+    type_text(&wb, cx, "o");
+    cx.simulate_keystrokes("enter enter");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po\n"));
+    type_text(&wb, cx, "let a = 5");
+    cx.simulate_keystrokes("shift-enter");
+    type_text(&wb, cx, "let b = a+5");
+    cx.simulate_keystrokes("shift-enter");
+    type_text(&wb, cx, "print(b)");
+    let block = "po\nlet a = 5\nlet b = a+5\nprint(b)";
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.debug_console.input.value, block);
+        let (lines, caret, _) = wb.input_drawn_rows(InputId::DebugConsole);
+        assert_eq!(lines.join("\n"), block);
+        assert_eq!(caret, 3);
+    });
+    assert!(cx.debug_bounds("lldb-editor").unwrap().size.height > single);
+    cx.simulate_keystrokes("up");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.input_drawn_rows(InputId::DebugConsole).1, 2));
+    cx.simulate_keystrokes("down");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.input_drawn_rows(InputId::DebugConsole).1, 3));
+    assert!(adapter_traffic(&receiver).0.is_empty());
+    cx.simulate_keystrokes("enter");
+    let requests = adapter_traffic(&receiver).0;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["command"], "evaluate");
+    assert_eq!(requests[0]["arguments"]["expression"], "po let a = 5\nlet b = a+5\nprint(b)");
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.debug_console.input.value.is_empty());
+        assert!(matches!(&wb.debug.repl[0], ReplElement::Evaluation { input, .. } if input == block));
+    });
+    assert_eq!(cx.debug_bounds("lldb-editor").unwrap().size.height, single);
+    cx.simulate_keystrokes("up");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, block));
+    cx.simulate_keystrokes("down");
+    wb.read_with(cx, |wb, _| assert!(wb.debug_console.input.value.is_empty()));
+}
+
+#[gpui::test]
+fn lldb_block_paste_at_selection_is_undoable_and_does_not_send_commands(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    start_input(&wb, cx);
+    let pasted = "let 🌊 = 7\r\nif 🌊 > 0 {\r  print(🌊)\r\n}\n";
+    let block = "po\nlet 🌊 = 7\nif 🌊 > 0 {\n  print(🌊)\n}\n// ok";
+    type_text(&wb, cx, "po\nreplace// ok");
+    for via_menu in [false, true] {
+        wb.update_in(cx, |wb, window, cx| {
+            wb.debug_console.input.select(3, 10);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.into()));
+            if via_menu {
+                drop(wb.execute_command("debug.replPaste", vec![], window, cx));
+            }
+        });
+        if !via_menu {
+            cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" });
+        }
+        wb.update_in(cx, |wb, window, cx| {
+            assert_eq!(wb.debug_console.input.value, block);
+            wb.input_text_command("undo", window, cx).unwrap();
+            assert_eq!(wb.debug_console.input.value, "po\nreplace// ok");
+            assert_eq!(wb.debug_console.input.selection, (3, 10));
+        });
+    }
+    type_text(&wb, cx, pasted);
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, block));
+    assert!(adapter_traffic(&receiver).0.is_empty());
+    click(cx, "lldb-run");
+    let calls = adapter_traffic(&receiver).0;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["arguments"]["expression"], block.replacen('\n', " ", 1));
+}
+
+#[gpui::test]
+fn lldb_block_shift_enter_overrides_the_suggestion_widget_but_shift_tab_accepts(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    start_input(&wb, cx);
+    type_text(&wb, cx, "frame v");
+    cx.simulate_keystrokes("ctrl-space");
+    assert!(cx.debug_bounds("repl-suggest-widget").is_some());
+    cx.simulate_keystrokes("shift-enter");
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.debug_console.input.value, "frame v\n");
+        assert!(wb.debug_console.suggest.is_none());
+    });
+    wb.update_in(cx, |wb, window, cx| _ = wb.input_text_command("undo", window, cx));
+    cx.simulate_keystrokes("ctrl-space shift-tab");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value.trim_end(), "frame variable"));
+    assert!(adapter_traffic(&receiver).0.is_empty());
+}
+
+#[gpui::test]
+fn lldb_editing_keys_keep_selection_and_deletion_in_the_console(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    start_input(&wb, cx);
+    type_text(&wb, cx, "po\nlet t = \"🌊\"\ntxx");
+    cx.simulate_keystrokes("left backspace delete home shift-end");
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.debug_console.input.value, "po\nlet t = \"🌊\"\nt");
+        assert_eq!(wb.debug_console.input.selected_text(), "t");
+    });
+    cx.simulate_keystrokes("shift-enter");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value, "po\nlet t = \"🌊\"\n\n"));
+    cx.simulate_keystrokes("up up end shift-left shift-left");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.selected_text(), "🌊\""));
+    assert!(adapter_traffic(&receiver).0.is_empty());
 }

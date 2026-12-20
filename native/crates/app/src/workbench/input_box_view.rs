@@ -307,6 +307,12 @@ impl InputView {
         std::mem::take(&mut self.text.borrow_mut().wheel_scrolled)
     }
 
+    /// History keys can take over at the first and last row of a multiline input.
+    pub(super) fn at_outer_rows(&self, caret: usize) -> (bool, bool) {
+        let text = self.text.borrow();
+        (text.lines.get(1).is_none_or(|line| caret < line.char_start), text.lines.last().is_none_or(|line| caret >= line.char_start))
+    }
+
     /// The element hides: the IME composition and the caret blink end.
     pub fn reset(&mut self) {
         self.marked = None;
@@ -795,12 +801,14 @@ impl Workbench {
             "editor.action.clipboardCopyAction" | "editor.action.clipboardCutAction" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected)),
             _ => {}
         }
+        let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
         let pasted = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
         Some(self.edit_input_box(id, window, cx, |input| match command {
             "undo" => input.undo(false),
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
+            "editor.action.clipboardPasteAction" if lldb_paste => input.insert_separate(None, &super::find_widget::textarea_value(&pasted)),
             // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
             // single-line input drops them.
             "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) || id.is_message() => input.insert(None, &super::find_widget::textarea_value(&pasted)),
@@ -971,7 +979,7 @@ impl Workbench {
 
     /// Up and Down in a textarea: the caret goes to the closest x on the line above or below, past the first or
     /// last line to the value's start or end. The char offset and its `row_end`.
-    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<(usize, Option<usize>)> {
+    pub(super) fn input_vertical_target(&self, id: InputId, down: bool) -> Option<(usize, Option<usize>)> {
         let input = self.input_box(id)?;
         let view = self.input_view(id);
         let text = view.text.borrow();
@@ -1076,7 +1084,12 @@ impl Workbench {
         let start = range.as_ref().map_or(input.selected_range().start, |range| range.start);
         let start_utf16 = chars_to_utf16(&input.value, start);
         self.input_view_mut(id).marked = (mark && !text.is_empty()).then(|| start_utf16..start_utf16 + text.encode_utf16().count());
-        self.edit_input_box(id, window, cx, |input| input.insert(range, text));
+        if !mark && id == InputId::DebugConsole && self.lldb_input_active() && text.contains(['\r', '\n']) {
+            let text = super::find_widget::textarea_value(text);
+            self.edit_input_box(id, window, cx, |input| input.insert_separate(range, &text));
+        } else {
+            self.edit_input_box(id, window, cx, |input| input.insert(range, text));
+        }
     }
 
     /// The input element: the value (or placeholder) with its selection, marked text and caret.
@@ -1113,7 +1126,7 @@ impl Workbench {
         let multiline_height = px(if id == InputId::ScmInput { self.scm_input_line_height() } else { 19. });
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
-        let top_aligned = id.is_message();
+        let top_aligned = id.is_message() || (id == InputId::DebugConsole && value.contains('\n') && self.lldb_input_active());
         let word_wrap = self.input_word_wrap(id);
         let row_end = view.row_end;
         let layout = view.text.clone();
@@ -1177,7 +1190,7 @@ impl Workbench {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .child(
                 canvas(
-                    move |bounds, window, _| id.is_message().then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
+                    move |bounds, window, _| top_aligned.then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
                     move |bounds, wheel_hitbox, window, cx| {
                         let font: Font = window.text_style().font();
                         let font_size = window.text_style().font_size.to_pixels(window.rem_size());

@@ -24,7 +24,7 @@ use crate::input_box::InputBox;
 mod lldb;
 #[cfg(test)]
 mod lldb_tests;
-pub(super) use lldb::TOOLBAR as LLDB_TOOLBAR;
+pub(super) use lldb::{TOOLBAR as LLDB_TOOLBAR, lldb_input_keys};
 mod repl_suggest;
 
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
@@ -434,6 +434,7 @@ impl Workbench {
 
     pub(super) fn register_debug_console_commands(&mut self) {
         self.register_lldb_actions();
+        self.register_lldb_input_commands();
         // debugViewlet.ts, in the Run and Debug container's Views submenu.
         self.commands.register("debug.toggleReplIgnoreFocus", |workbench, _, window, cx| {
             match workbench.panel_view_visible(DEBUG_PANEL_ID) {
@@ -465,8 +466,14 @@ impl Workbench {
                 return Outcome::done();
             }
             let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()).filter(|text| !text.is_empty()) else { return Outcome::done() };
-            let value = format!("{}{pasted}", workbench.debug_console.input.value);
-            workbench.edit_debug_console_input(|input| input.set_value(value), cx);
+            if workbench.lldb_input_active() {
+                let pasted = super::find_widget::textarea_value(&pasted);
+                workbench.hide_repl_suggest();
+                workbench.edit_input_box(InputId::DebugConsole, window, cx, |input| input.insert_separate(None, &pasted));
+            } else {
+                let value = format!("{}{pasted}", workbench.debug_console.input.value);
+                workbench.edit_debug_console_input(|input| input.set_value(value), cx);
+            }
             window.focus(&workbench.debug_console.input_focus, cx);
             Outcome::done()
         });
@@ -481,7 +488,11 @@ impl Workbench {
             if !workbench.repl_writable() {
                 return Outcome::done();
             }
+            if workbench.start_lldb_block(window, cx) {
+                return Outcome::done();
+            }
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
+            workbench.debug_console.input_view.reveal_caret();
             if expression.trim().is_empty() {
                 return Outcome::done();
             }
@@ -500,8 +511,9 @@ impl Workbench {
         if !self.repl_writable() {
             return;
         }
-        let lldb = self.debug.focused_session().is_some_and(|session| self.lldb_session(session));
+        let lldb = self.lldb_input_active();
         let console = &mut self.debug_console;
+        console.input_view.reveal_caret();
         if lldb && console.history.is_nowhere() {
             if !back || console.history.elements().is_empty() {
                 return;
@@ -541,6 +553,7 @@ impl Workbench {
         self.debug.repl.push(ReplElement::Evaluation { id, session_id: session_id.clone(), input: expression.clone(), result: None });
         cx.notify();
         let revision = self.debug_view.variables.revision;
+        let expression = self.repl_expression(expression);
         let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": expression, "frameId": self.debug.focus.frame, "context": "repl" }));
         cx.spawn_in(window, async move |this, cx| {
             let mut result = match reply.await {
@@ -577,6 +590,7 @@ impl Workbench {
         if !self.repl_writable() {
             return;
         }
+        self.debug_console.input_view.reveal_caret();
         let before = self.debug_console.input.len();
         edit(&mut self.debug_console.input);
         let input = &self.debug_console.input;
@@ -632,11 +646,12 @@ impl Workbench {
             })).child(self.lldb_header(lldb, cx)).child(code)
         } else {
             let focused = self.debug_console.input_focus.is_focused(window);
-            let input_height = line_height + 8.;
-            let input = div().relative().flex_none().h(px(input_height)).flex().items_center().border_t_1().border_color(self.color("panel.border"))
+            let extra = if self.lldb_input_active() { self.lldb_extra_height() } else { 0. };
+            let input_height = line_height + 8. + extra;
+            let input = div().relative().flex_none().h(px(input_height)).when(extra > 0., |field| field.max_h(gpui::relative(0.55)).min_h(px(25.))).flex().items_center().border_t_1().border_color(self.color("panel.border"))
                 .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
                 .child(self.icon("chevron-right", 20., 16., self.color("debugConsoleInputIcon.foreground")))
-                .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
+                .child(div().flex_1().h(px(line_height)).when(extra > 0., |inner| inner.h_full()).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
                 .children(self.repl_suggest_widget(20., input_height, window, cx));
             console.font_family("Menlo").text_size(px(font_size)).line_height(px(line_height)).child(tree).child(input)
         };

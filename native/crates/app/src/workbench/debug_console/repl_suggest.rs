@@ -123,6 +123,7 @@ impl Workbench {
             ("toggleSuggestionDetails", SuggestCommand::Retrigger),
             ("focusSuggestion", SuggestCommand::Retrigger),
             ("acceptSelectedSuggestion", SuggestCommand::Accept),
+            ("acceptAlternativeSelectedSuggestion", SuggestCommand::Accept),
             ("hideSuggestWidget", SuggestCommand::Hide),
             ("selectNextSuggestion", SuggestCommand::Select(1, true)),
             ("selectPrevSuggestion", SuggestCommand::Select(-1, true)),
@@ -134,7 +135,7 @@ impl Workbench {
             self.commands.register(id, move |workbench, args, window, cx| {
                 let input_focused = workbench.debug_console.input_focus.is_focused(window);
                 let showing = workbench.debug_console.suggest.is_some();
-                let applies = input_focused && match command {
+                let applies = input_focused && (id != "acceptAlternativeSelectedSuggestion" || workbench.lldb_input_active()) && match command {
                     SuggestCommand::Trigger => true,
                     SuggestCommand::Retrigger => workbench.debug.focused_session().is_some_and(|session| workbench.lldb_session(session)),
                     SuggestCommand::Hide => showing || workbench.debug_console.suggest_request.is_some(),
@@ -287,6 +288,7 @@ impl Workbench {
             input.select(item.range.start + selection.start, item.range.start + selection.end);
         }
         self.hide_repl_suggest();
+        self.debug_console.input_view.reveal_caret();
         self.blink_caret(InputId::DebugConsole, window, cx);
     }
 
@@ -368,7 +370,8 @@ impl Workbench {
                 .when(lldb, |widget| widget.py(px(3.)))
                 .debug_selector(|| "repl-suggest-widget".into())
                 .absolute()
-                .bottom(px(input_height))
+                .when(lldb, |widget| widget.bottom(gpui::relative(1.)).mb(px(4.)))
+                .when(!lldb, |widget| widget.bottom(px(input_height)))
                 .left(px(left))
                 .w(px(width))
                 .rounded(px(RADIUS))

@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
-use gpui::{ClickEvent, Context, Div, FontWeight, HighlightStyle, MouseButton, Rgba, SharedString, StyledText, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, FontWeight, HighlightStyle, Rgba, SharedString, StyledText, Window, div, prelude::*, px};
 
 use super::super::hover::{HoverContent, HoverOptions};
 use super::super::input_box_view::{InputColors, InputId, InputLook};
@@ -12,12 +12,14 @@ use crate::debug::session::{Session, State, Variable};
 use crate::quick_input::{Entry, Item};
 use syntax::{Kind, Source};
 
+mod input;
 mod inspector;
 mod snapshot;
 mod syntax;
 mod tree;
 mod tree_view;
 
+pub(in crate::workbench) use input::lldb_input_keys;
 pub(super) use inspector::Row;
 pub(super) use tree::Trees;
 
@@ -257,30 +259,6 @@ impl Workbench {
                 cx.notify();
             });
         }).detach();
-    }
-
-    pub(super) fn lldb_input(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Div {
-        const PROMPT_WIDTH: f32 = 60.;
-        let focused = self.debug_console.input_focus.is_focused(window);
-        let border = if focused && view.editable {
-            self.color("focusBorder")
-        } else {
-            self.theme.color("input.border").unwrap_or_else(|| self.color("editorWidget.border"))
-        };
-        let field = div().relative().h(px(26.)).flex().items_center().rounded(px(7.)).border_1().border_color(border)
-            .bg(self.color("input.background")).text_color(self.foreground_or("input.foreground")).pr(px(8.))
-            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| window.focus(&wb.debug_console.input_focus, cx)))
-            .child(div().flex_none().w(px(PROMPT_WIDTH)).pl(px(9.)).font_weight(FontWeight::SEMIBOLD)
-                .text_color(if view.editable { view.input.command } else { view.input.comment }).child("(lldb)"));
-        let field = if view.editable {
-            let colors = view.colors(0, Source::Input, &self.debug_console.input.value);
-            let look = InputLook { password: false, placeholder: Some("Command or expression".into()), focused };
-            field.child(div().flex_1().min_w_0().h(px(19.)).flex().child(self.colored_input_text(InputId::DebugConsole, look, Some(colors), cx)))
-                .children(self.repl_suggest_widget(PROMPT_WIDTH, 28., window, cx))
-        } else {
-            field.child(div().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(view.input.comment).child("Read Only"))
-        };
-        div().flex_none().h(px(36.)).px(px(8.)).py(px(5.)).child(field)
     }
 
     fn lldb_label(
