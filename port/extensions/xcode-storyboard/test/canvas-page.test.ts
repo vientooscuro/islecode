@@ -157,21 +157,25 @@ test.skipIf(!existsSync(chrome))('table mode changes use the host and zero-point
 	try {
 		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'light');
 		appendFileSync(join(folder, 'stub.js'), `
+window.__SB.inspectors['Tbl-01-jkl'].revision = 3;
 window.addEventListener('load', () => {
 	setTimeout(() => [...document.querySelectorAll('.row .name')].find(name => name.textContent === 'Table View')?.click(), 500);
 	setTimeout(() => {
 		const label = document.querySelector('.cv-v[data-id="Cl1-01-mno"] .cv-t');
 		const mode = document.getElementById('f-dataMode');
 		if (!label || !mode) { document.title = 'Missing: ' + [!label, !mode, window.__sent.at(-1)?.id]; return; }
+		const count = document.getElementById('f-prototypeCount');
+		document.querySelector('[aria-label="Add to Prototypes"]')?.click();
+		const append = window.__sent.at(-1);
 		mode.value = 'static';
 		mode.dispatchEvent(new Event('change'));
 		const message = window.__sent.at(-1);
-		document.title = [label.textContent, getComputedStyle(label).fontSize, message.type, message.id, message.mode, mode.value].join('|');
+		document.title = [label.textContent, getComputedStyle(label).fontSize, message.type, message.id, message.mode, mode.value, count?.min, append.field, append.value, append.revision].join('|');
 	}, 1000);
 });`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1220,800', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		expect(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1]).toBe('Title|17px|changeTableMode|Tbl-01-jkl|static|prototypes');
+		expect(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1]).toBe('Title|17px|changeTableMode|Tbl-01-jkl|static|prototypes|1|prototypeCount|2|3');
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}

@@ -608,9 +608,10 @@
 		if (!field.variation) fieldSetters.set(field.id, control);
 		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
 		element.id = field.variation ? `variant-${id}-${field.id}` : `f-${field.id}`;
-		if (['leftBarButtonCount', 'rightBarButtonCount', 'toolbarButtonCount'].includes(field.id)) {
-			control.node.append(h('button', { class: 'quiet', text: '+', title: 'Add a Button', 'aria-label': `Add to ${field.label}`,
-				disabled: field.value >= field.max, onclick: () => send({ ...editFor(field, id), value: Number(element.value) + 1 }) }));
+		if (field.appendOnly) {
+			element.title = 'Increase the count here. To remove an item, select it in the outline and choose Delete.';
+			control.node.append(h('button', { class: 'quiet', text: '+', title: `Add to ${field.label}`, 'aria-label': `Add to ${field.label}`,
+				disabled: field.disabled || field.value >= field.max, onclick: () => send({ ...editFor(field, id), value: field.value + 1 }) }));
 		}
 		const row = h('div', { class: `field ${field.multiline ? 'text' : field.type}` }, h('label', { for: element.id, text: field.label }), control.node);
 		if (field.reason) row.append(h('span', { class: 'hint', text: field.reason }));
@@ -777,7 +778,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values, f.labels] : f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, data.bar, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.type === 'enum' ? [f.id, f.values, f.labels] : f.appendOnly ? [f.id, f.min, f.max] : f.multiline ? [f.id, 'multiline'] : f.id)), state.tab === 'size' && [data.size?.fields.map(f => [f.id, f.disabled, f.reason]), data.size?.guides], data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || state.tab === 'size' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
