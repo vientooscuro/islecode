@@ -75,8 +75,8 @@ async function answer(op: string, params: any, onProgress?: (value: any) => void
 		}
 		case 'compareFiles':
 			if (params.a.endsWith('broken.png')) throw new Error('broken.png is not a picture ImageIO can decode.');
-			if (params.a.endsWith('changed.png')) return { maxAbs: 40, meanAbs: 3, psnr: 30, ssim: 0.93, overShare: 0.2, identical: false, a: {}, b: {}, notes: [] };
-			return { maxAbs: 0, meanAbs: 0, psnr: null, ssim: 1, overShare: 0, identical: true, a: {}, b: {}, notes: [] };
+			if (params.a.endsWith('changed.png')) return { maxAbs: 40, meanAbs: 3, psnr: 30, ssim: 0.93, overShare: 0.2, identical: false, infoA: {}, infoB: {}, notes: [] };
+			return { maxAbs: 0, meanAbs: 0, psnr: null, ssim: 1, overShare: 0, identical: true, infoA: {}, infoB: {}, notes: [] };
 	}
 	throw new Error(`Unknown request ${op}.`);
 }
@@ -238,7 +238,7 @@ test('two folders: pairs measured one by one with verdicts, Open Pair and Export
 	expect([folder.onlyA, folder.onlyB]).toEqual([['gone.png'], ['new.png']]);
 	expect(helper.of('compareFiles').map(request => request.params)).toEqual(['broken.png', 'changed.png', 'same.png'].map(name => ({ a: join(root, 'A', name), b: join(root, 'B', name), threshold: 2 })));
 	expect(panel.of('pairResult').map((message: any) => [message.name, message.verdict.status])).toEqual([['broken.png', 'error'], ['changed.png', 'fail'], ['same.png', 'pass']]);
-	expect(panel.of('pairResult')[1].result.a).toBeUndefined();
+	expect(panel.of('pairResult')[1].result.infoA).toBeUndefined();
 	await panel.send({ type: 'openPair', index: 1 });
 	expect(state.panels).toHaveLength(2);
 	expect(state.panels[1].title).toBe('changed.png ↔ changed.png');

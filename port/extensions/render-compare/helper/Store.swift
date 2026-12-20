@@ -44,8 +44,8 @@ final class Store {
         let (rasterA, rasterB, infoA, infoB, notes) = try decodePair(a: a, b: b)
         try job.check()
         var result = try imageMetrics(rasterA, rasterB, threshold: threshold, job: job)
-        result["a"] = infoA
-        result["b"] = infoB
+        result["infoA"] = infoA
+        result["infoB"] = infoB
         result["notes"] = notes
         return result
     }

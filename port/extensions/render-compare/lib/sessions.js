@@ -319,8 +319,8 @@ class FolderSession extends Session {
 
 	async measureImage(helper, row, signal) {
 		const result = await helper.request('compareFiles', { a: path.join(this.a, row.a), b: path.join(this.b, row.b), threshold: this.threshold }, { signal });
-		const { a, b, ...rest } = result;
-		return rest.sizeMismatch ? rest : { ...rest, notes: result.notes ?? [] };
+		const { infoA, infoB, ...rest } = result;
+		return { ...rest, notes: result.notes ?? [] };
 	}
 
 	async measureVideo(helper, row, signal) {
