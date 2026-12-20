@@ -2,7 +2,7 @@
 //! (runs by profile), testProfileService.ts and testResultService.ts (the live results, published to the host
 //! when they complete).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use exthost::session::ForwardedRequest;
 use gpui::{Context, Task, Window};
@@ -39,6 +39,7 @@ pub struct TestingService {
     /// testServiceImpl.ts `testRefreshCancellations`: dropping a refresh cancels its requests.
     pub refreshes: HashMap<u64, Task<()>>,
     next_refresh: u64,
+    awaiting_trust: HashSet<String>,
     subscribed: bool,
     next_run: u64,
 }
@@ -112,7 +113,7 @@ impl Workbench {
 
     /// testServiceImpl.ts `refreshTests` of the controllers, or of all with none: `testing.isRefreshing` holds until
     /// they answer.
-    pub(super) fn refresh_tests(&mut self, controllers: &[String], cx: &mut Context<Self>) {
+    pub(super) fn refresh_tests(&mut self, controllers: &[String], cx: &mut Context<Self>) -> u64 {
         let all: Vec<String>;
         let controllers = if controllers.is_empty() {
             all = self.testing.controllers.keys().cloned().collect();
@@ -132,6 +133,7 @@ impl Workbench {
         });
         self.testing.refreshes.insert(id, task);
         cx.notify();
+        id
     }
 
     /// MainThreadTesting's methods.
@@ -160,6 +162,7 @@ impl Workbench {
             }
             "$unsubscribeFromDiffs" => testing.subscribed = false,
             "$publishDiff" => {
+                self.testing_view.invalidate_test_navigator();
                 let diff = arg(1).as_array().cloned().unwrap_or_default();
                 for root in testing.collection.apply(&diff) {
                     // treeProjection.ts `storeItem`: a controller root expands at once, which resolves its children.
@@ -210,6 +213,7 @@ impl Workbench {
                 }
             }
             "$finishedTestRunTask" => {
+                self.testing_view.invalidate_test_navigator();
                 if let Some(result) = testing.result_mut(&text(0)) {
                     result.mark_task_complete(&text(1));
                 }
@@ -226,6 +230,7 @@ impl Workbench {
             "$appendTestMessagesInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "messages", "taskId": arg(1), "testId": arg(2), "messages": arg(3) })),
             "$appendOutputToRun" => self.apply_test_run_update(&text(0), &json!({ "type": "output", "taskId": arg(1), "output": arg(2), "location": arg(3), "testId": arg(4) })),
             "$markTestRetired" => {
+                self.testing_view.invalidate_test_navigator();
                 if let Ok(test_ids) = serde_json::from_value::<Option<Vec<String>>>(arg(0)) {
                     for result in &mut testing.results {
                         result.mark_retired(test_ids.as_deref());
@@ -252,6 +257,7 @@ impl Workbench {
 
     /// `$unregisterTestController`: the controller goes with its run profiles and its tests.
     fn unregister_test_controller(&mut self, id: &str) {
+        self.testing_view.invalidate_test_navigator();
         let testing = &mut self.testing;
         testing.controllers.remove(id);
         testing.profiles.retain(|profile| profile.controller_id != id);
@@ -275,6 +281,9 @@ impl Workbench {
     fn apply_test_run_update(&mut self, run: &str, update: &Value) {
         let Some(result) = self.testing.result_mut(run) else { return };
         let text = |key: &str| update[key].as_str().unwrap_or_default();
+        if matches!(text("type"), "tests" | "state") {
+            self.testing_view.invalidate_test_navigator();
+        }
         match text("type") {
             "tests" => result.add_chain(update["tests"].as_array().map_or(&[], Vec::as_slice)),
             "state" => result.update_state(text("testId"), text("taskId"), ResultState::from_value(&update["state"]), update["duration"].as_f64()),
@@ -304,6 +313,7 @@ impl Workbench {
             return;
         }
         result.mark_complete(now_millis());
+        self.testing_view.invalidate_test_navigator();
         let serialized = result.to_json();
         self.host.send("ExtHostTesting", "$publishTestResults", vec![json!([serialized])]);
         self.coverage_result_completed(run, cx);
@@ -360,9 +370,14 @@ impl Workbench {
             Outcome::Pending(answer) => answer,
         };
         let id = run.clone();
+        self.testing.awaiting_trust.insert(id.clone());
         cx.spawn(async move |this, cx| {
             let trusted = matches!(trust.await, Ok(Ok(Value::Bool(true))));
-            let _ = this.update(cx, |workbench, cx| workbench.run_trusted_tests(&id, &request, trusted, cx));
+            let _ = this.update(cx, |workbench, cx| {
+                if workbench.testing.awaiting_trust.remove(&id) {
+                    workbench.run_trusted_tests(&id, &request, trusted, cx);
+                }
+            });
         })
         .detach();
         run
@@ -399,6 +414,16 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// A named cancellation must not reach other runs, including one started while the menu was open.
+    pub(super) fn cancel_test_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.testing.awaiting_trust.remove(id) {
+            self.finish_test_run(id, cx);
+            cx.notify();
+        } else if self.testing.results.iter().any(|result| result.id == id && result.completed_at.is_none()) {
+            self.host.send("ExtHostTesting", "$cancelExtensionTestRun", vec![json!(id), Value::Null]);
+        }
     }
 
     /// `testing.cancelRun`: `$cancelExtensionTestRun` of the running results.
