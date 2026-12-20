@@ -93,6 +93,12 @@ const ROLLBACK_SOURCE: &str = "Rollback";
 pub(super) fn keybindings() -> Vec<Keybinding> {
     let commands = [
         ("secondary-k", OPEN, "!terminalFocus"),
+        // terminalActions.ts gives Clear priority over chords. Keep its terms separate so removing the default
+        // with its original disjunction also unbinds these more specific conditions.
+        #[cfg(target_os = "macos")]
+        ("cmd-k", "workbench.action.terminal.clear", "terminalFocus && !accessibilityModeEnabled && terminalProcessSupported"),
+        #[cfg(target_os = "macos")]
+        ("cmd-k", "workbench.action.terminal.clear", "terminalFocus && !accessibilityModeEnabled && terminalHasBeenCreated"),
         ("secondary-shift-k", PUSH, "!terminalFocus"),
         ("secondary-enter", COMMIT, "commitFocus"),
         ("secondary-alt-k", COMMIT_AND_PUSH, "commitFocus"),

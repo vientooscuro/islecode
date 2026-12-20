@@ -538,8 +538,6 @@
 			{"command":"runCommands","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && terminalFocus","args":{"commands":["workbench.view.scm"]}},
 			{"command":"workbench.action.closeSidebar","mac":"cmd+0","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && focusedView == 'workbench.scm'"},
 			{"command":"runCommands","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && terminalFocus && focusedView == 'workbench.scm'","args":{"commands":["workbench.action.closeSidebar"]}},
-			{"command":"rscode.toolWindow.hideTop","mac":"cmd+0","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && focusedView == 'workbench.scm' && config.rscode.design == 'islands'"},
-			{"command":"runCommands","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && terminalFocus && focusedView == 'workbench.scm' && config.rscode.design == 'islands'","args":{"commands":["rscode.toolWindow.hideTop"]}},
 			{"command":"rscode.commit.open","mac":"cmd+0","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && config.rscode.design == 'islands'"},
 			{"command":"runCommands","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && terminalFocus && config.rscode.design == 'islands'","args":{"commands":["rscode.commit.open"]}},
 			{"command":"rscode.commit.close","mac":"cmd+0","win":"alt+0","linux":"alt+0","when":"config.rscode.keymap == 'idea' && commitFocus && config.rscode.design == 'islands'"},

@@ -324,8 +324,10 @@ fn the_users_keybindings_come_first() {
 /// An installed IntelliJ keymap: the same keys without the setting, with its own removals and wider conditions.
 fn installed_keymap() -> ScannedExtension {
     let rule = |key: &str, command: &str, when: &str| json!({ "key": key, "command": command, "when": when });
-    let mut rules: Vec<Value> = (0..250).map(|index| rule("f20", &format!("installed.{index}"), "never")).collect();
+    // The next external rule weighs 1101, above the action widget's Escape in the upstream table.
+    let mut rules: Vec<Value> = (0..700).map(|index| rule("f20", &format!("installed.{index}"), "never")).collect();
     rules.extend([
+        rule("escape", "installed", "sideBarFocus"),
         rule("cmd+b", "installed", "editorTextFocus"),
         rule("cmd+k", "installed", "!inDebugMode && !terminalFocus"),
         rule("cmd+9", "installed", "activeViewlet != 'workbench.view.scm'"),
@@ -341,16 +343,21 @@ fn installed_keymap() -> ScannedExtension {
 /// The islands design has a Commit window where the classic one has Source Control; the terminal keeps its key.
 #[test]
 fn the_commit_keys_follow_the_design() {
-    let resolver = resolver(Os::Macintosh, "idea", &[installed_keymap()], Vec::new());
-    let pressed = |design: &str, keys: &[&str]| {
-        let mut context = context("idea", keys);
-        context.insert("config.rscode.design".to_owned(), json!(design));
-        ["cmd+k", "cmd+0", "cmd+alt+k"].map(|key| press(&resolver, &context, key))
-    };
-    assert_eq!(pressed("classic", EDITOR), ["workbench.view.scm", "workbench.view.scm", "nothing"]);
-    assert_eq!(pressed("islands", EDITOR), ["rscode.commit.open", "rscode.commit.open", "nothing"]);
-    assert_eq!(pressed("islands", &["commitFocus"]), ["rscode.commit.open", "rscode.commit.close", "rscode.commit.commitAndPush"]);
-    assert_ne!(pressed("islands", &["terminalFocus"])[0], "rscode.commit.open");
+    for os in SYSTEMS {
+        let resolver = resolver(os, "idea", &[installed_keymap()], Vec::new());
+        let keys = if os == Os::Macintosh { ["cmd+k", "cmd+0", "cmd+alt+k"] } else { ["ctrl+k", "alt+0", "ctrl+alt+k"] };
+        let pressed = |design: &str, focus: &[&str], view: &str| {
+            let mut context = context("idea", focus);
+            context.extend([("config.rscode.design".to_owned(), json!(design)), ("focusedView".to_owned(), json!(view))]);
+            keys.map(|key| press(&resolver, &context, key))
+        };
+        assert_eq!(pressed("classic", EDITOR, ""), ["workbench.view.scm", "workbench.view.scm", "nothing"]);
+        assert_eq!(pressed("classic", &["sideBarFocus"], "workbench.scm")[1], "workbench.action.closeSidebar");
+        assert_eq!(pressed("islands", EDITOR, ""), ["rscode.commit.open", "rscode.commit.open", "nothing"]);
+        assert_eq!(pressed("islands", &["sideBarFocus"], "workbench.scm")[1], "rscode.commit.open");
+        assert_eq!(pressed("islands", &["commitFocus"], ""), ["rscode.commit.open", "rscode.commit.close", "rscode.commit.commitAndPush"]);
+        assert_eq!(pressed("islands", TERMINAL, "")[0], if os == Os::Macintosh { "workbench.action.terminal.clear" } else { "nothing" });
+    }
 }
 
 /// The owner's case: the selected keymap wins over an installed one whatever their sizes, which answers where ours has
@@ -369,6 +376,37 @@ fn the_selected_keymap_wins_over_an_installed_one() {
     let first = items.iter().position(|item| source(item).as_deref() == Some(KEYMAP_EXTENSION)).unwrap();
     assert!(items[first..].iter().all(|item| source(item).as_deref() != Some("someone.idea-keys")));
     assert_eq!(items.last().unwrap().command, "diffEditor.exitCompareMove", "the weights above every extension's stay above");
+    let resolver = Resolver::new(items, Vec::new());
+    let mut sidebar = context("idea", &["sideBarFocus"]);
+    assert_eq!(press(&resolver, &sidebar, "escape"), "workbench.action.focusActiveEditorGroup");
+    sidebar.insert("codeActionMenuVisible".into(), json!(true));
+    assert_eq!(press(&resolver, &sidebar, "escape"), "hideCodeActionWidget");
+    sidebar.insert("codeActionMenuFilterFocused".into(), json!(true));
+    assert_eq!(press(&resolver, &sidebar, "escape"), "clearFilterCodeActionWidget");
+}
+
+#[test]
+fn the_vscode_keymap_keeps_the_weight_of_long_extension_keymaps() {
+    let mut sidebar = context("vscode", &["sideBarFocus", "codeActionMenuVisible"]);
+    let installed = [installed_keymap()];
+    let vscode = resolver(Os::Macintosh, "vscode", &installed, Vec::new());
+    assert_eq!(press(&vscode, &sidebar, "escape"), "installed");
+    sidebar.insert("config.rscode.keymap".into(), json!("idea"));
+    let user = Item::new(parse_keybinding("escape"), "mine", None, None, false);
+    let idea = resolver(Os::Macintosh, "idea", &installed, vec![user]);
+    assert_eq!(press(&idea, &sidebar, "escape"), "mine");
+}
+
+#[test]
+fn only_the_user_can_remove_a_key_from_the_selected_keymap() {
+    let mut other = installed_keymap();
+    let remove = "-editor.action.rename";
+    other.description = std::sync::Arc::new(json!({ "contributes": { "keybindings": [{ "key": "shift+f6", "command": remove }] } }));
+    let editor = context("idea", EDITOR);
+    let keys = |overrides| resolver(Os::Macintosh, "idea", std::slice::from_ref(&other), overrides);
+    assert_eq!(press(&keys(Vec::new()), &editor, "shift+f6"), "editor.action.rename");
+    let user = Item::new(parse_keybinding("shift+f6"), remove, None, None, false);
+    assert_eq!(press(&keys(vec![user]), &editor, "shift+f6"), "workbench.action.focusPreviousPart");
 }
 
 /// Labels: a command shows IDEA's key, and none when IDEA uses its key for something else. Some callers look the key up

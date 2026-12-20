@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::keybindings::{Chord, Item as Rule};
+use crate::keybindings::{Chord, Item as Rule, KeymapPriority};
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
@@ -34,12 +34,14 @@ const KEYMAPS: [(&str, &str, &str); 2] = [
 /// Their `-command` rules are applied here and not left to the resolver, which compares each with every rule's keys as the
 /// layout types them, on the way to the first window.
 pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule> {
-    let ours = |rule: &Rule| rule.extension.as_ref().is_some_and(|source| source.id == KEYMAP_EXTENSION);
-    // The rows after the extensions' have the weights above theirs, such as the action widget's.
+    let ours = |rule: &Rule| rule.extension.as_ref().is_some_and(|source| source.is_builtin && source.id == KEYMAP_EXTENSION);
+    // Rules appended by the workbench, such as Commit's, stay after the registry.
     let end = defaults.iter().rposition(|rule| rule.extension.is_some()).map_or(0, |last| last + 1);
     let mut selected = Vec::new();
+    let mut other_rules = defaults.len();
     let mut removed: HashMap<&str, Vec<(&[Chord], Option<Expr>)>> = HashMap::new();
     for rule in defaults[..end].iter().filter(|rule| ours(rule)) {
+        other_rules -= 1;
         let when = match rule.when.as_ref().map(|when| settle(when, keymap)) {
             Some(Expr::False) => continue,
             Some(Expr::True) | None => None,
@@ -47,7 +49,7 @@ pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule>
         };
         match rule.command.strip_prefix('-') {
             Some(command) => removed.entry(command).or_default().push((&rule.keybinding, when)),
-            None => selected.push(Rule { when, ..rule.clone() }),
+            None => selected.push(Rule { when, keymap_priority: KeymapPriority::Selected, ..rule.clone() }),
         }
     }
     // generate.ts writes a removal with the whole `when` of the rule it is for, or with none for every chord of its key.
@@ -55,7 +57,16 @@ pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule>
         let removals = removed.get(rule.command.as_str()).filter(|_| rule.extension.is_none());
         !removals.is_some_and(|removals| removals.iter().any(|(keys, when)| rule.keybinding.starts_with(keys) && (when.is_none() || *when == rule.when)))
     };
-    let mut rules: Vec<Rule> = defaults[..end].iter().filter(|rule| !ours(rule)).filter(stays).cloned().collect();
+    // A long keymap can outweigh a widget in the registry. Only the selected keymap defers to those widgets.
+    let active = !selected.is_empty();
+    let mut rules = Vec::with_capacity(other_rules + selected.len());
+    for rule in defaults[..end].iter().filter(|rule| !ours(rule)).filter(stays) {
+        if active && rule.keymap_priority == KeymapPriority::Widget {
+            selected.push(rule.clone());
+        } else {
+            rules.push(rule.clone());
+        }
+    }
     rules.append(&mut selected);
     rules.extend(defaults[end..].iter().filter(stays).cloned());
     rules
@@ -63,7 +74,7 @@ pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule>
 
 /// The keymap's Escape rule, which waits for the focused widget: a rule runs before any element sees the key.
 pub(super) fn is_escape_to_editor(keystroke: &gpui::Keystroke, rule: Option<&Rule>) -> bool {
-    keystroke.key == "escape" && rule.is_some_and(|rule| rule.command == FOCUS_EDITOR && rule.extension.as_ref().is_some_and(|source| source.id == KEYMAP_EXTENSION))
+    keystroke.key == "escape" && rule.is_some_and(|rule| rule.command == FOCUS_EDITOR && rule.keymap_priority == KeymapPriority::Selected)
 }
 
 /// The user's `-command` rules may copy a keymap rule's `when` as the extension writes it, with the setting.

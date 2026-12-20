@@ -426,10 +426,11 @@ fn cmd_k_wins_over_extensions_and_loses_to_the_user(cx: &mut TestAppContext) {
     };
     let defaults = crate::keybindings::default_keybindings(&[extension]);
     let chord = parse_keybinding(&primary_keys("secondary-k"))[0];
-    let resolve = |fixture: &mut Fixture, terminal: bool| {
+    let resolve = |fixture: &mut Fixture, terminal: bool, accessibility: bool| {
         fixture.workbench.update_in(fixture.cx, |workbench, window, _| {
             let mut context = workbench.key_context(window);
             context.insert("terminalFocus".into(), json!(terminal));
+            context.insert("accessibilityModeEnabled".into(), json!(accessibility));
             workbench.keybindings.resolver.resolve(&context, &[], chord)
         })
     };
@@ -440,14 +441,26 @@ fn cmd_k_wins_over_extensions_and_loses_to_the_user(cx: &mut TestAppContext) {
     };
     load(&mut fixture);
     let found = |command: &str| crate::keybindings::Resolution::KbFound { command: command.into(), args: None, bubble: false };
-    assert_eq!(resolve(&mut fixture, false), found(OPEN));
-    assert_ne!(resolve(&mut fixture, true), found(OPEN), "the terminal keeps its key");
+    assert_eq!(resolve(&mut fixture, false, false), found(OPEN));
+    if cfg!(target_os = "macos") {
+        assert_eq!(resolve(&mut fixture, true, false), found("workbench.action.terminal.clear"));
+        assert_eq!(resolve(&mut fixture, true, true), crate::keybindings::Resolution::MoreChordsNeeded, "screen reader chords stay available");
+        // Keyboard Shortcuts writes the exact condition of the original binding when removing it.
+        let clear = defaults.iter().find(|item| item.command == "workbench.action.terminal.clear").unwrap();
+        let removal = json!([{ "key": "cmd+k", "command": "-workbench.action.terminal.clear", "when": clear.when_text.as_deref().unwrap() }]);
+        std::fs::write(&user, removal.to_string()).unwrap();
+        load(&mut fixture);
+        assert_eq!(resolve(&mut fixture, true, false), crate::keybindings::Resolution::MoreChordsNeeded, "removing Clear frees Cmd+K");
+    } else {
+        assert_ne!(resolve(&mut fixture, true, false), found(OPEN), "the terminal keeps its key");
+    }
     fixture.workbench.update(fixture.cx, |workbench, _| workbench.update_setting("rscode.design", json!("classic")));
-    assert_eq!(resolve(&mut fixture, false), crate::keybindings::Resolution::MoreChordsNeeded, "classic keeps the chords");
+    assert_eq!(resolve(&mut fixture, false, false), crate::keybindings::Resolution::MoreChordsNeeded, "classic keeps the chords");
     fixture.workbench.update(fixture.cx, |workbench, _| workbench.update_setting("rscode.design", json!("islands")));
     std::fs::write(&user, r#"[{ "key": "cmd+k", "command": "mine" }, { "key": "ctrl+k", "command": "mine" }]"#).unwrap();
     load(&mut fixture);
-    assert_eq!(resolve(&mut fixture, false), found("mine"));
+    assert_eq!(resolve(&mut fixture, false, false), found("mine"));
+    assert_eq!(resolve(&mut fixture, true, false), found("mine"));
 }
 
 #[gpui::test]

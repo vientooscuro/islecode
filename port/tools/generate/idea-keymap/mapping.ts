@@ -350,7 +350,8 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'rscode.commit.open', when: ISLANDS },
 	],
 	ActivateCommitToolWindow: [
-		...sideBar('workbench.view.scm', "focusedView == 'workbench.scm'"),
+		{ command: 'workbench.view.scm', when: ANYWHERE },
+		{ command: 'workbench.action.closeSidebar', when: "focusedView == 'workbench.scm'" },
 		{ command: 'rscode.commit.open', when: ISLANDS },
 		{ command: 'rscode.commit.close', when: `commitFocus && ${ISLANDS}` },
 	],
