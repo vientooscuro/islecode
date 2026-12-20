@@ -105,8 +105,11 @@ impl Workbench {
         });
         // editorActions.ts RevertAndCloseEditorAction: discard even when another group shows the
         // same model. A failed revert still closes the active tab without a save prompt.
-        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, _, cx| {
+        self.commands.register("workbench.action.revertAndCloseActiveEditor", |workbench, _, window, cx| {
             if let Some(index) = workbench.editors.active_index() {
+                if workbench.editors.editors[index].document().scheme == super::ozma::SCHEME && workbench.veto_linked_ozma_close(window, cx) {
+                    return Outcome::done();
+                }
                 let active = [index];
                 let dirty: &[usize] = if workbench.tab_is_dirty(index) { &active } else { &[] };
                 workbench.discard_and_close(dirty, &active, cx);
@@ -420,6 +423,9 @@ impl Workbench {
             return Outcome::done();
         }
         let dirty: Vec<usize> = indices.iter().copied().filter(|index| self.tab_is_dirty(*index) && !self.tab_is_opened_in_other_group(*index)).collect();
+        if dirty.iter().any(|&index| self.editors.editors[index].document().scheme == super::ozma::SCHEME) && self.veto_linked_ozma_close(window, cx) {
+            return Outcome::done();
+        }
         // showSaveConfirm answers Don't Save without a dialog while extension tests run.
         if dirty.is_empty() || self.skip_dialogs {
             indices.sort_unstable();

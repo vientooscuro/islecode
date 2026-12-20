@@ -604,10 +604,13 @@ impl Workbench {
         }
     }
 
-    pub(in crate::workbench) fn ozma_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workbench) fn ozma_body(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = &self.ozma else {
             return div().p(px(16.)).child("Reopen this UserView from Databases.").into_any_element();
         };
+        if !self.editor_groups.drawing_inactive {
+            self.place_ozma_frames(view, window, cx);
+        }
         let p = self.ozma_palette();
         let title = view
             .model
@@ -740,6 +743,7 @@ impl Workbench {
             Phase::Loading(_) | Phase::Preparing => "Loading…",
             Phase::Labels(_) => "Loading reference labels…",
             Phase::Related(_) => "Loading related records…",
+            Phase::Markup(_) => "Loading embedded control…",
             Phase::Confirming => "Waiting for confirmation…",
             Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",

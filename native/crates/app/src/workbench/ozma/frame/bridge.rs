@@ -82,15 +82,23 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
 const TRANSPORT: &str = r#"({session,origin,attribute,page,limit}) => {
     const frame = document.querySelector('iframe');
     const host = acquireVsCodeApi();
+    const encoder = new TextEncoder();
+    const target = origin === 'null' ? '*' : origin;
     addEventListener('message', e => {
         if (e.source === frame.contentWindow) {
             if (e.origin !== origin || !e.data || typeof e.data !== 'object') return;
             try {
                 const text = JSON.stringify(e.data);
-                if (text.length <= limit) host.postMessage({session,body:JSON.parse(text)});
+                if (text.length <= limit && encoder.encode(text).length <= limit) {
+                    host.postMessage({session,body:JSON.parse(text)});
+                    return;
+                }
             } catch {}
+            if (e.data.type === 'request') frame.contentWindow.postMessage({
+                type:'response',id:e.data.id,status:'error',error:'badRequest',message:'Invalid request or size above 512 KiB'
+            }, target);
         } else if (e.origin === window.origin && e.data?.session === session) {
-            frame.contentWindow.postMessage(e.data.body, origin === 'null' ? '*' : origin);
+            frame.contentWindow.postMessage(e.data.body, target);
         }
     });
     if (attribute === 'srcdoc') {
@@ -98,9 +106,9 @@ const TRANSPORT: &str = r#"({session,origin,attribute,page,limit}) => {
             const style = document.documentElement.style;
             const colors = {};
             for (const key of ['editor-background','foreground','descriptionForeground','textLink-foreground',
-                'button-background','button-foreground','input-background','input-border','focusBorder']) {
+                'button-background','button-foreground','input-background','input-foreground','input-border','focusBorder']) {
                 const value = style.getPropertyValue('--vscode-' + key);
-                if (value) colors[key] = value;
+                colors[key] = value;
             }
             const light = document.body.matches('.vscode-light,.vscode-high-contrast-light');
             frame.contentWindow.postMessage({type:'islecode.appearance',light,colors}, '*');
@@ -120,7 +128,7 @@ const APPEARANCE: &str = r#"<style>
 :where(body){font:13px/1.45 system-ui}
 :where(a){color:var(--isle-textLink-foreground,LinkText)}
 :where(input,button,select,textarea){font:inherit;border:1px solid var(--isle-input-border,ButtonBorder);border-radius:6px;padding:5px 9px}
-:where(input,select,textarea){background:var(--isle-input-background,Field);color:inherit}
+:where(input,select,textarea){background:var(--isle-input-background,Field);color:var(--isle-input-foreground,FieldText)}
 :where(button){background:var(--isle-button-background,ButtonFace);color:var(--isle-button-foreground,ButtonText);cursor:pointer}
 :where(:focus-visible){outline:2px solid var(--isle-focusBorder,Highlight)}
 </style><script>addEventListener('message',e=>{

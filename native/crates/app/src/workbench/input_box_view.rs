@@ -1301,10 +1301,10 @@ impl Workbench {
     }
 
     pub(super) fn colored_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, cx: &mut Context<Self>) -> impl IntoElement {
-        self.styled_input_text(id, look, colors, None, cx)
+        self.styled_input_text(id, look, colors, None, None, cx)
     }
 
-    pub(super) fn styled_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, rich: Option<RichInput>, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn styled_input_text(&self, id: InputId, look: InputLook, colors: Option<InputColors>, rich: Option<RichInput>, foreground: Option<Rgba>, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = colors.filter(|colors| !look.password && !colors.is_empty());
         let (value, selected_range, caret_char) = match self.input_box(id) {
             Some(input) => (input.value.as_str(), input.selected_range(), input.selection.1),
@@ -1317,7 +1317,9 @@ impl Workbench {
         let caret = byte_at(caret_char);
         let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(value, range.start))..byte_at(utf16_to_chars(value, range.end)));
         let placeholder = look.placeholder.filter(|_| value.is_empty());
-        let text_color = if id == InputId::AppearanceName {
+        let text_color = if let Some(color) = foreground {
+            color
+        } else if id == InputId::AppearanceName {
             self.appearance_editor_name_text_color().unwrap_or_else(|| self.foreground_or("input.foreground"))
         } else {
             self.foreground_or("input.foreground")

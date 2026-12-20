@@ -319,6 +319,9 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
     if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
         return true;
     }
+    if workbench.update_in(cx, |wb, window, cx| wb.veto_linked_ozma_close(window, cx)).unwrap_or(true) {
+        return true;
+    }
     // UserView drafts belong to a live connection and cannot be restored from a text backup.
     let prompt = workbench.update_in(cx, |wb, window, cx| {
         let name = wb.ozma.as_ref().filter(|v| v.dirty())?.title.clone();

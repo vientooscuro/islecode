@@ -1,9 +1,14 @@
 //! No page is loaded merely by painting a cell. Only an explicit activation can
 //! share one field with a document, and changing a value never saves it.
-use super::super::{markup, navigation, view::dialog};
+use super::super::{Outcome, Phase, markup, navigation, view::dialog};
 use super::{Address, Model, Source, View, Workbench, bridge};
 use gpui::{AnyElement, Context, Role, Window, div, prelude::*, px};
 use serde_json::Value;
+
+pub(in crate::workbench::ozma) struct Fetch {
+    address: Address,
+    markup: markup::Markup,
+}
 
 impl View {
     pub(super) fn remeasure_frame(&self, scope: usize) {
@@ -52,7 +57,7 @@ impl Workbench {
         }
         let p = self.ozma_palette();
         let id = model.ui_id(format!("ozma-frame-open-{row}-{col}"));
-        let inline = markup::document(model, row, col).is_some();
+        let inline = markup::reference(model, row, col).is_some() || markup::document(model, row, col).is_some();
         let url = markup::page_url(model, row, col);
         let mut body = div()
             .id(model.ui_id(format!("ozma-embedded-{row}-{col}")))
@@ -109,6 +114,41 @@ impl Workbench {
         body.child(bar).into_any_element()
     }
 
+    pub(in crate::workbench::ozma) fn ozma_markup_received(&mut self, data: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let view = self.ozma.as_mut().unwrap();
+        let Phase::Markup(Fetch { address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
+            unreachable!("only a markup reply can reach this path");
+        };
+        let ticket = view.ticket();
+        let pending = view.wait_for_request();
+        let doc = cx.background_executor().spawn(async move { markup::Cached::read(&data) });
+        cx.spawn_in(window, async move |wb, cx| {
+            let result = doc.await;
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                let Some(view) = wb.ozma.as_mut().filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
+                    return;
+                };
+                cx.notify();
+                if !wb.workspace_trust.is_trusted() {
+                    return view.disconnect();
+                }
+                view.phase = Phase::Idle;
+                let doc = match result {
+                    Ok(doc) => doc,
+                    Err(message) => return wb.ozma_error(message, cx),
+                };
+                if address.model(view).is_none() {
+                    return;
+                }
+                markup.store(view.model_at_mut(address.scope).unwrap(), doc);
+                view.remeasure_frame(address.scope);
+                wb.activate_ozma_frame(address, window, cx);
+            });
+        })
+        .detach();
+        pending
+    }
+
     fn activate_ozma_frame(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ozma_frame_available(window, cx) {
             return;
@@ -125,6 +165,14 @@ impl Workbench {
                 return self.ozma_error("Embedded markup exceeds 1 MiB.", cx);
             }
             return self.ozma_open_frame(scope, row, col, Source::Markup(document.to_owned()), window, cx);
+        }
+        if let Some(markup) = markup::Markup::for_field(model, row, col) {
+            let view = self.ozma.as_mut().unwrap();
+            let request = markup.request();
+            view.phase = Phase::Markup(Fetch { address, markup });
+            view.send(request);
+            cx.notify();
+            return;
         }
         let url = match bridge::page_url(markup::page_url(model, row, col).unwrap_or_default()) {
             Ok(url) => url,

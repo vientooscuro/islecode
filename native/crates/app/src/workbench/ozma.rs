@@ -43,6 +43,7 @@ enum Phase {
     Selecting,
     Resolve(i64),
     Related(usize),
+    Markup(frame::Fetch),
     Labels(Box<loading::Labels>),
     Preparing,
     Idle,
@@ -280,7 +281,9 @@ impl View {
         }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
-            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) | Phase::Preparing => unreachable!("handled in prepare"),
+            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) | Phase::Markup(_) | Phase::Preparing => {
+                unreachable!("handled separately")
+            }
             Phase::Saving { action, operations, created } => {
                 let confirmation = error.is_none().then(|| transaction::confirm(&operations, data));
                 let created_id = created.and_then(|i| data["results"][i]["id"].as_i64());
@@ -429,6 +432,9 @@ impl Workbench {
                 view.disconnect();
                 return Outcome::done();
             }
+            if matches!(view.phase, Phase::Markup(_)) {
+                return wb.ozma_markup_received(data, window, cx);
+            }
             if matches!(view.phase, Phase::Options) {
                 return wb.ozma_options_received(&data, window, cx);
             }
@@ -445,6 +451,32 @@ impl Workbench {
                 _ => view.accept(&data),
             }
         });
+    }
+
+    // A select_view creation commits separately. A generic save/discard prompt can
+    // neither save its parent nor express which of the two forms to abandon.
+    pub(super) fn veto_linked_ozma_close(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> bool {
+        let Some(child) = self.ozma.as_ref() else { return false };
+        let Some(parent) = child.parent.as_deref() else { return false };
+        if self.dialogs.is_empty() {
+            let action = if matches!(child.phase, Phase::Closed) {
+                "Choose Cancel"
+            } else if child.uncertain {
+                "Choose Return to Parent"
+            } else {
+                "Choose Save and Select or Cancel"
+            };
+            let mut prompt = view::dialog(
+                format!("Finish the linked form \"{}\" first", child.title),
+                format!("{action} to return to \"{}\". Its unsaved changes stay in the parent form.", parent.title),
+                None,
+                "Keep Editing",
+            );
+            prompt.buttons.truncate(1);
+            prompt.cancel = Some(0);
+            drop(self.show_input_dialog(prompt, window, cx));
+        }
+        true
     }
 
     pub(super) fn save_ozma(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {

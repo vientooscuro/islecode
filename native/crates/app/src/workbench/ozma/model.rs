@@ -72,7 +72,7 @@ pub struct Model {
     pub scope: usize,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
-    pub frame_markup: BTreeMap<(usize, usize), std::sync::Arc<str>>,
+    pub(super) frame_markup: super::markup::Cache,
     pub attrs: Value,
     pub column_attrs: Vec<Value>,
     pub column_info: Vec<Value>,

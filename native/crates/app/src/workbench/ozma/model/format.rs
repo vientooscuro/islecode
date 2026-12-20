@@ -169,18 +169,22 @@ impl Model {
             self.attr(row, col, "format").as_str(),
         );
         let text_type = self.attr(row, col, "text_type").as_str();
-        let rich = match text_type {
-            _ if self.control(row, col) == "iframe" => super::super::markup::inline(self, row, col),
-            Some("markdown" | "wysiwyg") => Some(markdown(&preview(&display))),
-            Some("codeeditor") => Some(vec![crate::markdown::Block::Code {
-                language: self.attr(row, col, "language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql").to_owned(),
-                text: preview(&display).into_owned(),
-            }]),
-            _ if kind["type"] == "json" && self.control(row, col).is_empty() => Some(vec![crate::markdown::Block::Code {
-                language: "json".into(),
-                text: preview(&serde_json::to_string_pretty(self.value(row, col)).unwrap_or_default()).into_owned(),
-            }]),
-            _ => None,
+        let rich = if self.control(row, col) == "iframe" {
+            super::super::markup::preview(self, row, col)
+        } else {
+            match text_type {
+                Some("markdown" | "wysiwyg") => Some(markdown(&preview(&display))),
+                Some("codeeditor") => Some(vec![crate::markdown::Block::Code {
+                    language: self.attr(row, col, "language").as_str().filter(|s| !s.is_empty()).unwrap_or("sql").to_owned(),
+                    text: preview(&display).into_owned(),
+                }]),
+                _ if kind["type"] == "json" && self.control(row, col).is_empty() => Some(vec![crate::markdown::Block::Code {
+                    language: "json".into(),
+                    text: preview(&serde_json::to_string_pretty(self.value(row, col)).unwrap_or_default()).into_owned(),
+                }]),
+                _ => None,
+            }
+            .map(std::sync::Arc::new)
         };
         let amount = match self.attr(row, col, "editorial_amount_sign").as_str() {
             Some(sign @ ("positive" | "negative")) if self.attr(row, col, "number_sign") != "except_zero" && matches!(kind["type"].as_str(), Some("int" | "decimal")) => {
@@ -198,9 +202,7 @@ impl Model {
         let cell = &mut self.rows[row][col];
         cell.amount = amount;
         cell.card_text = card_text;
-        if !self.frame_markup.contains_key(&(row, col)) {
-            cell.rich = rich.map(std::sync::Arc::new);
-        }
+        cell.rich = rich;
         cell.display = display;
         cell.media = media;
     }

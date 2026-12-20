@@ -698,6 +698,17 @@ fn linked_creation_saves_only_the_child_then_validates_and_fills_the_parent(cx: 
     let Outcome::Pending(mut retry) = invoke(cx, json!({"session":"new","view":child})) else {
         panic!()
     };
+    cx.run_until_parked();
+    wb.update_in(cx, |wb, window, cx| {
+        let tab = wb.editors.active_index().unwrap();
+        let child = wb.ozma.as_ref().unwrap().title.clone();
+        assert!(wb.ozma.as_ref().unwrap().parent.is_some());
+        wb.close_editors(vec![tab], window, cx);
+        let (title, detail) = wb.dialog_texts().expect("closing must protect the hidden parent");
+        assert!(title.contains(&child) && detail.contains("Deal"));
+        assert!(wb.ozma.as_ref().unwrap().parent.is_some());
+        wb.close_custom_dialog(0, cx);
+    });
     click(cx, "ozma-more");
     click(cx, "ozma-design-classic");
     click(cx, "ozma-cancel-linked");
@@ -862,4 +873,56 @@ fn named_form_markup_loads_once_and_does_not_replace_the_parent(cx: &mut gpui::T
         assert!(!view.dirty());
     });
     assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn named_frame_in_a_new_record_loads_on_demand_and_can_retry(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
+    invoke(cx, json!({"session":"embed","open":true,"title":"Record"}));
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"]["type"] = "form".into();
+    page["result"]["columnAttributes"][0] = json!({"control":"iframe","iframe_markup_name":"signature"});
+    let Outcome::Pending(mut load) = invoke(cx, json!({"session":"embed","view":page})) else {
+        panic!()
+    };
+    click(cx, "ozma-new");
+    let request = json!({"schema":"funapp","name":"iframe_markup_by_name","args":{"schema":"user","name":"signature"}});
+    click(cx, "ozma-frame-open-0-0");
+    assert_eq!(load.try_recv().unwrap().unwrap().unwrap()["target"], request);
+    let Outcome::Pending(mut retry) = invoke(cx, json!({"session":"embed","error":"Unavailable"})) else {
+        panic!()
+    };
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.idle() && view.status.contains("Unavailable"));
+        assert!(view.dirty());
+    });
+    click(cx, "ozma-frame-open-0-0");
+    assert_eq!(retry.try_recv().unwrap().unwrap().unwrap()["target"], request);
+}
+
+#[test]
+fn named_frames_share_previews_by_reference_beyond_the_eager_limit() {
+    let mut page = model::records::tests::writable();
+    page["result"]["columnAttributes"][0] = json!({"control":"iframe","iframe_markup_name":"signature"});
+    page["result"]["rows"] = (0..7)
+        .map(|i| json!({"values":[{"attributes":{"iframe_markup":{"schema":"crm","name":format!("page{i}")}}},{},{}]}))
+        .collect();
+    let mut model = Model::parse(&page).unwrap();
+    let eager = markup::Markup::pending(&model);
+    assert_eq!(eager.len(), 6);
+    let late = markup::Markup::for_field(&model, 6, 0).unwrap();
+    assert_eq!(late.request()["target"]["args"], json!({"schema":"crm","name":"page6"}));
+    let result = |text: &str| json!({"view":{"result":{"rows":[{"values":[{"value":text}]}]}}});
+    late.apply(&mut model, &result("<b>Seventh</b>"));
+    let draft = model.insert(&json!({}), vec![]).unwrap();
+    markup::Markup::for_field(&model, draft, 0).unwrap().apply(&mut model, &result("<i>Signature</i>"));
+    let second = model.insert(&json!({}), vec![]).unwrap();
+    assert!(model.rows[second][0].rich.is_some());
+    model.delete(draft).unwrap();
+    assert_eq!(markup::document(&model, draft, 0), Some("<i>Signature</i>"));
+    assert_eq!(markup::document(&model, 6, 0), Some("<b>Seventh</b>"));
+    assert_eq!(markup::document(&model, 5, 0), None);
 }

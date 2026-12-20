@@ -379,6 +379,13 @@ impl Workbench {
         let multiline = edit.is_some_and(|e| e.multiline);
         let rich = edit.and_then(|e| e.note.as_ref()).and_then(|note| note.styles(&p));
         let colors = edit.filter(|_| rich.is_none()).and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
+        let (background, foreground) = if colors.is_some() {
+            (self.color("editor.background"), Some(self.foreground_or("editor.foreground")))
+        } else if rich.is_some() || !view.design.native() || !self.islands_design() || self.theme.kind.is_high_contrast() {
+            (p.surface, Some(p.text))
+        } else {
+            (p.input, None)
+        };
         div()
             .id("ozma-input")
             .debug_selector(|| "ozma-input".into())
@@ -400,12 +407,12 @@ impl Workbench {
             .px(px(10.))
             .py(px(3.))
             .rounded(px(8.))
-            .bg(p.input)
+            .bg(background)
             .border_1()
             .border_color(if focused { p.focus } else { p.control })
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
             .when(rich.is_some(), |d| d.text_size(px(14.)))
-            .child(self.styled_input_text(view.input_id(), look, colors, rich, cx))
+            .child(self.styled_input_text(view.input_id(), look, colors, rich, foreground, cx))
             .when(edit.is_none() && !focused && view.grid.filter.is_empty(), |d| {
                 d.child(div().rounded(px(4.)).px(px(6.)).text_color(p.muted).bg(p.header).child("/"))
             })

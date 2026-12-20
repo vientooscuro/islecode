@@ -3,6 +3,7 @@
 mod bridge;
 pub(super) use bridge::MAX_MARKUP;
 mod control;
+pub(super) use control::Fetch;
 mod protocol;
 
 use super::{Model, SCHEME, View, Workbench};
@@ -176,6 +177,7 @@ impl Workbench {
 
     fn ozma_frame_available(&self, window: &Window, cx: &Context<Self>) -> bool {
         window.is_visible()
+            && !self.editor_groups.drawing_inactive
             && Self::owns_window_focus(window, cx)
             && self.workspace_trust.is_trusted()
             && self.editors.active().is_some_and(|editor| editor.document().scheme == SCHEME)
@@ -320,15 +322,6 @@ impl Workbench {
             if window.focused(cx).is_some() {
                 frame.webview.release_keyboard();
             }
-            // Only visible placements can re-enable messages. Virtual lists may omit
-            // one field entirely while other frames remain interactive on this page.
-            frame.visible.set(false);
-            if frame.clip.is_some() || frame.pending_ready.is_some() || frame.version.is_some() && frame.revision != Some(view.revision) {
-                let workbench = cx.weak_entity();
-                window.defer(cx, move |window, cx| {
-                    let _ = workbench.update(cx, |wb, cx| wb.sync_ozma_frame(address, window, cx));
-                });
-            }
         }
         if !stale.is_empty()
             && let Some(view) = self.ozma.as_mut()
@@ -336,6 +329,20 @@ impl Workbench {
             for address in stale {
                 view.frames.open.remove(&address);
                 view.remeasure_frame(address.scope);
+            }
+        }
+    }
+
+    // The workbench root can redraw while GPUI reuses the entire editor part.
+    // Reset placements only when we are actually about to lay out this UserView.
+    pub(super) fn place_ozma_frames(&self, view: &View, window: &mut Window, cx: &mut Context<Self>) {
+        for (&address, frame) in &view.frames.open {
+            frame.visible.set(false);
+            if frame.clip.is_some() || frame.pending_ready.is_some() || frame.version.is_some() && frame.revision != Some(view.revision) {
+                let workbench = cx.weak_entity();
+                window.defer(cx, move |window, cx| {
+                    let _ = workbench.update(cx, |wb, cx| wb.sync_ozma_frame(address, window, cx));
+                });
             }
         }
     }

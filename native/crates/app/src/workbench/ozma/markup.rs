@@ -6,57 +6,97 @@ use quick_xml::{Reader, events::Event};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+// Row indices move when drafts are removed. The server identifies markup by
+// schema and name, so previews and activations use that same identity.
+pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Cached>>;
+
+pub(super) struct Cached {
+    source: Arc<str>,
+    blocks: Option<Arc<Vec<Block>>>,
+}
+
+impl Cached {
+    pub(super) fn read(response: &Value) -> Result<Self, String> {
+        if let Some(message) = response["error"].as_str() {
+            return Err(message.into());
+        }
+        let source = response["view"]["result"]["rows"][0]["values"][0]["value"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("No HTML was returned for this control.")?;
+        if source.len() > super::frame::MAX_MARKUP {
+            return Err("Embedded markup exceeds 1 MiB.".into());
+        }
+        Ok(Self {
+            source: source.into(),
+            blocks: parse(source).map(Arc::new),
+        })
+    }
+}
+
 pub(super) struct Markup {
-    args: Value,
+    schema: String,
+    name: String,
     cells: Vec<(usize, usize)>,
 }
 
 impl Markup {
     pub fn pending(model: &Model) -> Vec<Self> {
+        // Limit eager previews, not the number of controls the user can activate.
         let mut out: Vec<Self> = vec![];
         for (row, cells) in model.rows.iter().enumerate() {
-            for (col, _) in cells.iter().enumerate() {
+            for col in 0..cells.len() {
                 if model.control(row, col) != "iframe" || model.attr(row, col, "visible") == false || model.attr(row, col, "soft_disabled") == true {
                     continue;
                 }
-                let Some(args) = reference(model, row, col) else { continue };
-                if let Some(group) = out.iter_mut().find(|g| g.args == args) {
+                let Some((schema, name)) = reference(model, row, col) else { continue };
+                if let Some(group) = out.iter_mut().find(|g| g.schema == schema && g.name == name) {
                     group.cells.push((row, col));
                 } else if out.len() < 6 {
-                    out.push(Self { args, cells: vec![(row, col)] });
+                    out.push(Self {
+                        schema: schema.into(),
+                        name: name.into(),
+                        cells: vec![(row, col)],
+                    });
                 }
             }
         }
         out
     }
 
-    pub fn request(&self) -> Value {
-        json!({"type":"load","offset":0,"limit":1,"target":{"schema":"funapp","name":"iframe_markup_by_name","args":self.args}})
+    pub fn for_field(model: &Model, row: usize, col: usize) -> Option<Self> {
+        let (schema, name) = reference(model, row, col)?;
+        Some(Self {
+            schema: schema.into(),
+            name: name.into(),
+            cells: vec![(row, col)],
+        })
     }
 
-    pub fn apply(&self, model: &mut Model, response: &Value) {
-        let Some(source) = response["view"]["result"]["rows"][0]["values"][0]["value"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty() && s.len() <= super::frame::MAX_MARKUP)
-        else {
-            return;
-        };
-        let source = Arc::<str>::from(source);
-        let blocks = parse(&source).map(Arc::new);
-        for &(row, col) in &self.cells {
-            model.frame_markup.insert((row, col), source.clone());
-            model.rows[row][col].rich = blocks.clone();
+    pub fn request(&self) -> Value {
+        json!({"type":"load","offset":0,"limit":1,"target":{"schema":"funapp","name":"iframe_markup_by_name","args":{"schema":self.schema,"name":self.name}}})
+    }
+
+    pub fn apply(self, model: &mut Model, response: &Value) {
+        if let Ok(doc) = Cached::read(response) {
+            self.store(model, doc);
         }
+    }
+
+    pub fn store(self, model: &mut Model, doc: Cached) {
+        for (row, col) in self.cells {
+            model.rows[row][col].rich = doc.blocks.clone();
+        }
+        model.frame_markup.entry(self.schema).or_default().insert(self.name, doc);
     }
 }
 
-fn reference(model: &Model, row: usize, col: usize) -> Option<Value> {
+pub(super) fn reference(model: &Model, row: usize, col: usize) -> Option<(&str, &str)> {
     let markup = model.attr(row, col, "iframe_markup");
     if let (Some(schema), Some(name)) = (markup["schema"].as_str(), markup["name"].as_str()) {
-        return Some(json!({"schema":schema,"name":name}));
+        return Some((schema, name));
     }
-    let name = model.attr(row, col, "iframe_markup_name").as_str()?;
-    Some(json!({"schema":"user","name":name}))
+    Some(("user", model.attr(row, col, "iframe_markup_name").as_str()?))
 }
 
 pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
@@ -67,18 +107,21 @@ pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
 }
 
 pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
-    if reference(model, row, col).is_some() {
-        model.frame_markup.get(&(row, col)).map(AsRef::as_ref)
+    if let Some((schema, name)) = reference(model, row, col) {
+        Some(&model.frame_markup.get(schema)?.get(name)?.source)
     } else {
         model.attr(row, col, "iframe_srcdoc").as_str().filter(|v| !v.is_empty())
     }
 }
 
-pub(super) fn inline(model: &Model, row: usize, col: usize) -> Option<Vec<Block>> {
-    if reference(model, row, col).is_some() || model.attr(row, col, "visible") == false {
+pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Vec<Block>>> {
+    if model.attr(row, col, "visible") == false {
         return None;
     }
-    parse(model.attr(row, col, "iframe_srcdoc").as_str()?)
+    if let Some((schema, name)) = reference(model, row, col) {
+        return model.frame_markup.get(schema)?.get(name)?.blocks.clone();
+    }
+    parse(model.attr(row, col, "iframe_srcdoc").as_str()?).map(Arc::new)
 }
 
 #[derive(Default)]
