@@ -1,0 +1,29 @@
+{
+ "JourneyAppTests": {
+  "BlueprintName": "JourneyAppTests",
+  "IsAppHostedTestBundle": true,
+  "ProcessNamesForCrashReportCollection": [
+   "JourneyApp"
+  ],
+  "TestBundlePath": "__TESTHOST__/PlugIns/JourneyAppTests.xctest",
+  "TestHostBundleIdentifier": "dev.rscode.journey.app",
+  "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/JourneyApp.app"
+ },
+ "JourneyAppUITests": {
+  "BlueprintName": "JourneyAppUITests",
+  "IsAppHostedTestBundle": false,
+  "IsUITestBundle": true,
+  "ProcessNamesForCrashReportCollection": [
+   "JourneyAppUITests-Runner"
+  ],
+  "TestBundlePath": "__TESTHOST__/PlugIns/JourneyAppUITests.xctest",
+  "TestHostPath": "__TESTROOT__/Debug-iphonesimulator/JourneyAppUITests-Runner.app"
+ },
+ "__xctestrun_metadata__": {
+  "ContainerInfo": {
+   "ContainerName": "JourneyApp",
+   "SchemeName": "JourneyApp"
+  },
+  "FormatVersion": 1
+ }
+}

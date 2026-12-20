@@ -1,0 +1,4 @@
+explode(_:at:) (in rscodecrashprog) (/Users/USER/proj/main.swift:3)
+level2(_:) (in rscodecrashprog) (/Users/USER/proj/main.swift:7)
+main (in rscodecrashprog) (/Users/USER/proj/main.swift:10)
+0x1065ee0ff

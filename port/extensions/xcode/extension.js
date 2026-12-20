@@ -48,6 +48,8 @@ exports.activate = async context => {
 	if (process.platform !== 'darwin') {
 		return;
 	}
+	// A crash report opens in its editor in any folder, with or without an Xcode project.
+	context.subscriptions.push(...require('./crash-editor').register(context));
 	await refresh(env);
 	if (env.containers.length === 0) {
 		return;
@@ -64,6 +66,8 @@ exports.activate = async context => {
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
 		...require('./testing').register(env),
+		...require('./diagnostics-commands').register(env),
+		...require('./distribution').register(env),
 		{ dispose: () => stopAll(env) },
 	);
 };

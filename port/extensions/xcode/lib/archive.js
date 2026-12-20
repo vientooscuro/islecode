@@ -1,0 +1,125 @@
+'use strict';
+// Archive and distribution: `xcodebuild archive`, `xcodebuild -exportArchive` with a generated ExportOptions.plist.
+// Pure functions; the commands that run them are in distribution.js. Credentials are never read here: an API key is a
+// path and two ids handed to xcodebuild, which reads the key itself.
+const path = require('node:path');
+const { containerArgs } = require('./xcodebuild');
+
+const PLATFORMS = { iOS: 'iOS', tvOS: 'tvOS', watchOS: 'watchOS', visionOS: 'visionOS', macOS: 'macOS' };
+const EXPORT_DESTINATIONS = ['export', 'upload'];
+const METHODS = {
+	debugging: 'Development',
+	'release-testing': 'Release Testing (Ad Hoc)',
+	enterprise: 'Enterprise',
+	'app-store-connect': 'App Store Connect',
+	'developer-id': 'Developer ID',
+	'mac-application': 'Mac Application',
+	validation: 'Validation',
+};
+
+// An archive is built for the platform, never for one simulator or device.
+function genericDestination(destination) {
+	const platform = PLATFORMS[/^(iOS|tvOS|watchOS|visionOS|macOS)/.exec(destination?.type ?? '')?.[1]];
+	if (!platform) {
+		throw new Error(`Cannot archive for ${destination?.type ?? 'this destination'}. Choose an iOS, macOS, tvOS, watchOS or visionOS destination.`);
+	}
+	return `generic/platform=${platform}`;
+}
+
+// Without a configuration the scheme's own Archive action decides (Release in a new project).
+function archiveArgs({ container, scheme, configuration, destination, archivePath, derivedDataPath, extra = [] }) {
+	return [
+		...containerArgs(container),
+		'-scheme',
+		scheme,
+		...(configuration ? ['-configuration', configuration] : []),
+		'-destination',
+		genericDestination(destination),
+		'-archivePath',
+		archivePath,
+		...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []),
+		...extra,
+		'archive',
+	];
+}
+
+const pad = value => String(value).padStart(2, '0');
+
+// Where Xcode's Organizer looks: Archives/<day>/<name> <MM-dd-yy>, <h.mm a>.xcarchive.
+function archivePathFor({ home, scheme, date }) {
+	const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+	const hours = date.getHours() % 12 || 12;
+	const stamp = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getFullYear() % 100)}, ${hours}.${pad(date.getMinutes())} ${date.getHours() < 12 ? 'AM' : 'PM'}`;
+	return path.join(home, 'Library/Developer/Xcode/Archives', day, `${scheme.replace(/[/:\\]/g, '_')} ${stamp}.xcarchive`);
+}
+
+const escapeXml = value => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function exportOptionsPlist({ method, destination, teamId }) {
+	if (!Object.hasOwn(METHODS, method)) {
+		throw new Error(`Unknown export method: ${method}`);
+	}
+	if (!EXPORT_DESTINATIONS.includes(destination)) {
+		throw new Error(`Unknown export destination: ${destination}`);
+	}
+	const entries = [['method', method], ['destination', destination], ['signingStyle', 'automatic'], ...(teamId ? [['teamID', teamId]] : [])];
+	return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n${entries.map(([key, value]) => `\t<key>${key}</key>\n\t<string>${escapeXml(value)}</string>`).join('\n')}\n</dict>\n</plist>\n`;
+}
+
+function exportArgs({ archivePath, exportPath, optionsPath, auth = [] }) {
+	return ['-exportArchive', '-archivePath', archivePath, '-exportPath', exportPath, '-exportOptionsPlist', optionsPath, ...auth];
+}
+
+// The Xcode account signed in on this Mac is the default. An API key is the user's own setting: its path and ids go to
+// xcodebuild as given, and a half-set key is refused instead of falling back to another credential.
+function authArgs({ keyPath, keyId, issuerId, provisioning = true }) {
+	const updates = provisioning ? ['-allowProvisioningUpdates'] : [];
+	if (!keyPath && !keyId && !issuerId) {
+		return { args: updates, source: 'Xcode account' };
+	}
+	const missing = [keyPath ? undefined : 'rscode.xcode.distribution.apiKeyPath', keyId ? undefined : 'rscode.xcode.distribution.apiKeyId', issuerId ? undefined : 'rscode.xcode.distribution.apiKeyIssuerId'].filter(Boolean);
+	if (missing.length > 0) {
+		return { error: `An App Store Connect API key needs its path, key ID and issuer ID. Set ${missing.join(' and ')}, or clear the others to use the Xcode account.` };
+	}
+	return { args: [...updates, '-authenticationKeyPath', keyPath, '-authenticationKeyID', keyId, '-authenticationKeyIssuerID', issuerId], source: 'App Store Connect API key' };
+}
+
+function exportMethods(platformName) {
+	const order = platformName === 'macosx' ? ['developer-id', 'mac-application', 'debugging', 'app-store-connect'] : ['debugging', 'release-testing', 'enterprise', 'app-store-connect'];
+	return order.map(method => ({ method, label: METHODS[method] }));
+}
+
+function summarize({ path: archive, info, created, app }) {
+	return {
+		path: archive,
+		name: info.Name ?? path.basename(archive, '.xcarchive'),
+		scheme: info.SchemeName ?? '',
+		bundleId: info.ApplicationProperties?.CFBundleIdentifier ?? app.CFBundleIdentifier ?? '',
+		team: info.ApplicationProperties?.Team ?? '',
+		version: app.CFBundleShortVersionString ?? '',
+		build: app.CFBundleVersion ?? '',
+		platform: app.DTPlatformName,
+		created,
+	};
+}
+
+function uploadConfirmation(summary, source) {
+	return [
+		`Upload ${summary.name} (${summary.bundleId || 'unknown bundle id'}) to App Store Connect?`,
+		`Version ${summary.version || 'unknown'}, Build ${summary.build || 'unknown'}, Team ${summary.team || 'unknown'}.`,
+		`Destination: App Store Connect (TestFlight and App Store), signed in with the ${source}.`,
+		'An upload cannot be undone: a build number that was uploaded cannot be used again.',
+	].join('\n');
+}
+
+// `path:line:col: error: message` or a bare `error: message` of xcodebuild.
+function parseIssue(line) {
+	const located = /^(\/.+?):(\d+):(\d+): (error|warning): (.*)$/.exec(line);
+	if (located) {
+		return { file: located[1], line: Number(located[2]), column: Number(located[3]), severity: located[4], message: located[5] };
+	}
+	const bare = /^(error|warning): (.*)$/.exec(line);
+	return bare ? { severity: bare[1], message: bare[2] } : undefined;
+}
+
+module.exports = { METHODS, genericDestination, archiveArgs, archivePathFor, exportOptionsPlist, exportArgs, authArgs, exportMethods, summarize, uploadConfirmation, parseIssue };

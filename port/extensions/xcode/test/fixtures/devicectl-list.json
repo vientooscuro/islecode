@@ -1,0 +1,289 @@
+{
+ "info": {
+  "commandType": "devicectl.list.devices",
+  "jsonVersion": 6,
+  "outcome": "success"
+ },
+ "result": {
+  "devices": [
+   {
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "pairingState": "paired",
+     "transportType": "wired",
+     "tunnelState": "connected"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": true,
+     "developerModeStatus": "enabled",
+     "name": "Test Phone",
+     "osVersionNumber": "27.3"
+    },
+    "hardwareProperties": {
+     "deviceType": "iPhone",
+     "marketingName": "iPhone",
+     "osPlatform": "iOS",
+     "platform": "iOS",
+     "productFamily": "iPhone",
+     "reality": "physical",
+     "udid": "00000000-0000000000000001"
+    },
+    "identifier": "00000000-0000-0000-0000-000000000001",
+    "properties": {
+     "connection": {
+      "pairingState": "paired",
+      "state": "connected",
+      "transportType": "wired"
+     },
+     "hardware": {
+      "deviceType": "iPhone",
+      "fidelity": "physical",
+      "marketingName": "iPhone",
+      "osPlatform": "iOS",
+      "platform": "iOS",
+      "productFamily": "iPhone",
+      "reality": "physical",
+      "udid": "00000000-0000000000000001"
+     },
+     "software": {
+      "osVersionNumber": {
+       "major": 27,
+       "minor": 3,
+       "patch": 0
+      }
+     },
+     "state": {
+      "areDeveloperDiskImageServicesAvailable": true,
+      "bootState": "booted",
+      "developerModeStatus": "enabled",
+      "name": "Test Phone"
+     }
+    },
+    "visibilityClass": "default"
+   },
+   {
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "pairingState": "paired",
+     "tunnelState": "unavailable"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": false,
+     "developerModeStatus": "enabled",
+     "name": "Offline Phone",
+     "osVersionNumber": "26.1"
+    },
+    "hardwareProperties": {
+     "deviceType": "iPhone",
+     "marketingName": "iPhone",
+     "osPlatform": "iOS",
+     "platform": "iOS",
+     "productFamily": "iPhone",
+     "reality": "physical",
+     "udid": "00000000-0000000000000002"
+    },
+    "identifier": "00000000-0000-0000-0000-000000000002",
+    "properties": {
+     "connection": {
+      "pairingState": "paired",
+      "state": "unavailable"
+     },
+     "hardware": {
+      "deviceType": "iPhone",
+      "fidelity": "physical",
+      "marketingName": "iPhone",
+      "osPlatform": "iOS",
+      "platform": "iOS",
+      "productFamily": "iPhone",
+      "reality": "physical",
+      "udid": "00000000-0000000000000002"
+     },
+     "software": {
+      "osVersionNumber": {
+       "major": 26,
+       "minor": 1,
+       "patch": 0
+      }
+     },
+     "state": {
+      "areDeveloperDiskImageServicesAvailable": false,
+      "bootState": "booted",
+      "developerModeStatus": "enabled",
+      "name": "Offline Phone"
+     }
+    },
+    "visibilityClass": "default"
+   },
+   {
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "pairingState": "unpaired",
+     "transportType": "localNetwork",
+     "tunnelState": "disconnected"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": false,
+     "developerModeStatus": "disabled",
+     "name": "Unpaired Phone",
+     "osVersionNumber": "27.3"
+    },
+    "hardwareProperties": {
+     "deviceType": "iPhone",
+     "marketingName": "iPhone",
+     "osPlatform": "iOS",
+     "platform": "iOS",
+     "productFamily": "iPhone",
+     "reality": "physical",
+     "udid": "00000000-0000000000000003"
+    },
+    "identifier": "00000000-0000-0000-0000-000000000003",
+    "properties": {
+     "connection": {
+      "pairingState": "unpaired",
+      "state": "disconnected",
+      "transportType": "localNetwork"
+     },
+     "hardware": {
+      "deviceType": "iPhone",
+      "fidelity": "physical",
+      "marketingName": "iPhone",
+      "osPlatform": "iOS",
+      "platform": "iOS",
+      "productFamily": "iPhone",
+      "reality": "physical",
+      "udid": "00000000-0000000000000003"
+     },
+     "software": {
+      "osVersionNumber": {
+       "major": 27,
+       "minor": 3,
+       "patch": 0
+      }
+     },
+     "state": {
+      "areDeveloperDiskImageServicesAvailable": false,
+      "bootState": "booted",
+      "developerModeStatus": "disabled",
+      "name": "Unpaired Phone"
+     }
+    },
+    "visibilityClass": "default"
+   },
+   {
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "pairingState": "paired",
+     "transportType": "localNetwork",
+     "tunnelState": "disconnected"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": false,
+     "developerModeStatus": "enabled",
+     "name": "Test Watch",
+     "osVersionNumber": "11.2"
+    },
+    "hardwareProperties": {
+     "deviceType": "appleWatch",
+     "marketingName": "Apple Watch",
+     "osPlatform": "watchOS",
+     "platform": "watchOS",
+     "productFamily": "appleWatch",
+     "reality": "physical",
+     "udid": "00000000-0000000000000004"
+    },
+    "identifier": "00000000-0000-0000-0000-000000000004",
+    "properties": {
+     "connection": {
+      "pairingState": "paired",
+      "state": "disconnected",
+      "transportType": "localNetwork"
+     },
+     "hardware": {
+      "deviceType": "appleWatch",
+      "fidelity": "physical",
+      "marketingName": "Apple Watch",
+      "osPlatform": "watchOS",
+      "platform": "watchOS",
+      "productFamily": "appleWatch",
+      "reality": "physical",
+      "udid": "00000000-0000000000000004"
+     },
+     "software": {
+      "osVersionNumber": {
+       "major": 11,
+       "minor": 2,
+       "patch": 0
+      }
+     },
+     "state": {
+      "areDeveloperDiskImageServicesAvailable": false,
+      "bootState": "booted",
+      "developerModeStatus": "enabled",
+      "name": "Test Watch"
+     }
+    },
+    "visibilityClass": "default"
+   },
+   {
+    "connectionProperties": {
+     "authenticationType": "manualPairing",
+     "pairingState": "paired",
+     "transportType": "sameMachine",
+     "tunnelState": "disconnected"
+    },
+    "deviceProperties": {
+     "bootState": "booted",
+     "ddiServicesAvailable": false,
+     "developerModeStatus": "enabled",
+     "name": "Simulator Entry",
+     "osVersionNumber": "27.3"
+    },
+    "hardwareProperties": {
+     "deviceType": "iPhone",
+     "marketingName": "iPhone",
+     "osPlatform": "iOS",
+     "platform": "iOS",
+     "productFamily": "iPhone",
+     "reality": "simulated",
+     "udid": "00000000-0000000000000005"
+    },
+    "identifier": "00000000-0000-0000-0000-000000000005",
+    "properties": {
+     "connection": {
+      "pairingState": "paired",
+      "state": "disconnected",
+      "transportType": "sameMachine"
+     },
+     "hardware": {
+      "deviceType": "iPhone",
+      "fidelity": "physical",
+      "marketingName": "iPhone",
+      "osPlatform": "iOS",
+      "platform": "iOS",
+      "productFamily": "iPhone",
+      "reality": "simulated",
+      "udid": "00000000-0000000000000005"
+     },
+     "software": {
+      "osVersionNumber": {
+       "major": 27,
+       "minor": 3,
+       "patch": 0
+      }
+     },
+     "state": {
+      "areDeveloperDiskImageServicesAvailable": false,
+      "bootState": "booted",
+      "developerModeStatus": "enabled",
+      "name": "Simulator Entry"
+     }
+    },
+    "visibilityClass": "simulators"
+   }
+  ]
+ }
+}

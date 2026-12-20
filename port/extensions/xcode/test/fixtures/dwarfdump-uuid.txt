@@ -1,0 +1,1 @@
+UUID: 5AA75DE8-5AB4-3F22-BA52-61913D0CA90E (arm64) /Users/USER/proj/rscodecrashprog.dSYM/Contents/Resources/DWARF/rscodecrashprog

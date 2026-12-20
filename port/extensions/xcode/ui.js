@@ -74,7 +74,9 @@ async function pickDestination(signal) {
 	const result = await exec.capture(tool('xcrun'), simctl.listArgs(), { signal });
 	const devices = simctl.parseDevices(result.stdout).sort((a, b) => (b.state === 'Booted') - (a.state === 'Booted') || a.name.localeCompare(b.name));
 	const items = devices.map(device => ({ label: device.name, description: `${device.runtime}${device.state === 'Booted' ? ' (Booted)' : ''}`, destination: simctl.toDestination(device) }));
-	return (await vscode.window.showQuickPick(items, { title: 'Choose Destination', placeHolder: 'Simulator to run on' }))?.destination;
+	const physical = await require('./device-commands').destinationItems({ capture: (file, args, options) => exec.capture(tool(file), args, options) }, signal);
+	const all = physical.length > 0 ? [{ label: 'Simulators', kind: vscode.QuickPickItemKind.Separator }, ...items, { label: 'Devices', kind: vscode.QuickPickItemKind.Separator }, ...physical] : items;
+	return (await vscode.window.showQuickPick(all, { title: 'Choose Destination', placeHolder: 'Simulator or device to run on' }))?.destination;
 }
 
 /**

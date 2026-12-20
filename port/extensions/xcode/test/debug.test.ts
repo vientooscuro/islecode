@@ -4,6 +4,7 @@ const d = require('../lib/debug');
 const fixture = (name: string) => readFileSync(`${import.meta.dir}/fixtures/${name}`, 'utf8');
 const selection = { scheme: 'Probe', configuration: 'Debug', destination: { id: 'U', type: 'iOSSimulator', name: 'Phone' } };
 const container = { kind: 'project', path: '/w/Probe.xcodeproj' };
+const diagnosticsOff = require('../lib/diagnostics').fromSettings(() => undefined);
 
 function fakeRunner(overrides: Record<string, any> = {}) {
 	const calls: { file: string; args: string[] }[] = [];
@@ -13,8 +14,8 @@ function fakeRunner(overrides: Record<string, any> = {}) {
 			calls.push({ file, args });
 			return overrides.stream ?? { code: 0 };
 		},
-		capture: async (file: string, args: string[]) => {
-			calls.push({ file, args });
+		capture: async (file: string, args: string[], options: any) => {
+			calls.push({ file, args, options } as any);
 			if (args.includes('-showBuildSettings')) return { code: 0, stdout: fixture('xcodebuild-showbuildsettings.json'), stderr: '' };
 			if (args[1] === 'launch') return { code: 0, stdout: fixture('simctl-launch.txt'), stderr: '' };
 			return overrides.capture?.(args) ?? { code: 0, stdout: '', stderr: '' };
@@ -24,7 +25,10 @@ function fakeRunner(overrides: Record<string, any> = {}) {
 
 test('route choice is one function and defaults to lldb-dap on a simulator', () => {
 	expect(d.chooseDebugRoute({ destination: { id: 'U', type: 'iOSSimulator' } })).toBe('lldb-dap-simulator');
-	expect(d.chooseDebugRoute({ destination: { id: 'D', type: 'iOSDevice' } })).toBe('unsupported');
+	expect(d.chooseDebugRoute({ destination: { id: 'D', type: 'iOSDevice' } })).toBe('sweetpad-lldb-device');
+	expect(d.chooseDebugRoute({ destination: { id: 'D', type: 'visionOSDevice' } })).toBe('sweetpad-lldb-device');
+	expect(d.chooseDebugRoute({ destination: { id: 'S', type: 'watchOSSimulator' } })).toBe('unsupported');
+	expect(d.chooseDebugRoute({})).toBe('unsupported');
 	expect(d.chooseDebugRoute({ destination: { id: 'M', type: 'macOS' } })).toBe('unsupported');
 });
 
@@ -71,4 +75,80 @@ test('an aborted build rejects with a cancellation', async () => {
 
 test('dynamic configuration is a launch of the xcode type', () => {
 	expect(d.dynamicConfigurations()).toEqual([{ type: 'rscode-xcode', request: 'launch', name: 'Xcode: Run on Simulator and Debug' }]);
+});
+
+test('a device is debugged through the sweetpad-lldb configuration of SweetPad', () => {
+	const config = d.deviceSessionConfig({
+		selection: { scheme: 'Probe', configuration: 'Debug', destination: { id: 'UDID-1', type: 'iOSDevice', name: 'Test Phone' } },
+		container: { kind: 'workspace', path: '/w/Probe.xcworkspace' },
+		cwd: '/w',
+		diagnostics: { ...diagnosticsOff, mallocScribble: true, launchArguments: ['-Flag'], environment: { A: 'b' } },
+		sourceMap: [['/tmp/w', '/private/tmp/w']],
+		buildArgs: ['-allowProvisioningUpdates'],
+	});
+	expect(config).toEqual({
+		type: 'sweetpad-lldb',
+		request: 'launch',
+		name: 'Xcode: Probe on Test Phone',
+		scheme: 'Probe',
+		configuration: 'Debug',
+		destination: 'UDID-1',
+		workspace: '/w/Probe.xcworkspace',
+		cwd: '/w',
+		args: ['-Flag'],
+		env: { MallocScribble: '1', A: 'b' },
+		lldb: { sourceMap: [['/tmp/w', '/private/tmp/w']] },
+	});
+});
+
+test('a device session adds only what is set, and a project container is a project', () => {
+	const config = d.deviceSessionConfig({ selection: { scheme: 'S', configuration: 'Debug', destination: { id: 'U', type: 'iOSDevice' } }, container: { kind: 'project', path: '/w/P.xcodeproj' }, cwd: '/w', diagnostics: diagnosticsOff, sourceMap: [], buildArgs: [] });
+	expect(config.project).toBe('/w/P.xcodeproj');
+	expect(config.name).toBe('Xcode: S on U');
+	for (const key of ['workspace', 'args', 'env', 'xcodebuildArgs', 'lldb']) expect(key in config).toBe(false);
+});
+
+test('sanitizers on a device replace the build arguments SweetPad would derive, so ours carry them', () => {
+	const config = d.deviceSessionConfig({ selection: { scheme: 'S', configuration: 'Debug', destination: { id: 'U', type: 'iOSDevice' } }, container: { kind: 'project', path: '/w/P.xcodeproj' }, cwd: '/w', diagnostics: { ...diagnosticsOff, addressSanitizer: true }, sourceMap: [], buildArgs: ['-allowProvisioningUpdates'] });
+	expect(config.xcodebuildArgs).toEqual(['-allowProvisioningUpdates', '-enableAddressSanitizer', 'YES']);
+});
+
+test('the simulator session carries the diagnostics and the source map', async () => {
+	const runner = fakeRunner();
+	const config = await d.prepareSimulatorSession({
+		runner,
+		container,
+		selection,
+		cwd: '/w',
+		log: () => {},
+		diagnostics: { ...diagnosticsOff, addressSanitizer: true, mallocScribble: true, launchArguments: ['-Flag'], environment: { A: 'b' } },
+		sourceMap: [['/tmp/w', '/private/tmp/w']],
+	});
+	const build = (runner.calls[0] as any).args as string[];
+	expect(build.slice(-3)).toEqual(['-enableAddressSanitizer', 'YES', 'build']);
+	const launch = runner.calls.at(-1) as any;
+	expect(launch.args).toEqual(['simctl', 'launch', '--wait-for-debugger', '--terminate-running-process', 'U', 'dev.example.Probe', '-Flag']);
+	expect(launch.options.env.SIMCTL_CHILD_MallocScribble).toBe('1');
+	expect(launch.options.env.SIMCTL_CHILD_A).toBe('b');
+	expect(launch.options.env.PATH).toBe(process.env.PATH);
+	expect(config.sourceMap).toEqual([['/tmp/w', '/private/tmp/w']]);
+});
+
+test('a launch without diagnostics passes no environment of its own', async () => {
+	const runner = fakeRunner();
+	const config = await d.prepareSimulatorSession({ runner, container, selection, cwd: '/w', log: () => {} });
+	expect((runner.calls.at(-1) as any).options.env).toBeUndefined();
+	expect('sourceMap' in config).toBe(false);
+});
+
+test('conflicting sanitizers stop before the build', async () => {
+	const runner = fakeRunner();
+	await expect(d.prepareSimulatorSession({ runner, container, selection, cwd: '/w', log: () => {}, diagnostics: { ...diagnosticsOff, addressSanitizer: true, threadSanitizer: true } })).rejects.toThrow(/cannot run together/);
+	expect(runner.calls).toEqual([]);
+});
+
+test('the build arguments SweetPad derives are rebuilt the same way', () => {
+	expect(d.sweetpadBuildArgs({ args: ['-quiet', '-derivedDataPath', '/old', '-j', '4'], derivedDataPath: '/dd', allowProvisioningUpdates: undefined })).toEqual(['-quiet', '-j', '4', '-derivedDataPath', '/dd', '-allowProvisioningUpdates']);
+	expect(d.sweetpadBuildArgs({ args: undefined, derivedDataPath: undefined, allowProvisioningUpdates: false })).toEqual([]);
+	expect(d.sweetpadBuildArgs({ args: ['-allowProvisioningUpdates'], derivedDataPath: undefined, allowProvisioningUpdates: true })).toEqual(['-allowProvisioningUpdates']);
 });

@@ -14,7 +14,8 @@
 	"main": "./extension.js",
 	"activationEvents": [
 		"workspaceContains:**/project.pbxproj",
-		"workspaceContains:**/contents.xcworkspacedata"
+		"workspaceContains:**/contents.xcworkspacedata",
+		"onCustomEditor:rscode.crashReport"
 	],
 	"enabledApiProposals": [
 		"contribTitleBar"
@@ -97,6 +98,42 @@
 				"title": "Profile with Instruments",
 				"category": "Xcode",
 				"icon": "$(graph-line)"
+			},
+			{
+				"command": "rscode.xcode.configureDiagnostics",
+				"title": "Scheme Diagnostics...",
+				"category": "Xcode",
+				"icon": "$(checklist)"
+			},
+			{
+				"command": "rscode.xcode.archive",
+				"title": "Archive...",
+				"category": "Xcode",
+				"icon": "$(package)"
+			},
+			{
+				"command": "rscode.xcode.validateArchive",
+				"title": "Validate...",
+				"category": "Xcode",
+				"icon": "$(verified)"
+			},
+			{
+				"command": "rscode.xcode.exportArchive",
+				"title": "Export...",
+				"category": "Xcode",
+				"icon": "$(export)"
+			},
+			{
+				"command": "rscode.xcode.uploadArchive",
+				"title": "Upload to App Store Connect...",
+				"category": "Xcode",
+				"icon": "$(cloud-upload)"
+			},
+			{
+				"command": "rscode.xcode.showArchives",
+				"title": "Show Archives",
+				"category": "Xcode",
+				"icon": "$(history)"
 			}
 		],
 		"submenus": [
@@ -165,6 +202,30 @@
 				{
 					"command": "rscode.xcode.profileInstruments",
 					"group": "3_tools@4"
+				},
+				{
+					"command": "rscode.xcode.configureDiagnostics",
+					"group": "2_choose@3"
+				},
+				{
+					"command": "rscode.xcode.archive",
+					"group": "4_distribute@1"
+				},
+				{
+					"command": "rscode.xcode.validateArchive",
+					"group": "4_distribute@2"
+				},
+				{
+					"command": "rscode.xcode.exportArchive",
+					"group": "4_distribute@3"
+				},
+				{
+					"command": "rscode.xcode.uploadArchive",
+					"group": "4_distribute@4"
+				},
+				{
+					"command": "rscode.xcode.showArchives",
+					"group": "4_distribute@5"
 				}
 			],
 			"commandPalette": [
@@ -215,6 +276,30 @@
 				{
 					"command": "rscode.xcode.profileInstruments",
 					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.configureDiagnostics",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.archive",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.validateArchive",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.exportArchive",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.uploadArchive",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.showArchives",
+					"when": "rscode.xcode.active"
 				}
 			]
 		},
@@ -248,7 +333,7 @@
 		"debuggers": [
 			{
 				"type": "rscode-xcode",
-				"label": "Xcode Simulator",
+				"label": "Xcode",
 				"configurationAttributes": {
 					"launch": {
 						"properties": {
@@ -262,7 +347,7 @@
 							},
 							"destination": {
 								"type": "object",
-								"description": "Simulator to run on. Defaults to sweetpad.build.destination, else asked once."
+								"description": "Simulator or device to run on. Defaults to sweetpad.build.destination, else asked once. A device is debugged through SweetPad."
 							}
 						}
 					}
@@ -299,8 +384,99 @@
 					"type": "string",
 					"default": "",
 					"description": "Test plan for Xcode Tests. Empty uses the scheme's default plan, or asks once when the scheme has several."
+				},
+				"rscode.xcode.diagnostics.addressSanitizer": {
+					"type": "boolean",
+					"default": false,
+					"description": "Run Debug and Test with Address Sanitizer (xcodebuild -enableAddressSanitizer). Excludes Thread Sanitizer."
+				},
+				"rscode.xcode.diagnostics.threadSanitizer": {
+					"type": "boolean",
+					"default": false,
+					"description": "Run Debug and Test with Thread Sanitizer (xcodebuild -enableThreadSanitizer). Excludes Address Sanitizer."
+				},
+				"rscode.xcode.diagnostics.undefinedBehaviorSanitizer": {
+					"type": "boolean",
+					"default": false,
+					"description": "Run Debug and Test with Undefined Behavior Sanitizer (xcodebuild -enableUndefinedBehaviorSanitizer)."
+				},
+				"rscode.xcode.diagnostics.mainThreadChecker": {
+					"type": "boolean",
+					"default": false,
+					"description": "Load the Main Thread Checker (DYLD_INSERT_LIBRARIES) into the app Debug launches."
+				},
+				"rscode.xcode.diagnostics.mallocScribble": {
+					"type": "boolean",
+					"default": false,
+					"description": "Set MallocScribble: fill freed memory with a pattern."
+				},
+				"rscode.xcode.diagnostics.mallocGuardEdges": {
+					"type": "boolean",
+					"default": false,
+					"description": "Set MallocGuardEdges: guard pages around large allocations."
+				},
+				"rscode.xcode.diagnostics.mallocStackLogging": {
+					"type": "boolean",
+					"default": false,
+					"description": "Set MallocStackLogging: record allocation stacks for leaks and memory graphs."
+				},
+				"rscode.xcode.diagnostics.zombieObjects": {
+					"type": "boolean",
+					"default": false,
+					"description": "Set NSZombieEnabled: keep deallocated objects as zombies to report messages sent to them."
+				},
+				"rscode.xcode.diagnostics.launchArguments": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": [],
+					"description": "Arguments passed to the app Debug launches (Xcode: Arguments Passed On Launch)."
+				},
+				"rscode.xcode.diagnostics.environment": {
+					"type": "object",
+					"additionalProperties": {
+						"type": "string"
+					},
+					"default": {},
+					"description": "Environment variables of the app Debug launches and of the test host Test runs (Xcode: Environment Variables)."
+				},
+				"rscode.xcode.distribution.configuration": {
+					"type": "string",
+					"default": "",
+					"description": "Build configuration of Archive. Empty uses the Archive action of the scheme (Release in a new project)."
+				},
+				"rscode.xcode.distribution.apiKeyPath": {
+					"type": "string",
+					"default": "",
+					"scope": "machine",
+					"description": "Path of an App Store Connect API key (AuthKey_<id>.p8) for Validate, Export and Upload. Only the path is passed to xcodebuild, which reads the key; RSCode never opens it. Empty uses the Xcode account of this Mac. Needs apiKeyId and apiKeyIssuerId."
+				},
+				"rscode.xcode.distribution.apiKeyId": {
+					"type": "string",
+					"default": "",
+					"scope": "machine",
+					"description": "Key ID of the App Store Connect API key."
+				},
+				"rscode.xcode.distribution.apiKeyIssuerId": {
+					"type": "string",
+					"default": "",
+					"scope": "machine",
+					"description": "Issuer ID of the App Store Connect API key."
 				}
 			}
-		}
+		},
+		"customEditors": [
+			{
+				"viewType": "rscode.crashReport",
+				"displayName": "Crash Report",
+				"selector": [
+					{
+						"filenamePattern": "*.ips"
+					}
+				],
+				"priority": "default"
+			}
+		]
 	}
 }

@@ -1,0 +1,151 @@
+{"app_name":"rscodecrashprog","timestamp":"2026-12-20 02:07:20.00 +0100","app_version":"","slice_uuid":"5aa75de8-5ab4-3f22-ba52-61913d0ca90e","build_version":"","platform":1,"share_with_app_devs":1,"is_first_party":1,"bug_type":"309","os_version":"macOS 27.3 (26C60)","roots_installed":0,"incident_id":"00000000-0000-0000-0000-000000000001","name":"rscodecrashprog"}
+{
+ "bug_type": "309",
+ "captureTime": "2026-12-20 02:07:19.8814 +0100",
+ "codeSigningID": "rscodecrashprog",
+ "cpuType": "ARM-64",
+ "exception": {
+  "codes": "0x0000000000000001, 0x000000019ff334c0",
+  "rawCodes": [
+   1,
+   6978483392
+  ],
+  "signal": "SIGTRAP",
+  "type": "EXC_BREAKPOINT"
+ },
+ "faultingThread": 0,
+ "incident": "00000000-0000-0000-0000-000000000001",
+ "osVersion": {
+  "build": "26C60",
+  "releaseType": "User",
+  "train": "macOS 27.3"
+ },
+ "parentPid": 1,
+ "parentProc": "launchd-test",
+ "pid": 88694,
+ "procLaunch": "2026-12-20 02:07:19.8148 +0100",
+ "procName": "rscodecrashprog",
+ "procPath": "/Users/USER/*/rscodecrashprog",
+ "termination": {
+  "byPid": 88694,
+  "byProc": "exc handler",
+  "code": 5,
+  "flags": 0,
+  "indicator": "Trace/BPT trap: 5",
+  "namespace": "SIGNAL"
+ },
+ "threads": [
+  {
+   "frames": [
+    {
+     "imageIndex": 1,
+     "imageOffset": 1451200,
+     "symbol": "closure #1 in closure #1 in _assertionFailure(_:_:file:line:flags:)",
+     "symbolLocation": 412
+    },
+    {
+     "imageIndex": 1,
+     "imageOffset": 1449988,
+     "symbol": "_assertionFailure(_:_:file:line:flags:)",
+     "symbolLocation": 236
+    },
+    {
+     "imageIndex": 1,
+     "imageOffset": 60212,
+     "symbol": "Array._checkSubscript(_:wasNativeTypeChecked:)",
+     "symbolLocation": 160
+    },
+    {
+     "imageIndex": 1,
+     "imageOffset": 221308,
+     "symbol": "Array.subscript.getter",
+     "symbolLocation": 88
+    },
+    {
+     "imageIndex": 0,
+     "imageOffset": 2448,
+     "sourceFile": "main.swift",
+     "sourceLine": 3,
+     "symbol": "explode(_:at:)",
+     "symbolLocation": 188
+    },
+    {
+     "imageIndex": 0,
+     "imageOffset": 2076,
+     "sourceFile": "main.swift",
+     "sourceLine": 7,
+     "symbol": "level2(_:)",
+     "symbolLocation": 96
+    },
+    {
+     "imageIndex": 0,
+     "imageOffset": 1848,
+     "sourceFile": "main.swift",
+     "sourceLine": 10,
+     "symbol": "main",
+     "symbolLocation": 112
+    },
+    {
+     "imageIndex": 2,
+     "imageOffset": 204688,
+     "symbol": "start",
+     "symbolLocation": 6652
+    }
+   ],
+   "id": 44326470,
+   "queue": "com.apple.main-thread",
+   "threadState": {
+    "flavor": "ARM_THREAD_STATE64",
+    "fp": {
+     "value": 6165026800
+    },
+    "lr": {
+     "value": 6978483392
+    },
+    "pc": {
+     "matchesCrashFrame": 1,
+     "value": 6978483392
+    },
+    "sp": {
+     "value": 6165026672
+    }
+   },
+   "triggered": true
+  }
+ ],
+ "usedImages": [
+  {
+   "arch": "arm64",
+   "base": 4301848576,
+   "name": "rscodecrashprog",
+   "path": "/Users/USER/*/rscodecrashprog",
+   "size": 16384,
+   "source": "P",
+   "uuid": "5aa75de8-5ab4-3f22-ba52-61913d0ca90e"
+  },
+  {
+   "arch": "arm64e",
+   "base": 6977032192,
+   "name": "libswiftCore.dylib",
+   "path": "/usr/lib/swift/libswiftCore.dylib",
+   "size": 5874304,
+   "source": "P",
+   "uuid": "e25c6512-6b3a-3ab6-8835-34b67089285a"
+  },
+  {
+   "arch": "arm64e",
+   "base": 6975320064,
+   "name": "dyld",
+   "path": "/usr/lib/dyld",
+   "size": 787528,
+   "source": "P",
+   "uuid": "a78f36bc-f394-3f6a-b97e-83107986d2ac"
+  },
+  {
+   "base": 0,
+   "size": 0,
+   "source": "A",
+   "uuid": "00000000-0000-0000-0000-000000000000"
+  }
+ ]
+}
