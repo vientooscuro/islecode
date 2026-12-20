@@ -13,7 +13,7 @@ const str = (id, label, extra) => f(id, label, 'string', { attr: id, ...extra })
 const num = (id, label, extra) => f(id, label, 'number', { attr: id, ...extra });
 const int = (id, label, extra) => f(id, label, 'int', { attr: id, ...extra });
 const choice = (id, label, values, extra) => f(id, label, 'enum', { attr: id, values, ...extra });
-const color = (id, label, key = id) => f(id, label, 'color', { key });
+const color = (id, label, key = id, extra) => f(id, label, 'color', { key, ...extra });
 
 const CONTENT_MODES = E('scaleToFill', 'scaleAspectFit', 'scaleAspectFill', 'redraw', 'center', 'top', 'bottom', 'left', 'right', 'topLeft', 'topRight', 'bottomLeft', 'bottomRight');
 const ALIGNMENTS = E('left', 'center', 'right', 'justified', 'natural');
@@ -21,14 +21,49 @@ const BREAKS = E('wordWrap', 'characterWrap', 'clip', 'headTruncation', 'tailTru
 const HALIGN = E('center', 'left', 'right', 'fill', 'leading', 'trailing');
 const VALIGN = E('center', 'top', 'bottom', 'fill');
 const KEYBOARDS = E('default', 'asciiCapable', 'numbersAndPunctuation', 'URL', 'numberPad', 'phonePad', 'namePhonePad', 'emailAddress', 'decimalPad', 'twitter', 'webSearch', 'asciiCapableNumberPad');
+const TRAITS = [
+	choice('keyboardType', 'Keyboard', KEYBOARDS),
+	choice('keyboardAppearance', 'Appearance', E('default', 'dark', 'light', 'alert')),
+	choice('returnKeyType', 'Return Key', E('default', 'go', 'google', 'join', 'next', 'route', 'search', 'send', 'yahoo', 'done', 'emergencyCall', 'continue')),
+	bool('enablesReturnKeyAutomatically', 'Auto-Enable Return Key'),
+	str('textContentType', 'Content Type'),
+	choice('autocapitalizationType', 'Capitalization', E('none', 'words', 'sentences', 'allCharacters')),
+	choice('autocorrectionType', 'Correction', E('default', 'no', 'yes')),
+	choice('spellCheckingType', 'Spell Checking', E('default', 'no', 'yes')),
+	choice('smartQuotesType', 'Smart Quotes', E('default', 'no', 'yes')),
+	choice('smartDashesType', 'Smart Dashes', E('default', 'no', 'yes')),
+	choice('smartInsertDeleteType', 'Smart Insert/Delete', E('default', 'no', 'yes')),
+	bool('secureTextEntry', 'Secure Entry'),
+].map(field => ({ ...field, under: 'textInputTraits' }));
+
+const SCROLL = { section: 'Scroll View', fields: [
+	bool('showsHorizontalScrollIndicator', 'Shows Horizontal Indicator'),
+	bool('showsVerticalScrollIndicator', 'Shows Vertical Indicator'),
+	choice('indicatorStyle', 'Indicator Style', E('default', 'black', 'white')),
+	bool('bounces', 'Bounces'),
+	bool('alwaysBounceVertical', 'Bounce Vertically'),
+	bool('alwaysBounceHorizontal', 'Bounce Horizontally'),
+	bool('pagingEnabled', 'Paging Enabled'),
+	bool('scrollEnabled', 'Scrolling Enabled'),
+	bool('directionalLockEnabled', 'Directional Lock'),
+	bool('delaysContentTouches', 'Delays Content Touches', { def: true }),
+	bool('canCancelContentTouches', 'Cancellable Content Touches', { def: true }),
+	choice('keyboardDismissMode', 'Keyboard', E('none', 'onDrag', 'interactive', 'onDragWithAccessory', 'interactiveWithAccessory')),
+	num('minimumZoomScale', 'Min Zoom', { min: 0, def: 1 }),
+	num('maximumZoomScale', 'Max Zoom', { min: 0, def: 1 }),
+	bool('bouncesZoom', 'Zoom Bounces', { def: true }),
+	choice('contentInsetAdjustmentBehavior', 'Content Insets', E('automatic', 'scrollableAxes', 'never', 'always')),
+	f('scrollIndicatorInsets', 'Indicator Insets', 'insets', { key: 'scrollIndicatorInsets', tag: 'inset' }),
+] };
 
 const VIEW = [
 	{ section: 'Attributes', fields: [
 		choice('contentMode', 'Content Mode', CONTENT_MODES),
-		int('tag', 'Tag'),
+		choice('semanticContentAttribute', 'Semantic', E('unspecified', 'playback', 'spatial', 'forceLeftToRight', 'forceRightToLeft')),
+		int('tag', 'Tag', { def: 0 }),
 		bool('userInteractionEnabled', 'User Interaction Enabled'),
 		bool('multipleTouchEnabled', 'Multiple Touch'),
-		num('alpha', 'Alpha', { min: 0, max: 1, step: 0.1 }),
+		num('alpha', 'Alpha', { min: 0, max: 1, step: 0.1, def: 1 }),
 		color('backgroundColor', 'Background'),
 		color('tintColor', 'Tint'),
 		bool('opaque', 'Opaque'),
@@ -36,6 +71,15 @@ const VIEW = [
 		bool('clearsContextBeforeDrawing', 'Clears Graphics Context'),
 		bool('clipsSubviews', 'Clip to Bounds'),
 		bool('autoresizesSubviews', 'Autoresize Subviews'),
+	] },
+	{ section: 'Accessibility', fields: [
+		choice('accessibilityElement', 'Accessibility Element', E('YES', 'NO'), { under: 'isElement', attr: 'value' }),
+		...Object.entries({
+			button: 'Button', link: 'Link', image: 'Image', selected: 'Selected', playsSound: 'Plays Sound', keyboardKey: 'Keyboard Key',
+			staticText: 'Static Text', summaryElement: 'Summary Element', notEnabled: 'Not Enabled', updatesFrequently: 'Updates Frequently',
+			searchField: 'Search Field', startsMediaSession: 'Starts Media Session', adjustable: 'Adjustable',
+			allowsDirectInteraction: 'Allows Direct Interaction', causesPageTurn: 'Causes Page Turn', header: 'Header',
+		}).map(([attr, label]) => bool('trait' + attr[0].toUpperCase() + attr.slice(1), label, { under: 'traits', attr })),
 	] },
 ];
 
@@ -72,6 +116,41 @@ const CONTROL = [
 	] },
 ];
 
+const buttonState = state => {
+	const id = name => state === 'normal' ? name : state + name[0].toUpperCase() + name.slice(1);
+	return {
+		section: state[0].toUpperCase() + state.slice(1) + ' State',
+		fields: [
+			str(id('title'), 'Title', { state, attr: 'title' }),
+			color(id('titleColor'), 'Title Color', 'titleColor', { state }),
+			color(id('titleShadowColor'), 'Shadow Color', 'titleShadowColor', { state }),
+			str(id('image'), 'Image', { state, attr: 'image' }),
+			str(id('backgroundImage'), 'Background Image', { state, attr: 'backgroundImage' }),
+		],
+	};
+};
+
+const bar = [
+	choice('barStyle', 'Bar Style', E('default', 'black')),
+	bool('translucent', 'Translucent', { def: true }),
+	color('barTintColor', 'Bar Tint'),
+];
+
+const DETECTORS = { section: 'Data Detectors', fields: Object.entries({
+	phoneNumber: 'Phone Number', link: 'Link', address: 'Address', calendarEvent: 'Calendar Event',
+	shipmentTrackingNumber: 'Shipment Tracking', flightNumber: 'Flight Number', lookupSuggestion: 'Lookup Suggestion',
+}).map(([attr, label]) => bool('detect' + attr[0].toUpperCase() + attr.slice(1), label, { under: 'dataDetectorTypes', attr })) };
+
+const size = (key, label) => [
+	num(key + 'Width', label + ' Width', { under: key, attr: 'width', min: 0 }),
+	num(key + 'Height', label + ' Height', { under: key, attr: 'height', min: 0 }),
+];
+
+const classInfo = (label, uikit, fields, ...sections) => ({
+	label, uikit, identity: IDENTITY_VIEW,
+	sections: [{ section: label, fields }, ...sections, ...VIEW],
+});
+
 const CLASSES = {
 	view: { label: 'View', uikit: 'UIView', identity: IDENTITY_VIEW, sections: VIEW },
 	label: { label: 'Label', uikit: 'UILabel', identity: IDENTITY_VIEW, sections: [
@@ -80,31 +159,57 @@ const CLASSES = {
 			font,
 			color('textColor', 'Color'),
 			choice('textAlignment', 'Alignment', ALIGNMENTS),
-			int('numberOfLines', 'Lines', { min: 0 }),
+			int('numberOfLines', 'Lines', { min: 0, def: 1 }),
 			choice('lineBreakMode', 'Line Break', BREAKS),
 			bool('adjustsFontSizeToFit', 'Autoshrink'),
 			num('minimumFontSize', 'Min Font Size', { min: 0 }),
+			num('minimumScaleFactor', 'Min Font Scale', { min: 0, max: 1, step: 0.05 }),
+			num('preferredMaxLayoutWidth', 'Preferred Width', { min: 0 }),
+			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 			choice('baselineAdjustment', 'Baseline', E('alignBaselines', 'alignCenters', 'none')),
 			bool('enabled', 'Enabled'),
+			bool('highlighted', 'Highlighted'),
 			color('highlightedColor', 'Highlighted'),
+			color('shadowColor', 'Shadow'),
+			num('shadowOffsetX', 'Shadow X', { under: 'shadowOffset', attr: 'width', def: 0 }),
+			num('shadowOffsetY', 'Shadow Y', { under: 'shadowOffset', attr: 'height', def: -1 }),
 		] },
 		...VIEW,
 	] },
 	button: { label: 'Button', uikit: 'UIButton', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Button', fields: [
 			choice('buttonType', 'Type', E('system', 'custom', 'roundedRect', 'detailDisclosure', 'infoLight', 'infoDark', 'contactAdd')),
-			f('title', 'Title', 'string', { state: 'normal', attr: 'title' }),
-			f('titleColor', 'Title Color', 'color', { state: 'normal', key: 'titleColor' }),
-			f('image', 'Image', 'string', { state: 'normal', attr: 'image' }),
 			font,
 			choice('lineBreakMode', 'Line Break', BREAKS),
+			bool('showsTouchWhenHighlighted', 'Shows Touch on Highlight'),
+			bool('adjustsImageWhenHighlighted', 'Adjusts Highlighted Image', { def: true }),
+			bool('adjustsImageWhenDisabled', 'Adjusts Disabled Image', { def: true }),
+			bool('reversesTitleShadowWhenHighlighted', 'Reverse Title Shadow'),
+			bool('showsMenuAsPrimaryAction', 'Shows Menu on Tap'),
+			bool('changesSelectionAsPrimaryAction', 'Toggles Selection on Tap'),
+			choice('role', 'Role', E('normal', 'primary', 'cancel', 'destructive')),
+			num('titleShadowX', 'Shadow X', { under: 'titleShadowOffset', attr: 'width', def: 0 }),
+			num('titleShadowY', 'Shadow Y', { under: 'titleShadowOffset', attr: 'height', def: -1 }),
+			f('contentEdgeInsets', 'Content Insets', 'insets', { key: 'contentEdgeInsets', tag: 'inset' }),
+			f('titleEdgeInsets', 'Title Insets', 'insets', { key: 'titleEdgeInsets', tag: 'inset' }),
+			f('imageEdgeInsets', 'Image Insets', 'insets', { key: 'imageEdgeInsets', tag: 'inset' }),
+		] },
+		{ section: 'Configuration', fields: [
 			f('configurationStyle', 'Style', 'enum', { under: 'configuration', attr: 'style', values: E('plain', 'gray', 'tinted', 'filled', 'borderless', 'bordered', 'borderedTinted', 'borderedProminent') }),
 			f('configurationTitle', 'Configuration Title', 'string', { under: 'configuration', attr: 'title' }),
 			f('configurationSubtitle', 'Subtitle', 'string', { under: 'configuration', attr: 'subtitle' }),
 			f('configurationCorner', 'Corner Style', 'enum', { under: 'configuration', attr: 'cornerStyle', values: E('dynamic', 'fixed', 'capsule', 'small', 'medium', 'large') }),
 			f('configurationSize', 'Size', 'enum', { under: 'configuration', attr: 'buttonSize', values: E('mini', 'small', 'medium', 'large') }),
 			f('configurationPlacement', 'Image Placement', 'enum', { under: 'configuration', attr: 'imagePlacement', values: E('leading', 'trailing', 'top', 'bottom') }),
+			str('configurationImage', 'Image', { under: 'configuration', attr: 'image' }),
+			num('configurationImagePadding', 'Image Padding', { under: 'configuration', attr: 'imagePadding' }),
+			num('configurationTitlePadding', 'Title Padding', { under: 'configuration', attr: 'titlePadding' }),
+			choice('configurationTitleAlignment', 'Title Alignment', E('automatic', 'leading', 'center', 'trailing'), { under: 'configuration', attr: 'titleAlignment' }),
+			color('configurationBaseForeground', 'Foreground', 'baseForegroundColor', { under: 'configuration' }),
+			color('configurationBaseBackground', 'Background', 'baseBackgroundColor', { under: 'configuration' }),
+			bool('configurationActivityIndicator', 'Shows Activity Indicator', { under: 'configuration', attr: 'showsActivityIndicator' }),
 		] },
+		...['normal', 'highlighted', 'disabled', 'selected', 'focused'].map(buttonState),
 		...CONTROL,
 		...VIEW,
 	] },
@@ -112,6 +217,9 @@ const CLASSES = {
 		{ section: 'Image View', fields: [
 			str('image', 'Image'),
 			str('highlightedImage', 'Highlighted'),
+			bool('highlighted', 'Highlighted State'),
+			bool('adjustsImageSizeForAccessibilityContentSizeCategory', 'Adjusts Image Size for Accessibility'),
+			bool('adjustsImageWhenAncestorFocused', 'Adjusts Image on Focus'),
 		] },
 		...VIEW,
 	] },
@@ -124,14 +232,15 @@ const CLASSES = {
 			choice('textAlignment', 'Alignment', ALIGNMENTS),
 			choice('borderStyle', 'Border Style', E('none', 'line', 'bezel', 'roundedRect')),
 			choice('clearButtonMode', 'Clear Button', E('never', 'whileEditing', 'unlessEditing', 'always')),
-			bool('adjustsFontSizeToFit', 'Adjust to Fit'),
+			bool('adjustsFontSizeToFit', 'Adjust to Fit', { def: true }),
 			num('minimumFontSize', 'Min Font Size', { min: 0 }),
-			f('keyboardType', 'Keyboard', 'enum', { under: 'textInputTraits', attr: 'keyboardType', values: KEYBOARDS }),
-			f('secureTextEntry', 'Secure Entry', 'bool', { under: 'textInputTraits', attr: 'secureTextEntry' }),
-			f('autocorrectionType', 'Correction', 'enum', { under: 'textInputTraits', attr: 'autocorrectionType', values: E('default', 'no', 'yes') }),
-			f('autocapitalizationType', 'Capitalization', 'enum', { under: 'textInputTraits', attr: 'autocapitalizationType', values: E('none', 'words', 'sentences', 'allCharacters') }),
-			f('returnKeyType', 'Return Key', 'enum', { under: 'textInputTraits', attr: 'returnKeyType', values: E('default', 'go', 'google', 'join', 'next', 'route', 'search', 'send', 'yahoo', 'done', 'emergencyCall', 'continue') }),
+			bool('clearsOnBeginEditing', 'Clear When Editing Begins'),
+			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
+			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
+			str('background', 'Background Image'),
+			str('disabledBackground', 'Disabled Background'),
 		] },
+		{ section: 'Text Input Traits', fields: TRAITS },
 		...CONTROL,
 		...VIEW,
 	] },
@@ -143,35 +252,48 @@ const CLASSES = {
 			choice('textAlignment', 'Alignment', ALIGNMENTS),
 			bool('editable', 'Editable'),
 			bool('selectable', 'Selectable'),
-			f('keyboardType', 'Keyboard', 'enum', { under: 'textInputTraits', attr: 'keyboardType', values: KEYBOARDS }),
+			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
+			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 		] },
+		{ section: 'Text Input Traits', fields: TRAITS },
+		DETECTORS,
+		SCROLL,
 		...VIEW,
 	] },
 	switch: { label: 'Switch', uikit: 'UISwitch', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Switch', fields: [
 			bool('on', 'State'),
+			choice('preferredStyle', 'Style', E('automatic', 'checkbox', 'sliding')),
+			str('title', 'Title'),
 			color('onTintColor', 'On Tint'),
 			color('thumbTintColor', 'Thumb Tint'),
-			bool('enabled', 'Enabled'),
 		] },
+		...CONTROL,
 		...VIEW,
 	] },
 	slider: { label: 'Slider', uikit: 'UISlider', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Slider', fields: [
-			num('value', 'Current'),
-			num('minValue', 'Minimum'),
-			num('maxValue', 'Maximum'),
+			num('value', 'Current', { def: 0 }),
+			num('minValue', 'Minimum', { def: 0 }),
+			num('maxValue', 'Maximum', { def: 1 }),
+			str('minimumValueImage', 'Minimum Image'),
+			str('maximumValueImage', 'Maximum Image'),
 			bool('continuous', 'Continuous'),
 			color('minimumTrackTintColor', 'Min Track Tint'),
 			color('maximumTrackTintColor', 'Max Track Tint'),
 			color('thumbTintColor', 'Thumb Tint'),
 		] },
+		...CONTROL,
 		...VIEW,
 	] },
 	segmentedControl: { label: 'Segmented Control', uikit: 'UISegmentedControl', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Segmented Control', fields: [
-			int('selectedSegmentIndex', 'Selected Segment', { min: -1 }),
+			int('segmentCount', 'Segments', { min: 1, max: 256, segmentCount: true }),
+			int('selectedSegmentIndex', 'Selected Segment', { min: -1, def: -1 }),
+			bool('momentary', 'Momentary'),
+			color('selectedSegmentTintColor', 'Selected Tint'),
 			bool('apportionsSegmentWidthsByContent', 'Size to Content'),
+			choice('segmentControlStyle', 'Style', E('plain', 'bordered', 'bar', 'bezeled')),
 		] },
 		...CONTROL,
 		...VIEW,
@@ -187,22 +309,7 @@ const CLASSES = {
 		] },
 		...VIEW,
 	] },
-	scrollView: { label: 'Scroll View', uikit: 'UIScrollView', identity: IDENTITY_VIEW, sections: [
-		{ section: 'Scroll View', fields: [
-			bool('showsHorizontalScrollIndicator', 'Shows Horizontal Indicator'),
-			bool('showsVerticalScrollIndicator', 'Shows Vertical Indicator'),
-			bool('bounces', 'Bounces'),
-			bool('alwaysBounceVertical', 'Bounce Vertically'),
-			bool('alwaysBounceHorizontal', 'Bounce Horizontally'),
-			bool('pagingEnabled', 'Paging Enabled'),
-			bool('scrollEnabled', 'Scrolling Enabled'),
-			choice('keyboardDismissMode', 'Keyboard', E('none', 'onDrag', 'interactive', 'onDragWithAccessory', 'interactiveWithAccessory')),
-			num('minimumZoomScale', 'Min Zoom', { min: 0 }),
-			num('maximumZoomScale', 'Max Zoom', { min: 0 }),
-			choice('contentInsetAdjustmentBehavior', 'Content Insets', E('automatic', 'scrollableAxes', 'never', 'always')),
-		] },
-		...VIEW,
-	] },
+	scrollView: { label: 'Scroll View', uikit: 'UIScrollView', identity: IDENTITY_VIEW, sections: [SCROLL, ...VIEW] },
 	tableView: { label: 'Table View', uikit: 'UITableView', identity: IDENTITY_VIEW, sections: [
 		{ section: 'Table View', fields: [
 			choice('style', 'Style', E('plain', 'grouped', 'insetGrouped')),
@@ -214,9 +321,14 @@ const CLASSES = {
 			num('sectionFooterHeight', 'Footer Height'),
 			bool('allowsSelection', 'Selection Allowed'),
 			bool('allowsMultipleSelection', 'Multiple Selection'),
-			bool('showsHorizontalScrollIndicator', 'Shows Horizontal Indicator'),
-			bool('showsVerticalScrollIndicator', 'Shows Vertical Indicator'),
+			bool('allowsSelectionDuringEditing', 'Selection While Editing'),
+			bool('allowsMultipleSelectionDuringEditing', 'Multiple Selection While Editing'),
+			int('sectionIndexMinimumDisplayRowCount', 'Min Rows for Section Index', { min: 0 }),
+			color('separatorColor', 'Separator Color'),
+			num('estimatedSectionHeaderHeight', 'Estimated Header Height'),
+			num('estimatedSectionFooterHeight', 'Estimated Footer Height'),
 		] },
+		SCROLL,
 		...VIEW,
 	] },
 	collectionView: { label: 'Collection View', uikit: 'UICollectionView', identity: IDENTITY_VIEW, sections: [
@@ -224,16 +336,32 @@ const CLASSES = {
 			choice('dataMode', 'Content', E('prototypes', 'static', 'dynamic')),
 			bool('allowsSelection', 'Selection Allowed'),
 			bool('allowsMultipleSelection', 'Multiple Selection'),
-			bool('showsHorizontalScrollIndicator', 'Shows Horizontal Indicator'),
-			bool('showsVerticalScrollIndicator', 'Shows Vertical Indicator'),
+			bool('prefetchingEnabled', 'Prefetching', { def: true }),
 		] },
+		SCROLL,
 		...VIEW,
+	] },
+	collectionViewFlowLayout: { label: 'Flow Layout', uikit: 'UICollectionViewFlowLayout', identity: IDENTITY_VIEW.slice(0, 4), sections: [
+		{ section: 'Flow Layout', fields: [
+			choice('scrollDirection', 'Scroll Direction', E('vertical', 'horizontal')),
+			num('minimumLineSpacing', 'Min Line Spacing', { def: 10 }),
+			num('minimumInteritemSpacing', 'Min Item Spacing', { def: 10 }),
+			...size('itemSize', 'Item'),
+			...size('estimatedItemSize', 'Estimated'),
+			...size('headerReferenceSize', 'Header'),
+			...size('footerReferenceSize', 'Footer'),
+			f('sectionInset', 'Section Insets', 'insets', { key: 'sectionInset', tag: 'inset' }),
+		] },
 	] },
 	tableViewCell: { label: 'Table View Cell', uikit: 'UITableViewCell', identity: [...IDENTITY_VIEW], sections: [
 		{ section: 'Table View Cell', fields: [
 			str('reuseIdentifier', 'Identifier'),
 			choice('selectionStyle', 'Selection', E('none', 'blue', 'gray', 'default')),
 			choice('accessoryType', 'Accessory', E('none', 'disclosureIndicator', 'detailDisclosureButton', 'checkmark', 'detailButton')),
+			choice('editingAccessoryType', 'Editing Accessory', E('none', 'disclosureIndicator', 'detailDisclosureButton', 'checkmark', 'detailButton')),
+			bool('showsReorderControl', 'Show Reorder Control'),
+			bool('hidesAccessoryWhenEditing', 'Hide Accessory When Editing', { def: true }),
+			bool('shouldIndentWhileEditing', 'Indent While Editing', { def: true }),
 			num('indentationWidth', 'Indent Width'),
 			int('indentationLevel', 'Indent Level'),
 			choice('style', 'Style', E('IBUITableViewCellStyleDefault', 'IBUITableViewCellStyleValue1', 'IBUITableViewCellStyleValue2', 'IBUITableViewCellStyleSubtitle')),
@@ -250,9 +378,11 @@ const CLASSES = {
 			int('numberOfPages', 'Pages', { min: 0 }),
 			int('currentPage', 'Current Page', { min: 0 }),
 			bool('hidesForSinglePage', 'Hides for Single Page'),
+			bool('defersCurrentPageDisplay', 'Defers Display'),
 			color('pageIndicatorTintColor', 'Tint'),
 			color('currentPageIndicatorTintColor', 'Current Page Tint'),
 		] },
+		...CONTROL,
 		...VIEW,
 	] },
 	progressView: { label: 'Progress View', uikit: 'UIProgressView', identity: IDENTITY_VIEW, sections: [
@@ -261,6 +391,8 @@ const CLASSES = {
 			num('progress', 'Progress', { min: 0, max: 1, step: 0.1 }),
 			color('progressTintColor', 'Progress Tint'),
 			color('trackTintColor', 'Track Tint'),
+			str('progressImage', 'Progress Image'),
+			str('trackImage', 'Track Image'),
 		] },
 		...VIEW,
 	] },
@@ -268,11 +400,70 @@ const CLASSES = {
 		{ section: 'Activity Indicator View', fields: [
 			choice('style', 'Style', E('medium', 'large', 'whiteLarge', 'white', 'gray')),
 			bool('animating', 'Animating'),
-			bool('hidesWhenStopped', 'Hides When Stopped'),
+			bool('hidesWhenStopped', 'Hides When Stopped', { def: false }),
 			color('color', 'Color'),
 		] },
 		...VIEW,
 	] },
+	stepper: classInfo('Stepper', 'UIStepper', [
+		num('value', 'Current', { def: 0 }),
+		num('minimumValue', 'Minimum', { def: 0 }),
+		num('maximumValue', 'Maximum', { def: 100 }),
+		num('stepValue', 'Step', { def: 1, min: 0.000001 }),
+		bool('continuous', 'Continuous'),
+		bool('autorepeat', 'Autorepeat', { def: true }),
+		bool('wraps', 'Wraps'),
+	], ...CONTROL),
+	datePicker: classInfo('Date Picker', 'UIDatePicker', [
+		choice('datePickerMode', 'Mode', E('time', 'date', 'dateAndTime', 'countDownTimer')),
+		choice('style', 'Style', E('automatic', 'wheels', 'compact', 'inline')),
+		int('minuteInterval', 'Minute Interval', { min: 1, max: 30, def: 1 }),
+		bool('useCurrentDate', 'Use Current Date', { def: true }),
+		str('date', 'Date (ISO 8601)', { under: 'date', attr: 'timeIntervalSinceReferenceDate', date: true }),
+		str('minimumDate', 'Minimum (ISO 8601)', { under: 'minimumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
+		str('maximumDate', 'Maximum (ISO 8601)', { under: 'maximumDate', attr: 'timeIntervalSinceReferenceDate', date: true }),
+	], ...CONTROL),
+	navigationBar: classInfo('Navigation Bar', 'UINavigationBar', [...bar, bool('largeTitles', 'Prefers Large Titles'), str('shadowImage', 'Shadow Image')]),
+	toolbar: classInfo('Toolbar', 'UIToolbar', bar),
+	tabBar: classInfo('Tab Bar', 'UITabBar', [
+		...bar,
+		choice('itemPositioning', 'Positioning', E('automatic', 'fill', 'centered')),
+		num('itemWidth', 'Item Width', { min: 0 }),
+		num('itemSpacing', 'Item Spacing', { min: 0 }),
+	]),
+	searchBar: classInfo('Search Bar', 'UISearchBar', [
+		...bar,
+		choice('searchBarStyle', 'Style', E('default', 'prominent', 'minimal')),
+		str('text', 'Text'),
+		str('prompt', 'Prompt'),
+		str('placeholder', 'Placeholder'),
+		bool('showsSearchResultsButton', 'Search Results Button'),
+		bool('showsBookmarkButton', 'Bookmark Button'),
+		bool('showsCancelButton', 'Cancel Button'),
+		bool('showsScopeBar', 'Scope Bar'),
+		int('selectedScopeButtonIndex', 'Selected Scope', { min: 0, def: 0 }),
+		f('scopeButtonTitles', 'Scopes (One per Line)', 'text', { list: 'scopeButtonTitles' }),
+	], { section: 'Text Input Traits', fields: TRAITS }),
+	mapView: classInfo('Map View', 'MKMapView', [
+		choice('mapType', 'Map Type', E('standard', 'satellite', 'hybrid', 'satelliteFlyover', 'hybridFlyover', 'mutedStandard')),
+		bool('zoomEnabled', 'Zoom', { def: true }),
+		bool('scrollEnabled', 'Scrolling'),
+		bool('rotateEnabled', 'Rotation', { def: true }),
+		bool('pitchEnabled', 'Pitch', { def: true }),
+		bool('showsCompass', 'Compass', { def: true }),
+		bool('showsScale', 'Scale'),
+		bool('showsTraffic', 'Traffic'),
+		bool('showsBuildings', 'Buildings', { def: true }),
+		bool('showsUserLocation', 'User Location'),
+		bool('showsPointsOfInterest', 'Points of Interest', { def: true }),
+	]),
+	collectionReusableView: classInfo('Reusable View', 'UICollectionReusableView', [str('reuseIdentifier', 'Identifier')]),
+	webView: classInfo('Web View', 'UIWebView', [
+		bool('scalesPageToFit', 'Scale to Fit'),
+		bool('mediaPlaybackRequiresUserAction', 'Playback Requires User Action', { def: true }),
+		bool('suppressesIncrementalRendering', 'Suppress Incremental Rendering'),
+		bool('keyboardDisplayRequiresUserAction', 'Keyboard Requires User Action', { def: true }),
+	], DETECTORS),
 	viewController: { label: 'View Controller', uikit: 'UIViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'View Controller', fields: [
 			str('title', 'Title'),
@@ -284,17 +475,24 @@ const CLASSES = {
 			bool('extendedLayoutIncludesOpaqueBars', 'Extend Under Opaque Bars'),
 			bool('automaticallyAdjustsScrollViewInsets', 'Adjust Scroll View Insets'),
 			bool('modalInPopover', 'Modal in Popover'),
+			bool('wantsFullScreenLayout', 'Full-Screen Layout'),
+			...['Top', 'Bottom', 'Left', 'Right'].map(edge => bool('extend' + edge, 'Extend Under ' + edge, { attr: edge.toLowerCase(), under: 'edgesForExtendedLayout' })),
 		] },
 	] },
 	navigationController: { label: 'Navigation Controller', uikit: 'UINavigationController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'Navigation Controller', fields: [
+			bool('navigationBarHidden', 'Hide Navigation Bar'),
+			bool('toolbarHidden', 'Hide Toolbar', { def: true }),
 			bool('hidesBarsOnSwipe', 'Hide on Swipe'),
 			bool('hidesBarsOnTap', 'Hide on Tap'),
 			bool('hidesBarsWhenKeyboardAppears', 'Hide When Keyboard Appears'),
 			bool('hidesBarsWhenVerticallyCompact', 'Hide When Vertically Compact'),
 		] },
 	] },
-	tabBarController: { label: 'Tab Bar Controller', uikit: 'UITabBarController', identity: IDENTITY_CONTROLLER, sections: [{ section: 'Tab Bar Controller', fields: [] }] },
+	tabBarController: { label: 'Tab Bar Controller', uikit: 'UITabBarController', identity: IDENTITY_CONTROLLER, sections: [] },
+	tableViewController: { label: 'Table View Controller', uikit: 'UITableViewController', identity: IDENTITY_CONTROLLER, sections: [
+		{ section: 'Table View Controller', fields: [bool('clearsSelectionOnViewWillAppear', 'Clear Selection on Appearance', { def: true })] },
+	] },
 	splitViewController: { label: 'Split View Controller', uikit: 'UISplitViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'Split View Controller', fields: [
 			choice('displayModeButtonVisibility', 'Display Mode Button', E('automatic', 'always', 'never')),
@@ -307,6 +505,7 @@ const CLASSES = {
 			str('title', 'Title'),
 			str('prompt', 'Prompt'),
 			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never')),
+			bool('leftItemsSupplementBackButton', 'Supplement Back Button'),
 		] },
 	] },
 	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: [str('userLabel', 'Label')], sections: [
@@ -315,6 +514,9 @@ const CLASSES = {
 			str('image', 'Image'),
 			choice('systemItem', 'System Item', E('more', 'favorites', 'featured', 'topRated', 'recents', 'contacts', 'history', 'bookmarks', 'search', 'downloads', 'mostRecent', 'mostViewed')),
 			int('tag', 'Tag'),
+			str('selectedImage', 'Selected Image'),
+			str('badgeValue', 'Badge'),
+			bool('enabled', 'Enabled'),
 		] },
 	] },
 	barButtonItem: { label: 'Bar Button Item', uikit: 'UIBarButtonItem', identity: [str('userLabel', 'Label')], sections: [
@@ -322,32 +524,31 @@ const CLASSES = {
 			str('title', 'Title'),
 			str('image', 'Image'),
 			choice('style', 'Style', E('plain', 'done')),
+			int('tag', 'Tag', { def: 0 }),
+			num('width', 'Width', { min: 0, def: 0 }),
+			color('tintColor', 'Tint'),
 			choice('systemItem', 'System Item', E('done', 'cancel', 'edit', 'save', 'add', 'flexibleSpace', 'fixedSpace', 'compose', 'reply', 'action', 'organize', 'bookmarks', 'search', 'refresh', 'stop', 'camera', 'trash', 'play', 'pause', 'rewind', 'fastForward', 'undo', 'redo', 'close')),
 			bool('enabled', 'Enabled'),
 		] },
 	] },
 };
 
+for (const [tag, cls] of Object.entries(CLASSES)) {
+	if (tag !== 'viewController' && cls.identity === IDENTITY_CONTROLLER) {
+		cls.sections.push(...CLASSES.viewController.sections);
+	}
+}
+
 // The tags that read as another class for the inspector: the generic UIKit view of anything IB does not model here.
 const ALIASES = {
-	tableViewController: 'viewController',
 	collectionViewController: 'viewController',
 	pageViewController: 'viewController',
 	glkViewController: 'viewController',
 	avPlayerViewController: 'viewController',
 	tableViewCellContentView: 'view',
-	collectionReusableView: 'view',
-	navigationBar: 'view',
-	toolbar: 'view',
-	tabBar: 'view',
-	searchBar: 'view',
-	datePicker: 'view',
 	pickerView: 'view',
-	mapView: 'view',
 	wkWebView: 'view',
-	webView: 'view',
 	sceneKitView: 'view',
-	stepper: 'view',
 	textLayoutView: 'view',
 	visualEffectView: 'view',
 };
@@ -361,11 +562,16 @@ const SIZE_FIELDS = [
 	{ id: 'translatesAutoresizingMaskIntoConstraints', label: 'Autoresizing Mask Constraints', type: 'bool', attr: 'translatesAutoresizingMaskIntoConstraints', def: true },
 	{ id: 'preservesSuperviewLayoutMargins', label: 'Preserve Superview Margins', type: 'bool', attr: 'preservesSuperviewLayoutMargins', def: false },
 	{ id: 'insetsLayoutMarginsFromSafeArea', label: 'Safe Area Relative Margins', type: 'bool', attr: 'insetsLayoutMarginsFromSafeArea', def: true },
+	{ id: 'layoutMarginsFollowReadableWidth', label: 'Readable Width Margins', type: 'bool', attr: 'layoutMarginsFollowReadableWidth', def: false },
 	{ id: 'layoutMargins', label: 'Layout Margins', type: 'insets', key: 'directionalLayoutMargins', tag: 'directionalEdgeInsets' },
+	...Object.entries({
+		flexibleMinX: 'Flexible Left Margin', widthSizable: 'Flexible Width', flexibleMaxX: 'Flexible Right Margin',
+		flexibleMinY: 'Flexible Top Margin', heightSizable: 'Flexible Height', flexibleMaxY: 'Flexible Bottom Margin',
+	}).map(([id, label]) => bool(id, label, { under: 'autoresizingMask' })),
 ];
 
 
-const classOf = tag => CLASSES[tag] ?? CLASSES[ALIASES[tag]] ?? undefined;
+const classOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag] : Object.hasOwn(ALIASES, tag) ? CLASSES[ALIASES[tag]] : undefined;
 
 /** The UIKit class name Interface Builder shows for a tag, `View` for anything unknown. */
 const UIKIT_NAMES = {
@@ -375,7 +581,7 @@ const UIKIT_NAMES = {
 	datePicker: 'UIDatePicker', pickerView: 'UIPickerView', mapView: 'MKMapView', wkWebView: 'WKWebView', webView: 'UIWebView', sceneKitView: 'SCNView', stepper: 'UIStepper',
 	collectionReusableView: 'UICollectionReusableView', visualEffectView: 'UIVisualEffectView',
 };
-const uikitName = tag => CLASSES[tag]?.uikit ?? UIKIT_NAMES[tag] ?? `${tag[0].toUpperCase()}${tag.slice(1)}`;
-const labelOf = tag => CLASSES[tag]?.label ?? ({ tableViewController: 'Table View Controller', collectionViewController: 'Collection View Controller', wkWebView: 'Web View', mapView: 'Map View', datePicker: 'Date Picker', pickerView: 'Picker View', searchBar: 'Search Bar', navigationBar: 'Navigation Bar', toolbar: 'Toolbar', tabBar: 'Tab Bar', tableViewCellContentView: 'Content View', stepper: 'Stepper', pageViewController: 'Page View Controller', avPlayerViewController: 'AVPlayer View Controller' })[tag] ?? tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+const uikitName = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].uikit : Object.hasOwn(UIKIT_NAMES, tag) ? UIKIT_NAMES[tag] : `${tag[0].toUpperCase()}${tag.slice(1)}`;
+const labelOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag].label : tag === 'tableViewCellContentView' ? 'Content View' : tag === 'wkWebView' ? 'Web View' : tag.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
 
 module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES };
