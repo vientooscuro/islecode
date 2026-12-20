@@ -15,7 +15,8 @@
 	"activationEvents": [
 		"workspaceContains:**/project.pbxproj",
 		"workspaceContains:**/contents.xcworkspacedata",
-		"onCustomEditor:rscode.crashReport"
+		"onCustomEditor:rscode.crashReport",
+		"onCommand:rscode.xcode.newProject"
 	],
 	"enabledApiProposals": [
 		"contribTitleBar"
@@ -204,6 +205,51 @@
 			{
 				"command": "rscode.xcode.removePackageDependency",
 				"title": "Remove Package Dependency...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.newTarget",
+				"title": "New Target...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.duplicateTarget",
+				"title": "Duplicate Target...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.renameTarget",
+				"title": "Rename Target...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.deleteTarget",
+				"title": "Delete Target...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.newProject",
+				"title": "New Project...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.newScheme",
+				"title": "New Scheme...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.manageSchemes",
+				"title": "Manage Schemes...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.signing",
+				"title": "Signing and Provisioning...",
+				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.updateProvisioningProfile",
+				"title": "Create or Update Provisioning Profile...",
 				"category": "Xcode Project"
 			}
 		],
@@ -427,6 +473,42 @@
 				{
 					"command": "rscode.xcode.removePackageDependency",
 					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.newTarget",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.duplicateTarget",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.renameTarget",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.deleteTarget",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.newProject",
+					"when": "isMac"
+				},
+				{
+					"command": "rscode.xcode.newScheme",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.manageSchemes",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.signing",
+					"when": "rscode.xcode.active"
+				},
+				{
+					"command": "rscode.xcode.updateProvisioningProfile",
+					"when": "rscode.xcode.active"
 				}
 			],
 			"view/title": [
@@ -496,6 +578,46 @@
 					"command": "rscode.xcode.removePackageDependency",
 					"group": "1_settings@4",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(package|product)$/"
+				},
+				{
+					"command": "rscode.xcode.duplicateTarget",
+					"group": "1_settings@2",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.renameTarget",
+					"group": "1_settings@3",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.deleteTarget",
+					"group": "1_settings@4",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.signing",
+					"group": "1_settings@5",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.updateProvisioningProfile",
+					"group": "1_settings@6",
+					"when": "view == rscode.xcode.project && viewItem == target"
+				},
+				{
+					"command": "rscode.xcode.newTarget",
+					"group": "1_settings@9",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace)$/"
+				},
+				{
+					"command": "rscode.xcode.newScheme",
+					"group": "1_settings@9",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace)$/"
+				},
+				{
+					"command": "rscode.xcode.manageSchemes",
+					"group": "1_settings@9",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace)$/"
 				}
 			],
 			"explorer/context": [
@@ -729,6 +851,13 @@
 					"when": "rscode.xcode.active"
 				}
 			]
-		}
+		},
+		"viewsWelcome": [
+			{
+				"view": "explorer",
+				"contents": "[New Xcode Project...](command:rscode.xcode.newProject)",
+				"when": "isMac && workbenchState == empty"
+			}
+		]
 	}
 }

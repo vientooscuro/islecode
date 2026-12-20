@@ -220,7 +220,7 @@ async function renameFile(env, ...args) {
 	env.expected?.add(from);
 	if (!(await vscode.workspace.applyEdit(edit))) {
 		if (hit?.kind === 'known') {
-			await undoLast(env);
+			if (done.undoId) await undoLast(env, done.undoId);
 		}
 		vscode.window.showErrorMessage(`${named(from)} could not be renamed.`);
 	}
@@ -248,13 +248,13 @@ async function moveToTrash(env, ...args) {
 		await vscode.workspace.fs.delete(vscode.Uri.file(file), { recursive: true, useTrash: true });
 	} catch (error) {
 		if (hit?.kind === 'known') {
-			await undoLast(env);
+			if (done.undoId) await undoLast(env, done.undoId);
 		}
 		vscode.window.showErrorMessage(`${named(file)} could not be moved to the Trash: ${error.message}`);
 	}
 }
 
-const commands = { newFile, addFilesToTarget, targetMembership, removeReference, renameFile, moveToTrash, undoProjectEdit: undoLast };
+const commands = { newFile, addFilesToTarget, targetMembership, removeReference, renameFile, moveToTrash, undoProjectEdit: env => undoLast(env) };
 
 function register(env) {
 	env.expected = new Set();

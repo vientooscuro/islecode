@@ -54,6 +54,7 @@ function sessionDeps(env, projectPath, panel) {
 		checkPath: file => insideWorkspace(file, folders()),
 		post: message => panel()?.webview.postMessage(message),
 		warn: text => panel()?.webview.postMessage({ type: 'notice', text }),
+		capabilityChanged: (target, label) => require('./signing').offerAfterCapability(env, projectPath, target.name, label),
 	};
 }
 

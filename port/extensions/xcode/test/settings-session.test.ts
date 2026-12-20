@@ -31,6 +31,7 @@ function harness(overrides: any = {}) {
 			resolve: async () => ({ ARCHS_STANDARD: 'arm64', PRODUCT_NAME: 'GroupsApp' }),
 			identities: async () => ['1) ABCDEF "Apple Development: Someone (XYZ)"'],
 			ensureDir: async (dir: string) => { ensured.push(dir); },
+			capabilityChanged: overrides.capabilityChanged,
 			...('checkPath' in overrides ? { checkPath: overrides.checkPath } : { checkPath: async (file: string) => file.startsWith('/w/') }),
 			post: (message: any) => posted.push(message),
 			warn: (message: string) => posted.push({ type: 'warn', message }),
@@ -97,14 +98,18 @@ test('a capability creates the entitlements file, names it in the target and add
 });
 
 test('an existing entitlements file is edited in place', async () => {
+	const offers: string[] = [];
 	const withEnt = text.replaceAll('PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;', 'PRODUCT_BUNDLE_IDENTIFIER = dev.rscode.groups.app;\n\t\t\t\tCODE_SIGN_ENTITLEMENTS = App/App.entitlements;');
-	const { session, written, cli, posted } = harness({ text: withEnt, files: { '/w/App/App.entitlements': '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>aps-environment</key>\n\t<string>development</string>\n</dict>\n</plist>\n' } });
+	const { session, written, cli, posted } = harness({ text: withEnt, capabilityChanged: (_: unknown, label: string) => offers.push(label), files: { '/w/App/App.entitlements': '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>aps-environment</key>\n\t<string>development</string>\n</dict>\n</plist>\n' } });
 	await session.load();
 	expect(posted.at(-1).capabilities.find((c: any) => c.id === 'push').enabled).toBe(true);
 	await session.onMessage({ type: 'setCapability', id: 'push', enabled: false, values: [] });
 	expect([...written.keys()]).toEqual(['/w/App/App.entitlements']);
 	expect(written.get('/w/App/App.entitlements')).not.toContain('aps-environment');
 	expect(cli).toEqual([]);
+	expect(offers).toHaveLength(0);
+	await session.onMessage({ type: 'setCapability', id: 'push', enabled: true, values: [] });
+	expect(offers).toHaveLength(1);
 });
 
 test('Info keys: generated Info.plist keys are build settings', async () => {

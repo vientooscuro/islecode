@@ -10,8 +10,8 @@ const { allProjects, runEdit, folders } = require('./project-edit');
 const { chooseTargets, named } = require('./files');
 
 const posix = path.posix;
-const OFFERED = new Set(['.swift', '.m', '.mm', '.c', '.cpp', '.h', '.hpp', '.xcassets', '.xcstrings', '.storyboard', '.xib']);
-const SKIPPED = /(^|\/)(Pods|Carthage|\.build|DerivedData|node_modules|\.git)\//;
+const OFFERED = new Set(['.swift', '.m', '.mm', '.c', '.cpp', '.h', '.hpp', '.xcassets', '.xcstrings', '.storyboard', '.xib', '.xcmappingmodel', '.xctestplan']);
+const SKIPPED = /(^|\/)(Pods|Carthage|\.build|DerivedData|node_modules|\.git)\/|\.xcdatamodeld(\/|$)/;
 const MAX_FILES = 200;
 
 const mode = () => vscode.workspace.getConfiguration('rscode.xcode').get('projectFiles') ?? 'ask';

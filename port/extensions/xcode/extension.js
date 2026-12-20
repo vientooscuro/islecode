@@ -13,6 +13,7 @@ function createEnvironment(context) {
 	return {
 		context,
 		containers: [],
+		refreshProjects() { return refresh(this); },
 		running: new Set(),
 		get output() {
 			output ??= vscode.window.createOutputChannel('Xcode');
@@ -48,6 +49,8 @@ exports.activate = async context => {
 	if (process.platform !== 'darwin') {
 		return;
 	}
+	// The only command outside the gate: the first project of a folder is made before any project exists.
+	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.newProject', () => require('./targets').createProject(env)));
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
 	await refresh(env);
@@ -70,7 +73,11 @@ exports.activate = async context => {
 		...require('./distribution').register(env),
 		...require('./tree').register(env),
 		...require('./files').register(env),
+		...require('./model-events').register(env),
 		...require('./target-settings').register(env),
+		...require('./targets').register(env),
+		...require('./schemes-commands').register(env),
+		...require('./signing').register(env),
 		{ dispose: () => stopAll(env) },
 	);
 };

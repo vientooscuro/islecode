@@ -24,6 +24,7 @@ export function workCopy({ plain = false } = {}) {
 		readFile: async (path: string) => readFileSync(path, 'utf8'),
 		writeFile: async (path: string, content: string) => writeFileSync(path, content),
 		isDirty: () => false,
+		checkPath: async () => true,
 	});
 	const model = () => load(readFileSync(file, 'utf8'), xcodeproj);
 	const write = (rel: string, content = '') => {

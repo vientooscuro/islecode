@@ -24,6 +24,8 @@ const KINDS = {
 	xcstrings: ['text.json.xcstrings', 'resources'],
 	storyboard: ['file.storyboard', 'resources'],
 	xib: ['file.xib', 'resources'],
+	xcmappingmodel: ['wrapper.xcmappingmodel', 'sources'],
+	xctestplan: ['text', null],
 	json: ['text.json', 'resources'],
 	png: ['image.png', 'resources'],
 	plist: ['text.plist.xml', null],

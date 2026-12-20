@@ -114,10 +114,11 @@ test('other files an edit writes are rolled back with it and restored by Undo', 
 	const editor = createEditor({
 		cliPath: () => '/cli/sweetpad',
 		capture: async () => ({ code: 0, stdout: '{"ok":true,"data":{}}', stderr: '' }),
-		readFile: async (file: string) => { if (file.endsWith('project.pbxproj')) return disk.text; if (!files.has(file)) throw new Error('ENOENT'); return files.get(file)!; },
+		readFile: async (file: string) => { if (file.endsWith('project.pbxproj')) return disk.text; if (!files.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return files.get(file)!; },
 		writeFile: async (file: string, content: string) => { if (file.endsWith('project.pbxproj')) disk.text = content; else files.set(file, content); },
 		removeFile: async (file: string) => { files.delete(file); },
 		isDirty: () => false,
+		checkPath: async () => true,
 	});
 	const project = load(text, PROJECT);
 	await expect(editor.apply(project, async ({ writeExtra }: any) => { await writeExtra('/w/App.entitlements', 'new'); await writeExtra('/w/Created.plist', 'x'); throw new Error('boom'); })).rejects.toThrow('boom');
@@ -128,4 +129,81 @@ test('other files an edit writes are rolled back with it and restored by Undo', 
 	expect(await editor.undo()).toBe(true);
 	expect(files.get('/w/App.entitlements')).toBe('old');
 	expect(files.has('/w/Created.plist')).toBe(false);
+});
+
+test('writeExtra and removeExtra refuse a path the check does not allow, and fail closed without a check', async () => {
+	const files = new Map<string, string>([['/w/in/a.xcscheme', 'a'], ['/etc/out.xcscheme', 'o']]);
+	const make = (checkPath?: any) => createEditor({
+		cliPath: () => undefined,
+		capture: async () => ({ code: 0, stdout: '', stderr: '' }),
+		readFile: async (file: string) => { if (file.endsWith('project.pbxproj')) return text; if (!files.has(file)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); return files.get(file)!; },
+		writeFile: async (file: string, content: string) => { if (!file.endsWith('project.pbxproj')) files.set(file, content); },
+		removeFile: async (file: string) => { files.delete(file); },
+		isDirty: () => false,
+		...(checkPath ? { checkPath } : {}),
+	});
+	const project = load(text, PROJECT);
+	const guarded = make(async (file: string) => file.startsWith('/w/'));
+	await expect(guarded.apply(project, async ({ writeExtra }: any) => writeExtra('/etc/out.xcscheme', 'x'), { needsCli: false })).rejects.toMatchObject({ code: 'path' });
+	await expect(guarded.apply(project, async ({ removeExtra }: any) => removeExtra('/etc/out.xcscheme'), { needsCli: false })).rejects.toMatchObject({ code: 'path' });
+	expect(files.get('/etc/out.xcscheme')).toBe('o');
+	await guarded.apply(project, async ({ removeExtra }: any) => removeExtra('/w/in/a.xcscheme'), { needsCli: false });
+	expect(files.has('/w/in/a.xcscheme')).toBe(false);
+	await expect(make().apply(project, async ({ writeExtra }: any) => writeExtra('/w/in/b', 'x'), { needsCli: false })).rejects.toMatchObject({ code: 'path' });
+});
+
+test('undo rechecks extra paths and dirty editors before restoring any part of an edit', async () => {
+	const extra = '/w/Shared.xcscheme';
+	const file = `${PROJECT}/project.pbxproj`;
+	const files = new Map([[file, text], [extra, 'before']]);
+	let allowed = true;
+	let dirty = false;
+	const editor = createEditor({
+		cliPath: () => undefined,
+		readFile: async (target: string) => files.get(target),
+		writeFile: async (target: string, content: string) => files.set(target, content),
+		isDirty: (target: string) => target === extra && dirty,
+		checkPath: async (target: string) => target !== extra || allowed,
+	});
+	const changed = text + '\n// changed';
+	await editor.apply(load(text, PROJECT), async ({ editText, writeExtra }: any) => {
+		await editText(() => changed);
+		await writeExtra(extra, 'after');
+	}, { needsCli: false });
+	allowed = false;
+	await expect(editor.undo()).rejects.toMatchObject({ code: 'path' });
+	allowed = true;
+	dirty = true;
+	await expect(editor.undo()).rejects.toMatchObject({ code: 'dirty' });
+	expect(files.get(file)).toBe(changed);
+	expect(files.get(extra)).toBe('after');
+});
+
+test('a failed exclusive create cannot roll back a concurrent file', async () => {
+	const extra = '/w/New.swift';
+	let removed = false;
+	const editor = createEditor({
+		cliPath: () => undefined,
+		readFile: async (file: string) => {
+			if (file === extra) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+			return text;
+		},
+		writeFile: async () => { throw Object.assign(new Error('occupied'), { code: 'EEXIST' }); },
+		removeFile: async () => { removed = true; },
+		isDirty: () => false,
+		checkPath: async () => true,
+	});
+	await expect(editor.apply(load(text, PROJECT), ({ writeExtra }: any) => writeExtra(extra, 'ours', { create: true }), { needsCli: false })).rejects.toMatchObject({ code: 'EEXIST' });
+	expect(removed).toBe(false);
+});
+
+test('Undo from an earlier notification never reverts a later project change', async () => {
+	const { editor, disk, project } = harness();
+	const edit = ({ editText }: any) => editText((current: string) => current + '\n// edit');
+	const first = await editor.apply(project, edit);
+	const second = await editor.apply(load(disk.text, PROJECT), edit);
+	expect(await editor.undo(first.undoId)).toBe(false);
+	expect(disk.text).toBe(second.after);
+	expect(await editor.undo(second.undoId)).toBe(true);
+	expect(disk.text).toBe(first.after);
 });

@@ -135,7 +135,7 @@ function createSession({ targetName, deps }) {
 		}
 		const document = { entitlements: found.entitlements ?? (spec?.file === 'entitlements' ? emptyDoc() : undefined), info: found.info };
 		caps.apply(document, message.id, message.enabled, message.values ?? []);
-		await edit(async ctx => {
+		const result = await edit(async ctx => {
 			if (spec.file === 'info') {
 				await writing(found.files.info);
 				await ctx.writeExtra(found.files.info, xml.serialize(document.info));
@@ -152,6 +152,9 @@ function createSession({ targetName, deps }) {
 				await filePlans.addFiles({ ...ctx, project }, [entitlementsFile], []).catch(() => {});
 			}
 		}, `Updated ${spec.label} of ${target.name}.`);
+		if (result && message.enabled && spec.file === 'entitlements') {
+			deps.capabilityChanged?.(target, spec.label);
+		}
 	}
 
 	async function setInfoKey(message, remove) {
