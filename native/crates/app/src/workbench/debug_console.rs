@@ -670,8 +670,18 @@ impl Workbench {
                     .child(div().relative().child(selection).child(styled));
                 let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
-                    let shown = Variable { name: String::new(), ..result.clone() };
-                    rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(line_height)).child(self.icon("chevron-left", 16., 16., icon)).child(self.expression_label_in(&shown, &[], None, Some(REPL_TEXTS))));
+                    let mut shown = Variable { name: String::new(), ..result.clone() };
+                    if is_lldb {
+                        // LLDB returns terminal line endings after the last line of command output.
+                        // Keep the original response available to Copy and omit empty acknowledgements.
+                        shown.value.truncate(shown.value.trim_end_matches(['\r', '\n']).len());
+                        if shown.value.is_empty() && shown.variables_reference == 0 && !shown.error {
+                            return rows;
+                        }
+                    }
+                    rows = rows.child(self.repl_menu_row(index, true, cx).flex().items_center().min_h(px(line_height))
+                        .when(!is_lldb, |row| row.child(self.icon("chevron-left", 16., 16., icon)))
+                        .child(self.expression_label_in(&shown, &[], None, Some(REPL_TEXTS))));
                 }
                 rows
             }
