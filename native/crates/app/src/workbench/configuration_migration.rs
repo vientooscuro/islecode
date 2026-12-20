@@ -35,15 +35,25 @@ pub(crate) fn migrate_configurations(settings: &mut Settings) -> Change {
     for migration in migrations() {
         for (target, resource) in targets(settings) {
             let Some(model) = target_model(settings, target, resource.as_deref()) else { continue };
+            // Deprecated keys inherited from a read-only folder survive removal. Never let them
+            // replace an explicit value under the new name on subsequent launches.
+            let folder = target == Target::WorkspaceFolder || (target == Target::Workspace && settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_none()));
+            let migrate = |value: &Value, read: &dyn Fn(&str) -> Option<Value>| {
+                let mut pairs = (migration.migrate)(value, read);
+                if folder {
+                    pairs.retain(|(key, value)| key == &migration.key || value.is_none() || read(key).is_none());
+                }
+                pairs
+            };
             let mut writes: Vec<((String, Option<Value>), Vec<String>)> = Vec::new();
             if let Some(value) = model.get_value(Some(&migration.key)) {
                 let read = |key: &str| model.get_value(Some(key));
-                writes.extend((migration.migrate)(&value, &read).into_iter().map(|pair| (pair, Vec::new())));
+                writes.extend(migrate(&value, &read).into_iter().map(|pair| (pair, Vec::new())));
             }
             for block in &model.overrides {
                 let Some(value) = get_configuration_value(&block.contents, &migration.key) else { continue };
                 let read = |key: &str| get_configuration_value(&block.contents, key).cloned();
-                writes.extend((migration.migrate)(value, &read).into_iter().map(|pair| (pair, block.identifiers.clone())));
+                writes.extend(migrate(value, &read).into_iter().map(|pair| (pair, block.identifiers.clone())));
             }
             for ((key, value), identifiers) in writes {
                 if let Ok(change) = settings.update_value(&key, value.as_ref(), target, resource.as_deref(), &identifiers) {
@@ -508,9 +518,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("code-gpui-configuration-migration-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+        std::fs::create_dir_all(dir.join("folder/.islecode")).unwrap();
         std::fs::write(dir.join("User/settings.json"), user).unwrap();
-        std::fs::write(dir.join("folder/.vscode/settings.json"), folder_settings).unwrap();
+        std::fs::write(dir.join("folder/.islecode/settings.json"), folder_settings).unwrap();
         let settings = Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::open(dir.join("folder"))));
         (dir, settings)
     }
@@ -541,6 +551,22 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("User/settings.json")).unwrap().contains(r#""editor.wordWrap": "on""#));
 
         assert!(migrate_configurations(&mut settings).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn inherited_migrations_do_not_overwrite_islecode_settings() {
+        let (dir, mut settings) = settings_with("inherited", "{}", r#"{ "diffEditor.hideUnchangedRegions.enabled": false }"#);
+        let legacy = dir.join("folder/.vscode/settings.json");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let text = r#"{ "diffEditor.experimental.collapseUnchangedRegions": true, "editor.wordWrap": true }"#;
+        std::fs::write(&legacy, text).unwrap();
+        settings.reload_changed_files();
+        migrate_configurations(&mut settings);
+        assert_eq!(settings.configuration.workspace.get_value(Some("editor.wordWrap")), Some(json!("on")));
+        assert!(migrate_configurations(&mut settings).is_empty());
+        assert_eq!(settings.configuration.workspace.get_value(Some("diffEditor.hideUnchangedRegions.enabled")), Some(json!(false)));
+        assert_eq!(std::fs::read_to_string(legacy).unwrap(), text);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

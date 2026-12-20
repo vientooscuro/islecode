@@ -585,11 +585,11 @@ impl Workbench {
 
     /// `_openTaskFile`: an existing tasks.json opens; without one, a template is picked and written.
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = config::service::FOLDER_CONFIG_DIRS.iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
-        if let Some(path) = existing {
-            return self.open_tasks_file(path, true, window, cx);
+        match super::configuration::editable_folder_file(&folder, Path::new("tasks.json")) {
+            Ok(path) if path.exists() => self.open_tasks_file(path, true, window, cx),
+            Ok(path) => self.pick_task_template(path, window, cx),
+            Err(error) => self.notify_error(error.to_string()),
         }
-        self.pick_task_template(folder.join(".vscode").join("tasks.json"), window, cx);
     }
 
     /// `workbench.action.tasks.openUserTasks` (`_openTaskFile` of `TaskSourceKind.User`): the profile's tasks.json
@@ -858,6 +858,10 @@ mod tests {
             let tasks = workbench.configured_tasks();
             let labels: Vec<_> = tasks.iter().map(|task| (task.label.as_str(), task.is_user())).collect();
             assert_eq!(labels, [("lint", false), ("hello", true)]);
+            workbench.configure_task(tasks[0].clone(), window, cx);
+            let path = folder.join(".islecode/tasks.json");
+            assert_eq!(workbench.editors.active().unwrap().document().path, path);
+            assert_eq!(std::fs::read(path).unwrap(), std::fs::read(folder.join(".vscode/tasks.json")).unwrap());
             let user = tasks[1].clone();
             assert_eq!((user.source.clone(), user.workspace_folder.clone()), (json!({ "label": "User" }), Some(folder.clone())));
             assert_eq!(workbench.task_item(&user).description.as_deref(), Some("User"));

@@ -1,13 +1,16 @@
 diff --git a/extensions/configuration-editing/package.json b/extensions/configuration-editing/package.json
-index 1b1326f4f4c..aac26eeaba1 100644
 --- a/extensions/configuration-editing/package.json
 +++ b/extensions/configuration-editing/package.json
-@@ -114,18 +114,34 @@
+@@ -114,18 +114,50 @@
          "fileMatch": "/.vscode/settings.json",
          "url": "vscode://schemas/settings/folder"
        },
 +      {
 +        "fileMatch": "/.rscode/settings.json",
++        "url": "vscode://schemas/settings/folder"
++      },
++      {
++        "fileMatch": "/.islecode/settings.json",
 +        "url": "vscode://schemas/settings/folder"
 +      },
        {
@@ -18,12 +21,20 @@ index 1b1326f4f4c..aac26eeaba1 100644
 +        "fileMatch": "/.rscode/launch.json",
 +        "url": "vscode://schemas/launch"
 +      },
++      {
++        "fileMatch": "/.islecode/launch.json",
++        "url": "vscode://schemas/launch"
++      },
        {
          "fileMatch": "/.vscode/tasks.json",
          "url": "vscode://schemas/tasks"
        },
 +      {
 +        "fileMatch": "/.rscode/tasks.json",
++        "url": "vscode://schemas/tasks"
++      },
++      {
++        "fileMatch": "/.islecode/tasks.json",
 +        "url": "vscode://schemas/tasks"
 +      },
        {
@@ -34,15 +45,23 @@ index 1b1326f4f4c..aac26eeaba1 100644
 +        "fileMatch": "/.rscode/mcp.json",
 +        "url": "vscode://schemas/mcp"
 +      },
++      {
++        "fileMatch": "/.islecode/mcp.json",
++        "url": "vscode://schemas/mcp"
++      },
        {
          "fileMatch": "%APP_SETTINGS_HOME%/mcp.json",
          "url": "vscode://schemas/mcp"
-@@ -170,6 +186,10 @@
+@@ -170,6 +202,14 @@
          "fileMatch": "/.vscode/extensions.json",
          "url": "vscode://schemas/extensions"
        },
 +      {
 +        "fileMatch": "/.rscode/extensions.json",
++        "url": "vscode://schemas/extensions"
++      },
++      {
++        "fileMatch": "/.islecode/extensions.json",
 +        "url": "vscode://schemas/extensions"
 +      },
        {

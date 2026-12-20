@@ -399,7 +399,7 @@ impl Workbench {
         rows.push((None, Some(ConfigurePick::New(PathBuf::new(), crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.global.sep"), "New Snippets").into_owned()))));
         rows.push((Some(label_item(&crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.global"), "New Global Snippets file..."))), Some(ConfigurePick::New(user_folder.clone(), "global".into()))));
         for (name, path) in folders {
-            rows.push((Some(label_item(&crate::nls::localize_args("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.folder", "New Snippets file for '{0}'...", &[&name]))), Some(ConfigurePick::New(path.join(".vscode"), format!("{name} workspace")))));
+            rows.push((Some(label_item(&crate::nls::localize_args("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.folder", "New Snippets file for '{0}'...", &[&name]))), Some(ConfigurePick::New(config::service::folder_config_dir(&path), format!("{name} workspace")))));
         }
         rows.extend(future.into_iter().map(|(item, pick)| (Some(item), Some(pick))));
         let mut entries = Vec::new();
@@ -439,10 +439,21 @@ impl Workbench {
         .detach();
     }
 
-    /// The profile's snippets home is a `vscode-userdata` folder (`snippetsHome`), a workspace's `.vscode` a `file` one.
+    /// The profile's snippets home is a `vscode-userdata` folder (`snippetsHome`), a workspace's snippets folder a `file` one.
     fn open_snippets_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
         let scheme = if path.starts_with(user_folder) { files::user_data::SCHEME } else { "file" };
+        let path = if let Some(parent) = path.parent()
+            && config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| parent.ends_with(dir))
+            && let (Some(folder), Some(name)) = (parent.parent(), path.file_name())
+        {
+            match super::configuration::editable_folder_file(folder, Path::new(name)) {
+                Ok(path) => path,
+                Err(error) => return self.notify_error(error.to_string()),
+            }
+        } else {
+            path
+        };
         self.open_disk_resource(scheme, path, true, window, cx);
     }
 
@@ -748,7 +759,7 @@ mod tests {
         assert_eq!(text(&workbench, cx), "[]");
     }
 
-    /// configureSnippets.ts: the profile's `snippetsHome` holds user data resources, a folder's `.vscode` file ones.
+    /// configureSnippets.ts: the profile's `snippetsHome` holds user data resources, workspace snippets are files.
     #[gpui::test]
     fn user_snippet_files_open_as_user_data(cx: &mut TestAppContext) {
         let (workbench, cx) = open(cx);
@@ -762,6 +773,24 @@ mod tests {
             schemes
         });
         assert_eq!(schemes, ["vscode-userdata", "file"]);
+    }
+
+    #[gpui::test]
+    fn inherited_snippets_open_in_islecode_without_duplicates(cx: &mut TestAppContext) {
+        let (workbench, cx) = open(cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let root = workbench.settings.lock().unwrap().user_home().parent().unwrap().to_path_buf();
+            let legacy = root.join(".vscode/shared.code-snippets");
+            std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+            std::fs::write(&legacy, r#"{ "Shared": { "prefix": "s", "body": "shared" } }"#).unwrap();
+            workbench.open_snippets_file(legacy.clone(), window, cx);
+            let path = root.join(".islecode/shared.code-snippets");
+            assert_eq!(workbench.editors.active().unwrap().document().path, path);
+            assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&legacy).unwrap());
+            let sources: Vec<_> = workbench.snippet_files().iter().filter(|(_, _, file)| file.source == SnippetSource::Workspace).map(|(path, _, _)| path.clone()).collect();
+            assert_eq!(sources, [path]);
+            std::fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[test]

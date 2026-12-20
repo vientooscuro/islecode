@@ -1,7 +1,7 @@
 //! Workspace extension recommendations: workspaceExtensionsConfig.ts reads `extensions.json` of each folder and the
 //! workspace file's `extensions` key, workspaceRecommendations.ts validates the ids, and
 //! extensionIgnoredRecommendationsService.ts drops the unwanted and globally ignored ones.
-//! Port decision: a folder's `extensions.json` is read from `.vscode/` and `.rscode/`, `.rscode/` winning per key.
+//! Port decision: a folder's `extensions.json` is read in configuration order, with `.islecode/` winning per key.
 
 use crate::nls::localize_key;
 use std::path::Path;
@@ -22,7 +22,7 @@ pub struct ExtensionsConfig {
     pub unwanted_recommendations: Option<Vec<String>>,
 }
 
-/// `resolveWorkspaceFolderExtensionConfig`: `<folder>/.vscode/extensions.json`, then `.rscode/extensions.json` per key.
+/// `resolveWorkspaceFolderExtensionConfig`: merge the folder's extensions.json files per key.
 pub fn read_folder_config(folder: &Path) -> ExtensionsConfig {
     let mut config = ExtensionsConfig::default();
     for dir in FOLDER_CONFIG_DIRS {
