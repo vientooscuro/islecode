@@ -134,7 +134,7 @@ const KIND_OF = (el, parent) => {
 	if (el.name.endsWith('Item') || ['toolbarItems', 'menu', 'command', 'keyCommand'].includes(el.name)) return 'item';
 	if (el.name === 'tableViewSection') return 'object';
 	if (VIEW_TAGS.has(el.name)) return 'view';
-	if (el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
+	if (el.name === 'gestureRecognizer' || el.name.endsWith('GestureRecognizer') || el.name.endsWith('Layout') || el.name === 'collectionViewFlowLayout') return 'object';
 	return frameOf(el) || attr(el, 'key') === 'view' || parent?.kind === 'view' ? 'view' : 'object';
 };
 

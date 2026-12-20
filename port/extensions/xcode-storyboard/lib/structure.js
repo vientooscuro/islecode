@@ -6,6 +6,7 @@ const { newId, ibNumber, rectAttrs } = require('./format');
 const { ambiguousIds, constraintScope } = require('./constraint-fields');
 const { editableReference, frameOf, openDocument } = require('./model');
 const { pinGuides } = require('./layout-guides');
+const { gestureKinds } = require('./gestures');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem, cellSpec } = require('./library');
 const { addScene, SCENE_KINDS, idFactory, insertSpec } = require('./scenes');
 const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableItem } = require('./table');
@@ -111,7 +112,7 @@ function kindsFor(doc, id) {
 		result.push('navigationItem');
 	}
 	if (!entry) return result;
-	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...GESTURE_KINDS);
+	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...gestureKinds(doc));
 	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
 		if (prototypeHost(doc, entry)) {
 			result.push(entry.tag === 'tableView' ? 'tableViewCell' : 'collectionViewCell');

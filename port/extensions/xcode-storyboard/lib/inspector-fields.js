@@ -17,6 +17,8 @@ const { viewSlotSection } = require('./view-slots');
 const { splitFields } = require('./split-controller');
 const { simulatedBarSection } = require('./simulated-bars');
 const { layoutFields } = require('./layout-guides');
+const { GESTURE_KINDS } = require('./library');
+const { gestureKinds, gestureSections, GESTURE_KEYS } = require('./gestures');
 
 const { attr, child, childrenNamed } = xml;
 const MAX_REPEATED = 256;
@@ -179,6 +181,7 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
+	if (GESTURE_KINDS.includes(entry.tag)) known.set(entry.el, new Set(GESTURE_KEYS));
 	for (const field of declared) {
 		const name = field.attr ?? field.key ?? field.childText;
 		const el = name && holderOf(entry.el, field);
@@ -260,6 +263,10 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	if (tag === 'keyboardLayoutGuide') {
 		const fields = layoutFields(doc, entry);
 		if (fields.length) sections.push({ section: 'Keyboard Layout Guide', fields });
+	}
+	if (GESTURE_KINDS.includes(tag)) {
+		if (!gestureKinds(doc).includes(tag)) return { identity, sections: [] };
+		sections.push(...gestureSections(doc, entry));
 	}
 	if (!cls && (entry.kind === 'view' || entry.kind === 'controller')) {
 		// A custom IB class may share UIKit fields. Allow only the ones actually present on this object.
