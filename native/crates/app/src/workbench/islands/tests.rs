@@ -674,7 +674,7 @@ fn project_tabs_keep_dirty_editors_and_close_only_the_selected_project(cx: &mut 
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
-fn xcode_project<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn xcode_project<'a>(folder: &Folder, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let (wb, cx) = window(folder, "islands", cx);
     let extension = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap();
     wb.update_in(cx, |wb, window, cx| {
@@ -733,6 +733,7 @@ fn xcode_navigation_picker_keeps_original_indices_after_filtering_and_esc_cancel
     let mut first = open("destination", cx);
     let picker = shown(cx, "xcode-picker").unwrap();
     let button = shown(cx, "xcode-destination").unwrap();
+    assert!(shown(cx, "xcode-choice-1").unwrap().size.width >= picker.size.width - px(20.));
     assert!(picker.top() >= button.bottom());
     assert!(picker.left() < button.right() && picker.right() > button.left());
     assert_eq!(wb.read_with(cx, |wb, _| wb.quick_inputs.current().unwrap().active_handles()), [3]);
@@ -742,7 +743,7 @@ fn xcode_navigation_picker_keeps_original_indices_after_filtering_and_esc_cancel
     let mut second = open("scheme", cx);
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    assert_eq!(second.try_recv().unwrap(), Some(Ok(Value::Null)));
+    assert_eq!(second.try_recv().unwrap(), Some(Ok(json!(-1))));
     assert!(shown(cx, "xcode-picker").is_none());
     run(&wb, "workbench.action.showCommands", cx);
     assert!(shown(cx, "xcode-picker").is_none());

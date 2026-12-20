@@ -473,6 +473,9 @@ impl Workbench {
         if container.is_some_and(|(current, default)| current != default || self.container_location(current) != Part::SideBar) {
             return self.is_view_visible(id);
         }
+        if view.container == "debug" && self.xcode_breakpoints_page() {
+            return false;
+        }
         if !self.is_part_visible(Part::SideBar) || !self.shown_views_of(&view.container).contains(&id) {
             return false;
         }

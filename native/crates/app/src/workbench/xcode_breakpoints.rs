@@ -400,6 +400,17 @@ fn nearby_method(lines: &[String], line: u32) -> Option<String> {
         {
             return Some(format!("{}()", name.trim()));
         }
+        if let Some((_, property)) = text.split_once("var ")
+            && let Some((property, _)) = property.split_once('{')
+            && !property.contains('=')
+            && let Some((name, _)) = property.split_once(':')
+            && name.trim().chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        {
+            return Some(name.trim().to_owned());
+        }
+        if text.starts_with("init(") || text.starts_with("init?(") || text.contains(" init(") {
+            return Some("init()".into());
+        }
         if matches!(text.as_bytes().first(), Some(b'-' | b'+'))
             && text[1..].trim_start().starts_with('(')
             && let Some((_, tail)) = text.split_once(')')
@@ -569,7 +580,7 @@ impl Workbench {
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
             .role(Role::CheckBox)
-            .aria_label("Enable Breakpoint")
+            .aria_label(if enabled { "Disable Breakpoint" } else { "Enable Breakpoint" })
             .aria_toggled(if enabled { gpui::Toggled::True } else { gpui::Toggled::False })
             .w(px(31.))
             .h(px(ROW_HEIGHT))
@@ -599,24 +610,32 @@ impl Workbench {
     ) -> gpui::Stateful<Div> {
         let adapter_id = self.debug.focus.session.as_deref().and_then(|session| base.id_from_adapter(session));
         let muted = self.foreground_or("descriptionForeground");
+        let (glyph, tint, title) = match badge {
+            "Σ" => ("symbol-function", "symbolIcon.functionForeground", "Symbolic Breakpoint"),
+            "!" => ("warning", "editorWarning.foreground", "Exception Breakpoint"),
+            "D" => ("database", "symbolIcon.variableForeground", "Data Breakpoint"),
+            "I" => ("symbol-numeric", "symbolIcon.numberForeground", "Instruction Breakpoint"),
+            "L" => ("comment", "testing.iconPassed", "Logpoint"),
+            "?" => ("filter", "editorWarning.foreground", "Conditional Breakpoint"),
+            "M" => ("symbol-method", "symbolIcon.methodForeground", "Method Breakpoint"),
+            _ => ("debug-breakpoint", "textLink.foreground", "Source Breakpoint"),
+        };
+        let condition = base.condition.as_deref().filter(|s| !s.is_empty()).or(base.hit_condition.as_deref());
+        let mut tooltip = format!("{title} · {label}");
+        if let Some(condition) = condition {
+            tooltip.push_str(" · ");
+            tooltip.extend(condition.chars().take(250));
+        }
+        let active = base.enabled && self.debug.model.breakpoints_activated;
+        let color = if active { self.foreground_or(tint) } else { muted };
         self.debug_row(key.to_owned(), depth, None, self.row_selected(key), focused, cx)
+            .aria_label(tooltip.clone())
             .gap(px(5.))
             .pr(px(3.))
-            .child(
-                div()
-                    .size(px(15.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(self.foreground_or("button.foreground"))
-                    .bg(self.color("button.background"))
-                    .child(badge),
-            )
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(!base.enabled, |s| s.text_color(muted)).child(label))
+            .child(self.icon(glyph, 16., 14., color))
+            .child(div().min_w_0().truncate().when(!active, |s| s.text_color(muted)).child(label))
+            .when_some(condition, |row, condition| row.child(div().min_w_0().text_size(px(11.)).truncate().text_color(muted).child(condition.chars().take(80).collect::<String>())))
+            .child(self.hover_target(format!("site-{key}"), HoverContent::Text(tooltip), HoverOptions::mouse()))
             .when_some(adapter_id, |row, id| row.child(div().text_color(muted).text_size(px(11.)).whitespace_nowrap().child(format!("ID {id}"))))
             .child(div().flex_1())
             .child(self.breakpoint_tag(base, cx))
@@ -631,6 +650,8 @@ impl Workbench {
         let label = self.breakpoint_site(path, line);
         let badge = if bp.base.log_message.is_some() {
             "L"
+        } else if bp.base.condition.is_some() || bp.base.hit_condition.is_some() {
+            "?"
         } else if label.starts_with("Line ") {
             "B"
         } else {
@@ -700,7 +721,8 @@ impl Workbench {
                 .and_then(|theme| theme.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground))
                 .unwrap_or_else(|| self.icon("file", 16., 15., foreground));
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            rows.push(self.breakpoint_group(&group.key, icon, name, None, 1, focused, cx));
+            let count = group.indices.len();
+            rows.push(self.breakpoint_group(&group.key, icon, name, Some(count.to_string()), 1, focused, cx));
             offset += 1;
             if !expanded {
                 continue;

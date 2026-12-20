@@ -540,3 +540,32 @@ fn a_file_icon_uri_is_opened_through_its_fs_path() {
     assert_eq!(super::icon_file_path(&json!({ "scheme": "https", "path": "/icon.svg" })).unwrap(), "/icon.svg");
     assert_eq!(super::icon_file_path(&json!({ "scheme": "file" })), None);
 }
+
+#[gpui::test]
+fn xcode_navigation_issues_reveal_offscreen_rows_and_collapse_from_keyboard(cx: &mut TestAppContext) {
+    use crate::workbench::islands::tests::{Folder, click, shown, xcode_project};
+    let folder = Folder::new("xcode-issues");
+    let (wb, cx) = xcode_project(&folder, cx);
+    let id = "rscode.xcode.issues";
+    wb.update(cx, |wb, _| {
+        let tree = wb.tree_views.trees.entry(id.into()).or_default();
+        tree.has_provider = true;
+        tree.set_children(None, vec![json!({"handle": "app", "label": {"label": "App"}, "collapsibleState": 2, "contextValue": "xcodeIssueGroup.warning"})]);
+        let issues = (0..500).map(|i| json!({"handle": format!("issue-{i}"), "label": {"label": format!("Warning {i}")}, "contextValue": "xcodeIssue.warning"})).collect();
+        tree.set_children(Some("app"), issues);
+    });
+    click("xcode-tab-issues", cx);
+    assert!(shown(cx, "tree-row-issue-0").is_some());
+    assert!(shown(cx, "tree-row-issue-499").is_none());
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    assert_eq!(wb.read_with(cx, |wb, _| wb.tree_views.trees[id].focus.clone()).as_deref(), Some("issue-499"));
+    assert!(shown(cx, "tree-row-issue-499").is_some());
+    cx.simulate_keystrokes("left left");
+    cx.run_until_parked();
+    assert_eq!(wb.read_with(cx, |wb, _| wb.tree_views.trees[id].indexed_rows().len()), 1);
+    assert!(shown(cx, "tree-row-app").is_some());
+    cx.simulate_keystrokes("right");
+    cx.run_until_parked();
+    assert!(shown(cx, "tree-row-issue-0").is_some());
+}
