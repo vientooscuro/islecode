@@ -1862,7 +1862,7 @@ async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         }
     }
     let folder_uri = folder.as_deref().map(exthost::scan::file_uri);
-    let resolved = resolve_by_providers(this, cx, folder_uri.clone(), debug_type.clone().unwrap_or_default(), config).await?;
+    let resolved = resolve_by_providers(this, cx, folder_uri.clone(), debug_type.clone().unwrap_or_default(), config, None).await?;
     let Some(resolved) = resolved.filter(|resolved| resolved["type"].is_string()) else { return Ok(false) };
     match finish_session(this, cx, folder, folder_uri, resolved, unresolved, options, inputs, tasks).await {
         Ok(started) => Ok(started),
@@ -2034,7 +2034,7 @@ fn remember_chosen_environment(this: &WeakEntity<Workbench>, cx: &mut AsyncWindo
 
 /// debugConfigurationManager.ts `resolveConfigurationByProviders`: the type's providers then `*`'s, again while
 /// a provider changes the type.
-async fn resolve_by_providers(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder_uri: Option<Value>, debug_type: String, config: Value) -> Result<Option<Value>, String> {
+async fn resolve_by_providers(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder_uri: Option<Value>, debug_type: String, config: Value, mut simulator: Option<&mut SimulatorRestart>) -> Result<Option<Value>, String> {
     let mut resolved_type = config["type"].as_str().map(str::to_owned).unwrap_or(debug_type.clone());
     let mut result = Some(config);
     let mut seen = HashSet::new();
@@ -2058,6 +2058,12 @@ async fn resolve_by_providers(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
                 let Some(config) = current.take() else { break };
                 let reply = on_workbench(this, cx, |workbench, _, _| workbench.host.call("ExtHostDebugService", "$resolveDebugConfiguration", vec![json!(handle), json!(folder_uri), config]))?;
                 current = Some(answer(reply).await?).filter(|config| config.is_object());
+            }
+            // Only the original Xcode provider launches the new simulator process. A wildcard
+            // provider or a later LLDB resolver cannot substitute a different PID.
+            if kind == "rscode-xcode" && let Some(restart) = simulator.take() {
+                let Some(pid) = current.as_ref().and_then(simulator_pid).filter(|pid| *pid != restart.previous_pid) else { return Ok(None) };
+                restart.launched_pid = Some(pid);
             }
         }
         result = current;
@@ -2173,6 +2179,72 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     }
 }
 
+fn simulator_pid(configuration: &Value) -> Option<u64> {
+    if configuration["type"] != "lldb-dap" || configuration["request"] != "attach" {
+        return None;
+    }
+    configuration["pid"].as_u64().filter(|pid| *pid > 0)
+}
+
+struct SimulatorRestart {
+    handle: u32,
+    previous_pid: u64,
+    launched_pid: Option<u64>,
+}
+
+async fn resolve_restart(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder_uri: &Option<Value>, unresolved: &Value, inputs: &[Value], simulator: Option<&mut SimulatorRestart>) -> Result<Option<Value>, String> {
+    let debug_type = unresolved["type"].as_str().unwrap_or_default().to_owned();
+    let Some(by_providers) = resolve_by_providers(this, cx, folder_uri.clone(), debug_type, unresolved.clone(), simulator).await? else { return Ok(None) };
+    let Some(substituted) = substitute_variables(this, cx, folder_uri, by_providers, inputs).await? else { return Ok(None) };
+    resolve_with_substituted_variables(this, cx, folder_uri, substituted).await
+}
+
+/// debug-provider.js releases the old process on termination. Resolve the original launch only
+/// after that notification, then bind the replacement adapter to the newly launched process.
+async fn relaunch_simulator(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, session_id: &str, mut restart: SimulatorRestart, restart_data: Option<Value>, tasks: DebugTasks) -> Result<bool, String> {
+    let previous_handle = restart.handle;
+    let ended = |session: &Session| session.id == session_id && session.handle == previous_handle;
+    let launch = on_workbench(this, cx, |workbench, _, _| {
+        let session = workbench.debug.inactive_sessions.iter().find(|session| ended(session))?;
+        let folder = session.folder_uri.clone();
+        let launch = folder.as_ref().and_then(crate::debug::configuration_folder).map(|folder| workbench.folder_launch(&folder));
+        let original = &session.unresolved_configuration;
+        let mut unresolved = launch.as_ref().and_then(|launch| launch.configuration(original["name"].as_str()?)).unwrap_or_else(|| original.clone());
+        if unresolved["type"] != "rscode-xcode" {
+            return None;
+        }
+        if let Some(no_debug) = session.configuration.get("noDebug") {
+            unresolved["noDebug"] = no_debug.clone();
+        }
+        Some((folder, unresolved, launch.map(|launch| launch.inputs).unwrap_or_default()))
+    })?;
+    let Some((folder, unresolved, inputs)) = launch else { return Ok(false) };
+    let Some(mut configuration) = resolve_restart(this, cx, &folder, &unresolved, &inputs, Some(&mut restart)).await? else { return Ok(false) };
+    if restart.launched_pid.is_none() || simulator_pid(&configuration) != restart.launched_pid {
+        return Ok(false);
+    }
+    if let Some(data) = restart_data {
+        configuration["__restart"] = data;
+    }
+    if !run_debug_tasks(this, cx, tasks, &configuration).await? {
+        return Ok(false);
+    }
+    on_workbench(this, cx, |workbench, window, cx| {
+        // Another session can replace the inactive one while the provider builds the app.
+        if workbench.debug.session(session_id).is_some() {
+            return false;
+        }
+        let Some(session) = workbench.debug.inactive_sessions.iter_mut().find(|session| ended(session)) else { return false };
+        if session.configuration["name"] == session.name {
+            session.name = configuration["name"].as_str().unwrap_or_default().to_owned();
+        }
+        session.configuration = configuration;
+        session.unresolved_configuration = unresolved;
+        workbench.relaunch_session(session_id, window, cx);
+        true
+    })
+}
+
 async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, session_id: &str, restart_data: Option<Value>) -> Result<(), String> {
     // debugSession.ts `saveBeforeRestart`: `options.saveBeforeRestart ?? !options.parentSession`.
     let save_before_restart = on_workbench(this, cx, |workbench, _, _| {
@@ -2198,10 +2270,15 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     }
     let found = on_workbench(this, cx, |workbench, _, _| {
         let session = workbench.debug.session(session_id)?;
-        Some((session.folder_uri.clone(), session.configuration.clone(), session.unresolved_configuration.clone(), session.capabilities["supportsRestartRequest"] == true))
+        let simulator = simulator_pid(&session.configuration).filter(|_| session.unresolved_configuration["type"] == "rscode-xcode")
+            .map(|previous_pid| SimulatorRestart { handle: session.handle, previous_pid, launched_pid: None });
+        if simulator.is_some() && session.terminated {
+            return None;
+        }
+        Some((session.folder_uri.clone(), session.configuration.clone(), session.unresolved_configuration.clone(), session.capabilities["supportsRestartRequest"] == true, simulator))
     })?;
-    let Some((folder_uri, configuration, unresolved_before, supports_restart)) = found else { return Ok(()) };
-    let launch = match folder_uri.as_ref().and_then(crate::debug::configuration_folder) {
+    let Some((folder_uri, configuration, unresolved_before, supports_restart, simulator)) = found else { return Ok(()) };
+    let launch = match folder_uri.as_ref().filter(|_| simulator.is_none()).and_then(crate::debug::configuration_folder) {
         Some(folder) => Some(on_workbench(this, cx, |workbench, _, _| workbench.folder_launch(&folder))?),
         None => None,
     };
@@ -2214,14 +2291,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         if let Some(no_debug) = configuration.get("noDebug") {
             unresolved["noDebug"] = no_debug.clone();
         }
-        let debug_type = unresolved["type"].as_str().unwrap_or_default().to_owned();
-        resolved = match resolve_by_providers(this, cx, folder_uri.clone(), debug_type, unresolved.clone()).await? {
-            Some(by_providers) => match substitute_variables(this, cx, &folder_uri, by_providers, &launch.inputs).await? {
-                Some(substituted) => resolve_with_substituted_variables(this, cx, &folder_uri, substituted).await?,
-                None => None,
-            },
-            None => None,
-        };
+        resolved = resolve_restart(this, cx, &folder_uri, &unresolved, &launch.inputs, None).await?;
         if let Some(resolved) = &resolved {
             on_workbench(this, cx, |workbench, _, _| {
                 if let Some(session) = workbench.debug.session_mut(session_id) {
@@ -2240,7 +2310,8 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         Some(session.configuration.clone())
     })?;
     let Some(configuration) = configuration else { return Ok(()) };
-    if supports_restart {
+    // LLDB's restart request cannot relaunch a process we only attached to.
+    if supports_restart && simulator.is_none() {
         if run_debug_tasks(this, cx, tasks, &configuration).await? {
             let reply = on_workbench(this, cx, |workbench, _, _| workbench.restart_request(session_id))?;
             answer(reply).await?;
@@ -2255,10 +2326,16 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let _ = stop.await;
     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-    if !run_debug_tasks(this, cx, tasks, &configuration).await? || resolved.is_none() {
-        return Ok(());
+    if let Some(simulator) = simulator {
+        if !relaunch_simulator(this, cx, session_id, simulator, restart_data, tasks).await? {
+            return Ok(());
+        }
+    } else {
+        if !run_debug_tasks(this, cx, tasks, &configuration).await? || resolved.is_none() {
+            return Ok(());
+        }
+        on_workbench(this, cx, |workbench, window, cx| workbench.relaunch_session(session_id, window, cx))?;
     }
-    on_workbench(this, cx, |workbench, window, cx| workbench.relaunch_session(session_id, window, cx))?;
     if let Err((message, show_user)) = launch_or_attach(this, cx, session_id).await {
         return on_workbench(this, cx, |workbench, window, cx| {
             drop(workbench.disconnect_session(session_id.to_owned(), false, Debuggee::Terminate, window, cx));
