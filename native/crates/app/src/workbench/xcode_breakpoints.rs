@@ -9,6 +9,7 @@ use std::path::Path;
 
 use super::Workbench;
 use super::debug_view::{BREAKPOINTS_VIEW, DebugTreeRow, Editing, ROW_HEIGHT};
+use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::Outcome;
 use crate::debug::{BaseBreakpoint, BreakpointsChange, ExceptionBreakpoint, FunctionBreakpoint, SymbolicOptions, generate_uuid};
@@ -85,6 +86,8 @@ pub(super) struct BreakpointNavigator {
     anchor: Option<Point<Pixels>>,
     pub filter: Field,
     query: String,
+    named_only: bool,
+    enabled_only: bool,
     files: Vec<FileGroup>,
 }
 
@@ -94,9 +97,20 @@ impl BreakpointNavigator {
             form: None,
             anchor: None,
             query: Default::default(),
+            named_only: false,
+            enabled_only: false,
             files: Vec::new(),
             filter: Field::new(cx),
         }
+    }
+
+    fn filtered(&self) -> bool {
+        self.named_only || self.enabled_only || !self.query.is_empty()
+    }
+
+    // Global deactivation mutes all breakpoints without changing their individual switches.
+    fn includes(&self, base: &BaseBreakpoint, name: Option<&str>) -> bool {
+        (!self.enabled_only || base.enabled) && (!self.named_only || name.is_some())
     }
 
     fn matches(&self, label: &str) -> bool {
@@ -399,6 +413,9 @@ impl Workbench {
         let mut files = BTreeMap::new();
         let nav = &self.debug_view.navigator;
         for (index, bp) in self.debug.model.breakpoints.iter().enumerate() {
+            if !nav.includes(&bp.base, None) {
+                continue;
+            }
             let path = crate::uri::json_fs_path(&bp.uri);
             if !nav.matches(&path) && !nav.matches(&self.breakpoint_site(Path::new(&path), bp.line_number())) {
                 continue;
@@ -416,17 +433,25 @@ impl Workbench {
         let query = nav.filter.input.value.trim().to_lowercase();
         if nav.query != query {
             nav.query = query;
-            self.index_source_breakpoints();
-            self.scrollable_handle(BREAKPOINTS_VIEW).set_offset(Default::default());
+            self.refresh_breakpoint_filter();
         }
         cx.notify();
     }
 
+    fn refresh_breakpoint_filter(&mut self) {
+        self.index_source_breakpoints();
+        self.scrollable_handle(BREAKPOINTS_VIEW).set_offset(Default::default());
+    }
+
     pub(super) fn navigator_footer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let filter = &self.debug_view.navigator.filter;
+        let nav = &self.debug_view.navigator;
+        let filter = &nav.filter;
+        let hover = self.color("toolbar.hoverBackground");
+        let active = self.foreground_or("textLink.foreground");
+        let muted = self.foreground_or("descriptionForeground");
         let focused = filter.focus.is_focused(window);
         let input = self.input_text(InputId::BreakpointFilter, InputLook { password: false, placeholder: Some("Filter Breakpoints".to_owned()), focused }, cx);
-        let field = div()
+        let mut field = div()
             .flex_1()
             .min_w_0()
             .h(px(23.))
@@ -438,13 +463,44 @@ impl Workbench {
             .items_center()
             .gap(px(4.))
             .px(px(6.))
-            .child(self.icon("filter", 13., 13., self.foreground_or("descriptionForeground")))
+            .child(self.icon("filter", 13., 13., muted))
             .child(div().flex_1().min_w_0().flex().h(px(18.)).text_size(px(12.)).child(input))
-            .when(!filter.input.value.is_empty(), |field| {
-                field.child(
-                    self.debug_chip("isle-breakpoint-clear", "×", false, cx, |wb, _, cx| wb.edit_breakpoint_filter(|input| input.set_value(String::new()), cx)),
-                )
+            .when(nav.filtered() || !filter.input.value.is_empty(), |field| {
+                field.child(self.debug_chip("isle-breakpoint-clear", "×", false, cx, |wb, _, _| {
+                    let nav = &mut wb.debug_view.navigator;
+                    nav.filter.input.set_value(String::new());
+                    nav.query.clear();
+                    nav.named_only = false;
+                    nav.enabled_only = false;
+                    wb.refresh_breakpoint_filter();
+                }).role(Role::Button).aria_label("Clear Breakpoint Filters"))
             });
+        for (key, title, icon, selected) in [
+            ("isle-breakpoint-named", "Named Only", "tag", nav.named_only),
+            ("isle-breakpoint-enabled", "Enabled Only", "pass", nav.enabled_only),
+        ] {
+            let toggle = self.icon(icon, 19., 14., if selected { active } else { muted })
+                .id(key).debug_selector(move || key.into()).role(Role::Button).aria_label(title)
+                .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                .rounded(px(5.)).cursor_pointer()
+                .when(selected, |button| {
+                    button.bg(crate::theme::color_mix(active, 0.12, gpui::transparent_black().into()))
+                        .when_some(self.theme.color("contrastActiveBorder"), |button, color| button.border_1().border_color(color))
+                })
+                .hover(move |button| button.bg(hover))
+                .child(self.hover_target(key, HoverContent::Text(title.into()), HoverOptions::action_item()))
+                .on_click(cx.listener(move |wb, _: &ClickEvent, _, cx| {
+                    let nav = &mut wb.debug_view.navigator;
+                    if key == "isle-breakpoint-named" {
+                        nav.named_only ^= true;
+                    } else {
+                        nav.enabled_only ^= true;
+                    }
+                    wb.refresh_breakpoint_filter();
+                    cx.notify();
+                }));
+            field = field.child(toggle);
+        }
         div()
             .flex()
             .items_center()
@@ -655,7 +711,11 @@ impl Workbench {
         gap(&mut rows, skipped, 1);
         for bp in &model.function_breakpoints {
             let options = bp.symbolic.as_ref();
-            let label = options.map(|o| o.label.as_str()).filter(|name| !name.is_empty()).unwrap_or(&bp.name);
+            let name = options.map(|o| o.label.as_str()).filter(|name| !name.is_empty());
+            if !nav.includes(&bp.base, name) {
+                continue;
+            }
+            let label = name.unwrap_or(&bp.name);
             if !nav.matches(label) && !nav.matches(&bp.name) && !options.is_some_and(|o| nav.matches(&o.module)) {
                 continue;
             }
@@ -674,7 +734,7 @@ impl Workbench {
             rows.push((self.debug_input_row("function/new".into(), 1, focused, window, cx), 1, false));
         }
         let mut append = |category: &str, bp: &BaseBreakpoint, badge, label: String| {
-            if nav.matches(&label) {
+            if nav.includes(bp, None) && nav.matches(&label) {
                 let key = format!("{category}/{}", bp.id);
                 rows.push((self.breakpoint_entry(&key, bp, badge, label, 1, focused, cx).into_any_element(), 1, self.row_selected(&key)));
             }
@@ -689,8 +749,10 @@ impl Workbench {
             append("instruction", &bp.base, "I", format!("0x{:x}", bp.address));
         }
         if rows.len() == 1 {
-            let text = if nav.query.is_empty() { "Use + to add a breakpoint." } else { "No matching breakpoints." };
-            rows.push((div().pl(px(30.)).h(px(ROW_HEIGHT)).text_color(self.foreground_or("descriptionForeground")).child(text).into_any_element(), 1, false));
+            let text = if nav.filtered() { "No matching breakpoints." } else { "Use + to add a breakpoint." };
+            let hint = div().id("isle-breakpoint-empty").debug_selector(|| "isle-breakpoint-empty".into())
+                .pl(px(30.)).h(px(ROW_HEIGHT)).text_color(self.foreground_or("descriptionForeground")).child(text);
+            rows.push((hint.into_any_element(), 1, false));
         }
         rows
     }
@@ -882,6 +944,56 @@ mod tests {
         click("isle-action-remove-0", cx);
         cx.simulate_keystrokes("escape");
         wb.read_with(cx, |wb, _| assert_eq!(wb.debug.model.function_breakpoints[0].symbolic.as_ref().unwrap().actions.len(), 8));
+    }
+
+    #[gpui::test]
+    fn xcode_navigator_filters_combine_and_reset_while_breakpoints_are_deactivated(cx: &mut TestAppContext) {
+        let folder = Folder::new("isle-breakpoint-filters");
+        let (wb, cx) = window(&folder, "islands", cx);
+        let source = wb.update(cx, |wb, cx| {
+            wb.context_keys.insert("rscode.xcode.active".to_owned(), json!(true));
+            let model = &mut wb.debug.model;
+            let change = model.add_breakpoints(&json!({ "scheme": "file", "path": folder.0.join("App.swift") }), vec![crate::debug::BreakpointData::at(1)]);
+            let id = change.added[0].clone();
+            model.add_function_breakpoint("load", &json!({}), Some("load".into()));
+            model.function_breakpoints[0].symbolic = Some(SymbolicOptions { label: "Startup".into(), ..Default::default() });
+            model.add_function_breakpoint("stop", &json!({ "enabled": false }), Some("stop".into()));
+            model.breakpoints_activated = false;
+            wb.breakpoints_changed(change, false, cx);
+            wb.show_debug_view(cx);
+            cx.notify();
+            id
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        click("isle-breakpoint-enabled", cx);
+        assert!(shown(cx, &format!("breakpoint/{source}")).is_some());
+        assert!(shown(cx, "function/load").is_some());
+        assert!(shown(cx, "function/stop").is_none());
+        click(&format!("check-{source}"), cx);
+        wb.read_with(cx, |wb, _| assert!(wb.debug_view.navigator.files.is_empty()));
+        click("isle-breakpoint-enabled", cx);
+        assert!(shown(cx, "function/stop").is_some());
+        click("isle-breakpoint-named", cx);
+        assert!(shown(cx, &format!("breakpoint/{source}")).is_none());
+        assert!(shown(cx, "function/stop").is_none());
+        assert!(shown(cx, "function/load").is_some());
+        click("isle-breakpoint-enabled", cx);
+        wb.update(cx, |wb, cx| wb.edit_breakpoint_filter(|input| input.set_value("APP".into()), cx));
+        cx.update(|window, cx| drop(window.draw(cx)));
+        assert!(shown(cx, "isle-breakpoint-empty").is_some());
+        click("isle-breakpoint-clear", cx);
+        assert!(shown(cx, "isle-breakpoint-empty").is_none());
+        assert!(shown(cx, "isle-breakpoint-clear").is_none());
+        assert!(shown(cx, &format!("breakpoint/{source}")).is_some());
+        assert!(shown(cx, "function/stop").is_some());
+        assert!(shown(cx, "function/load").is_some());
+        wb.read_with(cx, |wb, _| {
+            let model = &wb.debug.model;
+            assert!(!model.breakpoints_activated);
+            assert!(model.function_breakpoints[0].base.enabled);
+            assert!(!model.function_breakpoints[1].base.enabled);
+            assert!(!model.breakpoints[0].base.enabled);
+        });
     }
 
     #[gpui::test]
