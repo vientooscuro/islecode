@@ -842,6 +842,11 @@ const CLASSES = {
 	collectionViewController: controller('Collection View Controller', 'UICollectionViewController', [
 		bool('clearsSelectionOnViewWillAppear', 'Clear Selection on Appearance', { def: true }),
 	]),
+	imagePickerController: controller('Image Picker Controller', 'UIImagePickerController', [
+		bool('allowsImageEditing', 'Allow Image Editing', { iosOnly: true }),
+	]),
+	searchDisplayController: { label: 'Search Display Controller', uikit: 'UISearchDisplayController', identity: IDENTITY_VIEW.slice(0, 4),
+		sections: [{ section: 'Search Display Controller', fields: [str('searchResultsTitle', 'Results Title', { iosOnly: true })] }] },
 	hostingController: controller('Hosting Controller', 'UIHostingController'),
 	lookAroundViewController: controller('Look Around View Controller', 'MKLookAroundViewController', [
 		bool('navigationEnabled', 'Navigation Enabled'),
@@ -1031,6 +1036,7 @@ const classOf = tag => Object.hasOwn(CLASSES, tag) ? CLASSES[tag] : Object.hasOw
 
 /** UIKit class names for tags that share the generic view inspector. */
 const UIKIT_NAMES = {
+	externalObject: 'Proxy',
 	collectionViewCellContentView: 'UIView',
 	tableViewCellContentView: 'UIView', pickerView: 'UIPickerView', containerView: 'UIView', textLayoutView: 'UIView',
 	keyboardLayoutGuide: 'UIKeyboardLayoutGuide', viewLayoutGuide: 'UILayoutGuide',

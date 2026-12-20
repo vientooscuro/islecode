@@ -39,8 +39,11 @@ function nameOf(entry) {
 		return userLabel;
 	}
 	switch (entry.kind) {
-		case 'placeholder':
-			return PLACEHOLDERS[attr(el, 'placeholderIdentifier')] ?? 'Placeholder';
+		case 'placeholder': {
+			const key = attr(el, 'placeholderIdentifier');
+			if (Object.hasOwn(PLACEHOLDERS, key)) return PLACEHOLDERS[key];
+			return key ? 'External Object - ' + key : 'Placeholder';
+		}
 		case 'guide':
 			return GUIDES[attr(el, 'key')] ?? 'Layout Guide';
 		case 'controller':

@@ -37,9 +37,33 @@ function nextLocation(doc, device, width) {
 	if (Math.abs(center) <= 1e9) return { name: 'point', attrs: [['key', 'canvasLocation'], ['x', ibNumber(center)], ['y', ibNumber(rightmost.y)]] };
 }
 
+// UIKit passes these keys to UINib at instantiation. File's Owner and First Responder share the XML tag.
+const reservedKey = value => !value?.trim() || /^IB(?:FilesOwner|FirstResponder|UnwindPlaceholder|Exit|Storyboard|Application|ProxyOwner)/.test(value);
+function externalObject(doc, entry) {
+	if (entry?.tag !== 'placeholder' || entry.id === '-1' || entry.id === '-2' || !entry.id ||
+		!editableXib(doc) || doc.launchScreen || doc.duplicates?.includes(entry.id) || referenced(entry.el) ||
+		attr(entry.el, 'sceneMemberID') !== undefined || !doc.topLevel.includes(entry)) return false;
+	return !reservedKey(attr(entry.el, 'placeholderIdentifier'));
+}
+
+function checkExternalKey(doc, entry, value) {
+	if (!externalObject(doc, entry) || reservedKey(value) || value !== value.trim() || /[\r\n\t]/.test(value)) {
+		throw new Error('Enter a nonempty external object identifier without a reserved role or line breaks.');
+	}
+	if (doc.topLevel.some(item => item !== entry && attr(item.el, 'placeholderIdentifier') === value)) {
+		throw new Error('Another external object already uses that identifier.');
+	}
+}
+
 function rootSpec(doc, kind, id, nextId) {
 	const device = doc.platform === 'tvos' ? { width: 1920, height: 1080 } : screenOf(doc.device?.id, doc.device?.orientation);
 	let spec, width;
+	if (kind === 'externalObject') {
+		const used = new Set(doc.topLevel.map(entry => attr(entry.el, 'placeholderIdentifier')));
+		let name = 'Object';
+		for (let n = 2; used.has(name); n++) name = 'Object' + n;
+		return { name: 'placeholder', attrs: [['placeholderIdentifier', name], ['id', id]] };
+	}
 	if (kind === 'customObject') {
 		spec = { name: kind, attrs: [['id', id]], kids: [] };
 		width = 0;
@@ -72,7 +96,8 @@ function rootSpec(doc, kind, id, nextId) {
 
 // Only known, indexed incoming links are removed by the structure editor. Unmodeled links must not dangle.
 function checkRootDeletion(doc, entry, gone) {
-	if (!editableXib(doc) || !entry.id || entry.tag === 'placeholder' || referenced(entry.el) || attr(entry.el, 'placeholderIdentifier') !== undefined ||
+	const proxy = externalObject(doc, entry);
+	if (!editableXib(doc) || !entry.id || referenced(entry.el) || (!proxy && (entry.tag === 'placeholder' || attr(entry.el, 'placeholderIdentifier') !== undefined)) ||
 		gone.has('-1') || gone.has('-2')) throw new Error('This XIB object cannot be removed.');
 	const stack = [doc.root];
 	while (stack.length) {
@@ -90,4 +115,4 @@ function checkRootDeletion(doc, entry, gone) {
 	}
 }
 
-module.exports = { editableXib, rootSpec, checkRootDeletion };
+module.exports = { editableXib, rootSpec, externalObject, checkExternalKey, checkRootDeletion };

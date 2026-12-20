@@ -82,7 +82,7 @@ function createSession(host) {
 
 	const meta = () => ({ kind: doc.kind, platform: doc.platform, launchScreen: doc.launchScreen,
 		rootTypes: doc.supported && doc.kind === 'xib' ? structure.topLevelKinds(doc).map(kind => ({
-			kind, group: /[Cc]ontroller$/.test(kind) ? 'Controllers' : kind === 'customObject' ? 'Objects' : 'Views',
+			kind, group: /[Cc]ontroller$/.test(kind) ? 'Controllers' : ['customObject', 'externalObject'].includes(kind) ? 'Objects' : 'Views',
 			label: labelOf(kind), cls: uikitName(kind), topLevel: true,
 		})) : undefined,
 		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.sceneKinds(doc).map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],

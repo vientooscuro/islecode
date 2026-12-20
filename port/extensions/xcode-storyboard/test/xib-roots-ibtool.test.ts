@@ -32,6 +32,10 @@ for (const platform of ['iOS', 'tvOS']) {
 		const insert = (kind: string) => {
 			const { id, edits } = addTopLevel(openDocument(text), kind);
 			text = applyEdits(text, edits);
+			if (kind === 'externalObject') {
+				const doc = openDocument(text);
+				text = applyEdits(text, setField(doc, doc.objects.get(id), 'externalIdentifier', 'Cache'));
+			}
 			roots.set(id, kind);
 			return id;
 		};
@@ -69,7 +73,11 @@ for (const platform of ['iOS', 'tvOS']) {
 		expect(doc.objects.get(label.id)?.parent.id).toBe(win);
 		for (const [id, kind] of roots) {
 			expect(report['com.apple.ibtool.document.objects'][id], kind).toBeDefined();
-			expect(doc.topLevel.find(entry => entry.id === id)?.tag, kind).toBe(kind);
+			const entry = doc.topLevel.find(entry => entry.id === id);
+			if (kind === 'externalObject') {
+				expect(entry?.tag).toBe('placeholder');
+				expect(attr(entry.el, 'placeholderIdentifier')).toBe('Cache');
+			} else expect(entry?.tag, kind).toBe(kind);
 			if (kind === 'window' && id !== win) expect(values[id]).toEqual({ visibleAtLaunch: false, resizesToFullScreen: true });
 		}
 		if (platform === 'iOS') {

@@ -120,6 +120,7 @@ function index(doc) {
 }
 
 const KIND_OF = (el, parent) => {
+	if (el.name === 'searchDisplayController') return 'object';
 	if (attr(el, 'sceneMemberID') === 'viewController' || el.name.endsWith('Controller')) {
 		return 'controller';
 	}

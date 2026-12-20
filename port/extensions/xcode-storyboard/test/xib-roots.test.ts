@@ -169,3 +169,37 @@ test('root deletion refuses ambiguous ids and reserved owners even in malformed 
 		expect(() => deleteObject(openDocument(xib('<objects>' + sub + '</objects>')), 'bad')).toThrow();
 	}
 });
+
+test('external XIB placeholders can be added, renamed and removed without changing reserved roles', () => {
+	let text = xib('<objects>' + owner + responder + '</objects>');
+	const insert = () => {
+		const result = addTopLevel(openDocument(text), 'externalObject');
+		text = applyEdits(text, result.edits);
+		return result.id;
+	};
+	const one = insert(), two = insert();
+	let doc = openDocument(text);
+	const value = (id: string) => inspect(doc, id)!.sections.flatMap(s => s.fields).find(f => f.id === 'externalIdentifier')?.value;
+	expect(value(one)).toBe('Object');
+	expect(value(two)).toBe('Object2');
+	expect(value('-1')).toBeUndefined();
+	expect(value('-2')).toBeUndefined();
+	expect(() => edit(doc, '-1', 'externalIdentifier', 'Temp')).toThrow();
+	for (const key of ['', '  ', 'IBFilesOwner', 'IBFirstResponder', 'IBUnwindPlaceholder', 'Object2', 'A\nB']) {
+		expect(() => edit(doc, one, 'externalIdentifier', key)).toThrow();
+	}
+	doc = edit(doc, one, 'externalIdentifier', 'App Model');
+	expect(value(one)).toBe('App Model');
+	expect(inspect(doc, one)!.name).toContain('App Model');
+	const linked = doc.text.replace('id="-1"/>', 'id="-1"><connections><outlet property="model" destination="' + one + '" id="link"/></connections></placeholder>');
+	const removed = applyEdits(linked, deleteObject(openDocument(linked), one));
+	const result = openDocument(removed);
+	expect(result.objects.has(one)).toBeFalse();
+	expect(attr(result.objects.get('-1').el, 'placeholderIdentifier')).toBe('IBFilesOwner');
+	expect(attr(result.objects.get('-1').el, 'customClass')).toBe('Owner');
+	expect(removed).toContain(responder);
+	expect(result.connections.has('link')).toBeFalse();
+	expect(removed).toContain('placeholderIdentifier="Object2"');
+	expect(() => deleteObject(doc, '-1')).toThrow();
+	expect(() => deleteObject(doc, '-2')).toThrow();
+});

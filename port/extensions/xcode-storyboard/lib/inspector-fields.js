@@ -6,6 +6,7 @@ const xml = require('./xml');
 const { isId } = require('./format');
 const { classOf, SIZE_FIELDS, barSelection } = require('./schema');
 const { editableReference } = require('./model');
+const { externalObject } = require('./xib');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { labelFields } = require('./text-sizing');
@@ -291,6 +292,11 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	}
 	if (entry.kind === 'placeholder' && attr(entry.el, 'placeholderIdentifier') === 'IBFilesOwner') {
 		identity = classOf('view').identity.slice(0, 4);
+	} else if (externalObject(doc, entry)) {
+		identity = classOf('view').identity.filter(field => field.id === 'userLabel');
+		sections.push({ section: 'External Object', fields: [
+			{ id: 'externalIdentifier', label: 'Identifier', type: 'string', required: true, attr: 'placeholderIdentifier' },
+		] });
 	}
 	if (tag === 'keyboardLayoutGuide') {
 		const fields = layoutFields(doc, entry);

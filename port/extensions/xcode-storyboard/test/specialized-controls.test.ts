@@ -271,3 +271,14 @@ test('legacy web view playback and pagination are distinct from WebKit configura
 	expect(text).not.toContain('paginationMode=');
 	expect(text).toContain('pageLength="304.5"');
 });
+
+test('a legacy search display controller is an auxiliary object, never the presenting scene', () => {
+	const text = newStoryboard().replace('<objects>', '<objects><searchDisplayController id="legacy"/>');
+	const doc = openDocument(text);
+	const item = doc.objects.get('legacy');
+	expect(item.kind).toBe('object');
+	expect(doc.scenes[0].controller?.id).toBe(doc.initialViewController);
+	const result = applyEdits(text, setField(doc, item, 'searchResultsTitle', 'Hits'));
+	expect(result).toContain('searchResultsTitle="Hits"');
+	expect(inspect(doc, 'legacy')!.size).toBeUndefined();
+});

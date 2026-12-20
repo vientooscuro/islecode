@@ -9,7 +9,7 @@ const { pinGuides } = require('./layout-guides');
 const { gestureKinds } = require('./gestures');
 const { make, KINDS, VIEW_KINDS, GESTURE_KINDS, SIZES, titleItem } = require('./library');
 const { addScene, SCENE_KINDS, sceneKinds, idFactory, insertSpec } = require('./scenes');
-const { editableXib, rootSpec, checkRootDeletion } = require('./xib');
+const { editableXib, rootSpec, externalObject, checkRootDeletion } = require('./xib');
 const { tableModes, changeTableMode, staticHost, canReorderTableItem } = require('./table');
 const { itemGroup, appendItems } = require('./item-counts');
 const { CELL_REFS, slotOf } = require('./cell-fields');
@@ -102,7 +102,7 @@ function repeated(entry) {
 function topLevelKinds(doc) {
 	if (!editableXib(doc)) return [];
 	if (doc.launchScreen) return doc.topLevel.every(entry => entry.kind === 'placeholder') ? ['view'] : [];
-	const kinds = ['view', 'window', 'customObject', ...sceneKinds(doc).filter(kind => kind !== 'viewControllerPlaceholder'),
+	const kinds = ['view', 'window', 'customObject', 'externalObject', ...sceneKinds(doc).filter(kind => kind !== 'viewControllerPlaceholder'),
 		'tableViewCell', 'collectionViewCell', 'collectionReusableView'];
 	if (doc.platform !== 'tvos') kinds.push('refreshControl');
 	for (const kind of VIEW_KINDS) {
@@ -348,7 +348,7 @@ function deleteObject(doc, id) {
 	const xibRoot = doc.kind === 'xib' && !entry.parent && doc.topLevel.includes(entry);
 	const scene = !xibRoot && entry.kind === 'controller';
 	const target = scene ? need(entry.scene, 'This controller has no scene.').el : entry.el;
-	if (!commandItem && !(xibRoot && entry.tag === 'customObject') && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
+	if (!commandItem && !(xibRoot && (entry.tag === 'customObject' || externalObject(doc, entry))) && entry.kind !== 'controller' && entry.kind !== 'view' && !GESTURE_KINDS.includes(entry.tag) && !ACCESSORIES.includes(entry.tag) &&
 		!(entry.tag === 'tableViewSection' && staticHost(doc, entry))) {
 		throw new Error('This object cannot be deleted here.');
 	}

@@ -17,6 +17,7 @@ const { addButtons } = require('./button-groups');
 const { appendItems } = require('./item-counts');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
+const { checkExternalKey } = require('./xib');
 const { readWebMask, editWebMask } = require('./webkit');
 const { readModifier, editKeyCommand } = require('./key-commands');
 const { readAlternateModifier, editAlternateModifier } = require('./command-alternates');
@@ -755,6 +756,7 @@ function checkReference(entry, field, value) {
 }
 
 function checkRelated(doc, entry, field, value, coerced) {
+	if (field.id === 'externalIdentifier') checkExternalKey(doc, entry, coerced);
 	if (field.layoutField || entry.tag === 'collectionViewFlowLayout' || entry.tag === 'collectionViewLayout') {
 		checkLayoutField(doc, entry, field, coerced);
 	}

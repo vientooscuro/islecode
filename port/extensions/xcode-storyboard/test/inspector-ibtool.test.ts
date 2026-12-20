@@ -878,3 +878,13 @@ test.skipIf(!hasIbtool)('ibtool keeps center item groups with editable collapsed
 		[button.id]: { title: 'Bold', style: 'done' },
 	});
 });
+
+test.skipIf(!hasIbtool)('ibtool preserves the image picker editing option and its existing navigation bar', async () => {
+	const source = newStoryboard();
+	const picker = openDocument(source).scenes[0].controller!;
+	const el = picker.el;
+	const text = source.slice(0, el.s) + `<imagePickerController id="${picker.id}" sceneMemberID="viewController">
+		<navigationBar key="navigationBar" id="Bar-id-abc"/></imagePickerController>` + source.slice(el.e);
+	const doc = await roundTrip('storyboard', text, { [picker.id]: { allowsImageEditing: true, title: 'Choose' } });
+	expect(doc.objects.get('Bar-id-abc').parent.id).toBe(picker.id);
+});
