@@ -211,6 +211,7 @@ impl Workbench {
         let model = &mut self.editors.models[index];
         model.text_model_mut().add_host_reference(Instant::now());
         model.text_model_mut().associated_file = scheme == "untitled";
+        model.text_model_mut().content_provided = provider_content.is_string();
         self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
         if scheme == "untitled" {
@@ -409,7 +410,8 @@ impl Workbench {
     /// written. extension_host_restart.rs `serve_main_thread_requests` awaits the answer.
     pub(crate) fn try_save_document(&mut self, uri: &Value, cx: &mut Context<Self>) -> Result<futures::channel::oneshot::Receiver<bool>, Value> {
         let (scheme, ref path) = uri_parts(uri)?;
-        let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
+        // textFileService.ts `save`: a content provider's model is none of its models.
+        let Some(model) = self.editors.model_mut(scheme, path).filter(|model| !model.text_model().content_provided) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
         if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
             return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
@@ -648,6 +650,10 @@ impl Workbench {
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
             self.editor_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
+        // codeEditorWidget.ts `executeEdits`: no edit in a read-only editor, which the extension does not hear.
+        if self.active_editor_readonly().is_some() {
+            return Ok(json!(true));
+        }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let edits = edits
             .as_array()
@@ -679,6 +685,10 @@ impl Workbench {
             return Ok(json!(false));
         }
         window.focus(&self.editor_focus, cx);
+        if self.active_editor_readonly().is_some() {
+            return Ok(json!(true));
+        }
+        let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let mut ranges: Vec<(Position, Position)> = ranges.as_array().into_iter().flatten().map(|value| range(editor, value)).collect();
         if ranges.is_empty() {
             ranges = editor.selections.iter().map(|selection| (selection.start(), selection.end())).collect();

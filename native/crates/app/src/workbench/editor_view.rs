@@ -700,7 +700,8 @@ impl Workbench {
         // Compact sticky tabs show only the icon and no actions, shrink ones cut the label.
         let sticky_sizing = self.sticky_tab_width(index);
         let compact = matches!(sticky_sizing, Some(28. | 38.));
-        let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
+        // The input's `isReadonly`: a content provider's is not, only its code editor.
+        let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some_and(|readonly| readonly != super::readonly::Readonly::Editor);
         // modernTabColorCustomizations.ts: the group's tab colors with the user's legacy `tab.*` customizations.
         let colors = self.theme.editor_tab_colors(!self.editor_groups.drawing_inactive, !pill);
         let strokes = self.theme.editor_tab_strokes(!self.editor_groups.drawing_inactive);

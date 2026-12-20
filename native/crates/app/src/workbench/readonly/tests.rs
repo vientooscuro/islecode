@@ -223,3 +223,150 @@ fn update_readonly_notifies_only_when_the_session_override_changes() {
     let changed = ["file1.txt", "file2.txt", "file3.txt"].map(|name| super::apply_readonly(&mut overrides, file(name), Some(true)));
     assert_eq!(changed, [true; 3]);
 }
+
+/// A generated interface as sourcekit-lsp names it, whose query holds the path of the file it was asked from.
+fn generated_interface() -> serde_json::Value {
+    serde_json::json!({ "scheme": "sourcekit-lsp", "authority": "generated-swift-interface", "path": "/UIKit.swiftinterface", "query": "moduleName=UIKit&buildSettingsFrom=file:///project/Sources/App.swift" })
+}
+
+/// Opens `uri` with what its provider gave: a string from a content provider, bytes from a file system provider.
+fn show_provided(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, uri: &serde_json::Value, content: serde_json::Value) {
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.try_open_document(uri, &serde_json::Value::Null, &content, false, cx).unwrap();
+        workbench.try_show_text_document(uri, &serde_json::json!({ "pinned": true }), window, cx).unwrap();
+    });
+    cx.run_until_parked();
+}
+
+fn active_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> String {
+    workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"))
+}
+
+/// textResourceEditorModel.ts: the model of a resource without a file system provider is a `TextResourceEditorModel`,
+/// whose `isReadonly` is always true, and textResourceEditor.ts `setInput` gives that to the code editor.
+#[gpui::test]
+fn no_edit_reaches_a_content_provider_s_document(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}\nopen class Button {}"));
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editor_message_visible());
+    let original = active_text(&workbench, cx);
+    for keys in ["x", "delete", "enter"] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(active_text(&workbench, cx), original, "{keys}");
+        assert!(visible(cx), "{keys} is a cursor edit");
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0), "Cannot edit in read-only editor");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
+    run(&workbench, cx, "editor.action.clipboardPasteAction");
+    assert_eq!(active_text(&workbench, cx), original, "paste");
+    assert!(visible(cx), "paste is a cursor edit");
+    cx.simulate_keystrokes("escape");
+    for command in ["editor.action.deleteLines", "editor.action.insertLineAfter", "editor.action.formatDocument", "undo", "redo"] {
+        run(&workbench, cx, command);
+        assert_eq!(active_text(&workbench, cx), original, "{command}");
+        assert!(!visible(cx), "{command} has the precondition writable");
+    }
+    // The session override is for files: filesConfigurationService.ts knows nothing of this resource.
+    run(&workbench, cx, "workbench.action.files.setActiveEditorWriteableInSession");
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(active_text(&workbench, cx), original);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadEditor.ts `applyEdits`: codeEditorWidget.ts `executeEdits` makes no edit in a read-only editor, and the
+/// extension hears true all the same.
+#[gpui::test]
+fn an_extension_s_editor_edits_leave_a_content_provider_s_document(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}"));
+    let (id, version) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        (crate::host_sync::snapshot_id(editor), editor.text_model().version_id)
+    });
+    let range = serde_json::json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let edits = serde_json::json!([{ "range": range, "text": "public" }]);
+    for (method, args) in [("$tryApplyEdits", vec![id.clone().into(), version.into(), edits, serde_json::json!({})]), ("$tryInsertSnippet", vec![id.into(), version.into(), "public".into(), serde_json::json!([range]), serde_json::json!({})])] {
+        let answer = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+        assert_eq!((answer, active_text(&workbench, cx).as_str()), (Ok(serde_json::json!(true)), "open class View {}"), "{method}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// bulkTextEdits.ts edits the model whatever its editor allows. A `TextResourceEditorModel` is no working copy: the
+/// change makes nothing dirty, so nothing is backed up and the editor closes without a question; the provider's next
+/// text replaces it.
+#[gpui::test]
+fn a_content_provider_s_document_is_never_dirty(cx: &mut TestAppContext) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx, dir) = open_with_host(cx, "a.txt", "a", "{}", HostSync::new(sender));
+    let uri = generated_interface();
+    show_provided(&workbench, cx, &uri, serde_json::json!("open class View {}"));
+    let edit = serde_json::json!([{ "resource": uri, "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 }, "text": "public" } }]);
+    workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edit, &serde_json::Value::Null, 1, None, cx)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(active_text(&workbench, cx), "public class View {}");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.editors.active().unwrap().is_dirty());
+        assert_eq!((workbench.dirty_editors_in_groups(), workbench.editors.all_editors().filter(|editor| editor.is_dirty()).count()), (Vec::new(), 0));
+    });
+    let dirty: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptModelChanged").map(|message| message.args[2].clone()).collect();
+    assert_eq!(dirty, [serde_json::json!(false)], "the host hears of a clean document");
+
+    let args = [uri, serde_json::json!("open class View: Responder {}")];
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocumentContentProviders", "$onVirtualDocumentChange", &args, window, cx)).unwrap();
+    assert_eq!(active_text(&workbench, cx), "open class View: Responder {}");
+    run(&workbench, cx, "workbench.action.closeActiveEditor");
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.dialogs.is_empty());
+        assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("a.txt"), "closed at once");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// resourceEditorInput.ts `capabilities`: without a file system provider the input is `Untitled`, not `Readonly`, so
+/// only the code editor is read-only: editorGroupView.ts's keys, and no lock on the tab.
+#[gpui::test]
+fn the_context_keys_of_a_content_provider_s_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}"));
+    let keys = ["editorReadonly", "activeEditorIsReadonly", "activeEditorCanToggleReadonly", "activeEditorCanRevert", "activeEditor"];
+    let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    let expected = serde_json::json!([true, false, false, false, "workbench.editors.textResourceEditor"]);
+    assert_eq!(serde_json::json!(keys.map(|key| context[key].clone())), expected, "{keys:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textResourceEditorInput.ts `save`: a resource no file system provider serves is saved as another file.
+#[gpui::test]
+fn saving_a_content_provider_s_document_asks_for_a_file(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    show_provided(&workbench, cx, &generated_interface(), serde_json::json!("open class View {}"));
+    run(&workbench, cx, "workbench.action.files.save");
+    assert!(cx.did_prompt_for_new_path(), "Save As");
+    let target = dir.join("UIKit.swiftinterface");
+    cx.simulate_new_path_selection(|_| Some(target.clone()));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "open class View {}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textEditorService.ts `createTextEditor`: a scheme with a file system provider opens a file editor, as writable as
+/// the provider.
+#[gpui::test]
+fn a_file_system_provider_s_document_stays_writable(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    workbench.update(cx, |workbench, _| _ = workbench.file_system_providers.insert("rw-fs".into(), false));
+    show_provided(&workbench, cx, &serde_json::json!({ "scheme": "rw-fs", "path": "/folder/b.txt" }), serde_json::json!(b"b".to_vec()));
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    assert_eq!(active_text(&workbench, cx), "xb");
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert!(editor.is_dirty() && workbench.breadcrumbs_visible(editor));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
