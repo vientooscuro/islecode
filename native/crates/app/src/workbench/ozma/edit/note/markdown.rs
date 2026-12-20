@@ -1,0 +1,472 @@
+//! pulldown-cmark supplies both the formatting and the exact original source ranges.
+//! HTML remains inert text. Only changed lines go through the Markdown encoder.
+use super::document::{Block, Document, Fragment, Kind, Line, Link, Marks, Run};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::{ops::Range, rc::Rc};
+
+fn append(line: &mut Line, text: &str, marks: Marks, raw: Option<&str>) {
+    if text.is_empty() {
+        return;
+    }
+    line.len += text.chars().count();
+    let original = raw.map(|markdown| {
+        Rc::new(Fragment {
+            len: text.len(),
+            markdown: markdown.to_owned(),
+        })
+    });
+    line.runs.push(Run {
+        text: text.to_owned(),
+        marks,
+        original,
+    });
+}
+
+fn retain_fragment(line: &mut Line, first: usize, markdown: &str) {
+    let runs = &mut line.runs[first..];
+    let len = runs.iter().map(|run| run.text.len()).sum();
+    let original = Rc::new(Fragment {
+        markdown: markdown.to_owned(),
+        len,
+    });
+    for run in runs {
+        run.original = Some(original.clone());
+    }
+}
+
+impl Document {
+    pub fn parse(value: &str) -> Self {
+        let mut starts = Vec::new();
+        let mut offset = 0;
+        let mut lines = Vec::new();
+        for raw in value.split('\n') {
+            starts.push(offset);
+            offset += raw.len();
+            let (body, eol) = if offset == value.len() {
+                (raw, "")
+            } else if let Some(body) = raw.strip_suffix('\r') {
+                (body, "\r\n")
+            } else {
+                (raw, "\n")
+            };
+            lines.push(Line {
+                markdown: body.to_owned(),
+                eol,
+                ..Line::default()
+            });
+            offset += 1;
+        }
+        let row_at = |byte: usize| starts.partition_point(|&start| start <= byte).saturating_sub(1);
+        let mut hidden = vec![false; lines.len()];
+        let mut lists: Vec<Option<u64>> = Vec::new();
+        let mut marks = Marks::default();
+        let mut stack = Vec::new();
+        let mut fragment = None;
+        let mut cells = 0;
+        let mut in_code = false;
+        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
+        for (event, range) in Parser::new_ext(value, options).into_offset_iter() {
+            let row = row_at(range.start);
+            let last = row_at(range.end.saturating_sub(1));
+            let raw = &value[range.clone()];
+            match event {
+                Event::Start(tag @ (Tag::Strong | Tag::Emphasis | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. })) => {
+                    if stack.is_empty() {
+                        if row == last {
+                            fragment = Some((row, lines[row].runs.len()));
+                        } else {
+                            for i in row..last {
+                                lines[i].join_right = true;
+                                lines[i + 1].join_left = true;
+                            }
+                        }
+                    }
+                    stack.push(marks.clone());
+                    let image = matches!(tag, Tag::Image { .. });
+                    match tag {
+                        Tag::Strong => marks.bold = true,
+                        Tag::Emphasis => marks.italic = true,
+                        Tag::Strikethrough => marks.strike = true,
+                        Tag::Link { dest_url, title, .. } | Tag::Image { dest_url, title, .. } => {
+                            marks.link = Some(Rc::new(Link {
+                                url: dest_url.to_string(),
+                                title: title.to_string(),
+                                image,
+                            }));
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Event::End(TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link | TagEnd::Image) => {
+                    marks = stack.pop().unwrap_or_default();
+                    if stack.is_empty()
+                        && let Some((i, first)) = fragment.take()
+                    {
+                        if lines[i].runs.len() == first && (raw.starts_with("![]") || raw.starts_with("[]")) {
+                            append(&mut lines[i], if raw.starts_with('!') { "🖼" } else { "↗" }, Marks::default(), None);
+                        }
+                        retain_fragment(&mut lines[i], first, raw);
+                    }
+                }
+                Event::Start(Tag::Heading { level, .. }) => {
+                    lines[row].block.kind = Kind::Heading(level as u8);
+                    if last > row && lines[last].markdown.trim().chars().all(|c| matches!(c, '=' | '-')) {
+                        let underline = format!("{}{}", lines[last - 1].eol, lines[last].markdown);
+                        lines[last - 1].markdown.push_str(&underline);
+                        lines[last - 1].eol = lines[last].eol;
+                        hidden[last] = true;
+                    }
+                }
+                Event::Start(Tag::BlockQuote(_)) => {
+                    for line in &mut lines[row..=last] {
+                        line.block.quote = line.block.quote.saturating_add(1);
+                    }
+                }
+                Event::Start(Tag::List(number)) => lists.push(number),
+                Event::End(TagEnd::List(_)) => {
+                    lists.pop();
+                }
+                Event::Start(Tag::Item) => {
+                    let block = &mut lines[row].block;
+                    block.depth = lists.len().saturating_sub(1).min(12) as u8;
+                    block.kind = if let Some(Some(number)) = lists.last_mut() {
+                        let next = *number;
+                        *number = number.saturating_add(1);
+                        Kind::Number(next)
+                    } else {
+                        Kind::Bullet
+                    };
+                }
+                Event::TaskListMarker(checked) => lines[row].block.kind = Kind::Task(checked),
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    in_code = true;
+                    let fenced = matches!(kind, CodeBlockKind::Fenced(_));
+                    let mut first = row;
+                    let mut end = last + 1;
+                    if fenced && last > row {
+                        first += 1;
+                        let fence = raw.chars().next().unwrap_or('`');
+                        let width = raw.chars().take_while(|&c| c == fence).count();
+                        let closing = lines[last].markdown.trim();
+                        if closing.len() >= width && closing.chars().all(|c| c == fence) {
+                            end -= 1;
+                        }
+                        lines[first].before = format!("{}{}", lines[row].markdown, lines[row].eol);
+                        hidden[row] = true;
+                        if first == end {
+                            lines[first].block.kind = Kind::Code;
+                            lines[first].after = std::mem::take(&mut lines[first].markdown);
+                        } else if end == last {
+                            lines[last - 1].after = format!("{}{}", lines[last - 1].eol, lines[last].markdown);
+                            lines[last - 1].eol = lines[last].eol;
+                            hidden[last] = true;
+                        }
+                    }
+                    for line in &mut lines[first..end] {
+                        line.block.kind = Kind::Code;
+                        let mut body = line.markdown.as_str();
+                        line.indented_code = !fenced;
+                        if !fenced {
+                            body = body.strip_prefix("    ").or_else(|| body.strip_prefix('\t')).unwrap_or(body);
+                        }
+                        line.push(Run::new(body.to_owned(), Marks::default()));
+                    }
+                }
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                Event::Start(Tag::TableHead | Tag::TableRow) => {
+                    let header = matches!(event, Event::Start(Tag::TableHead));
+                    lines[row].block.kind = Kind::Table { header };
+                    cells = 0;
+                    if header && row + 1 < lines.len() {
+                        lines[row].after = format!("{}{}", lines[row].eol, lines[row + 1].markdown);
+                        lines[row].eol = lines[row + 1].eol;
+                        hidden[row + 1] = true;
+                    }
+                }
+                Event::Start(Tag::TableCell) => {
+                    if cells > 0 {
+                        append(&mut lines[row], "\t", Marks::default(), None);
+                    }
+                    cells += 1;
+                }
+                Event::Rule => lines[row].block.kind = Kind::Rule,
+                Event::HardBreak => lines[row].hard_break = true,
+                Event::Code(text) if row == last => append(&mut lines[row], &text, Marks { code: true, ..marks.clone() }, Some(raw)),
+                Event::Text(text) | Event::InlineHtml(text) | Event::Html(text) if !in_code => {
+                    for (i, part) in text.split('\n').enumerate() {
+                        if let Some(line) = lines.get_mut(row + i) {
+                            let literal = row == last && raw != part && !raw.contains('\n');
+                            let escaped = range.start > 0 && value.as_bytes()[range.start - 1] == b'\\';
+                            let original = if literal {
+                                Some(raw)
+                            } else if escaped && row == last {
+                                Some(&value[range.start - 1..range.end])
+                            } else {
+                                None
+                            };
+                            append(line, part.trim_end_matches('\r'), marks.clone(), original);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut visible = Vec::new();
+        for (mut line, hidden) in lines.into_iter().zip(hidden) {
+            if hidden {
+                continue;
+            }
+            // Uninterpreted constructs (including reference definitions) remain editable
+            // and retain their original bytes when an adjacent paragraph is modified.
+            if line.block == Block::default() && line.runs.is_empty() && !line.markdown.is_empty() {
+                let raw = line.markdown.clone();
+                append(&mut line, &raw, Marks::default(), Some(&raw));
+            }
+            visible.push(Rc::new(line));
+        }
+        Self::new(visible)
+    }
+
+    /// Map between the two selections only when the user changes mode. Markers before
+    /// the first and after the last selected glyph stay outside the selection.
+    pub fn project(&self, selection: (usize, usize), to_visual: bool) -> (usize, usize) {
+        let mut source = 0;
+        let mut visual = 0;
+        let mut spans = Vec::new();
+        for (i, line) in self.lines.iter().enumerate() {
+            source += line.before.chars().count();
+            let width = line.markdown.chars().count();
+            let mut original = line.markdown.chars().enumerate();
+            for run in &line.runs {
+                for ch in run.text.chars() {
+                    let found = original.find(|(_, c)| *c == ch || (ch == '\t' && *c == '|'));
+                    let pos = found.map_or(width, |(index, _)| index);
+                    spans.push((source + pos, visual));
+                    visual += 1;
+                }
+            }
+            source += line.markdown.chars().count() + line.after.chars().count();
+            if i + 1 < self.lines.len() {
+                spans.push((source, visual));
+                visual += 1;
+            }
+            source += line.eol.chars().count();
+        }
+        let convert = |index: usize, end: bool| {
+            if to_visual {
+                spans.partition_point(|&(raw, _)| raw < index)
+            } else if end && index > 0 {
+                spans.get(index - 1).map_or(source, |&(raw, _)| (raw + 1).min(source))
+            } else {
+                spans.get(index).map_or(source, |&(raw, _)| raw)
+            }
+        };
+        (convert(selection.0, selection.0 > selection.1), convert(selection.1, selection.1 > selection.0))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Wrapper {
+    Link(Rc<Link>),
+    Strong,
+    Italic,
+    Strike,
+}
+
+impl Wrapper {
+    fn applies(&self, marks: &Marks) -> bool {
+        match self {
+            Self::Strong => marks.bold,
+            Self::Italic => marks.italic,
+            Self::Strike => marks.strike,
+            Self::Link(link) => marks.link.as_ref() == Some(link),
+        }
+    }
+
+    fn write(&self, output: &mut String, close: bool) {
+        match self {
+            Self::Link(link) if close => {
+                output.push_str("](");
+                let quote = link.url.contains([' ', '(', ')']);
+                if quote {
+                    output.push('<');
+                }
+                output.push_str(&link.url.replace('\\', "\\\\").replace('<', "%3C").replace('>', "%3E"));
+                if quote {
+                    output.push('>');
+                }
+                if !link.title.is_empty() {
+                    output.push_str(" \"");
+                    output.push_str(&link.title.replace('\\', "\\\\").replace('"', "\\\""));
+                    output.push('"');
+                }
+                output.push(')');
+            }
+            Self::Link(link) => output.push_str(if link.image { "![" } else { "[" }),
+            Self::Strong => output.push_str("**"),
+            Self::Italic => output.push('*'),
+            Self::Strike => output.push_str("~~"),
+        }
+    }
+}
+
+fn escape(output: &mut String, text: &str, table: bool, first_entity: bool, last_entity: bool) {
+    for (index, ch) in text.char_indices() {
+        let rest = &text[index + ch.len_utf8()..];
+        if ch.is_alphanumeric() && ((first_entity && index == 0) || (last_entity && rest.is_empty())) {
+            output.push_str(&format!("&#{};", ch as u32));
+            continue;
+        }
+        if ch == '\t' && table {
+            output.push_str(" | ");
+            continue;
+        }
+        let special = matches!(ch, '\\' | '*' | '_' | '[' | ']' | '`' | '<' | '~')
+            || (table && ch == '|')
+            || (matches!(ch, '#' | '-' | '+' | '>') && index == 0 && output.trim().is_empty())
+            || (matches!(ch, '.' | ')') && index > 0 && text[..index].bytes().all(|b| b.is_ascii_digit()) && rest.starts_with(' '))
+            || (ch == '&' && rest.split_whitespace().next().is_some_and(|s| s.contains(';')));
+        if special {
+            output.push('\\');
+        }
+        output.push(ch);
+    }
+}
+
+fn code(output: &mut String, text: &str) {
+    let width = text.split(|ch| ch != '`').map(str::len).max().unwrap_or_default() + 1;
+    let fence = "`".repeat(width);
+    let pad = text.starts_with('`') || text.ends_with('`') || (text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty());
+    output.push_str(&fence);
+    if pad {
+        output.push(' ');
+    }
+    output.push_str(text);
+    if pad {
+        output.push(' ');
+    }
+    output.push_str(&fence);
+}
+
+fn write_runs(output: &mut String, runs: &[Run], table: bool) {
+    let mut open = Vec::<Wrapper>::new();
+    for (i, run) in runs.iter().enumerate() {
+        let mut marks = run.marks.clone();
+        let mut body = run.text.as_str();
+        let mut prefix = "";
+        let mut suffix = "";
+        if !marks.code {
+            let trimmed = body.trim_start_matches(' ');
+            (prefix, body) = body.split_at(body.len() - trimmed.len());
+            (body, suffix) = body.split_at(body.trim_end_matches(' ').len());
+            if body.is_empty() {
+                marks = Marks::default();
+            }
+        }
+        while open.iter().any(|wrapper| !wrapper.applies(&marks)) {
+            open.pop().unwrap().write(output, true);
+        }
+        output.push_str(prefix);
+        let mut entering = Vec::new();
+        if let Some(link) = &marks.link {
+            entering.push(Wrapper::Link(link.clone()));
+        }
+        entering.extend([Wrapper::Strong, Wrapper::Italic, Wrapper::Strike]);
+        entering.retain(|w| w.applies(&marks) && !open.contains(w));
+        // Prefer the longest-lived outer mark, keeping nested emphasis balanced.
+        entering.sort_by_cached_key(|w| std::cmp::Reverse(runs[i..].iter().take_while(|r| w.applies(&r.marks)).count()));
+        for wrapper in entering {
+            wrapper.write(output, false);
+            open.push(wrapper);
+        }
+        if marks.code {
+            code(output, body);
+        } else {
+            // A delimiter beside punctuation (including an emoji) cannot open/close
+            // emphasis against a word. A Markdown character reference on the plain
+            // side gives the delimiter a boundary without adding an invisible glyph.
+            let punctuation = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+            let boundary = |r: &Run| (r.marks.bold && !marks.bold) || (r.marks.italic && !marks.italic) || (r.marks.strike && !marks.strike);
+            let first = i > 0 && boundary(&runs[i - 1]) && runs[i - 1].text.ends_with(punctuation);
+            let last = runs.get(i + 1).is_some_and(|r| boundary(r) && r.text.starts_with(punctuation));
+            escape(output, body, table, first, last);
+        }
+        if !suffix.is_empty() {
+            while open.last().is_some_and(|w| !runs.get(i + 1).is_some_and(|r| w.applies(&r.marks))) {
+                open.pop().unwrap().write(output, true);
+            }
+            output.push_str(suffix);
+        }
+    }
+    for wrapper in open.into_iter().rev() {
+        wrapper.write(output, true);
+    }
+}
+
+fn preserve(runs: &[Run], start: usize) -> Option<(Range<usize>, &str)> {
+    let original = runs[start].original.as_ref()?;
+    let related = |run: &&Run| run.original.as_ref().is_some_and(|other| Rc::ptr_eq(original, other));
+    let count = runs[start..].iter().take_while(related).count();
+    let end = start + count;
+    if runs[start..end].iter().map(|r| r.text.len()).sum::<usize>() != original.len {
+        return None;
+    }
+    let overlaps = |a: &Marks, b: &Marks| (a.bold && b.bold) || (a.italic && b.italic) || (a.strike && b.strike) || (a.code && b.code) || (a.link.is_some() && a.link == b.link);
+    if (start > 0 && overlaps(&runs[start - 1].marks, &runs[start].marks)) || (end < runs.len() && overlaps(&runs[end - 1].marks, &runs[end].marks)) {
+        return None;
+    }
+    Some((start..end, &original.markdown))
+}
+
+impl Line {
+    pub fn encode(&mut self) {
+        self.join_left = false;
+        self.join_right = false;
+        let mut output = String::new();
+        if self.block.kind == Kind::Code {
+            if self.indented_code {
+                output.push_str("    ");
+            }
+            for run in &self.runs {
+                output.push_str(&run.text);
+            }
+            if !self.after.is_empty() && !self.after.starts_with(['\r', '\n']) && !output.is_empty() {
+                self.after.insert(0, '\n');
+            }
+            self.markdown = output;
+            return;
+        }
+        output.push_str(&"> ".repeat(self.block.quote.into()));
+        output.push_str(&"    ".repeat(self.block.depth.into()));
+        let table = matches!(self.block.kind, Kind::Table { .. });
+        match self.block.kind {
+            Kind::Paragraph | Kind::Code => {}
+            Kind::Bullet => output.push_str("- "),
+            Kind::Number(n) => output.push_str(&format!("{n}. ")),
+            Kind::Task(checked) => output.push_str(if checked { "- [x] " } else { "- [ ] " }),
+            Kind::Heading(n) => output.push_str(&format!("{} ", "#".repeat(n.into()))),
+            Kind::Rule => output.push_str("---"),
+            Kind::Table { .. } => output.push_str("| "),
+        }
+        let mut cursor = 0;
+        let mut start = 0;
+        while cursor < self.runs.len() {
+            if let Some((range, raw)) = preserve(&self.runs, cursor) {
+                write_runs(&mut output, &self.runs[start..cursor], table);
+                output.push_str(raw);
+                cursor = range.end;
+                start = cursor;
+            } else {
+                cursor += 1;
+            }
+        }
+        write_runs(&mut output, &self.runs[start..], table);
+        if table {
+            output.push_str(" |");
+        } else if self.hard_break {
+            output.push_str("  ");
+        }
+        self.markdown = output;
+    }
+}
