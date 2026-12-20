@@ -214,3 +214,28 @@ test('resolves only document asset names, rejects stale replies and reuses uncha
 	await Promise.resolve();
 	expect(sent.filter(m => m.type === 'assets')).toEqual([{ type: 'assets', images: [{ name: 'Cliff' }], colors: [] }]);
 });
+
+test('the palette adds a sibling, a gesture to the actual view, and an independent connected scene', async () => {
+	const { session, posted, errors, reject } = setup();
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: 'Ttl-lb-001' });
+	const items = posted.at(-1).data.library;
+	const view = items.find((i: any) => i.kind === 'switch');
+	const tap = items.find((i: any) => i.kind === 'tapGestureRecognizer');
+	expect(view.parent).toBe(session.doc.objects.get('Ttl-lb-001').parent.id);
+	expect(tap.parent).toBe('Ttl-lb-001');
+	expect(items.some((i: any) => i.kind === 'tableViewCell')).toBe(false);
+	await session.onMessage({ type: 'addObject', kind: view.kind, parent: view.parent, x: 92, y: 114 });
+	expect(session.doc.objects.get(posted.at(-1).id).tag).toBe('switch');
+	await session.onMessage({ type: 'addObject', kind: tap.kind, parent: tap.parent });
+	expect(session.doc.objects.get(posted.at(-1).id).tag).toBe('tapGestureRecognizer');
+	await session.onMessage({ type: 'addScene', kind: 'navigationController' });
+	expect(errors).toEqual([]);
+	expect(session.doc.scenes.length).toBe(5);
+	expect(session.doc.objects.get(posted.at(-1).id).tag).toBe('navigationController');
+	reject();
+	const before = posted.length;
+	await session.onMessage({ type: 'addScene', kind: 'viewController' });
+	expect(posted.length).toBe(before);
+	expect(errors[0]).toContain('changed');
+});

@@ -23,7 +23,7 @@ function resolve(context, document, panel) {
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	webview.options = { enableScripts: true, localResourceRoots: [folder, vscode.Uri.joinPath(folder, '..', '..', 'xcode', 'webview', 'ui')] };
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
-	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
+	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUris: [uri('library.js'), uri('canvas.js'), uri('storyboard.js')], styleUri: uri('storyboard.css'), title: 'Storyboard' });
 	const assets = require('./lib/assets').createAssetLoader({
 		root: vscode.workspace.getWorkspaceFolder?.(document.uri)?.uri, document: document.uri,
 		isTrusted: () => vscode.workspace.isTrusted,

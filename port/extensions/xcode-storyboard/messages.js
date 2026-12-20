@@ -48,6 +48,7 @@ const isValue = (value, message) => {
 };
 
 const { isVariationKey } = require('./lib/variations');
+const { SCENE_KINDS } = require('./lib/scenes');
 const isField = value => typeof value === 'string' && FIELD.test(value);
 const isSize = value => value === 'any' || value === 'compact' || value === 'regular';
 const SHAPES = {
@@ -67,6 +68,7 @@ const SHAPES = {
 	setRuntime: { id: isId, index: isIndex, spec: value => isObject(value) },
 	removeRuntime: { id: isId, index: isIndex },
 	setInitial: { id: isId },
+	addScene: { kind: value => SCENE_KINDS.includes(value) },
 	addObject: { parent: isId, kind: value => typeof value === 'string' && /^[A-Za-z]{1,32}$/.test(value), x: optional(isNumber), y: optional(isNumber) },
 	deleteObject: { id: isId },
 	duplicate: { id: isId },

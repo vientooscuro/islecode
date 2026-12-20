@@ -5,6 +5,7 @@ const { uikitName, labelOf, SIZE_FIELDS } = require('./schema');
 const { readField, fieldsOf } = require('./props');
 const { frameOf, userDefinedAttributes, variationsOf } = require('./model');
 const { variationFields, variationKeys } = require('./variations');
+const { kindsFor, VIEW_KINDS, GESTURE_KINDS } = require('./structure');
 const { nameOf, constraintLabel, connectionLabel } = require('./outline');
 
 function describeField(doc, entry, field) {
@@ -38,6 +39,24 @@ function describeConstraint(doc, c) {
 	};
 }
 
+// On a leaf, adding a view inserts a sibling in the nearest container. Gestures and accessories belong to the selection.
+function libraryFor(doc, entry) {
+	const result = [];
+	for (let target = entry; target; target = target.parent) {
+		const kinds = kindsFor(doc, target.id);
+		const container = kinds.some(kind => VIEW_KINDS.includes(kind));
+		for (const kind of kinds) {
+			const view = VIEW_KINDS.includes(kind);
+			if (!view && entry !== target) continue;
+			const group = view ? 'Views' : GESTURE_KINDS.includes(kind) ? 'Gestures' : 'Items';
+			const root = view && target.kind === 'controller' ? target.children.find(child => child.kind === 'view' && attr(child.el, 'key') === 'view') : target;
+			result.push({ kind, label: labelOf(kind), cls: uikitName(kind), group, parent: target.id, container: view ? root?.id : undefined });
+		}
+		if (container) break;
+	}
+	return result;
+}
+
 function inspect(doc, id) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
@@ -52,6 +71,7 @@ function inspect(doc, id) {
 		name: nameOf(entry),
 		cls: uikitName(entry.tag),
 		title: labelOf(entry.tag),
+		library: libraryFor(doc, entry),
 		generic: sections.length === 0,
 		identity: identity.map(field => describeField(doc, entry, field)),
 		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),

@@ -13,6 +13,7 @@ const codeconn = require('./lib/codeconn');
 const { attr, elements } = require('./lib/xml');
 const { validate } = require('./messages');
 const { SYSTEM_COLORS } = require('./lib/colors');
+const { labelOf, uikitName } = require('./lib/schema');
 
 const CHUNK = 8;
 
@@ -66,6 +67,7 @@ function createSession(host) {
 	}
 
 	const meta = () => ({ kind: doc.kind, platform: doc.platform, launchScreen: doc.launchScreen,
+		sceneTypes: doc.supported && doc.kind === 'storyboard' && !doc.launchScreen ? structure.SCENE_KINDS.map(kind => ({ kind, group: 'Scenes', label: labelOf(kind), cls: uikitName(kind) })) : [],
 		limitations: doc.launchScreen ? codeconn.launchScreenIssues(doc).map(issue => ({ ...issue, id: doc.connections.get(issue.id)?.owner?.id ?? issue.id })) : undefined, supported: doc.supported, device: doc.device, initial: doc.initialViewController, arrows: segueArrows(doc), resources: { images: doc.resources.images.map(i => i.name), colors: doc.resources.colors.map(c => c.name) } });
 
 	function sendInspect() {
@@ -138,7 +140,9 @@ function createSession(host) {
 		}
 		if (!(await host.applyEdits(edits, version))) {
 			host.showError('The file changed while it was edited. Try again.');
+			return false;
 		}
+		return true;
 	}
 
 	const entryOf = id => {
@@ -188,7 +192,9 @@ function createSession(host) {
 		const docEdits = codeconn.addConnectionEdits(doc, owner, element);
 		if (!(await host.applyAll(docEdits, code, version))) {
 			host.showError('The file changed while it was edited. Try again.');
+			return false;
 		}
+		return true;
 	}
 
 	async function runValidate() {
@@ -238,6 +244,7 @@ function createSession(host) {
 
 	// Operations that make an object return { edits, id }; the page then selects it.
 	const made = {
+		addScene: m => structure.addScene(doc, m.kind),
 		addObject: m => structure.addObject(doc, m.parent, m.kind, { x: m.x, y: m.y }),
 		embedInNavigation: m => structure.embedInNavigation(doc, m.id),
 	};
@@ -323,8 +330,7 @@ function createSession(host) {
 				await apply(edits);
 			} else if (Object.hasOwn(made, message.type)) {
 				const { edits, id } = made[message.type](message);
-				await apply(edits);
-				host.post({ type: 'focus', id });
+				if (await apply(edits)) host.post({ type: 'focus', id });
 			} else {
 				await apply(operations[message.type](message));
 			}

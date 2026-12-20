@@ -121,12 +121,22 @@
 		link: 'M2 3v5h11m-4-4 4 4-4 4',
 		item: 'M3 5h10v6H3z M5 8h6',
 		switch: 'M5 4h6a4 4 0 0 1 0 8H5a4 4 0 0 1 0-8Z M10.5 6.5a1.5 1.5 0 1 0 .1 0',
+		slider: 'M1 8h4M10 8h5M5 8a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+		progressView: 'M2 7h12v2H2z M2 8h6',
+		pageControl: 'M3 8h.1M8 8h.1M13 8h.1 M6.5 8a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0',
+		stepper: 'M1 4h14v8H1zM8 4v8M3 8h3M10 8h3M11.5 6.5v3',
+		scrollView: 'M2 2h12v12H2zM11 4v5M4 11h5',
+		segmentedControl: 'M1 4h14v8H1zM6 4v8M10 4v8',
+		searchBar: 'M2 7a5 5 0 1 0 10 0A5 5 0 1 0 2 7M11 11l3 3',
+		datePicker: 'M2 4h12v10H2zM2 7h12M5 2v3M11 2v3M5 10h.1M8 10h.1',
+		collectionView: 'M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z',
+		gesture: 'M5 13 2 8q1-1 2 0l2 2V3q1-2 2 0v4M8 6l5 1v4l-2 3H6Z',
 		placeholder: 'M5 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M2 14a6 5 0 1 1 12 0',
 	};
 	function badge(row) {
 		const tag = row.node?.tag;
 		const kind = row.node?.kind ?? row.kind;
-		const glyph = ICONS[tag] ?? (/^text/.test(tag) ? ICONS.text : /^(table|collection)/.test(tag) ? ICONS.list : ICONS[kind] ?? ICONS.view);
+		const glyph = ICONS[tag] ?? (/GestureRecognizer$/.test(tag) ? ICONS.gesture : /^text/.test(tag) ? ICONS.text : /^(table|collection)/.test(tag) ? ICONS.list : ICONS[kind] ?? ICONS.view);
 		const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 		icon.setAttribute('viewBox', '0 0 16 16');
 		icon.setAttribute('class', `badge ${kind}`);
@@ -855,6 +865,7 @@
 			case 'inspect':
 				if (message.id === state.selected) {
 					state.inspect = message.data ?? undefined;
+					canvas?.refreshLibrary();
 					if (message.data?.generic && state.tab === 'attributes' && !state.manualTab) state.tab = 'identity';
 					if (!message.data) state.selected = undefined;
 					renderInspector();
@@ -895,9 +906,8 @@
 		}
 		return undefined;
 	}
-	const LEAVES = new Set(['label', 'button', 'imageView', 'textField', 'textView', 'switch', 'slider', 'segmentedControl', 'pageControl', 'progressView', 'activityIndicatorView']);
 	const api = {
-		state, tools, send, choose: id => choose(id),
+		state, tools, send, badge, h, choose: id => choose(id),
 		deviceTraits: key => {
 			if (key !== state.deviceKey) state.previewKey = undefined;
 			state.deviceKey = key;
@@ -905,12 +915,6 @@
 		},
 		secondary: id => { state.second = id; renderInspector(true); },
 		controllerOf: id => sceneOfId(id)?.scene.objects.find(o => o.kind === 'controller')?.id,
-		containerOf: id => {
-			const found = sceneOfId(id);
-			if (!found) return id;
-			if (found.node.kind === 'controller' || (found.node.kind === 'view' && !LEAVES.has(found.node.tag))) return id;
-			return found.node.parent ?? found.scene.objects.find(o => o.kind === 'controller')?.id ?? id;
-		},
 	};
 	canvas = globalThis.StoryboardCanvas?.create(canvasPane, api);
 	if (!canvas) canvasPane.append(h('div', { class: 'message', text: 'The canvas is not available.' }));

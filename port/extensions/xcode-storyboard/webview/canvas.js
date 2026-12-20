@@ -373,7 +373,7 @@
 				box.title.classList.toggle('sel', id === selectedSceneId);
 				box.screen.classList.toggle('sel', id === selectedSceneId && !current);
 			}
-			library.disabled = !selected;
+			library.refresh();
 			arrange.disabled = !selected;
 		}
 
@@ -521,8 +521,7 @@
 		const modeSelect = h('select', { 'aria-label': 'Drawing', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'rendered', text: 'Simulator' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
 		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames' }) });
-		const KINDS = [['label', 'Label'], ['button', 'Button'], ['imageView', 'Image View'], ['textField', 'Text Field'], ['textView', 'Text View'], ['switch', 'Switch'], ['slider', 'Slider'], ['segmentedControl', 'Segmented Control'], ['stackView', 'Stack View'], ['scrollView', 'Scroll View'], ['pageControl', 'Page Control'], ['progressView', 'Progress View'], ['activityIndicatorView', 'Activity Indicator'], ['view', 'View']];
-		const library = h('select', { class: 'add-object', 'aria-label': 'Add Object', onchange: () => { if (library.value && selected) api.send({ type: 'addObject', parent: api.containerOf?.(selected) ?? selected, kind: library.value }); library.value = ''; } }, h('option', { value: '', text: '+  Add Object' }), ...KINDS.map(([value, text]) => h('option', { value, text })));
+		const library = globalThis.StoryboardLibrary(api, root);
 		const actions = [
 			['Duplicate', id => ({ type: 'duplicate', id })],
 			['Bring Forward', id => ({ type: 'reorder', id, direction: 'forward' })],
@@ -538,13 +537,14 @@
 		const scenePicker = h('select', { 'aria-label': 'Scene', onchange: () => selectScene(state().scenes.get(scenePicker.value)) });
 		const viewBar = h('div', { class: 'cv-device', role: 'group', 'aria-label': 'Device and Appearance' }, scenePicker, device, orientation, appearance);
 		pane.prepend(viewBar);
-		api.tools.append(library, arrange, renderButton, framesButton);
+		api.tools.append(library.button, arrange, renderButton, framesButton);
 		bar.append(modeSelect, h('span', { class: 'spacer' }),
 			button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)),
 			status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)),
 			button('Fit', 'Fit selected scene', () => fit(selectedSceneId ?? firstScene()?.id)), button('All', 'Fit all scenes', () => fit()));
 
 		return {
+			refreshLibrary: library.refresh,
 			setAssets(message) {
 				images.clear();
 				colors.clear();

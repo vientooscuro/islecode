@@ -103,3 +103,37 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('the object library searches UIKit names, places a view at canvas coordinates and can add a scene by keyboard', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-library-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'dark', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+window.addEventListener('load', () => setTimeout(() => {
+	const search = document.querySelector('[aria-label="Search Library"]');
+	const open = text => {
+		document.querySelector('.add-object').click();
+		search.value = text;
+		search.dispatchEvent(new Event('input'));
+	};
+	open('UISwitch');
+	const button = document.querySelector('[data-kind="switch"]');
+	const parent = document.querySelector('.cv-v[data-id="Ttl-lb-001"]').parentElement;
+	const bounds = parent.getBoundingClientRect();
+	const point = { clientX: bounds.left + bounds.width * 0.5, clientY: bounds.top + bounds.height * 0.5 };
+	const visible = button.getBoundingClientRect().height <= 40;
+	button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 80, clientY: 80 }));
+	document.dispatchEvent(new PointerEvent('pointermove', point));
+	document.dispatchEvent(new PointerEvent('pointerup', point));
+	open('Navigation Controller');
+	search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	const [view, scene] = window.__sent.filter(item => item.type.startsWith('add'));
+	document.title = JSON.stringify([visible, view?.parent === parent.dataset.id, view?.x === Math.round(parent.offsetWidth / 2), view?.y === Math.round(parent.offsetHeight / 2), view?.kind, scene]);
+}, 800));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1220,900', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		expect(JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null')).toEqual([true, true, true, true, 'switch', { type: 'addScene', kind: 'navigationController' }]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

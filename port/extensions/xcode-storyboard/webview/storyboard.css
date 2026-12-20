@@ -67,10 +67,10 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 #tree:focus .row.selected { background: var(--tint); }
 .row .twisty { display: inline-block; width: 16px; flex-shrink: 0; text-align: center; color: var(--muted); }
 .row .twisty:not(:empty) { cursor: pointer; }
-.row .badge { width: 15px; height: 15px; flex: none; fill: none; color: var(--muted); stroke: currentColor; stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; margin-right: 6px; }
-.row .badge.controller, .row .badge.view { color: var(--accent); }
-.row .badge.scene { color: var(--ink); }
-.row .badge.constraint, .row .badge.link { color: var(--vscode-charts-purple, #9581d5); }
+.badge { width: 15px; height: 15px; flex: none; fill: none; color: var(--muted); stroke: currentColor; stroke-width: 1.35; stroke-linejoin: round; stroke-linecap: round; margin-right: 6px; }
+.badge.controller, .badge.view { color: var(--accent); }
+.badge.scene { color: var(--ink); }
+.badge.constraint, .badge.link { color: var(--vscode-charts-purple, #9581d5); }
 .row .name { overflow: hidden; text-overflow: ellipsis; }
 .row.broken .name, .list li.broken .text { color: var(--error); }
 .row.group .name, .row.link .name { color: var(--muted); }
@@ -189,3 +189,25 @@ input[type="color"] { width: 36px; height: 26px; cursor: pointer; }
 
 .row.excluded:not(.selected) { opacity: .55; }
 .cv-art { display: block; pointer-events: none; flex: 0 1 auto; }
+
+.library, .drag-object {
+	position: fixed;
+	z-index: 30;
+	background: var(--surface);
+	border: 1px solid var(--control-edge);
+	border-radius: var(--radius);
+	box-shadow: 0 6px 28px #0002, 0 2px 6px #0001;
+}
+.library { display: flex; flex-direction: column; gap: 7px; width: min(362px, calc(100vw - 16px)); height: 448px; padding: 10px; }
+.library input { flex: none; }
+.library-items { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.library-items h3 { color: var(--muted); font-weight: 600; font-size: var(--small); margin: 8px 6px 3px; }
+.library-items button { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; padding: 5px; min-height: 30px; }
+.library-items button { color: var(--ink); }
+.library-items .badge, .drag-object .badge { margin: 0; }
+.library-items button span { flex: none; }
+.library-items button small { flex: 1; text-align: right; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.library-items button:focus-visible { outline-offset: -2px; background: var(--tint); }
+.library-hint { border-top: 1px solid var(--edge); padding: 8px 4px 0; font-size: var(--small); color: var(--muted); }
+.drag-object { display: flex; top: 0; left: 0; align-items: center; gap: 6px; padding: 6px 10px; pointer-events: none; }
+.cv-v.drop-container { outline: 2px solid var(--focus); outline-offset: -2px; }
