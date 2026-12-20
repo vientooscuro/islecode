@@ -9,6 +9,7 @@ const { editableReference } = require('./model');
 const { imageFields } = require('./images');
 const { textSections } = require('./rich-text');
 const { labelFields } = require('./text-sizing');
+const { inputFields } = require('./text-input');
 const { cellSections } = require('./cell-fields');
 const { listInspector } = require('./list-content');
 const { buttonCounts } = require('./button-groups');
@@ -304,7 +305,7 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	const slots = viewSlotSection(doc, entry);
 	if (slots) sections.splice(1, 0, slots);
 	for (const [index, section] of sections.entries()) {
-		const fields = section.fields.flatMap(field => detailFields(entry.el, field));
+		const fields = section.inputTraits ? inputFields(entry.el, section.fields, hasReference) : section.fields.flatMap(field => detailFields(entry.el, field));
 		if (fields.length !== section.fields.length || fields.some((field, i) => field !== section.fields[i])) sections[index] = { ...section, fields };
 	}
 	if (entry.kind !== 'guide' && entry.kind !== 'placeholder') {

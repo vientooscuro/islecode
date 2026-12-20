@@ -98,14 +98,14 @@ test('password rules use a secure text field and protect unrelated traits and re
 	expect(() => edit(field, 'passwordRules', rule)).toThrow(/secure entry/i);
 	const secure = edit(field, 'secureTextEntry', true);
 	const saved = edit(secure, 'passwordRules', rule);
-	expect(saved).toContain('<string key="passwordRules">minlength: 12; allowed: [a&amp;&lt;&gt;];</string>');
+	expect(saved).toContain('<passwordRules key="passwordRules" passwordRulesDescriptor="minlength: 12; allowed: [a&amp;&lt;&gt;];"/>');
 	expect(value(saved, 'passwordRules')).toBe(rule);
 	expect(edit(saved, 'passwordRules', rule)).toBe(saved);
 	expect(value(edit(saved, 'passwordRules', 'minlength: 8;'), 'keyboardType')).toBe('asciiCapable');
 	const removed = edit(saved, 'passwordRules', '');
 	expect(removed).not.toContain('passwordRules');
 	expect(value(removed, 'secureTextEntry')).toBe(true);
-	expect(() => edit(saved.replace('<string ', '<string ref="other" '), 'passwordRules', 'minlength: 8;')).toThrow();
+	expect(() => edit(saved.replace('<passwordRules ', '<passwordRules ref="other" '), 'passwordRules', 'minlength: 8;')).toThrow();
 	expect(() => edit(saved.replace('</textInputTraits>', '<string key="passwordRules"/></textInputTraits>'), 'passwordRules', '')).toThrow();
 	expect(() => edit(fixture('<textView id="test"/>'), 'passwordRules', rule)).toThrow();
 });
@@ -214,7 +214,7 @@ test('input traits are shared by text fields and views, and switching a trait ke
 	for (const tag of ['textField', 'textView']) {
 		const text = fixture(`<${tag} id="test"><textInputTraits key="textInputTraits" keyboardType="emailAddress"/></${tag}>`);
 		const out = edit(edit(text, 'keyboardAppearance', 'dark'), 'enablesReturnKeyAutomatically', true);
-		expect(out).toContain('keyboardType="emailAddress" keyboardAppearance="dark" enablesReturnKeyAutomatically="YES"');
+		expect(out).toContain('keyboardType="emailAddress" keyboardAppearance="alert" enablesReturnKeyAutomatically="YES"');
 		expect(value(out, 'enablesReturnKeyAutomatically')).toBe(true);
 		expect(() => edit(out, 'keyboardAppearance', 'invalid')).toThrow(/not one of/);
 	}

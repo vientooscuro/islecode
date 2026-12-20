@@ -19,6 +19,7 @@ const { readSplit, editSplit } = require('./split-controller');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
 const { autoshrinkMode, editAutoshrink } = require('./text-sizing');
+const { decodedInput, encodedInput, readPasswordRules, editPasswordRules } = require('./text-input');
 const { simulatedSizeMode, editSimulatedSize } = require('./simulated-size');
 const { editSimulatedBar } = require('./simulated-bars');
 const { layoutFields, editLayoutField } = require('./layout-guides');
@@ -249,6 +250,7 @@ function readField(doc, entry, field) {
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
 	}
 	const holder = holderOf(el, field);
+	if (field.id === 'passwordRules') return readPasswordRules(doc, holder);
 	if (field.customAppearance) return Boolean(holder);
 	if (field.strategies) return readStrategy(holder);
 	if (field.positionMode) return holder ? 'custom' : 'default';
@@ -271,6 +273,7 @@ function readField(doc, entry, field) {
 	if (field.imageEdit === 'symbol') return undefined;
 	if (imageField(field) && !field.additional && field.type === 'string') return imageValue(holder, field.attr)?.image;
 	const raw = holder && attr(holder, field.attr);
+	if (field.under === 'textInputTraits' && field.type === 'enum' && raw !== undefined) return decodedInput(field.id, raw);
 	if (field.date && raw !== undefined) return readDate(raw);
 	if (raw === undefined && field.def !== undefined) {
 		return field.def;
@@ -592,22 +595,18 @@ function editStrategy(doc, el, holder, field, value) {
 }
 
 function editControlString(doc, holder, field, value) {
-	const rules = field.id === 'passwordRules';
-	if (rules && value && (!holder || attr(holder, 'secureTextEntry') !== 'YES')) {
-		throw new Error('Enable Secure Entry before setting Password Rules.');
-	}
 	if (!holder) return [];
 	const key = field.childText ?? field.attr;
 	const nodes = xml.elements(holder).filter(node => attr(node, 'key') === key);
 	// IB can emit two identical keyed strings for a multiline tooltip. Keep both copies in sync.
-	if (((rules || nodes.length) && attr(holder, key) !== undefined) || nodes.length > (rules ? 1 : 2) ||
+	if ((nodes.length && attr(holder, key) !== undefined) || nodes.length > 2 ||
 		nodes.some(node => node.name !== 'string' || node.attrs.length !== 1 || node.kids.some(kid => kid.t !== 't')) ||
 		(nodes.length === 2 && xml.textOf(doc.xml, nodes[0]) !== xml.textOf(doc.xml, nodes[1]))) {
 		throw new Error(`The ${field.label} value is ambiguous or contains additional metadata.`);
 	}
 	if (nodes.length) return nodes.flatMap(node => value ? editString(doc, node, value) : xml.removeElement(doc.xml, node));
 	if (!value) return xml.removeAttr(doc.xml, holder, key);
-	return rules ? addChild(doc, holder, { name: 'string', attrs: [['key', key]], text: value }) : xml.setAttr(doc.xml, holder, key, value);
+	return xml.setAttr(doc.xml, holder, key, value);
 }
 
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
@@ -631,7 +630,11 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.positionMode) return editPositionMode(doc, el, holder, field, coerced);
 	if (field.customAppearance) return coerced === 'YES' ? addHolder(doc, el, field) : clearAppearance(doc, holder);
 	if (field.strategies) return editStrategy(doc, el, holder, field, coerced);
-	if (field.id === 'toolTip' || field.id === 'passwordRules') return editControlString(doc, holder, field, coerced);
+	if (field.id === 'toolTip') return editControlString(doc, holder, field, coerced);
+	if (field.under === 'textInputTraits' && field.type === 'enum') {
+		if (holder && byKey(holder, field.attr)) throw new Error('This input trait contains another object.');
+		coerced = encodedInput(field.id, coerced);
+	}
 	if (field.webMask) return editWebMask(doc, el, holder, field, coerced, { addChild, pathParent });
 	if (field.textKey || field.run) return richText.editTextField(doc, el, holder, field, coerced, {
 		addChild, addHolder, editString, propertyElement, setKeyed, readFont, fontSpec, unchanged,
@@ -822,6 +825,7 @@ function setField(doc, entry, fieldId, value) {
 		throw new Error('This object has no such property.');
 	}
 	if (field.id === 'autoshrink' || field.limitMode) return editAutoshrink(doc, entry.el, field, coerce(field, value));
+	if (field.id === 'passwordRules') return editPasswordRules(doc, holderOf(entry.el, field), coerce(field, value), addChild);
 	if (unchanged(value, readField(doc, entry, field))) return [];
 	const coerced = field.id === 'spineLocation' && value === '' && attr(entry.el, 'transitionStyle') === 'scroll' ? 'none' : coerce(field, value);
 	checkRelated(doc, entry, field, value, coerced);

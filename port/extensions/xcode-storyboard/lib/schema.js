@@ -8,6 +8,7 @@
 //   path: nested [element, key] pairs for containers that share keys but have class-specific tags
 
 const { mediaPath, detectorPath } = require('./webkit');
+const { CONTENT_TYPES } = require('./text-input');
 const E = (...values) => values;
 const f = (id, label, type, extra = {}) => ({ id, label, type, ...extra });
 const bool = (id, label, extra) => f(id, label, 'bool', { attr: id, ...extra });
@@ -29,20 +30,23 @@ const LINE_BREAK_STRATEGIES = {
 const HALIGN = E('center', 'left', 'right', 'fill', 'leading', 'trailing');
 const VALIGN = E('center', 'top', 'bottom', 'fill');
 const KEYBOARDS = E('default', 'asciiCapable', 'numbersAndPunctuation', 'URL', 'numberPad', 'phonePad', 'namePhonePad', 'emailAddress', 'decimalPad', 'twitter', 'webSearch', 'asciiCapableNumberPad');
+const inputOption = (id, label, values, labels) => choice(id, label, values, { def: values[0], required: true, omitDefault: true, labels });
 const TRAITS = [
-	choice('keyboardType', 'Keyboard', KEYBOARDS),
-	choice('keyboardAppearance', 'Appearance', E('default', 'dark', 'light', 'alert')),
-	choice('returnKeyType', 'Return Key', E('default', 'go', 'google', 'join', 'next', 'route', 'search', 'send', 'yahoo', 'done', 'emergencyCall', 'continue')),
+	inputOption('textContentType', 'Content Type', Object.keys(CONTENT_TYPES), CONTENT_TYPES),
+	f('passwordRules', 'Password Rules', 'string', { key: 'passwordRules' }),
+	inputOption('keyboardType', 'Keyboard', KEYBOARDS, { asciiCapable: 'ASCII Capable', asciiCapableNumberPad: 'ASCII Capable Number Pad' }),
+	inputOption('keyboardAppearance', 'Appearance', E('default', 'dark', 'light')),
+	inputOption('returnKeyType', 'Return Key', E('default', 'go', 'google', 'join', 'next', 'route', 'search', 'send', 'yahoo', 'done', 'emergencyCall', 'continue')),
 	bool('enablesReturnKeyAutomatically', 'Auto-Enable Return Key'),
-	str('textContentType', 'Content Type'),
-	choice('autocapitalizationType', 'Capitalization', E('none', 'words', 'sentences', 'allCharacters')),
-	choice('autocorrectionType', 'Correction', E('default', 'no', 'yes')),
-	choice('spellCheckingType', 'Spell Checking', E('default', 'no', 'yes')),
-	choice('smartQuotesType', 'Smart Quotes', E('default', 'no', 'yes')),
-	choice('smartDashesType', 'Smart Dashes', E('default', 'no', 'yes')),
-	choice('smartInsertDeleteType', 'Smart Insert/Delete', E('default', 'no', 'yes')),
+	inputOption('autocapitalizationType', 'Capitalization', E('none', 'words', 'sentences', 'allCharacters')),
+	inputOption('autocorrectionType', 'Correction', E('default', 'no', 'yes')),
+	inputOption('spellCheckingType', 'Spell Checking', E('default', 'no', 'yes')),
+	inputOption('smartQuotesType', 'Smart Quotes', E('default', 'no', 'yes')),
+	inputOption('smartDashesType', 'Smart Dashes', E('default', 'no', 'yes')),
+	inputOption('smartInsertDeleteType', 'Smart Insert/Delete', E('default', 'no', 'yes')),
 	bool('secureTextEntry', 'Secure Entry'),
 ].map(field => ({ ...field, under: 'textInputTraits' }));
+const TEXT_INPUT = { section: 'Text Input Traits', inputTraits: true, fields: TRAITS };
 
 const SCROLL = { section: 'Scroll View', fields: [
 	bool('showsHorizontalScrollIndicator', 'Shows Horizontal Indicator'),
@@ -431,10 +435,7 @@ const CLASSES = {
 			str('background', 'Background Image'),
 			str('disabledBackground', 'Disabled Background'),
 		] },
-		{ section: 'Text Input Traits', fields: [
-			...TRAITS,
-			f('passwordRules', 'Password Rules', 'string', { childText: 'passwordRules', path: [['textInputTraits', 'textInputTraits']] }),
-		] },
+		TEXT_INPUT,
 		...CONTROL,
 		...VIEW,
 	] },
@@ -454,7 +455,7 @@ const CLASSES = {
 			bool('allowsEditingTextAttributes', 'Allow Text Attribute Editing'),
 			bool('adjustsFontForContentSizeCategory', 'Dynamic Type'),
 		] },
-		{ section: 'Text Input Traits', fields: TRAITS },
+		TEXT_INPUT,
 		DETECTORS,
 		SCROLL,
 		...VIEW,
@@ -671,7 +672,7 @@ const CLASSES = {
 		bool('showsScopeBar', 'Scope Bar'),
 		int('selectedScopeButtonIndex', 'Selected Scope', { min: 0, def: 0 }),
 		f('scopeButtonTitles', 'Scopes (One per Line)', 'text', { list: 'scopeButtonTitles' }),
-	], { section: 'Text Input Traits', fields: TRAITS }),
+	], TEXT_INPUT),
 	control: { label: 'Control', uikit: 'UIControl', identity: IDENTITY_VIEW, sections: [...CONTROL, ...VIEW] },
 	pasteControl: classInfo('Paste Control', 'UIPasteControl', [
 		choice('displayMode', 'Display', E('iconAndLabel', 'iconOnly', 'labelOnly'), { def: 'iconAndLabel' }),
