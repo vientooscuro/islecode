@@ -165,38 +165,39 @@ function createController(env) {
 	}
 
 	async function show(flat, signal) {
+		// TestItem.uri is immutable. Resolve locations before publishing a new test tree.
+		const locations = flat.length ? await locate(flat.map(entry => entry.id), signal) : {};
+		if (signal.aborted) return;
 		controller.items.replace([]);
 		itemById.clear();
 		for (const entry of flat) {
-			const item = controller.createTestItem(entry.id, entry.label);
+			const where = locations[entry.id];
+			const item = controller.createTestItem(entry.id, entry.label, where && vscode.Uri.file(where.path));
+			if (where) item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
 			if (entry.disabled) {
 				item.description = 'Skipped by the test plan';
 			}
 			itemById.set(entry.id, item);
 			(entry.parent ? itemById.get(entry.parent).children : controller.items).add(item);
 		}
-		await place(flat.map(entry => entry.id), signal);
 	}
 
 	// The enumeration carries no locations: find the declarations in the Swift sources, once per discovery.
-	async function place(ids, signal) {
+	async function locate(ids, signal) {
 		const files = await vscode.workspace.findFiles('**/*.swift', '**/{.build,Pods,Carthage,DerivedData,SourcePackages,node_modules}/**', SOURCE_LIMIT);
 		const sources = [];
 		for (const file of files) {
 			if (signal.aborted) return;
-			const text = Buffer.from(await vscode.workspace.fs.readFile(file)).toString('utf8');
+			// A generated source can disappear between enumeration and lookup.
+			const bytes = await vscode.workspace.fs.readFile(file).then(data => data, () => undefined);
+			if (!bytes) continue;
+			const text = Buffer.from(bytes).toString('utf8');
 			if (/import\s+(XCTest|Testing)\b/.test(text)) {
 				sources.push({ path: file.fsPath, text });
 			}
 		}
 		if (signal.aborted) return;
-		for (const [id, where] of Object.entries(tests.locate(sources, ids))) {
-			const item = itemById.get(id);
-			if (item) {
-				item.uri = vscode.Uri.file(where.path);
-				item.range = new vscode.Range(where.line - 1, 0, where.line - 1, 0);
-			}
-		}
+		return tests.locate(sources, ids);
 	}
 
 	async function resultFolder() {
