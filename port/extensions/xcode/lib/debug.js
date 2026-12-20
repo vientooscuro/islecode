@@ -64,22 +64,8 @@ function aborted() {
 	return new Error('Cancelled');
 }
 
-// The simulator's install service sometimes drops a request right after a boot or beside another install ("Failed to
-// locate promise"); the same install succeeds a moment later. An app it cannot accept fails with another code.
-const DROPPED = /domain=IXErrorDomain, code=2\)[\s\S]*promise/;
-
-async function installApp(runner, args, options, delayMs) {
-	for (let attempt = 1; ; attempt++) {
-		const result = await runner.capture('xcrun', args, options);
-		if (attempt === 3 || result.code === 0 || result.aborted || !DROPPED.test(result.stderr)) {
-			return result;
-		}
-		await new Promise(resolve => setTimeout(resolve, delayMs));
-	}
-}
-
 // xcodebuild build, simctl install, simctl launch --wait-for-debugger; the result attaches lldb-dap to the paused process.
-async function prepareSimulatorSession({ runner, container, selection, adapterPath, cwd, derivedDataPath, signal, log, lastError, diagnostics = diagnosticsLib.fromSettings(() => undefined), sourceMap = [], installDelayMs = 1000 }) {
+async function prepareSimulatorSession({ runner, container, selection, adapterPath, cwd, derivedDataPath, signal, log, lastError, onBuildSettings, diagnostics = diagnosticsLib.fromSettings(() => undefined), sourceMap = [], installDelayMs }) {
 	const { scheme, configuration, destination } = selection;
 	const invalid = diagnosticsLib.validate(diagnostics);
 	if (invalid) {
@@ -101,13 +87,14 @@ async function prepareSimulatorSession({ runner, container, selection, adapterPa
 		throw aborted();
 	}
 	const app = xcodebuild.parseAppSettings(settings.stdout);
+	onBuildSettings?.(settings.stdout);
 	const udid = destination.id;
 	// 149: already booted.
 	const boot = await runner.capture('xcrun', simctl.bootArgs(udid), options);
 	if (boot.code !== 0 && boot.code !== 149) {
 		throw new Error(`Could not boot the simulator: ${boot.stderr.trim()}`);
 	}
-	const install = await installApp(runner, simctl.installArgs(udid, app.appPath), options, installDelayMs);
+	const install = await simctl.installApp(args => runner.capture('xcrun', args, options), udid, app.appPath, installDelayMs);
 	if (install.aborted) {
 		throw aborted();
 	}

@@ -34,7 +34,9 @@ test('route choice is one function and defaults to lldb-dap on a simulator', () 
 
 test('builds, installs, launches paused and returns an lldb-dap attach configuration', async () => {
 	const runner = fakeRunner();
-	const config = await d.prepareSimulatorSession({ runner, container, selection, adapterPath: '/x/lldb-dap', cwd: '/w', log: () => {} });
+	const settings: string[] = [];
+	const config = await d.prepareSimulatorSession({ runner, container, selection, adapterPath: '/x/lldb-dap', cwd: '/w', log: () => {}, onBuildSettings: (text: string) => settings.push(text) });
+	expect(settings).toEqual([fixture('xcodebuild-showbuildsettings.json')]);
 	expect(config).toEqual({
 		type: 'lldb-dap',
 		request: 'attach',

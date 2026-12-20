@@ -44,4 +44,18 @@ const installArgs = (udid, appPath) => ['simctl', 'install', udid, appPath];
 const bootArgs = udid => ['simctl', 'boot', udid];
 const listArgs = () => ['simctl', 'list', 'devices', 'available', '-j'];
 
-module.exports = { runtimeName, parseDevices, toDestination, parseLaunch, launchArgs, installArgs, bootArgs, listArgs };
+// The simulator's install service sometimes drops a request right after a boot or beside another install ("Failed to
+// locate promise"); the same install succeeds a moment later. An app it cannot accept fails with another code.
+const DROPPED = /domain=IXErrorDomain, code=2\)[\s\S]*promise/;
+
+async function installApp(capture, udid, appPath, delayMs = 1000) {
+	for (let attempt = 1; ; attempt++) {
+		const result = await capture(installArgs(udid, appPath));
+		if (attempt === 3 || result.code === 0 || result.aborted || !DROPPED.test(result.stderr)) {
+			return result;
+		}
+		await new Promise(resolve => setTimeout(resolve, delayMs));
+	}
+}
+
+module.exports = { installApp, runtimeName, parseDevices, toDestination, parseLaunch, launchArgs, installArgs, bootArgs, listArgs };

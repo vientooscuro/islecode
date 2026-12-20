@@ -1,0 +1,91 @@
+{
+	"name": "xcode-previews",
+	"displayName": "Xcode Previews",
+	"description": "SwiftUI and UIKit previews and the view hierarchy debugger for Xcode projects, on a simulator, without the Xcode window.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"extensionDependencies": [
+		"rscode.xcode"
+	],
+	"activationEvents": [
+		"workspaceContains:**/project.pbxproj",
+		"workspaceContains:**/contents.xcworkspacedata"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.xcodePreviews.show",
+				"title": "Show Preview",
+				"category": "Xcode",
+				"icon": "$(open-preview)"
+			},
+			{
+				"command": "rscode.xcodePreviews.refresh",
+				"title": "Refresh Preview",
+				"category": "Xcode",
+				"icon": "$(refresh)"
+			},
+			{
+				"command": "rscode.xcodePreviews.stop",
+				"title": "Stop Preview",
+				"category": "Xcode"
+			},
+			{
+				"command": "rscode.xcodePreviews.viewHierarchy",
+				"title": "Debug View Hierarchy",
+				"category": "Xcode"
+			}
+		],
+		"menus": {
+			"editor/title": [
+				{
+					"command": "rscode.xcodePreviews.show",
+					"when": "resourceLangId == swift && rscode.xcodePreviews.active",
+					"group": "navigation"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "rscode.xcodePreviews.show",
+					"when": "rscode.xcodePreviews.active"
+				},
+				{
+					"command": "rscode.xcodePreviews.refresh",
+					"when": "rscode.xcodePreviews.active"
+				},
+				{
+					"command": "rscode.xcodePreviews.stop",
+					"when": "rscode.xcodePreviews.active"
+				},
+				{
+					"command": "rscode.xcodePreviews.viewHierarchy",
+					"when": "rscode.xcodePreviews.active"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Xcode Previews",
+			"properties": {
+				"rscode.xcodePreviews.codeLens": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show a Preview code lens above #Preview and PreviewProvider."
+				}
+			}
+		}
+	}
+}

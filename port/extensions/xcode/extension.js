@@ -44,10 +44,11 @@ async function refresh(env) {
 
 exports.activate = async context => {
 	const env = createEnvironment(context);
+	const api = require('./api').create(env);
 	// Every contribution is gated on this key: anywhere but macOS, or without an Xcode project, it stays false.
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, false);
 	if (process.platform !== 'darwin') {
-		return;
+		return api;
 	}
 	// The only command outside the gate: the first project of a folder is made before any project exists.
 	context.subscriptions.push(vscode.commands.registerCommand('rscode.xcode.newProject', () => require('./targets').createProject(env)));
@@ -55,7 +56,7 @@ exports.activate = async context => {
 	context.subscriptions.push(...require('./crash-editor').register(context));
 	await refresh(env);
 	if (env.containers.length === 0) {
-		return;
+		return api;
 	}
 	for (const name of COMMANDS) {
 		// The modules load on first use.
@@ -80,6 +81,7 @@ exports.activate = async context => {
 		...require('./signing').register(env),
 		{ dispose: () => stopAll(env) },
 	);
+	return api;
 };
 
 function stopAll(env) {
