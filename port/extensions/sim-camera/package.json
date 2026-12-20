@@ -1,0 +1,127 @@
+{
+	"name": "sim-camera",
+	"displayName": "Simulator Camera",
+	"description": "Run or debug an iOS app on the simulator with a camera that plays a video file, without changing the app.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"homepage": "https://github.com/vientooscuro",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Debuggers",
+		"Other"
+	],
+	"main": "./extension.js",
+	"extensionDependencies": [
+		"rscode.xcode"
+	],
+	"activationEvents": [
+		"onCommand:rscode.simCamera.run",
+		"onCommand:rscode.simCamera.debug",
+		"onCommand:rscode.simCamera.chooseVideo",
+		"onCommand:rscode.simCamera.controls",
+		"onCommand:rscode.simCamera.stop"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.simCamera.run",
+				"title": "Run with Simulator Camera",
+				"category": "Xcode",
+				"icon": "$(device-camera-video)"
+			},
+			{
+				"command": "rscode.simCamera.debug",
+				"title": "Debug with Simulator Camera",
+				"category": "Xcode",
+				"icon": "$(debug-alt)"
+			},
+			{
+				"command": "rscode.simCamera.chooseVideo",
+				"title": "Choose Simulator Camera Video...",
+				"category": "Xcode"
+			},
+			{
+				"command": "rscode.simCamera.controls",
+				"title": "Simulator Camera Controls",
+				"category": "Xcode"
+			},
+			{
+				"command": "rscode.simCamera.stop",
+				"title": "Stop Simulator Camera App",
+				"category": "Xcode",
+				"icon": "$(debug-stop)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.simCamera.run",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.simCamera.debug",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.simCamera.chooseVideo",
+					"when": "isMac && !remoteName"
+				},
+				{
+					"command": "rscode.simCamera.controls",
+					"when": "rscode.simCamera.active"
+				},
+				{
+					"command": "rscode.simCamera.stop",
+					"when": "rscode.simCamera.active"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Simulator Camera",
+			"properties": {
+				"rscode.simCamera.video": {
+					"type": "string",
+					"default": "",
+					"scope": "resource",
+					"markdownDescription": "The video the simulator camera plays: an absolute path, `~/...`, or a path relative to the first workspace folder (`${workspaceFolder}` works too). A `.mov`, `.mp4` or `.m4v` file in any codec the simulator decodes. Changing it while an app runs switches the camera to the new video."
+				},
+				"rscode.simCamera.loop": {
+					"type": "boolean",
+					"default": true,
+					"description": "Play the video again from its start when it ends. Off, the camera keeps showing the last frame."
+				},
+				"rscode.simCamera.fps": {
+					"type": "number",
+					"default": 0,
+					"minimum": 0,
+					"maximum": 240,
+					"markdownDescription": "Frames per second the camera delivers. `0` uses the rate the app asks for (`activeVideoMinFrameDuration`) or else the video's own rate. The video's frames are repeated or skipped to match; playback speed does not change."
+				},
+				"rscode.simCamera.mirror": {
+					"type": "boolean",
+					"default": false,
+					"description": "Flip the video horizontally before the app sees it, for a recording that is already mirrored, such as a selfie saved mirrored."
+				},
+				"rscode.simCamera.rotation": {
+					"type": "number",
+					"enum": [
+						0,
+						90,
+						180,
+						270
+					],
+					"default": 0,
+					"description": "Degrees to turn the video clockwise before the app sees it, for a recording whose orientation metadata is wrong. The camera treats the turned video as upright in portrait."
+				}
+			}
+		}
+	}
+}
