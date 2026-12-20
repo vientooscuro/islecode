@@ -46,6 +46,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/dialog/windows.rs` | `TaskDialogIndirect` | Strings and the button array outlive the modal call. |
 | `app/src/file_dialog/macos.rs` | An Objective-C class for the format popup | The class declares NSObject as its superclass. |
 | `app/src/file_dialog/windows.rs` | COM file dialogs | Main thread, where GPUI initialized COM. Shell strings are freed once. |
+| `app/src/git_command.rs` | `kill` of a process group | The group is the child's own, above 1, and the child is not waited for until after the last signal, so its id names nothing else. |
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/keyboard_layout/windows.rs` | `GetKeyboardLayout`, `GetKeyboardLayoutNameW`, `MapVirtualKeyW`, `ToUnicode`, `VkKeyScanW` | Buffers of the length each call writes; the key state array lives for the call. |
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
