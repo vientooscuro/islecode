@@ -7,7 +7,7 @@ import * as m from './models';
 const { varint, BufferSource, FileSource, Message } = require('../lib/protobuf');
 const { readModel, minimumOS, featureType } = require('../lib/spec');
 const { readCoreMLData, readMetadataJson } = require('../lib/compiled');
-const { inspect, locate, editorFile } = require('../lib/inspect');
+const { inspect, locate, editorFile, summary } = require('../lib/inspect');
 
 const fixtures = join(import.meta.dir, 'fixtures');
 const tmp = mkdtempSync(join(tmpdir(), 'coreml-spec-'));
@@ -164,4 +164,27 @@ test('the cannot-load path: encrypted, custom layers, not a specification, an em
 	const unknown = await inspect(empty);
 	expect(unknown.problems.map((problem: any) => problem.code)).toEqual(['no-coremldata', 'unknown-format']);
 	await expect(inspect(join(tmp, 'notes.txt'))).rejects.toThrow('Not a Core ML model');
+});
+
+test('a compiled folder that holds one compiled model is that model; a network without its espresso files cannot load', async () => {
+	const outer = join(tmp, 'Wrapped.mlmodelc');
+	require('node:fs').cpSync(join(fixtures, 'Image.mlmodelc'), join(outer, 'Wrapped.mlmodelc'), { recursive: true });
+	const wrapped = await inspect(outer);
+	expect(wrapped).toMatchObject({ root: join(outer, 'Wrapped.mlmodelc'), name: 'Wrapped.mlmodelc', loadable: true, problems: [] });
+	expect((await summary({ kind: 'mlmodelc', root: outer })).root).toBe(join(outer, 'Wrapped.mlmodelc'));
+
+	const stripped = join(tmp, 'Stripped.mlmodelc');
+	require('node:fs').cpSync(join(fixtures, 'Image.mlmodelc'), stripped, { recursive: true });
+	for (const name of ['model.espresso.net', 'model.espresso.shape', 'model.espresso.weights', 'metadata.json']) rmSync(join(stripped, name));
+	writeFileSync(join(stripped, 'renamed.jpg'), 'x');
+	const report = await inspect(stripped);
+	expect(report).toMatchObject({ loadable: false, specificationVersion: 4, type: { id: 'neuralNetwork' }, source: 'compiled description' });
+	expect(report.problems.map((problem: any) => problem.code)).toEqual(['missing-files']);
+});
+
+test('the view summary reads the version and type from headers only', async () => {
+	const file = join(tmp, 'Summary.mlmodel');
+	writeFileSync(file, m.reluModel({ layers: [m.innerProductLayer('fc', 'x', 'h', 256 * 1024), m.reluLayer('relu', 'h', 'y')] }));
+	expect(await summary({ kind: 'mlmodel', root: file })).toEqual({ kind: 'mlmodel', root: file, name: 'Summary.mlmodel', size: expect.any(Number), specificationVersion: 4, typeLabel: 'Neural Network' });
+	expect(await summary({ kind: 'mlmodelc', root: join(fixtures, 'Program.mlmodelc') })).toMatchObject({ specificationVersion: 6, typeLabel: 'ML Program', encrypted: false });
 });

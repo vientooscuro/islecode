@@ -158,7 +158,7 @@ function readMetadataJson(text) {
 function typeFromFiles(names) {
 	if (names.has('model.mil')) return 'mlProgram';
 	if (names.has('model0') || names.has('modelNames')) return 'pipeline';
-	if (names.has('model.espresso.net')) return 'neuralNetwork';
+	if (names.has('model.espresso.net') || names.has('neural_network_optionals')) return 'neuralNetwork';
 	return undefined;
 }
 

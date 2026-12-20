@@ -10,6 +10,7 @@ const { readCoreMLData, readMetadataJson, typeFromFiles } = require('./compiled'
 const MAX_FILES = 2000;
 const MAX_JSON = 4 * 1024 * 1024;
 const DEFAULT_SPEC = 'Data/com.apple.CoreML/model.mlmodel';
+const exists = file => fs.promises.access(file).then(() => true, () => false);
 
 const TYPE_LABELS = new Map([...MODEL_TYPES.values()].map(([id, label]) => [id, label]));
 
@@ -99,6 +100,24 @@ async function packageSpec(root) {
 	return { file: path.join(root, DEFAULT_SPEC), manifest: false };
 }
 
+/** Problems after which Core ML cannot load the model, so Load, Compute Plan and Measure Latency do not try. */
+const BLOCKING = new Set(['encrypted', 'custom-layers', 'custom-model', 'unreadable', 'no-coremldata', 'missing-files']);
+
+/**
+ * A compiled folder without coremldata.bin that holds one compiled model (a copy dragged into a folder of the same
+ * name) is that model.
+ */
+async function resolveCompiled(model) {
+	if (model.kind !== 'mlmodelc' || await exists(path.join(model.root, 'coremldata.bin'))) {
+		return model;
+	}
+	const inner = (await fs.promises.readdir(model.root, { withFileTypes: true }).catch(() => [])).filter(entry => entry.isDirectory() && /\.mlmodelc$/i.test(entry.name));
+	if (inner.length === 1 && await exists(path.join(model.root, inner[0].name, 'coremldata.bin'))) {
+		return { kind: 'mlmodelc', root: path.join(model.root, inner[0].name) };
+	}
+	return model;
+}
+
 function typeInfo(id) {
 	if (!id) return undefined;
 	return { id, label: TYPE_LABELS.get(id) ?? id };
@@ -125,10 +144,11 @@ function staticProblems(report) {
 
 /** The report of the model at `file` (any path inside it). */
 async function inspect(file) {
-	const model = locate(file);
-	if (!model) {
+	const found = locate(file);
+	if (!found) {
 		throw new Error('Not a Core ML model: expected a .mlmodel file, a .mlpackage or a .mlmodelc folder.');
 	}
+	const model = await resolveCompiled(found);
 	const report = { kind: model.kind, root: model.root, name: path.basename(model.root), compiled: model.kind === 'mlmodelc', problems: [] };
 	const listing = await listFiles(model.root);
 	report.files = listing.files;
@@ -152,7 +172,7 @@ async function inspect(file) {
 		report.coreMLVersion = minimumOS(report.specificationVersion)?.label;
 	}
 	report.problems.push(...staticProblems(report));
-	report.loadable = !report.problems.some(problem => problem.code === 'encrypted' || problem.code === 'custom-layers' || problem.code === 'custom-model' || problem.code === 'unreadable');
+	report.loadable = !report.problems.some(problem => BLOCKING.has(problem.code));
 	return report;
 }
 
@@ -225,6 +245,9 @@ async function readCompiled(root, report) {
 	} else if (meta) {
 		report.description = meta.description;
 	}
+	if (!report.encrypted && top.has('coremldata.bin') && top.has('neural_network_optionals') && !top.has('model.espresso.net')) {
+		report.problems.push({ severity: 'error', code: 'missing-files', message: 'The compiled neural network has no model.espresso.net (and model.espresso.weights): its network files were removed or renamed, so Core ML cannot load it from this folder.' });
+	}
 	if (!report.type && !report.encrypted && !data.description && !meta) {
 		report.problems.push({ severity: 'warning', code: 'unknown-format', message: 'Neither metadata.json nor coremldata.bin describes this model in a format the inspector reads.' });
 	}
@@ -235,7 +258,8 @@ function stripEmpty(object) {
 }
 
 /** What the Core ML Models view shows of a model: size, type and version, read from headers and small files only. */
-async function summary(model) {
+async function summary(found) {
+	const model = await resolveCompiled(found);
 	const out = { kind: model.kind, root: model.root, name: path.basename(model.root) };
 	const listing = await listFiles(model.root).catch(() => ({ files: [], size: undefined }));
 	out.size = listing.size;
@@ -282,4 +306,4 @@ async function readHead(file, length) {
 	}
 }
 
-module.exports = { summary, inspect, locate, editorFile, listFiles, packageSpec, typeInfo, modelType };
+module.exports = { summary, inspect, locate, resolveCompiled, editorFile, listFiles, packageSpec, typeInfo, modelType };

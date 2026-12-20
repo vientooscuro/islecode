@@ -67,11 +67,12 @@ function resolveEditor(context, uri, panel) {
 }
 
 /** The URI the editor opens for an Explorer selection: the model file, the package's manifest, the compiled data. */
-function editorUri(target) {
+async function editorUri(target) {
 	const uri = target instanceof vscode.Uri ? target : target?.resourceUri instanceof vscode.Uri ? target.resourceUri : vscode.window.activeTextEditor?.document.uri;
 	if (!uri || uri.scheme !== 'file') return undefined;
-	const model = lib('inspect').locate(uri.fsPath);
-	return model ? vscode.Uri.file(lib('inspect').editorFile(model)) : undefined;
+	const { locate, resolveCompiled, editorFile } = lib('inspect');
+	const model = locate(uri.fsPath);
+	return model ? vscode.Uri.file(editorFile(await resolveCompiled(model))) : undefined;
 }
 
 exports.activate = context => {
@@ -91,7 +92,7 @@ exports.activate = context => {
 			resolveCustomEditor: (document, panel) => resolveEditor(context, document.uri, panel),
 		}, { supportsMultipleEditorsPerDocument: true }),
 		vscode.commands.registerCommand('rscode.coremlInspector.open', async target => {
-			const uri = editorUri(target);
+			const uri = await editorUri(target);
 			if (!uri) {
 				void vscode.window.showWarningMessage('Select a .mlmodel file, a .mlpackage or a .mlmodelc folder.');
 				return;

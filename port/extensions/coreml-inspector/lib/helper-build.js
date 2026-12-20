@@ -11,6 +11,7 @@ const { errorLine } = require('./exec');
 const ARCH = os.machine() === 'x86_64' ? 'x86_64' : 'arm64';
 const DEPLOYMENT = '13.0';
 const BINARY = 'coreml-inspector-helper';
+const exists = file => fs.promises.access(file).then(() => true, () => false);
 
 async function sources(dir) {
 	return (await fs.promises.readdir(dir)).filter(name => name.endsWith('.swift')).sort().map(name => path.join(dir, name));
@@ -43,7 +44,7 @@ async function ensureHelper({ helperDir, storageDir, run, signal, onBuild }) {
 	const root = path.join(storageDir, 'helper');
 	const dir = path.join(root, key);
 	const binary = path.join(dir, BINARY);
-	if (fs.existsSync(binary)) {
+	if (await exists(binary)) {
 		return binary;
 	}
 	onBuild?.();
@@ -62,9 +63,9 @@ async function ensureHelper({ helperDir, storageDir, run, signal, onBuild }) {
 		if (sign.code !== 0) {
 			throw Object.assign(new Error(`The Core ML helper could not be signed: ${errorLine(sign)}`), { code: 'build-failed' });
 		}
-		await fs.promises.rename(scratch, dir).catch(error => {
+		await fs.promises.rename(scratch, dir).catch(async error => {
 			// Another window built the same key first.
-			if (!fs.existsSync(binary)) {
+			if (!(await exists(binary))) {
 				throw error;
 			}
 		});

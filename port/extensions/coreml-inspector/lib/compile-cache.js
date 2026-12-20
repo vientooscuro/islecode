@@ -8,6 +8,7 @@ const path = require('node:path');
 const { errorLine } = require('./exec');
 
 const STALE_MS = 60 * 60 * 1000;
+const exists = file => fs.promises.access(file).then(() => true, () => false);
 
 class CompileCache {
 	/**
@@ -32,7 +33,7 @@ class CompileCache {
 		const entry = path.join(this.dir, key);
 		const name = `${path.basename(model.root).replace(/\.(mlmodel|mlpackage)$/i, '')}.mlmodelc`;
 		const out = path.join(entry, name);
-		if (fs.existsSync(path.join(out, 'coremldata.bin'))) {
+		if (await exists(path.join(out, 'coremldata.bin'))) {
 			const now = new Date();
 			await fs.promises.utimes(entry, now, now).catch(() => {});
 			return out;
@@ -54,11 +55,11 @@ class CompileCache {
 				throw Object.assign(new Error('Cancelled.'), { code: 'cancelled' });
 			}
 			const compiled = path.join(scratch, path.basename(out));
-			if (result.code !== 0 || !fs.existsSync(path.join(compiled, 'coremldata.bin'))) {
+			if (result.code !== 0 || !(await exists(path.join(compiled, 'coremldata.bin')))) {
 				throw Object.assign(new Error(`coremlcompiler could not compile the model: ${errorLine(result)}`), { code: 'compile-failed' });
 			}
-			await fs.promises.rename(scratch, entry).catch(error => {
-				if (!fs.existsSync(path.join(out, 'coremldata.bin'))) {
+			await fs.promises.rename(scratch, entry).catch(async error => {
+				if (!(await exists(path.join(out, 'coremldata.bin')))) {
 					throw error;
 				}
 			});
