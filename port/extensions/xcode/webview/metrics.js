@@ -7,12 +7,12 @@
 	const metrics = {
 		cpu: { label: 'CPU', title: 'CPU Usage', unit: '%', key: 'cpuPercent', icon: 'M4 4H16V16H4ZM7 7H13V13H7ZM7 2V4M13 2V4M7 16V18M13 16V18M2 7H4M2 13H4M16 7H18M16 13H18' },
 		memory: { label: 'Memory', title: 'Memory Footprint', unit: 'B', key: 'footprintBytes', icon: 'M3 5H17Q18 5 18 6V14H2V6Q2 5 3 5ZM5 8V11M8 8V11M12 8V11M15 8V11M5 14V16M8 14V16M12 14V16M15 14V16' },
-		energy: { label: 'Energy', title: 'Relative Impact', unit: 'pts', key: 'relativeImpact', icon: 'M12 1L3 12H9L8 19L17 8H11Z' },
+		energy: { label: 'Energy', summaryLabel: 'Energy Impact', title: 'Relative Impact', unit: 'pts', key: 'relativeImpact', icon: 'M12 1L3 12H9L8 19L17 8H11Z' },
 		disk: { label: 'Disk', title: 'Disk Throughput', unit: 'B/s', pair: [['Read', 'diskReadBps'], ['Write', 'diskWriteBps']], icon: 'M2 12L4 5Q4 4 6 4H14Q16 4 16 5L18 12M4 11H16Q18 11 18 13V14Q18 16 16 16H4Q2 16 2 14V13Q2 11 4 11ZM14 13.5H15' },
 		network: { label: 'Network', title: 'Network Throughput', unit: 'B/s', pair: [['Received', 'networkInBps'], ['Sent', 'networkOutBps']], icon: 'M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10M2 10H18M10 2C5 6 5 14 10 18C15 14 15 6 10 2Z' },
 	};
 	const power = { title: 'Power', unit: 'mW', key: 'powerMilliwatts' };
-	const score = { title: 'Device Power Score', label: 'Score', unit: '', key: 'powerScore' };
+	const score = { title: 'Device Power Score', label: 'Score', summaryLabel: 'Power Score', unit: '', key: 'powerScore' };
 	const wakes = { title: 'Wakeups', unit: '/s', key: 'wakeupsPerSec' };
 	const overhead = { title: 'Wake Overhead', unit: 'pts' };
 	const channels = [metrics.energy, score, power, wakes, metrics.cpu];
@@ -92,8 +92,7 @@
 		label(container, 'Process Metrics');
 		const buttons = [];
 		for (const [key, spec] of Object.entries(metrics)) {
-			const name = summary && key === 'energy' ? 'Energy Impact' : spec.label;
-			const button = node('button', 'metric', icon(spec.icon), span('label', name));
+			const button = node('button', 'metric', icon(spec.icon), span('label', spec.label));
 			button.dataset.metric = key;
 			if (summary) {
 				button.append(svg('svg', { class: 'spark', viewBox: '0 0 100 100', preserveAspectRatio: 'none', 'aria-hidden': true }), span('value', ''));
@@ -373,7 +372,8 @@
 			const id = button.dataset.metric;
 			const spec = id === 'energy' ? energy : metrics[id];
 			const estimated = spec === metrics.energy && number(last?.relativeImpact);
-			const value = estimated ? '≈ ' + impactLevel(last.relativeImpact) : (spec === score ? 'Score ' : '') + format(valueOf(last, spec), spec.unit);
+			const value = estimated ? '≈ ' + impactLevel(last.relativeImpact) : format(valueOf(last, spec), spec.unit);
+			if (id === 'energy') button.querySelector('.label').textContent = spec.summaryLabel ?? spec.title;
 			const scale = niceMax(recent.map(s => valueOf(s, spec)));
 			button.querySelector('.spark').replaceChildren(trace(recent, spec, scale, 20, 'primary'));
 			button.querySelector('.value').textContent = value;

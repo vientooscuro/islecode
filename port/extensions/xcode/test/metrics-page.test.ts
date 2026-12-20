@@ -66,6 +66,31 @@ test.skipIf(!existsSync(chrome))('the compact view links all five metrics, keeps
 	expect(data.otherProcess).toBe('N/A');
 }, 25000);
 
+test.skipIf(!existsSync(chrome))('the compact energy row names the available counter as telemetry changes', () => {
+	const data = check(`
+		const row = app.querySelector('[data-metric="energy"]');
+		const reading = () => [row.querySelector('.label').textContent, row.querySelector('.value').textContent];
+		message({ type: 'sample', id: 1, value: { time: samples.at(-1).time + 1000, idleWakeupsPerSec: null, relativeImpact: null, wakeupsPerSec: 36 } });
+		results.wakes = reading();
+		row.click();
+		results.report = sent.at(-1);
+		message({ ...initial, sessions: [{ id: 1, pid: 42, name: 'Example', platform: 'iPhone' }], samples: [{time: 1000, powerMilliwatts: 25}] });
+		results.power = reading();
+		message({ type: 'sample', id: 1, value: { time: 2000, powerMilliwatts: 30, powerScore: 7.5 } });
+		results.score = reading();
+		message({ type: 'sample', id: 1, value: { time: 3000, powerScore: 8, relativeImpact: 0 } });
+		results.impact = reading();
+		message({ type: 'sample', id: 1, value: { time: 4000 } });
+		results.missing = reading();
+	`, true);
+	expect(data.wakes).toEqual(['Wakeups', '36/s']);
+	expect(data.report).toEqual({ type: 'metric', id: 1, metric: 'energy' });
+	expect(data.power).toEqual(['Power', '25 mW']);
+	expect(data.score).toEqual(['Power Score', '7.5']);
+	expect(data.impact).toEqual(['Energy Impact', '≈ Zero']);
+	expect(data.missing).toEqual(['Energy Impact', 'Unavailable']);
+}, 25000);
+
 test.skipIf(!existsSync(chrome))('reports use a core-aware CPU scale, host memory, power and wakeups, read/write and receive/send, gaps and actual sample times', () => {
 	const data = check(`
 		const report = (metric, samples) => message({ ...initial, metric, samples });
