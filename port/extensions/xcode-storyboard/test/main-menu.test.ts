@@ -165,6 +165,32 @@ warmUp();
 const work = scratch();
 afterAll(() => work.remove());
 
+test.skipIf(!hasIbtool)('a controller shortcut moved from a main menu survives compilation alongside the First Responder action', async () => {
+	const d = draft();
+	const root = d.scene();
+	const command = d.command(root, 'menuEdit');
+	const controller = inspect(d.doc(), command)!.connections.responder;
+	const doc = d.doc();
+	const { owner, spec } = connectionElement(doc, 'action', { source: command, controller, name: 'toggleFocus:', existing: true });
+	d.apply(addConnectionEdits(doc, owner, spec));
+	const imported = draft(d.doc().text.replace('title="Action"', 'title="Focus" input="l" modifierFlags="1179648" image="Focus"'));
+	const target = doc.initialViewController;
+	imported.edit(command, 'commandShortcut', 'move-' + target);
+	imported.edit(command, 'commandImage', 'remove');
+	const source = work.write('Shortcut.storyboard', imported.doc().text);
+	const written = join(work.dir, 'Key.storyboard');
+	const compiled = await capture('xcrun', ['ibtool', '--errors', '--warnings', '--notices', '--write', written, '--compile', source + 'c', source]);
+	expect(compiled.code, compiled.stderr + compiled.stdout).toBe(0);
+	expect(readReport(compiled.stdout).issues).toEqual([]);
+	const reopened = draft(readFileSync(written, 'utf8'));
+	expect(reopened.entry(command).connections[0]).toMatchObject({ selector: 'toggleFocus:', destination: controller });
+	const id = reopened.entry(target).children.find(item => item.tag === 'keyCommand').id;
+	expect(reopened.get(id, 'actionName')).toBe('toggleFocus:');
+	expect(reopened.get(id, 'input')).toBe('l');
+	expect(reopened.get(id, 'modifierShift')).toBe(true);
+	expect(reopened.get(id, 'modifierCommand')).toBe(true);
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool compiles main menu and screen entry points independently with nested system deletions', async () => {
 	const d = draft();
 	const root = d.scene();

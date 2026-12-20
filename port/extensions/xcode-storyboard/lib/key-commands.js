@@ -39,6 +39,20 @@ function commands(doc, owner) {
 	return items;
 }
 
+function shortcutTitle(input, hasModifier) {
+	const modifiers = [[21, 'Num '], [16, '⇪'], [18, '⌃'], [19, '⌥'], [17, '⇧'], [20, '⌘']];
+	const prefix = modifiers.map(([bit, symbol]) => hasModifier(bit) ? symbol : '').join('');
+	return prefix + (input === ' ' ? 'Space' : input.toUpperCase());
+}
+
+const singleKey = value => [...value.normalize('NFC')].length === 1 && !/[\u0000-\u001f\u007f-\u009f]/.test(value);
+const matches = (el, input, mask) => flagsOf(el) === mask && normalKey(attr(el, 'input') ?? '') === normalKey(input);
+
+function acceptsShortcut(doc, owner, input, mask) {
+	const items = commands(doc, owner);
+	return items && !items.some(el => matches(el, input, BigInt(mask)));
+}
+
 function newKeyCommand(doc, owner) {
 	const items = commands(doc, owner);
 	if (!items) return;
@@ -61,19 +75,19 @@ function editKeyCommand(doc, entry, field, value) {
 	if (field.attr === 'discoverabilityTitle' && !value.trim()) throw new Error('Enter a title for this key command.');
 	if (field.attr === 'actionName' && !/^[A-Za-z_]\w*:$/.test(value)) throw new Error('Enter a one-argument selector such as copy:.');
 	const changingKey = field.attr === 'input';
-	if (changingKey && ([...value.normalize('NFC')].length !== 1 || /[\u0000-\u001f\u007f-\u009f]/.test(value))) {
+	if (changingKey && !singleKey(value)) {
 		throw new Error('Enter a single key.');
 	}
 	if (!changingKey && !field.modifierBit) return xml.setAttr(doc.xml, entry.el, field.attr, value);
-	const input = normalKey(changingKey ? value : attr(entry.el, 'input') ?? '');
+	const input = changingKey ? value : attr(entry.el, 'input') ?? '';
 	const flags = flagsOf(entry.el);
 	const bit = field.modifierBit ? 1n << BigInt(field.modifierBit) : 0n;
 	const next = value === 'YES' ? flags | bit : flags & ~bit;
-	if (items.some(item => item !== entry.el && flagsOf(item) === next && normalKey(attr(item, 'input') ?? '') === input)) {
+	if (items.some(item => item !== entry.el && matches(item, input, next))) {
 		throw new Error('This controller already has a command for that shortcut.');
 	}
 	if (changingKey) return xml.setAttr(doc.xml, entry.el, 'input', value);
 	return next === 0n ? xml.removeAttr(doc.xml, entry.el, 'modifierFlags') : xml.setAttr(doc.xml, entry.el, 'modifierFlags', String(next));
 }
 
-module.exports = { readModifier, newKeyCommand, editKeyCommand, isKeyCommand };
+module.exports = { shortcutTitle, singleKey, acceptsShortcut, readModifier, newKeyCommand, editKeyCommand, isKeyCommand };

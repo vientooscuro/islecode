@@ -26,6 +26,7 @@ const { SIZE_MODE, appContext, keyboardField, stretching } = require('./view-met
 const { layoutFields } = require('./layout-guides');
 const { GESTURE_KINDS } = require('./library');
 const { gestureKinds, gestureSections, GESTURE_KEYS } = require('./gestures');
+const { commandRepairs } = require('./command-repair');
 const { alternates, isAlternate } = require('./command-alternates');
 
 const { attr, child, childrenNamed } = xml;
@@ -274,8 +275,10 @@ function fieldsOf(tag, doc, entry, selectedBar) {
 	}
 	if (tag === 'commandAlternate' && !isAlternate(doc, entry)) return { identity: [], sections: [] };
 	if (tag === 'command') {
-		const items = alternates(doc, entry) ?? [];
-		for (const [index, source] of items.slice(0, MAX_REPEATED).entries()) {
+		const items = alternates(doc, entry);
+		const repairs = items && commandRepairs(doc, entry);
+		if (repairs?.length) sections.push({ section: 'Compatibility', fields: repairs });
+		for (const [index, source] of (items ?? []).slice(0, MAX_REPEATED).entries()) {
 			if (attr(source, 'id') !== undefined) continue;
 			const prefix = 'alternate' + index;
 			const fields = classOf('commandAlternate').sections.flatMap(section => section.fields.map(field => ({

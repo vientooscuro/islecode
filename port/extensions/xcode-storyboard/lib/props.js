@@ -20,6 +20,7 @@ const { addViewSlot } = require('./view-slots');
 const { checkExternalKey } = require('./xib');
 const { readWebMask, editWebMask } = require('./webkit');
 const { readModifier, editKeyCommand } = require('./key-commands');
+const { repairCommand } = require('./command-repair');
 const { readAlternateModifier, editAlternateModifier } = require('./command-alternates');
 const { readSplit, editSplit } = require('./split-controller');
 const { idFactory } = require('./scenes');
@@ -243,6 +244,7 @@ function readStrategy(node) {
 function readField(doc, entry, field) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return field.layoutMode;
+	if (field.repair) return 'keep';
 	if (field.pasteTarget || field.menu) return field.def;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
@@ -632,6 +634,7 @@ function editControlString(doc, holder, field, value) {
 function editsFor(doc, entry, field, coerced) {
 	const el = field.layoutField ? field.source : entry.el;
 	if (field.layoutMode) return editLayout(doc, entry, coerced);
+	if (field.repair) return repairCommand(doc, entry, field, coerced);
 	if (field.menu) return editMenu(doc, entry, field, coerced === 'YES');
 	if (field.pasteTarget) return require('./connection-fields').editPasteTarget(doc, entry, field, coerced);
 	if (field.mapField) return editMap(doc, entry, field, coerced, addChild);

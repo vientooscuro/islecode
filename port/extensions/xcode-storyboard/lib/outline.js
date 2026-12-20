@@ -6,7 +6,7 @@ const { attr, child } = require('./xml');
 const { labelOf: classLabel, uikitName } = require('./schema');
 const { frameOf, segues } = require('./model');
 const { effectiveEntry, effectiveConstraint } = require('./variations');
-const { readModifier } = require('./key-commands');
+const { readModifier, shortcutTitle } = require('./key-commands');
 const { drawOf } = require('./draw');
 const { simulatedBars } = require('./simulated-bars');
 const { simulatedSize, simulatedSizeMode } = require('./simulated-size');
@@ -60,10 +60,8 @@ function nameOf(entry) {
 	const base = classLabel(entry.tag);
 	if (entry.tag === 'keyCommand') {
 		const title = attr(el, 'discoverabilityTitle') || attr(el, 'actionName') || base;
-		const modifiers = [[21, 'Num '], [16, '⇪'], [18, '⌃'], [19, '⌥'], [17, '⇧'], [20, '⌘']];
-		const prefix = modifiers.map(([bit, symbol]) => readModifier(el, bit) ? symbol : '').join('');
 		const input = attr(el, 'input');
-		return input ? `${title} · ${prefix}${input === ' ' ? 'Space' : input.toUpperCase()}` : title;
+		return input ? `${title} · ${shortcutTitle(input, bit => readModifier(el, bit))}` : title;
 	}
 	const representative = entry.tag === 'barButtonItemGroup' && entry.children.find(child => attr(child.el, 'key') === 'representativeItem');
 	const text = contentText(representative ? representative.el : el, entry.source);

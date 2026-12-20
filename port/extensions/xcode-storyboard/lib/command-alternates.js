@@ -55,6 +55,14 @@ function flagsOf(item) {
 	return { mask, node };
 }
 
+function shortcutFlags(el) {
+	const flags = flagsOf(el);
+	if (!flags) return;
+	const node = flags.node;
+	if (node && (node.kids.length || node.attrs.some(a => a.n !== 'key' && !FLAGS.some(([key]) => a.n === key)))) return;
+	return flags;
+}
+
 function readAlternateModifier(item, bit) {
 	const flags = flagsOf(item);
 	return flags && Boolean(flags.mask & (1 << bit));
@@ -104,4 +112,4 @@ function editAlternateModifier(doc, owner, item, bit, value) {
 	return value === 'YES' ? xml.setAttr(doc.xml, flags.node, key, value) : xml.removeAttr(doc.xml, flags.node, key);
 }
 
-module.exports = { MODIFIERS, alternates, isAlternate, newAlternate, readAlternateModifier, editAlternateModifier };
+module.exports = { MODIFIERS, alternates, isAlternate, newAlternate, shortcutFlags, readAlternateModifier, editAlternateModifier };

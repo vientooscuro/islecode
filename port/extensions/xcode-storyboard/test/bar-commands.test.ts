@@ -70,6 +70,41 @@ test('a menu command accepts a single eventless action and retains it when editi
 	expect(() => connectionElement(doc, 'action', { ...action, event: 'touchUpInside' })).toThrow();
 });
 
+test('a menu command can move a broken shortcut to its controller and clear an image without losing the action', () => {
+	const action = '<connections><action selector="share:" destination="owner" id="Act-ab-sdf"/></connections>';
+	const flags = '<keyModifierFlags key="modifierFlags" command="YES" option="YES"/>';
+	const icon = '<imageReference key="image" catalog="system" image="square.and.arrow.up"/>';
+	const original = menu(' future="keep" input="k"', flags + icon + action);
+	const choice = fields(original).find(item => item.id === 'commandShortcut');
+	expect(choice).toMatchObject({ value: 'keep', labels: { keep: '⌥⌘K', 'move-owner': 'Move to View Controller' } });
+	const moved = edit(original, 'commandShortcut', 'move-owner');
+	expect(moved).toContain(icon + action);
+	expect(moved).toContain('future="keep"');
+	const key = openDocument(moved).objects.get('owner')!.children.find(item => item.tag === 'keyCommand');
+	expect(value(moved, 'input', key.id)).toBe('k');
+	expect(value(moved, 'modifierOption', key.id)).toBe(true);
+	expect(value(moved, 'modifierCommand', key.id)).toBe(true);
+	expect(value(moved, 'actionName', key.id)).toBe('share:');
+	expect(value(moved, 'discoverabilityTitle', key.id)).toBe('Copy');
+	const cleared = edit(moved, 'commandImage', 'remove');
+	expect(cleared).not.toContain(icon);
+	expect(cleared).toContain(action);
+	expect(edit(edit(original, 'commandShortcut', 'remove'), 'commandImage', 'remove')).toBe(menu(' future="keep"', action));
+	expect(edit(menu(' image="Photo"'), 'commandImage', 'remove')).toBe(menu());
+	const existing = '<keyCommands><keyCommand input="K" modifierFlags="1572864" id="dup"/></keyCommands>';
+	const collision = original.replace('</viewController>', existing + '</viewController>');
+	for (const source of [collision, original.replace('share:', 'share:forEvent:'), original.replace('input="k"', 'input="ab"')]) {
+		expect(() => edit(source, 'commandShortcut', 'move-owner')).toThrow();
+	}
+	for (const source of [original.replace('command="YES"', 'command="YES" future="YES"'),
+		original.replace(flags, flags + flags), original.replace('input="k"', 'input="k" modifierFlags="123"'),
+		original.replace(flags, flags + '<reference key="input" ref="a"/>')]) {
+		expect(() => edit(source, 'commandShortcut', 'remove')).toThrow();
+	}
+	expect(() => edit(original.replace('catalog="system"', 'id="x"'), 'commandImage', 'remove')).toThrow();
+	expect(() => edit(original, 'commandShortcut', '')).toThrow();
+});
+
 function addAlternate(source: string) {
 	const { id, edits } = addObject(openDocument(source), 'cmd', 'commandAlternate');
 	return { id, text: applyEdits(source, edits) };
