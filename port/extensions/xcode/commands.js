@@ -27,11 +27,21 @@ async function delegate(key, { trusted = true } = {}) {
 const run = () => delegate('run');
 const build = () => delegate('build');
 const clean = () => delegate('clean');
-const stop = () => delegate('stop', { trusted: false });
+// Stop also ends the runs and builds of this extension: the process trees it started.
+const stop = env => {
+	for (const controller of env.running) {
+		controller.abort();
+	}
+	return delegate('stop', { trusted: false });
+};
 const chooseScheme = () => delegate('chooseScheme');
 const chooseDestination = () => delegate('chooseDestination');
 
+// Xcode Tests when its controller is on; SweetPad's own test command otherwise.
 async function test(env) {
+	if (env.tests) {
+		return (await ui.requireTrust()) ? env.tests.runAll() : undefined;
+	}
 	return delegate('test');
 }
 

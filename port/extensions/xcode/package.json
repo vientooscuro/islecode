@@ -289,6 +289,16 @@
 					],
 					"default": "vscode",
 					"description": "Key bindings of the Xcode commands."
+				},
+				"rscode.xcode.tests": {
+					"type": "boolean",
+					"default": true,
+					"description": "Show the Xcode Tests controller: tests found by xcodebuild, with failures and coverage read from the result bundle. SweetPad registers its own test controller, which this setting does not turn off."
+				},
+				"rscode.xcode.testPlan": {
+					"type": "string",
+					"default": "",
+					"description": "Test plan for Xcode Tests. Empty uses the scheme's default plan, or asks once when the scheme has several."
 				}
 			}
 		}

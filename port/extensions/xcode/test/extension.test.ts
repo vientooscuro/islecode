@@ -1,49 +1,18 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 
-const registered = new Map<string, (...args: any[]) => any>();
-const contextKeys = new Map<string, unknown>();
-const messages: string[] = [];
-let trusted = true;
-let found: { fsPath: string }[] = [];
-let sweetpad: any;
-let executed: string[] = [];
-let debugProviders: any[] = [];
+import { state, reset, vscode } from './vscode-mock';
 
-mock.module('vscode', () => ({
-	commands: {
-		registerCommand: (id: string, handler: any) => (registered.set(id, handler), { dispose() {} }),
-		executeCommand: async (id: string, ...args: any[]) => {
-			executed.push(id);
-			if (id === 'setContext') contextKeys.set(args[0], args[1]);
-		},
-		getCommands: async () => ['sweetpad.build.launch'],
-	},
-	workspace: {
-		get isTrusted() { return trusted; },
-		workspaceFolders: [{ uri: { fsPath: '/w' } }],
-		findFiles: async () => found,
-		onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
-		getConfiguration: () => ({ get: () => undefined }),
-	},
-	window: {
-		showWarningMessage: async (text: string) => (messages.push(text), undefined),
-		showErrorMessage: async (text: string) => (messages.push(text), undefined),
-		createOutputChannel: () => ({ appendLine() {}, show() {} }),
-	},
-	extensions: { getExtension: (id: string) => (id === 'sweetpad.sweetpad' ? sweetpad : undefined) },
-	debug: { registerDebugConfigurationProvider: (type: string, provider: any, kind: number) => (debugProviders.push({ type, provider, kind }), { dispose() {} }) },
-	DebugConfigurationProviderTriggerKind: { Initial: 1, Dynamic: 2 },
-	ProgressLocation: { Notification: 15 },
-}));
+mock.module('vscode', () => vscode);
+const { registered, contextKeys, messages, debugProviders } = state;
+const executed = state.executed;
 
 const platform = process.platform;
 const setPlatform = (value: string) => Object.defineProperty(process, 'platform', { value });
 const context = () => ({ subscriptions: [] as any[], workspaceState: { get: () => undefined, update: async () => {} } });
 
 beforeEach(() => {
-	registered.clear(); contextKeys.clear(); messages.length = 0; executed = []; debugProviders = [];
-	trusted = true; sweetpad = undefined;
-	found = [{ fsPath: '/w/App.xcodeproj/project.pbxproj' }];
+	reset();
+	state.found = [{ fsPath: '/w/App.xcodeproj/project.pbxproj' }];
 });
 afterEach(() => setPlatform(platform));
 
@@ -58,7 +27,7 @@ test('inert off macOS: key false, nothing registered, no search', async () => {
 
 test('inert without an Xcode project', async () => {
 	setPlatform('darwin');
-	found = [{ fsPath: '/w/Pods/Pods.xcodeproj/project.pbxproj' }];
+	state.found = [{ fsPath: '/w/Pods/Pods.xcodeproj/project.pbxproj' }];
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
@@ -78,8 +47,8 @@ test('active with a project: key true, commands and a dynamic debug provider', a
 
 test('untrusted workspace: a build command runs nothing and asks for trust', async () => {
 	setPlatform('darwin');
-	trusted = false;
-	sweetpad = { isActive: true };
+	state.trusted = false;
+	state.sweetpad = { isActive: true };
 	const { activate } = require('../extension');
 	await activate(context());
 	await registered.get('rscode.xcode.run')!();
@@ -89,7 +58,7 @@ test('untrusted workspace: a build command runs nothing and asks for trust', asy
 
 test('untrusted workspace: debug configuration resolves to nothing without spawning', async () => {
 	setPlatform('darwin');
-	trusted = false;
+	state.trusted = false;
 	const { activate } = require('../extension');
 	await activate(context());
 	const resolved = await debugProviders[0].provider.resolveDebugConfiguration(undefined, { type: 'rscode-xcode', request: 'launch', name: 'x' });
@@ -107,7 +76,7 @@ test('SweetPad disabled: a clear message instead of a silent failure', async () 
 
 test('SweetPad enabled: Run delegates', async () => {
 	setPlatform('darwin');
-	sweetpad = { isActive: true };
+	state.sweetpad = { isActive: true };
 	const { activate } = require('../extension');
 	await activate(context());
 	await registered.get('rscode.xcode.run')!();

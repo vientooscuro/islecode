@@ -1,0 +1,171 @@
+'use strict';
+const { selectionArgs } = require('./xcodebuild');
+
+function withPlan(args, testPlan, derivedDataPath) {
+	return [...args, ...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []), ...(testPlan ? ['-testPlan', testPlan] : [])];
+}
+
+// `xcodebuild test-without-building -enumerate-tests`: writes JSON to a file, exits 0 even when it found nothing.
+function enumerateArgs({ output, testPlan, derivedDataPath, ...selection }) {
+	return [...withPlan(selectionArgs(selection), testPlan, derivedDataPath), 'test-without-building', '-enumerate-tests', '-test-enumeration-style', 'hierarchical', '-test-enumeration-format', 'json', '-test-enumeration-output-path', output];
+}
+
+function parseEnumeration(text) {
+	let json;
+	try {
+		json = JSON.parse(text);
+	} catch {
+		throw new Error('xcodebuild test enumeration did not write JSON');
+	}
+	const targets = new Map();
+	for (const plan of json.values ?? []) {
+		for (const target of plan.children ?? []) {
+			const classes = (target.children ?? []).map(group => ({
+				name: group.name,
+				tests: (group.children ?? []).map(test => ({ name: test.name, disabled: test.disabled === true })),
+			}));
+			targets.set(target.name, { name: target.name, classes });
+		}
+	}
+	return { errors: json.errors ?? [], targets: [...targets.values()] };
+}
+
+// The tree in pre-order. Ids are what `-only-testing:` takes and what the result bundle reports, with the
+// parentheses of a function name (Swift Testing needs them).
+function flatten(enumeration) {
+	const items = [];
+	for (const target of enumeration.targets) {
+		items.push({ id: target.name, label: target.name, kind: 'target', parent: undefined, disabled: false });
+		for (const group of target.classes) {
+			const groupId = `${target.name}/${group.name}`;
+			items.push({ id: groupId, label: group.name, kind: 'class', parent: target.name, disabled: false });
+			for (const test of group.tests) {
+				items.push({ id: `${groupId}/${test.name}`, label: test.name, kind: 'test', parent: groupId, disabled: test.disabled });
+			}
+		}
+	}
+	return items;
+}
+
+function onlyTestingArgs(ids) {
+	const covered = id => ids.some(other => other !== id && id.startsWith(`${other}/`));
+	return ids.filter(id => !covered(id)).map(id => `-only-testing:${id}`);
+}
+
+function testArgs({ resultBundlePath, testPlan, coverage, only = [], derivedDataPath, ...selection }) {
+	return [
+		...selectionArgs(selection),
+		...(derivedDataPath ? ['-derivedDataPath', derivedDataPath] : []),
+		'-resultBundlePath',
+		resultBundlePath,
+		...(testPlan ? ['-testPlan', testPlan] : []),
+		...(coverage ? ['-enableCodeCoverage', 'YES'] : []),
+		...onlyTestingArgs(only),
+		'test',
+	];
+}
+
+const showTestPlansArgs = ({ container, scheme }) => [...require('./xcodebuild').containerArgs(container), '-scheme', scheme, '-showTestPlans', '-json'];
+
+// A scheme with no plan makes xcodebuild print an error: no plans then, not a failure.
+function parseTestPlans(text) {
+	try {
+		return (JSON.parse(text).testPlans ?? []).map(plan => plan.name);
+	} catch {
+		return [];
+	}
+}
+
+const resultArgs = path => ['xcresulttool', 'get', 'test-results', 'tests', '--path', path, '--compact'];
+
+function normalizeResult(word) {
+	switch (word) {
+		case 'Passed':
+		case 'Expected Failure':
+			return 'passed';
+		case 'Failed':
+			return 'failed';
+		case 'Skipped':
+			return 'skipped';
+		default:
+			return 'errored';
+	}
+}
+
+function failures(node, found = []) {
+	for (const child of node.children ?? []) {
+		if (child.nodeType === 'Failure Message') {
+			found.push({ text: child.name, file: child.sourceLocation?.filePath, line: child.sourceLocation?.lineNumber });
+		} else if (child.nodeType !== 'Arguments') {
+			failures(child, found);
+		}
+	}
+	return found;
+}
+
+// `xcresulttool get test-results tests`: one entry per test case, with its failures and, for a parameterized test, its arguments.
+function parseResults(text) {
+	let json;
+	try {
+		json = JSON.parse(text);
+	} catch {
+		throw new Error('xcresulttool did not print JSON');
+	}
+	const results = [];
+	const visit = (node, bundle) => {
+		if (node.nodeType === 'Unit test bundle' || node.nodeType === 'UI test bundle') {
+			bundle = node.name;
+		}
+		if (node.nodeType === 'Test Case') {
+			results.push({
+				id: `${bundle}/${node.nodeIdentifier}`,
+				result: normalizeResult(node.result),
+				duration: node.durationInSeconds,
+				messages: failures(node),
+				arguments: (node.children ?? []).filter(child => child.nodeType === 'Arguments').map(child => ({ name: child.name, result: normalizeResult(child.result), duration: child.durationInSeconds })),
+			});
+			return;
+		}
+		for (const child of node.children ?? []) {
+			visit(child, bundle);
+		}
+	};
+	for (const node of json.testNodes ?? []) {
+		visit(node, undefined);
+	}
+	return results;
+}
+
+// XCTAssertEqual's message: ("actual") is not equal to ("expected"), as a diff the editor can show.
+function splitEqualFailure(text) {
+	const match = /^XCTAssertEqual failed: \((.*)\) is not equal to \((.*)\)(?: - .*)?$/s.exec(text);
+	if (!match) {
+		return undefined;
+	}
+	const unquote = value => (/^".*"$/s.test(value) ? value.slice(1, -1) : value);
+	return { actual: unquote(match[1]), expected: unquote(match[2]) };
+}
+
+// Where each id is declared, by a text search: the enumeration carries no locations. `sources` are { path, text }.
+function locate(sources, ids) {
+	const found = {};
+	const lineOf = (text, index) => text.slice(0, index).split('\n').length;
+	const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	for (const id of ids) {
+		const [, group, test] = /^[^/]+\/([^/]+)(?:\/(.+))?$/.exec(id) ?? [];
+		if (!group) {
+			continue;
+		}
+		const pattern = test ? new RegExp(`\\bfunc\\s+${escape(test.replace(/\(.*$/, ''))}\\s*[(<]`) : new RegExp(`\\b(?:class|struct|actor|enum|extension)\\s+${escape(group)}\\b`);
+		for (const source of sources) {
+			const match = pattern.exec(source.text);
+			if (match && (!test || source.text.includes(group))) {
+				found[id] = { path: source.path, line: lineOf(source.text, match.index) };
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+module.exports = { showTestPlansArgs, parseTestPlans, enumerateArgs, parseEnumeration, flatten, onlyTestingArgs, testArgs, resultArgs, normalizeResult, parseResults, splitEqualFailure, locate };

@@ -8,6 +8,7 @@ const simctl = require('./lib/simctl');
 const selection = require('./lib/selection');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
+// Replaced by tests with scripts that print recorded output.
 const tool = name => TOOLS[name] ?? name;
 
 /** Nothing runs in a workspace the user has not trusted: building executes project scripts. */
@@ -105,4 +106,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { requireTrust, runner, withProgress, resolveSelection, derivedDataPath, tool };
+module.exports = { TOOLS, requireTrust, runner, withProgress, resolveSelection, derivedDataPath, tool };
