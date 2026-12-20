@@ -2,21 +2,12 @@
 //! asks for.
 
 use crate::git_log;
+pub use crate::git_log::actions::{PushTags, PushTarget as Target};
 
 use super::{CommitSummary, GitCommand, GitError, Kind, RepoPath, Repository, refused};
 
 /// The commits the dialog lists; a push still sends all of them.
 const LISTED: usize = 500;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Target {
-    pub remote: String,
-    pub branch: String,
-    /// The remote branch as last fetched, `None` when the push creates it. Force With Lease replaces this commit only.
-    pub known: Option<String>,
-    /// The remote's main branch: its commits are never replaced.
-    pub protected: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutgoingCommit {
@@ -40,15 +31,6 @@ pub struct Outgoing {
     pub missing: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PushTags {
-    #[default]
-    None,
-    /// The annotated tags of the sent commits.
-    Following,
-    All,
-}
-
 #[derive(Clone, Debug)]
 pub struct PushRequest {
     pub branch: String,
@@ -63,35 +45,43 @@ impl Repository {
     /// What a push of the current branch sends to `target`, else to where git itself would push it, else to a branch
     /// of the same name on the first remote.
     pub fn outgoing(&self, target: Option<(String, String)>) -> Result<Outgoing, GitError> {
-        let branch = self.text(&GitCommand::query(["symbolic-ref", "--quiet", "--short", "HEAD"])).map_err(|_| refused("HEAD is detached. Check out a branch to push it."))?;
-        let reference = format!("refs/heads/{branch}");
-        let head = self.resolve(&reference).ok_or_else(|| refused("The branch has no commits yet."))?;
-        let configured = self.text(&GitCommand::query(["for-each-ref", "--format=%(push:remotename)%09%(push:remoteref)%09%(upstream)", &reference]))?;
+        let repository = git_log::Repository::open(self.git.clone())?;
+        let refs = git_log::Refs::load(&repository)?;
+        let branch = refs.branch.as_deref().and_then(|name| name.strip_prefix("refs/heads/")).ok_or_else(|| refused("HEAD is detached. Check out a branch to push it."))?.to_owned();
+        let head = refs.head.ok_or_else(|| refused("The branch has no commits yet."))?.to_string();
+        let configured = self.text(&GitCommand::query(["for-each-ref", "--format=%(push:remotename)%09%(push:remoteref)%09%(upstream)%09%(upstream:remotename)%09%(upstream:remoteref)", &format!("refs/heads/{branch}")]))?;
         let mut configured = configured.lines().next().unwrap_or_default().split('\t');
         let (push_remote, push_branch, upstream) = (configured.next().unwrap_or_default(), configured.next().unwrap_or_default(), configured.next().unwrap_or_default());
-        let remotes: Vec<String> = self.text(&GitCommand::query(["remote"]))?.lines().map(str::to_owned).collect();
+        let upstream_remote = configured.next().unwrap_or_default();
+        let upstream_branch = configured.next().unwrap_or_default();
+        let remotes = &refs.remotes;
         let target = target.or_else(|| {
-            // Empty when `push.default` refuses, as for a branch that tracks another name.
-            let remote = if push_remote.is_empty() { remotes.iter().find(|remote| *remote == "origin").or(remotes.first())?.clone() } else { push_remote.to_owned() };
-            let name = push_branch.strip_prefix("refs/heads/").unwrap_or(&branch);
+            let remote = match push_remote {
+                "" if remotes.iter().any(|name| name == upstream_remote) => upstream_remote.to_owned(),
+                "" => remotes.iter().find(|name| *name == "origin").or(remotes.first())?.clone(),
+                _ => push_remote.to_owned(),
+            };
+            // A different upstream name is a destination only when configured. The default "simple" refuses it.
+            let destination = if push_branch.is_empty() && remote == upstream_remote && self.config(&["push.default"]).is_some_and(|mode| mode.eq_ignore_ascii_case("upstream")) {
+                upstream_branch
+            } else {
+                push_branch
+            };
+            let name = destination.strip_prefix("refs/heads/").unwrap_or(&branch);
             Some((remote, name.to_owned()))
         });
-        let protected = git_log::Repository::open(self.git.clone()).and_then(|repository| git_log::Refs::load(&repository))?.protected;
-        let target = target.map(|(remote, name)| {
-            let tracked = format!("refs/remotes/{remote}/{name}");
-            Target { known: self.resolve(&tracked), protected: protected.contains(&tracked) || matches!(name.as_str(), "main" | "master"), remote, branch: name }
-        });
+        let target = target.map(|(remote, name)| repository.push_target(&refs, remote, name)).transpose()?;
         let (commits, more, missing) = match &target {
             Some(target) => {
                 let mut commits = self.commits_to_send(&head, target)?;
                 let more = commits.len() > LISTED;
                 commits.truncate(LISTED);
-                let missing = target.known.as_ref().and_then(|known| self.text(&GitCommand::query(["rev-list", "--count", known, "--not", &head])).ok()?.parse().ok()).unwrap_or(0);
+                let missing = target.known.and_then(|known| self.text(&GitCommand::query(["rev-list", "--count", &known.to_string(), "--not", &head])).ok()?.parse().ok()).unwrap_or(0);
                 (commits, more, missing)
             }
             None => (Vec::new(), false, 0),
         };
-        Ok(Outgoing { has_upstream: !upstream.is_empty(), branch, head, remotes, target, commits, more, missing })
+        Ok(Outgoing { has_upstream: !upstream.is_empty(), branch, head, remotes: refs.remotes, target, commits, more, missing })
     }
 
     fn resolve(&self, reference: &str) -> Option<String> {
@@ -101,46 +91,27 @@ impl Repository {
     fn commits_to_send(&self, head: &str, target: &Target) -> Result<Vec<OutgoingCommit>, GitError> {
         let count = format!("--max-count={}", LISTED + 1);
         let mut command = GitCommand::query(["log", "-z", "--no-renames", "--diff-merges=first-parent", "--name-status", super::LOG_FORMAT, &count, head, "--not"]);
-        command.args.push(match &target.known {
-            Some(known) => known.clone(),
+        command.args.push(match target.known {
+            Some(known) => known.to_string(),
             None => format!("--remotes={}", target.remote),
         });
         self.run(&command).map(|output| super::parse_log(&output).into_iter().map(|(summary, files)| OutgoingCommit { summary, files }).collect())
     }
 
-    /// Sends the branch. The only place that pushes.
+    /// Sends the branch while it is still the one the dialog showed.
     pub fn push(&self, request: &PushRequest) -> Result<(), GitError> {
         let source = format!("refs/heads/{}", request.branch);
-        if self.resolve(&source).as_ref() != Some(&request.head) {
+        if self.text(&GitCommand::query(["symbolic-ref", "--quiet", "HEAD"])).ok().as_ref() != Some(&source) || self.resolve(&source).as_ref() != Some(&request.head) {
             return Err(refused("The branch has moved since its commits were shown. Check them and push again."));
         }
-        if request.force_with_lease && request.target.protected {
-            return Err(refused(format!("{}/{} is a protected branch: its commits cannot be replaced.", request.target.remote, request.target.branch)));
-        }
-        let destination = format!("refs/heads/{}", request.target.branch);
-        let mut command = GitCommand::new(["push"]);
-        if request.force_with_lease {
-            command.args.push(format!("--force-with-lease={destination}:{}", request.target.known.as_deref().unwrap_or_default()));
-        }
-        match request.tags {
-            PushTags::None => command.args.push("--no-follow-tags".to_owned()),
-            PushTags::Following => command.args.push("--follow-tags".to_owned()),
-            PushTags::All => command.args.push("--tags".to_owned()),
-        }
-        command.args.extend(request.set_upstream.then(|| "--set-upstream".to_owned()));
-        command.args.extend(["--".to_owned(), request.target.remote.clone(), format!("{source}:{destination}")]);
-        match self.run(&command) {
-            // git moves the tracking branch once the remote has the commits: a hook's background program that holds
-            // git's output open is no failure.
-            Err(_) if request.target.known.as_ref() != Some(&request.head) && self.resolve(&format!("refs/remotes/{}/{}", request.target.remote, request.target.branch)).as_ref() == Some(&request.head) => Ok(()),
-            result => result.map(drop),
-        }
+        let head = git_log::Oid::parse(&request.head).ok_or_else(|| refused("The branch has no commit to send."))?;
+        git_log::Repository::open(self.git.clone())?.send_push(&request.target, head, request.set_upstream.then_some(request.branch.as_str()), request.force_with_lease, request.tags)
     }
 }
 
 impl GitError {
     /// The remote has commits the branch lacks.
     pub fn is_push_rejection(&self) -> bool {
-        self.message.contains("[rejected]")
+        self.message.lines().any(|line| line.contains("[rejected]") && (line.contains("(non-fast-forward)") || line.contains("(fetch first)")))
     }
 }

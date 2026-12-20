@@ -546,6 +546,34 @@ fn a_push_shows_its_target_and_forces_only_with_a_lease() {
 }
 
 #[test]
+fn a_push_from_the_log_omits_tags_even_when_git_would_follow_them() {
+    let (test, ids) = line("push tags");
+    let bare = test.add_remote();
+    test.git(&["config", "push.followTags", "true"]);
+    test.git(&["tag", "-a", "v1", "-m", "release"]);
+    let repository = test.open();
+    let plan = repository.push_plan("refs/heads/main", None).unwrap();
+    repository.push(&plan, false).unwrap();
+    assert_eq!(test.git(&["--git-dir", &bare.to_string_lossy(), "rev-parse", "main"]), ids[3].to_string());
+    assert!(test.git(&["--git-dir", &bare.to_string_lossy(), "tag"]).is_empty());
+}
+
+#[test]
+fn a_push_from_the_log_rechecks_the_remote_before_forcing() {
+    let (test, ids) = line("push default");
+    let bare = test.add_remote();
+    test.git(&["checkout", "-q", "-b", "release/v1"]);
+    test.git(&["push", "-q", "-u", "origin", "release/v1"]);
+    test.git(&["reset", "-q", "--hard", &ids[2].to_string()]);
+    let repository = test.open();
+    let plan = repository.push_plan("refs/heads/release/v1", None).unwrap();
+    assert!(plan.diverged && !plan.protected);
+    test.git(&["remote", "set-head", "origin", "release/v1"]);
+    assert!(repository.push(&plan, true).is_err());
+    assert_eq!(test.git(&["--git-dir", &bare.to_string_lossy(), "rev-parse", "release/v1"]), ids[3].to_string());
+}
+
+#[test]
 fn a_branch_is_brought_up_to_its_upstream() {
     let (test, ids) = line("update");
     test.add_remote();

@@ -846,7 +846,8 @@ fn a_new_branch_goes_to_its_own_name_with_its_tags() {
     repo.git(&["tag", "-a", "v1", "-m", "v1"]);
     repo.git(&["tag", "light"]);
     let outgoing = repo.repository.outgoing(None).unwrap();
-    assert_eq!(outgoing.target, Some(Target { remote: "origin".to_owned(), branch: "feature/x".to_owned(), known: None, protected: false }));
+    let target = outgoing.target.as_ref().unwrap();
+    assert_eq!((target.remote.as_str(), target.branch.as_str(), target.known, target.protected), ("origin", "feature/x", None, false));
     assert_eq!(outgoing.commits.len(), 1);
     repo.repository.push(&PushRequest { tags: PushTags::Following, set_upstream: true, ..push_request(&outgoing) }).unwrap();
     assert_eq!((remote_log(&repo, "feature/x"), remote_log(&repo, "main")), ("second\nfirst".to_owned(), "first".to_owned()));
@@ -855,6 +856,84 @@ fn a_new_branch_goes_to_its_own_name_with_its_tags() {
     assert_eq!(repo.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feature/x");
     repo.repository.push(&PushRequest { tags: PushTags::All, ..push_request(&repo.repository.outgoing(None).unwrap()) }).unwrap();
     assert_eq!(repo.git(&["--git-dir", remote.to_str().unwrap(), "tag"]), "light\nv1");
+}
+
+#[test]
+fn a_push_uses_the_upstream_name_when_configured() {
+    let repo = with_remote("push-upstream");
+    repo.git(&["checkout", "-q", "-b", "topic"]);
+    repo.git(&["push", "-q", "-u", "origin", "topic:published"]);
+    repo.git(&["config", "push.default", "upstream"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let request = push_request(&repo.repository.outgoing(None).unwrap());
+    assert_eq!(request.target.branch, "published");
+    repo.repository.push(&request).unwrap();
+    assert_eq!(remote_log(&repo, "published"), "second\nfirst");
+}
+
+#[test]
+fn a_push_distinguishes_the_current_branch_from_a_tag_of_the_same_name() {
+    let repo = with_remote("push-ambiguous");
+    repo.git(&["tag", "main"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let request = push_request(&repo.repository.outgoing(None).unwrap());
+    assert_eq!(request.branch, "main");
+    repo.repository.push(&request).unwrap();
+    assert_eq!(remote_log(&repo, "main"), "second\nfirst");
+}
+
+#[test]
+fn a_push_with_a_conflicting_tag_leaves_the_remote_branch_in_place() {
+    let repo = with_remote("push-conflicting-tag");
+    repo.git(&["tag", "v1"]);
+    repo.git(&["push", "-q", "origin", "v1"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    repo.git(&["tag", "-f", "v1"]);
+    let request = PushRequest { tags: PushTags::All, ..push_request(&repo.repository.outgoing(None).unwrap()) };
+    let error = repo.repository.push(&request).unwrap_err();
+    assert!(!error.is_push_rejection(), "a rejected tag must not suggest forcing the branch");
+    assert_eq!(remote_log(&repo, "main"), "first");
+    assert_eq!(remote_log(&repo, "v1"), "first");
+}
+
+#[test]
+fn a_push_refuses_a_new_destination_behind_the_same_remote_name() {
+    let repo = with_remote("push-destination");
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let request = push_request(&repo.repository.outgoing(None).unwrap());
+    let other = repo.folder.join("elsewhere.git");
+    let path = other.to_str().unwrap();
+    repo.git(&["init", "-q", "--bare", "-b", "main", path]);
+    repo.git(&["remote", "set-url", "--push", "origin", path]);
+    assert!(repo.repository.push(&request).is_err());
+    assert!(repo.git(&["--git-dir", path, "for-each-ref"]).is_empty());
+    assert_eq!(remote_log(&repo, "main"), "first");
+}
+
+#[test]
+fn a_push_cannot_succeed_on_the_strength_of_a_stale_tracking_ref() {
+    let repo = with_remote("push-stale");
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "ours"]);
+    let request = push_request(&repo.repository.outgoing(None).unwrap());
+    repo.git(&["commit", "-q", "--amend", "--allow-empty", "-m", "theirs"]);
+    repo.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["reset", "-q", "--hard", &request.head]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &request.head]);
+    assert!(repo.repository.push(&request).is_err());
+    assert_eq!(remote_log(&repo, "main"), "theirs\nfirst");
+}
+
+#[test]
+fn a_force_push_rechecks_the_default_branch() {
+    let repo = with_remote("push-protected");
+    repo.git(&["checkout", "-q", "-b", "release/v1"]);
+    repo.git(&["push", "-q", "-u", "origin", "release/v1"]);
+    repo.git(&["commit", "-q", "--amend", "-m", "rewritten"]);
+    let request = PushRequest { force_with_lease: true, ..push_request(&repo.repository.outgoing(None).unwrap()) };
+    assert!(!request.target.protected);
+    repo.git(&["remote", "set-head", "origin", "release/v1"]);
+    assert!(repo.repository.push(&request).unwrap_err().message.contains("protected branch"));
+    assert_eq!(remote_log(&repo, "release/v1"), "first");
 }
 
 #[test]
