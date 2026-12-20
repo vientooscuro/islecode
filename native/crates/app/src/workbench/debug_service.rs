@@ -635,7 +635,11 @@ impl Workbench {
                     && body["threadId"].as_i64().is_none_or(|thread| focus.thread == Some(thread))
                     && body["stackFrameId"].as_i64().is_none_or(|frame| focus.frame == Some(frame))
                 {
-                    self.invalidate_debug_variables(window, cx);
+                    let evaluations = self.debug_view.variables.evaluations.invalidated();
+                    self.clear_debug_variables();
+                    self.debug_view.variables.evaluations = evaluations;
+                    self.refresh_frame_views(window, cx);
+                    cx.notify();
                 }
             }
             "memory" => self.debug_memory_session_changed(session_id, body["memoryReference"].as_str()),
@@ -1149,6 +1153,7 @@ impl Workbench {
         self.debug.watch_values.clear();
         self.debug_view.variables.clear_rows();
         self.debug_view.menu_variable = None;
+        self.debug_view.data_breakpoint_info = None;
         if matches!(self.debug_view.editing, Some(Editing::WatchValue(_) | Editing::Variable { .. })) {
             self.debug_view.editing = None;
             self.debug_view.edit_error = None;
@@ -1165,8 +1170,15 @@ impl Workbench {
     /// The focused frame's scopes and the watch expressions, evaluated again (variablesView.ts and
     /// watchExpressionsView.ts on focus change).
     pub(crate) fn refresh_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.evaluations = Default::default();
+        self.refresh_frame_views(window, cx);
+    }
+
+    fn refresh_frame_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.formats.invalidate_watches(None);
         let (Some(session_id), Some(frame_id)) = (self.debug.focus.session.clone(), self.debug.focus.frame) else {
             self.debug.watch_values.clear();
+            self.index_watch_expressions();
             cx.notify();
             return;
         };
@@ -1187,6 +1199,13 @@ impl Workbench {
         .detach();
         let watches = self.debug.model.watch_expressions.clone();
         self.debug.watch_values.retain(|id, value| watches.iter().any(|watch| watch.id == *id && watch.name == value.name));
+        self.index_watch_expressions();
+        if !watches.is_empty() && self.islands_variable_menu() {
+            if !self.workspace_trust.is_trusted() || self.debug_view.variables.evaluations.blocked() {
+                return;
+            }
+            self.debug_view.variables.evaluations.sent = true;
+        }
         for watch in watches {
             let reply = self.dap_request(&session_id, "evaluate", json!({ "expression": watch.name, "frameId": frame_id, "context": "watch" }));
             let session_id = session_id.clone();
@@ -1203,7 +1222,10 @@ impl Workbench {
                         return;
                     }
                     let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
+                    workbench.debug_view.variables.formats.invalidate_watches(Some(&watch.id));
+                    let reference = value.variables_reference;
                     workbench.debug.watch_values.insert(watch.id, value);
+                    workbench.index_watch_result(expanded, reference);
                     if expanded {
                         workbench.load_expanded_variables(window, cx);
                     }
@@ -1599,6 +1621,7 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        self.debug_view.variables.formats.end_session(session_id);
         let thread_prefix = format!("thread/{session_id}/");
         self.debug_view.collapsed_rows.retain(|row| !row.starts_with(&thread_prefix));
         self.debug_memory_session_changed(session_id, None);
@@ -1676,6 +1699,9 @@ impl Workbench {
     /// The picker or input box of the start flow: Enter answers the item's handle (the selected handles joined by
     /// commas with `can_select_many`) or the typed value.
     pub fn debug_pick_event(&mut self, id: i64, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reject_summary_input(id, &event, cx) {
+            return;
+        }
         match event {
             Event::Accept(_) => {
                 let Some(input) = self.quick_inputs.get(id) else { return };
