@@ -937,6 +937,8 @@ mod tests {
             cx.simulate_keystrokes("down enter x");
         }
         let bounds = shown(cx, "isle-symbol-actions").unwrap();
+        let field = shown(cx, &format!("isle-symbol-{}", FIELDS.len() + 8)).unwrap();
+        assert!(field.size.width >= bounds.size.width - px(12.));
         let last = shown(cx, "isle-action-remove-8").unwrap();
         assert!(bounds.contains(&last.center()));
         assert!(shown(cx, "isle-action-remove-0").is_none());

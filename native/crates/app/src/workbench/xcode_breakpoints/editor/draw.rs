@@ -139,7 +139,7 @@ impl Workbench {
         }
         let value = if kind == ActionKind::Sound {
             self.symbol_button(Control::Sound(index), format!("isle-action-sound-{row}"), format!("Sound, {}", field.input.value), cx)
-                .bg(self.color("input.background")).justify_start()
+                .w_full().bg(self.color("input.background")).justify_start()
                 .child(self.icon("unmute", 14., 14., muted))
                 .child(field.input.value.clone()).child(div().flex_1()).child(self.icon("chevron-down", 12., 12., muted))
         } else {
@@ -156,7 +156,7 @@ impl Workbench {
         let input = div().flex().items_center().gap(px(7.)).child(value)
             .when(kind == ActionKind::Pause, |row| row.child(div().text_color(muted).child("seconds")));
         div().id(("isle-symbol-action", row)).role(Role::ListItem).aria_label(format!("Action {}, {}", row + 1, kind.title()))
-            .h(px(ACTION_HEIGHT)).pr(px(8.)).pt(px(4.)).border_t_1().border_color(self.color("panel.border"))
+            .w_full().h(px(ACTION_HEIGHT)).pr(px(8.)).pt(px(4.)).border_t_1().border_color(self.color("panel.border"))
             .flex().flex_col().gap(px(4.)).child(header).child(input).into_any_element()
     }
 
@@ -168,7 +168,7 @@ impl Workbench {
         let handle = form.actions_scroll.0.borrow().base_handle.clone();
         div().id("isle-symbol-actions").debug_selector(|| "isle-symbol-actions".into())
             .role(Role::List).aria_label("Breakpoint Actions")
-            .relative().flex_none().h(px(height))
+            .relative().flex_none().w_full().h(px(height))
             .child(list).child(self.scrollable_layer("isle-symbol-actions-scroll", &handle, cx))
     }
 
