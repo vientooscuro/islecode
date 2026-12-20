@@ -240,7 +240,9 @@ const eolOf = text => (text.includes('\r\n') ? '\r\n' : '\n');
 function setAttr(doc, el, name, value, order) {
 	const found = el.attrs.find(a => a.n === name);
 	if (found) {
-		return found.v === value ? [] : [{ start: found.vs, end: found.ve, text: encode(value) }];
+		if (found.v === value) return [];
+		const text = doc.text[found.vs - 1] === "'" ? encode(value).replaceAll("'", '&apos;') : encode(value);
+		return [{ start: found.vs, end: found.ve, text }];
 	}
 	return [{ start: insertionPoint(el, name, order), end: insertionPoint(el, name, order), text: ` ${name}="${encode(value)}"` }];
 }
@@ -305,6 +307,9 @@ function insertChild(doc, parent, spec, at) {
 	const index = at === undefined || at > kids.length ? kids.length : at;
 	if (index < kids.length) {
 		const next = kids[index];
+		if (indentOf(text, next) === undefined) {
+			return [{ start: next.s, end: next.s, text: rendered.trimStart() }];
+		}
 		const lineStart = lineStartOf(text, next.s);
 		return [{ start: lineStart, end: lineStart, text: rendered + eol }];
 	}

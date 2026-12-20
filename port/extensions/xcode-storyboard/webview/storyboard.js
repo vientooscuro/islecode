@@ -14,6 +14,7 @@
 			if (key === 'class') node.className = value;
 			else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
 			else if (key === 'text') node.textContent = value;
+			else if (key === 'style') Object.assign(node.style, value);
 			else if (value === true) node.setAttribute(key, '');
 			else node.setAttribute(key, String(value));
 		}
@@ -147,7 +148,7 @@
 			}
 			const open = row.hasKids && (row.kind === 'group' ? row.open : isOpen(row.id, row.depth));
 			node.replaceChildren(
-				h('span', { style: `display:inline-block;width:${row.depth * 12}px` }),
+				h('span', { style: { display: 'inline-block', width: `${row.depth * 12}px` } }),
 				h('span', { class: 'twisty', text: row.hasKids ? (open ? '▾' : '▸') : '' }),
 				h('span', { class: 'badge', text: row.kind === 'node' ? GLYPHS[row.node.tag] ?? '▫' : row.kind === 'scene' ? '▭' : row.kind === 'link' ? '↪' : row.kind === 'constraint' ? '⟷' : '' }),
 				h('span', { class: 'name', text: labelOf(row) }),
@@ -295,7 +296,7 @@
 		const kind = h('select', { 'aria-label': `${field.label} kind` }, ...[['default', 'Default'], ['system', 'System'], ['rgb', 'Custom'], ['gray', 'Gray']].map(([value, label]) => h('option', { value, text: label })));
 		const name = h('select', { 'aria-label': `${field.label} system color` }, ...systems.map(item => h('option', { value: item, text: item.replace(/Color$/, '') })));
 		const picker = h('input', { type: 'color', 'aria-label': `${field.label} color` });
-		const alpha = h('input', { type: 'number', min: '0', max: '1', step: '0.05', class: 'n', 'aria-label': `${field.label} alpha`, style: 'width:4em' });
+		const alpha = h('input', { type: 'number', min: '0', max: '1', step: '0.05', class: 'n', 'aria-label': `${field.label} alpha`, style: { width: '4em' } });
 		const commit = () => {
 			let value;
 			if (kind.value === 'system') value = { kind: 'system', name: name.value };
@@ -331,7 +332,7 @@
 
 	function fontControl(field, id) {
 		const kind = h('select', { 'aria-label': `${field.label} kind` }, ...[['default', 'Default'], ['system', 'System'], ['boldSystem', 'System Bold'], ['italicSystem', 'System Italic'], ['style', 'Text Style'], ['custom', 'Custom']].map(([value, label]) => h('option', { value, text: label })));
-		const size = h('input', { type: 'number', min: '1', max: '1000', step: '1', class: 'n', 'aria-label': `${field.label} size`, style: 'width:4.5em' });
+		const size = h('input', { type: 'number', min: '1', max: '1000', step: '1', class: 'n', 'aria-label': `${field.label} size`, style: { width: '4.5em' } });
 		const style = h('select', { 'aria-label': `${field.label} text style` }, ...['Title0', 'Title1', 'Title2', 'Title3', 'Headline', 'Subhead', 'Body', 'Callout', 'Footnote', 'Caption1', 'Caption2'].map(item => h('option', { value: `UICTFontTextStyle${item}`, text: item.replace('Title0', 'Large Title').replace(/(\D)(\d)$/, '$1 $2') })));
 		const custom = h('input', { type: 'text', placeholder: 'Font name', 'aria-label': `${field.label} name`, maxlength: '100' });
 		const commit = () => {
@@ -379,7 +380,7 @@
 			case 'font': return fontControl(field, id);
 			case 'insets': {
 				const sides = ['top', 'leading', 'bottom', 'trailing'];
-				const inputs = sides.map(side => h('input', { type: 'number', class: 'n', 'aria-label': side, placeholder: side[0].toUpperCase(), style: 'width:3.6em', onchange: commit }));
+				const inputs = sides.map(side => h('input', { type: 'number', class: 'n', 'aria-label': side, placeholder: side[0].toUpperCase(), style: { width: '3.6em' }, onchange: commit }));
 				function commit() { send({ type: 'setField', id, field: field.id, value: Object.fromEntries(sides.map((side, i) => [side, Number(inputs[i].value || 0)])) }); }
 				return { node: h('div', { class: 'value' }, ...inputs), set: value => sides.forEach((side, i) => { inputs[i].value = value ? String(value[side]) : ''; }), focusable: inputs[0] };
 			}
@@ -422,8 +423,8 @@
 	function constraintAdder(data) {
 		const kind = h('select', { 'aria-label': 'Kind' }, ...[['pin', 'Pin to Safe Area'], ['pinSuper', 'Pin to Superview'], ['pinMargin', 'Pin to Superview Margin'], ['width', 'Width'], ['height', 'Height'], ['center', 'Center in Superview'], ['ratio', 'Aspect Ratio'], ['equalWidth', 'Equal Widths (with Shift-clicked)'], ['equalHeight', 'Equal Heights (with Shift-clicked)'], ['alignX', 'Align Center X (with Shift-clicked)'], ['alignY', 'Align Center Y (with Shift-clicked)']].map(([value, text]) => h('option', { value, text })));
 		const edge = h('select', { 'aria-label': 'Edge' }, ...['top', 'bottom', 'leading', 'trailing'].map(value => h('option', { value, text: value })));
-		const constant = h('input', { type: 'number', step: 'any', value: '8', 'aria-label': 'Constant', style: 'width:5em' });
-		const ratio = h('input', { type: 'text', value: '16:9', 'aria-label': 'Ratio', style: 'width:4em' });
+		const constant = h('input', { type: 'number', step: 'any', value: '8', 'aria-label': 'Constant', style: { width: '5em' } });
+		const ratio = h('input', { type: 'text', value: '16:9', 'aria-label': 'Ratio', style: { width: '4em' } });
 		const add = h('button', { class: 'primary', text: 'Add', onclick: () => {
 			const id = data.id, c = Number(constant.value || 0), k = kind.value;
 			let spec;

@@ -14,11 +14,13 @@
 			if (key === 'class') node.className = value;
 			else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
 			else if (key === 'text') node.textContent = value;
+			else if (key === 'style') Object.assign(node.style, value);
 			else node.setAttribute(key, String(value));
 		}
 		for (const kid of kids.flat()) if (kid) node.append(typeof kid === 'string' ? document.createTextNode(kid) : kid);
 		return node;
 	}
+	const rect = (x, y, width, height) => ({ left: `${x}px`, top: `${y}px`, width: `${width}px`, height: `${height}px` });
 	const svg = (tag, attrs) => {
 		const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
 		for (const [key, value] of Object.entries(attrs ?? {})) node.setAttribute(key, String(value));
@@ -43,9 +45,7 @@
 		const rendered = new Map();
 		let stale = false;
 
-		const style = document.createElement('style');
-		style.textContent = '.cv-root{position:absolute;inset:0;overflow:hidden;cursor:grab;touch-action:none}.cv-world{position:absolute;left:0;top:0;transform-origin:0 0}.cv-arrows{position:absolute;left:0;top:0;overflow:visible;pointer-events:none}.cv-scene{position:absolute}.cv-title{height:' + TITLE_H + 'px;line-height:' + TITLE_H + 'px;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--vscode-foreground)}.cv-title.sel{font-weight:600}.cv-screen{position:relative;overflow:hidden;background:#fff;box-shadow:0 0 0 1px var(--vscode-panel-border,#8886),0 4px 16px #0004;border-radius:2px}.cv-screen.dark{background:#000}.cv-screen.sel{box-shadow:0 0 0 2px var(--vscode-focusBorder),0 4px 16px #0004}.cv-v{position:absolute;box-sizing:border-box;font-family:-apple-system,system-ui,sans-serif;white-space:pre-wrap;overflow:visible}.cv-v.clip{overflow:hidden}.cv-v.hit{outline:1px solid transparent}.cv-v.sel{outline:2px solid #3b99fc;outline-offset:-1px}.cv-v.sel::after{content:"";position:absolute;inset:0;background:#3b99fc22;pointer-events:none}.cv-t{overflow:hidden;text-overflow:ellipsis;width:100%;height:100%}.cv-bar{position:absolute;right:8px;bottom:8px;display:flex;gap:4px;align-items:center;background:var(--vscode-editorWidget-background);border:1px solid var(--vscode-panel-border,#8886);padding:3px 6px;border-radius:4px;flex-wrap:wrap;max-width:calc(100% - 16px)}.cv-status{opacity:.8;margin-left:4px}.cv-img{position:absolute;inset:0;width:100%;height:100%;image-rendering:auto}.cv-img.stale{opacity:.45}.cv-ph{display:flex;align-items:center;justify-content:center;background:#8883;color:#888;font-size:11px;border:1px dashed #8886}.cv-entry{position:absolute;left:-36px;top:50%}';
-		pane.append(style);
+		root.style.setProperty('--title-height', `${TITLE_H}px`);
 
 		const colorOf = (c, fallback) => {
 			if (!c) return fallback;
@@ -125,23 +125,30 @@
 					div.style.height = '31px';
 					div.style.borderRadius = '16px';
 					div.style.background = d.on ? '#34c759' : dark ? '#39393d' : '#e9e9ea';
-					div.append(h('div', { style: `position:absolute;top:2px;left:${d.on ? 22 : 2}px;width:27px;height:27px;border-radius:50%;background:#fff;box-shadow:0 2px 4px #0004` }));
+					div.append(h('div', { class: 'cv-thumb', style: { ...rect(d.on ? 22 : 2, 2, 27, 27) } }));
 					break;
 				}
 				case 'slider': {
 					const min = d.min ?? 0, max = d.max ?? 1, fraction = Math.max(0, Math.min(1, ((d.value ?? 0) - min) / (max - min || 1)));
-					div.append(h('div', { style: `position:absolute;left:0;right:0;top:${hgt / 2 - 1}px;height:3px;border-radius:2px;background:#8e8e9355` }), h('div', { style: `position:absolute;left:0;width:${fraction * 100}%;top:${hgt / 2 - 1}px;height:3px;border-radius:2px;background:${TINT()}` }), h('div', { style: `position:absolute;left:calc(${fraction * 100}% - 14px);top:${hgt / 2 - 14}px;width:28px;height:28px;border-radius:50%;background:#fff;box-shadow:0 1px 4px #0005` }));
+					const top = `${hgt / 2 - 1}px`;
+					const width = `${fraction * 100}%`;
+					div.append(h('div', { class: 'cv-track', style: { top } }),
+						h('div', { class: 'cv-track', style: { width, top, background: TINT() } }),
+						h('div', { class: 'cv-thumb', style: rect(w * fraction - 14, hgt / 2 - 14, 28, 28) }));
 					break;
 				}
 				case 'progressView': {
-					div.append(h('div', { style: `position:absolute;left:0;right:0;top:0;height:4px;border-radius:2px;background:#8e8e9355` }), h('div', { style: `position:absolute;left:0;width:${(d.value ?? 0) * 100}%;top:0;height:4px;border-radius:2px;background:${TINT()}` }));
+					div.append(h('div', { class: 'cv-track progress' }),
+						h('div', { class: 'cv-track progress', style: { width: `${(d.value ?? 0) * 100}%`, background: TINT() } }));
 					break;
 				}
 				case 'segmentedControl': {
 					div.style.background = dark ? '#1c1c1e' : '#7676801f';
 					div.style.borderRadius = '8px';
 					div.style.display = 'flex';
-					(d.segments?.length ? d.segments : ['First', 'Second']).forEach((title, index) => div.append(h('div', { style: `flex:1;margin:2px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:13px;color:${LABEL()};${index === (d.selected ?? 0) ? 'background:' + (dark ? '#636366' : '#fff') + ';box-shadow:0 1px 3px #0003' : ''}`, text: title })));
+					(d.segments?.length ? d.segments : ['First', 'Second']).forEach((title, index) => div.append(h('div', {
+						class: 'cv-segment' + (index === (d.selected ?? 0) ? ' active' : ''), style: { color: LABEL() }, text: title,
+					})));
 					break;
 				}
 				case 'pageControl': {
@@ -149,7 +156,7 @@
 					div.style.justifyContent = 'center';
 					div.style.alignItems = 'center';
 					div.style.gap = '9px';
-					for (let i = 0; i < Math.min(d.pages ?? 3, 30); i++) div.append(h('div', { style: `width:7px;height:7px;border-radius:50%;background:${i === (d.page ?? 0) ? LABEL() : '#8e8e9388'}` }));
+					for (let i = 0; i < Math.min(d.pages ?? 3, 30); i++) div.append(h('div', { class: 'cv-page', style: { background: i === (d.page ?? 0) ? LABEL() : '#8e8e9388' } }));
 					break;
 				}
 				case 'imageView':
@@ -184,7 +191,7 @@
 			let [x, y, w, hgt] = node.frame;
 			const d = node.draw ?? {};
 			if (parentOrig && (parentOrig[0] !== parentSize[0] || parentOrig[1] !== parentSize[1]) && d.ar && !d.al) [x, y, w, hgt] = reflow(node.frame, d.ar, parentOrig, parentSize);
-			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: `left:${x}px;top:${y}px;width:${w}px;height:${hgt}px` });
+			const div = h('div', { class: `cv-v${d.clip || node.tag === 'scrollView' || node.tag === 'tableView' ? ' clip' : ''}`, 'data-id': node.id, style: rect(x, y, w, hgt) });
 			if (d.hidden) div.style.display = 'none';
 			if (d.alpha !== undefined) div.style.opacity = String(d.alpha);
 			if (d.bg) div.style.background = colorOf(d.bg);
@@ -224,7 +231,7 @@
 			const [w, hgt] = [box.rect.w, box.rect.h];
 			if (mode === 'rendered' && shot) {
 				screen.append(h('img', { class: `cv-img${stale ? ' stale' : ''}`, src: shot.png, alt: `${scene.title} rendered on the simulator`, draggable: 'false' }));
-				for (const [id, frame] of Object.entries(shot.frames)) screen.append(h('div', { class: 'cv-v hit', 'data-id': id, style: `left:${frame.a[0]}px;top:${frame.a[1]}px;width:${frame.a[2]}px;height:${frame.a[3]}px` }));
+				for (const [id, frame] of Object.entries(shot.frames)) screen.append(h('div', { class: 'cv-v hit', 'data-id': id, style: rect(...frame.a) }));
 			} else {
 				const body = scene.objects.find(o => o.kind === 'controller') ?? scene.objects.find(o => o.frame);
 				const roots = scene.xib ? scene.objects.filter(o => o.frame) : (body?.children ?? []).filter(c => c.frame || c.tag === 'view');
@@ -244,7 +251,7 @@
 					if (top.draw?.bg) div.style.background = colorOf(top.draw.bg);
 				}
 				const nav = scene.objects.find(o => o.kind === 'controller' && /navigationController|tabBarController|splitViewController/.test(o.tag));
-				if (nav) screen.append(h('div', { class: 'cv-v cv-ph', style: 'left:0;top:0;width:100%;height:100%' }, h('span', { text: nav.name })));
+				if (nav) screen.append(h('div', { class: 'cv-v cv-ph', style: { inset: '0' } }, h('span', { text: nav.name })));
 			}
 		}
 		const selectedScene = scene => selected && JSON.stringify(scene.objects).includes(`"id":"${selected}"`) && false;

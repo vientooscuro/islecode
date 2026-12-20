@@ -25,6 +25,16 @@ function findById(el: any, id: string): any {
 	}
 }
 
+test('inspector text respects single quotes and children stay inside inline containers', () => {
+	const doc = parse("<view><subviews><label text='Old'/></subviews></view>");
+	const parent = child(doc.root, 'subviews');
+	const label = child(parent, 'label');
+	const text = applyEdits(doc.text, [...setAttr(doc, label, 'text', "Today's"), ...insertChild(doc, parent, { name: 'button' }, 0)]);
+	const views = elements(child(parse(text).root, 'subviews'));
+	expect(views.map((view: any) => view.name)).toEqual(['button', 'label']);
+	expect(attr(views[1], 'text')).toBe("Today's");
+});
+
 test('decodes entities and encodes what Interface Builder encodes', () => {
 	const doc = parse('<a t="x &amp; &lt;y&gt; &quot;z&quot; &#10;&#x41; &apos;"/>');
 	expect(attr(doc.root, 't')).toBe('x & <y> "z" \nA \'');

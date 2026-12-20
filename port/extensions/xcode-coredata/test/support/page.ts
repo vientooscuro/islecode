@@ -17,8 +17,8 @@ const THEMES: Record<string, Record<string, string>> = {
 export function pageHtml({ messages, theme, scenario = '', state }: { messages: unknown[]; theme: 'dark' | 'light'; scenario?: string; state?: unknown }): string {
 	const vars = Object.entries(THEMES[theme]).map(([key, value]) => `--vscode-${key}:${value}`).join(';');
 	const scripts = ['common.js', 'table.js', 'graph.js', 'main.js'].map(file => `<script src="file://${join(webview, file)}"></script>`).join('\n');
-	return `<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="file://${join(webview, 'editor.css')}">
-<style>html{${vars};--vscode-font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;--vscode-font-size:13px;color-scheme:${theme}}</style>
+	return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="style-src file: 'nonce-test'"><link rel="stylesheet" href="file://${join(webview, 'editor.css')}">
+<style nonce="test">html{${vars};--vscode-font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;--vscode-font-size:13px;color-scheme:${theme}}</style>
 <script>
 // Headless Chrome in virtual time delivers no animation frames: a timer stands in for them.
 window.requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 16);

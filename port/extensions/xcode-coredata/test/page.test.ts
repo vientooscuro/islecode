@@ -36,6 +36,16 @@ test.skipIf(!haveChrome)('a hundred entities render as a readable graph', async 
 	expect(Number(run.result[2].split(' ')[1])).toBeGreaterThan(10);
 }, 120000);
 
+test.skipIf(!haveChrome)('attribute cells occupy separate columns under the webview style policy', async () => {
+	const messages = await sessionMessages(all);
+	const run = runScenario(pageHtml({ messages, theme: 'light', scenario: `
+		const first = document.querySelector('.table .row [role="gridcell"]');
+		const a = first.getBoundingClientRect(), b = first.nextElementSibling.getBoundingClientRect();
+		window.__result.push(a.right <= b.left && a.top + a.height / 2 === b.top + b.height / 2 && a.width > 0 ? 'columns' : 'overlap');
+	` }), 'coredata-islands-layout');
+	expect(run.result).toEqual(['columns']);
+}, 25000);
+
 test.skipIf(!haveChrome)('editing in the table sends checked messages', async () => {
 	const messages = await sessionMessages(all);
 	const run = runScenario(pageHtml({ messages, theme: 'dark', scenario: `

@@ -85,14 +85,17 @@
 
 	function propertyTable({ kind, entityName, composite, items, title, extra }) {
 		const fields = CD.fields(kind);
-		const header = h('div', { class: 'row head', role: 'row', style: `grid-template-columns:${columns(fields)}` }, ...fields.map(field => h('div', { class: 'cell', role: 'columnheader', text: labelOf(field) })), h('div', { class: 'cell', role: 'columnheader', text: '' }));
+		const header = h('div', { class: 'row head', role: 'row' }, ...fields.map(field => h('div', { class: 'cell', role: 'columnheader', text: labelOf(field) })), h('div', { class: 'cell', role: 'columnheader', text: '' }));
+		const template = columns(fields);
+		header.style.gridTemplateColumns = template;
 		let shown = items();
 		const list = CD.virtualList({
 			rowHeight: ROW, count: shown.length, label: title, header,
 			render: index => {
 				const item = shown[index];
 				const ctx = { kind, entity: entityName, composite, name: item.name, attrs: item.attrs };
-				const row = h('div', { class: 'row', role: 'row', style: `grid-template-columns:${columns(fields)}` }, ...fields.map(field => h('div', { role: 'gridcell', class: 'gc' }, cell(ctx, field))));
+				const row = h('div', { class: 'row', role: 'row' }, ...fields.map(field => h('div', { role: 'gridcell', class: 'gc' }, cell(ctx, field))));
+				row.style.gridTemplateColumns = template;
 				row.append(h('div', { class: 'cell', role: 'gridcell' }, h('button', { class: 'icon', 'aria-label': `Delete ${kind} ${item.name}`, title: 'Delete', text: '\u00d7', onclick: () => send({ type: 'remove', kind, entity: entityName, composite, name: item.name }) })));
 				const extras = extraAttributes(kind, item.attrs);
 				if (item.unknown?.length || extras.length) row.title = `Kept as it is, not editable here: ${[...extras, ...(item.unknown ?? []).map(u => `<${u.name}>`)].join(', ')}`;
