@@ -1165,6 +1165,7 @@ impl Workbench {
     /// The focused frame's scopes and the watch expressions, evaluated again (variablesView.ts and
     /// watchExpressionsView.ts on focus change).
     pub(crate) fn refresh_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.debug_view.variables.formats.invalidate_watches(None);
         let (Some(session_id), Some(frame_id)) = (self.debug.focus.session.clone(), self.debug.focus.frame) else {
             self.debug.watch_values.clear();
             cx.notify();
@@ -1203,6 +1204,7 @@ impl Workbench {
                         return;
                     }
                     let expanded = value.has_children() && workbench.debug_view.expanded.contains(&format!("watch/{}", watch.id));
+                    workbench.debug_view.variables.formats.invalidate_watches(Some(&watch.id));
                     workbench.debug.watch_values.insert(watch.id, value);
                     if expanded {
                         workbench.load_expanded_variables(window, cx);
@@ -1599,6 +1601,7 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        self.debug_view.variables.formats.end_session(session_id);
         let thread_prefix = format!("thread/{session_id}/");
         self.debug_view.collapsed_rows.retain(|row| !row.starts_with(&thread_prefix));
         self.debug_memory_session_changed(session_id, None);

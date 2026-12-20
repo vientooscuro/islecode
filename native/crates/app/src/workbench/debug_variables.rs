@@ -11,7 +11,7 @@ use super::Workbench;
 use super::debug_view::{DebugTreeRow, Editing, ROW_HEIGHT, VARIABLES_VIEW, WATCH_VIEW};
 use super::hover::{HoverContent, HoverOptions};
 use super::input_box_view::{InputId, InputLook, InputView};
-use super::variable_menu::component;
+use super::variable_menu::{Formats, Request, component};
 use crate::debug::session::Variable;
 use crate::input_box::InputBox;
 
@@ -23,6 +23,7 @@ pub(super) struct Variables {
     pub filter_focus: gpui::FocusHandle,
     pub types: bool,
     pub sorted: bool,
+    pub formats: Formats,
     pub expressions: bool,
     pub console_only: bool,
     pub width: f32,
@@ -51,7 +52,7 @@ impl Variables {
         Variables {
             filter: InputBox::default(), filter_view: InputView::default(), filter_focus: cx.focus_handle(),
             types: true, sorted: false, expressions: false, console_only: false, width: 0.4, drag: None, split_bounds: Default::default(), revision: 0, opened_session: None,
-            orders: HashMap::new(),
+            orders: HashMap::new(), formats: Formats::default(),
         }
     }
 
@@ -62,6 +63,7 @@ impl Variables {
 
     pub(super) fn advance_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.formats.invalidate();
     }
 }
 
@@ -240,6 +242,7 @@ pub(super) struct Viewport {
     position: usize,
     split: bool,
     pub style: Option<VariableStyle>,
+    pub requests: Vec<Request>,
 }
 
 impl Viewport {
@@ -262,16 +265,21 @@ impl Viewport {
             visible: (range.start / ROW_HEIGHT).floor() as usize..(range.end / ROW_HEIGHT).ceil() as usize + 1,
             position: 0,
             split: view == VARIABLES_VIEW && workbench.xcode_split(),
+            requests: Vec::new(),
             style,
         }
     }
 
     pub(super) fn unbounded() -> Viewport {
-        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None }
+        Viewport { visible: 0..usize::MAX, position: 0, split: false, style: None, requests: Vec::new() }
     }
 
     pub(super) fn advance(&mut self, by: usize) {
         self.position += by;
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.visible.contains(&self.position.saturating_sub(1))
     }
 
     /// The range between two expanded rows is flat. Collapse both hidden ends to spacers, preserving
@@ -392,17 +400,17 @@ pub(super) fn variable_symbol(variable: &Variable) -> &'static str {
     if variable.has_children() { "symbol-struct" } else { "symbol-variable" }
 }
 
-fn variable_summary(variable: &Variable) -> String {
+fn variable_summary(variable: &Variable, value: &str) -> String {
     let mut text = variable.name.clone();
     if let Some(ty) = variable.type_name.as_deref().filter(|ty| !ty.is_empty()) {
         text.push_str(": ");
         text.push_str(ty);
     }
-    if !variable.value.is_empty() && variable.type_name.as_deref() != Some(&variable.value) {
+    if !value.is_empty() && variable.type_name.as_deref() != Some(value) {
         text.push_str(" = ");
-        let end = variable.value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
-        text.push_str(&variable.value[..end]);
-        if end < variable.value.len() {
+        let end = value.floor_char_boundary(crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
+        text.push_str(&value[..end]);
+        if end < value.len() {
             text.push('…');
         }
     }
@@ -449,8 +457,7 @@ impl Workbench {
             .when_some(count, |label, count| label.child(div().flex_none().text_size(px(11.)).text_color(muted).child(count)))
     }
 
-    /// Keep the DAP text intact for Copy Value, the tooltip and accessibility. Reserve space for
-    /// the result even when a generic Swift type or the watched expression fills the pane.
+    /// Reserve space for the result even when a generic Swift type or watched expression fills the pane.
     pub(super) fn xcode_variable_label(&self, style: &VariableStyle, key: &str, variable: &Variable, lazy_button: Option<gpui::AnyElement>) -> Div {
         let selected = style.selection.filter(|_| self.row_selected(key));
         let muted = selected.unwrap_or(style.muted);
@@ -470,7 +477,8 @@ impl Workbench {
             _ => "symbolIcon.variableForeground",
         }));
         let ty = variable.type_name.as_deref().filter(|ty| style.show_types && !ty.is_empty());
-        let show_result = !variable.value.is_empty() && ty != Some(variable.value.as_str());
+        let value = self.debug_view.variables.formats.value(key).unwrap_or(&variable.value);
+        let show_result = !value.is_empty() && ty != Some(value);
         let name = div().flex().min_w_0()
             .when(show_result, |name| name.flex_none().max_w(relative(0.62)))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(variable.name.clone()))
@@ -481,7 +489,6 @@ impl Workbench {
         let result = div().relative().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(px(5.)).whitespace_nowrap()
             .child(name)
             .when(show_result, |label| {
-                let value = &variable.value;
                 let first = value[..value.floor_char_boundary(2048)].split(['\r', '\n']).next().unwrap_or("");
                 let shown = if first.len() == value.len() { first.to_owned() } else { format!("{first}…") };
                 label.child(div().flex_none().text_color(muted).child("="))
@@ -489,14 +496,15 @@ impl Workbench {
                         .text_color(ink.unwrap_or(style.foreground)).child(shown))
             })
             .when(self.debug_view.hovered_row.as_deref() == Some(key), |label| {
-                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable)), HoverOptions::mouse()))
+                label.child(self.hover_target(SharedString::from(format!("{key}/details")), HoverContent::Text(variable_summary(variable, value)), HoverOptions::mouse()))
             });
         div().flex().flex_1().min_w_0().items_center().gap(px(5.)).pr(px(5.)).font_family(style.family).font_features(style.features.clone()).text_size(px(12.))
             .child(self.icon(symbol, 15., 14., icon)).child(result).children(lazy_button)
     }
 
     pub(super) fn variable_tree_item(&self, row: gpui::Stateful<Div>, key: &str, variable: &Variable, depth: usize, expanded: Option<bool>) -> gpui::Stateful<Div> {
-        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable))
+        let value = self.debug_view.variables.formats.value(key).unwrap_or(&variable.value);
+        row.role(Role::TreeItem).aria_level(depth + 1).aria_selected(self.row_selected(key)).aria_label(variable_summary(variable, value))
             .when(self.debug_view.focused_row.as_deref() == Some(key), |row| row.aria_active_descendant())
             .when_some(expanded, |row, expanded| row.aria_expanded(expanded))
     }
@@ -723,7 +731,7 @@ mod tests {
         }
         let mut receiver = Variable { name: "self".into(), type_name: Some("App.View".into()), value: "App.View".into(), ..Variable::default() };
         assert_eq!(variable_symbol(&receiver), "symbol-class");
-        assert_eq!(variable_summary(&receiver), "self: App.View");
+        assert_eq!(variable_summary(&receiver, &receiver.value), "self: App.View");
         receiver.error = true;
         assert_eq!(variable_symbol(&receiver), "error");
     }

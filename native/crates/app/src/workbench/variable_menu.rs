@@ -14,7 +14,9 @@ use crate::debug::DataBreakpoint;
 use crate::debug::session::Variable;
 use crate::menus::{MenuId, menu_group_actions};
 
+mod formats;
 mod value;
+pub(super) use formats::{Formats, Request};
 pub(super) use value::component;
 
 /// A row a variable menu opens on.

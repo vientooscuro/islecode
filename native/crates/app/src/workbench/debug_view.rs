@@ -617,6 +617,7 @@ impl Workbench {
                 self.variable_children(&session, reference, &key, 1, false, list_focused, &mut rows, &mut viewport, window, cx);
             }
         }
+        self.defer_variable_formats(viewport.requests, window, cx);
         rows
     }
 
@@ -649,6 +650,9 @@ impl Workbench {
                 self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)).children(self.visualizer_actions(&visualizer_row, cx))
             });
             let label = if let Some(style) = &viewport.style {
+                if viewport.visible() {
+                    self.collect_variable_format(&key, variable, &mut viewport.requests);
+                }
                 self.xcode_variable_label(style, &key, variable, lazy_button)
             } else {
                 self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
@@ -738,6 +742,9 @@ impl Workbench {
             let menu_row = VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() };
             let actions = self.row_shows_actions(&key).then(|| self.row_action_bar(true).child(self.variable_inline_actions(&menu_row, window, cx)));
             let label = if let Some(style) = &viewport.style {
+                if viewport.visible() {
+                    self.collect_variable_format(&key, value, &mut viewport.requests);
+                }
                 self.xcode_variable_label(style, &key, value, None)
             } else {
                 self.expression_label(value, &[], None).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))
@@ -765,6 +772,7 @@ impl Workbench {
         if self.debug_view.editing == Some(Editing::NewWatch) {
             rows.push((self.debug_input_row("watch/new".into(), 0, list_focused, window, cx), 0, false));
         }
+        self.defer_variable_formats(viewport.requests, window, cx);
         rows
     }
 
