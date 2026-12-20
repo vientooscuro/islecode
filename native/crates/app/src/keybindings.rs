@@ -39,7 +39,6 @@ pub const OS: Os = if cfg!(target_os = "macos") {
 };
 
 /// GPUI's `secondary`: cmd on macOS, ctrl elsewhere, as `KeyMod.CtrlCmd`.
-#[cfg(test)]
 pub fn primary_keys(keys: &str) -> String {
     keys.replace("secondary-", if OS == Os::Macintosh { "cmd-" } else { "ctrl-" })
 }
@@ -1009,9 +1008,12 @@ pub fn exported_default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item
     items
 }
 
+const RSCODE_WEIGHT: u64 = 1_000_000;
+
 /// `WorkbenchKeybindingService._asCommandRule`: the key of `os` (`bindToCurrentPlatform`: `mac`, `win` or `linux`, else
 /// `key`), a weight of 300 (built-in) or 400 (external) plus the rule's 1-based index, and the command's `enablement`
-/// joined to its `when`.
+/// joined to its `when`. RSCode's own built-in extensions (its keymap) weigh more than any installed one's, whatever its
+/// number of rules, and still less than keybindings.json, which is no default.
 fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(u64, Item)> {
     let platform_key = match os {
         Os::Macintosh => "mac",
@@ -1023,7 +1025,11 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
         Some(Value::Array(rules)) => rules.iter().collect(),
         Some(rule) => vec![rule],
     };
-    let base = if extension.description["isBuiltin"] == true { 300 } else { 400 };
+    let base = match extension.description["isBuiltin"] == true {
+        true if extension.id.to_lowercase().starts_with("rscode.") => RSCODE_WEIGHT,
+        true => 300,
+        false => 400,
+    };
     let source = ExtensionSource::of(extension);
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {

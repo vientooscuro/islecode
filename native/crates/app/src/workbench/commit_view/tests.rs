@@ -1,0 +1,505 @@
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+use super::*;
+use crate::git_command::GitCommand;
+use crate::host_sync::{HostMessage, HostSync};
+use crate::workbench::layout::Part;
+use crate::workspace_trust::{Startup, WorkspaceTrust};
+
+/// A window of the islands design on a repository of the test's own.
+struct Fixture<'a> {
+    folder: PathBuf,
+    workbench: Entity<Workbench>,
+    _host: Receiver<HostMessage>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl Drop for Fixture<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn git(folder: &Path, arguments: &[&str]) -> String {
+    GitRunner::new("git", folder, Arc::default()).text(&GitCommand::new(arguments.iter().copied())).unwrap()
+}
+
+/// `files` as committed, then as on disk: `None` is a file that is not there.
+fn fixture<'a>(files: &[(&str, Option<&str>, Option<&str>)], cx: &'a mut TestAppContext) -> Fixture<'a> {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = std::env::temp_dir().join(format!("rscode-commit-view-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&folder);
+    let root = folder.join("work");
+    std::fs::create_dir_all(&root).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let root = folder.join("work");
+    git(&root, &["init", "-q", "-b", "main"]);
+    for (name, value) in [("user.name", "Ada"), ("user.email", "ada@example.com"), ("commit.gpgsign", "false"), ("core.hooksPath", ".git/hooks"), ("core.autocrlf", "false"), ("commit.template", "")] {
+        git(&root, &["config", name, value]);
+    }
+    let write = |name: &str, content: &str| {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), content).unwrap();
+    };
+    for (name, before, _) in files {
+        before.iter().for_each(|content| write(name, content));
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    for (name, _, after) in files {
+        match after {
+            Some(content) => write(name, content),
+            None => std::fs::remove_file(root.join(name)).unwrap(),
+        }
+    }
+
+    let app_root = PathBuf::from(env!("VSCODE_SRC"));
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let islands = exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/islands"), true).unwrap();
+    let workspace = config::workspace::Workspace::folder(root.clone());
+    let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[("rscode.islands", &*islands.description)]), folder.join("user"), Some(workspace.clone()))));
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(workspace), crate::languages::Languages::new(&[]), settings, HostSync::new(sender), cx));
+    workbench.update(cx, |workbench, _| {
+        workbench.commit.use_trash = false;
+        workbench.update_setting("window.dialogStyle", json!("custom"));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), folder.join("keybindings.json"));
+    });
+    let mut fixture = Fixture { folder, workbench, _host: host, cx };
+    fixture.settle();
+    fixture
+}
+
+impl Fixture<'_> {
+    fn root(&self) -> PathBuf {
+        self.folder.join("work")
+    }
+
+    fn git(&self, arguments: &[&str]) -> String {
+        git(&self.root(), arguments)
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.executor().advance_clock(REFRESH_DELAY * 2);
+        self.cx.run_until_parked();
+    }
+
+    /// Where the user runs it: in the Commit window while it is open.
+    fn run(&mut self, command: &str) {
+        let commit = self.workbench.read_with(self.cx, |workbench, _| workbench.commit.window);
+        let workbench = self.workbench.clone();
+        let run = |window: &mut Window, cx: &mut gpui::App| workbench.update(cx, |workbench, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
+        match commit {
+            Some(commit) => AnyWindowHandle::from(commit).update(&mut self.cx.cx, |_, window, cx| run(window, cx)).unwrap(),
+            None => self.cx.update(run),
+        }
+        self.settle();
+    }
+
+    /// The Commit or the Push window, drawn.
+    fn window(&mut self, push: bool) -> VisualTestContext {
+        let handle = self.workbench.read_with(self.cx, |workbench, _| if push { workbench.commit.push_window } else { workbench.commit.window }).expect("the window is open");
+        let mut cx = VisualTestContext::from_window(handle.into(), &self.cx.cx);
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        cx
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        self.click_in(false, selector);
+    }
+
+    fn click_in(&mut self, push: bool, selector: &'static str) {
+        let mut window = self.window(push);
+        let bounds = window.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
+        window.simulate_click(bounds.center(), Modifiers::none());
+        self.settle();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.window(false).simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn rows(&mut self) -> Vec<String> {
+        self.workbench.read_with(self.cx, |workbench, _| {
+            let mark = |check| match check {
+                None => "-",
+                Some(Check::Off) => "o",
+                Some(Check::Mixed) => "~",
+                Some(Check::On) => "x",
+            };
+            workbench.commit.rows.iter().map(|row| format!("{}{} {}", "  ".repeat(row.depth), mark(row.check), row.label)).collect()
+        })
+    }
+
+    fn select(&mut self, label: &str) {
+        self.workbench.update_in(self.cx, |workbench, window, cx| {
+            let id = workbench.commit.rows.iter().find(|row| row.label == label).expect("the row shows").id.clone();
+            workbench.select_row(id, false, false);
+            workbench.preview_focused_file(window, cx);
+        });
+        self.settle();
+    }
+
+    fn message(&mut self, message: &str) {
+        self.workbench.update(self.cx, |workbench, _| workbench.commit.message.set_value(message.to_owned()));
+    }
+
+    fn error(&mut self) -> Option<String> {
+        self.workbench.read_with(self.cx, |workbench, _| workbench.commit.error.clone())
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.workbench.read_with(self.cx, |workbench, _| workbench.commit.window.is_some())
+    }
+
+    /// The window shows the question; its first button answers it.
+    fn confirm(&mut self) {
+        let mut window = self.window(false);
+        window.simulate_keystrokes("enter");
+        self.settle();
+    }
+}
+
+const TEN: &str = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+
+#[gpui::test]
+fn the_window_shows_the_changes_and_commits_the_checked_ones(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n")), ("b.txt", Some("1\n"), Some("2\n")), ("new.txt", None, Some("1\n"))], cx);
+    fixture.run(OPEN);
+    assert_eq!(fixture.rows(), ["x Changes", "  x a.txt", "  x b.txt", "o Unversioned Files", "  o new.txt"]);
+    let mut window = fixture.window(false);
+    for selector in ["commit-tree", "commit-message", "commit-counts", "commit-differences", COMMIT, COMMIT_AND_PUSH] {
+        assert!(window.debug_bounds(selector).is_some(), "{selector} draws");
+    }
+    // The checkboxes by their rows: b off, the new file on.
+    fixture.click("commit-check-2");
+    fixture.click("commit-check-4");
+    assert_eq!(fixture.rows(), ["~ Changes", "  x a.txt", "  o b.txt", "x Unversioned Files", "  x new.txt"]);
+    fixture.click(COMMIT);
+    assert_eq!(fixture.error().as_deref(), Some("Enter a commit message."));
+    fixture.window(false).simulate_input("fix a bug");
+    fixture.settle();
+    fixture.click(COMMIT);
+    assert_eq!(fixture.error(), None);
+    assert_eq!(fixture.git(&["show", "--name-status", "--format=%s", "HEAD"]), "fix a bug\n\nM\ta.txt\nA\tnew.txt");
+    assert_eq!(fixture.git(&["status", "--porcelain"]), " M b.txt");
+    assert!(!fixture.is_open(), "the window closes after the commit");
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.messages.clone()), ["fix a bug"]);
+}
+
+#[gpui::test]
+fn a_change_of_a_file_is_left_out_by_its_checkbox(cx: &mut TestAppContext) {
+    let modified = "one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n";
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some(modified))], cx);
+    fixture.run(OPEN);
+    assert!(fixture.window(false).debug_bounds("commit-change-1").is_some());
+    fixture.click("commit-change-1");
+    assert_eq!(fixture.rows(), ["~ Changes", "  ~ a.txt"]);
+    // An edit between the changes moves the left out one, which stays out.
+    fixture.workbench.update(fixture.cx, |workbench, cx| {
+        let path = workbench.commit.repositories[0].root.join("a.txt");
+        let model = workbench.editors.model_mut("file", &path).expect("the diff edits the file's model");
+        let change = model.execute_edits(vec![(crate::editor::Position::new(4, 0), crate::editor::Position::new(4, 0), "new\n".into(), false)], None, crate::editor::EditReason::Unknown("test"));
+        assert!(model.is_dirty());
+        workbench.model_content_changed(change, crate::workbench::model_events::Cursor::model_change(), cx);
+        cx.notify();
+    });
+    fixture.settle();
+    assert_eq!(fixture.rows(), ["~ Changes", "  ~ a.txt"]);
+    fixture.message("part");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.error(), None);
+    assert_eq!(fixture.git(&["show", "HEAD:a.txt"]), "one\n2\n3\n4\nnew\n5\n6\n7\n8\n9\n10");
+    assert_eq!(std::fs::read_to_string(fixture.root().join("a.txt")).unwrap(), "one\n2\n3\n4\nnew\n5\n6\n7\n8\n9\nten\n", "the edit was saved first");
+}
+
+#[gpui::test]
+fn the_rollback_arrow_edits_the_file_and_undo_brings_it_back(cx: &mut TestAppContext) {
+    let modified = "one\n2\n3\n4\n5\n6\n7\n8\n9\nten\n";
+    let mut fixture = fixture(&[("a.txt", Some(TEN), Some(modified))], cx);
+    fixture.run(OPEN);
+    fixture.click("commit-rollback-change-0");
+    let text = |fixture: &mut Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.editors.model("file", &workbench.commit.repositories[0].root.join("a.txt")).unwrap().document().lines.join("\n"));
+    assert_eq!(text(&mut fixture), "1\n2\n3\n4\n5\n6\n7\n8\n9\nten\n");
+    assert_eq!(std::fs::read_to_string(fixture.root().join("a.txt")).unwrap(), modified);
+    fixture.click("commit-change-0");
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| {
+        workbench.activate_group(crate::editor::COMMIT_GROUP);
+        drop(workbench.execute_command("undo", Vec::new(), window, cx));
+    });
+    fixture.settle();
+    assert_eq!(text(&mut fixture), modified);
+}
+
+#[gpui::test]
+fn a_failing_hook_keeps_the_window_and_the_message(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    let hook = fixture.root().join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\necho no way >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fixture.run(OPEN);
+    fixture.message("fix");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.error().as_deref(), Some("no way"));
+    assert!(fixture.is_open());
+    assert!(fixture.window(false).debug_bounds("commit-error").is_some());
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.value.clone()), "fix");
+    assert_eq!(fixture.rows(), ["x Changes", "  x a.txt"]);
+}
+
+#[gpui::test]
+fn amend_takes_the_last_message_and_gives_the_old_one_back(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    fixture.run(OPEN);
+    fixture.message("draft");
+    let message = |fixture: &mut Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.value.clone());
+    fixture.click(AMEND);
+    assert_eq!(message(&mut fixture), "first");
+    fixture.click(AMEND);
+    assert_eq!(message(&mut fixture), "draft");
+    fixture.click(AMEND);
+    fixture.message("better");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "better");
+    assert_eq!(fixture.git(&["status", "--porcelain"]), "");
+}
+
+#[gpui::test]
+fn rollback_asks_and_keeps_the_content_in_local_history(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("mine\n"))], cx);
+    fixture.run(OPEN);
+    fixture.select("a.txt");
+    fixture.run(ROLLBACK);
+    assert_eq!(std::fs::read_to_string(fixture.root().join("a.txt")).unwrap(), "mine\n", "not before the answer");
+    fixture.confirm();
+    assert_eq!(std::fs::read_to_string(fixture.root().join("a.txt")).unwrap(), "1\n");
+    let file = fixture.root().join("a.txt");
+    let kept = fixture.workbench.read_with(fixture.cx, |workbench, _| {
+        let folder = crate::local_history::entries_folder(&workbench.history_home(), &uri_string("file", &file));
+        let entries = crate::local_history::read_entries(&folder).unwrap();
+        std::fs::read_to_string(folder.join(&entries.last().expect("an entry").id)).unwrap()
+    });
+    assert_eq!(kept, "mine\n");
+    assert!(fixture.rows().is_empty());
+}
+
+#[gpui::test]
+fn files_are_deleted_ignored_and_moved_to_a_changelist(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n")), ("b.txt", Some("1\n"), Some("2\n")), ("out/[x].log", None, Some("1\n")), ("junk", None, Some("1\n"))], cx);
+    fixture.run(OPEN);
+    fixture.select("junk");
+    fixture.run(DELETE);
+    assert!(fixture.root().join("junk").exists(), "not before the answer");
+    fixture.confirm();
+    assert!(!fixture.root().join("junk").exists());
+    fixture.select("[x].log");
+    fixture.run(IGNORE);
+    assert_eq!(std::fs::read_to_string(fixture.root().join(".gitignore")).unwrap(), "/out/\\[x].log\n");
+    assert_eq!(fixture.rows(), ["x Changes", "  x a.txt", "  x b.txt", "o Unversioned Files", "  o .gitignore"]);
+    fixture.select("b.txt");
+    fixture.run(NEW_LIST);
+    let mut window = fixture.window(false);
+    window.simulate_input("Later");
+    window.simulate_keystrokes("enter");
+    fixture.settle();
+    assert_eq!(fixture.rows()[..4], ["x Changes", "  x a.txt", "o Later", "  o b.txt"]);
+    fixture.message("only a");
+    fixture.run(COMMIT);
+    assert_eq!(fixture.git(&["show", "--name-only", "--format=", "HEAD"]), "a.txt");
+    // Changelists are there after the window opens again.
+    fixture.run(OPEN);
+    assert_eq!(fixture.rows()[..3], ["- Changes", "o Later", "  o b.txt"]);
+}
+
+#[gpui::test]
+fn a_checked_file_that_went_away_stops_the_commit(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n")), ("b.txt", Some("1\n"), Some("2\n"))], cx);
+    fixture.run(OPEN);
+    fixture.message("both");
+    let files = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.checked_files());
+    std::fs::write(fixture.root().join("b.txt"), "1\n").unwrap();
+    fixture.run(REFRESH);
+    fixture.workbench.update_in(fixture.cx, |workbench, window, cx| workbench.commit_files(files, false, window, cx));
+    fixture.settle();
+    assert!(fixture.error().unwrap().starts_with("b.txt has no changes now"));
+    assert_eq!(fixture.git(&["log", "--format=%s"]), "first");
+}
+
+#[gpui::test]
+fn the_keys_of_the_tree(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n")), ("dir/b.txt", Some("1\n"), Some("2\n"))], cx);
+    fixture.run(OPEN);
+    fixture.window(false).update(|window, cx| {
+        let workbench = window.root::<CommitWindow>().unwrap().unwrap().read(cx).workbench.upgrade().unwrap();
+        let focus = workbench.read(cx).commit.tree_focus.clone();
+        window.focus(&focus, cx);
+    });
+    let focused = |fixture: &mut Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.rows[workbench.commit.focused.as_ref().and_then(|id| workbench.commit.row(id)).unwrap()].label.clone());
+    assert_eq!(focused(&mut fixture), "a.txt");
+    fixture.keys("down");
+    assert_eq!(focused(&mut fixture), "b.txt");
+    fixture.keys("space");
+    assert_eq!(fixture.rows(), ["~ Changes", "  x a.txt", "  o b.txt"]);
+    fixture.keys("shift-up space");
+    assert_eq!(fixture.rows(), ["x Changes", "  x a.txt", "  x b.txt"]);
+    fixture.keys("left");
+    assert_eq!(focused(&mut fixture), "Changes");
+    fixture.keys("left");
+    assert_eq!(fixture.rows(), ["x Changes"]);
+    fixture.keys("right");
+    fixture.workbench.update(fixture.cx, |workbench, cx| workbench.change_commit_options(|options| options.by_folder = true, cx));
+    assert_eq!(fixture.rows(), ["x Changes", "  x dir", "    x b.txt", "  x a.txt"]);
+    fixture.keys("escape");
+    assert!(!fixture.is_open());
+}
+
+#[gpui::test]
+fn the_view_docks_and_remembers_it(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    fixture.run(OPEN);
+    fixture.run(DOCK);
+    assert!(!fixture.is_open());
+    fixture.workbench.read_with(fixture.cx, |workbench, _| {
+        assert_eq!(workbench.side_bar_view, SideBarView::Commit);
+        assert!(workbench.is_part_visible(Part::SideBar));
+    });
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.cx.run_until_parked();
+    assert!(fixture.cx.debug_bounds("commit-tree").is_some());
+    let (toolbar, last) = (fixture.cx.debug_bounds("commit-tree").unwrap(), fixture.cx.debug_bounds(COLLAPSE_ALL).unwrap());
+    assert!(last.right() <= toolbar.right(), "the toolbar fits the side bar: {last:?} {toolbar:?}");
+    fixture.message("draft");
+    fixture.run("workbench.action.closeSidebar");
+    fixture.run(OPEN);
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.selected_text()), "draft");
+    assert!(!fixture.is_open(), "it opens where it was");
+    fixture.workbench.read_with(fixture.cx, |workbench, _| assert!(workbench.is_part_visible(Part::SideBar)));
+    // Show Diff opens an editor with the checkboxes.
+    fixture.select("a.txt");
+    fixture.run(SHOW_DIFF);
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.cx.run_until_parked();
+    assert!(fixture.cx.debug_bounds("commit-change-0").is_some());
+    fixture.run(DOCK);
+    assert!(fixture.is_open());
+    let stored = fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(PROFILE_KEY).map(str::to_owned)).unwrap();
+    assert!(stored.contains(r#""docked":false"#), "{stored}");
+}
+
+#[gpui::test]
+fn an_untrusted_workspace_runs_nothing(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    fixture.workbench.update(fixture.cx, |workbench, cx| {
+        let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: Path::new("") };
+        workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
+        assert!(!workbench.workspace_trust.is_trusted());
+        cx.notify();
+    });
+    fixture.run(OPEN);
+    for command in [REFRESH, COMMIT, STASH, PUSH] {
+        fixture.run(command);
+    }
+    assert!(fixture.rows().is_empty());
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.git.console.since(0)).is_empty());
+    assert!(fixture.window(false).debug_bounds("commit-empty").is_some());
+}
+
+/// The extension of the owner binds Cmd+K to `git.commitAll`, and VS Code's chords start with it.
+#[gpui::test]
+fn cmd_k_wins_over_extensions_and_loses_to_the_user(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    let extension = exthost::scan::ScannedExtension {
+        id: "k--kato.intellij-idea-keybindings".into(),
+        description: Arc::new(json!({ "contributes": { "keybindings": [{ "key": "ctrl+k", "mac": "cmd+k", "command": "git.commitAll", "when": "!inDebugMode && !terminalFocus" }, { "key": "ctrl+k ctrl+s", "mac": "cmd+k cmd+s", "command": "other.chord" }] } })),
+        ..exthost::scan::scan_extension(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/extensions/islands"), true).unwrap()
+    };
+    let defaults = crate::keybindings::default_keybindings(&[extension]);
+    let chord = parse_keybinding(&primary_keys("secondary-k"))[0];
+    let resolve = |fixture: &mut Fixture, terminal: bool| {
+        fixture.workbench.update_in(fixture.cx, |workbench, window, _| {
+            let mut context = workbench.key_context(window);
+            context.insert("terminalFocus".into(), json!(terminal));
+            workbench.keybindings.resolver.resolve(&context, &[], chord)
+        })
+    };
+    let user = fixture.folder.join("keybindings.json");
+    let load = |fixture: &mut Fixture| {
+        let (defaults, user) = (defaults.clone(), user.clone());
+        fixture.workbench.update(fixture.cx, |workbench, _| workbench.load_keybindings(defaults, user));
+    };
+    load(&mut fixture);
+    let found = |command: &str| crate::keybindings::Resolution::KbFound { command: command.into(), args: None, bubble: false };
+    assert_eq!(resolve(&mut fixture, false), found(OPEN));
+    assert_ne!(resolve(&mut fixture, true), found(OPEN), "the terminal keeps its key");
+    fixture.workbench.update(fixture.cx, |workbench, _| workbench.update_setting("rscode.design", json!("classic")));
+    assert_eq!(resolve(&mut fixture, false), crate::keybindings::Resolution::MoreChordsNeeded, "classic keeps the chords");
+    fixture.workbench.update(fixture.cx, |workbench, _| workbench.update_setting("rscode.design", json!("islands")));
+    std::fs::write(&user, r#"[{ "key": "cmd+k", "command": "mine" }, { "key": "ctrl+k", "command": "mine" }]"#).unwrap();
+    load(&mut fixture);
+    assert_eq!(resolve(&mut fixture, false), found("mine"));
+}
+
+#[gpui::test]
+fn the_classic_design_has_none_of_it(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    let ids = |fixture: &mut Fixture| fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect::<Vec<_>>());
+    let islands = ids(&mut fixture);
+    assert!(islands.contains(&COMMIT_CONTAINER) && !islands.contains(&"workbench.view.scm"));
+    fixture.run("workbench.view.scm");
+    fixture.workbench.read_with(fixture.cx, |workbench, _| assert_eq!(workbench.side_bar_view, SideBarView::Scm, "its command still shows it"));
+    fixture.run(OPEN);
+    assert!(fixture.is_open());
+    fixture.workbench.update(fixture.cx, |workbench, cx| {
+        workbench.update_setting("rscode.design", json!("classic"));
+        cx.notify();
+    });
+    fixture.settle();
+    assert!(!fixture.is_open());
+    let classic = ids(&mut fixture);
+    assert!(!classic.contains(&COMMIT_CONTAINER) && classic.contains(&"workbench.view.scm"));
+    fixture.run(OPEN);
+    assert!(!fixture.is_open());
+}
+
+#[gpui::test]
+fn push_sends_only_from_the_dialogs_button(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
+    let remote = fixture.folder.join("remote.git").to_string_lossy().into_owned();
+    fixture.git(&["init", "-q", "--bare", "-b", "main", &remote]);
+    fixture.git(&["remote", "add", "origin", &remote]);
+    fixture.git(&["push", "-q", "-u", "origin", "main"]);
+    fixture.git(&["checkout", "-q", "-b", "topic"]);
+    let pushed = |fixture: &Fixture| fixture.git(&["--git-dir", &remote, "log", "--all", "--format=%s"]);
+    fixture.run(OPEN);
+    fixture.message("second");
+    fixture.run(COMMIT_AND_PUSH);
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), "second");
+    assert_eq!(pushed(&fixture), "first", "the commit only opens the dialog");
+    let mut window = fixture.window(true);
+    for selector in ["push-list", "push-row-0", "push-row-1", "push-target-0", "push-tags", push_dialog::RUN] {
+        assert!(window.debug_bounds(selector).is_some(), "{selector} draws");
+    }
+    fixture.run(push_dialog::FORCE);
+    assert_eq!(pushed(&fixture), "first", "force waits for the answer");
+    fixture.window(true).simulate_keystrokes("escape");
+    fixture.settle();
+    fixture.click_in(true, push_dialog::RUN);
+    assert_eq!(pushed(&fixture), "second\nfirst");
+    assert_eq!(fixture.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/topic");
+    assert!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.push_window.is_none()));
+    // Without the dialog its commands do nothing.
+    fixture.git(&["commit", "-q", "--allow-empty", "-m", "third"]);
+    fixture.run(push_dialog::RUN);
+    assert_eq!(pushed(&fixture), "second\nfirst");
+}

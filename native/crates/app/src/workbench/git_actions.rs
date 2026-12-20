@@ -133,10 +133,8 @@ impl Workbench {
             }
             CommandOutcome::done()
         });
-        self.commands.register(PUSH, |workbench, _, window, cx| {
-            if let Some(branch) = workbench.git.refs.branch.clone() {
-                workbench.push_git_branch(branch, None, window, cx);
-            }
+        self.commands.register(PUSH, |workbench, _, _, cx| {
+            workbench.open_push(cx);
             CommandOutcome::done()
         });
     }

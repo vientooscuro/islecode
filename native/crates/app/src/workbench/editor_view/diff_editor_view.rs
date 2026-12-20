@@ -244,20 +244,31 @@ impl Workbench {
         }
         let options = diff_options(|key| self.setting(key));
         let side_by_side = self.diff_side_by_side();
+        let ids = self.editors.diffs.keys().copied().collect();
+        self.update_diffs(ids, options, side_by_side);
+    }
+
+    /// The Commit window's diff alone: another group's diff keeps the zones it drew with.
+    pub(in crate::workbench) fn update_commit_diff(&mut self) {
+        let Some(id) = self.editors.active_tab().map(|tab| tab.model_id).filter(|id| self.editors.diffs.contains_key(id)) else { return };
+        self.update_diffs(vec![id], diff_options(|key| self.setting(key)), true);
+    }
+
+    fn update_diffs(&mut self, ids: Vec<u32>, options: diff::DiffOptions, side_by_side: bool) {
         let active = self.editors.active_tab().map(|tab| tab.model_id);
-        let ids: Vec<u32> = self.editors.diffs.keys().copied().collect();
         let mut quit_early = false;
         for id in ids {
             let mut input = self.editors.diffs.remove(&id).expect("listed above");
             // An embedded diff of read-only models keeps the zones it placed while another group's editor is active.
-            if input.embedded && Some(id) != active {
+            if (input.embedded || input.commit.is_some()) && Some(id) != active {
                 self.editors.diffs.insert(id, input);
                 continue;
             }
             // testResultsOutput.ts `diffEditorOptions`: an embedded diff widget reads no `diffEditor.*` setting.
-            let (options, side_by_side, hide_unchanged) = match input.embedded {
-                true => (diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() }, true, None),
-                false => (options, side_by_side, self.hide_unchanged_regions()),
+            let (options, side_by_side, hide_unchanged) = match (input.embedded, input.commit) {
+                (_, Some(commit)) => (diff::DiffOptions { ignore_trim_whitespace: commit.ignore_whitespace, ..options }, commit.side_by_side, commit.hide_unchanged.then_some((3, 3))),
+                (true, None) => (diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() }, true, None),
+                (false, None) => (options, side_by_side, self.hide_unchanged_regions()),
             };
             let placed = std::mem::take(&mut input.placed_zones);
             let placed_unchanged = std::mem::take(&mut input.placed_unchanged);
@@ -545,7 +556,7 @@ impl Workbench {
     }
 
     /// `navigateInDiffEditor`: the cursor goes to the next change's first line, wrapping around (diffNavigator).
-    fn navigate_diff(&mut self, next: bool, cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn navigate_diff(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(changes) = self.editors.active_diff().and_then(|diff| diff.diff.as_ref()).map(|diff| diff.diff.changes.iter().map(|change| change.modified.start - 1).collect::<Vec<_>>()) else { return };
         if changes.is_empty() {
             return;
@@ -584,6 +595,7 @@ impl Workbench {
                 body = body.child(self.diff_gutter(input, modified, cx));
             }
             if let Some(original) = original
+                && input.commit.is_none()
                 && self.setting("diffEditor.hideOriginalLineNumbers") != json!(true)
             {
                 // diffEditorWidget.ts: inline, the original editor shows up to its decorations, its line numbers
@@ -607,13 +619,13 @@ impl Workbench {
             .children(self.code_editor_area(modified, window, cx))
             .when(!input.inline_now, |pane| pane.when_some(shadow, |pane, shadow| pane.child(div().absolute().top_0().bottom_0().left(px(-6.)).w(px(6.)).child(side_shadow(shadow)))));
         // testResultsOutput.ts `diffEditorOptions`: `renderOverviewRuler: false`.
-        body.child(modified_pane).when(!input.embedded, |body| body.child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full()))
+        body.child(modified_pane).when(!input.embedded && input.commit.is_none(), |body| body.child(self.diff_overview(input, modified, cx).w(px(DIFF_OVERVIEW_WIDTH)).flex_none().h_full()))
     }
 
     /// Side by side, the original pane's width: left of the sash, which splits the width left of the overview ruler
     /// (diffEditorWidget.ts), less the gutter taken from the original editor.
     fn diff_original_pane_width(&self, input: &DiffInput) -> f32 {
-        let width = self.editors.diff_part_width.get() - if input.embedded { 0. } else { DIFF_OVERVIEW_WIDTH };
+        let width = self.editors.diff_part_width.get() - if input.embedded || input.commit.is_some() { 0. } else { DIFF_OVERVIEW_WIDTH };
         crate::diff_editor::sash_left(None, width) - self.diff_gutter_width(input)
     }
 
@@ -846,7 +858,8 @@ impl Workbench {
     }
 
     pub(super) fn diff_render_indicators(&self) -> bool {
-        self.setting("diffEditor.renderIndicators") != json!(false)
+        // IntelliJ's diff, and so the Commit window's, has the colors alone.
+        self.setting("diffEditor.renderIndicators") != json!(false) && self.editors.active_diff().is_none_or(|input| input.commit.is_none())
     }
 
     /// style.css `.line-insert`, `.line-delete`: the whole line, with the text border in high contrast (dashed).

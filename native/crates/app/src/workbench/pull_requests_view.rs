@@ -462,7 +462,7 @@ impl Workbench {
     }
 
     /// A menu whose items run closures, checked as their flag says; None is a separator.
-    fn show_pull_requests_menu(&mut self, items: Vec<Option<(String, bool, super::context_menu::ItemRun)>>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_pull_requests_menu(&mut self, items: Vec<Option<(String, bool, super::context_menu::ItemRun)>>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut runs = HashMap::new();
         let actions = items
             .into_iter()

@@ -365,7 +365,7 @@ impl Workbench {
         .detach();
     }
 
-    fn history_home(&self) -> PathBuf {
+    pub(super) fn history_home(&self) -> PathBuf {
         self.settings.lock().unwrap().user_home().join("History")
     }
 

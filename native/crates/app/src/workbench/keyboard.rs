@@ -163,6 +163,8 @@ impl Workbench {
     /// The keybindings the core and extensions contribute; `set_user_keybindings` puts them in the resolver.
     pub fn set_default_keybindings(&mut self, defaults: Vec<Item>) {
         self.keybindings.defaults = self.with_user_keybindings_resource(defaults);
+        // Last of the defaults: over every extension's, under the user's.
+        self.keybindings.defaults.extend(super::commit_view::keybindings());
     }
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
@@ -186,6 +188,7 @@ impl Workbench {
                 keybindings::with_keybindings_resource(&mut item.precondition, &resource);
             }
         }
+        super::commit_view::add_palette_items(&mut menu);
         self.quick_access.menu = menu;
     }
 
@@ -860,11 +863,13 @@ impl Workbench {
             SideBarView::Scm => {}
             SideBarView::Extensions => self.extensions_context(true, window, &mut context),
             SideBarView::PullRequests => self.pull_requests_context(window, &mut context),
+            SideBarView::Commit => {}
             SideBarView::Debug | SideBarView::Testing | SideBarView::Contributed(_) | SideBarView::Generated(_) => {}
         }
         if self.container_location(super::extensions_view::VIEWLET_ID) != super::layout::Part::SideBar {
             self.extensions_context(false, window, &mut context);
         }
+        self.commit_context(window, &mut context);
         self.open_editors_context(window, &mut context);
         self.outline_context(window, &mut context);
         // After the side bar's keys, whose list is not focused: the notebook's cell list (notebookCellList.ts) and the breadcrumbs picker are lists.
