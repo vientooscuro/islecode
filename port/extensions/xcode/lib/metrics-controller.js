@@ -1,4 +1,5 @@
 'use strict';
+const { openArgs } = require('./xcode-version');
 // One active sampler shared by the Debug sidebar and its editor. Only debug-provider
 // can add a session. The webviews select a known entry, never a PID or an executable.
 const path = require('node:path');
@@ -149,7 +150,7 @@ function register(env) {
 		if (opening) return;
 		opening = true;
 		try {
-			const result = await require('../ui').runner(env).capture('open', ['-b', 'com.apple.dt.Instruments'], { env: { PATH: '/usr/bin:/bin' } });
+			const result = await require('../ui').runner(env).capture('open', openArgs('Instruments'), { env: { PATH: '/usr/bin:/bin' } });
 			if (result.code !== 0) throw new Error();
 		} catch {
 			void vscode.window.showErrorMessage('Could not open Instruments. Check the Xcode installation.');

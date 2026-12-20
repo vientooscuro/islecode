@@ -17,7 +17,8 @@
 		"workspaceContains:**/project.pbxproj",
 		"workspaceContains:**/contents.xcworkspacedata",
 		"onCustomEditor:rscode.crashReport",
-		"onCommand:rscode.xcode.newProject"
+		"onCommand:rscode.xcode.newProject",
+		"onCommand:rscode.xcode.selectVersion"
 	],
 	"enabledApiProposals": [
 		"contribTitleBar"
@@ -243,6 +244,11 @@
 				"command": "rscode.xcode.newProject",
 				"title": "New Project...",
 				"category": "Xcode Project"
+			},
+			{
+				"command": "rscode.xcode.selectVersion",
+				"title": "Select Xcode Version...",
+				"category": "Xcode"
 			},
 			{
 				"command": "rscode.xcode.newScheme",
@@ -515,6 +521,10 @@
 					"when": "isMac"
 				},
 				{
+					"command": "rscode.xcode.selectVersion",
+					"when": "isMac"
+				},
+				{
 					"command": "rscode.xcode.newScheme",
 					"when": "rscode.xcode.active"
 				},
@@ -548,6 +558,11 @@
 					"command": "rscode.xcode.openFileInXcode",
 					"group": "2_open@2",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace|file|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
+				},
+				{
+					"command": "rscode.xcode.selectVersion",
+					"group": "2_open@3",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(project|workspace)$/"
 				},
 				{
 					"command": "rscode.xcode.newFile",
@@ -737,6 +752,12 @@
 		"configuration": {
 			"title": "Xcode",
 			"properties": {
+				"rscode.xcode.applicationPath": {
+					"type": "string",
+					"scope": "machine",
+					"default": "",
+					"description": "Absolute path to the Xcode application bundle. Leave empty to inherit the developer directory. Run Xcode: Select Xcode Version to switch, or restart extensions after editing this setting."
+				},
 				"rscode.xcode.titleBar": {
 					"type": "boolean",
 					"default": true,

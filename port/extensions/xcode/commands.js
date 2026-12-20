@@ -1,4 +1,5 @@
 'use strict';
+const { openArgs } = require('./lib/xcode-version');
 const vscode = require('vscode');
 const sweetpad = require('./lib/sweetpad');
 const { DEBUG_TYPE } = require('./lib/debug');
@@ -76,11 +77,11 @@ async function openInXcode(env) {
 	const active = vscode.window.activeTextEditor?.document.uri;
 	const target = active?.scheme === 'file' ? active.fsPath : env.container?.path;
 	if (target) {
-		await open(env, 'open', ['-a', 'Xcode', target]);
+		await open(env, 'open', openArgs('Xcode', target));
 	}
 }
 
-const openSimulator = env => open(env, 'open', ['-a', 'Simulator']);
+const openSimulator = env => open(env, 'open', openArgs('Simulator'));
 
 async function pairDevice(env) {
 	return require('./device-commands').pair(env);

@@ -25,14 +25,15 @@ test('inert off macOS: key false, nothing registered, no search', async () => {
 	expect(debugProviders.length).toBe(0);
 });
 
-test('inert without an Xcode project', async () => {
+const standalone = ['rscode.xcode.newProject', 'rscode.xcode.selectVersion'];
+
+test('project creation and Xcode selection work without a project', async () => {
 	setPlatform('darwin');
 	state.found = [{ fsPath: '/w/Pods/Pods.xcodeproj/project.pbxproj' }];
 	const { activate } = require('../extension');
 	await activate(context());
 	expect(contextKeys.get('rscode.xcode.active')).toBe(false);
-	// Exactly one command works without a project: the one that makes the first.
-	expect([...registered.keys()]).toEqual(['rscode.xcode.newProject']);
+	expect([...registered.keys()]).toEqual(standalone);
 });
 
 test('active with a project: key true, commands and a dynamic debug provider', async () => {
@@ -89,8 +90,8 @@ test('every contribution is gated on the active key', () => {
 	const gate = /rscode\.xcode\.active/;
 	const c = manifest.contributes;
 	for (const item of c.menus.titleBar) expect(item.when).toMatch(gate);
-	for (const item of c.menus.commandPalette) expect(item.when).toMatch(item.command === 'rscode.xcode.newProject' ? /^isMac$/ : gate);
-	expect(c.menus.commandPalette.filter((item: any) => !gate.test(item.when)).map((item: any) => item.command)).toEqual(['rscode.xcode.newProject']);
+	for (const item of c.menus.commandPalette) expect(item.when).toMatch(standalone.includes(item.command) ? /^isMac$/ : gate);
+	expect(c.menus.commandPalette.filter((item: any) => !gate.test(item.when)).map((item: any) => item.command)).toEqual(standalone);
 	expect(c.viewsWelcome.every((item: any) => item.contents.includes('rscode.xcode.newProject') && item.when.includes('isMac'))).toBe(true);
 	for (const item of c.keybindings) expect(item.when).toMatch(gate);
 	expect(c.menus.titleBar.every((item: any) => item.when.includes('config.rscode.xcode.titleBar'))).toBe(true);

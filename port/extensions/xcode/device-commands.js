@@ -1,4 +1,5 @@
 'use strict';
+const { openArgs } = require('./lib/xcode-version');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -100,7 +101,7 @@ async function profile(env) {
 		}),
 	);
 	if (fs.existsSync(trace)) {
-		await runner.capture('open', [trace], {});
+		await runner.capture('open', openArgs('Instruments', trace), {});
 	} else {
 		vscode.window.showErrorMessage(`No trace was written. ${errors.at(-1) ?? 'Is the app running on the chosen destination?'}`);
 	}

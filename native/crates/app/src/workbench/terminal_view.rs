@@ -1110,7 +1110,10 @@ impl Workbench {
             _ => HashMap::new(),
         };
         let detect_locale = self.setting("terminal.integrated.detectLocale");
-        create_environment(std::env::vars(), &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
+        let base = std::env::vars();
+        #[cfg(target_os = "macos")]
+        let base = base.chain(self.xcode_developer_dir.clone().map(|dir| ("DEVELOPER_DIR".into(), dir)));
+        create_environment(base, &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.

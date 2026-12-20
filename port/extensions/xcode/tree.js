@@ -1,4 +1,5 @@
 'use strict';
+const { openArgs } = require('./lib/xcode-version');
 // The Xcode Project view in the Explorer: projects, groups, targets and packages as Xcode shows them.
 const fs = require('node:fs/promises');
 const vscode = require('vscode');
@@ -166,7 +167,7 @@ function register(env) {
 			if (!file || !(await ui.requireTrust())) {
 				return;
 			}
-			const result = await ui.runner(env).capture('open', ['-a', 'Xcode', file], {});
+			const result = await ui.runner(env).capture('open', openArgs('Xcode', file), {});
 			if (result.code !== 0) {
 				vscode.window.showErrorMessage(`open failed: ${result.stderr.trim()}`);
 			}
