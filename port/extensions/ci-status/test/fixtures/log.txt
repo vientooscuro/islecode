@@ -1,0 +1,6 @@
+build (macos)	Set up job	﻿2026-03-01T16:00:10.1234567Z Current runner version: '2.300.0'
+build (macos)	Set up job	2026-03-01T16:00:11.0000000Z ##[group]Operating System
+build (macos)	Set up job	2026-03-01T16:00:11.0000001Z macOS
+build (macos)	Set up job	2026-03-01T16:00:11.0000002Z ##[endgroup]
+build (macos)	Run tests	2026-03-01T16:00:12.0000000Z [36;1mswift test[0m
+build (macos)	Run tests	2026-03-01T16:07:28.0000000Z ##[error]Process completed with exit code 1.
