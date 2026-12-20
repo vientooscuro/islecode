@@ -42,8 +42,10 @@ test('an early status subscription follows the first project and registers comma
 	let created: any, deleted: any;
 	workspace.createFileSystemWatcher = (glob: string) => {
 		const watcher = previous(glob);
-		if (!created) watcher.onDidCreate = (fn: any) => { created = fn; };
-		else if (!deleted) watcher.onDidDelete = (fn: any) => { deleted = fn; };
+		if (!created) {
+			watcher.onDidCreate = (fn: any) => { created = fn; };
+			watcher.onDidDelete = (fn: any) => { deleted = fn; };
+		}
 		return watcher;
 	};
 	const ctx = context();
@@ -51,20 +53,28 @@ test('an early status subscription follows the first project and registers comma
 	const tests: boolean[] = [];
 	try {
 		const api = await require('../extension').activate(ctx);
-		ctx.subscriptions.push(api.observeDestination((item: any) => changes.push(item)));
+		const opened = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>();
+		ctx.subscriptions.push(api.observeDestination((item: any) => {
+			changes.push(item);
+			if (item) opened.resolve();
+			else if (changes.length > 1) closed.resolve();
+		}));
 		ctx.subscriptions.push(api.observeTests((active: boolean) => tests.push(active)));
 		expect(changes).toStrictEqual([undefined]);
 		expect(registered.has('rscode.xcode.chooseDestination')).toBe(false);
 		const project = { fsPath: '/w/App.xcodeproj/project.pbxproj' };
 		state.found = [project];
-		await Promise.all([created(project), created(project)]);
+		created({ fsPath: '/w/App.xcodeproj' });
+		created(project);
+		await opened.promise;
 		expect(contextKeys.get('rscode.xcode.active')).toBe(true);
 		expect(changes.at(-1)).toEqual({ mac: undefined });
 		expect(registered.has('rscode.xcode.chooseDestination')).toBe(true);
 		expect(debugProviders).toHaveLength(1);
 		expect(state.controllers).toHaveLength(1);
 		state.found = [];
-		await deleted(project);
+		deleted({ fsPath: '/w/App.xcodeproj' });
+		await closed.promise;
 		expect(changes.at(-1)).toBeUndefined();
 		expect(tests).toEqual([false, true, false]);
 		expect(contextKeys.get('rscode.xcode.active')).toBe(false);

@@ -13,9 +13,7 @@ function createEnvironment(context) {
 	return {
 		context,
 		containers: [],
-		refreshProjects(uri) {
-			if (!uri || containersFrom([uri.fsPath]).length) return refresh(this);
-		},
+		refreshProjects() { return refresh(this); },
 		running: new Set(),
 		get output() {
 			output ??= vscode.window.createOutputChannel('Xcode');
@@ -46,13 +44,30 @@ async function refresh(env) {
 	env.containers = containers;
 	if (containers.length && !env.registered) {
 		env.registered = true;
-		env.waitingForProject.dispose();
 		registerProject(env);
-	} else {
-		env.updateTests?.();
+	} else if (env.registered) {
+		env.updateTests();
+		env.refreshTree();
 	}
 	env.destinationChanged?.fire();
 	await vscode.commands.executeCommand('setContext', ACTIVE_KEY, env.containers.length > 0);
+}
+
+// A move can report just the bundle directory, with no event for its marker.
+function watchProjects(env) {
+	const patterns = [...ACTIVATION_GLOBS, '**/*.xcodeproj', '**/*.xcworkspace'];
+	const watcher = vscode.workspace.createFileSystemWatcher(`{${patterns.join(',')}}`, false, true, false);
+	let timer;
+	const changed = ({ fsPath }) => {
+		const marker = fsPath.endsWith('.xcodeproj') ? fsPath + '/project.pbxproj'
+			: fsPath.endsWith('.xcworkspace') ? fsPath + '/contents.xcworkspacedata' : fsPath;
+		if (!containersFrom([marker]).length) return;
+		clearTimeout(timer);
+		timer = setTimeout(() => refresh(env).catch(error => env.output.appendLine(error.message)), 120);
+	};
+	watcher.onDidCreate(changed);
+	watcher.onDidDelete(changed);
+	return { dispose() { clearTimeout(timer); watcher.dispose(); } };
 }
 
 exports.activate = async context => {
@@ -77,10 +92,8 @@ exports.activate = async context => {
 	// A crash report opens in its editor in any folder, with or without an Xcode project.
 	context.subscriptions.push(...require('./crash-editor').register(context));
 	// SweetPad and the debugger can activate us before the first project exists.
-	env.waitingForProject = vscode.workspace.createFileSystemWatcher(`{${ACTIVATION_GLOBS.join(',')}}`, false, true, true);
-	env.waitingForProject.onDidCreate(uri => env.refreshProjects(uri));
 	context.subscriptions.push(
-		env.waitingForProject,
+		watchProjects(env),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => refresh(env)),
 		{ dispose: () => stopAll(env) },
 	);

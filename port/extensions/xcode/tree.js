@@ -130,16 +130,16 @@ function register(env) {
 		}, 250);
 	};
 	const watchers = ['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata'].map(glob => {
-		const watcher = vscode.workspace.createFileSystemWatcher(glob);
+		const watcher = vscode.workspace.createFileSystemWatcher(glob, true, false, true);
 		watcher.onDidChange(uri => changed(uri.fsPath));
-		const membershipChanged = async uri => {
-			await env.refreshProjects(uri);
-			changed(uri.fsPath);
-		};
-		watcher.onDidCreate(membershipChanged);
-		watcher.onDidDelete(membershipChanged);
 		return watcher;
 	});
+
+	env.refreshTree = () => {
+		cache.invalidate();
+		data.invalidate();
+		changed();
+	};
 
 	// Whatever the caller passes, only an absolute normalized path reaches a process or a Uri.
 	const target = element => absolutePath(element?.fsPath ? element.fsPath : element ? data.describe(element).path : vscode.window.activeTextEditor?.document.uri.fsPath);
@@ -157,11 +157,7 @@ function register(env) {
 		vscode.workspace.onDidRenameFiles(() => changed()),
 		{ dispose() { clearTimeout(timer); follow.reset(); } },
 		command('revealActiveFile', follow.force),
-		command('refreshProjectTree', () => {
-			cache.invalidate();
-			data.invalidate();
-			changed();
-		}),
+		command('refreshProjectTree', env.refreshTree),
 		command('revealInFinder', element => {
 			const file = target(element);
 			return file ? vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(file)) : undefined;

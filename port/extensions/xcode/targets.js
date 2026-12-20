@@ -294,7 +294,6 @@ async function createProject(env) {
 		}
 		await env.refreshProjects();
 		vscode.window.showInformationMessage(`Created ${name}. Choose its scheme and a destination in the run bar.`);
-		await vscode.commands.executeCommand('rscode.xcode.refreshProjectTree');
 	} catch (error) {
 		vscode.window.showErrorMessage(`The project was not created: ${error.message}`);
 	}
