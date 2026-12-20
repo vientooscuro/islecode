@@ -244,6 +244,8 @@ function readField(doc, entry, field) {
 	if (field.listStyle) return field.current;
 	if (field.configurationMode) return configurationMode(el);
 	if (field.modifierBit) return readModifier(el, field.modifierBit);
+	if (field.id === 'localizationMode') return attr(el, 'localization') === 'NO' ? 'never' :
+		attr(el, 'mirroring') === 'NO' ? 'withoutMirroring' : 'automatic';
 	if (field.segmentCount) return segments(el).length;
 	if (field.sizeMode) return sizeMode(el, field.sizeMode);
 	if (field.split) return readSplit(entry, field);
@@ -607,7 +609,7 @@ function editControlString(doc, holder, field, value) {
 	const key = field.childText ?? field.attr;
 	const nodes = xml.elements(holder).filter(node => attr(node, 'key') === key);
 	// IB can emit two identical keyed strings for a multiline tooltip. Keep both copies in sync.
-	if ((nodes.length && attr(holder, key) !== undefined) || nodes.length > 2 ||
+	if ((nodes.length && attr(holder, key) !== undefined) || nodes.length > (field.id === 'toolTip' ? 2 : 1) ||
 		nodes.some(node => node.name !== 'string' || node.attrs.length !== 1 || node.kids.some(kid => kid.t !== 't')) ||
 		(nodes.length === 2 && xml.textOf(doc.xml, nodes[0]) !== xml.textOf(doc.xml, nodes[1]))) {
 		throw new Error(`The ${field.label} value is ambiguous or contains additional metadata.`);
@@ -630,6 +632,16 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.listStyle) return editListStyle(doc, entry, coerced, addChild);
 	if (field.configurationMode) return editConfigurationMode(doc, el, coerced, addChild);
 	if (field.keyCommand) return editKeyCommand(doc, entry, field, coerced);
+	if (field.id === 'localizationMode') {
+		if (!coerced) throw new Error('Choose how to localize this command.');
+		return ['localization', 'mirroring'].flatMap(key => {
+			if (byKey(el, key) || ![undefined, 'YES', 'NO'].includes(attr(el, key))) {
+				throw new Error('This command has unrecognized localization flags.');
+			}
+			const disabled = coerced === 'never' || (key === 'mirroring' && coerced === 'withoutMirroring');
+			return disabled ? xml.setAttr(doc.xml, el, key, 'NO') : xml.removeAttr(doc.xml, el, key);
+		});
+	}
 	if (field.viewSlot) return addViewSlot(doc, entry, field, coerced);
 	if (field.buttonGroup) return addButtons(doc, entry, field.buttonGroup, Number(coerced));
 	if (field.newBackButton) {
@@ -646,7 +658,7 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.positionMode) return editPositionMode(doc, el, holder, field, coerced);
 	if (field.customAppearance) return coerced === 'YES' ? addHolder(doc, el, field) : clearAppearance(doc, holder);
 	if (field.strategies) return editStrategy(doc, el, holder, field, coerced);
-	if (field.id === 'toolTip') return editControlString(doc, holder, field, coerced);
+	if (field.id === 'toolTip' || field.id === 'propertyListString') return editControlString(doc, holder, field, coerced);
 	if (field.under === 'textInputTraits' && field.type === 'enum') {
 		if (holder && byKey(holder, field.attr)) throw new Error('This input trait contains another object.');
 		coerced = encodedInput(field.id, coerced);

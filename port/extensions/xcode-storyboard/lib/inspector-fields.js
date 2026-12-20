@@ -183,6 +183,8 @@ function additionalFields(doc, entry, declared, appearanceKey) {
 	if (entry.tag === 'tableViewCell') known.set(entry.el, new Set(['style', 'contentConfiguration']));
 	if (entry.tag === 'collectionView') known.set(entry.el, new Set(['collectionViewLayout']));
 	if (entry.tag === 'mapView' || entry.tag === 'lookAroundViewController') known.set(entry.el, new Set(MAP_KEYS));
+	// Localize owns both flags. ibtool can reopen a menu command with an input or an image but fails to compile it.
+	if (entry.tag === 'command') known.set(entry.el, new Set(['mirroring', 'input', 'image', 'modifierFlags', 'actionName', 'alternates']));
 	// ibtool rewrites both colors from the background, losing a distinct foreground.
 	if (entry.tag === 'pasteControl') known.set(entry.el, new Set(['baseForegroundColor', 'baseBackgroundColor']));
 	if (GESTURE_KINDS.includes(entry.tag)) known.set(entry.el, new Set(GESTURE_KEYS));
