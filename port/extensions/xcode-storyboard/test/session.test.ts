@@ -381,3 +381,18 @@ test('a XIB owner accepts an existing selector with no source edit or duplicate 
 	expect(text()).toBe(original);
 	expect(errors).toEqual(['This action is already connected.']);
 });
+
+test('a late segment title cannot update a different segment that inherited its index', async () => {
+	const initial = '<document targetRuntime="iOS.CocoaTouch"><objects><segmentedControl id="tabs"><segments><segment title="A"/><segment title="B"/><segment title="C"/></segments></segmentedControl></objects></document>';
+	const { session, posted, errors, text, setText } = setup(initial);
+	await session.onMessage({ type: 'ready' });
+	await session.onMessage({ type: 'select', id: 'tabs' });
+	const revision = posted.at(-1).data.revision;
+	const shorter = initial.replace('<segment title="A"/>', '');
+	setText(shorter);
+	await session.onMessage({ type: 'setField', id: 'tabs', field: 'segment1Title', value: 'Edited B', revision });
+	expect(text()).toBe(shorter);
+	expect(errors[0]).toMatch(/changed/);
+	await session.onMessage({ type: 'setField', id: 'tabs', field: 'segment1Title', value: 'Edited C', revision: revision + 1 });
+	expect(text()).toContain('<segment title="Edited C"/>');
+});

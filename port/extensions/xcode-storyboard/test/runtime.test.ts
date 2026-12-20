@@ -62,3 +62,10 @@ test.skipIf(!hasIbtool)('Interface Builder preserves nonzero numeric values and 
 		work.remove();
 	}
 }, 30000);
+
+test('a runtime color edit preserves Display P3, numeric precision and unrelated metadata', () => {
+	const text = '<document targetRuntime="iOS.CocoaTouch"><objects><view id="example"><userDefinedRuntimeAttributes><userDefinedRuntimeAttribute type="color" keyPath="fill" marker="outer"><color key="value" red="0.300" green="0" blue="0.2345678912345" alpha="1" colorSpace="custom" customColorSpace="displayP3" marker="inner"/></userDefinedRuntimeAttribute></userDefinedRuntimeAttributes></view></objects></document>';
+	const spec = { type: 'color', keyPath: 'fillColor', value: { kind: 'rgb', r: 0.3, g: 0, b: 0.2345678912345, a: 0.5 } };
+	const updated = applyEdits(text, edit.setRuntime(openDocument(text), 'example', 0, spec));
+	expect(updated).toBe(text.replace('keyPath="fill"', 'keyPath="fillColor"').replace('alpha="1"', 'alpha="0.5"'));
+});

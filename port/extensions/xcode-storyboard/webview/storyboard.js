@@ -398,7 +398,8 @@
 	let inspectorSignature = '';
 	const fieldSetters = new Map();
 
-	const editFor = (field, id) => field.variation ? { type: 'setVariation', id, field: field.id, key: field.variation } : { type: 'setField', id, field: field.id };
+	const editFor = (field, id) => ({ id, field: field.id, revision: field.revision,
+		...(field.variation ? { type: 'setVariation', key: field.variation } : { type: 'setField' }) });
 
 	function hex(color) {
 		const part = value => Math.round(Math.max(0, Math.min(1, value)) * 255).toString(16).padStart(2, '0');
@@ -412,9 +413,13 @@
 		const named = h('input', { type: 'text', 'aria-label': `${field.label} color name`, placeholder: 'Asset name', list: 'color-names' });
 		const picker = h('input', { type: 'color', 'aria-label': `${field.label} color` });
 		const alpha = h('input', { type: 'number', min: '0', max: '1', step: '0.05', class: 'n', 'aria-label': `${field.label} alpha`, style: { width: '4em' } });
-		const commit = () => {
+		let exact;
+		const commit = event => {
 			let value;
-			if (kind.value === 'system') value = { kind: 'system', name: name.value };
+			if (event?.target === alpha && exact?.kind === kind.value) {
+				// The color input only retains eight bits per component. Alpha does not change the channels.
+				value = { ...exact, a: Number(alpha.value || 1) };
+			} else if (kind.value === 'system') value = { kind: 'system', name: name.value };
 			else if (kind.value === 'named') {
 				if (!named.value.trim()) { named.focus(); return; }
 				value = { kind: 'named', name: named.value.trim() };
@@ -425,6 +430,7 @@
 				const m = /^#(..)/.exec(picker.value);
 				value = { kind: 'gray', w: parseInt(m[1], 16) / 255, a: Number(alpha.value || 1) };
 			} else value = { kind: 'default' };
+			exact = value;
 			if (onChange) onChange(value);
 			else send({ ...editFor(field, id), value });
 		};
@@ -442,6 +448,7 @@
 		const set = value => {
 			const v = value ?? { kind: 'default' };
 			kind.value = v.kind;
+			exact = v.kind === 'rgb' ? { kind: v.kind, r: v.r, g: v.g, b: v.b, a: v.a } : v.kind === 'gray' ? { kind: v.kind, w: v.w, a: v.a } : undefined;
 			if (v.kind === 'named') named.value = v.name;
 			if (v.kind === 'system') name.value = v.name;
 			if (v.kind === 'rgb') { picker.value = hex(v); alpha.value = String(v.a); }
@@ -497,7 +504,7 @@
 				return { node: h('div', { class: 'value' }, input), set: value => { input.checked = Boolean(value); }, focusable: input };
 			}
 			case 'enum': {
-				const input = h('select', { ...base, onchange: () => send({ ...editFor(field, id), value: input.value }) }, h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
+				const input = h('select', { ...base, onchange: () => send({ ...editFor(field, id), value: input.value }) }, !field.required && h('option', { value: '', text: field.optionalEmpty ? '' : '(Default)' }), ...field.values.map(value => h('option', { value, text: value.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase()) })));
 				return { node: h('div', { class: 'value' }, input), set: value => { input.value = value ?? ''; }, focusable: input };
 			}
 			case 'number':
@@ -525,7 +532,9 @@
 	}
 
 	function fieldRow(field, id) {
+		field = { ...field, revision: state.inspect?.revision };
 		const control = fieldControl(field, id);
+		control.field = field;
 		control.set(field.value);
 		if (!field.variation) fieldSetters.set(field.id, control);
 		const element = control.focusable ?? control.node.querySelector('select, input, textarea');
@@ -626,7 +635,7 @@
 				if (exact) {
 					row.classList.add('overridden');
 					row.append(h('button', { class: 'quiet reset', text: 'Reset', title: 'Remove This Override', 'aria-label': `Reset ${field.label}`,
-						onclick: () => send({ type: 'removeVariation', id: owner.id, key, field: field.id }) }));
+						onclick: () => send({ type: 'removeVariation', id: owner.id, revision: data.revision, key, field: field.id }) }));
 				} else if (inherited) row.title = 'Inherited from ' + classLabel(inherited.key);
 				rows.push(row);
 			}
@@ -683,7 +692,7 @@
 	}
 
 	function signature(data) {
-		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && data.variationFields, data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
+		return JSON.stringify([state.tab, data.id, data.table, state.tab === 'traits' && [data.revision, data.variationFields], data.sections.map(s => s.fields.map(f => f.id.endsWith('ButtonCount') ? [f.id, f.min, f.max] : f.id)), data.size?.constraints, data.size?.referencing, data.runtime, data.customClass, data.inspectables,
 			(state.tab === 'identity' || data.inspectables?.length) && data.revision, state.tab === 'connections' && [data.revision, data.connections.selected], data.initial]);
 	}
 
@@ -691,7 +700,12 @@
 		const all = [...data.identity, ...data.sections.flatMap(s => s.fields), ...(data.size?.fields ?? [])];
 		for (const field of all) {
 			const control = fieldSetters.get(field.id);
-			if (control && !control.node.contains(document.activeElement)) control.set(field.value);
+			if (!control) continue;
+			// A numbered segment or text run can now refer to a different object.
+			if (control.field.revision !== data.revision || !control.node.contains(document.activeElement)) {
+				control.field.revision = data.revision;
+				control.set(field.value);
+			}
 		}
 		for (const name of ['x', 'y', 'width', 'height']) {
 			const control = fieldSetters.get(`frame.${name}`);
@@ -700,7 +714,7 @@
 	}
 
 	const folded = new Set();
-	let currentPanel;
+	let currentPanel, currentRevision;
 	function renderInspector(force) {
 		const data = state.inspect;
 		if (!data || data.id !== state.selected) {
@@ -709,6 +723,8 @@
 			inspectorPane.replaceChildren(h('div', { class: 'empty', text: state.selected ? 'Loading...' : 'Select an object in the outline or on the canvas.' }));
 			return;
 		}
+		const sameRevision = currentRevision === data.revision;
+		currentRevision = data.revision;
 		const sig = signature(data);
 		if (sig === inspectorSignature && !force && !state.focus) {
 			const name = inspectorPane.querySelector('.head strong');
@@ -778,7 +794,7 @@
 		}
 		if (active && !state.focus) {
 			const next = active.classList.contains('property-search') ? search : active.id && document.getElementById(active.id);
-			if (next && next.tagName === active.tagName) {
+			if (next && next.tagName === active.tagName && (sameRevision || next === search)) {
 				if (next.matches('input, textarea') && next.type === active.type && !['checkbox', 'color'].includes(next.type)) {
 					next.value = active.value;
 					if (active.selectionStart !== null) next.setSelectionRange(active.selectionStart, active.selectionEnd);

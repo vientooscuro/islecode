@@ -441,3 +441,10 @@ test('unknown views use known validation for attributes that are present and iso
 	expect(extras.map(item => item.value)).toEqual(['A', 'B']);
 	expect(edit(segment, extras[0].id, 'First')).toBe(segment.replace('extra="A"', 'extra="First"'));
 });
+
+test('an explicit switch from bold to regular works for a weighted system font', () => {
+	const label = fixture('<label id="test"><fontDescription key="fontDescription" type="system" weight="bold" pointSize="17" marker="P"/></label>');
+	expect(value(label, 'font')).toEqual({ kind: 'boldSystem', size: 17 });
+	expect(edit(label, 'font', { kind: 'system', size: 17 })).toBe(label.replace(' weight="bold"', ''));
+	expect(edit(label, 'font', { kind: 'boldSystem', size: 22 })).toBe(label.replace('pointSize="17"', 'pointSize="22"'));
+});

@@ -346,3 +346,42 @@ window.addEventListener('load', () => setTimeout(() => {
 		rmSync(folder, { recursive: true, force: true });
 	}
 }, 25000);
+
+test.skipIf(!existsSync(chrome))('changing opacity keeps exact color components and discards stale drafts after a document change', async () => {
+	const folder = mkdtempSync(join(tmpdir(), 'storyboard-precision-'));
+	try {
+		const file = await build(join(import.meta.dir, 'fixtures/Main.storyboard'), folder, 'dark', { pick: 'Hello, Storyboard' });
+		appendFileSync(join(folder, 'stub.js'), `
+const before = window.__SB.inspectors['Ttl-lb-001'];
+const field = (data, name) => data.sections.flatMap(section => section.fields).find(f => f.id === name);
+before.revision = 11;
+field(before, 'textColor').value = {kind:'rgb', r:0.3, g:0, b:0.2345678912345, a:1, space:'displayP3'};
+window.addEventListener('load', () => setTimeout(() => {
+	const alpha = document.querySelector('[data-field="textColor"] input[type="number"]');
+	alpha.value = '0.45';
+	alpha.dispatchEvent(new Event('change'));
+	const text = document.getElementById('f-text');
+	text.focus();
+	text.value = 'Old draft';
+	const after = JSON.parse(JSON.stringify(before));
+	after.revision++;
+	field(after, 'text').value = 'Updated on disk';
+	window.dispatchEvent(new MessageEvent('message', { data: { type: 'inspect', id: after.id, data: after } }));
+	const next = document.getElementById('f-text');
+	const current = next.value;
+	next.value = 'New draft';
+	next.dispatchEvent(new Event('change'));
+	document.title = JSON.stringify([current, window.__sent.filter(message => message.type === 'setField')]);
+}, 700));`);
+		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=1340,890', '--virtual-time-budget=1500', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', timeout: 20000 });
+		expect(result.status).toBe(0);
+		const [current, commands] = JSON.parse(/<title>(.*?)<\/title>/.exec(result.stdout)?.[1] ?? 'null');
+		expect(current).toBe('Updated on disk');
+		expect(commands).toEqual([
+			{ type: 'setField', id: 'Ttl-lb-001', revision: 11, field: 'textColor', value: {kind: 'rgb', r: 0.3, g: 0, b: 0.2345678912345, a: 0.45} },
+			{ type: 'setField', id: 'Ttl-lb-001', revision: 12, field: 'text', value: 'New draft' },
+		]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+}, 25000);

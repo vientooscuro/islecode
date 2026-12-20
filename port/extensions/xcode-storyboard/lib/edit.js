@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { ibNumber } = require('./format');
 const { frameOf } = require('./model');
-const { coerceColor, propertyElement } = require('./props');
+const { coerceColor, propertyElement, setKeyed } = require('./props');
 
 const { attr } = xml;
 const RELATIONS = ['equal', 'lessThanOrEqual', 'greaterThanOrEqual'];
@@ -169,6 +169,11 @@ function runtimeAt(doc, id, index) {
 function setRuntime(doc, id, index, spec) {
 	const { item, holder } = runtimeAt(doc, id, index);
 	const next = runtimeSpec(doc, holder, spec, item);
+	if (spec.type === 'color' && attr(item, 'type') === 'color') {
+		const values = xml.elements(item).filter(el => attr(el, 'key') === 'value');
+		if (values.length !== 1 || values[0].name !== 'color') throw new Error('This runtime color has an ambiguous value.');
+		return [...xml.setAttr(doc.xml, item, 'keyPath', spec.keyPath), ...setKeyed(doc, item, 'value', next.item.kids[0]), ...next.edits];
+	}
 	const indent = xml.indentOf(doc.text, item) ?? '';
 	const text = xml.render(next.item, indent, xml.eolOf(doc.text)).slice(indent.length);
 	return [{ start: item.s, end: item.e, text }, ...next.edits];

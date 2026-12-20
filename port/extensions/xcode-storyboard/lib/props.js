@@ -427,8 +427,12 @@ function setKeyed(doc, parent, key, spec) {
 		const old = new Map(found.attrs.map(a => [a.n, a.v]));
 		const shape = shapeOf(attrs);
 		const font = spec.name === 'fontDescription';
+		// Xcode accepts both encodings of a bold font. A size edit keeps the spelling in the file.
+		const weightedBold = font && old.get('type') === 'system' && old.get('weight') === 'bold';
+		const keepBold = weightedBold && attrs.get('type') === 'boldSystem';
+		if (keepBold) attrs.set('type', 'system');
 		if (shapeOf(old) === shape && (!font || old.get(shape) === attrs.get(shape))) {
-			const edits = [];
+			const edits = weightedBold && !keepBold && !attrs.has('weight') ? xml.removeAttr(doc.xml, found, 'weight') : [];
 			for (const [name, value] of attrs) {
 				if (['key', 'colorSpace', 'customColorSpace', 'family'].includes(name) || old.get(name) === value) continue;
 				if (NUMBER_KEYS.has(name) && Number(old.get(name)) === Number(value)) continue;
@@ -717,4 +721,4 @@ function setField(doc, entry, fieldId, value) {
 	return edits;
 }
 
-module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, imageValue, textValue, textRuns, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, editsFor, unchanged, addChild };
+module.exports = { colorSpecOf: colorSpec, coerceColor, fieldsOf, findField, readField, readColor, readFont, imageValue, textValue, textRuns, setField, coerce, DEFAULT_YES, FONT_STYLES, holderOf, propertyElement, setKeyed, editsFor, unchanged, addChild };

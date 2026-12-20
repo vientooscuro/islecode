@@ -17,6 +17,7 @@ function describeField(doc, entry, field) {
 			out[key] = field[key];
 		}
 	}
+	if (field.configurationMode || field.viewSlot) out.required = true;
 	out.value = readField(doc, entry, field);
 	return out;
 }
