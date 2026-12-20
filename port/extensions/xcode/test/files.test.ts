@@ -31,6 +31,18 @@ function setup() {
 	return { w, env };
 }
 
+test('Move to Group is available in the Xcode and Explorer menus, excluding implicit synchronized entries', () => {
+	const { commands, menus } = require('../package.json').contributes;
+	const command = (item: any) => item.command === 'rscode.xcode.moveToGroup';
+	expect(commands.find(command)?.title).toBe('Move to Group...');
+	expect(menus.commandPalette.find(command)?.when).toContain('rscode.xcode.active');
+	expect(menus['explorer/context'].find(command)?.when).toContain('!explorerResourceIsRoot');
+	const when = menus['view/item/context'].find(command)?.when;
+	expect(when).toContain('view == rscode.xcode.project');
+	const include = new RegExp(when.split('/')[1]);
+	expect(['group', 'file', 'synced', 'syncedEntry', 'syncedEntryExcluded', 'syncedDir', 'target'].filter(value => include.test(value))).toEqual(['group', 'file', 'synced']);
+});
+
 describe.skipIf(!CLI)('the file commands and offers, with the real CLI on a copy of the fixture', () => {
 	test('New File in a classic group creates the file and adds it to the picked targets', async () => {
 		const { w } = setup();
@@ -122,6 +134,127 @@ describe.skipIf(!CLI)('the file commands and offers, with the real CLI on a copy
 		expect(w.model().locate(to)).toBeUndefined();
 	});
 
+	test('Move to Group offers only valid parents and moves a group without moving files; one Undo restores every byte', async () => {
+		const { w } = setup();
+		const project = w.model();
+		const app = project.locate(join(w.dir, 'App')).group;
+		const tests = project.locate(join(w.dir, 'Tests')).group;
+		const file = join(w.dir, 'App/Models/Item.swift');
+		const before = project.locate(file);
+		state.pick = (items: any[]) => {
+			expect(items.map(item => item.label)).toEqual(['Packages', 'Tests']);
+			return items.find(item => item.label === 'Tests');
+		};
+		await state.registered.get('rscode.xcode.moveToGroup')!({ type: 'node', project, node: app });
+		const after = w.model();
+		expect(after.parents.get(app.id)).toBe(tests.id);
+		expect(after.objects[tests.id].children).toEqual([...project.objects[tests.id].children, app.id]);
+		expect(after.objects[project.mainGroup].children).toEqual(project.objects[project.mainGroup].children.filter((id: string) => id !== app.id));
+		expect(after.locate(file)).toEqual(before);
+		expect(existsSync(file)).toBe(true);
+		expect(existsSync(join(w.dir, 'Tests/App'))).toBe(false);
+		await state.registered.get('rscode.xcode.undoProjectEdit')!();
+		expect(w.text()).toBe(project.text);
+	});
+
+	test('Move to Group accepts an Explorer URI, including a synchronized root, and preserves target links', async () => {
+		const { w } = setup();
+		const project = w.model();
+		const file = join(w.dir, 'App/Models/Item.swift');
+		const kit = join(w.dir, 'Kit');
+		const original = project.locate(file);
+		const move = state.registered.get('rscode.xcode.moveToGroup')!;
+		state.pick = (items: any[]) => items.find(item => item.id === project.mainGroup);
+		await move(vscode.Uri.file(file));
+		expect(w.model().locate(file)).toMatchObject({ ref: original.ref, group: { id: project.mainGroup }, targets: original.targets });
+		state.pick = (items: any[]) => items.find(item => item.label === 'Views');
+		await move(vscode.Uri.file(kit));
+		expect(w.model().parents.get(project.synced[0].id)).toBe(project.locate(join(w.dir, 'App/Views')).group.id);
+		expect(w.model().synced).toEqual(project.synced);
+		expect(w.model().locate(join(kit, 'Kit.swift'))).toEqual(project.locate(join(kit, 'Kit.swift')));
+	});
+
+	test('Move to Group rejects implicit synchronized entries, cancellation and a stale tree item', async () => {
+		const { w } = setup();
+		const project = w.model();
+		const move = state.registered.get('rscode.xcode.moveToGroup')!;
+		const file = join(w.dir, 'App/Models/Item.swift');
+		let picks = 0;
+		state.pick = () => { picks++; };
+		await move(vscode.Uri.file(join(w.dir, 'Kit/Kit.swift')));
+		await move(vscode.Uri.file(file));
+		expect(picks).toBe(1);
+		expect(w.text()).toBe(project.text);
+		state.pick = (items: any[]) => items.find(item => item.label === 'Tests');
+		await move(vscode.Uri.file(file));
+		const after = w.text();
+		expect(after).not.toBe(project.text);
+		state.pick = () => { throw new Error('a stale selection opened a picker'); };
+		await move({ type: 'node', project, node: project.locate(file).ref });
+		expect(w.text()).toBe(after);
+	});
+
+	test('Move to Group distinguishes a pathless group from its parent and honors a cancelled generated-project warning', async () => {
+		const { w } = setup();
+		w.write('GroupsApp.xcodeproj/project.pbxproj', w.text().replace('path = Models;', 'name = Models;'));
+		const project = w.model();
+		const app = project.locate(join(w.dir, 'App')).group;
+		const node = project.children(app.id).find((entry: any) => entry.name === 'Models');
+		expect(node.path).toBe(app.path);
+		const move = state.registered.get('rscode.xcode.moveToGroup')!;
+		state.pick = (items: any[]) => items.find(item => item.label === 'Tests');
+		state.answer = () => undefined;
+		await move({ type: 'node', project, node });
+		expect(w.text()).toBe(project.text);
+		state.answer = (_kind: string, _text: string, buttons: string[]) => buttons.find(value => value === 'Edit Anyway');
+		await move({ type: 'node', project, node });
+		const after = w.model();
+		expect(after.parents.get(app.id)).toBe(project.mainGroup);
+		expect(after.parents.get(node.id)).toBe(project.locate(join(w.dir, 'Tests')).group.id);
+		expect(after.paths.get(node.id)).toBe(node.path);
+		expect(after.locate(join(w.dir, 'App/Item.swift')).ref.id).toBe(project.children(node.id)[0].id);
+		// SweetPad anchored Models at App. A filesystem path can no longer tell these two groups apart.
+		state.pick = () => { throw new Error('ambiguous directory opened a destination picker'); };
+		await move(vscode.Uri.file(app.path));
+		expect(w.text()).toBe(after.text);
+	});
+
+	test('Explorer ignores moves outside the workspace through symlinks and non-file URIs', async () => {
+		const { w } = setup();
+		const from = join(w.dir, 'App/Models');
+		const outside = mkdtempSync(join(tmpdir(), 'xc-other-'));
+		symlinkSync(outside, join(w.dir, 'other'));
+		const before = w.text();
+		await state.fileEvents.rename[0]({ files: [
+			{ oldUri: vscode.Uri.file(from), newUri: vscode.Uri.file(join(w.dir, 'other/Models')) },
+			{ oldUri: vscode.Uri.file(from), newUri: { scheme: 'untitled', fsPath: join(w.dir, 'Tests/Models') } },
+		] });
+		expect(state.messages).toEqual([]);
+		expect(w.text()).toBe(before);
+	});
+
+	test('Explorer moves a folder and a file together, including a rename, preserving IDs and a single project Undo', async () => {
+		const { w } = setup();
+		const project = w.model();
+		const from = join(w.dir, 'App/Models');
+		const to = join(w.dir, 'Tests/My Models');
+		const other = join(w.dir, 'App/GroupsApp.swift');
+		const newFile = join(w.dir, 'Tests/App $&.swift');
+		const original = project.locate(join(from, 'Item.swift'));
+		const parent = project.locate(join(w.dir, 'Tests')).group.id;
+		renameSync(from, to);
+		renameSync(other, newFile);
+		await state.fileEvents.rename[0]({ files: [[from, to], [other, newFile]].map(([a, b]) => ({ oldUri: vscode.Uri.file(a), newUri: vscode.Uri.file(b) })) });
+		const after = w.model();
+		expect(after.locate(to)?.group.id).toBe(original.group.id);
+		expect(after.parents.get(original.group.id)).toBe(parent);
+		expect(after.locate(join(to, 'Item.swift'))).toMatchObject({ ref: { id: original.ref.id }, targets: original.targets });
+		expect(after.locate(newFile)).toMatchObject({ ref: { id: project.locate(other).ref.id }, group: { id: parent }, targets: project.locate(other).targets });
+		expect(after.objects[parent].children).toEqual([...project.objects[parent].children, original.group.id, project.locate(other).ref.id]);
+		await state.registered.get('rscode.xcode.undoProjectEdit')!();
+		expect(w.text()).toBe(project.text);
+	});
+
 	test('Target Membership toggles targets; Remove Reference asks first', async () => {
 		const { w } = setup();
 		const file = join(w.dir, 'App/Models/Item.swift');
@@ -155,11 +288,11 @@ describe.skipIf(!CLI)('the file commands and offers, with the real CLI on a copy
 		const { w } = setup();
 		const outside = join(dirname(w.dir), 'outside.swift');
 		const before = w.text();
-		for (const id of ['addFilesToTarget', 'targetMembership', 'removeReference', 'renameFile', 'moveToTrash']) {
+		for (const id of ['addFilesToTarget', 'targetMembership', 'moveToGroup', 'removeReference', 'renameFile', 'moveToTrash']) {
 			state.input = async () => 'x.swift';
 			await state.registered.get(`rscode.xcode.${id}`)!({ fsPath: outside });
 		}
-		expect(state.messages.filter(text => text.includes('outside the workspace folders')).length).toBe(5);
+		expect(state.messages.filter(text => text.includes('outside the workspace folders')).length).toBe(6);
 		expect(w.text()).toBe(before);
 		expect(state.deleted).toEqual([]);
 	});
@@ -178,6 +311,7 @@ describe.skipIf(!CLI)('the file commands and offers, with the real CLI on a copy
 		const { w } = setup();
 		state.trusted = false;
 		const before = w.text();
+		await state.registered.get('rscode.xcode.moveToGroup')!({ fsPath: join(w.dir, 'App/Models/Item.swift') });
 		await state.registered.get('rscode.xcode.removeReference')!({ fsPath: join(w.dir, 'App/Models/Item.swift') });
 		await state.registered.get('rscode.xcode.newFile')!({ fsPath: join(w.dir, 'App') });
 		expect(w.text()).toBe(before);

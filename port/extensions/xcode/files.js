@@ -1,6 +1,6 @@
 'use strict';
-// The file commands of an Xcode project: New File, Add Files to Target, Target Membership, Remove Reference, Rename and
-// Move to Trash. Each works from the Explorer (a Uri, or the selection) and from the Xcode Project view (an element).
+// The file commands of an Xcode project work from the Explorer (a Uri, or the selection)
+// and from the Xcode Project view (an element).
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const vscode = require('vscode');
@@ -9,6 +9,7 @@ const { candidates } = require('./lib/lookup');
 const { pathOf } = require('./lib/tree-data');
 const { absolutePath, insideWorkspace } = require('./lib/safe');
 const { productTypeLabel } = require('./lib/pbxproj');
+const { activeFile } = require('./tree');
 const { allProjects, runEdit, undoLast, folders } = require('./project-edit');
 const ui = require('./ui');
 
@@ -167,6 +168,50 @@ async function targetMembership(env, ...args) {
 	await runEdit(env, hit.project, ctx => plans.setMembership(ctx, file, names), { message: names.length > 0 ? `${named(file)} is built by ${names.join(', ')}.` : `Removed the reference to ${named(file)}.` });
 }
 
+async function moveToGroup(env, item) {
+	if (!(await ui.requireTrust())) return;
+	// A named Xcode group can have no path of its own. Always use the selected node's
+	// project and UUID instead of looking up another reference to the same directory.
+	let project;
+	let id;
+	if (item?.type === 'node') {
+		project = (await allProjects(env)).find(entry => entry.path === item.project?.path);
+		if (!project || project.text !== item.project.text) {
+			vscode.window.showWarningMessage('The project has changed. Select the item again.');
+			return;
+		}
+		id = item.node?.id;
+	} else {
+		const file = item ? absolutePath(item.fsPath) : activeFile();
+		if (!file || (item?.scheme && item.scheme !== 'file') || !(await ensureInside(file))) return;
+		const hits = candidates(await allProjects(env), file).filter(hit => hit.kind === 'known');
+		let hit = hits[0];
+		if (hits.length > 1) {
+			const choices = hits.map(entry => ({ label: entry.project.name, description: entry.project.path, entry }));
+			const picked = await vscode.window.showQuickPick(choices, { title: `Move ${named(file)} in Project` });
+			if (!picked) return;
+			hit = picked.entry;
+		}
+		project = hit?.project;
+		id = plans.referenceId(project, hit?.loc);
+	}
+	if (!id || !project?.paths.get(id)) {
+		vscode.window.showInformationMessage('Select a unique file reference or group in Xcode Project. Files inside synchronized folders follow the folder on disk.');
+		return;
+	}
+	if (!(await ensureInside(project.paths.get(id)))) return;
+	const choices = plans.destinations(project, id);
+	if (!choices.length) {
+		vscode.window.showInformationMessage('There is no other project group that can contain this item.');
+		return;
+	}
+	const name = project.node(id).name;
+	const picked = await vscode.window.showQuickPick(choices, { title: `Move ${name} to Group`, placeHolder: 'Choose a group. Files stay in place on disk.', matchOnDescription: true });
+	if (!picked || !choices.some(choice => choice.id === picked.id) || !(await ensureInside(project.paths.get(picked.id)))) return;
+	const done = await runEdit(env, project, ctx => plans.moveToGroup(ctx, id, picked.id), { message: `Moved ${name} to ${picked.label} in ${project.name}.` });
+	if (done) await vscode.commands.executeCommand('rscode.xcode.refreshProjectTree');
+}
+
 async function removeReference(env, ...args) {
 	if (!(await ui.requireTrust())) {
 		return;
@@ -254,7 +299,7 @@ async function moveToTrash(env, ...args) {
 	}
 }
 
-const commands = { newFile, addFilesToTarget, targetMembership, removeReference, renameFile, moveToTrash, undoProjectEdit: env => undoLast(env) };
+const commands = { newFile, addFilesToTarget, targetMembership, moveToGroup, removeReference, renameFile, moveToTrash, undoProjectEdit: env => undoLast(env) };
 
 function register(env) {
 	env.expected = new Set();

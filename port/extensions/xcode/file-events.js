@@ -4,6 +4,7 @@
 const path = require('node:path');
 const vscode = require('vscode');
 const plans = require('./lib/file-plans');
+const { load } = require('./lib/pbxproj');
 const { candidates } = require('./lib/lookup');
 const { absolutePath, insideWorkspace } = require('./lib/safe');
 const { allProjects, runEdit, folders } = require('./project-edit');
@@ -107,20 +108,19 @@ async function renamed(env, pairs, projects) {
 		}
 		const loc = project.locate(from);
 		const target = project.locate(to);
-		if (loc.kind === 'group' && posix.dirname(from) !== posix.dirname(to)) {
-			vscode.window.showWarningMessage(`${named(from)} moved to another folder. Xcode groups cannot follow a moved folder here; update the project in Xcode.`);
-		} else if (loc.kind === 'synced' && loc.rel !== '' && target?.kind === 'synced' && target.root.id === loc.root.id && !leavesTrace(project, from)) {
+		if (loc.kind === 'synced' && loc.rel !== '' && target?.kind === 'synced' && target.root.id === loc.root.id && !leavesTrace(project, from) && !leavesTrace(project, to)) {
 			continue;
-		} else {
-			byProject.set(project, [...(byProject.get(project) ?? []), { from, to }]);
 		}
+		byProject.set(project, [...(byProject.get(project) ?? []), { from, to }]);
 	}
 	for (const [project, list] of byProject) {
 		const moved = list.some(({ from, to }) => posix.dirname(from) !== posix.dirname(to));
 		if (await approved(`Update the Xcode project ${project.name} for ${list.length === 1 ? `${named(list[0].from)} ${moved ? 'moved' : `renamed to ${named(list[0].to)}`}` : `${list.length} renamed or moved files`}?`, 'Update Project')) {
 			await runEdit(env, project, async ctx => {
-				for (const { from, to } of list) {
-					await plans.renameFile(ctx, from, to);
+				// A single Explorer drop can change several references in this project.
+				for (const [index, { from, to }] of list.entries()) {
+					const current = index === 0 ? project : load(await ctx.readText(), project.path);
+					await plans.renameFile({ ...ctx, project: current }, from, to);
 				}
 			}, { needsCli: moved, message: `Updated ${project.name}.` });
 		}
@@ -149,7 +149,15 @@ function register(env) {
 		})),
 		vscode.workspace.onDidRenameFiles(handle(async event => {
 			const olds = await usable(env, event.files.map(entry => entry.oldUri), { onlyOffered: false });
-			const pairs = event.files.map(entry => ({ from: absolutePath(entry.oldUri.fsPath), to: absolutePath(entry.newUri.fsPath) })).filter(pair => pair.from && pair.to && olds.includes(pair.from) && !SKIPPED.test(pair.to));
+			const pairs = [];
+			for (const { oldUri, newUri } of event.files) {
+				if ((oldUri.scheme && oldUri.scheme !== 'file') || (newUri.scheme && newUri.scheme !== 'file')) continue;
+				const from = absolutePath(oldUri.fsPath);
+				const to = absolutePath(newUri.fsPath);
+				if (olds.includes(from) && to && !SKIPPED.test(to) && await insideWorkspace(to, folders())) {
+					pairs.push({ from, to });
+				}
+			}
 			return pairs.length > 0 ? renamed(env, pairs, await allProjects(env)) : undefined;
 		})),
 	];

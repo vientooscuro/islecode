@@ -175,6 +175,11 @@
 				"category": "Xcode Project"
 			},
 			{
+				"command": "rscode.xcode.moveToGroup",
+				"title": "Move to Group...",
+				"category": "Xcode Project"
+			},
+			{
 				"command": "rscode.xcode.removeReference",
 				"title": "Remove Reference",
 				"category": "Xcode Project"
@@ -454,6 +459,10 @@
 					"when": "rscode.xcode.active && editorIsOpen"
 				},
 				{
+					"command": "rscode.xcode.moveToGroup",
+					"when": "rscode.xcode.active && editorIsOpen"
+				},
+				{
 					"command": "rscode.xcode.removeReference",
 					"when": "rscode.xcode.active && false"
 				},
@@ -556,18 +565,23 @@
 					"when": "view == rscode.xcode.project && viewItem =~ /^(file|syncedEntry|syncedEntryExcluded)$/"
 				},
 				{
-					"command": "rscode.xcode.removeReference",
+					"command": "rscode.xcode.moveToGroup",
 					"group": "1_files@4",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced)$/"
 				},
 				{
-					"command": "rscode.xcode.renameFile",
+					"command": "rscode.xcode.removeReference",
 					"group": "1_files@5",
+					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced)$/"
+				},
+				{
+					"command": "rscode.xcode.renameFile",
+					"group": "1_files@6",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
 				},
 				{
 					"command": "rscode.xcode.moveToTrash",
-					"group": "1_files@6",
+					"group": "1_files@7",
 					"when": "view == rscode.xcode.project && viewItem =~ /^(file|group|synced|syncedDir|syncedEntry|syncedEntryExcluded)$/"
 				},
 				{
@@ -648,18 +662,23 @@
 					"when": "rscode.xcode.active && !explorerResourceIsRoot && !explorerResourceIsFolder"
 				},
 				{
-					"command": "rscode.xcode.removeReference",
+					"command": "rscode.xcode.moveToGroup",
 					"group": "2_xcode@4",
 					"when": "rscode.xcode.active && !explorerResourceIsRoot"
 				},
 				{
-					"command": "rscode.xcode.renameFile",
+					"command": "rscode.xcode.removeReference",
 					"group": "2_xcode@5",
 					"when": "rscode.xcode.active && !explorerResourceIsRoot"
 				},
 				{
-					"command": "rscode.xcode.moveToTrash",
+					"command": "rscode.xcode.renameFile",
 					"group": "2_xcode@6",
+					"when": "rscode.xcode.active && !explorerResourceIsRoot"
+				},
+				{
+					"command": "rscode.xcode.moveToTrash",
+					"group": "2_xcode@7",
 					"when": "rscode.xcode.active && !explorerResourceIsRoot"
 				}
 			]

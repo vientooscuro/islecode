@@ -172,4 +172,4 @@ function register(env) {
 	];
 }
 
-module.exports = { register, projects };
+module.exports = { register, projects, activeFile };
