@@ -114,6 +114,8 @@ pub enum OpenError {
     TooLarge(u64),
     /// `FILE_NOT_FOUND`.
     NotFound,
+    /// `FILE_IS_DIRECTORY`.
+    Directory,
     /// Any other read error.
     Failed,
     /// `createEditorOpenError(message, [], { forceMessage: true, forceSeverity: Severity.Info })`: the message

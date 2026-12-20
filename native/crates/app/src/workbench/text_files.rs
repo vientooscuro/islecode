@@ -224,14 +224,17 @@ impl Workbench {
         if files::unc::check_unc_access(path).is_err() {
             return empty(OpenError::Failed);
         }
-        if let Ok(metadata) = std::fs::metadata(path)
-            && !unlimited
-            && metadata.len() as f64 > limit_mb * 1024. * 1024.
-        {
-            return empty(OpenError::TooLarge(metadata.len()));
+        if let Ok(metadata) = std::fs::metadata(path) {
+            if metadata.is_dir() {
+                return empty(OpenError::Directory);
+            }
+            if !unlimited && metadata.len() as f64 > limit_mb * 1024. * 1024. {
+                return empty(OpenError::TooLarge(metadata.len()));
+            }
         }
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => return empty(OpenError::Directory),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return empty(OpenError::NotFound),
             Err(_) => return empty(OpenError::Failed),
         };

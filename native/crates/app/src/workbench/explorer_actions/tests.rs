@@ -803,6 +803,42 @@ fn opening_a_file_reveals_it_unless_auto_reveal_is_off_or_excludes_it(cx: &mut T
     std::fs::remove_dir_all(&user).unwrap();
 }
 
+/// explorerView.ts `selectActiveFile`: the same path on disk and in a provider is two different resources.
+#[gpui::test]
+fn auto_reveal_checks_the_scheme_of_the_row_and_the_custom_editor_resource(cx: &mut TestAppContext) {
+    use crate::workbench::custom_editors::{CustomEditor, Navigation};
+    let (dir, workbench, cx) = explorer("explorer-reveal-scheme", cx);
+    let file = dir.join("a.txt");
+    let other = dir.join("sub");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut root = Uri::file(&dir.to_string_lossy());
+        root.scheme = "memfs".into();
+        let virtual_workspace = Workspace::folder_uri(root);
+        let tree = crate::explorer::FileTree::new(virtual_workspace, workbench.settings.clone());
+        tree.set_provider_children(dir.clone(), Ok(vec![("sub".into(), files::DIRECTORY), ("a.txt".into(), files::FILE)]));
+        workbench.folder = Some(tree);
+        workbench.folder.as_mut().unwrap().set_selection(&other);
+        workbench.open_file(file.clone(), true, window, cx);
+        assert_eq!(workbench.folder.as_ref().unwrap().selected, [other.clone()], "a local file cannot select a virtual row");
+
+        let document = crate::editor::TextDocument::from_text("memfs", &file, "virtual", "utf8".into(), None, &workbench.languages, &workbench.settings.lock().unwrap());
+        workbench.editors.open(document, false);
+        workbench.reveal_active_file();
+        assert_eq!(workbench.folder.as_ref().unwrap().selected, [file.clone()], "a matching provider still reveals its file");
+
+        workbench.folder = Some(crate::explorer::FileTree::new(Workspace::folder(dir.clone()), workbench.settings.clone()));
+        workbench.folder.as_mut().unwrap().set_selection(&other);
+        workbench.reveal_active_file();
+        assert_eq!(workbench.folder.as_ref().unwrap().selected, [other], "a virtual file cannot select a local row");
+
+        let custom = CustomEditor { resource: crate::editor::uri_value("file", &file), resolved: true, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
+        workbench.add_custom_document_editor("test.custom", "Example".into(), &json!({}), false, Some(custom), false);
+        workbench.reveal_active_file();
+        assert_eq!(workbench.folder.as_ref().unwrap().selected, [file], "a custom document reveals its original URI, not the webview's");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// explorerView.ts `selectResource` reveals a row the sticky rows hide (abstractTree.ts `getRelativeTop`), and
 /// abstractTree.ts `reveal` centers it below its ancestors' sticky rows (`nodePositionTopBelowWidget` as `paddingTop`).
 #[gpui::test]
@@ -1105,6 +1141,63 @@ fn files_that_do_not_resolve_open_editor_placeholders_with_their_actions(cx: &mu
     assert!(dir.join("missing.txt").exists());
     assert_eq!(active(cx).0, None);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// textFileEditor.ts `handleSetInputError`: vscode.open and Go to Definition both show a directory placeholder.
+#[gpui::test]
+fn directory_placeholder_opens_a_new_window_or_reveals_the_workspace_folder(cx: &mut TestAppContext) {
+    use crate::editor::OpenError;
+    let (dir, workbench, cx) = explorer("explorer-directory-placeholder", cx);
+    let sub = dir.join("sub");
+    let uri = crate::editor::uri_value("file", &sub);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let outcome = workbench.execute_command("vscode.open", vec![uri], window, cx);
+        assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
+        assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(OpenError::Directory));
+        workbench.folder.as_mut().unwrap().set_selection(&dir.join("a.txt"));
+        workbench.run_placeholder_action("Reveal Folder", window, cx);
+        assert!(workbench.explorer.focus.is_focused(window));
+        assert_eq!(workbench.folder.as_ref().unwrap().selected, [sub.clone()]);
+        workbench.run_placeholder_action("Open Folder", window, cx);
+    });
+    cx.run_until_parked();
+    let locations: Vec<_> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.read_with(cx, |workbench, _| workbench.workspace_location()).ok().flatten()).collect();
+    assert!(locations.contains(&dir) && locations.contains(&sub), "Open Folder keeps the original window");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let outside = dir.parent().unwrap();
+        let uri = crate::editor::uri_value("file", outside);
+        let options = json!({ "selection": { "startLineNumber": 2, "startColumn": 1 } });
+        workbench.open_code_editor(&uri, options, window, cx, |_, opened, _, _| assert!(!opened, "no text editor to highlight"));
+        assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(OpenError::Directory));
+        assert_eq!(workbench.editors.active().unwrap().document().path, outside);
+        workbench.run_placeholder_action("Reveal Folder", window, cx);
+        assert!(workbench.editor_focus.is_focused(window), "a folder outside the workspace has no Reveal Folder action");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn directory_placeholder_reveals_only_the_matching_provider_folder(cx: &mut TestAppContext) {
+    use crate::editor::OpenError;
+    let (dir, workbench, cx) = explorer("explorer-provider-placeholder", cx);
+    let root = Uri::parse("memfs://one/sample?ref=main").unwrap();
+    let sub = PathBuf::from("/sample/sub");
+    let other = PathBuf::from("/sample/other");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let tree = crate::explorer::FileTree::new(Workspace::folder_uri(root), workbench.settings.clone());
+        tree.set_provider_children("/sample".into(), Ok(vec![("sub".into(), files::DIRECTORY), ("other".into(), files::DIRECTORY)]));
+        workbench.folder = Some(tree);
+        for (source, matches) in [("memfs://two/sample/sub?ref=main", false), ("memfs://one/sample/sub?ref=other", false), ("memfs://one/sample/sub?ref=main", true)] {
+            let uri = Uri::parse(source).unwrap().to_json();
+            let error = json!({ "name": files::FILE_IS_A_DIRECTORY, "message": "provider error" });
+            assert!(workbench.open_error_placeholder(&uri, &json!({}), &error, window, cx));
+            assert_eq!(workbench.editors.active().unwrap().document().open_error, Some(OpenError::Directory));
+            workbench.folder.as_mut().unwrap().set_selection(&other);
+            workbench.run_placeholder_action("Reveal Folder", window, cx);
+            assert_eq!(workbench.folder.as_ref().unwrap().focused.as_ref(), Some(if matches { &sub } else { &other }));
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

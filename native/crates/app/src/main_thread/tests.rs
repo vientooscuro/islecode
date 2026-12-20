@@ -101,3 +101,18 @@ fn a_file_system_provider_comes_before_a_content_provider_of_its_scheme() {
     std::fs::remove_file(&file).unwrap();
     assert_eq!(content.try_recv().unwrap(), Some(Ok(json!(b"from the file system".to_vec()))));
 }
+
+/// The workbench's resolveTextContent keeps the file service's error code across the session boundary.
+#[test]
+fn directory_placeholder_receives_a_typed_provider_error() {
+    let (host, _peer) = ExtensionHost::silent(Inbox::default());
+    let mut session = Session::new(host);
+    let root = std::env::temp_dir();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), root.join("User"), None)));
+    session.files = Some(exthost::main_thread_files::MainThreadFiles::new(&Default::default(), &[], settings, Inbox::default().waker(), std::sync::Arc::new(|_| {})));
+    let extensions = WindowExtensions { builtins: Vec::new(), user: UserExtensions::new(root.clone(), "1.148.0"), running: Vec::new(), proposed_api: ProposedApi::unbuilt() };
+    let main_thread = WorkbenchMainThread { requests: futures::channel::mpsc::unbounded().0, messages: std::sync::mpsc::channel().1, waiting: Vec::new(), content_providers: Default::default(), extensions };
+    let uri = crate::editor::uri_value(files::user_data::SCHEME, &root);
+    let error = main_thread.resolve_text_content(&mut session, &uri).unwrap_err();
+    assert_eq!(error["name"], files::FILE_IS_A_DIRECTORY);
+}

@@ -186,16 +186,16 @@ impl Workbench {
         });
         self.commands.register("workbench.files.action.focusFilesExplorer", |workbench, _, window, cx| workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
         self.commands.register("workbench.files.action.showActiveFileInExplorer", |workbench, _, window, cx| {
-            let Some(path) = workbench.active_editor_primary_path() else { return Outcome::done() };
-            workbench.execute_command("revealInExplorer", vec![json!({ "scheme": "file", "path": path })], window, cx)
+            let Some((scheme, path)) = workbench.active_editor_primary_path() else { return Outcome::done() };
+            workbench.execute_command("revealInExplorer", vec![crate::editor::uri_value(&scheme, &path)], window, cx)
         });
         // fileCommands.ts `REVEAL_IN_EXPLORER_COMMAND_ID` over `getResourceForCommand`: the resource, else the focused
         // Explorer row, else the active editor's.
         self.commands.register("revealInExplorer", |workbench, args, window, cx| {
             let focused_row = workbench.folder.as_ref().filter(|_| workbench.explorer.focus.is_focused(window)).and_then(|tree| tree.focused.clone());
             let path = match args.first().filter(|uri| uri["path"].is_string()) {
-                Some(uri) => Some(PathBuf::from(crate::uri::json_fs_path(uri))),
-                None => focused_row.or_else(|| workbench.editors.active().map(|editor| editor.document().path.clone())),
+                Some(uri) => super::host_requests::uri_parts(uri).ok().and_then(|(scheme, path)| workbench.explorer_resource_path(scheme, path)),
+                None => focused_row.or_else(|| workbench.active_editor_primary_path().and_then(|(scheme, path)| workbench.explorer_resource_path(&scheme, path))),
             };
             let Some(path) = path.filter(|path| workbench.workspace().is_some_and(|workspace| workspace.folder_of(path).is_some())) else {
                 // Outside the workspace: the Open Editors view, unless it is hidden.
@@ -498,11 +498,13 @@ impl Workbench {
     /// explorerView.ts `selectActiveFile` with `explorer.autoReveal`: selects the active file unless
     /// `explorer.autoRevealExclude` matches it, and with `true` scrolls a row out of view to the middle (`reveal(item, 0.5)`).
     pub(super) fn reveal_active_file(&mut self) {
-        let Some(path) = self.active_notebook_resource().map(|(_, path)| path).or_else(|| self.active_editor_primary_path()) else { return };
-        // `EditorResourceAccessor.getOriginalUri`: a custom editor or media preview reveals its file.
-        let path = self.webview_resource(&path).unwrap_or(path);
         let auto_reveal = self.setting("explorer.autoReveal");
-        if auto_reveal == json!(false) || self.auto_reveal_excluded(&path) {
+        if auto_reveal == json!(false) || self.folder.is_none() {
+            return;
+        }
+        let Some((scheme, path)) = self.active_editor_primary_path() else { return };
+        let Some(path) = self.explorer_resource_path(&scheme, path) else { return };
+        if self.auto_reveal_excluded(&path) {
             return;
         }
         let Some(tree) = self.folder.as_mut() else { return };
@@ -517,14 +519,43 @@ impl Workbench {
 
     /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side,
     /// whichever side has the focus; a multi diff editor has no resource.
-    fn active_editor_primary_path(&self) -> Option<PathBuf> {
+    fn active_editor_primary_path(&self) -> Option<(String, PathBuf)> {
         if self.editors.active_multi_diff().is_some() {
             return None;
         }
-        match self.editors.active_diff() {
-            Some(diff) => Some(diff.modified.path.clone()),
-            None => self.editors.active().map(|editor| editor.document().path.clone()),
+        if let Some(diff) = self.editors.active_diff() {
+            return Some((diff.modified.scheme.clone(), diff.modified.path.clone()));
         }
+        if let Some(resource) = self.active_notebook_resource() {
+            return Some(resource);
+        }
+        let document = self.editors.active()?.document();
+        if document.scheme == super::webview_panels::WEBVIEW_PANEL_SCHEME {
+            // A custom editor or media preview has a synthetic tab URI and an original resource.
+            let resource = &self.webview_panel(&document.path)?.custom.as_ref()?.resource;
+            let (scheme, path) = super::host_requests::uri_parts(resource).ok()?;
+            return Some((scheme.to_owned(), path));
+        }
+        Some((document.scheme.clone(), document.path.clone()))
+    }
+
+    /// explorerModel.ts `findClosest`: a row belongs to the nearest root. FileTree keys rows by path, so check
+    /// the root that owns the row before changing selection, even when a second scheme contains the same path.
+    pub(super) fn explorer_resource_path(&self, scheme: &str, path: PathBuf) -> Option<PathBuf> {
+        let tree = self.folder.as_ref()?;
+        // Non-file model paths include the authority and query. Explorer rows use URI.fsPath.
+        let uri = (scheme != "file").then(|| crate::editor::uri_value(scheme, &path));
+        let path = uri.as_ref().map_or(path, |uri| PathBuf::from(crate::uri::json_fs_path(uri)));
+        let root = tree.root_of(&path).or_else(|| tree.workspace.folder_of_resource(scheme, &path))?.uri();
+        if root.scheme != scheme {
+            return None;
+        }
+        if let Some(uri) = uri
+            && (!root.authority.eq_ignore_ascii_case(uri["authority"].as_str().unwrap_or_default()) || uri["query"] != root.query)
+        {
+            return None;
+        }
+        Some(path)
     }
 
     /// listWidget.ts `reveal` of the focused row when it is not fully in view: to the middle with `center`
@@ -557,7 +588,11 @@ impl Workbench {
     fn auto_reveal_excluded(&self, path: &Path) -> bool {
         let excluded = self.resource_glob_matcher(&|setting, root| setting(root.unwrap_or(Path::new("/")), "explorer.autoRevealExclude").as_object().cloned().unwrap_or_default());
         let Some(parent) = path.parent() else { return false };
-        if excluded(path, Some(&|name: &str| parent.join(name).exists())) {
+        let sibling = |name: &str| match self.folder.as_ref().filter(|tree| !tree.is_local(path)) {
+            Some(tree) => tree.child_names(parent).iter().any(|child| child == name),
+            None => parent.join(name).exists(),
+        };
+        if excluded(path, Some(&sibling)) {
             return true;
         }
         let Some(root) = self.workspace().and_then(|workspace| workspace.folder_of(path)) else { return false };

@@ -93,16 +93,12 @@ impl Workbench {
     pub(super) fn open_error_placeholder(&mut self, resource: &Value, options: &Value, error: &Value, window: &mut Window, cx: &mut Context<Self>) -> bool {
         eprintln!("[editor] {}", error["message"].as_str().unwrap_or_default());
         let Ok((scheme, path)) = uri_parts(resource) else { return false };
-        // shortcut: a folder opens nothing, upgrade when the placeholder has textFileEditor.ts `fileIsDirectory`'s message
-        // with Open Folder and Reveal Folder.
-        if on_disk(scheme) && path.is_dir() {
-            return false;
-        }
         if self.editors.model(scheme, &path).is_none() {
-            let document = match on_disk(scheme) {
-                // textFileEditor.ts `handleSetInputError` tells why a file does not open.
-                true => self.read_file_editor_document(scheme, &path, false, false),
-                false => TextDocument { open_error: Some(OpenError::Failed), ..TextDocument::from_text(scheme, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()) },
+            let document = if on_disk(scheme) {
+                self.read_file_editor_document(scheme, &path, false, false)
+            } else {
+                let reason = if error["name"] == files::FILE_IS_A_DIRECTORY { OpenError::Directory } else { OpenError::Failed };
+                TextDocument { open_error: Some(reason), ..TextDocument::from_text(scheme, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap()) }
             };
             let index = self.editors.open_model(document);
             self.editors.models[index].text_model_mut().content_provided = !on_disk(scheme);

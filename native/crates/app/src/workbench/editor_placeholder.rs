@@ -10,6 +10,11 @@ use serde_json::json;
 use super::Workbench;
 use crate::editor::OpenError;
 
+const DIRECTORY_ACTIONS: [(&str, &str); 2] = [
+    ("Open Folder", "vs/workbench/contrib/files/browser/editors/textFileEditor#openFolder"),
+    ("Reveal Folder", "vs/workbench/contrib/files/browser/editors/textFileEditor#reveal"),
+];
+
 impl Workbench {
     /// `.monaco-editor-pane-placeholder` for the active editor's open error.
     pub(super) fn editor_placeholder(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -28,6 +33,13 @@ impl Workbench {
                 &[("Open Anyway", "vs/workbench/common/editor#openLargeFile"), ("Configure Limit", "vs/workbench/common/editor#configureEditorLargeFileConfirmation")],
             ),
             OpenError::NotFound => ("error", "editorError.foreground", crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileEditor#unavailableResourceErrorEditorText"), "The editor could not be opened because the file was not found.").into_owned(), &[("Create File", "vs/workbench/contrib/files/browser/editors/textFileEditor#createFile")]),
+            OpenError::Directory => {
+                let document = editor.document();
+                let inside = self.explorer_resource_path(&document.scheme, document.path.clone()).is_some();
+                let message = crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/editors/textFileEditor#fileIsDirectory"), "The file is not displayed in the text editor because it is a directory.");
+                let actions = if inside { &DIRECTORY_ACTIONS[..] } else { &DIRECTORY_ACTIONS[..1] };
+                ("error", "editorError.foreground", message.into_owned(), actions)
+            }
             OpenError::Failed => ("error", "editorError.foreground", crate::nls::localize_key(Some("vs/workbench/browser/parts/editor/editorPlaceholder#unknownErrorEditorTextWithError"), "The editor could not be opened due to an unexpected error. Please consult the log for more details.").into_owned(), retry_buttons),
             OpenError::Info(message) => ("info", "editorInfo.foreground", message, retry_buttons),
         };
@@ -107,6 +119,14 @@ impl Workbench {
                     self.reopen_file_editor(&scheme, &path, false, false, cx);
                 }
             }
+            (Some(OpenError::Directory), "Open Folder") => drop(self.execute_command("vscode.openFolder", vec![uri, json!(true)], window, cx)),
+            (Some(OpenError::Directory), "Reveal Folder") => {
+                if let Some(path) = self.explorer_resource_path(&scheme, path) {
+                    drop(self.execute_command("workbench.explorer.fileView.focus", Vec::new(), window, cx));
+                    self.select_explorer_item(&path, window, cx);
+                }
+            }
+            (Some(OpenError::Directory), _) => {}
             (Some(OpenError::Failed), "Try Again") if editor_provided => self.retry_text_model(&uri, cx),
             (Some(OpenError::Failed), "Try Again") => self.reopen_file_editor(&scheme, &path, false, false, cx),
             (Some(OpenError::Failed | OpenError::Info(_)), "Show Logs") => drop(self.execute_command("workbench.action.showWindowLog", Vec::new(), window, cx)),

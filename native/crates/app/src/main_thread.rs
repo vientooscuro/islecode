@@ -258,7 +258,14 @@ impl WorkbenchMainThread {
         }
         match files::read_file(&mut Providers { session }, &resource(uri)) {
             Ok(bytes) => Ok(json!(bytes)),
-            Err(error) => Err(serialized_error(&format!("cannot open {}. Detail: {error}", uri_text(uri)))),
+            Err(error) => {
+                let mut failure = serialized_error(&format!("cannot open {}. Detail: {error}", uri_text(uri)));
+                // Keep FILE_IS_DIRECTORY for TextFileEditor without matching a provider's error message.
+                if error.operation == Some(files::Operation::FileIsDirectory) {
+                    failure["name"] = json!(files::FILE_IS_A_DIRECTORY);
+                }
+                Err(failure)
+            }
         }
     }
 
