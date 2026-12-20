@@ -6,6 +6,7 @@ const { SIZE_FIELDS } = require('./schema');
 const { stringProperty } = require('./model');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
 const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
+const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
@@ -36,7 +37,7 @@ const MAX_TEXT = 100000;
 
 /** Finds a field of the element's class by id, in the identity list or any section. */
 function findField(tag, id, doc, entry) {
-	const { identity, sections } = fieldsOf(tag, doc, entry);
+	const { identity, sections } = fieldsOf(tag, doc, entry, id);
 	const size = !entry || entry.kind === 'view' ? SIZE_FIELDS : [];
 	return identity.find(field => field.id === id) ?? sections.flatMap(section => section.fields).find(field => field.id === id) ?? size.find(field => field.id === id);
 }
@@ -240,6 +241,7 @@ function readField(doc, entry, field) {
 		return list ? xml.childrenNamed(list, 'string').map(item => xml.textOf(doc.xml, item)).join('\n') : '';
 	}
 	const holder = holderOf(el, field);
+	if (field.customAppearance) return Boolean(holder);
 	if (field.strategies) return readStrategy(holder);
 	if (field.positionMode) return holder ? 'custom' : 'default';
 	if (field.webMask) return readWebMask(holder, field);
@@ -616,6 +618,7 @@ function editsFor(doc, entry, field, coerced) {
 	}
 	const holder = holderOf(el, field);
 	if (field.positionMode) return editPositionMode(doc, el, holder, field, coerced);
+	if (field.customAppearance) return coerced === 'YES' ? addHolder(doc, el, field) : clearAppearance(doc, holder);
 	if (field.strategies) return editStrategy(doc, el, holder, field, coerced);
 	if (field.id === 'toolTip' || field.id === 'passwordRules') return editControlString(doc, holder, field, coerced);
 	if (field.webMask) return editWebMask(doc, el, holder, field, coerced, { addChild, pathParent });
@@ -636,6 +639,7 @@ function editsFor(doc, entry, field, coerced) {
 	if (field.list) return editStrings(doc, el, field.list, coerced);
 	if (field.under === 'blurEffect' || field.under === 'vibrancyEffect') return editEffect(doc, el, field, coerced);
 	if (field.type === 'color' || field.type === 'font' || field.type === 'insets') {
+		if (holder && field.path?.[0][0].endsWith('Appearance')) checkBarValue(doc, holder, field);
 		if (holder && field.type === 'insets') {
 			const previous = insetNode(holder, field);
 			return setKeyed(doc, holder, previous ? attr(previous, 'key') : field.key, insetSpec(field, coerced, previous));

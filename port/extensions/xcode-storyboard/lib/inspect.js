@@ -79,12 +79,12 @@ function runtimeAttribute({ keyPath, type, value, element }, index) {
 	return { index, type, keyPath, value };
 }
 
-function inspect(doc, id, selectedConnection, selectedConstraint) {
+function inspect(doc, id, selectedConnection, selectedConstraint, selectedBar) {
 	const entry = doc.objects.get(id);
 	if (!entry) {
 		return undefined;
 	}
-	const { identity, sections } = fieldsOf(entry.tag, doc, entry);
+	const { identity, sections, bar } = fieldsOf(entry.tag, doc, entry, selectedBar);
 	const el = entry.el;
 	const out = {
 		id,
@@ -97,7 +97,8 @@ function inspect(doc, id, selectedConnection, selectedConstraint) {
 		table: entry.tag === 'tableView' ? tableModes(doc, id) : undefined,
 		generic: sections.length === 0,
 		identity: identity.map(field => describeField(doc, entry, field)),
-		sections: sections.map(section => ({ name: section.section, fields: section.fields.map(field => describeField(doc, entry, field)) })),
+		bar,
+		sections: sections.map(section => ({ name: section.section, bar: section.bar, fields: section.fields.map(field => describeField(doc, entry, field)) })),
 		initial: doc.kind === 'storyboard' && entry.scene?.controller === entry && !doc.duplicates?.includes(id) &&
 			(!entry.reference || editableReference(doc, entry)) ? doc.initialViewController === id : undefined,
 	};
