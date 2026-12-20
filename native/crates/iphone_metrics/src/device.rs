@@ -78,18 +78,24 @@ pub async fn sample() -> Result<()> {
         if !row.matches(pid, name, &mut started) {
             return Ok(());
         }
-        let bytes = if let Some(net) = &mut net {
-            timeout(Duration::from_millis(800), network_sample(net, pid, &key))
-                .await
-                .ok()
-                .and_then(std::result::Result::ok)
+        let bytes = if let Some(channel) = &mut net {
+            match timeout(
+                Duration::from_millis(800),
+                network_sample(channel, pid, &key),
+            )
+            .await
+            {
+                Ok(Ok(bytes)) => bytes,
+                _ => {
+                    net = None;
+                    None
+                }
+            }
         } else {
             None
         };
-        if bytes.is_none() {
-            net = None;
-        }
-        let counters = Counters::new(&row, now, bytes);
+        // Skip the provider's initial zero before it publishes the accumulated byte counts.
+        let counters = Counters::new(&row, now, bytes.filter(|_| previous.is_some()));
         let sample = counters.report(previous.as_ref(), &row, &snapshot, started);
         if writeln!(io::stdout().lock(), "{sample}").is_err() {
             return Ok(());
@@ -192,7 +198,7 @@ async fn subscribe_network(server: &mut Instruments, pid: u32) -> Result<Service
     Ok(net)
 }
 
-async fn network_sample(net: &mut Service<'_>, pid: u32, key: &str) -> Result<(u64, u64)> {
+async fn network_sample(net: &mut Service<'_>, pid: u32, key: &str) -> Result<Option<(u64, u64)>> {
     let args = vec![
         AuxValue::archived_value(Value::Dictionary(Dictionary::new())),
         pids(pid),
@@ -204,17 +210,14 @@ async fn network_sample(net: &mut Service<'_>, pid: u32, key: &str) -> Result<(u
         .read_message()
         .await
         .map_err(|_| "Network response failed")?;
+    // The provider can acknowledge setup with a dictionary before the first per-PID counters.
+    // An absent row is a gap, not a broken channel. Start rates at the next complete pair.
     let data = result
         .data
         .as_ref()
         .and_then(Value::as_dictionary)
         .and_then(|d| d.get(key))
-        .and_then(Value::as_dictionary)
-        .ok_or("No network data")?;
-    let bytes = |k: &str| {
-        data.get(k)
-            .and_then(Value::as_unsigned_integer)
-            .ok_or("No byte count")
-    };
-    Ok((bytes("net.rx.bytes")?, bytes("net.tx.bytes")?))
+        .and_then(Value::as_dictionary);
+    let bytes = |k: &str| data?.get(k)?.as_unsigned_integer();
+    Ok(bytes("net.rx.bytes").zip(bytes("net.tx.bytes")))
 }
