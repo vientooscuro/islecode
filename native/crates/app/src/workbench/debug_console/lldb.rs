@@ -8,7 +8,7 @@ use gpui::{ClickEvent, Context, Div, FontWeight, HighlightStyle, Rgba, SharedStr
 use super::super::hover::{HoverContent, HoverOptions};
 use super::super::input_box_view::{InputColors, InputId, InputLook};
 use super::{REPL_TEXTS, Workbench};
-use crate::debug::session::{Session, State, Variable};
+use crate::debug::session::{ReplElement, Session, State, Variable};
 use crate::quick_input::{Entry, Item};
 use syntax::{Kind, Source};
 
@@ -97,14 +97,32 @@ impl Palette {
     }
 }
 
+// Limit extra retained text to 2 MiB even if a process logs indefinitely.
+const MAX_MEASURED: usize = 8192;
+const SHORT_LINE: usize = 256;
+
+#[derive(PartialEq)]
+struct LineMetrics {
+    family: &'static str,
+    features: gpui::FontFeatures,
+    width: gpui::Pixels,
+    scale: f32,
+}
+
 #[derive(Default)]
 pub(super) struct Cache {
+    metrics: Option<LineMetrics>,
+    pub(super) measured: Vec<Option<(u64, SharedString)>>,
     colors: Option<(Palette, Palette)>,
     lines: HashMap<(u64, Source), (SharedString, InputColors)>,
 }
 
 pub(super) struct View<'a> {
     session: &'a Session,
+    pub(super) family: &'static str,
+    pub(super) features: gpui::FontFeatures,
+    handle: gpui::ScrollHandle,
+    measure: bool,
     editable: bool,
     panel: Palette,
     input: Palette,
@@ -136,7 +154,15 @@ impl Workbench {
             .filter(|session| self.lldb_session(session))
     }
 
-    pub(super) fn lldb_view(&self, shown: Option<&str>) -> Option<View<'_>> {
+    pub(super) fn scroll_lldb_to_bottom(&self) {
+        let handle = self.scrollable_handle("repl-tree");
+        // Prepaint resolves the new content height later. Expose the last viewport to
+        // the renderer now, so the jump lands on selectable rows on its very first frame.
+        handle.set_offset(gpui::point(handle.offset().x, -handle.max_offset().y));
+        handle.scroll_to_bottom();
+    }
+
+    pub(super) fn lldb_view(&self, shown: Option<&str>, window: &Window) -> Option<View<'_>> {
         let session = self.shown_lldb_session(shown?)?;
 
         let handle = self.scrollable_handle("repl-tree");
@@ -152,8 +178,20 @@ impl Workbench {
         let panel = Palette::new(self, "panel.background");
         let input = Palette::new(self, "input.background");
         let cache = &self.debug_console.lldb;
+        let measure = !self.debug_console.find.open && !window.is_a11y_active() && self.debug_console.filter_query.is_empty();
+        let family = self.global_editor_font(window).family;
+        let features = self.global_editor_font_features();
         {
             let mut cache = cache.borrow_mut();
+            let width = handle.bounds().size.width;
+            let metrics = LineMetrics { family, features: features.clone(), width, scale: window.scale_factor() };
+            if cache.metrics.as_ref() != Some(&metrics) {
+                cache.metrics = Some(metrics);
+                cache.measured.clear();
+            }
+            if !measure {
+                cache.measured.clear();
+            }
             if cache.colors != Some((panel, input)) {
                 cache.colors = Some((panel, input));
                 cache.lines.clear();
@@ -163,7 +201,36 @@ impl Workbench {
             }
         }
         let editable = self.repl_writable();
-        Some(View { session, editable, panel, input, visible, tail, cache })
+        Some(View { session, editable, panel, input, visible, tail, cache, handle, measure, family, features })
+    }
+
+    /// A complete output line is immutable unless its repeat count changes (`session::append_output`).
+    /// Reserve its measured wrap height at the same scroll index. Copy can cross unpainted rows.
+    pub(super) fn measured_lldb_output(&self, view: &View, element: &ReplElement, index: usize, position: usize) -> Option<Div> {
+        if !view.measure || position >= MAX_MEASURED {
+            return None;
+        }
+        let mut cache = view.cache.borrow_mut();
+        if position == cache.measured.len() {
+            cache.measured.push(None);
+        }
+        let slot = cache.measured.get_mut(position)?;
+        let ReplElement::Output { id, value, count: 1, source: None, .. } = element else {
+            *slot = None;
+            return None;
+        };
+        if let Some((measured_id, text)) = slot.as_ref() && measured_id == id {
+            if view.visible.contains(&position) || index >= view.tail {
+                return None;
+            }
+            if let Some(bounds) = view.handle.bounds_for_item(position).filter(|bounds| bounds.size.height > px(0.)) {
+                self.text_selection.offscreen(REPL_TEXTS, text.clone(), "\n");
+                return Some(div().h(bounds.size.height));
+            }
+        }
+        *slot = value.strip_suffix('\n').filter(|s| s.len() <= SHORT_LINE && !s.contains(['\n', '\r', '\u{1b}']))
+            .map(|line| (*id, SharedString::from(line.to_owned())));
+        None
     }
 
     pub(super) fn lldb_header(&self, view: &View, cx: &mut Context<Self>) -> Div {
@@ -197,7 +264,7 @@ impl Workbench {
                 let action = button.cursor_pointer().hover(|style| style.bg(self.color("toolbar.hoverBackground")))
                     .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
                         if id == "lldb-bottom" {
-                            wb.scrollable_handle("repl-tree").scroll_to_bottom();
+                            wb.scroll_lldb_to_bottom();
                             cx.notify();
                         } else {
                             wb.pick_lldb_command(id == "lldb-history", window, cx);
@@ -315,11 +382,7 @@ impl Workbench {
                 .when(error, |line| line.text_color(view.panel.error))
                 .child(div().pt(px(1.)).flex_none().child(self.icon(icon, 16., 16., color)))
                 .child(div().relative().flex_1().min_w_0().whitespace_normal().child(selection).child(styled));
-            if view.visible.contains(&row) || index >= view.tail {
-                self.lldb_row_tools(self.lldb_row(index, is_result), line, cx)
-            } else {
-                line
-            }
+            self.lldb_row_tools(self.lldb_row(index, is_result), line, view.visible.contains(&row) || index >= view.tail, cx)
         };
         let mut group = div().flex().flex_col().min_w_0().py(px(3.)).gap(px(1.)).child(line(Source::Input, input, false, cx));
         if let Some(result) = result {

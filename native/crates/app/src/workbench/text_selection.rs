@@ -24,17 +24,33 @@ pub(super) struct TextSelection {
 }
 
 struct SelectableText {
-    layout: TextLayout,
     text: SharedString,
-    /// Its bounds as last drawn; none for a text not drawn yet.
-    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Offscreen rows keep their place in the copy order without allocating a layout or hit target.
+    painted: Option<PaintedText>,
     /// What a copy puts between it and the text before it, as Chrome's selection `toString`: nothing inside a
     /// paragraph drawn word by word, `\n` between a code block's lines or the console's rows, `\n\n` between blocks.
     /// shortcut: list items take `\n\n` where Chrome's tight `li` gives `\n`, refine when a list message needs it.
     separator: &'static str,
 }
 
+struct PaintedText {
+    layout: TextLayout,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
 impl TextSelection {
+    fn push(&self, surface: TextSurface, text: SelectableText) -> usize {
+        let mut surfaces = self.surfaces.borrow_mut();
+        let texts = &mut surfaces.iter_mut().find(|(drawn, _)| *drawn == surface).expect("`TextSelection::begin` starts the surface").1;
+        let index = texts.len();
+        texts.push(text);
+        index
+    }
+
+    pub(super) fn offscreen(&self, surface: TextSurface, text: SharedString, separator: &'static str) {
+        self.push(surface, SelectableText { text, separator, painted: None });
+    }
+
     /// The selection's start and end, the anchor or the head first.
     fn ordered(&self) -> ((usize, usize), (usize, usize)) {
         (self.anchor.min(self.head), self.anchor.max(self.head))
@@ -178,13 +194,13 @@ impl Workbench {
         self.text_selection.with_texts(surface, |texts| {
             let mut nearest: Option<(usize, (Pixels, Pixels))> = None;
             for (index, text) in texts.iter().enumerate() {
-                let Some(bounds) = text.bounds.get() else { continue };
+                let Some(bounds) = text.painted.as_ref().and_then(|painted| painted.bounds.get()) else { continue };
                 if nearest.is_none_or(|(_, best)| distance(bounds) < best) {
                     nearest = Some((index, distance(bounds)));
                 }
             }
             let (index, _) = nearest?;
-            Some((index, closest_index(&texts[index].layout, position)))
+            Some((index, closest_index(&texts[index].painted.as_ref()?.layout, position)))
         })
     }
 
@@ -192,10 +208,8 @@ impl Workbench {
     /// `selection.background`, else Chrome's `::selection` default as measured with the blue accent: #B0D4FB light, #567BA1 dark.
     pub(super) fn selectable_text(&self, surface: TextSurface, layout: &TextLayout, text: SharedString, separator: &'static str) -> gpui::Canvas<()> {
         let bounds = Rc::new(Cell::new(None));
-        let mut surfaces = self.text_selection.surfaces.borrow_mut();
-        let texts = &mut surfaces.iter_mut().find(|(drawn, _)| *drawn == surface).expect("`TextSelection::begin` starts the surface").1;
-        let index = texts.len();
-        texts.push(SelectableText { layout: layout.clone(), text, bounds: bounds.clone(), separator });
+        let painted = Some(PaintedText { layout: layout.clone(), bounds: bounds.clone() });
+        let index = self.text_selection.push(surface, SelectableText { text, separator, painted });
         let selection = &self.text_selection;
         let (start, end) = selection.ordered();
         let painted = selection.surface == surface && !selection.is_collapsed() && (start.0..=end.0).contains(&index);
@@ -287,7 +301,7 @@ mod tests {
     #[test]
     fn stale_offsets_inside_a_new_utf8_character_are_not_selected() {
         let mut selection = TextSelection { surface: "repl", head: (0, 1), selecting: true, ..Default::default() };
-        let row = SelectableText { layout: TextLayout::default(), text: "🌊".into(), bounds: Rc::default(), separator: "\n" };
+        let row = SelectableText { text: "🌊".into(), painted: None, separator: "\n" };
         selection.surfaces.get_mut().push(("repl", vec![row]));
         assert!(selection.to_text().is_empty());
         selection.head = (0, 4);

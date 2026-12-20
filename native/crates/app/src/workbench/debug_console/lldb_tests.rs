@@ -368,3 +368,40 @@ fn lldb_alt_up_preserves_a_block_in_another_session_and_finds_merged_results(cx:
     cx.simulate_keystrokes("alt-up");
     wb.update_in(cx, |wb, window, _| assert!(wb.debug_console.focus.is_focused(window)));
 }
+
+#[gpui::test]
+fn lldb_scrollback_copies_wrapped_rows_across_viewports_and_keeps_their_height(cx: &mut TestAppContext) {
+    let (wb, _receiver, cx) = lldb_workbench(cx);
+    // Narrow headless viewport to force the first line to wrap.
+    cx.simulate_resize(gpui::size(px(922.), px(691.)));
+    let lines: Vec<String> = (0..220).map(|i| {
+        if i == 0 { "naïve 🌊 ".repeat(21) } else { format!("frame {i:03}") }
+    }).collect();
+    let scroll = wb.update(cx, |wb, cx| {
+        for line in &lines {
+            wb.append_to_repl("a", &format!("{line}\n"), Severity::Info, None, cx);
+        }
+        wb.scrollable_handle("repl-tree")
+    });
+    cx.run_until_parked();
+    let first_size = scroll.bounds_for_item(0).unwrap().size;
+    assert!(first_size.height > scroll.bounds_for_item(1).unwrap().size.height, "{first_size:?}");
+    let maximum = scroll.max_offset().y;
+    scroll.set_offset(Default::default());
+    wb.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(scroll.bounds_for_item(0).unwrap().size, first_size);
+    let start = cx.debug_bounds("repl-element-0").unwrap().origin + gpui::point(px(1.), px(6.));
+    cx.simulate_click(start, Modifiers::none());
+    scroll.set_offset(gpui::point(px(0.), -maximum));
+    wb.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(scroll.max_offset().y, maximum);
+    let end = cx.debug_bounds("repl-element-219").unwrap().origin + gpui::point(px(130.), px(6.));
+    cx.simulate_click(end, Modifiers::shift());
+    wb.read_with(cx, |wb, _| {
+        let copied = wb.text_selection.to_text();
+        assert_eq!(copied.lines().count(), lines.len());
+        assert_eq!(copied, lines.join("\n"));
+    });
+}

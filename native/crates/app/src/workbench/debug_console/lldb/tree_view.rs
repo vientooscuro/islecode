@@ -15,9 +15,8 @@ impl Workbench {
         Row { index, result, id: self.debug.repl[index].id(), node: None }
     }
 
-    pub(in crate::workbench::debug_console) fn lldb_row_tools(&self, row: Row, body: Div, cx: &mut Context<Self>) -> Div {
+    pub(in crate::workbench::debug_console) fn lldb_row_tools(&self, row: Row, body: Div, visible: bool, cx: &mut Context<Self>) -> Div {
         let command = row.command(self);
-        let mut tools = div().flex().items_center().flex_none().invisible().group_hover(GROUP, |tools| tools.visible());
         let tree = self.debug_console.trees.entries.get(&row.id);
         let action = if command {
             Some((INSERT, "arrow-down", "Use Command Again"))
@@ -31,12 +30,16 @@ impl Workbench {
         } else {
             None
         };
+        let action = action.filter(|(id, _, _)| *id != INSERT || self.repl_writable());
+        if !visible {
+            // Keep the same wrap width when a measured row enters or leaves the viewport.
+            let buttons = if action.is_some() { 3. } else { 2. };
+            return body.child(div().flex_none().w(px(buttons * 19.)).h(px(19.)));
+        }
+        let mut tools = div().flex().items_center().flex_none().invisible().group_hover(GROUP, |tools| tools.visible());
         let ink = self.foreground_or("descriptionForeground");
         let hover = self.color("toolbar.hoverBackground");
         for (action, icon, label) in action.into_iter().chain([(COPY_VALUE, "copy", "Copy"), ("more", "ellipsis", "More Actions")]) {
-            if action == INSERT && !self.repl_writable() {
-                continue;
-            }
             let button = div().id(action).cursor_pointer().flex_none().rounded(px(4.)).hover(|button| button.bg(hover))
                 .role(Role::Button).aria_label(label)
                 .child(self.icon(icon, 19., 13., ink))
@@ -94,7 +97,7 @@ impl Workbench {
                 wb.repl_row_menu(row, event, window, cx);
             }));
         let branch = node.branch();
-        let body = self.lldb_row_tools(row, line, cx);
+        let body = self.lldb_row_tools(row, line, true, cx);
         let item = div().id(("lldb-node", key.node)).debug_selector(move || format!("lldb-node-{}-{}", row.index, key.node))
             .role(Role::TreeItem).aria_level(depth + 1).aria_selected(focused)
             .when(branch, |line| line.aria_expanded(node.open))

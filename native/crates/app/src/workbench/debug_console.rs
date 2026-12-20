@@ -549,7 +549,7 @@ impl Workbench {
         };
         let inspector = self.debug.focused_session().is_some_and(|session| self.lldb_session(session));
         if inspector {
-            self.scrollable_handle("repl-tree").scroll_to_bottom();
+            self.scroll_lldb_to_bottom();
         }
         let index = self.debug.repl.len();
         let id = next_repl_id();
@@ -610,7 +610,10 @@ impl Workbench {
         self.text_selection.begin(REPL_TEXTS);
         let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
         let shown = self.shown_repl_session();
-        let lldb = self.lldb_view(shown.as_deref());
+        let lldb = self.lldb_view(shown.as_deref(), window);
+        if lldb.is_none() {
+            self.debug_console.lldb.borrow_mut().measured.clear();
+        }
         let mut row = 0;
         let mut shown_elements = Vec::new();
         for (index, element) in self.debug.repl.iter().enumerate() {
@@ -623,9 +626,14 @@ impl Workbench {
             if self.repl_find_keeps(element) {
                 // `flex_none`: once the rows overflow, a shrinking row would stop at its `min_h` and a wrapped output
                 // would draw over the row below (issue #82).
-                rows = rows.child(self.repl_element(index, element, line_height, lldb.as_ref(), row, cx).flex_none().debug_selector(move || format!("repl-element-{index}")));
+                let output = lldb.as_ref().and_then(|view| self.measured_lldb_output(view, element, index, row))
+                    .unwrap_or_else(|| self.repl_element(index, element, line_height, lldb.as_ref(), row, cx));
+                rows = rows.child(output.flex_none().debug_selector(move || format!("repl-element-{index}")));
                 row += 1;
             }
+        }
+        if lldb.is_some() {
+            self.debug_console.lldb.borrow_mut().measured.truncate(row);
         }
         let list = self
             .text_selection_root(REPL_TEXTS, self.scrollable("repl-tree", None, rows, cx).size_full(), cx)
@@ -640,7 +648,7 @@ impl Workbench {
         let console = div().flex_1().min_w_0().min_h_0().flex().flex_col().track_focus(&self.debug_console.focus);
         let console = if let Some(lldb) = &lldb {
             let code = div().flex_1().min_w_0().min_h_0().flex().flex_col()
-                .font_family(self.global_editor_font(window).family).font_features(self.global_editor_font_features()).text_size(px(font_size)).line_height(px(19.))
+                .font_family(lldb.family).font_features(lldb.features.clone()).text_size(px(font_size)).line_height(px(19.))
                 .child(tree).child(self.lldb_input(lldb, window, cx));
             console.on_key_down(cx.listener(|wb, event: &gpui::KeyDownEvent, window, cx| {
                 if wb.lldb_tree_key(&event.keystroke, window, cx) {
@@ -753,8 +761,8 @@ impl Workbench {
                             })),
                     );
                 }
-                if lldb.is_some_and(|view| view.visible.contains(&position) || index >= view.tail) {
-                    return self.lldb_row_tools(self.lldb_row(index, false), row, cx);
+                if let Some(view) = lldb {
+                    return self.lldb_row_tools(self.lldb_row(index, false), row, view.visible.contains(&position) || index >= view.tail, cx);
                 }
                 row
             }
@@ -769,7 +777,7 @@ impl Workbench {
                     let selection = self.selectable_text(REPL_TEXTS, styled.layout(), text, "\n");
                     let line = self.repl_menu_row(index, false, cx).flex().items_start().min_h(px(line_height))
                         .child(div().relative().flex_1().min_w_0().whitespace_normal().text_color(severity_color(*severity)).child(selection).child(styled));
-                    return self.lldb_row_tools(self.lldb_row(index, false), line, cx);
+                    return self.lldb_row_tools(self.lldb_row(index, false), line, view.visible.contains(&position) || index >= view.tail, cx);
                 }
                 let mut label = self.expression_label_in(variable, &self.repl_find_name_highlights(variable), None, Some(REPL_TEXTS));
                 if variable.name.is_empty() {
@@ -1434,6 +1442,9 @@ mod tests {
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        let row = cx.debug_bounds("repl-element-120").unwrap();
+        cx.simulate_mouse_down(row.center(), MouseButton::Right, gpui::Modifiers::none());
+        workbench.read_with(cx, |wb, _| assert_eq!(wb.context_menu.as_ref().unwrap().args[0], 120));
     }
 
     #[gpui::test]
