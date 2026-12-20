@@ -195,7 +195,7 @@ impl Workbench {
         let mut visible = HashSet::new();
         let mut included = Vec::new();
         for id in self.testing_top_level() {
-            self.filter_test(&id, &documents, &mut visible, &mut included);
+            self.filter_test(&id, self.in_xcode_test_navigator(&id), &documents, &mut visible, &mut included);
         }
         Some((visible, included))
     }
@@ -208,6 +208,9 @@ impl Workbench {
         let mut exclude = Vec::new();
         for root in within.unwrap_or(&self.testing.collection.roots) {
             if !self.testing.collection.items.contains_key(root) || include.contains(root) {
+                continue;
+            }
+            if visible.as_ref().is_some_and(|shown| !shown.contains(root)) && self.in_xcode_test_navigator(root) {
                 continue;
             }
             include.push(root.clone());
@@ -252,7 +255,7 @@ impl Workbench {
         }
     }
 
-    fn filter_test(&self, id: &str, documents: &[String], visible: &mut HashSet<String>, included: &mut Vec<String>) -> bool {
+    fn filter_test(&self, id: &str, xcode: bool, documents: &[String], visible: &mut HashSet<String>, included: &mut Vec<String>) -> bool {
         let Some(item) = self.testing.collection.items.get(id) else { return false };
         let state = &self.testing_view.filter.state;
         if !state.is_filtering_for(HIDDEN) && self.testing.excluded.iter().any(|excluded| excluded == id) {
@@ -266,7 +269,15 @@ impl Workbench {
                 false => FilterResult::Inherit,
             },
         };
-        let result_state = self.testing.state_of(id).unwrap_or_default();
+        let result_state = if !state.is_filtering_for(FAILED) && !state.is_filtering_for(EXECUTED) {
+            ResultState::Unset
+        } else if xcode {
+            // An Xcode plan may reuse IDs while retiring every child of the controller.
+            // Let visible descendants show their ancestors instead of using the old aggregate.
+            self.testing.results.iter().find_map(|result| result.items.get(id)).filter(|item| !item.retired).map(|item| item.own_state).unwrap_or_default()
+        } else {
+            self.testing.state_of(id).unwrap_or_default()
+        };
         let test_state = if state.is_filtering_for(FAILED) {
             if matches!(result_state, ResultState::Failed | ResultState::Errored) { FilterResult::Include } else { FilterResult::Inherit }
         } else if state.is_filtering_for(EXECUTED) {
@@ -291,7 +302,7 @@ impl Workbench {
         }
         let mut descendant_visible = false;
         for child in self.testing.collection.children_of(id) {
-            descendant_visible |= self.filter_test(child, documents, visible, included);
+            descendant_visible |= self.filter_test(child, xcode, documents, visible, included);
         }
         let shown = visibility == Visibility::Visible || descendant_visible;
         if shown {

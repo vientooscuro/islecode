@@ -220,3 +220,57 @@ fn xcode_test_navigator_filters_debug_and_retries_a_failure_once(cx: &mut TestAp
     assert_eq!(runs[1].args[0][0]["profileId"], 9);
     assert_eq!(runs[1].args[0][0]["excludeExtIds"], json!([OTHER]));
 }
+
+#[gpui::test]
+fn xcode_test_navigator_retired_results_and_unbuilt_targets(cx: &mut TestAppContext) {
+    let folder = Folder::new("test-navigator-retired");
+    let (wb, cx, host) = navigator(&folder, cx);
+    wb.update(cx, |wb, cx| {
+        let mut run = TestResult::new("old-plan".into(), json!({}));
+        run.add_task(&json!({ "id": "task", "name": "Run", "ctrlId": CONTROLLER }));
+        let items = &wb.testing.collection.items;
+        run.add_chain(
+            &[CONTROLLER, TARGET, OUTER, SUITE, FUNCTION].map(|id| items[id].item.clone()),
+        );
+        run.update_state(FUNCTION, "task", ResultState::Failed, None);
+        run.mark_complete(1);
+        run.mark_retired(Some(&[TARGET.into()]));
+        wb.testing.results.insert(0, run);
+        cx.notify();
+    });
+    for term in ["@failed", "@executed"] {
+        wb.update(cx, |wb, _| {
+            wb.testing_view.filter.state.set_text(term);
+            wb.testing_view.invalidate_test_navigator();
+            assert!(wb.xcode_projection().rows.is_empty());
+            assert!(
+                wb.testing_include_exclude(GROUP_RUN, Some(&[CONTROLLER.into()]))
+                    .0
+                    .is_empty()
+            );
+        });
+        run(&wb, RUN, cx);
+        assert!(
+            host.try_iter()
+                .all(|message| message.method != "$runControllerTests")
+        );
+    }
+    run(&wb, SWITCH, cx);
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.testing_filtered_tests().unwrap().0.contains(FUNCTION));
+    });
+    wb.update(cx, |wb, _| {
+        wb.testing_view.filter.state.set_text("");
+        wb.testing
+            .collection
+            .apply(&[json!({ "op": 3, "itemId": OUTER })]);
+    });
+    run(&wb, SWITCH, cx);
+    assert!(shown(cx, "xcode-test-row-1").is_some());
+    click("xcode-test-discover", cx);
+    let refresh = host
+        .try_iter()
+        .find(|message| message.method == "$refreshTests")
+        .unwrap();
+    assert_eq!(refresh.args, vec![json!(CONTROLLER)]);
+}

@@ -202,6 +202,10 @@ impl Workbench {
         !self.testing_view.navigator.standard && self.has_xcode_tests()
     }
 
+    pub(in crate::workbench) fn in_xcode_test_navigator(&self, id: &str) -> bool {
+        root_id(id) == CONTROLLER && self.xcode_test_navigator()
+    }
+
     fn xcode_projection(&self) -> Rc<Projection> {
         let filter = &self.testing_view.filter.state;
         let documents =
@@ -269,21 +273,31 @@ impl Workbench {
             body = body.child(self.xcode_test_row(&tree.rows[index], index, window, cx));
         }
         body = body.child(spacer(count - end));
-        if count == 0 || (count == 1 && tree.rows[0].expanded.is_none()) {
-            let message = if tree.visible.is_some() {
-                "No Matching Tests"
+        if tree.rows.first().is_none_or(|row| row.summary.count == 0) {
+            let hint = div()
+                .px(px(12.))
+                .py(px(6.))
+                .text_color(self.foreground_or("descriptionForeground"));
+            body = if count == 0 && tree.visible.is_some() {
+                body.child(hint.child("No Matching Tests"))
             } else if self.xcode_refresh_id().is_some() || count == 0 {
-                "Discovering Tests…"
+                body.child(hint.child("Discovering Tests…"))
+            } else if self.testing.controllers[CONTROLLER].capabilities & CAPABILITY_REFRESH != 0 {
+                body.child(
+                    hint.id("xcode-test-discover")
+                        .debug_selector(|| "xcode-test-discover".into())
+                        .role(Role::Button)
+                        .aria_label("Refresh to Discover Tests")
+                        .cursor_pointer()
+                        .text_color(self.foreground_or("textLink.foreground"))
+                        .child("Refresh to Discover Tests")
+                        .on_click(cx.listener(|wb, _: &ClickEvent, window, cx| {
+                            wb.execute_command(REFRESH, Vec::new(), window, cx);
+                        })),
+                )
             } else {
-                "Refresh to Discover Tests"
+                body.child(hint.child("No Tests Found"))
             };
-            body = body.child(
-                div()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .text_color(self.foreground_or("descriptionForeground"))
-                    .child(message),
-            );
         }
         let mut others = Vec::new();
         for root in &self.testing.collection.roots {
