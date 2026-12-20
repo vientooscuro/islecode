@@ -174,3 +174,17 @@ test('a malformed entitlements file shows a message and stays untouched', async 
 	expect(h.written.size).toBe(0);
 	expect(h.posted.some((m: any) => m.type === 'warn' && /malformed/.test(m.message))).toBe(true);
 });
+
+test('draft writes acknowledge only their own successful request and refuse missing configuration names', async () => {
+	const { session, posted, cli } = harness();
+	const message = { type:'setBuildSetting', level:'target', configuration:'Release', key:'SWIFT_VERSION', value:'6.1' };
+	await session.onMessage({ ...message, requestId:11 });
+	await session.load();
+	await session.onMessage({ ...message, requestId:12, configuration:'Staging' });
+	await session.onMessage({ ...message, requestId:13, configuration:'' });
+	await session.onMessage({ ...message, requestId:14, key:'invalid key' });
+	await session.onMessage({ ...message, requestId:'bad' });
+	await session.onMessage({ type:'ready', requestId:15 });
+	expect(cli.map((item: any) => item.options)).toEqual([{ '--target':'GroupsApp', '--configuration':'Release' }]);
+	expect(posted.filter(m => m.type === 'applied')).toEqual([{ type:'applied', requestId:11 }]);
+});

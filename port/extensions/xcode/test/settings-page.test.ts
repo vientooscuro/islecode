@@ -7,15 +7,16 @@ import { pathToFileURL } from 'node:url';
 
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-function runPage(scenario: string) {
+function runPage(scenario: string, name = 'target-settings') {
 	const folder = mkdtempSync(join(tmpdir(), 'target-settings-'));
 	try {
-		const script = readFileSync(join(import.meta.dir, '../webview/target-settings.js'), 'utf8');
+		const script = readFileSync(join(import.meta.dir, `../webview/${name}.js`), 'utf8');
 		const html = join(folder, 'index.html');
 		writeFileSync(html, `<!doctype html><div id="app"></div>
 <script>
 const sent = [];
-const acquireVsCodeApi = () => ({ postMessage: message => sent.push(message) });
+let saved;
+const acquireVsCodeApi = () => ({ postMessage: message => sent.push(message), setState: data => saved = data, getState: () => saved });
 ${script}
 ${scenario}
 </script>`);
@@ -44,7 +45,7 @@ document.body.textContent = JSON.stringify([...initial, text?.value, sent.slice(
 `)).toEqual([
 		'FIRST', 'FIRST', 'group.example', [
 			{ type: 'setField', id: 'team', value: 'SECOND' },
-			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'] },
+			{ type: 'setCapability', id: 'groups', enabled: true, values: ['group.example'], requestId: expect.any(Number) },
 		],
 	]);
 }, 25000);
@@ -78,7 +79,260 @@ click('Remove Links / 0 / Enabled');
 document.body.textContent = JSON.stringify(sent.slice(1));
 `)).toEqual([
 		{ type: 'setInfoValue', path: ['Links', 0, 'Enabled'], revision: 12, kind: 'bool', value: 'true', add: false },
-		{ type: 'setInfoValue', path: ['Links', 1], revision: 12, kind: 'dict', value: '', add: true },
+		{ type: 'setInfoValue', path: ['Links', 1], revision: 12, kind: 'dict', value: '', add: true, requestId: expect.any(Number) },
 		{ type: 'removeInfoValue', path: ['Links', 0, 'Enabled'], revision: 12 },
 	]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Jump to Setting finds nested properties and a configuration without changing any other setting', () => {
+	expect(runPage(`
+const setting = { key: 'SWIFT_OPTIMIZATION_LEVEL', value: '-O', level: 'project', source: 'project' };
+const state = {
+	target: { name: 'App', productType: 'Application' }, project: 'Example.xcodeproj', configurations: ['Debug', 'Release'],
+	fields: [{ id: 'version', label: 'Version', value: '1.0', key: 'MARKETING_VERSION', sources: {} }],
+	info: { mode: 'file', file: 'Info.plist', revision: 12, rows: [{ key: 'Links', kind: 'dict', editable: true, children: [
+		{key:'CallbackURL', kind: 'string', editable: true, value: 'test'}
+	] }] },
+	settings: { Debug: [{ ...setting, value: '-Onone' }], Release: [setting] }, resolvedLoaded: [],
+	targets: ['App', 'Kit'], packages: []
+};
+window.dispatchEvent(new MessageEvent('message', { data: { type: 'state', state } }));
+const find = document.querySelector('[role="combobox"]');
+const jump = query => {
+	find.focus(); find.value = query; find.dispatchEvent(new Event('input'));
+	find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+	return document.activeElement.getAttribute('aria-label');
+};
+if (find) {
+	const focus = [jump('marketing version'), jump('callback'), jump('release swift optimization')];
+	const value = document.activeElement;
+	value.value = '-Osize'; value.dispatchEvent(new Event('change'));
+	const target = document.querySelector('select[aria-label="Target"]');
+	target.value = 'Kit'; target.dispatchEvent(new Event('change'));
+	document.body.textContent = JSON.stringify([focus, target.value, sent.slice(1)]);
+}
+`)).toEqual([
+		['Version', 'Value of Links / CallbackURL', 'Value of SWIFT_OPTIMIZATION_LEVEL'], 'App', [
+			{ type: 'setBuildSetting', key: 'SWIFT_OPTIMIZATION_LEVEL', value: '-Osize', level: 'project', configuration: 'Release' },
+			{ type: 'switchTarget', target: 'Kit' },
+		],
+	]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('device controls use stored family values, and an unapplied capability survives a tab change and refresh', () => {
+	expect(runPage(`
+const state = {
+	target: { name: 'App', productType: 'Application' }, configurations: ['Debug', 'Release'],
+	fields: [{ id: 'devices', label: 'Devices', mixed: true, value: '', sources: {}, perConfiguration: {Debug: '1', Release: '2'},
+		options: [{ value:'1', label:'iPhone' }, { value:'2', label:'iPad' }, { value:'1,2', label:'iPhone and iPad' }] }],
+	capabilityFiles: {}, capabilities: [{ id:'appGroups', label:'App Groups', enabled:true, values:['group.one'] }]
+};
+const refresh = () => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state } }));
+refresh();
+const choice = document.querySelector('input[type="radio"][value="1,2"]');
+const original = document.querySelectorAll('input[type="radio"]:checked').length;
+choice?.focus();
+choice?.click();
+Object.assign(state.fields[0], { mixed: false, value: '1,2' });
+refresh();
+const focused = document.activeElement.value;
+document.querySelector('#tab-capabilities').click();
+const input = document.querySelector('textarea');
+input.value = 'group.unapplied';
+input.dispatchEvent(new Event('input', { bubbles: true }));
+document.querySelector('#tab-general').click();
+document.querySelector('#tab-capabilities').click();
+refresh();
+const draft = document.querySelector('textarea').value;
+document.querySelector('.cap-values button')?.click();
+document.body.textContent = JSON.stringify([original, focused, draft, sent.slice(1)]);
+`)).toEqual([0, '1,2', 'group.unapplied', [
+		{ type: 'setField', id: 'devices', value: '1,2' },
+		{ type: 'setCapability', id: 'appGroups', enabled: true, values: ['group.unapplied'], requestId: expect.any(Number) },
+	]]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('property list additions and build overrides keep independent drafts when the project refreshes', () => {
+	expect(runPage(`
+const state = {
+	target: { name:'App' }, configurations:['Debug','Release'], fields: [], settings:{}, resolvedLoaded:[],
+	info: { mode:'file', file:'Info.plist', revision:12, rows: [{ key:'Links', kind:'dict', editable:true, children:[] }] },
+};
+const refresh = () => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state } }));
+const tab = id => document.querySelector('#tab-' + id).click();
+const control = name => document.querySelector('[aria-label="' + name + '"]');
+const type = (name, value) => {
+	const field = control(name);
+	field.value = value;
+	field.dispatchEvent(new Event('input'));
+	field.dispatchEvent(new Event('change'));
+};
+refresh();
+tab('info');
+control('Add to Links').click();
+type('New key', 'Callback');
+type('New item type', 'integer');
+type('New item value', '42');
+tab('settings');
+document.querySelector('.toolbar button').click();
+type('New setting name', 'OTHER_SWIFT_FLAGS');
+type('New setting value', '-DDEMO');
+type('Level', 'project');
+type('Configuration of the new setting', 'Release');
+tab('info');
+state.info.revision++;
+refresh();
+control('Insert Item').click();
+window.dispatchEvent(new MessageEvent('message', { data: { type:'notice', text:'Conflict' } }));
+refresh();
+const retry = control('New item value')?.value;
+tab('settings');
+document.querySelector('.editor .row-actions button:last-child').click();
+document.body.textContent = JSON.stringify([retry, sent.slice(1)]);
+`)).toEqual(['42', [
+		{ type: 'setInfoValue', path: ['Links', 'Callback'], revision: 13, kind: 'integer', value: '42', add: true, requestId: expect.any(Number) },
+		{ type: 'setBuildSetting', key: 'OTHER_SWIFT_FLAGS', level: 'project', configuration: 'Release', value: '-DDEMO', requestId: expect.any(Number) },
+	]]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Signing highlights configuration differences without requesting profiles until asked', () => {
+	expect(runPage(`
+const target = { name: 'Debug', platform: 'iOS', style: 'Automatic', team: 'Shared', identity: 'Developer', signingAllowed: true };
+const state = { target: 'App', project: 'App.xcodeproj', targets:['App', 'Kit'], configurations:[target, { ...target, name: 'Release', identity: 'Distribution' }] };
+const post = profiles => window.dispatchEvent(new MessageEvent('message', { data: { type:'state', state, profiles } }));
+post();
+const action = text => Array.from(document.querySelectorAll('button')).find(el => el.textContent.trim() === text)?.click();
+action('Differences Only');
+const visible = document.body.innerText;
+action('Read Profiles');
+action('Read Profiles');
+window.dispatchEvent(new MessageEvent('message', {data:{type:'failed', request:'readProfiles'}}));
+action('Read Profiles');
+const empty = { problems: ['Missing profile'], diff: [], outside: [], candidates: 0 };
+post({ Debug: { ...empty, outside: [{ what: 'Keys', why: 'Set permissions', key: 'keys' }] }, Release: empty });
+document.querySelector('[role="link"]')?.click();
+action('Target Settings');
+document.body.textContent = JSON.stringify([visible.includes('Shared'), visible.includes('Distribution'), document.body.innerText.includes('Missing profile'), sent]);
+`, 'signing')).toEqual([false, true, true, [
+		{ type: 'ready' }, { type: 'readProfiles' }, { type: 'readProfiles' }, { type: 'openLink', key: 'keys' }, { type: 'openSettings' },
+	]]);
+}, 25000);
+
+const draftPage = `
+const state = {
+	target: {name:'App'}, targets:['App'], fields:[], configurations:['Debug','Release'],
+	settings:{Debug:[], Release:[]}, resolvedLoaded:[], packages:[]
+};
+const post = data => window.dispatchEvent(new MessageEvent('message', {data}));
+const refresh = () => post({type:'state',state});
+const tab = name => document.getElementById('tab-' + name).click();
+const control = name => document.querySelector('[aria-label="' + name + '"]');
+const type = (name, value) => {
+	const input = control(name);
+	input.value = value;
+	input.dispatchEvent(new Event('input'));
+	input.dispatchEvent(new Event('change'));
+};
+const add = () => document.querySelector('.toolbar button').click();
+const submit = () => document.querySelector('.editor .row-actions button:last-child')?.click();
+const report = (...items) => document.body.textContent = JSON.stringify(items);
+refresh();
+`;
+
+test.skipIf(!existsSync(chrome))('a removed build configuration cannot silently expand a draft to all configurations', () => {
+	expect(runPage(draftPage + `
+tab('settings');
+add();
+const config = 'Configuration of the new setting';
+type('New setting name','SOME_FLAG');
+type(config, 'Release');
+state.configurations = ['Debug'];
+refresh();
+const blocked = [control(config).value,document.querySelector('.editor .row-actions button:last-child').disabled];
+submit();
+type(config,'Debug');
+submit();
+report(blocked, sent.slice(1).map(item => item.configuration));
+`)).toEqual([['Release', true], ['Debug']]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('only a successful matching request clears its submitted draft version', () => {
+	expect(runPage(draftPage + `
+tab('packages');
+add();
+const url = 'Package URL or folder';
+const products = 'Products to link, separated by commas';
+const read = () => control(products)?.value ?? null;
+type(url,'./Local');
+type(products,'First');
+submit();
+const first = sent.at(-1).requestId;
+refresh();
+post({type:'notice',text:'Cannot add package'});
+refresh();
+const failed = read();
+if (failed === null) add();
+type(url,'./Local');
+type(products,'Second');
+submit();
+const second = sent.at(-1).requestId;
+post({type:'applied',requestId:first});
+const late = read();
+type(products,'Third');
+post({type:'applied',requestId:second});
+refresh();
+const typed = read();
+submit();
+const third = sent.at(-1).requestId;
+post({type:'applied',requestId:third});
+report(failed,late,typed,read(),new Set([first,second,third]).size);
+`)).toEqual(['First','Second','Third',null,3]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('draft insertions into a changed plist array item require an explicit review of the destination', () => {
+	expect(runPage(draftPage + `
+const name = {key:'Name',kind:'string',editable:true,value:'Old'};
+state.info = {mode:'file',file:'App.plist',revision:4,rows:[
+	{key:'Links',kind:'array',editable:true,children:[{key:0,kind:'dict',editable:true,children:[name]}]}
+]};
+tab('info');
+control('Expand Links').click();
+control('Add to Links / 0').click();
+type('New key','URL');
+type('New item value','before');
+tab('general');
+name.value = 'Replacement';
+state.info.revision = 5;
+refresh();
+tab('info');
+control('Insert Item').click();
+control('New item value').dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true}));
+const before = [sent.length,control('New key').value,control('New item value').value];
+control('Confirm Destination')?.click();
+control('Insert Item').click();
+report(before,sent.slice(1).map(({path,value,revision})=>[path,value,revision]));
+`)).toEqual([[1,'URL','before'], [[['Links',0,'URL'],'before',5]]]);
+}, 25000);
+
+test.skipIf(!existsSync(chrome))('Show More retains the edited setting and focus across reloads, then resets on a filter or configuration change', () => {
+	expect(runPage(draftPage + `
+state.settings.Debug = state.settings.Release = Array.from({length:404}, (_, i) => ({
+	key:'FLAG_' + (i + 1),value:'A',level:'target',source:'target'
+}));
+tab('settings');
+const more = () => document.querySelector('.more').click();
+const count = () => document.querySelectorAll('tbody tr').length;
+more();
+const input = control('Value of FLAG_401');
+input.focus();
+type('Value of FLAG_401','B');
+state.settings.Debug[400].value='B';
+refresh();
+const edited = [count(),document.activeElement === control('Value of FLAG_401')];
+type('Configuration','Release');
+const configured = count();
+more();
+type('Search build settings','FLAG');
+report(edited,configured,count(),sent.at(-1).configuration);
+`)).toEqual([[404,true],400,400,'Debug']);
 }, 25000);

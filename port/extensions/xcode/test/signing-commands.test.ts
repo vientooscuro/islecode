@@ -33,6 +33,9 @@ test('the signing panel reads the current project and distinguishes missing enti
 		w.write('App/App.entitlements', '<plist version="1.0"><dict><key>aps-environment</key><string>development</string></dict></plist>');
 		await panel.receive({ type: 'readProfiles' });
 		expect(panel.posted.at(-1).profiles.Debug.outside[0].key).toBe('keys');
+		profiles.profileDirs = () => { throw new Error('Unavailable'); };
+		await panel.receive({ type: 'readProfiles' });
+		expect(panel.posted.at(-1)).toEqual({ type: 'failed', request: 'readProfiles' });
 	} finally {
 		profiles.profileDirs = dirs;
 		state.panels[0]?.disposeHandlers.forEach((dispose: any) => dispose());

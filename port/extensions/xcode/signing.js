@@ -17,6 +17,7 @@ const { insideWorkspace } = require('./lib/safe');
 const { allProjects, folders } = require('./project-edit');
 const { projects: cacheOf } = require('./tree');
 const { schemeFiles } = require('./targets');
+const { navigate, projectLabel } = require('./target-settings');
 const xcscheme = require('./lib/xcscheme');
 const ui = require('./ui');
 
@@ -88,15 +89,31 @@ async function readProfiles(env) {
 	return found;
 }
 
+async function refresh(entry) {
+	try {
+		await entry.post();
+	} catch (error) {
+		// A refresh failure must not turn an already committed settings edit into a failed edit.
+		vscode.window.showErrorMessage(error.message);
+	}
+}
+
+async function refreshSigning(projectPath) {
+	const visible = [...open.values()].filter(entry => entry.projectPath === projectPath && entry.panel.visible);
+	await Promise.all(visible.map(refresh));
+}
+
 async function openSigning(env, projectPath, targetName, context) {
-	const key = `${projectPath}#${targetName}`;
-	if (open.has(key)) {
-		open.get(key).reveal();
-		return;
+	const key = JSON.stringify([projectPath, targetName]);
+	const existing = open.get(key);
+	if (existing) {
+		existing.panel.reveal();
+		// A visible panel keeps its webview and sends no second ready message.
+		return refresh(existing);
 	}
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcode.signing', `${targetName} Signing`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder], retainContextWhenHidden: false });
-	open.set(key, panel);
+	panel.iconPath = vscode.Uri.joinPath(folder, 'ui', 'signing.svg');
 	const { webview } = panel;
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('signing.js'), styleUri: uri('signing.css'), title: `${targetName} Signing` });
@@ -111,11 +128,19 @@ async function openSigning(env, projectPath, targetName, context) {
 			assessment.outside = assessment.outside.map(item => ({ ...item, key: linkKey(item.link) }));
 			return [config.name, assessment];
 		}));
-		await webview.postMessage({ type: 'state', state: { target: targetName, configurations: loaded.configurations }, profiles: assessed });
+		const targets = loaded.project.targets.filter(item => item.isa === 'PBXNativeTarget').map(item => item.name);
+		await webview.postMessage({ type: 'state', state: { project: projectLabel(projectPath), target: targetName, targets, configurations: loaded.configurations }, profiles: assessed });
 	};
+	open.set(key, { projectPath, panel, post });
 	const subscription = webview.onDidReceiveMessage(async message => {
 		try {
 			switch (message?.type) {
+				case 'switchTarget':
+					await navigate(env, projectPath, message.target, 'signing');
+					break;
+				case 'openSettings':
+					await navigate(env, projectPath, targetName, 'settings');
+					break;
 				case 'ready':
 					await post();
 					break;
@@ -143,10 +168,14 @@ async function openSigning(env, projectPath, targetName, context) {
 					break;
 			}
 		} catch (error) {
+			if (message?.type === 'readProfiles' || message?.type === 'listIdentities') {
+				webview.postMessage({ type: 'failed', request: message.type });
+			}
 			vscode.window.showErrorMessage(error.message);
 		}
 	});
 	panel.onDidDispose(() => {
+		revision++;
 		open.delete(key);
 		subscription.dispose();
 	});
@@ -274,4 +303,4 @@ function register(env) {
 	return Object.entries(commands).map(([name, handler]) => vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => handler(env, args[0])));
 }
 
-module.exports = { register, offerAfterCapability };
+module.exports = { register, offerAfterCapability, openSigning, refreshSigning };

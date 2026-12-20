@@ -3,9 +3,11 @@
 // origin does not fit a Quick Pick), and the package dependency commands (Quick Input flows). All edits go through
 // project-edit.js, so they are guarded, refused outside the workspace folders and undoable.
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const vscode = require('vscode');
 const plans = require('./lib/settings-plans');
 const { createSession } = require('./lib/settings-session');
+const { isEdit } = require('./lib/settings-messages');
 const { loadXcconfig } = require('./lib/build-settings');
 const { page, makeNonce } = require('./lib/webview-page');
 const { insideWorkspace } = require('./lib/safe');
@@ -37,6 +39,7 @@ function sessionDeps(env, projectPath, panel) {
 			if (!result) {
 				throw new Error('The project was not changed.');
 			}
+			await require('./signing').refreshSigning(projectPath);
 			return result;
 		},
 		resolve: async (project, target, configuration) => {
@@ -52,7 +55,7 @@ function sessionDeps(env, projectPath, panel) {
 		},
 		ensureDir: dir => fs.mkdir(dir, { recursive: true }),
 		checkPath: file => insideWorkspace(file, folders()),
-		post: message => panel()?.webview.postMessage(message),
+		post: message => panel()?.webview.postMessage(message.type === 'state' ? { ...message, project: projectLabel(projectPath) } : message),
 		warn: text => panel()?.webview.postMessage({ type: 'notice', text }),
 		capabilityChanged: (target, label) => require('./signing').offerAfterCapability(env, projectPath, target.name, label),
 	};
@@ -60,8 +63,40 @@ function sessionDeps(env, projectPath, panel) {
 
 const open = new Map();
 
+function projectLabel(projectPath) {
+	const roots = folders();
+	const root = roots.find(folder => projectPath.startsWith(folder + path.sep));
+	if (!root) return path.basename(projectPath);
+	if (roots.length === 1) return path.relative(root, projectPath);
+	// Different workspace roots often end in the same "ios" or "App" folder.
+	let base = path.dirname(root);
+	while (base !== path.dirname(base)) {
+		const suffix = path.sep + path.relative(base, root);
+		if (!roots.some(other => other !== root && other.endsWith(suffix))) break;
+		base = path.dirname(base);
+	}
+	return path.relative(base, projectPath);
+}
+
+// The project and the destination come from the panel, never from a workspace-supplied path or command.
+// Recheck the target on disk before revealing its own panel. Navigation must not change the run scheme.
+async function navigate(env, projectPath, name, destination) {
+	if (typeof name !== 'string' || !name || name.length > 256 || !(await ui.requireTrust())) return;
+	if (!(await insideWorkspace(path.join(projectPath, 'project.pbxproj'), folders()))) {
+		return vscode.window.showErrorMessage('The project is outside the workspace folders.');
+	}
+	const cache = cacheOf(env);
+	cache.invalidate(projectPath);
+	const { project, error } = await cache.get(projectPath);
+	if (!project?.targets.some(target => target.isa === 'PBXNativeTarget' && target.name === name)) {
+		return vscode.window.showErrorMessage(error ?? 'The target is no longer in this project.');
+	}
+	const show = destination === 'signing' ? require('./signing').openSigning : openSettings;
+	await show(env, projectPath, name, env.context);
+}
+
 async function openSettings(env, projectPath, targetName, context) {
-	const key = `${projectPath}#${targetName}`;
+	const key = JSON.stringify([projectPath, targetName]);
 	const existing = open.get(key);
 	if (existing) {
 		existing.reveal();
@@ -69,13 +104,31 @@ async function openSettings(env, projectPath, targetName, context) {
 	}
 	const folder = vscode.Uri.joinPath(context.extensionUri, 'webview');
 	const panel = vscode.window.createWebviewPanel('rscode.xcode.targetSettings', `${targetName} Settings`, vscode.ViewColumn.Active, { enableScripts: true, localResourceRoots: [folder], retainContextWhenHidden: false });
+	panel.iconPath = vscode.Uri.joinPath(folder, 'ui', 'target.svg');
 	open.set(key, panel);
 	const { webview } = panel;
 	const uri = file => webview.asWebviewUri(vscode.Uri.joinPath(folder, file)).toString();
 	webview.html = page({ nonce: makeNonce(), cspSource: webview.cspSource, scriptUri: uri('target-settings.js'), styleUri: uri('target-settings.css'), title: `${targetName} Settings` });
 	const session = createSession({ targetName, deps: sessionDeps(env, projectPath, () => panel) });
+	const writes = new Set();
 	const subscriptions = [
-		webview.onDidReceiveMessage(message => session.onMessage(message)),
+		webview.onDidReceiveMessage(async message => {
+			if (message?.type === 'switchTarget' || message?.type === 'openSigning') {
+				// Clicking a navigation button blurs the current field, posting its write immediately first.
+				await Promise.allSettled(writes);
+				if (open.get(key) !== panel) return;
+				return message.type === 'switchTarget' ? navigate(env, projectPath, message.target, 'settings')
+					: navigate(env, projectPath, targetName, 'signing');
+			}
+			const task = session.onMessage(message);
+			if (!isEdit(message?.type)) return task;
+			writes.add(task);
+			try {
+				await task;
+			} finally {
+				writes.delete(task);
+			}
+		}),
 		// The project changed on disk (Xcode, Git, another command): show it.
 		vscode.workspace.createFileSystemWatcher(`**/${projectPath.split('/').pop()}/project.pbxproj`).onDidChange(() => {
 			cacheOf(env).invalidate(projectPath);
@@ -203,4 +256,4 @@ function register(env) {
 	return Object.entries(commands).map(([name, handler]) => vscode.commands.registerCommand(`rscode.xcode.${name}`, (...args) => handler(env, args[0])));
 }
 
-module.exports = { register, openSettings };
+module.exports = { register, openSettings, navigate, projectLabel };

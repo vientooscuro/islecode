@@ -219,6 +219,12 @@ function createSession({ targetName, deps }) {
 		}
 		try {
 			const { project, target } = await context();
+			if ((message.type === 'setBuildSetting' || message.type === 'unsetBuildSetting') && message.configuration !== null) {
+				const owner = message.level === 'target' ? target.id : project.rootId;
+				if (!project.configurations(owner).some(config => config.name === message.configuration)) {
+					throw new Error(`${message.configuration} is no longer available. Choose a configuration.`);
+				}
+			}
 			switch (message.type) {
 				case 'ready':
 					await load();
@@ -267,6 +273,8 @@ function createSession({ targetName, deps }) {
 				default:
 					break;
 			}
+			// File watchers and resolved settings can produce identical snapshots while an edit is in flight.
+			if (message.requestId !== undefined) post({ type: 'applied', requestId: message.requestId });
 		} catch (error) {
 			warn(error.message);
 			await load().catch(() => {});
