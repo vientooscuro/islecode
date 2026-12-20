@@ -35,6 +35,9 @@ label { display: inline-flex; gap: 6px; align-items: center; }
 #props .constraint { margin: 4px 0; padding: 4px 6px; border-left: 2px solid var(--vscode-panel-border, transparent); overflow-wrap: anywhere; font-family: var(--vscode-editor-font-family, monospace); font-size: 0.9em; }
 #props .constraint.conflict { border-left-color: var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
 #props .constraint.inactive { opacity: .55; }
+#props .constraint:focus, #props .object-link:focus-visible { outline: 1px solid var(--vscode-focusBorder, currentColor); outline-offset: 2px; }
+#props .object-link { display: inline; padding: 0; min-height: 0; max-width: 100%; border: 0; border-radius: 0; background: transparent; color: var(--vscode-textLink-foreground, currentColor); font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere; text-decoration: underline; }
+#props .object-link:hover { color: var(--vscode-textLink-activeForeground, currentColor); }
 #props .warn { color: var(--vscode-editorWarning-foreground); }
 #preview { max-width: 100%; max-height: 140px; margin-top: 8px; background-image: repeating-conic-gradient(rgba(128,128,128,.25) 0% 25%, transparent 0% 50%); background-size: 12px 12px; }
 .note { padding: 6px 8px; color: var(--vscode-descriptionForeground); }

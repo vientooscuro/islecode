@@ -134,6 +134,7 @@
 		else drawRows();
 		for (const layer of world.children) layer.classList.toggle('selected', Number(layer.dataset.id) === id);
 		drawProps();
+		props.scrollTop = 0;
 	}
 
 	// ---- exploded view
@@ -233,13 +234,35 @@
 	});
 
 	// ---- properties
+	const cards = new Map();
+
+	function objectLink(name, id, target) {
+		if (!model.nodes[id] || (id === selected && !target)) return String(name);
+		const link = $('button', { className: 'quiet object-link', textContent: String(name), title: 'Reveal ' + label(model.nodes[id]) });
+		link.addEventListener('click', () => {
+			if (!rows.includes(id)) search.value = '';
+			select(id, 'properties');
+			const card = cards.get(target);
+			if (card) {
+				card.focus({ preventScroll: true });
+				card.scrollIntoView({ block: 'nearest' });
+			} else {
+				tree.focus({ preventScroll: true });
+			}
+		});
+		return link;
+	}
+
 	function section(title, pairs) {
 		const list = $('dl');
-		pairs.filter(([, value]) => value !== undefined && value !== '').forEach(([name, value]) => list.append($('dt', { textContent: name }), $('dd', { textContent: String(value) })));
+		pairs.filter(([, value]) => value !== undefined && value !== '').forEach(([name, value, id]) => {
+			list.append($('dt', { textContent: name }), $('dd', {}, objectLink(value, id)));
+		});
 		return [$('h3', { textContent: title }), list];
 	}
 
 	function drawProps() {
+		cards.clear();
 		props.replaceChildren();
 		const node = model?.nodes[selected];
 		if (!node) {
@@ -249,28 +272,84 @@
 		const out = [];
 		if (node.conflict) out.push($('div', { className: 'warn', textContent: 'The highlighted required constraints specify incompatible bounds.' }));
 		if (node.ambiguous) out.push($('div', { className: 'warn', textContent: 'This view has an ambiguous layout.' }));
-		out.push(...section('Identity', [['Class', node.class], ['Address', node.address], ['Kind', node.kind], ['Accessibility Identifier', node.accessibilityId], ['Accessibility Label', node.accessibilityLabel], ['Controller', node.controller], ['Tag', node.tag || undefined]]));
+		const parent = model.nodes[node.controllerRoot]?.parentControllerRoot;
+		out.push(...section('Identity', [
+			['Class', node.class], ['Address', node.address], ['Kind', node.kind], ['Accessibility Identifier', node.accessibilityId],
+			['Accessibility Label', node.accessibilityLabel], ['Tag', node.tag || undefined],
+			['Root Controller', model.nodes[node.windowRoot]?.controller, node.windowRoot],
+			[node.controllerRoot === selected ? 'Controller Root View' : 'Controller', node.controller, node.controllerRoot],
+			['Parent Controller', model.nodes[parent]?.controller, parent],
+		]));
 		out.push(...section('Frame', [['Frame', fmt(node.frame)], ['Bounds', fmt(node.bounds)], ['In Window', fmt(node.windowFrame)]]));
 		out.push(...section('View', [['Alpha', node.alpha], ['Hidden', node.hidden], ['Clips', node.clips], ['Opaque', node.opaque], ['Interaction', node.interaction], ['Background', node.background], ['Tint', node.tint]]));
 		const layer = node.layer;
 		out.push(...section('Layer', [['Class', layer.class], ['Corner Radius', layer.cornerRadius], ['Border', layer.borderWidth ? `${layer.borderWidth} ${layer.borderColor ?? ''}` : undefined], ['Opacity', layer.opacity], ['Z Position', layer.zPosition || undefined], ['Shadow', layer.shadow ? `${layer.shadow.opacity} / ${layer.shadow.radius}` : undefined], ['Masked', layer.hasMask]]));
 		if (node.properties.length) out.push(...section('Properties', node.properties.map(item => [item.name, item.value])));
-		const own = node.constraints;
-		const affecting = node.layoutConstraints.filter(item => !own.some(mine => mine.description === item.description));
-		if (own.length) {
-			out.push($('h3', { textContent: `Constraints (${own.length})` }));
-			own.forEach(item => out.push(constraint(item)));
-		}
-		if (affecting.length) {
-			out.push($('h3', { textContent: `Affecting Layout (${affecting.length})` }));
-			affecting.forEach(item => out.push(constraint(item)));
+		for (const [title, items] of [
+			['Installed Constraints', node.constraints],
+			['Affecting Layout', node.layoutConstraints],
+			['Related Constraints', node.relatedConstraints.map(resolveConstraint)],
+		]) {
+			if (items.length) {
+				out.push($('h3', { textContent: `${title} (${items.length})` }));
+				items.forEach(item => out.push(constraint(item)));
+			}
 		}
 		if (node.image) out.push($('img', { id: 'preview', src: `${imageBase}/${node.image}`, alt: 'Layer image' }));
 		props.append(...out);
 	}
 
+	function resolveConstraint(ref) {
+		const node = model.nodes[ref.node];
+		return (ref.layout ? node.layoutConstraints : node.constraints)[ref.index];
+	}
+
+	const attributes = ['', 'left', 'right', 'top', 'bottom', 'leading', 'trailing', 'width', 'height', 'centerX', 'centerY',
+		'lastBaseline', 'firstBaseline', 'leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'leadingMargin',
+		'trailingMargin', 'centerXWithinMargins', 'centerYWithinMargins'];
+
+	function equation(item) {
+		const line = $('div', { title: item.description });
+		const relation = ['≤', '=', '≥'][item.relation + 1];
+		const fixed = item.second === '-' && item.secondAttribute === 0;
+		if (!relation || !item.first || !attributes[item.firstAttribute] || item.constant === undefined ||
+			(!fixed && (!item.second || !attributes[item.secondAttribute] || item.multiplier === undefined))) {
+			line.textContent = item.description || 'Incomplete constraint';
+			return line;
+		}
+		function anchor(name, id, guide, attribute) {
+			const view = model.nodes[id];
+			const owner = view && (label(view) + ' ' + view.address);
+			const target = guide && owner ? name + ' (' + owner + ')' : owner || name;
+			line.append(objectLink(target, id), '.' + attributes[attribute]);
+		}
+		anchor(item.first, item.firstNode, item.firstGuideOwner, item.firstAttribute);
+		line.append(' ' + relation + ' ');
+		if (fixed) {
+			line.append(String(item.constant));
+		} else {
+			if (item.multiplier !== 1) line.append(item.multiplier + ' × ');
+			anchor(item.second, item.secondNode, item.secondGuideOwner, item.secondAttribute);
+			if (item.constant) line.append((item.constant < 0 ? ' − ' : ' + ') + Math.abs(item.constant));
+		}
+		return line;
+	}
+
 	function constraint(item) {
-		return $('div', { className: `constraint${item.active ? '' : ' inactive'}${item.conflict ? ' conflict' : ''}`, textContent: `${item.description}${item.identifier ? ` [${item.identifier}]` : ''} priority ${item.priority}${item.active ? '' : ' (inactive)'}` });
+		const card = $('div', { tabIndex: -1, className: `constraint${item.active === false ? ' inactive' : ''}${item.conflict ? ' conflict' : ''}` });
+		cards.set(item, card);
+		if (item.identifier) card.append($('strong', { textContent: item.identifier }));
+		card.append(equation(item));
+		const status = item.active === false ? 'Inactive' : item.active ? 'Active' : 'Unknown State';
+		card.append($('div', { textContent: status + (item.priority === undefined ? '' : ' · Priority ' + item.priority) }));
+		if (item.owner !== undefined && item.owner !== selected) {
+			card.append($('div', {}, 'Installed on ', objectLink(label(model.nodes[item.owner]), item.owner)));
+		}
+		if (item.conflictWith) {
+			const peer = resolveConstraint(item.conflictWith);
+			card.append($('div', {}, 'Conflicts with ', objectLink(peer.identifier || equation(peer).textContent, item.conflictWith.node, peer)));
+		}
+		return card;
 	}
 
 	window.addEventListener('message', ({ data }) => {
