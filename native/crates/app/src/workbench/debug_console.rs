@@ -2,7 +2,7 @@
 //! and the input that evaluates an expression in the focused frame.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, SharedString, StyledText, Task, Window, div, prelude::*, px};
@@ -42,6 +42,10 @@ pub struct DebugConsole {
     pub input_view: InputView,
     /// The evaluated inputs, newest last, stored in the workspace for the next window.
     history: HistoryNavigator,
+    /// Never write an unsent LLDB draft into workspace history.
+    lldb_draft: Option<Box<InputBox>>,
+    /// Clearing the console can reuse a row number while the previous evaluation is still pending.
+    evaluations: HashMap<usize, Rc<()>>,
     pub filter: InputBox,
     pub filter_view: InputView,
     pub filter_focus: FocusHandle,
@@ -72,6 +76,8 @@ impl DebugConsole {
             input: InputBox::default(),
             input_view: InputView::default(),
             history: HistoryNavigator::new(Vec::new(), 100),
+            lldb_draft: None,
+            evaluations: HashMap::new(),
             filter: InputBox::default(),
             filter_view: InputView::default(),
             filter_focus: cx.focus_handle(),
@@ -455,6 +461,7 @@ impl Workbench {
                 return Outcome::done();
             }
             workbench.debug_console.history.add(&expression);
+            workbench.debug_console.lldb_draft = None;
             // Upstream stores in `saveState`; the port stores at once, as the app can exit without a shutdown phase.
             let history = json!(workbench.debug_console.history.elements()).to_string();
             workbench.workspace_storage.lock().unwrap().set(HISTORY_STORAGE_KEY, history);
@@ -465,14 +472,24 @@ impl Workbench {
 
     /// repl.ts `navigateHistory`, through `history.showPrevious` and `history.showNext`.
     pub(super) fn walk_repl_history(&mut self, back: bool, cx: &mut Context<Self>) {
+        let lldb = self.debug.focused_session().is_some_and(|session| self.lldb_session(session));
         let console = &mut self.debug_console;
+        if lldb && console.history.is_nowhere() {
+            if !back || console.history.elements().is_empty() {
+                return;
+            }
+            console.lldb_draft = Some(Box::new(std::mem::take(&mut console.input)));
+        }
         let value = match back {
             true => console.history.previous().or_else(|| console.history.first()),
             false => console.history.next(),
         };
-        let value = value.unwrap_or_default();
         console.input = InputBox::default();
-        console.input.set_value(value);
+        if let Some(value) = value {
+            console.input.set_value(value);
+        } else if lldb && let Some(draft) = console.lldb_draft.take() {
+            console.input = *draft;
+        }
         self.hide_repl_suggest();
         cx.notify();
     }
@@ -491,6 +508,9 @@ impl Workbench {
             self.scrollable_handle("repl-tree").scroll_to_bottom();
         }
         let index = self.debug.repl.len();
+        let ticket = Rc::new(());
+        self.debug_console.evaluations.retain(|_, request| Rc::strong_count(request) > 1);
+        self.debug_console.evaluations.insert(index, ticket.clone());
         self.debug.repl.push(ReplElement::Evaluation { session_id: session_id.clone(), input: expression.clone(), result: None });
         cx.notify();
         let revision = self.debug_view.variables.revision;
@@ -506,6 +526,11 @@ impl Workbench {
                 super::debug_service::evaluate_lazy(&this, cx, &session_id, &mut result).await;
             }
             let _ = this.update_in(cx, |workbench, window, cx| {
+                let pending = &mut workbench.debug_console.evaluations;
+                if !pending.get(&index).is_some_and(|request| Rc::ptr_eq(request, &ticket)) {
+                    return;
+                }
+                pending.remove(&index);
                 if let Some(ReplElement::Evaluation { session_id: owner, input, result: slot }) = workbench.debug.repl.get_mut(index)
                     && *owner == session_id && *input == expression && slot.is_none()
                 {
@@ -1121,6 +1146,43 @@ mod tests {
             });
         }
         assert!(adapter_traffic(&receiver).0.is_empty());
+    }
+
+    #[gpui::test]
+    fn lldb_down_past_history_restores_the_unsent_text_and_selection(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        workbench.update(cx, |wb, cx| {
+            wb.debug_console.input.select(2, 7);
+            wb.walk_repl_history(true, cx);
+            assert_eq!(wb.debug_console.input.value, "po café.title");
+            wb.walk_repl_history(false, cx);
+            assert_eq!(wb.debug_console.input.value, "p count");
+            assert_eq!(wb.debug_console.input.selection, (2, 7));
+            assert!(!wb.debug_console.history.has("p count"));
+        });
+        assert!(adapter_traffic(&receiver).0.is_empty());
+    }
+
+    #[gpui::test]
+    fn lldb_old_reply_cannot_replace_the_same_command_after_clear(cx: &mut TestAppContext) {
+        let (workbench, receiver, cx) = lldb_workbench(cx);
+        workbench.update_in(cx, |wb, window, cx| {
+            wb.evaluate_in_repl("po count".into(), window, cx);
+            wb.clear_repl();
+            wb.evaluate_in_repl("po count".into(), window, cx);
+        });
+        let requests = adapter_traffic(&receiver).0;
+        assert_eq!(requests.len(), 2);
+        for (request, value) in requests.iter().zip(["old", "new"]) {
+            workbench.update(cx, |wb, _| {
+                wb.debug.sessions[0].accept_response(&json!({
+                    "type": "response", "request_seq": request["seq"], "success": true,
+                    "command": "evaluate", "body": { "result": value }
+                }));
+            });
+            cx.run_until_parked();
+        }
+        workbench.update(cx, |wb, _| assert_eq!(wb.repl_visible_content(), "po count\nnew\n"));
     }
 
     #[gpui::test]
