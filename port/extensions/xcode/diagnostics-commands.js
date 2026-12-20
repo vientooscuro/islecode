@@ -1,5 +1,5 @@
 'use strict';
-// Scheme Diagnostics: the settings rscode.xcode.diagnostics.* read for Debug and Test, and the command that sets them.
+// Scheme Diagnostics: the settings rscode.xcode.diagnostics.* read for Run, Debug and Test, and the command that sets them.
 const vscode = require('vscode');
 const diagnostics = require('./lib/diagnostics');
 const ui = require('./ui');
@@ -29,7 +29,7 @@ async function configure(env) {
 	const edit = { label: 'Edit Arguments and Environment in Settings...', alwaysShow: true };
 	const picked = await vscode.window.showQuickPick(
 		[...diagnostics.BOOLEANS.map(name => ({ label: LABELS[name], name, picked: now[name] })), edit],
-		{ title: 'Scheme Diagnostics', placeHolder: 'Options for Debug and Test', canPickMany: true },
+		{ title: 'Scheme Diagnostics', placeHolder: 'Options for Run, Debug and Test', canPickMany: true },
 	);
 	if (!picked) {
 		return;

@@ -77,6 +77,9 @@ async function resolveSimulator(env, folder, chosen, signal) {
 	}
 	const sessions = simulatorSessions(env);
 	const app = { udid: chosen.destination.id.replace(/^iossimulator-/i, '') };
+	if (env.runSimulators?.has(app.udid.toUpperCase())) {
+		throw new Error('Stop the running app on this simulator before starting a debug session.');
+	}
 	sessions.add(app);
 	try {
 		app.attach = await prepareAttach(env, folder, chosen, signal, app);
