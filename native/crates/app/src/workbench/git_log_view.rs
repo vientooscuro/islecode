@@ -40,16 +40,19 @@ pub(super) const TREE_ROW: f32 = 24.;
 const TOOLBAR_HEIGHT: f32 = 36.;
 const LANE_WIDTH: f32 = 14.;
 const GRAPH_LEFT: f32 = 18.;
-const AUTHOR_WIDTH: f32 = 148.;
-const DATE_WIDTH: f32 = 164.;
-const DATE_NARROW: f32 = 134.;
+const AUTHOR_WIDTH: f32 = 138.;
+const AUTHOR_NARROW: f32 = 110.;
+/// Between the log's columns.
+const COLUMN_GAP: f32 = 10.;
+const DATE_WIDTH: f32 = 154.;
+const DATE_NARROW: f32 = 124.;
 const HASH_WIDTH: f32 = 80.;
 pub(super) const TOOLBAR_WIDTH: f32 = 37.;
 /// The log's width from which the panes beside it may have all they ask for, and the one they always leave it.
 const LOG_ROOM: f32 = 900.;
 const LOG_MINIMUM: f32 = 360.;
 /// The log drops its author column below this width and its date below the next.
-const AUTHOR_FROM: f32 = 620.;
+const AUTHOR_FROM: f32 = 540.;
 const DATE_FROM: f32 = 460.;
 const SEARCH_DELAY: Duration = Duration::from_millis(400);
 const CHANGES_DELAY: Duration = Duration::from_millis(300);
@@ -1515,14 +1518,14 @@ impl Workbench {
         let colors: Vec<(git_log::Line, Rgba)> = graph.lines.iter().map(|line| (*line, self.lane_color(line.color))).collect();
         let graph = graph_canvas(colors, graph.column, self.lane_color(graph.color), is_head.then(|| background.unwrap_or(panel)));
         let labels = git.labels.get(&commit.id).map(|labels| {
-            let mut group = div().flex_shrink_1().min_w_0().max_w(px((width * 0.25).min(320.))).overflow_hidden().flex().items_center().gap(px(6.)).whitespace_nowrap().text_size(px(12.)).text_color(muted);
+            let mut group = div().flex_shrink_1().min_w_0().max_w(px((width * 0.2).min(320.))).overflow_hidden().flex().items_center().gap(px(6.)).whitespace_nowrap().text_size(px(12.)).text_color(muted);
             for label in labels.iter().take(3) {
                 let color = match label.kind {
                     RefKind::Local => "charts.yellow",
                     RefKind::Remote => "charts.purple",
                     RefKind::Tag => "descriptionForeground",
                 };
-                group = group.child(div().flex().items_center().gap(px(3.)).child(self.icon("tag", 14., 13., self.color(color))).child(label.text.clone()));
+                group = group.child(div().min_w_0().flex().items_center().gap(px(3.)).child(self.icon("tag", 14., 13., self.color(color)).flex_none()).child(div().min_w_0().truncate().child(label.text.clone())));
             }
             group.when(labels.len() > 3, |group| group.child(format!("+{}", labels.len() - 3)))
         });
@@ -1555,9 +1558,9 @@ impl Workbench {
             .child(graph.h_full().flex_none().w(px(GRAPH_LEFT + LANE_WIDTH * f32::from(lanes) + 16.)))
             .children(left.map(|labels| labels.pr(px(8.))))
             .child(div().flex_1().min_w_0().truncate().debug_selector(move || format!("git-subject-{row}")).when(current && is_head, |subject| subject.font_weight(gpui::FontWeight::MEDIUM)).child(commit.subject.to_string()))
-            .children(right.map(|labels| labels.pl(px(6.))))
-            .when(options.author, |row| row.child(div().flex_none().w(px(AUTHOR_WIDTH)).pl(px(8.)).pr(px(8.)).truncate().child(SharedString::from(commit.author.clone()))))
-            .when(options.date, |row| row.child(div().flex_none().w(px(if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH })).pl(px(8.)).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
+            .children(right.map(|labels| labels.ml(px(COLUMN_GAP)).debug_selector(move || format!("git-labels-{row}"))))
+            .when(options.author, |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(if width < LOG_ROOM { AUTHOR_NARROW } else { AUTHOR_WIDTH })).debug_selector(move || format!("git-author-{row}")).truncate().child(SharedString::from(commit.author.clone()))))
+            .when(options.date, |line| line.child(div().flex_none().ml(px(COLUMN_GAP)).w(px(if width < LOG_ROOM { DATE_NARROW } else { DATE_WIDTH })).debug_selector(move || format!("git-date-{row}")).truncate().child(date_text(commit.time, "%d.%m.%Y, %H:%M"))))
             .when(options.hash, |row| row.child(div().flex_none().w(px(HASH_WIDTH)).truncate().text_color(muted).child(commit.id.short())))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                 window.focus(&workbench.git.list_focus.clone(), cx);

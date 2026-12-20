@@ -18,6 +18,8 @@ pub mod tests;
 pub const PAGE: usize = 1000;
 /// The commits one git call gives: its output stays far below the runner's limit.
 pub const CHUNK: usize = 50_000;
+/// The bytes a git call may print per commit it gives, on average, before it is stopped.
+const COMMIT_OUTPUT: usize = 2 * 1024;
 /// Lanes past this one are not drawn.
 pub const MAX_COLUMNS: u16 = 24;
 /// Colors the graph hands out in turn.
@@ -347,7 +349,7 @@ impl Query {
         arguments.extend(self.filter.arguments());
         arguments.extend([format!("--skip={skip}"), format!("--max-count={count}"), "--stdin".to_owned(), "--".to_owned()]);
         arguments.extend(self.filter.paths.iter().map(|path| format!(":(top,literal){path}")));
-        let output = repository.run(GitCommand::query(arguments).input(self.tips.join("\n") + "\n"))?;
+        let output = repository.run(GitCommand::query(arguments).input(self.tips.join("\n") + "\n").limit((count + 1024) * COMMIT_OUTPUT))?;
         Ok(parse_commits(&output))
     }
 }

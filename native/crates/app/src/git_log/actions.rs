@@ -567,6 +567,26 @@ impl Repository {
         Ok(Outcome::Done((old != to).then(|| UndoPoint { branch: self.head_branch(), old, new: to, reset: if mode == ResetMode::Hard { ResetMode::Keep } else { mode } })))
     }
 
+    /// A hard reset that discards the uncommitted changes of `files`, or puts them into a stash first. Refused when
+    /// other files have changes by now.
+    pub fn reset_discarding(&self, to: Oid, files: &[String], stash: bool) -> Result<Outcome, GitError> {
+        self.require_idle()?;
+        let old = self.head()?;
+        self.require_untouched("The reset", &[(old, to)])?;
+        if self.uncommitted()? != files {
+            return Err(failed("Other files have changed since the question, so nothing was reset. Try again."));
+        }
+        if !stash {
+            self.change_to(to, ["reset", "--hard", &to.to_string()])?;
+            // git can also have ended before it wrote the files.
+            self.require_clean("A hard reset")?;
+            return Ok(Outcome::Done((old != to).then(|| UndoPoint { branch: self.head_branch(), old, new: to, reset: ResetMode::Keep })));
+        }
+        self.change(["stash", "push", "--message", &format!("Before the reset to {}", to.short())])?;
+        // Refuses what did not get into the stash.
+        self.reset(to, ResetMode::Hard).map_err(|error| failed(format!("The changes are in the stash, but the branch was not reset: {}", error.message)))
+    }
+
     fn require_no_merges(&self, ids: &[Oid], action: &str) -> Result<(), GitError> {
         match commits(self, ids)?.iter().find(|commit| commit.parents.len() > 1) {
             Some(merge) => Err(failed(format!("{action} is not possible for the merge commit {}.", merge.id.short()))),

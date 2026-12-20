@@ -664,3 +664,34 @@ fn a_hook_that_leaves_a_program_behind_does_not_fail_a_checkout() {
     repository.create_branch("side", ids[2], true).unwrap();
     assert_eq!(test.head(), ids[2]);
 }
+
+#[test]
+fn a_hard_reset_discards_or_stashes_exactly_what_was_named() {
+    let (test, ids) = line("discard");
+    let repository = test.open();
+    test.write("one", "mine");
+    test.write("note", "untracked");
+    let files = repository.uncommitted().unwrap();
+    assert_eq!(files, ["one"]);
+    test.write("two", "also mine");
+    assert!(repository.reset_discarding(ids[2], &files, false).unwrap_err().message.contains("Other files"));
+    assert_eq!((test.head(), test.read("one").as_str()), (ids[3], "mine"));
+    test.git(&["checkout", "--", "two"]);
+
+    let point = undo_of(repository.reset_discarding(ids[2], &files, true).unwrap());
+    assert_eq!((test.head(), test.read("one").as_str(), test.read("note").as_str()), (ids[2], "one", "untracked"));
+    assert!(test.git(&["stash", "list"]).contains("Before the reset to"));
+    repository.undo(&point).unwrap();
+    test.git(&["stash", "pop", "-q"]);
+    assert_eq!(test.read("one"), "mine");
+
+    undo_of(repository.reset_discarding(ids[2], &files, false).unwrap());
+    assert_eq!((test.read("one").as_str(), test.read("note").as_str()), ("one", "untracked"));
+    // A file outside version control is still in the way, whatever was agreed to.
+    test.write("one", "mine");
+    test.write("four", "untracked");
+    for stash in [true, false] {
+        assert!(repository.reset_discarding(ids[3], &files, stash).unwrap_err().message.contains("four"));
+        assert_eq!((test.read("one").as_str(), test.read("four").as_str(), test.git(&["stash", "list"]).as_str()), ("mine", "untracked", ""));
+    }
+}
