@@ -350,6 +350,8 @@ test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separ
 		text = applyEdits(text, setField(doc, doc.objects.get(id), field, value));
 	};
 	const picture = add('imageView');
+	const direct = add('imageView');
+	text = text.replace(`id="${direct}"`, `id="${direct}" image="star.fill" catalog="system" highlightedImage="Highlight"`);
 	const segmented = add('segmentedControl');
 	const button = 'Btn-01-xyz';
 	set(picture, 'image', 'star');
@@ -360,6 +362,7 @@ test.skipIf(!hasIbtool)('ibtool retains SF Symbols and converted assets on separ
 	set(button, 'configurationImageSystemName', 'heart');
 	set(button, 'disabledImageSystemName', 'lock.fill');
 	await roundTrip('storyboard', text, {
+		[direct]: { image: 'star.fill', imageSource: 'system', imageSymbolScale: 'large', highlightedImage: 'Highlight', highlightedImageSource: 'asset' },
 		[picture]: { image: 'star', imageSource: 'system', imageSymbolScale: 'small', highlightedImage: 'Highlight', highlightedImageSource: 'asset' },
 		[segmented]: { segment0Title: '', segment0Image: 'square.and.arrow.up', segment0ImageSource: 'system', segment0ImageSymbolScale: 'large', segment1Image: 'Other' },
 		[button]: {

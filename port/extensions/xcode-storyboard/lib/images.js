@@ -27,8 +27,8 @@ function reference(el, key) {
 function imageValue(el, key = 'image') {
 	if (!el) return;
 	const direct = attr(el, key);
-	if (direct !== undefined) return direct ? { image: direct, symbol: false } : undefined;
-	const node = reference(el, key);
+	if (direct !== undefined && (key !== 'image' || el.name !== 'imageView')) return direct ? { image: direct, symbol: false } : undefined;
+	const node = direct === undefined ? reference(el, key) : el;
 	const image = node && attr(node, 'image');
 	if (!image) return;
 	const symbol = attr(node, 'catalog') === 'system';
@@ -53,7 +53,7 @@ function imageFields(holder, field) {
 	}];
 	if (current.symbol) result.push({
 		id: field.id + 'SymbolScale', type: 'enum', label: field.label + ' Symbol Scale', values: SCALES,
-		attr: 'symbolScale', source, def: 'default',
+		attr: 'symbolScale', source, def: 'default', imageEdit: source ? undefined : 'directScale',
 	});
 	return result;
 }
@@ -68,11 +68,27 @@ function symbolSpec(key, name) {
 }
 
 function editImage(doc, holder, field, value, insert) {
-	const key = field.attr;
+	const key = field.imageEdit === 'directScale' ? 'image' : field.attr;
 	const matches = holder ? elements(holder).filter(kid => attr(kid, 'key') === key) : [];
 	const ref = matches[0];
 	if (ref && (!editable(ref) || matches.length !== 1 || attr(holder, key) !== undefined)) {
 		throw new Error('This image has an ambiguous representation or contains another object.');
+	}
+	// IB writes the normal image inline until a symbol scale requires a reference.
+	if (!ref && holder?.name === 'imageView' && key === 'image' && imageValue(holder)?.symbol) {
+		if (!field.imageEdit && value) {
+			requireSymbol(value);
+			return xml.setAttr(doc.xml, holder, key, value);
+		}
+		const edits = [...xml.removeAttr(doc.xml, holder, 'catalog'), ...xml.removeAttr(doc.xml, holder, 'symbolScale')];
+		if (field.imageEdit === 'source') return value === 'system' ? [] : edits;
+		edits.push(...xml.removeAttr(doc.xml, holder, key));
+		if (field.imageEdit === 'directScale') {
+			const spec = symbolSpec(key, attr(holder, key));
+			if (value && value !== 'default') spec.attrs.push(['symbolScale', value]);
+			edits.push(...insert(spec));
+		}
+		return edits;
 	}
 	const remove = () => {
 		if (ref.attrs.some(a => !['key', 'catalog', 'image', 'symbolScale'].includes(a.n))) throw new Error('This image contains additional properties.');

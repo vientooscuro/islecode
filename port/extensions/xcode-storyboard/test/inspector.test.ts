@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { drawOf } from '../lib/draw.js';
 import { inspect } from '../lib/inspect.js';
 import { openDocument } from '../lib/model.js';
 import { imageValue, setField } from '../lib/props.js';
@@ -275,6 +276,22 @@ test('image sources switch between asset and SF Symbol without changing other ke
 	expect(edit(asset, 'image', 'My Icon')).toContain('image="My Icon"');
 	expect(() => edit(asset, 'imageSource', 'other')).toThrow();
 	expect(() => edit(asset, 'imageSymbolScale', 'large')).toThrow();
+});
+
+test('direct system images keep their catalog on rename and never apply it to the highlight', () => {
+	const source = fixture('<imageView id="test" image="star.fill" catalog="system" highlighted="YES" highlightedImage="Highlight"/>');
+	expect(value(source, 'imageSource')).toBe('system');
+	expect(value(source, 'highlightedImageSource')).toBe('asset');
+	expect(drawOf(openDocument(source).objects.get('test'))).toMatchObject({ image: 'Highlight' });
+	expect(drawOf(openDocument(source).objects.get('test')).symbol).toBeUndefined();
+	expect(() => edit(source, 'image', 'My Image')).toThrow();
+	const renamed = edit(source, 'image', 'star');
+	expect(renamed).toBe(source.replace('star.fill', 'star'));
+	const scaled = edit(renamed, 'imageSymbolScale', 'small');
+	expect(imageValue(openDocument(scaled).objects.get('test').el)).toEqual({ image: 'star', symbol: true, symbolScale: 'small' });
+	expect(value(scaled, 'highlightedImage')).toBe('Highlight');
+	expect(edit(renamed, 'imageSource', 'asset')).toBe(renamed.replace(' catalog="system"', ''));
+	expect(edit(renamed, 'image', '')).toBe(renamed.replace(' image="star" catalog="system"', ''));
 });
 
 test('adding the first symbol creates the exact missing holder and preserves configured titles', () => {

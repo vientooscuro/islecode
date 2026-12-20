@@ -132,7 +132,7 @@ function drawOf(entry) {
 		case 'imageView': {
 			const image = (yes(el, 'highlighted') ? imageValue(el, 'highlightedImage') : undefined) ?? imageValue(el);
 			set('image', image?.image);
-			set('symbol', image?.symbol || attr(el, 'catalog') === 'system' || undefined);
+			set('symbol', image?.symbol || undefined);
 			set('symbolScale', image?.symbolScale);
 			set('mode', attr(el, 'contentMode'));
 			break;
