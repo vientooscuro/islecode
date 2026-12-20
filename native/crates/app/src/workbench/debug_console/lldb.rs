@@ -148,7 +148,7 @@ impl View<'_> {
 }
 
 impl Workbench {
-    fn shown_lldb_session(&self, shown: &str) -> Option<&Session> {
+    pub(in crate::workbench) fn shown_lldb_session(&self, shown: &str) -> Option<&Session> {
         self.debug.focused_session().filter(|session| self.repl_owner(&session.id) == shown)
             .or_else(|| self.debug.sessions.iter().chain(&self.debug.inactive_sessions).find(|session| session.id == shown))
             .filter(|session| self.lldb_session(session))
@@ -167,7 +167,8 @@ impl Workbench {
 
         let handle = self.scrollable_handle("repl-tree");
         let following = handle.max_offset().y + handle.offset().y <= px(1.);
-        if following && !self.debug_console.find.open && self.text_selection.is_collapsed() {
+        let preserving = self.debug_console.trees.preserve_scroll.replace(false);
+        if following && !preserving && !self.debug_console.find.open && self.text_selection.is_collapsed() {
             handle.scroll_to_bottom();
         }
         // Keep a viewport of overscan. Off-screen rows retain their natural wrapping and selectable

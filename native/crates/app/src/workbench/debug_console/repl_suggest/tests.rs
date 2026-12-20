@@ -567,3 +567,29 @@ fn lldb_block_completion_includes_draft_bindings_and_frame_locals_without_execut
     assert!(labels(&wb, cx).is_empty());
     assert!(requests(&host).is_empty());
 }
+
+#[gpui::test]
+fn lldb_suggestion_survives_a_shorter_panel_before_tab(cx: &mut TestAppContext) {
+    use crate::workbench::layout::Part;
+    let (wb, host, cx) = lldb_console(cx, json!({}));
+    let resize = |height, cx: &mut VisualTestContext| {
+        wb.update(cx, |wb, cx| {
+            wb.part_grid.grid.as_mut().unwrap().resize(Part::Panel, height);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // The renderer reads the scroll handle's last measured bounds.
+        wb.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    resize(450., cx);
+    cx.simulate_keystrokes("ctrl-space down down down down down down down");
+    let label = labels(&wb, cx)[7].clone();
+    assert!(cx.debug_bounds("repl-suggest-row-7").is_some());
+    resize(190., cx);
+    assert!(wb.read_with(cx, |wb, _| wb.repl_visible_rows()) < 8);
+    assert!(cx.debug_bounds("repl-suggest-row-7").is_some(), "Tab should accept a visible row");
+    cx.simulate_keystrokes("tab");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.debug_console.input.value.trim_end(), label));
+    assert!(requests(&host).is_empty());
+}

@@ -155,7 +155,11 @@ impl Workbench {
     /// repl.ts `openFind`, `AbstractFindController.open`: the widget shows with the last pattern selected, or an
     /// open one takes the focus.
     pub(super) fn open_repl_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.debug_console.find.open && !self.debug_console.find.previous_pattern.is_empty() && self.repl_find_filter_mode() {
+        // Find replaces LLDB objects and folded messages with raw rows even for an empty query.
+        if !self.debug_console.find.open
+            && ((!self.debug_console.find.previous_pattern.is_empty() && self.repl_find_filter_mode())
+                || self.shown_repl_session().as_deref().and_then(|id| self.shown_lldb_session(id)).is_some())
+        {
             self.reset_repl_selection();
         }
         let find = &mut self.debug_console.find;

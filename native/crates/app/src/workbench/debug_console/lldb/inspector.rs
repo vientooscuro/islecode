@@ -79,8 +79,12 @@ impl Row {
     }
 
     fn copy_value(self, wb: &Workbench) -> Option<String> {
-        if let Some(number) = self.node.filter(|&n| n > 0) {
-            let node = wb.debug_console.trees.entries.get(&self.id)?.nodes.get(number)?;
+        if let Some(number) = self.node {
+            let tree = wb.debug_console.trees.entries.get(&self.id)?;
+            if number == 0 && !tree.resolved_lazy_root {
+                return wb.repl_row_text(self.index, self.result).map(|(text, _)| strip_ansi(&text));
+            }
+            let node = tree.nodes.get(number)?;
             if let Some(span) = &node.raw {
                 let (text, _) = wb.repl_row_text(self.index, self.result)?;
                 return strip_ansi(&text).get(span.clone()).map(str::to_owned);
@@ -163,11 +167,18 @@ impl Workbench {
         let Some(node) = tree.nodes.get_mut(key.node) else { return };
         trees.focus = Some(key);
         node.open = node.branch() && (load_more || !node.open);
+        trees.preserve_scroll.set(true);
+        let start = node.children.len();
+        if node.open && !load_more && start > 0 {
+            trees.reveal.set(Some(start.min(3)));
+        }
         let request = (node.open && (load_more || node.state == Children::Fetch)).then(|| tree.request(key.node, live)).flatten();
         self.reset_repl_selection();
         window.focus(&self.debug_console.focus, cx);
         cx.notify();
         let Some(args) = request else { return };
+        let scroll = self.scrollable_handle("repl-tree");
+        let offset = scroll.offset();
         let reply = self.dap_request(&session, "variables", args);
         cx.spawn_in(window, async move |this, cx| {
             let response = match reply.await {
@@ -175,14 +186,29 @@ impl Workbench {
                 Ok(Err(error)) => Err(error["message"].as_str().unwrap_or("Unable to load variables").to_owned()),
                 Err(_) => Err("LLDB disconnected".to_owned()),
             };
-            let _ = this.update(cx, |wb, cx| {
+            let _ = this.update_in(cx, |wb, window, cx| {
                 let live = wb.lldb_handle_live(&session, key.id);
-                let Some(tree) = wb.debug_console.trees.entries.get_mut(&key.id) else { return };
+                let shown = wb.shown_repl_session().as_deref() == Some(wb.repl_owner(&session));
+                let console = &mut wb.debug_console;
+                let trees = &mut console.trees;
+                let Some(tree) = trees.entries.get_mut(&key.id) else { return };
                 tree.accept(key.node, response, live);
-                if wb.shown_repl_session().as_deref() == Some(wb.repl_owner(&session)) {
-                    wb.reset_repl_selection();
-                    cx.notify();
+                if !shown || tree.raw || console.find.open {
+                    return;
                 }
+                // Expanding at the tail is not a request to jump to the last child.
+                trees.preserve_scroll.set(true);
+                if let Some(node) = tree.nodes.get(key.node).filter(|node| node.open)
+                    && let Some(&first) = node.children.get(start)
+                    && trees.focus == Some(key) && console.focus.is_focused(window) && scroll.offset() == offset
+                {
+                    if start > 0 {
+                        trees.focus = Some(Key { id: key.id, node: first });
+                    }
+                    trees.reveal.set(Some(3));
+                }
+                wb.reset_repl_selection();
+                cx.notify();
             });
         }).detach();
     }
@@ -274,6 +300,7 @@ impl Workbench {
                     trees.folded.insert(row.id);
                 }
                 trees.focus = None;
+                trees.preserve_scroll.set(true);
                 self.reset_repl_selection();
                 cx.notify();
             }
@@ -329,7 +356,7 @@ impl Workbench {
 
     fn focus_lldb_node(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
         self.debug_console.trees.focus = Some(key);
-        self.debug_console.trees.reveal.set(true);
+        self.debug_console.trees.reveal.set(Some(0));
         self.hide_repl_suggest();
         window.focus(&self.debug_console.focus, cx);
         cx.notify();

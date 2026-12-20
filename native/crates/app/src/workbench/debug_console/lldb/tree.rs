@@ -24,13 +24,17 @@ pub(in crate::workbench::debug_console) struct Trees {
     pub(super) entries: HashMap<u64, Tree>,
     pub folded: std::collections::HashSet<u64>,
     pub(super) focus: Option<Key>,
-    pub reveal: std::cell::Cell<bool>,
+    /// The next layout changes an existing row, without new program output.
+    pub(super) preserve_scroll: std::cell::Cell<bool>,
+    /// How many rows to leave visible below the focused node when revealing it.
+    pub(super) reveal: std::cell::Cell<Option<usize>>,
 }
 
 pub(super) struct Tree {
     pub nodes: Vec<Node>,
     pub raw: bool,
     pub has_output: bool,
+    pub resolved_lazy_root: bool,
 }
 
 #[derive(Default)]
@@ -87,13 +91,13 @@ impl Tree {
                     format!("{} = {}", snapshot.name, snapshot.summary)
                 };
             }
-            return Some(Self { nodes: vec![Node { value: root, state: Children::Fetch, ..Default::default() }], raw: false, has_output: !value.value.trim().is_empty() });
+            return Some(Self { nodes: vec![Node { value: root, state: Children::Fetch, ..Default::default() }], raw: false, has_output: !value.value.trim().is_empty(), resolved_lazy_root: false });
         }
         if value.value.len() > snapshot::MAX_BYTES {
             return None;
         }
         let snapshot = snapshot::parse(&super::super::strip_ansi(&value.value))?;
-        let mut tree = Tree { nodes: Vec::new(), raw: false, has_output: true };
+        let mut tree = Tree { nodes: Vec::new(), raw: false, has_output: true, resolved_lazy_root: false };
         tree.add_snapshot(snapshot, None, expression);
         tree.nodes[0].open = tree.nodes[0].children.len() <= 16;
         Some(tree)
@@ -158,6 +162,7 @@ impl Tree {
             return;
         };
         if node.value.is_lazy() && let [resolved] = variables.as_slice() {
+            self.resolved_lazy_root |= index == 0;
             node.value.adopt_lazy(resolved);
             node.value.presentation_hint = Value::Null;
             node.state = if node.value.has_children() { Children::Fetch } else { Children::Ready };

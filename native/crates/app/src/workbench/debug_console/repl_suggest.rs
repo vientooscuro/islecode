@@ -317,7 +317,8 @@ impl Workbench {
         let visible = self.repl_visible_rows();
         let row_height = if lldb { LLDB_ROW } else { (12_f32 * 1.4).round() };
         let status = !lldb || f32::from(size.height) >= 2. * LLDB_ROW + 10.;
-        let rows = suggest.items.iter().enumerate().skip(suggest.top).take(visible).map(|(index, item)| {
+        let top = if lldb { suggest.visible_start(visible) } else { suggest.top };
+        let rows = suggest.items.iter().enumerate().skip(top).take(visible).map(|(index, item)| {
             let selected = index == suggest.selected;
             let (foreground, highlight) = match selected {
                 true => (self.color("editorSuggestWidget.selectedForeground"), self.color("editorSuggestWidget.focusHighlightForeground")),
@@ -383,10 +384,14 @@ impl Workbench {
                     let Some(suggest) = &mut workbench.debug_console.suggest else { return };
                     let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
                     let rows = (-delta / row_height).round() as isize;
-                    let top = suggest.top.saturating_add_signed(rows).min(suggest.items.len().saturating_sub(visible));
+                    let current = if lldb { suggest.visible_start(visible) } else { suggest.top };
+                    let top = current.saturating_add_signed(rows).min(suggest.items.len().saturating_sub(visible));
                     cx.stop_propagation();
-                    if top != suggest.top {
+                    if top != current {
                         suggest.top = top;
+                        if lldb {
+                            suggest.selected = suggest.selected.clamp(top, top + visible - 1);
+                        }
                         workbench.notify_repl_suggest(cx);
                     }
                 }))
@@ -401,6 +406,13 @@ impl Workbench {
 }
 
 impl ReplSuggest {
+    // The input can grow or the panel can shrink between keystrokes. Keep the pending
+    // Tab target visible without treating a resize as explicit keyboard navigation.
+    fn visible_start(&self, visible: usize) -> usize {
+        let last_start = self.items.len().saturating_sub(visible);
+        self.top.min(last_start).clamp((self.selected + 1).saturating_sub(visible), self.selected)
+    }
+
     /// `selectNext`/`selectPrevious` wrap around the ends; the page moves stop at them.
     fn select(&mut self, delta: isize, wrap: bool, visible: usize) {
         self.navigated = true;
@@ -408,11 +420,7 @@ impl ReplSuggest {
         let count = self.items.len() as isize;
         let target = self.selected as isize + delta;
         self.selected = if wrap { target.rem_euclid(count) } else { target.clamp(0, count - 1) } as usize;
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if self.selected >= self.top + visible {
-            self.top = self.selected + 1 - visible;
-        }
+        self.top = self.visible_start(visible);
     }
 }
 

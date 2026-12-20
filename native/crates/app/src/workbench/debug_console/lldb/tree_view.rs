@@ -110,11 +110,12 @@ impl Workbench {
                 }
             }));
         let mut frame = div().relative().min_w_0().child(item);
-        if focused && self.debug_console.trees.reveal.replace(false) {
+        if focused && let Some(below) = self.debug_console.trees.reveal.take() {
             let handle = self.scrollable_handle("repl-tree");
             frame = frame.child(gpui::canvas(move |bounds, window, _| {
                 let viewport = handle.bounds();
-                let delta = (viewport.top() - bounds.top()).max(px(0.)) - (bounds.bottom() - viewport.bottom()).max(px(0.));
+                let margin = px(20. * below as f32).min((viewport.size.height - bounds.size.height).max(px(0.)));
+                let delta = (viewport.top() - bounds.top()).max(px(0.)) - (bounds.bottom() + margin - viewport.bottom()).max(px(0.));
                 if delta != px(0.) {
                     window.on_next_frame(move |window, _| {
                         let mut offset = handle.offset();

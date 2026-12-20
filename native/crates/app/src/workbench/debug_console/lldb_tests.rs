@@ -170,6 +170,13 @@ fn lldb_lazy_evaluations_wait_for_expansion_and_do_not_survive_clear(cx: &mut Te
     let requests = adapter_traffic(&receiver).0;
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["arguments"]["variablesReference"], 8);
+    answer(&wb, cx, &requests[0], json!({"variables":[{"name":"other","value":"42","variablesReference":0}]}));
+    wb.update_in(cx, |wb, window, _| assert!(wb.debug_console.focus.is_focused(window)));
+    cx.simulate_keystrokes("ctrl-c");
+    wb.update(cx, |wb, cx| {
+        assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("42"));
+        assert!(!wb.repl_visible_content().contains("42"), "Copy All should keep the original transcript");
+    });
 }
 
 fn type_text(wb: &Entity<Workbench>, cx: &mut VisualTestContext, text: &str) {
@@ -404,4 +411,69 @@ fn lldb_scrollback_copies_wrapped_rows_across_viewports_and_keeps_their_height(c
         assert_eq!(copied.lines().count(), lines.len());
         assert_eq!(copied, lines.join("\n"));
     });
+}
+
+#[gpui::test]
+fn lldb_expanding_at_the_bottom_shows_the_start_of_each_page(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    let scroll = wb.update_in(cx, |wb, window, cx| {
+        for i in 0..30 {
+            wb.append_to_repl("a", &format!("visit {i}\n"), Severity::Info, None, cx);
+        }
+        wb.evaluate_in_repl("ports".into(), window, cx);
+        wb.scrollable_handle("repl-tree")
+    });
+    let request = adapter_traffic(&receiver).0.remove(0);
+    answer(&wb, cx, &request, json!({"result":"200 values","indexedVariables":200,"variablesReference":8}));
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    for start in [0, 100] {
+        if start == 0 {
+            click(cx, "lldb-toggle-30-0");
+        } else {
+            scroll.set_offset(gpui::point(px(0.), -scroll.max_offset().y));
+            wb.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            click(cx, "lldb-status-30-0");
+        }
+        let request = adapter_traffic(&receiver).0.remove(0);
+        assert_eq!(request["arguments"]["start"], start);
+        let page: Vec<_> = (start..start + 100).map(|i| json!({"name":format!("[{i}]"),"value":i.to_string()})).collect();
+        answer(&wb, cx, &request, json!({"variables":page}));
+        // Reveal uses the freshly laid-out row bounds on the next platform frame.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            drop(window.draw(cx));
+        });
+        let viewport = cx.debug_bounds("repl-tree").unwrap();
+        let first_rows = if start == 0 { ["lldb-node-30-0", "lldb-node-30-1"] } else { ["lldb-node-30-101", "lldb-node-30-102"] };
+        for i in first_rows {
+            let row = cx.debug_bounds(i).unwrap();
+            assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom(), "{i}: {row:?} outside {viewport:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn lldb_opening_find_cannot_select_a_different_log_line(cx: &mut TestAppContext) {
+    let (wb, receiver, cx) = lldb_workbench(cx);
+    wb.update_in(cx, |wb, window, cx| wb.evaluate_in_repl("p island".into(), window, cx));
+    let request = adapter_traffic(&receiver).0.remove(0);
+    answer(&wb, cx, &request, json!({"result":"(Stop) (name = \"Havn\", id = 1)","variablesReference":0}));
+    wb.update(cx, |wb, cx| {
+        for line in ["AAAA\n", "BBBB\n", "CCCC\n"] {
+            wb.append_to_repl("a", line, Severity::Info, None, cx);
+        }
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lldb-node-0-2").is_some());
+    let row = cx.debug_bounds("repl-element-1").unwrap();
+    cx.simulate_click(row.origin + gpui::point(px(1.), px(6.)), Modifiers::none());
+    cx.simulate_click(row.origin + gpui::point(px(70.), px(6.)), Modifiers::shift());
+    wb.update_in(cx, |wb, window, cx| {
+        assert_eq!(wb.text_selection.to_text(), "AAAA");
+        wb.open_repl_find(window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("lldb-node-0-2").is_none());
+    wb.read_with(cx, |wb, _| assert!(wb.text_selection.is_collapsed(), "{}", wb.text_selection.to_text()));
 }
