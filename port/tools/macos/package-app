@@ -15,7 +15,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, stat
 import { dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { archs, thin } from './thin.ts';
+import { archs, machOFiles, thin } from './thin.ts';
 
 const root = process.cwd();
 const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.151.0');
@@ -33,17 +33,6 @@ const rustTarget = arch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwi
 const machOArch = arch === 'x64' ? 'x86_64' : 'arm64';
 const contents = join(out, 'Contents');
 const app = join(contents, 'Resources/app');
-
-async function machOFiles() {
-	const machO = [];
-	for (const line of (await Bun.$`find ${contents} -type f -print0 | xargs -0 file -F ${'\t'}`.text()).split('\n')) {
-		const [file, kind] = line.split('\t');
-		if (kind?.trim().startsWith('Mach-O')) {
-			machO.push(file);
-		}
-	}
-	return machO;
-}
 
 async function prepare() {
 	// A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
@@ -71,7 +60,7 @@ async function prepare() {
 	// codesign --strict refuses a bundle with a dangling link: copyAppFiles removes them.
 	const copiedEntries = await copyAppFiles(app, extensionsDir, platform, arch);
 
-	const machO = await machOFiles();
+	const machO = await machOFiles(contents);
 	// The packages' native modules were built for the host by pnpm install: another arch's are rebuilt from their source.
 	// SweetPad's module and CLI are universal, and kerberos's binding.gyp builds x86_64 and arm64 on an arm64 host.
 	for (const file of machO) {
@@ -142,7 +131,7 @@ async function prepare() {
 const signingKeychain = process.env.RSCODE_SIGNING_KEYCHAIN;
 const { product, machO } = signingKeychain ? {
 	product: JSON.parse(readFileSync(join(app, 'product.json'), 'utf8')),
-	machO: await machOFiles(),
+	machO: await machOFiles(contents),
 } : await prepare();
 if (signingKeychain) {
 	const bundleId = (await Bun.$`plutil -extract CFBundleIdentifier raw ${join(contents, 'Info.plist')}`.text()).trim();
