@@ -40,6 +40,8 @@ pub(super) struct Editor {
     pending: Option<Marks>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// Some(false) starts a composition, Some(true) replaces the preceding candidate.
+    composing: Option<bool>,
 }
 
 impl Editor {
@@ -50,6 +52,7 @@ impl Editor {
             pending: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            composing: None,
         };
         if visual {
             editor.switch(input, true);
@@ -132,15 +135,23 @@ impl Editor {
         self.pending.clone().or_else(|| self.document().map(|doc| doc.marks(range))).unwrap_or_default()
     }
 
+    pub fn compose(&mut self, continuing: bool) {
+        self.composing = Some(continuing);
+    }
+
     pub fn edit(&mut self, input: &mut InputBox, edit: impl FnOnce(&mut InputBox)) -> bool {
         let before = self.snapshot(input);
+        let composition = self.composing.take();
         match input.edit_external(edit) {
             Some(InputChange::Undo { redo }) => self.undo(input, redo),
             Some(InputChange::Replace { removed, inserted, coalesced }) => {
                 if removed.is_empty() && inserted == 0 {
                     return false;
                 }
-                self.record(before, coalesced);
+                if composition.is_some() {
+                    input.finish_typing();
+                }
+                self.record(before, composition.unwrap_or(coalesced));
                 if self.visual {
                     let text = input.value.chars().skip(removed.start).take(inserted).collect::<String>();
                     let mut marks = self.marks(&removed);
@@ -153,7 +164,15 @@ impl Editor {
                     {
                         marks.link = None;
                     }
-                    self.value.document().replace(removed, &text, marks, None);
+                    let doc = self.value.document();
+                    let text = if let Some((value, caret)) = doc.table_insertion(&removed, &text) {
+                        input.edit_external(|i| i.insert_separate(Some(removed.start..removed.start + inserted), &value));
+                        input.select(caret, caret);
+                        value
+                    } else {
+                        text
+                    };
+                    doc.replace(removed, &text, marks, None);
                 } else {
                     self.value = Value::Markdown(Rc::from(input.value.as_str()));
                 }

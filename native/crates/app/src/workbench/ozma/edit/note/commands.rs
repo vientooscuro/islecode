@@ -256,20 +256,30 @@ impl Workbench {
         ))
     }
 
-    pub(in crate::workbench) fn ozma_paste_note(&mut self, text: &str, metadata: &str, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workbench) fn ozma_compose_note(&mut self, continuing: bool) {
+        if let Some(note) = self.ozma.as_mut().and_then(|v| v.text_edit.as_mut()?.note.as_mut()) {
+            note.editor.compose(continuing);
+        }
+    }
+
+    pub(in crate::workbench) fn ozma_paste_note(&mut self, text: &str, metadata: Option<&str>, cx: &mut Context<Self>) -> bool {
         let Some(view) = self.ozma.as_mut().filter(|v| v.input.view.marked.is_none()) else {
             return false;
         };
-        let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()).filter(|note| note.visual()) else {
+        let Some(note) = view.text_edit.as_mut().and_then(|edit| edit.note.as_mut()) else {
             return false;
         };
-        if let Some(doc) = clipboard_document(text, metadata) {
+        if note.visual()
+            && let Some(doc) = metadata.and_then(|m| clipboard_document(text, m))
+        {
             note.editor.paste(&mut view.input.input, &doc);
             view.input.view.reveal_caret();
             cx.notify();
-            return true;
+        } else if !text.is_empty() {
+            let text = crate::workbench::find_widget::textarea_value(text);
+            self.edit_ozma_input(|i| i.insert_separate(None, &text), cx);
         }
-        false
+        true
     }
 }
 

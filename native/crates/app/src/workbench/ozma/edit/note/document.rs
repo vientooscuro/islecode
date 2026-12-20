@@ -246,6 +246,61 @@ impl Document {
         (row, (offset - self.starts[row]).min(self.lines[row].len))
     }
 
+    /// Markdown tables require one cell per column. New rows keep the caret's
+    /// column, and deleting across cells clears them without swallowing a divider.
+    pub fn table_insertion(&self, range: &Range<usize>, text: &str) -> Option<(String, usize)> {
+        let (first, from) = self.position(range.start);
+        let (last, to) = self.position(range.end);
+        let left = &self.lines[first];
+        let right = &self.lines[last];
+        if !matches!(left.block.kind, Kind::Table { .. })
+            || !matches!(right.block.kind, Kind::Table { .. })
+            || (range.is_empty() && !text.contains(['\n', '\t']))
+            || (first != last && from == 0 && to == right.len)
+        {
+            return None;
+        }
+        let tabs = |line: &Line, range: Range<usize>| {
+            line.runs
+                .iter()
+                .flat_map(|run| run.text.chars())
+                .skip(range.start)
+                .take(range.len())
+                .filter(|&c| c == '\t')
+                .count()
+        };
+        let total = tabs(left, 0..left.len);
+        let before = tabs(left, 0..from);
+        let after = tabs(right, to..right.len);
+        let mut output = String::new();
+        let mut caret = range.start;
+        let mut parts = text.split('\n').enumerate().peekable();
+        while let Some((index, part)) = parts.next() {
+            let tail = if parts.peek().is_some() { 0 } else { after };
+            let prefix = if index == 0 { before } else { before.min(total.saturating_sub(tail)) };
+            if index > 0 {
+                output.push('\n');
+                output.push_str(&"\t".repeat(prefix));
+            }
+            let mut slots = total.saturating_sub(prefix + tail);
+            for ch in part.chars() {
+                if ch == '\t' {
+                    if slots == 0 {
+                        output.push(' ');
+                        continue;
+                    }
+                    slots -= 1;
+                }
+                output.push(ch);
+            }
+            if parts.peek().is_none() {
+                caret = range.start + output.chars().count();
+            }
+            output.push_str(&"\t".repeat(slots));
+        }
+        (output != text).then_some((output, caret))
+    }
+
     pub fn table_cell(&self, selection: Range<usize>, previous: bool) -> Range<usize> {
         let (row, _) = self.position(selection.start);
         let mut first = row;
@@ -402,6 +457,10 @@ impl Document {
         let left = &self.lines[first];
         let right = &self.lines[last];
         let mut block = left.block;
+        let replace_table = first != last && from == 0 && to == right.len && matches!(block.kind, Kind::Table { header: true });
+        if replace_table {
+            block = Block::default();
+        }
         let mut inserted = Vec::new();
         let eol = if left.eol.is_empty() {
             self.lines.first().map(|l| l.eol).filter(|e| !e.is_empty()).unwrap_or("\n")
@@ -439,7 +498,8 @@ impl Document {
                 for run in right.slice(to..right.len) {
                     line.push(run);
                 }
-                if !right.after.is_empty() && (paste.is_none() || line.after.is_empty()) {
+                let split_table_header = i > 0 && matches!(right.block.kind, Kind::Table { header: true });
+                if !split_table_header && !right.after.is_empty() && (paste.is_none() || line.after.is_empty()) {
                     line.after.clone_from(&right.after);
                 }
                 line.eol = right.eol;

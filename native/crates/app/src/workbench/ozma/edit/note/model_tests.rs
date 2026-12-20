@@ -139,3 +139,44 @@ fn editable_table_cells_preserve_alignment_and_escape_pipes() {
     assert_eq!(input.selected_text(), "Column 1");
     assert_document(&editor, &input, "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |");
 }
+
+#[test]
+fn one_ime_composition_is_one_undo_step_with_source_preserved_across_mode_changes() {
+    let original = "__A📐__ and &amp; more\r\n\r\n> **second**";
+    let (mut editor, mut input) = visual(original);
+    editor.edit(&mut input, |i| i.select(1, 2));
+    for (continuing, value) in [(false, "n"), (true, "ni"), (true, "に"), (true, "日")] {
+        let end = input.selection.1;
+        editor.compose(continuing);
+        editor.edit(&mut input, |i| i.insert(Some(1..end), value));
+    }
+    assert_document(&editor, &input, "**A日** and &amp; more\r\n\r\n> **second**");
+    editor.switch(&mut input, false);
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_eq!(input.value, original);
+    assert_eq!(input.selected_text(), "📐");
+    editor.switch(&mut input, true);
+    editor.edit(&mut input, |i| i.undo(true));
+    assert_document(&editor, &input, "**A日** and &amp; more\r\n\r\n> **second**");
+}
+
+#[test]
+fn multiline_paste_balances_markers_and_keeps_fences_and_crlf() {
+    let original = "a `multi\r\nline` end\r\n\r\n```js\r\nexample()\r\n```";
+    let (mut editor, mut input) = visual(original);
+    assert_eq!(input.value, "a multi\nline end\n\nexample()");
+    editor.edit(&mut input, |i| i.insert_separate(Some(0..0), "測試\nΩ"));
+    assert_document(&editor, &input, "測試\r\nΩa `multi`\r\n`line` end\r\n\r\n```js\r\nexample()\r\n```");
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, original);
+}
+
+#[test]
+fn multiline_paste_into_a_table_keeps_one_header_and_edits_the_same_column() {
+    let (mut editor, mut input) = visual("| h | n |\r\n| :- | -: |\r\n| c | d |\r\n");
+    editor.edit(&mut input, |i| i.insert_separate(Some(2..2), "一\n二"));
+    assert_document(&editor, &input, "| h | 一 |\r\n| :- | -: |\r\n|  | 二n |\r\n| c | d |\r\n");
+    assert_eq!(input.selection, (6, 6));
+    editor.edit(&mut input, |i| i.undo(false));
+    assert_document(&editor, &input, "| h | n |\r\n| :- | -: |\r\n| c | d |\r\n");
+}
