@@ -122,6 +122,24 @@ test('a live editor receives deltas, restores its snapshot and cancels only its 
 	expect(JSON.stringify(panel.posted)).not.toMatch(/private-|\/w\//);
 });
 
+test('a refused cancellation keeps the report running and allows retry', async () => {
+	let ready = false;
+	const cancel = mock(() => ready);
+	const run = env.reports.start({ action: 'build', scheme: 'App', cancel });
+	const panel = open();
+	const request = { type: 'cancel', id: panel.posted.at(-1).report.id };
+	await panel.receive(request);
+	expect(panel.posted.at(-1).report).toMatchObject({ status: 'running', cancelling: false, cancellable: true });
+	expect(state.messages).toEqual([expect.stringContaining('Try again')]);
+	ready = true;
+	await panel.receive(request);
+	expect(panel.posted.at(-1).report).toMatchObject({ status: 'running', cancelling: true, cancellable: false });
+	await panel.receive(request);
+	expect(cancel).toHaveBeenCalledTimes(2);
+	run.finish({ aborted: true });
+	expect(panel.posted.at(-1).report).toMatchObject({ status: 'cancelled', cancellable: false });
+});
+
 test('the editor resolves only source IDs in the current report and exports sanitized text to an explicit local file', async () => {
 	const file = join(root, 'Main.swift');
 	writeFileSync(file, '');
@@ -199,4 +217,56 @@ test('the sidebar suppresses equal names and retains a full local timestamp in t
 	const issues = state.treeViews.get('rscode.xcode.issues').treeDataProvider.getChildren();
 	expect(issues[0].item.label).toBe('Project');
 	expect(issues[0].item.contextValue).toBe('xcodeIssueGroup.warning');
+	expect(issues[0].children[0].item.iconPath.color.id).toBe('problemsWarningIcon.foreground');
+});
+
+test('both report and issue links resolve relative diagnostics in the build root', async () => {
+	const second = join(dir, 'Second');
+	mkdirSync(second);
+	state.folders.push({ uri: vscode.Uri.file(second) });
+	for (const folder of [root, second]) writeFileSync(join(folder, 'Main.swift'), '');
+	env.container = { path: join(second, 'Project.xcodeproj') };
+	env.containers = [env.container];
+	env.root = second;
+	env.refreshReports();
+	const message = 'Main.swift:1:1: error: unexpected identifier';
+	for (const delegated of [true, false]) {
+		if (delegated) {
+			const trace = env.reports.start({ action: 'run' });
+			trace.line(message);
+			trace.finish({ code: 1 });
+		} else {
+			env.root = root;
+			env.refreshReports();
+			await require('../ui').waitForBuilds(env, async (options: any) => {
+				options.onStderr(message);
+				return { code: 1 };
+			}, { cwd: second, report: { action: 'build' } });
+		}
+		const panel = open();
+		const { report, rows } = panel.posted.at(-1);
+		await panel.receive({ type: 'source', id: report.id, row: rows[0].id });
+		const issues = state.treeViews.get('rscode.xcode.issues').treeDataProvider.getChildren();
+		expect(issues[0].item.iconPath.color.id).toBe('charts.blue');
+		expect(issues[0].children[0].item.iconPath.color.id).toBe('problemsErrorIcon.foreground');
+		await command('openIssue', ...issues[0].children[0].item.command.arguments);
+		expect(state.opened.splice(0)).toEqual([join(second, 'Main.swift'), join(second, 'Main.swift')]);
+	}
+});
+
+test('cancelling combined build progress does not cancel a test controller or a sibling debug operation', async () => {
+	const owner = new AbortController(), sibling = new AbortController(), lifetime = new AbortController();
+	env.running.add(sibling);
+	env.running.add(owner);
+	const signal = require('../ui').buildSignal(env, owner.signal, lifetime.signal);
+	const done = Promise.withResolvers<any>();
+	const running = env.reports.run({ action: 'build-for-testing' }, { signal }, () => done.promise);
+	const panel = open();
+	const { report } = panel.posted.at(-1);
+	expect(report.cancellable).toBe(true);
+	await panel.receive({ type: 'cancel', id: report.id });
+	expect(signal.aborted).toBe(true);
+	expect(sibling.signal.aborted || lifetime.signal.aborted).toBe(false);
+	done.resolve({ aborted: true });
+	await running;
 });

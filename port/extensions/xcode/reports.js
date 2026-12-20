@@ -12,13 +12,18 @@ const FILTERS = [
 	{ label: 'All Issues' }, { label: 'Errors Only', severity: 'error' }, { label: 'Warnings Only', severity: 'warning' },
 	{ label: 'Build Issues', owner: 'build' }, { label: 'Editor Issues', owner: 'editor' },
 ];
+const ICON_TINTS = {
+	project: 'charts.blue', error: 'problemsErrorIcon.foreground', warning: 'problemsWarningIcon.foreground',
+	'pass-filled': 'testing.iconPassed', 'sync~spin': 'progressBar.background',
+};
 const local = () => vscode.workspace.isTrusted && !vscode.env?.remoteName;
 
 function node(id, label, description, icon, context, command, children) {
 	const item = new vscode.TreeItem(label, children ? 2 : 0);
 	item.id = id;
 	item.description = description;
-	item.iconPath = new vscode.ThemeIcon(icon);
+	const tint = ICON_TINTS[icon];
+	item.iconPath = new vscode.ThemeIcon(icon, tint && new vscode.ThemeColor(tint));
 	item.contextValue = context;
 	item.command = command;
 	item.tooltip = [label, description].filter(Boolean).join(' · ');
@@ -111,7 +116,8 @@ function register(env) {
 	const history = createHistory({
 		workspace, changed,
 		cancelFor(signal) {
-			const controller = signal && [...env.running].find(item => item.signal === signal);
+			const progress = env.buildProgress?.get(signal) ?? signal;
+			const controller = progress && [...env.running].find(item => item.signal === progress);
 			if (controller) return () => controller.abort();
 		},
 	});
@@ -193,7 +199,7 @@ function register(env) {
 			filter = FILTERS[0];
 			scope = roots.length ? { roots } : undefined;
 		}
-		if (scope) Object.assign(scope, { container: env.container, containers: env.containers });
+		if (scope) Object.assign(scope, { container: env.container, containers: env.containers, root: env.root });
 		reportsView.replace(reportNodes(entries));
 		dirtyDiagnostics = true;
 		flush();

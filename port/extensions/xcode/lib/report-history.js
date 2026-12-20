@@ -28,7 +28,7 @@ function createHistory({ workspace, changed, cancelFor }) {
 			id: ++nextId, action, project, scheme: text(meta.scheme, 96), configuration: text(meta.configuration, 64),
 			destination: text(meta.destination, 80), started: Date.now(), status: 'running', delegated: !options,
 		};
-		const log = createLog({ roots: scope.roots, cwd: options?.cwd ?? scope.roots[0], project });
+		const log = createLog({ roots: scope.roots, cwd: options?.cwd ?? scope.root ?? scope.roots[0], project });
 		const entry = { info, log, cancel: meta.cancel ?? cancelFor?.(options?.signal) };
 		entries.unshift(entry);
 		if (entries.length > LIMIT) entries.pop();

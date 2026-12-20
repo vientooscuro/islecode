@@ -65,7 +65,8 @@ export function extend(vscode: any, state: any) {
 		ConfigurationTarget: { Global: 1 },
 		WorkspaceEdit: class { renames: any[] = []; renameFile(from: any, to: any) { this.renames.push([from, to]); } },
 		TreeItem: class { constructor(readonly label: string, readonly collapsibleState: number) {} },
-		ThemeIcon: Object.assign(class { constructor(readonly id: string) {} }, { Folder: { id: 'folder' } }),
+		ThemeColor: class { constructor(readonly id: string) {} },
+		ThemeIcon: Object.assign(class { constructor(readonly id: string, readonly color?: { id: string }) {} }, { Folder: { id: 'folder' } }),
 	});
 	Object.assign(vscode.workspace.fs, {
 		writeFile: async (uri: any, data: Uint8Array) => require('node:fs').writeFileSync(uri.fsPath, data),

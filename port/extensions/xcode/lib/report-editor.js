@@ -101,18 +101,19 @@ function createEditor(env, entries, workspace, openSource) {
 		if (count === 2 && message.type === 'cancel' && entry.cancel && entry.info.status === 'running') {
 			const stop = entry.cancel;
 			entry.cancel = undefined;
-			entry.info.cancelling = true;
-			update();
+			let failure;
 			try {
-				await stop();
+				if (await stop() === false) failure = 'SweetPad could not identify a single task for this build. Try again in a moment.';
 			} catch {
-				if (entry.info.status === 'running') {
-					entry.cancel = stop;
-					entry.info.cancelling = false;
-					update();
-					void vscode.window.showErrorMessage('Could not stop the build.');
-				}
+				failure = 'Could not stop the build.';
 			}
+			if (entry.info.status !== 'running' || !entries.includes(entry)) return;
+			entry.info.cancelling = !failure;
+			if (failure) {
+				entry.cancel = stop;
+				void vscode.window.showErrorMessage(failure);
+			}
+			return update();
 		}
 		if (count === 3 && message.type === 'source' && entry.log.sources.has(message.row)) {
 			return openSource(entry.log.sources.get(message.row), () => panel === owner && selected === entry && entries.includes(entry));

@@ -15,10 +15,18 @@ module.exports = (vscode, manager) => {
 		const job = { scheme };
 		pending.push(job);
 		if (!action || !vscode.workspace.isTrusted) return;
+		// SweetPad announces the session before registering its task. stopScheme
+		// terminates every matching execution, including a previous one still closing.
+		const executions = () => vscode.tasks.taskExecutions.filter(({ task }) =>
+			task.definition.lockId === 'sweetpad.build' && task.definition.metadata?.scheme === scheme);
+		const previous = new WeakSet(executions());
 		job.trace = api?.beginSweetPadBuild?.({
 			action, scheme, configuration, destination,
 			cancel: () => {
-				if (pending.length === 1 && pending[0] === job && manager.isSchemeRunning(scheme)) return manager.stopScheme(scheme);
+				if (pending.length !== 1 || pending[0] !== job || !vscode.workspace.isTrusted || !manager.isSchemeRunning(scheme)) return false;
+				const running = executions();
+				if (running.length !== 1 || previous.has(running[0])) return false;
+				return manager.stopScheme(scheme);
 			},
 		});
 	};
