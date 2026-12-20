@@ -75,6 +75,12 @@ function step(line) {
 	}
 	const timing = /^(\w+) \((\d+) tasks?\) \|\s+(\d{1,8}(?:\.\d+)?) seconds?/.exec(line);
 	if (timing && STEPS.has(timing[1])) return { text: `${STEPS.get(timing[1])} (${timing[2]} tasks)`, seconds: Number(timing[3]) };
+	// SweetPad may pipe xcodebuild through xcbeautify before dispatching a line.
+	const pretty = /^(Compiling|Linking|Signing|Copying|Processing|Emitting module|Running script|Generating) (.+)/.exec(line);
+	if (pretty) {
+		const name = /^([\p{L}\d_.+-]+\.(?:swift|m|mm|c|cpp|plist|app|framework|xib|storyboard))\b/u.exec(pretty[2]);
+		return { text: name ? `${pretty[1]} ${text(name[1], 100)}` : pretty[1] };
+	}
 	const command = line.split(' ', 1)[0];
 	const label = STEPS.get(command);
 	if (!label) return;
@@ -103,7 +109,7 @@ function diagnostic(line, cwd) {
 
 function createLog({ roots, cwd, project }) {
 	const rows = [], groups = [], issues = new Map(), sources = new Map();
-	const log = { rows, groups, issues, sources, append, retry, truncated: false };
+	const log = { rows, groups, issues, sources, append, diagnostic: addIssue, retry, truncated: false };
 	const ids = new Map();
 	let current, attempts = 1, issueCount = 0;
 	function add(entry, group = current) {
@@ -121,9 +127,25 @@ function createLog({ roots, cwd, project }) {
 		if (entry.severity) issueCount++;
 		return row;
 	}
+	function addIssue(issue) {
+		if (!['error', 'warning'].includes(issue?.severity)) return;
+		const message = text(issue.message);
+		if (!message) return;
+		const source = sourceAt(roots, issue.file, issue.line, issue.column);
+		const group = issue.target ? { project: text(issue.project, 96) || project, target: text(issue.target, 96) } : current;
+		const value = { project, ...group, severity: issue.severity, message, source };
+		const key = issueKey(value);
+		if (issues.has(key)) return;
+		const row = add({ text: message, location: location(source), severity: issue.severity }, group);
+		if (row) {
+			if (source) sources.set(row.id, source);
+			issues.set(key, { ...value, id: row.id });
+		}
+		return row;
+	}
 	function append(raw) {
 		if (typeof raw !== 'string' || !raw) return;
-		const line = stripVTControlCharacters(raw.slice(0, 8192)).trim();
+		const line = stripVTControlCharacters(raw.slice(0, 8192)).trim().replace(/^▸\s*/, '');
 		const heading = /^=== BUILD TARGET (.+?) OF PROJECT (.+?) WITH CONFIGURATION /.exec(line);
 		const suffix = / \(in target '([^']+)' from project '([^']+)'\)$/.exec(line);
 		const target = heading ?? suffix;
@@ -131,21 +153,11 @@ function createLog({ roots, cwd, project }) {
 		if (heading) return add({ text: 'Build Target' });
 		const body = suffix ? line.slice(0, suffix.index) : line;
 		const issue = diagnostic(body, cwd);
-		if (issue) {
-			const source = sourceAt(roots, issue.file, issue.line, issue.column);
-			const message = text(issue.message);
-			const value = { project, ...current, severity: issue.severity, message, source };
-			const key = issueKey(value);
-			if (issues.has(key)) return;
-			const row = add({ text: message, location: location(source), severity: issue.severity });
-			if (row) {
-				if (source) sources.set(row.id, source);
-				issues.set(key, { ...value, id: row.id });
-			}
-			return row;
-		}
-		const event = step(body);
+		if (issue) return addIssue(issue);
+		const pretty = /^\[([^\]]+)\] (.+)$/.exec(body);
+		const event = step(pretty?.[2] ?? body);
 		if (!event) return;
+		if (pretty) current = { project, target: text(pretty[1], 96) };
 		return add(event);
 	}
 	function retry() {

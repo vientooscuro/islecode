@@ -82,20 +82,33 @@ test('overlapping processes keep their own streams, issue maps, retries, cancell
 	expect(older.log.rows.map((r: any) => r.text)).toEqual(['first', 'late']);
 });
 
-test('delegated commands preserve the actual result and do not invent success or store exceptions', async () => {
+test('SweetPad events deduplicate structured diagnostics and ignore stale callbacks', () => {
 	const runs = history();
-	const result = { data: 'hidden' };
-	expect(await runs.delegate({ action: 'run' }, () => result)).toBe(result);
+	const session = runs.start({ action: 'run', scheme: 'App' });
+	session.line('[App] Compiling Main.swift');
+	session.line('/w/Main.swift:2:9: error: missing');
+	session.diagnostic({ file: '/w/Main.swift', line: 2, column: 9, severity: 'error', message: 'missing' });
+	session.finish({ code: 1 });
+	session.line('error: stale');
+	session.finish({ code: 0 });
+	expect(runs.entries[0].info.status).toBe('failed');
+	expect(runs.entries[0].log.issues.size).toBe(1);
+	expect(runs.entries[0].log.rows.map((r: any) => r.text)).toEqual(['Compiling Main.swift', 'missing']);
+});
+
+test('delegated commands do not invent success and thrown exceptions are not stored', async () => {
+	const runs = history();
+	runs.start({ action: 'run' }).finish({});
 	expect(runs.entries[0].info.status).toBe('delegated');
 	const failure = new Error('hidden');
-	await expect(runs.delegate({ action: 'clean' }, () => { throw failure; })).rejects.toBe(failure);
+	await expect(runs.run({ action: 'clean' }, {}, () => { throw failure; })).rejects.toBe(failure);
 	expect(runs.entries[0].info.status).toBe('failed');
 	expect(JSON.stringify(runs.entries)).not.toContain('hidden');
 });
 
 test('history is bounded and long builds reserve room for trailing compiler errors', async () => {
 	const runs = history();
-	for (let index = 0; index < 24; index++) await runs.delegate(build, () => undefined);
+	for (let index = 0; index < 24; index++) runs.start(build).finish({});
 	await runs.run(build, {}, ({ onStdout }: any) => {
 		for (let i = 0; i < 3000; i++) onStdout('SwiftCompile normal arm64 Code.swift');
 		onStdout('error: final error');
