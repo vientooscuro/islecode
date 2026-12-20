@@ -52,6 +52,19 @@ impl Spectrum {
         Spectrum(colors)
     }
 
+    /// Keep explicit palettes intact. The built-in spectrum was sampled on a dark surface.
+    pub fn for_light_background(stops: &[Rgba], background: Rgba) -> Self {
+        let mut spectrum = Self::new(stops);
+        if stops == DEFAULT_STOPS.map(rgb) {
+            for color in &mut spectrum.0 {
+                if let Some(adjusted) = crate::terminal::colors::ensure_contrast_ratio(background, Rgba::from(*color), 4.6) {
+                    *color = adjusted.into();
+                }
+            }
+        }
+        spectrum
+    }
+
     pub fn len(&self) -> usize {
         self.0.len()
     }

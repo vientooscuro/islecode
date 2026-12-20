@@ -398,3 +398,52 @@ fn composition_in_nested_note_keeps_utf16_selection_and_a_single_undo(cx: &mut g
         assert!(!v.dirty());
     });
 }
+
+#[gpui::test]
+fn note_structure_tab_appends_a_table_row_and_column_undo_survives_theme_switch(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(35, "| A | B |\n| :--- | ---: |\n| c | d |", Value::Null);
+    page["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+    let mut save = open(&wb, cx, page);
+    click(cx, "ozma-value-0-0");
+    wb.update(cx, |wb, cx| wb.edit_ozma_input(|i| i.select(7, 6), cx));
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let input = &wb.ozma.as_ref().unwrap().input.input;
+        assert_eq!(input.value, "A\tB\nc\td\n\t");
+        assert_eq!(input.selection, (8, 8));
+    });
+    cx.simulate_input("New row");
+    click(cx, "ozma-format-table");
+    click(cx, "ozma-note-column-after");
+    wb.update(cx, |wb, cx| {
+        let input = &wb.ozma.as_ref().unwrap().input.input;
+        assert_eq!(input.value, "A\t\tB\nc\t\td\nNew row\t\t");
+        wb.set_color_theme("Islands Light", crate::workbench::themes::SettingTarget::Preview, cx);
+    });
+    click(cx, "ozma-note-undo");
+    click(cx, "ozma-apply");
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["fields"]["title"], "| A | B |\n| :--- | ---: |\n| c | d |\n| New row |  |");
+}
+
+#[gpui::test]
+fn note_toolbar_heading_and_code_block_keep_visible_text(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(29, "Summary\n\nlet x = 1", Value::Null);
+    page["result"]["columnAttributes"][0]["text_type"] = "wysiwyg".into();
+    let mut save = open(&wb, cx, page);
+    click(cx, "ozma-value-0-0");
+    click(cx, "ozma-headings");
+    click(cx, "ozma-format-heading-4");
+    wb.update(cx, |wb, cx| wb.edit_ozma_input(|i| i.select(9, 18), cx));
+    click(cx, "ozma-format-file-code");
+    wb.update(cx, |wb, _| {
+        let input = &wb.ozma.as_ref().unwrap().input.input;
+        assert_eq!(input.value, "Summary\n\nlet x = 1");
+    });
+    click(cx, "ozma-apply");
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["fields"]["title"], "#### Summary\n\n```\nlet x = 1\n```");
+}

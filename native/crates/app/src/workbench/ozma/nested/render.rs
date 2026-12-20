@@ -153,7 +153,7 @@ impl Workbench {
             .flex_col()
             .border_1()
             .rounded(px(if view.design.native() { 6. } else { 9. }))
-            .border_color(p.border)
+            .border_color(p.card_border)
             .bg(p.surface)
             .overflow_hidden()
             .child(header.bg(p.header));

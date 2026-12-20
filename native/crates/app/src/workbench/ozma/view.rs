@@ -198,6 +198,17 @@ impl Workbench {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        self.ozma_button_control(id, label, primary, cx, run).into_any_element()
+    }
+
+    pub(super) fn ozma_button_control(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        primary: bool,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<Div> {
         let p = self.ozma_palette();
         let label = label.into();
         let id = id.into();
@@ -233,7 +244,6 @@ impl Workbench {
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
             .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| run(wb, window, cx)))
             .child(label)
-            .into_any_element()
     }
 
     pub(super) fn ozma_actions(&self, row: Option<usize>, actions: &[Action], cx: &mut Context<Self>) -> Div {
@@ -766,7 +776,7 @@ impl Workbench {
             .when(table_card, |d| {
                 d.rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 14. }))
                     .border_1()
-                    .border_color(p.border)
+                    .border_color(p.card_border)
                     .bg(p.surface)
                     .overflow_hidden()
             })

@@ -124,7 +124,7 @@ impl Workbench {
                     .when(editorial && !standalone && !embedded, |d| {
                         d.bg(p.surface)
                             .border_1()
-                            .border_color(p.border)
+                            .border_color(p.card_border)
                             .rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 12. }))
                             .py(px(if section.title.is_none() { 10. } else { 0. }))
                             .overflow_hidden()

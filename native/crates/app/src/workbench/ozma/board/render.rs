@@ -183,7 +183,7 @@ impl Workbench {
                 .w(px(board.width))
                 .max_h_full()
                 .rounded(px(if view.design.native() { crate::workbench::islands::CARD_RADIUS } else { 12. }))
-                .when(view.design.native(), |d| d.border_1().border_color(p.border))
+                .when(view.design.native(), |d| d.border_1().border_color(p.card_border))
                 .bg(colors.bg)
                 .text_color(colors.fg)
                 .when(self.theme.kind.is_high_contrast(), |v| v.border_1().border_color(self.color("contrastBorder")))

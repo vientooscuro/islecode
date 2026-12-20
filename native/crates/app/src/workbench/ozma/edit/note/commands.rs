@@ -1,6 +1,7 @@
 use super::{
-    Workbench,
+    Panel, Workbench,
     document::{BlockEdit, Document, Kind, Link, Mark},
+    editor::Structure,
     source::Format,
 };
 use crate::workbench::{dialog_view::DialogInput, ozma::view::dialog};
@@ -13,6 +14,8 @@ pub(super) enum Command {
     Block(BlockEdit),
     Link(bool),
     Table,
+    Structure(Structure),
+    Panel(Panel),
     Undo(bool),
 }
 
@@ -31,6 +34,8 @@ impl Command {
             Self::Link(false) => Format::Link,
             Self::Link(true) => Format::Image,
             Self::Table => Format::Table,
+            Self::Structure(Structure::CodeBlock) => Format::CodeBlock,
+            Self::Structure(Structure::Rule) => Format::Rule,
             _ => return None,
         })
     }
@@ -42,6 +47,8 @@ impl Command {
             Self::Inline(Mark::Italic) => "I",
             Self::Inline(Mark::Strike) => "Shift+X",
             Self::Inline(Mark::Code) => "E",
+            Self::Structure(Structure::CodeBlock) => "Shift+E",
+            Self::Structure(Structure::Clear) => "\\",
             Self::Link(false) => "K",
             Self::Block(BlockEdit::Set(Kind::Bullet)) => "Shift+8",
             Self::Block(BlockEdit::Set(Kind::Number(_))) => "Shift+7",
@@ -59,6 +66,7 @@ impl Workbench {
         };
         let Some(edit) = &mut view.text_edit else { return };
         let Some(note) = &mut edit.note else { return };
+        note.panel = None;
         note.editor.switch(&mut view.input.input, visual);
         note.refresh();
         if !visual && let Some(source) = &mut edit.source {
@@ -79,6 +87,16 @@ impl Workbench {
         };
         window.focus(&view.input.focus, cx);
         view.input.view.reveal_caret();
+        if let Command::Panel(panel) = command {
+            note.panel = (note.panel != Some(panel)).then_some(panel);
+            view.remeasure_note();
+            cx.notify();
+            return;
+        }
+        if note.panel.take().is_some() {
+            view.remeasure_note();
+        }
+        let note = view.text_edit.as_mut().unwrap().note.as_mut().unwrap();
         if let Command::Undo(redo) = command {
             self.edit_ozma_input(|input| input.undo(redo), cx);
             return;
@@ -95,7 +113,19 @@ impl Workbench {
             Command::Block(edit) => note.editor.block(input, edit),
             Command::Link(image) => self.ozma_note_link(image, window, cx),
             Command::Table => note.editor.insert_table(input),
-            Command::Undo(_) => unreachable!(),
+            Command::Structure(op) => {
+                if !note.editor.structure(input, op) {
+                    view.status = match op {
+                        Structure::DeleteRow | Structure::DeleteColumn => "Use Delete Table to remove the last row or column.",
+                        Structure::Clear => "",
+                        _ => "Select text in one block or place the cursor in a table cell.",
+                    }
+                    .to_owned();
+                } else {
+                    view.status.clear();
+                }
+            }
+            Command::Undo(_) | Command::Panel(_) => unreachable!(),
         }
         cx.notify();
     }
@@ -113,12 +143,18 @@ impl Workbench {
         } else {
             m.control && !m.platform
         };
-        let command = if shortcut {
+        let command = if key.key == "escape"
+            && let Some(panel) = note.panel
+        {
+            Command::Panel(panel)
+        } else if shortcut {
             match (key.key.as_str(), m.shift, m.alt) {
                 ("b", false, false) => Command::Inline(Mark::Bold),
                 ("i", false, false) => Command::Inline(Mark::Italic),
                 ("x", true, false) => Command::Inline(Mark::Strike),
                 ("e", false, false) => Command::Inline(Mark::Code),
+                ("e", true, false) => Command::Structure(Structure::CodeBlock),
+                ("\\", false, false) if note.visual() => Command::Structure(Structure::Clear),
                 ("k", false, false) => Command::Link(false),
                 ("z", redo, false) => Command::Undo(redo),
                 ("y", false, false) => Command::Undo(true),
@@ -141,6 +177,7 @@ impl Workbench {
             let line = &doc.lines[row];
             match key.key.as_str() {
                 "tab" if line.block.list() => Command::Block(BlockEdit::Indent(!m.shift)),
+                "tab" if !m.shift && matches!(line.block.kind, Kind::Table { .. }) && doc.last_table_cell(&selection) => Command::Structure(Structure::RowBelow),
                 "tab" if matches!(line.block.kind, Kind::Table { .. }) => {
                     let target = doc.table_cell(selection, m.shift);
                     self.edit_ozma_input(|i| i.select(target.start, target.end), cx);

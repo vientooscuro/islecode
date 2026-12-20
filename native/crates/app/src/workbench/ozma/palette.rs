@@ -77,6 +77,9 @@ pub(super) struct Palette {
     pub header: Rgba,
     pub hover: Rgba,
     pub border: Rgba,
+    pub card_border: Rgba,
+    pub focus: Rgba,
+    pub input: Rgba,
     pub control: Rgba,
     pub text: Rgba,
     pub muted: Rgba,
@@ -105,6 +108,7 @@ impl Workbench {
         let hc = self.theme.kind.is_high_contrast();
         if design != Design::OzmaCrm || hc {
             let surface = self.color("editor.background");
+            let islands = design.native() && !hc && self.islands_design();
             let text = self.color("foreground");
             let control = if hc {
                 self.foreground_or("contrastBorder")
@@ -114,7 +118,9 @@ impl Workbench {
             let border = if hc { control } else { color_mix(text, 0.13, surface) };
             let header = if hc { surface } else { color_mix(text, 0.04, surface) };
             return Palette {
-                page: if design.native() && !hc {
+                page: if islands {
+                    self.shell_background(true)
+                } else if design.native() && !hc {
                     color_mix(self.shell_background(true), 0.52, surface)
                 } else {
                     surface
@@ -123,6 +129,9 @@ impl Workbench {
                 header,
                 hover: self.color("list.hoverBackground"),
                 border,
+                card_border: if islands { self.island_card_border("editor.background") } else { border },
+                focus: if hc { control } else { self.color("focusBorder") },
+                input: if islands { self.color("input.background") } else { surface },
                 control,
                 text,
                 muted: self.foreground_or("descriptionForeground"),
@@ -146,6 +155,9 @@ impl Workbench {
             header: c(0xfafaf7, 0x1a1b1f),
             hover: c(0xf9f8f5, 0x1c1d21),
             border: c(0xe6e5df, 0x28292c),
+            card_border: c(0xe6e5df, 0x28292c),
+            focus: accent,
+            input: surface,
             control: c(0xd5d4cc, 0x353639),
             text: c(0x141413, 0xedeef0),
             muted: c(0x6b6b66, 0xa5a6ae),

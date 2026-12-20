@@ -21,6 +21,11 @@ impl Source {
         })
     }
 
+    pub fn invalidate(&mut self) {
+        self.lines.clear();
+        self.colors = Rc::default();
+    }
+
     pub fn update(&mut self, text: &str, theme: &Theme) {
         // This is an inline editor. Keep large cell contents intact, but limit the
         // portion that can trigger grammar work while typing.
@@ -75,13 +80,22 @@ mod tests {
     #[test]
     fn source_fields_keep_byte_ranges_through_utf8_tabs_and_shortened_multiline_edits() {
         let root = Path::new(env!("VSCODE_SRC")).join("extensions");
-        let ext = ["theme-defaults", "javascript"].map(|dir| exthost::scan::scan_extension(&root.join(dir), true).unwrap());
-        let theme = crate::theme::load_theme(&ext, "Light Modern").unwrap();
+        let ext = [
+            exthost::scan::scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap(),
+            exthost::scan::scan_extension(&root.join("javascript"), true).unwrap(),
+        ];
+        let theme = crate::theme::load_theme(&ext, "Islands Dark").unwrap();
         let mut editor = Source::new(&Languages::new(&ext), "JavaScript").unwrap();
         let sample = "const π = 3;\n\treturn '🟢';";
         editor.update(sample, &theme);
         assert!(editor.colors.iter().all(|(range, _)| sample.get(range.clone()).is_some()));
         assert!(editor.colors.iter().any(|(_, c)| *c != editor.colors[0].1));
+        assert!(editor.colors.iter().any(|(range, _)| range.contains(&sample.find('🟢').unwrap())));
+        let dark = editor.colors.clone();
+        let theme = crate::theme::load_theme(&ext, "Islands Light").unwrap();
+        editor.invalidate();
+        editor.update(sample, &theme);
+        assert_ne!(dark, editor.colors);
         assert!(editor.colors.iter().any(|(range, _)| range.contains(&sample.find('🟢').unwrap())));
         let one = sample.lines().next().unwrap();
         editor.update(one, &theme);

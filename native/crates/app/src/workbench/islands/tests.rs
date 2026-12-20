@@ -259,8 +259,7 @@ fn the_status_bar_shows_the_path_and_the_caret_and_no_breadcrumbs_row(cx: &mut T
     assert!(tab.is_none_or(|height| height == 28.));
 }
 
-/// A fresh profile has the design's theme from the extension's `configurationDefaults`; a theme the user chose and the
-/// themes of `window.autoDetectColorScheme` stay theirs.
+/// A fresh profile uses the Islands pair for automatic switching. Explicit choices take precedence.
 #[gpui::test]
 fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAppContext) {
     let folder = Folder::new("theme");
@@ -292,7 +291,9 @@ fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAp
     };
     assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Islands Dark".into()));
     set(&workbench, "window.autoDetectColorScheme", json!(true), cx);
-    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Light 2026".into()));
+    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Islands Light".into()));
+    set(&workbench, "workbench.preferredLightColorTheme", json!("Light 2026"), cx);
+    assert_eq!(detected(false, cx), "Light 2026");
     set(&workbench, "workbench.preferredDarkColorTheme", json!("Dark Modern"), cx);
     assert_eq!(detected(true, cx), "Dark Modern");
 }

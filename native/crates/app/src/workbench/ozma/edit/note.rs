@@ -14,14 +14,21 @@ use super::{View, Workbench};
 use crate::{input_box::InputBox, markdown::Block};
 use commands::Command;
 use document::{BlockEdit, Kind, Mark};
-use editor::Editor;
+use editor::{Editor, Structure};
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Headings,
+    Table,
+}
 
 pub(super) struct Note {
     editor: Editor,
     session: Rc<()>,
     preview: bool,
+    panel: Option<Panel>,
     rendered: String,
     blocks: Vec<Block>,
 }
@@ -32,6 +39,7 @@ impl Note {
             editor: Editor::new(input, visual),
             session: Rc::new(()),
             preview: false,
+            panel: None,
             rendered: String::new(),
             blocks: Vec::new(),
         }
@@ -43,6 +51,10 @@ impl Note {
 
     pub(super) fn visual(&self) -> bool {
         self.editor.visual
+    }
+
+    pub(super) fn accessory_height(&self) -> f32 {
+        if self.panel.is_some() { 38. } else { 0. }
     }
 
     pub(super) fn previewing(&self) -> bool {
@@ -76,7 +88,33 @@ impl Workbench {
         let selection = view.input.input.selected_range();
         let marks = note.editor.marks(&selection);
         let block = note.editor.document().map(|doc| doc.lines[doc.position(selection.start).0].block).unwrap_or_default();
-        let mut tools = div().id("ozma-formatting").flex().flex_1().items_center().min_w_0().overflow_x_scroll().gap(px(2.));
+        let in_table = matches!(block.kind, Kind::Table { .. });
+        let mut tools = div()
+            .id("ozma-formatting")
+            .role(gpui::Role::Toolbar)
+            .aria_label("Text Formatting")
+            .flex()
+            .flex_1()
+            .items_center()
+            .min_w_0()
+            .gap(px(2.))
+            .when(view.inline_note(), |d| d.flex_wrap())
+            .when(!view.inline_note(), |d| d.overflow_x_scroll());
+        let heading = match block.kind {
+            Kind::Heading(level) => format!("Heading {level}"),
+            _ => "Text".to_owned(),
+        };
+        if !in_table && block.kind != Kind::Code {
+            tools = tools.child(
+                self.ozma_button_control("ozma-headings", heading, false, cx, |wb, w, cx| wb.ozma_format_note(Command::Panel(Panel::Headings), w, cx))
+                    .child(self.icon("chevron-down", 14., 12., p.muted))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(note.panel == Some(Panel::Headings), |d| d.bg(p.selected))
+                    .tooltip(self.title_tooltip("Paragraph Style".to_owned())),
+            );
+        }
         for (icon, label, command) in [
             ("bold", "Bold", Command::Inline(Mark::Bold)),
             ("italic", "Italic", Command::Inline(Mark::Italic)),
@@ -88,8 +126,21 @@ impl Workbench {
             ("list-unordered", "Bullet List", Command::Block(BlockEdit::Set(Kind::Bullet))),
             ("list-ordered", "Numbered List", Command::Block(BlockEdit::Set(Kind::Number(1)))),
             ("tasklist", "Task List", Command::Block(BlockEdit::Set(Kind::Task(false)))),
-            ("table", "Insert Table", Command::Table),
+            (
+                "table",
+                if in_table { "Edit Table" } else { "Insert Table" },
+                if in_table { Command::Panel(Panel::Table) } else { Command::Table },
+            ),
+            ("horizontal-rule", "Horizontal Rule", Command::Structure(Structure::Rule)),
+            ("file-code", "Code Block", Command::Structure(Structure::CodeBlock)),
+            ("clear-all", "Clear Formatting", Command::Structure(Structure::Clear)),
         ] {
+            if !visual && matches!(command, Command::Structure(Structure::Clear))
+                || in_table && matches!(command, Command::Block(_) | Command::Structure(Structure::Rule | Structure::CodeBlock))
+                || block.kind == Kind::Code && !matches!(command, Command::Structure(Structure::CodeBlock | Structure::Clear))
+            {
+                continue;
+            }
             let active = match command {
                 Command::Inline(mark) => marks.has(mark),
                 Command::Link(image) => marks.link.as_ref().is_some_and(|link| link.image == image),
@@ -97,10 +148,11 @@ impl Workbench {
                 Command::Block(BlockEdit::Set(Kind::Task(_))) => matches!(block.kind, Kind::Task(_)),
                 Command::Block(BlockEdit::Set(Kind::Number(_))) => matches!(block.kind, Kind::Number(_)),
                 Command::Block(BlockEdit::Set(kind)) => block.kind == kind,
-                Command::Table => matches!(block.kind, Kind::Table { .. }),
+                Command::Structure(Structure::CodeBlock) => block.kind == Kind::Code,
+                Command::Panel(panel) => note.panel == Some(panel) || (panel == Panel::Table && in_table),
                 _ => false,
             };
-            if matches!(icon, "link" | "quote") {
+            if matches!(icon, "bold" | "link" | "quote" | "table") {
                 tools = tools.child(div().flex_none().mx(px(3.)).h(px(16.)).w(px(1.)).bg(p.border));
             }
             tools = tools.child(
@@ -109,17 +161,7 @@ impl Workbench {
                     .tooltip(self.title_tooltip(command.tooltip(label))),
             );
         }
-        for level in 1..=3 {
-            tools = tools.child(self.ozma_button(
-                format!("ozma-format-heading-{level}"),
-                format!("H{level}"),
-                block.kind == Kind::Heading(level),
-                cx,
-                move |wb, w, cx| {
-                    wb.ozma_format_note(Command::Block(BlockEdit::Set(Kind::Heading(level))), w, cx);
-                },
-            ));
-        }
+        tools = tools.child(div().flex_none().mx(px(3.)).h(px(16.)).w(px(1.)).bg(p.border));
         for (redo, label, icon) in [(false, "Undo", "discard"), (true, "Redo", "redo")] {
             tools = tools.child(
                 self.ozma_icon_button(format!("ozma-note-{}", label.to_ascii_lowercase()), icon, label, cx, move |wb, w, cx| {
@@ -159,7 +201,7 @@ impl Workbench {
             .gap(px(6.))
             .when(narrow, |d| d.flex_col())
             .when(!narrow, |d| d.items_center())
-            .child(tools.when(narrow, |d| d.flex_none().h(px(32.)).w_full()))
+            .child(tools.when(narrow, |d| d.flex_none().min_h(px(32.)).w_full()))
             .child(modes.when(narrow, |d| d.self_start()));
         let mut editor = div()
             .flex()
@@ -188,6 +230,72 @@ impl Workbench {
                     .child(self.markdown_blocks("ozma-note", &note.blocks, p.markdown_style(), "plaintext", cx)),
             );
         }
-        div().flex().w_full().min_w_0().flex_col().gap(px(6.)).child(bar).child(editor).into_any_element()
+        let mut field = div().flex().w_full().min_w_0().flex_col().gap(px(6.)).child(bar);
+        if let Some(panel) = note.panel {
+            let mut controls = div()
+                .id("ozma-note-commands")
+                .role(gpui::Role::Toolbar)
+                .flex()
+                .items_center()
+                .w_full()
+                .min_w_0()
+                .px(px(4.))
+                .gap(px(3.))
+                .bg(p.header)
+                .rounded(px(6.))
+                .min_h(px(32.))
+                .when(view.inline_note(), |d| d.flex_wrap())
+                .when(!view.inline_note(), |d| d.overflow_x_scroll());
+            match panel {
+                Panel::Headings => {
+                    if visual {
+                        controls = controls.child(self.ozma_button("ozma-format-paragraph", "Paragraph", block.kind == Kind::Paragraph, cx, |wb, w, cx| {
+                            wb.ozma_format_note(Command::Block(BlockEdit::Clear), w, cx)
+                        }));
+                    }
+                    for level in 1..=6 {
+                        controls = controls.child(
+                            self.ozma_button_control(
+                                format!("ozma-format-heading-{level}"),
+                                format!("H{level}"),
+                                block.kind == Kind::Heading(level),
+                                cx,
+                                move |wb, w, cx| {
+                                    wb.ozma_format_note(Command::Block(BlockEdit::Set(Kind::Heading(level))), w, cx);
+                                },
+                            )
+                            .tooltip(self.title_tooltip(format!("Heading {level}"))),
+                        );
+                    }
+                }
+                Panel::Table => {
+                    for (id, label, op) in [
+                        ("row-above", "Row Above", Structure::RowAbove),
+                        ("row-below", "Row Below", Structure::RowBelow),
+                        ("column-before", "Column Left", Structure::ColumnBefore),
+                        ("column-after", "Column Right", Structure::ColumnAfter),
+                        ("delete-row", "Delete Row", Structure::DeleteRow),
+                        ("delete-column", "Delete Column", Structure::DeleteColumn),
+                        ("delete-table", "Delete Table", Structure::DeleteTable),
+                    ] {
+                        controls = controls.child(
+                            self.ozma_button_control(format!("ozma-note-{id}"), label, false, cx, move |wb, w, cx| {
+                                wb.ozma_format_note(Command::Structure(op), w, cx)
+                            })
+                            .when(id == "delete-table", |d| d.text_color(self.color("errorForeground"))),
+                        );
+                    }
+                }
+            }
+            field = field.child(
+                controls.child(
+                    self.ozma_icon_button("ozma-hide-format", "close", "Close Formatting Options", cx, move |wb, w, cx| {
+                        wb.ozma_format_note(Command::Panel(panel), w, cx)
+                    })
+                    .ml_auto(),
+                ),
+            );
+        }
+        field.child(editor).into_any_element()
     }
 }

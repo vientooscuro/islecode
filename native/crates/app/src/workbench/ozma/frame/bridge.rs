@@ -50,7 +50,7 @@ pub(super) fn document(source: Source, session: &str) -> Result<Document, &'stat
             // srcdoc inherits the wrapper's CSP. It can use self-contained HTML/JS/CSS only.
             let client = if markup.contains("ozma-embedded") || markup.contains("Ozma") { CLIENT } else { "" };
             let page = format!(
-                r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"><style>:root {{color-scheme:light dark}} body {{font:14px system-ui}}</style>{client}{markup}"#
+                r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'">{APPEARANCE}{client}{markup}"#
             );
             ("Embedded Control".to_owned(), "null".to_owned(), "about:".to_owned(), "allow-scripts", "srcdoc", page)
         }
@@ -93,8 +93,42 @@ const TRANSPORT: &str = r#"({session,origin,attribute,page,limit}) => {
             frame.contentWindow.postMessage(e.data.body, origin === 'null' ? '*' : origin);
         }
     });
+    if (attribute === 'srcdoc') {
+        const shareTheme = () => {
+            const style = document.documentElement.style;
+            const colors = {};
+            for (const key of ['editor-background','foreground','descriptionForeground','textLink-foreground',
+                'button-background','button-foreground','input-background','input-border','focusBorder']) {
+                const value = style.getPropertyValue('--vscode-' + key);
+                if (value) colors[key] = value;
+            }
+            const light = document.body.matches('.vscode-light,.vscode-high-contrast-light');
+            frame.contentWindow.postMessage({type:'islecode.appearance',light,colors}, '*');
+        };
+        frame.addEventListener('load',shareTheme);
+        const changes = new MutationObserver(shareTheme);
+        changes.observe(document.body,{attributes:true,attributeFilter:['class']});
+        changes.observe(document.documentElement,{attributes:true,attributeFilter:['style']});
+    }
     frame[attribute] = page;
 }"#;
+
+// Use low-specificity defaults so the control's own styles always win. Only the
+// local sandbox receives these presentation values. Network pages own their CSS.
+const APPEARANCE: &str = r#"<style>
+:where(:root){color-scheme:light dark;background:var(--isle-editor-background,transparent);color:var(--isle-foreground,CanvasText);accent-color:var(--isle-focusBorder,auto)}
+:where(body){font:13px/1.45 system-ui}
+:where(a){color:var(--isle-textLink-foreground,LinkText)}
+:where(input,button,select,textarea){font:inherit;border:1px solid var(--isle-input-border,ButtonBorder);border-radius:6px;padding:5px 9px}
+:where(input,select,textarea){background:var(--isle-input-background,Field);color:inherit}
+:where(button){background:var(--isle-button-background,ButtonFace);color:var(--isle-button-foreground,ButtonText);cursor:pointer}
+:where(:focus-visible){outline:2px solid var(--isle-focusBorder,Highlight)}
+</style><script>addEventListener('message',e=>{
+    if(e.source!==parent||e.data?.type!=='islecode.appearance')return;
+    const style=document.documentElement.style;
+    style.colorScheme=e.data.light?'light':'dark';
+    for(const [key,color] of Object.entries(e.data.colors))style.setProperty('--isle-'+key,color);
+})</script>"#;
 
 // Supply the browser client locally to markup that normally imports ozma-embedded.min.js.
 // Only the request transport lives here. The Rust controller owns validation and replies.

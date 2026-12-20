@@ -7,6 +7,8 @@ pub(super) enum Format {
     Lines(&'static str),
     Link,
     Image,
+    CodeBlock,
+    Rule,
     Table,
 }
 
@@ -48,6 +50,21 @@ impl Format {
                 if !selected.is_empty() {
                     input.select(first, first + edited.chars().count());
                 }
+            }
+            Self::Rule => {
+                let pos = range.end;
+                input.insert_separate(Some(pos..pos), "\n\n***\n\n");
+            }
+            Self::CodeBlock => {
+                let leading = start > 0 && input.value.chars().nth(start - 1) != Some('\n');
+                let trailing = input.value.chars().nth(range.end).is_some_and(|c| c != '\n');
+                let ticks = "`".repeat((selected.split(|c| c != '`').map(str::len).max().unwrap_or_default() + 1).max(3));
+                let prefix = if leading { "\n" } else { "" };
+                let suffix = if trailing { "\n" } else { "" };
+                let source = format!("{prefix}{ticks}\n{selected}\n{ticks}{suffix}");
+                let offset = start + prefix.len() + ticks.len() + 1;
+                input.insert_separate(Some(range), &source);
+                input.select(offset, offset + selected.chars().count());
             }
             Self::Table => input.insert_separate(None, "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |"),
             Self::Link | Self::Image => {

@@ -59,8 +59,9 @@ impl View {
         let available = f32::from(window.viewport_size().height);
         if self.expanded_note() {
             let narrow = window.viewport_size().width < px(800.);
-            let editor = available - if narrow { 284. } else { 242. };
-            if narrow && self.text_edit.as_ref().and_then(|e| e.note.as_ref()).is_some_and(|n| n.previewing()) {
+            let note = self.text_edit.as_ref().and_then(|e| e.note.as_ref());
+            let editor = available - if narrow { 284. } else { 242. } - note.map_or(0., |n| n.accessory_height());
+            if narrow && note.is_some_and(|n| n.previewing()) {
                 ((editor - 8.) * 0.5).max(90.)
             } else {
                 editor.max(148.)
@@ -202,6 +203,18 @@ impl View {
 }
 
 impl Workbench {
+    pub(in crate::workbench) fn recolor_ozma_input(&mut self) {
+        if let Some(view) = self.ozma.as_mut()
+            && let Some(edit) = view.text_edit.as_mut()
+            && let Some(source) = edit.source.as_mut()
+        {
+            source.invalidate();
+            if !edit.note.as_ref().is_some_and(|n| n.visual()) {
+                source.update(&view.input.input.value, &self.theme);
+            }
+        }
+    }
+
     pub(in crate::workbench) fn edit_ozma_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
         if let Some(view) = &mut self.ozma {
             let failed_query = view.picker.as_ref().filter(|p| p.error.is_some()).map(|_| view.input.input.value.clone());
@@ -387,9 +400,9 @@ impl Workbench {
             .px(px(10.))
             .py(px(3.))
             .rounded(px(8.))
-            .bg(p.surface)
+            .bg(p.input)
             .border_1()
-            .border_color(if focused { p.accent } else { p.control })
+            .border_color(if focused { p.focus } else { p.control })
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
             .when(rich.is_some(), |d| d.text_size(px(14.)))
             .child(self.styled_input_text(view.input_id(), look, colors, rich, cx))

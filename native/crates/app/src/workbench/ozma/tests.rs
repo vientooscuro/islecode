@@ -3,7 +3,11 @@ mod related;
 
 fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let islands = exthost::scan::scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let registry = config::registry::Registry::with_extensions(&[(islands.id.as_str(), &islands.description)]);
+    let settings = config::service::Settings::load(registry, "/nonexistent/User".into(), None);
+    let extensions = [islands];
+    let theme = cx.update(|cx| crate::settings_theme(&extensions, &settings, cx).unwrap());
     let (sender, _messages) = std::sync::mpsc::channel();
     let (wb, cx) = cx.add_window_view(|_, cx| {
         let mut wb = Workbench::new(
@@ -11,10 +15,11 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui
             app_root.clone(),
             None,
             crate::languages::Languages::new(&[]),
-            crate::default_settings(),
+            std::sync::Arc::new(std::sync::Mutex::new(settings)),
             crate::host_sync::HostSync::new(sender),
             cx,
         );
+        wb.color_themes = crate::theme::color_themes(&extensions).unwrap();
         wb.load_keybindings(crate::keybindings::default_keybindings(&[]), Default::default());
         wb
     });
@@ -38,8 +43,11 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
         panic!()
     };
     wb.update(cx, |wb, _| {
+        assert!(wb.islands_design());
+        assert_eq!(wb.theme.settings_id, "Islands Dark");
         assert_eq!(wb.ozma.as_ref().unwrap().design, Design::IsleCode);
         let palette = wb.ozma_palette();
+        assert_eq!(palette.page, wb.shell_background(true));
         assert_eq!(palette.surface, wb.color("editor.background"));
         assert_eq!(palette.text, wb.color("foreground"));
         assert_eq!(palette.accent, wb.color("button.background"));
@@ -52,6 +60,15 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
         let grid = &mut wb.ozma.as_mut().unwrap().grid;
         grid.selected.insert(0);
         grid.collapsed.insert((0, 0, 0));
+    });
+    wb.update(cx, |wb, cx| {
+        wb.set_color_theme("Islands Light", crate::workbench::themes::SettingTarget::Preview, cx);
+        let p = wb.ozma_palette();
+        assert!(wb.theme.kind.is_light());
+        assert_eq!(p.page, wb.shell_background(true));
+        assert_eq!(p.surface, wb.color("editor.background"));
+        assert!(crate::theme::contrast_ratio(p.surface, p.text) > 4.5);
+        assert!(crate::theme::contrast_ratio(p.accent, p.on_accent) > 4.5);
     });
     for (selector, design) in [
         ("ozma-design-classic", Design::Classic),

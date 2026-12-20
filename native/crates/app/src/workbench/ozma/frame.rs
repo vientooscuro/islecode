@@ -158,6 +158,14 @@ fn initial_height(value: &Value, viewport: f32) -> f32 {
 }
 
 impl Workbench {
+    pub(in crate::workbench) fn restyle_ozma_frames(&mut self, styles: &Value) {
+        if let Some(view) = self.ozma.as_mut() {
+            for frame in view.frames.open.values_mut() {
+                frame.webview.send("styles", styles.clone());
+            }
+        }
+    }
+
     pub(in crate::workbench) fn hide_ozma_frame_for_project_switch(&self) {
         if let Some(view) = &self.ozma {
             for frame in view.frames.open.values() {
