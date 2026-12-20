@@ -1,7 +1,7 @@
 {
 	"name": "islands",
 	"displayName": "Islands",
-	"description": "The Islands design: its color theme, window chrome, tool windows and semantic highlighting.",
+	"description": "The Islands design: its color themes, window chrome, tool windows and semantic highlighting.",
 	"version": "1.0.0",
 	"publisher": "rscode",
 	"license": "LicenseRef-IsleCode-1.0",
@@ -19,6 +19,12 @@
 				"label": "Islands Dark",
 				"uiTheme": "vs-dark",
 				"path": "./themes/islands-dark-color-theme.json"
+			},
+			{
+				"id": "Islands Light",
+				"label": "Islands Light",
+				"uiTheme": "vs",
+				"path": "./themes/islands-light-color-theme.json"
 			}
 		],
 		"iconThemes": [
@@ -75,6 +81,7 @@
 		"configurationDefaults": {
 			"workbench.colorTheme": "Islands Dark",
 			"workbench.preferredDarkColorTheme": "Islands Dark",
+			"workbench.preferredLightColorTheme": "Islands Light",
 			"workbench.iconTheme": "islands-icons",
 			"workbench.experimental.modernUIEditorTabStyle": "pill"
 		}
