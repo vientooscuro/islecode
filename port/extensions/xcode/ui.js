@@ -11,8 +11,25 @@ const { deviceIcon, destinationName, supports } = require('./lib/destination-pic
 const { runWhenUnlocked } = require('./lib/build-lock');
 
 const TOOLS = { xcodebuild: '/usr/bin/xcodebuild', xcrun: '/usr/bin/xcrun', open: '/usr/bin/open' };
+
+function expandBuildSetting(value) {
+	return typeof value === 'string' ? value.replace(/\$\{env:([a-zA-Z0-9_]+)\}/g, (literal, key) => process.env[key] ?? literal) : value;
+}
+
+function extraBuildArgs(build) {
+	const args = build.get('args');
+	return Array.isArray(args) ? args.filter(value => typeof value === 'string').map(expandBuildSetting) : [];
+}
+
 // Replaced by tests with scripts that print recorded output.
-const tool = name => TOOLS[name] ?? name;
+function tool(name) {
+	if (name === 'xcodebuild' && vscode.workspace.isTrusted && !vscode.env?.remoteName) {
+		const executable = expandBuildSetting(vscode.workspace.getConfiguration('sweetpad.build').get('xcodebuildCommand'));
+		// A path, never shell syntax. Use the same Xcode for discovery and execution.
+		if (typeof executable === 'string' && executable.trim()) return executable;
+	}
+	return TOOLS[name] ?? name;
+}
 
 /** Nothing runs in a workspace the user has not trusted: building executes project scripts. */
 async function requireTrust() {
@@ -216,7 +233,12 @@ async function syncBuildSelection(env, update) {
 function settingsSelection(overrides = {}) {
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
 	const read = name => overrides[name] ?? build.get(name) ?? undefined;
-	return { scheme: read('scheme'), configuration: read('configuration'), destination: read('destination') };
+	const args = extraBuildArgs(build);
+	const value = name => {
+		const index = args.lastIndexOf('-' + name);
+		return overrides[name] ?? (index >= 0 && args[index + 1] || read(name));
+	};
+	return { scheme: value('scheme'), configuration: value('configuration'), destination: read('destination') };
 }
 
 async function listContainer(env, signal) {
@@ -579,4 +601,4 @@ function derivedDataPath(env) {
 	return typeof configured === 'string' && configured ? require('node:path').resolve(env.root ?? '/', configured) : undefined;
 }
 
-module.exports = { TOOLS, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };
+module.exports = { TOOLS, extraBuildArgs, expandBuildSetting, requireTrust, runner, waitForBuilds, withProgress, currentSelection, resolveSelection, needsSelection, selectedMac, selectScheme, selectDestination, watchDestination, refreshToolbar, syncBuildSelection, derivedDataPath, tool };

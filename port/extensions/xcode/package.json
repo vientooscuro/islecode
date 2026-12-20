@@ -318,23 +318,33 @@
 		"menus": {
 			"titleBar": [
 				{
-					"command": "rscode.xcode.run",
+					"command": "rscode.xcode.build",
 					"group": "navigation@1",
 					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
 				},
 				{
-					"command": "rscode.xcode.stop",
+					"command": "rscode.xcode.run",
 					"group": "navigation@2",
 					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
 				},
 				{
-					"command": "rscode.xcode.test",
+					"command": "rscode.xcode.debug",
 					"group": "navigation@3",
 					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
 				},
 				{
-					"submenu": "rscode.xcode.product",
+					"command": "rscode.xcode.stop",
 					"group": "navigation@4",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				},
+				{
+					"command": "rscode.xcode.test",
+					"group": "navigation@5",
+					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
+				},
+				{
+					"submenu": "rscode.xcode.product",
+					"group": "navigation@6",
 					"when": "rscode.xcode.active && config.rscode.xcode.titleBar != false"
 				}
 			],

@@ -118,3 +118,26 @@ test('archive exports and external runner streams cannot accidentally appear as 
 	expect(calls).toHaveLength(2);
 	expect(journal).toEqual([]);
 });
+
+test('Build supports an SDK without a device, keeps its configuration override and uses the trusted tool for discovery too', async () => {
+	const updates: any[] = [];
+	const discovery: string[] = [];
+	env.syncProducts = (value: unknown) => updates.push(value);
+	const capture = exec.capture;
+	exec.capture = (path: string, args: string[]) => {
+		discovery.push(path);
+		return capture(path, args);
+	};
+	state.config['sweetpad.build.destination'] = { type: 'generic', id: 'generic-ios' };
+	state.config['sweetpad.build.xcodebuildCommand'] = '/Applications/Xcode Preview.app/Contents/Developer/usr/bin/xcodebuild';
+	state.config['sweetpad.build.args'] = ['-configuration', 'Enterprise', '-parallelizeTargets'];
+	await commands.build(env);
+	expect(state.messages).toEqual([]);
+	expect(discovery).toEqual([state.config['sweetpad.build.xcodebuildCommand']]);
+	expect(calls[0].file).toBe(discovery[0]);
+	expect(calls[0].args.slice(2, 8)).toEqual(['-scheme', 'Trail', '-configuration', 'Enterprise', '-destination', 'generic/platform=iOS']);
+	expect(calls[0].args.filter((arg: string) => arg === '-configuration')).toHaveLength(1);
+	expect(calls[0].args).toContain('-showBuildTimingSummary');
+	expect(updates[0]).toMatchObject({ configuration: 'Enterprise', sdk: 'iphoneos' });
+	expect(journal[0].meta).toMatchObject({ action: 'build', destination: 'Any iOS Device', configuration: 'Enterprise' });
+});

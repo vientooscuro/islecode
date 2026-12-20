@@ -18,7 +18,7 @@ function deviceIcon(destination, model) {
 // SweetPad can return the ID as a temporary label before its cache is filled.
 function destinationName(destination) {
 	if (!destination) return 'Choose Destination';
-	if (isMac(destination)) return mac(destination.type).name;
+	if (isMac(destination)) return destination.type === 'macCatalyst' ? 'My Mac (Mac Catalyst)' : mac(destination.type).name;
 	const { id, type, name } = destination;
 	if (isGeneric(destination)) {
 		const [, platform, simulator] = id.split('-');

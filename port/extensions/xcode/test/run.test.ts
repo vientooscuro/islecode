@@ -113,7 +113,14 @@ test('Run finds the workspace project scheme after picking and gives explicit se
 	delete state.config['sweetpad.build.scheme'];
 	delete state.config['sweetpad.build.destination'];
 	diagnose({ environment: { TEST: 'override' }, launchArguments: ['-Setting'] });
-	await commands.run(env);
+	const getCommands = vscode.commands.getCommands;
+	vscode.commands.getCommands = async () => ['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select'];
+	try {
+		await commands.run(env);
+	} finally {
+		vscode.commands.getCommands = getCommands;
+	}
+	expect(state.executed.filter(id => id.startsWith('sweetpad.'))).toEqual(['sweetpad.build.setDefaultScheme', 'sweetpad.destinations.select']);
 	expect(state.messages).toEqual([]);
 	expect(built()?.args).toContain('-workspace');
 	expect(built()?.args).toContain('-enableUndefinedBehaviorSanitizer');

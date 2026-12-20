@@ -3,23 +3,14 @@ const vscode = require('vscode');
 const ui = require('./ui');
 const exec = require('./lib/exec');
 const diagnostics = require('./lib/diagnostics');
-const { selectionArgs, report, destinationLabel } = require('./lib/xcodebuild');
+const { selectionArgs, report, destinationLabel, destinationSDK } = require('./lib/xcodebuild');
 const { isMac } = require('./lib/selection');
-
-const SDKS = {
-	iOSSimulator: 'iphonesimulator', iOSDevice: 'iphoneos',
-	watchOSSimulator: 'watchsimulator', watchOSDevice: 'watchos',
-	tvOSSimulator: 'appletvsimulator', tvOSDevice: 'appletvos',
-	visionOSSimulator: 'xrsimulator', visionOSDevice: 'xros',
-	macOS: 'macosx', macCatalyst: 'macosx',
-};
 
 function configuredOptions(env, selection) {
 	const settings = vscode.workspace.getConfiguration('sweetpad.build');
 	const arch = settings.get('arch');
 	const environment = settings.get('env');
-	const configured = settings.get('args');
-	const args = Array.isArray(configured) ? configured.filter(value => typeof value === 'string') : [];
+	const args = ui.extraBuildArgs(settings);
 	const extra = [];
 	let derivedDataPath = ui.derivedDataPath(env);
 	for (let index = 0; index < args.length; index++) {
@@ -44,7 +35,9 @@ function configuredOptions(env, selection) {
 	}
 	return {
 		extra, derivedDataPath,
-		env: environment && typeof environment === 'object' && !Array.isArray(environment) ? { ...process.env, ...environment } : undefined,
+		env: environment && typeof environment === 'object' && !Array.isArray(environment)
+			? { ...process.env, ...Object.fromEntries(Object.entries(environment).map(([key, value]) => [key, ui.expandBuildSetting(value)])) }
+			: undefined,
 	};
 }
 
@@ -55,15 +48,16 @@ async function perform(env, action) {
 	const current = () => vscode.workspace.isTrusted && env.root === root && env.container?.path === container.path;
 	const title = action === 'clean' ? 'Clean' : 'Build';
 	await ui.withProgress(env, 'Xcode: ' + title, async signal => {
-		const selection = await ui.resolveSelection(env, { ask: true, signal });
+		const selection = await ui.resolveSelection(env, { ask: true, signal, allowGeneric: true });
 		if (!selection || selection.missing.length || signal.aborted || !current()) return;
 		const { scheme, configuration, destination } = selection;
-		const sdk = SDKS[destination.type];
+		const sdk = destinationSDK(destination);
 		if (!sdk) throw new Error('Choose an Xcode destination for this scheme.');
 		const { extra, env: environment, derivedDataPath } = configuredOptions(env, selection);
 		const flags = action === 'build' ? diagnostics.buildFlags(await require('./mac').options(env, selection)) : [];
 		if (signal.aborted || !current()) return;
 		const target = { ...selection, container };
+		if (action === 'build' && !extra.includes('-showBuildTimingSummary')) extra.push('-showBuildTimingSummary');
 		const args = [...selectionArgs(target), ...extra, ...flags, action];
 		const log = line => env.output.appendLine(line);
 		log(`${title} ${scheme} (${configuration}) · ${destinationLabel(destination)}`);

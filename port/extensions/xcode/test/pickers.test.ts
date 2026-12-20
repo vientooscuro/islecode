@@ -123,7 +123,7 @@ test('toolbar rejects device IDs used as names and handles configured Mac varian
 	expect((toolbar() as any).destination).toBe('My Mac');
 	state.config['sweetpad.build.destination'] = { type: 'macOS', variant: 'Mac Catalyst' };
 	ui.refreshToolbar(env);
-	expect((toolbar() as any).destination).toBe('Mac Catalyst');
+	expect((toolbar() as any).destination).toBe('My Mac (Mac Catalyst)');
 });
 
 const command = require('../commands');
@@ -355,7 +355,7 @@ test('a restored SweetPad choice leaves Catalyst in effect until another destina
 	});
 	await ui.syncBuildSelection(env, { destination: { ...previous, name: 'Phone A' } });
 	expect(ui.selectedMac(env)?.type).toBe('macCatalyst');
-	expect((toolbar() as any).destination).toBe('Mac Catalyst');
+	expect((toolbar() as any).destination).toBe('My Mac (Mac Catalyst)');
 	delete state.config['sweetpad.build.destination'];
 	await ui.syncBuildSelection(env, { destination: { type: 'iOSDevice', id: 'iosdevice-A', name: 'Phone B' } });
 	expect(ui.selectedMac(env)).toBeUndefined();
@@ -446,35 +446,31 @@ test('generic destinations keep SweetPad IDs and are available only for explicit
 	sweetpad();
 	const device = { type: 'generic', name: 'Any iOS Device', id: 'generic-ios' };
 	const watch = { type: 'generic', name: 'Any watchOS Simulator Device', id: 'generic-watchos-simulator' };
-	const xcodebuild = require('../lib/xcodebuild');
-	const parse = xcodebuild.schemeDestinations;
-	xcodebuild.schemeDestinations = (text: string) => ({ ...parse(text), generic: [device, watch] });
-	try {
-		saved.set('rscode.xcode.scheme', 'GroupsApp');
-		const sent: any[] = [];
-		const run = vscode.commands.executeCommand;
-		vscode.commands.executeCommand = async (id, ...args) => {
-			if (id === 'sweetpad.destinations.select') sent.push(args[0]);
-			return run(id, ...args);
-		};
-		exec.capture = async (_: string, args: string[]) => args.includes('-list') ? list('GroupsApp') : ok();
-		choose = ({ items }) => items.findIndex((row: any) => row.label === device.name);
-		await command.chooseDestination(env);
-		expect(picks[0]?.items).toMatchObject([
-			{ label: 'Generic', separator: true },
-			{ label: device.name, icon: 'iphone', description: 'Build Only' },
-			{ label: watch.name, icon: 'watch', description: 'Build Only' },
-		]);
-		expect(sent).toEqual([{ destination: device }]);
-		expect((await ui.resolveSelection(env, { ask: false, allowGeneric: true })).destination).toEqual(device);
-		expect((await ui.resolveSelection(env, { ask: false })).missing).toEqual(['destination']);
-		expect(await ui.resolveSelection(env, { ask: true })).toBeUndefined();
-		expect(picks).toHaveLength(1);
-		expect(ui.currentSelection(env).destination).toEqual(device);
-		expect(toolbar()).toMatchObject({ destination: device.name, destinationIcon: 'iphone', simulator: false });
-	} finally {
-		xcodebuild.schemeDestinations = parse;
-	}
+	saved.set('rscode.xcode.scheme', 'GroupsApp');
+	const sent: any[] = [];
+	const run = vscode.commands.executeCommand;
+	vscode.commands.executeCommand = async (id, ...args) => {
+		if (id === 'sweetpad.destinations.select') sent.push(args[0]);
+		return run(id, ...args);
+	};
+	exec.capture = async (_: string, args: string[]) => args.includes('-list') ? list('GroupsApp') : ok([
+		'{ platform:iOS, id:phone:placeholder, name:Any iOS Device }',
+		'{ platform:watchOS Simulator, id:watch:placeholder, name:Any watchOS Simulator Device }',
+	].join('\n'));
+	choose = ({ items }) => items.findIndex((row: any) => row.label === device.name);
+	await command.chooseDestination(env);
+	expect(picks[0]?.items).toMatchObject([
+		{ label: 'Generic', separator: true },
+		{ label: device.name, icon: 'iphone', description: 'Build Only' },
+		{ label: watch.name, icon: 'watch', description: 'Build Only' },
+	]);
+	expect(sent).toEqual([{ destination: device }]);
+	expect((await ui.resolveSelection(env, { ask: false, allowGeneric: true })).destination).toEqual(device);
+	expect((await ui.resolveSelection(env, { ask: false })).missing).toEqual(['destination']);
+	expect(await ui.resolveSelection(env, { ask: true })).toBeUndefined();
+	expect(picks).toHaveLength(1);
+	expect(ui.currentSelection(env).destination).toEqual(device);
+	expect(toolbar()).toMatchObject({ destination: device.name, destinationIcon: 'iphone', simulator: false });
 });
 
 test('SweetPad workspace and scheme configuration follow the selected local container with settings taking precedence', async () => {

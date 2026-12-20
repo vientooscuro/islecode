@@ -2,6 +2,7 @@
 const vscode = require('vscode');
 const ui = require('./ui');
 const diagnostics = require('./lib/diagnostics');
+const { isGeneric } = require('./lib/selection');
 const { prepareSimulatorApp } = require('./lib/debug');
 const exec = require('./lib/exec');
 const { selectedScheme, withScheme } = require('./lib/run-scheme');
@@ -61,7 +62,7 @@ async function launch({ runner, container, selection, cwd, signal, options }) {
 
 async function runSelected(env, { cwd, container, scheme, initial, optionsFor, build, use }, signal) {
 	const runner = ui.runner(env, signal);
-	const selection = await choose({ container, context: env.context, root: cwd }, runner, signal);
+	const selection = await choose(env, runner, signal);
 	if (!selection) return;
 	if (scheme && scheme !== selection.scheme) throw new Error('The selected scheme has changed. Choose a scheme again.');
 	const options = scheme ? initial : await optionsFor(selection.scheme);
@@ -85,6 +86,15 @@ async function runSelected(env, { cwd, container, scheme, initial, optionsFor, b
 
 async function run(env, delegate) {
 	const container = env.container;
+	if (ui.needsSelection(env) || isGeneric(ui.currentSelection(env).destination)) {
+		try {
+			const selected = await ui.withProgress(env, 'Xcode: Choose Run Destination', signal => ui.resolveSelection(env, { ask: true, signal }));
+			if (!selected || selected.missing.length || isGeneric(selected.destination) || env.container?.path !== container?.path) return;
+		} catch (error) {
+			if (error.name !== 'AbortError') vscode.window.showErrorMessage('Xcode: ' + error.message);
+			return;
+		}
+	}
 	if (ui.selectedMac(env)) {
 		try {
 			return await require('./mac').run(env);
@@ -95,7 +105,7 @@ async function run(env, delegate) {
 	}
 	const settings = require('./diagnostics-commands').current();
 	const build = vscode.workspace.getConfiguration('sweetpad.build');
-	const scheme = build.get('scheme') || env.context.workspaceState.get('rscode.xcode.scheme');
+	const { scheme } = ui.currentSelection(env);
 	const use = simulatorUse.hold(env, simulatorUse.preferredSimulator(env));
 	async function sweetPadRun() {
 		const pending = new AbortController();

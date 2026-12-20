@@ -1,9 +1,31 @@
 'use strict';
 const path = require('node:path');
-const { mac, isMac } = require('./selection');
+const { mac, isMac, isGeneric } = require('./selection');
 const { LOCKED } = require('./build-lock');
 
-function destinationLabel({ name, type }) {
+// SweetPad's generic IDs describe a platform, never a device ID or a launch destination.
+const sdks = new Map([
+	['iOSDevice', 'iphoneos'], ['iOSSimulator', 'iphonesimulator'],
+	['watchOSDevice', 'watchos'], ['watchOSSimulator', 'watchsimulator'],
+	['tvOSDevice', 'appletvos'], ['tvOSSimulator', 'appletvsimulator'],
+	['visionOSDevice', 'xros'], ['visionOSSimulator', 'xrsimulator'],
+	['macOS', 'macosx'], ['macCatalyst', 'macosx'],
+]);
+const genericPlatforms = new Map();
+for (const [type, sdk] of sdks) {
+	if (type === 'macCatalyst') continue;
+	const platform = type.replace(/Device$/, '').replace(/Simulator$/, ' Simulator');
+	const id = 'generic-' + platform.toLowerCase().replace(' ', '-');
+	const name = platform === 'macOS' ? 'Any Mac' : 'Any ' + platform + ' Device';
+	genericPlatforms.set(id, { platform, sdk, destination: { type: 'generic', id, name } });
+}
+
+function destinationSDK(destination) {
+	return isGeneric(destination) ? genericPlatforms.get(destination.id)?.sdk : sdks.get(destination.type);
+}
+
+function destinationLabel({ name, type, id }) {
+	if (type === 'generic') return genericPlatforms.get(id)?.destination.name ?? 'Generic Device';
 	if (type === 'macCatalyst') return 'My Mac (Mac Catalyst)';
 	if (type === 'macOS') return 'My Mac';
 	if (type.endsWith('Simulator') && name) return name;
@@ -39,22 +61,32 @@ function schemeDestinations(text) {
 	const simulators = new Set();
 	const devices = new Set();
 	const physical = new Map();
+	const generic = new Map();
 	for (const line of text.split('\n')) {
 		if (/\b(?:ineligible|unavailable|incompatible|not compatible)\b.*destinations|destinations.*\b(?:not compatible|incompatible)\b/i.test(line)) break;
 		const platform = /^\s*\{\s*platform:\s*([^,}]+)/.exec(line)?.[1].trim();
 		const id = /,\s*id:\s*([^,}\s]+)/.exec(line)?.[1];
-		if (!platform || !id || /,\s*error:/.test(line)) continue;
+		if (!platform || /,\s*error:/.test(line)) continue;
+		const anyMac = platform === 'macOS' && !id && !/,\s*variant:/.test(line) && /,\s*name:\s*Any Mac\s*}/.test(line);
+		if (!id && !anyMac) continue;
+		if (anyMac || id.endsWith(':placeholder')) {
+			const key = 'generic-' + platform.toLowerCase().replace(/^xros/, 'visionos').replace(' ', '-');
+			const entry = genericPlatforms.get(key);
+			if (entry) {
+				generic.set(key, entry.destination);
+				if (entry.platform !== 'macOS' && !entry.platform.endsWith(' Simulator')) devices.add(entry.platform + 'Device');
+			}
+			continue;
+		}
 		if (platform.endsWith(' Simulator')) {
-			if (!id.endsWith(':placeholder')) simulators.add(id.toLowerCase());
+			simulators.add(id.toLowerCase());
 			continue;
 		}
 		if (platform !== 'macOS') {
 			const type = (platform === 'xrOS' ? 'visionOS' : platform) + 'Device';
 			devices.add(type);
-			if (!id.endsWith(':placeholder')) {
-				if (!physical.has(type)) physical.set(type, new Set());
-				physical.get(type).add(id.toLowerCase());
-			}
+			if (!physical.has(type)) physical.set(type, new Set());
+			physical.get(type).add(id.toLowerCase());
 			continue;
 		}
 		const variant = /,\s*variant:\s*([^,}]+)/.exec(line)?.[1].trim();
@@ -62,7 +94,7 @@ function schemeDestinations(text) {
 		const type = variant ? 'macCatalyst' : 'macOS';
 		hosts.set(type, mac(type));
 	}
-	return { macs: [...hosts.values()], simulators, devices, physical };
+	return { macs: [...hosts.values()], simulators, devices, physical, generic: [...generic.values()] };
 }
 
 function macProduct(text, selection) {
@@ -85,6 +117,11 @@ function macProduct(text, selection) {
 function destinationSpecifier(destination) {
 	if (!destination?.id || !destination.type) {
 		throw new Error('No destination is chosen');
+	}
+	if (isGeneric(destination)) {
+		const entry = genericPlatforms.get(destination.id);
+		if (!entry) throw new Error('Unknown generic Xcode destination.');
+		return 'generic/platform=' + entry.platform;
 	}
 	if (destination.type === 'macCatalyst') return 'platform=macOS,variant=Mac Catalyst';
 	if (destination.type === 'macOS') {
@@ -135,4 +172,4 @@ function firstError(lines) {
 	return errors.find(line => !LOCKED.test(line)) ?? errors[0];
 }
 
-module.exports = { destinationLabel, report, containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };
+module.exports = { destinationSDK, destinationLabel, report, containerArgs, parseList, schemeDestinations, macProduct, destinationSpecifier, selectionArgs, buildArgs, settingsArgs, parseAppSettings, firstError };

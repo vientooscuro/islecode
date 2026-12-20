@@ -51,3 +51,23 @@ test('error lines of a build log', () => {
 	expect(x.firstError(lines)).toBe('/w/App.swift:3:5: error: cannot find x in scope');
 	expect(x.firstError(['ok'])).toBeUndefined();
 });
+
+test('only Xcode platform placeholders become generic build destinations', () => {
+	const list = x.schemeDestinations(`
+	{ platform:macOS, arch:arm64, variant:Mac Catalyst, id:ONE, name:My Mac }
+	{ platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device }
+	{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }
+	{ platform:watchOS, id:f:placeholder, name:Any Apple Watch }
+	{ platform:tvOS, id:t:placeholder, name:Any TV }
+	{ platform:xrOS Simulator, id:x:placeholder, name:Anyone }
+	{ platform:Other, id:zz:placeholder, name:Unknown }
+	{ platform:macOS, name:Any Mac }
+	{ platform:macOS, variant:Mac Catalyst, name:Any Mac }
+	Ineligible destinations for the "Demo" scheme:
+	{ platform:visionOS, id:d:placeholder, name:Unavailable }`);
+	expect(list.generic.map(x.destinationSpecifier)).toEqual(['generic/platform=iOS', 'generic/platform=iOS Simulator', 'generic/platform=watchOS', 'generic/platform=tvOS', 'generic/platform=visionOS Simulator', 'generic/platform=macOS']);
+	expect(list.generic.map(x.destinationSDK)).toEqual(['iphoneos', 'iphonesimulator', 'watchos', 'appletvos', 'xrsimulator', 'macosx']);
+	expect(list.physical.size).toBe(0);
+	expect(list.macs.map(x.destinationSDK)).toEqual(['macosx']);
+	expect(() => x.destinationSpecifier({ type: 'generic', id: 'generic-ios,arch=arm64' })).toThrow(/destination/);
+});
