@@ -164,6 +164,7 @@ function registerTrackers(env) {
 			running.get(session.id)?.();
 			clearTimeout(entry.timeout);
 			entry.sessionId = session.id;
+			entry.restarting = false;
 			let lookup, current;
 			const reset = () => {
 				lookup?.abort();
@@ -179,13 +180,23 @@ function registerTrackers(env) {
 			};
 			running.set(session.id, stop);
 			return {
+				onWillReceiveMessage(request) {
+					if (running.get(session.id) !== stop || request.type !== 'request') return;
+					if (request.command === 'terminate' || request.command === 'disconnect') {
+						entry.restarting ||= request.arguments?.restart === true;
+					}
+				},
 				onDidSendMessage(event) {
 					if (event.type !== 'event' || running.get(session.id) !== stop) return;
-					if (event.event === 'terminated' && !event.body?.restart) return stop();
+					if (event.event === 'terminated') {
+						if (!event.body?.restart) return stop();
+						entry.restarting = true;
+					}
 					if (event.event === 'exited' || event.event === 'terminated') return reset();
 					const pid = event.body?.systemProcessId;
 					if (!local() || event.event !== 'process' || !validPid(pid) || pid === current) return;
 					if (event.body.isLocalProcess === Boolean(entry.device)) return;
+					entry.restarting = false;
 					if (current) reset();
 					current = pid;
 					const token = lookup = new AbortController();
@@ -205,7 +216,8 @@ function registerTrackers(env) {
 		vscode.debug.onDidTerminateDebugSession(session => {
 			running.get(session.id)?.();
 			for (const [key, entry] of pending) {
-				if (entry.sessionId !== session.id) continue;
+				// A replacement adapter is created after the old session termination event.
+				if (entry.sessionId !== session.id || entry.restarting) continue;
 				clearTimeout(entry.timeout);
 				pending.delete(key);
 			}

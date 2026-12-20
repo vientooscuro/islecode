@@ -145,7 +145,13 @@ function register(env) {
 
 	function monitor(target) {
 		const same = [...sessions.values()].find(row => row.target.device === target.device && row.target.pid === target.pid && row.target.program === target.program);
+		if (same && target.started && same.target.started && same.target.started !== target.started) {
+			add(Symbol('app'), target);
+			ended(same.id);
+			return;
+		}
 		if (same) {
+			if (target.started) same.target.started = target.started;
 			select(same);
 			if (same.status === 'unavailable') retry(same);
 			return;

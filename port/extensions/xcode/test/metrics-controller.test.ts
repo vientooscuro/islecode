@@ -341,7 +341,9 @@ test('Mac metrics survive DAP restart on the existing adapter and its replacemen
 	first.onDidSendMessage(processEvent(204));
 	await Bun.sleep(0);
 	expect(monitors.at(-1).pid).toBe(204);
+	first.onWillReceiveMessage({ type: 'request', command: 'disconnect', arguments: { restart: true } });
 	first.onWillStopSession();
+	end.emit({ id: 'launch' });
 	expect(tracker(launch, 'other')).toBeUndefined();
 	const second = tracker(launch);
 	expect(second).toBeDefined();
@@ -447,6 +449,18 @@ test('two iPhones with the same executable and PID receive separate anonymous de
 	expect(state.sessions.map((s: any) => s.deviceIndex)).toEqual([1, 2, 1]);
 	expect(JSON.stringify(state)).not.toContain(device);
 	expect(JSON.stringify(state)).not.toContain(second);
+});
+
+test('selecting a new run at a reused Mac PID replaces a hidden manual entry', () => {
+	const controller = sessionMetrics.controller(env);
+	const app = { platform: 'macOS', pid: 42, program: '/build/Trip.app/Contents/MacOS/Trip' };
+	controller.monitor({ ...app, started: '100' });
+	const pane = attach();
+	pane.show(false);
+	controller.monitor({ ...app, started: '800' });
+	pane.show(true);
+	expect(monitors.at(-1).target.started).toBe('800');
+	expect(pane.posted.at(-1).sessions).toHaveLength(1);
 });
 
 test('a manually selected local app can be removed without ending the active debugger', async () => {
