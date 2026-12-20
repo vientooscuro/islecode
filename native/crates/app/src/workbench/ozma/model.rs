@@ -23,6 +23,17 @@ pub struct Cell {
     pun: Option<String>,
 }
 
+impl Cell {
+    pub fn hint(&self) -> String {
+        match self.kind["type"].as_str() {
+            Some("reference") => "Record ID".to_owned(),
+            Some("enum") => self.kind["values"].to_string(),
+            Some(kind) => kind.to_owned(),
+            None => String::new(),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Action {
     pub caption: String,
@@ -311,10 +322,10 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn response() -> Value {
+    pub(in crate::workbench::ozma) fn response() -> Value {
         let column = json!({"access":{"update":true},"isNullable":true,"fieldType":{"type":"int"}});
         let field = json!({"ref":{"entity":{"schema":"crm","name":"base"},"name":"score"},"idColumn":1,"field":column});
         json!({

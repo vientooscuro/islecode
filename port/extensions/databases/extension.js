@@ -52,7 +52,7 @@ function activate(context, standalone = false) {
 	const tokenPath = existsSync(bundled) ? bundled : path.join(ozma || path.join(__dirname, '../ozma'), 'tokens.js');
 	const updateCatalog = ozma ? require(tokenPath).register(vscode, context) : () => {};
 	const documents = new WeakMap();
-	let catalog = [], preview;
+	let catalog = [], userView;
 	const state = context.workspaceState;
 	let panel, worker, pending, active, timer, requested, asking;
 	const profiles = () => state.get('connections', []);
@@ -62,8 +62,8 @@ function activate(context, standalone = false) {
 
 	function stop() {
 		clearTimeout(timer);
-		preview?.dispose();
-		preview = undefined;
+		userView?.dispose();
+		userView = undefined;
 		worker?.terminate();
 		worker = pending = active = undefined;
 		catalog = [];
@@ -97,7 +97,7 @@ function activate(context, standalone = false) {
 			catalog = data.items;
 			if (engine === 'ozma') updateCatalog(catalog);
 			send({ type: 'catalog', items: data.items, engine, name, initial: task.connecting,
-				crm: engine === 'ozma' && existsSync(path.join(ozma, 'renderer/app.js')),
+				crm: engine === 'ozma',
 				draft: engine === 'ozma' ? requested?.draft : undefined });
 			requested = undefined;
 		} else if (data.published) {
@@ -144,8 +144,16 @@ function activate(context, standalone = false) {
 	async function handle(message) {
 		if (!vscode.workspace.isTrusted || asking) return;
 		const { type, index, text, mode } = message;
-		if (type === 'ready') return home();
+		if (type === 'ready') {
+			if (!active || !userView) return home();
+			send({ type: 'catalog', items: catalog, engine: active.engine, name: active.name, initial: true, crm: true, draft: requested?.draft });
+			requested = undefined;
+			return;
+		}
 		if (type === 'disconnect') {
+			const current = worker;
+			if (userView && !await userView.disconnect()) throw Error('Finish the UserView request or save or discard its changes before disconnecting.');
+			if (worker !== current) return;
 			stop();
 			requested = undefined;
 			return home();
@@ -159,12 +167,20 @@ function activate(context, standalone = false) {
 			return;
 		}
 		if (type === 'crm' && active.engine === 'ozma' && catalog[index]?.kind === 'View') {
-			const next = require(path.join(ozma, 'preview.js')).open({
-				worker, item: catalog[index], text: mode === 'funql' ? text : undefined, args: message.argumentsText,
-				settings: catalog.some(entry => entry.kind === 'View' && entry.schema === 'funapp' && entry.name === 'settings')
+			const owner = worker;
+			const next = await require(path.join(ozma, 'native.js')).open({
+				vscode, worker, item: catalog[index], actions: catalog.filter(i => i.kind === 'Action').map(({ schema, name }) => ({ schema, name })),
+				text: mode === 'funql' ? text : undefined,
+				args: message.argumentsText, connection: active.name
 			});
-			preview?.dispose();
-			preview = next;
+			if (owner !== worker) return next.dispose();
+			userView?.dispose();
+			userView = next;
+			void next.closed.then(() => {
+				if (userView !== next) return;
+				userView = undefined;
+				if (!panel) stop();
+			});
 		} else if (type === 'copy' && typeof text === 'string') {
 			await vscode.env.clipboard.writeText(text);
 			send({ type: 'copied' });
@@ -207,12 +223,16 @@ function activate(context, standalone = false) {
 		requested = { engine, draft };
 		panel = vscode.window.createWebviewPanel('rscode.databases', standalone ? 'Ozma' : 'Databases', vscode.ViewColumn.Active,
 			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
-		panel.onDidDispose(() => { stop(); panel = undefined; });
+		panel.onDidDispose(() => {
+			panel = undefined;
+			if (!userView) stop();
+		});
 		panel.webview.onDidReceiveMessage(message => handle(message).catch(e => send({ type: 'error', error: e.message })));
 		panel.webview.html = page(engines, tokenPath);
 		context.subscriptions.push(panel);
 	}
 
+	context.subscriptions.push({ dispose: stop });
 	const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 	if (!standalone) register('rscode.databases.open', engine => open(engine === 'ozma' ? engine : undefined));
 	else register('rscode.ozma.open', () => open('ozma'));

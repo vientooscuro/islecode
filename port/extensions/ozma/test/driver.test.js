@@ -140,24 +140,44 @@ test('publishes only the selected JavaScript field and verifies its identity', a
 	}
 });
 
-test('CRM preview substitutes only its own draft, retains metadata and denies writes', async () => {
-	const calls = [];
-	const result = { attributes: { type: 'board' }, rows: [] };
+test('native draft loads a bounded page and fails closed on missing permissions', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const entity = { schema: 'crm', name: 'deals' };
+	const row = { domainId: 0, entityIds: { 1: { id: 3 } } };
 	await fixture(async (url, options) => {
-		calls.push([url, JSON.parse(options.body)]);
-		return Response.json(result);
+		if (options.method === 'GET') {
+			assert.ok(url.endsWith('/entities/crm/deals/info'));
+			return new Response('', { status: 403 });
+		}
+		assert.ok(url.endsWith('/views/anonymous/entries'));
+		assert.deepEqual(JSON.parse(options.body), { args: { id: 8 }, query: 'select 1', chunk: { offset: 3, limit: 2 } });
+		return Response.json({ info: { domains: { 0: { score: { field: {}, ref: { entity }, idColumn: 1 } } } }, result: { rows: [row, row] } });
 	}, async () => {
 		const db = await connect({ host: 'sample' });
-		const draft = { item: { schema: 'crm', name: 'deals' }, text: 'select 1', method: 'POST', body: { args: { id: 8 } } };
-		for (const path of ['/transaction/', '/actions/crm/save/run', '/layouts', '/introspection/sql']) {
-			assert.equal((await db.render({ ...draft, path })).status, 403);
+		const page = await db.userView({ item, text: 'select 1', args: { id: 8 }, operation: { type: 'load', offset: 3, limit: 1 } });
+		assert.equal(page.more, true);
+		assert.equal(page.restricted, true);
+		assert.deepEqual(page.view.permissions, {});
+		assert.deepEqual(page.view.result.rows, [row]);
+	});
+});
+
+test('native updates require matching confirmations and actions receive the argument object', async () => {
+	const entity = { schema: 'crm', name: 'deals' };
+	const operations = [{ type: 'update', entity, id: 3, fields: { score: 12 } }];
+	await fixture(async (url, options) => {
+		if (url.endsWith('/transaction/')) {
+			assert.deepEqual(JSON.parse(options.body), { operations });
+			return Response.json({ results: [{ id: 4 }] });
 		}
-		const view = await db.render({ ...draft, path: '/views/by_name/crm/deals/entries' });
-		assert.deepEqual(view.body, result);
-		await db.render({ ...draft, path: '/views/by_name/crm/details/entries' });
-		assert.deepEqual(calls, [
-			['https://sample.api.ozma.org/views/anonymous/entries', { args: { id: 8 }, query: 'select 1' }],
-			['https://sample.api.ozma.org/views/by_name/crm/details/entries', { args: { id: 8 } }],
-		]);
+		assert.ok(url.endsWith('/actions/crm/submit/run'));
+		assert.deepEqual(JSON.parse(options.body), { id: 3 });
+		return Response.json({ result: 12 });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		await assert.rejects(db.userView({ operation: { type: 'save', operations: [{ type: 'delete', id: 3 }] } }), /Invalid/);
+		await assert.rejects(db.userView({ operation: { type: 'save', operations } }), /not confirmed/);
+		const result = await db.userView({ operation: { type: 'action', schema: 'crm', name: 'submit', args: { id: 3 } } });
+		assert.equal(result.action.result, 12);
 	});
 });

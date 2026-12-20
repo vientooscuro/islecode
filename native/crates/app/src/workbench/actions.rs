@@ -135,7 +135,7 @@ impl Workbench {
         });
         // `closeEditors({ savedOnly: true })`: dirty editors stay, so nothing asks.
         self.commands.register("workbench.action.closeUnmodifiedEditors", |workbench, _, window, cx| {
-            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.editors.editors[*index].is_dirty()).collect();
+            let saved = workbench.non_sticky_editors().into_iter().filter(|index| !workbench.tab_is_dirty(*index)).collect();
             workbench.close_editors(saved, window, cx)
         });
         // breadcrumbsControl.ts `CopyBreadcrumbPath`: the active editor's symbol path, `breadcrumbs.symbolPathSeparator` between.
@@ -192,6 +192,9 @@ impl Workbench {
     pub(super) fn save_all_editors(&mut self, include_untitled: bool, cx: &mut Context<Self>) -> Vec<oneshot::Receiver<bool>> {
         let dirty: Vec<(u32, usize)> = self.dirty_editors_in_groups().into_iter().filter(|&(group, index)| include_untitled || self.group_editors(group)[index].document().scheme != "untitled").collect();
         let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| self.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
+        if self.ozma.as_ref().is_some_and(super::ozma::View::dirty) {
+            saves.push(self.save_ozma(cx));
+        }
         saves.extend(self.save_dirty_notebooks(cx));
         saves
     }
@@ -230,7 +233,7 @@ impl Workbench {
         resources.sort_unstable();
         resources.dedup();
         let notebooks = self.host.notebooks.models.iter().filter(|model| model.dirty).count();
-        (resources.len() + notebooks) as u64
+        (resources.len() + notebooks) as u64 + u64::from(self.ozma.as_ref().is_some_and(super::ozma::View::dirty))
     }
 
     /// The active group's editors after its sticky ones (`getEditors(SEQUENTIAL, { excludeSticky: true })`).
@@ -512,6 +515,9 @@ impl Workbench {
     /// The tab's working copy is dirty: its text model, or a notebook tab's notebook.
     fn tab_is_dirty(&self, index: usize) -> bool {
         let editor = &self.editors.editors[index];
+        if editor.document().scheme == super::ozma::SCHEME {
+            return self.ozma.as_ref().is_some_and(super::ozma::View::dirty);
+        }
         match editor.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             true => {
                 let key = editor.document().path.to_string_lossy().into_owned();
@@ -543,6 +549,10 @@ impl Workbench {
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
         match scheme.as_str() {
+            super::ozma::SCHEME => {
+                self.discard_ozma(cx);
+                false
+            }
             SEARCH_EDITOR_SCHEME => {
                 self.revert_search_editor(index, cx);
                 false

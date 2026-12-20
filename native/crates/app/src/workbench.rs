@@ -49,6 +49,7 @@ mod debug_view;
 mod debug_variables;
 mod xcode_breakpoints;
 mod disassembly_view;
+mod ozma;
 mod testing_continuous;
 mod testing_filter;
 pub(crate) mod commit_view;
@@ -506,6 +507,7 @@ pub struct Workbench {
     debug_inline_values: debug_inline_values::DebugInlineValues,
     debug_hover: debug_hover::DebugHover,
     disassembly_view: disassembly_view::DisassemblyView,
+    ozma: Option<ozma::View>,
     color_detector: color_detector::ColorDetector,
     inline_completions: inline_completions::InlineCompletions,
     language_detection: language_detection::LanguageDetection,
@@ -986,6 +988,7 @@ impl Workbench {
             debug_inline_values: Default::default(),
             debug_hover: debug_hover::DebugHover::new(cx),
             disassembly_view: disassembly_view::DisassemblyView::new(cx),
+            ozma: None,
             color_detector: Default::default(),
             inline_completions: Default::default(),
             language_detection: Default::default(),
@@ -1165,6 +1168,7 @@ impl Workbench {
         workbench.register_inspect_tokens_commands();
         workbench.register_word_wrap_commands();
         workbench.register_editor_commands();
+        workbench.register_ozma();
         workbench.register_find_commands();
         workbench.register_sticky_scroll_commands();
         workbench.register_context_commands();
@@ -1466,6 +1470,9 @@ impl Workbench {
         self.init_notebook_variables_view(None, cx);
         self.notebook_variables_editor_changed(cx);
         self.drop_closed_search_editors();
+        if self.ozma.is_some() && !self.editors.all_editors().any(|editor| editor.document().scheme == ozma::SCHEME) {
+            self.ozma = None;
+        }
         self.drop_closed_playground();
         self.sync_terminal_editors(terminal, cx);
         self.sync_preferences_editors(cx);

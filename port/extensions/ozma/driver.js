@@ -40,9 +40,8 @@ async function connect({ host, user, database }, password = '') {
 	let token = user ? null : password;
 	let expires = 0;
 
-	async function post(url, body, auth, method = 'POST', raw = false, theme) {
+	async function post(url, body, auth, method = 'POST') {
 		const headers = {};
-		if (typeof theme === 'string' && /^[\w.-]{1,256}$/.test(theme)) headers['X-OzmaDB-Theme'] = theme;
 		if (auth) headers.authorization = 'Bearer ' + auth;
 		if (!(body instanceof URLSearchParams)) {
 			headers['content-type'] = 'application/json';
@@ -52,7 +51,6 @@ async function connect({ host, user, database }, password = '') {
 			method, body, headers, redirect: 'error',
 			signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
 		}).catch(() => { throw new Error('Ozma request failed. Check the endpoint, TLS and connection.'); });
-		if (raw) return { status: response.status, body: await response.json() };
 		if (!response.ok) {
 			await response.body?.cancel();
 			const target = url === tokenUrl ? 'OAuth' : 'Ozma';
@@ -64,7 +62,7 @@ async function connect({ host, user, database }, password = '') {
 		try { return await response.json(); } catch { throw new Error('Expected an Ozma JSON response.'); }
 	}
 
-	async function request(path, data, method, raw, theme) {
+	async function request(path, data, method) {
 		if (user && Date.now() >= expires) {
 			const result = await post(tokenUrl, new URLSearchParams({
 				grant_type: 'client_credentials', client_id: user, client_secret: password,
@@ -73,7 +71,7 @@ async function connect({ host, user, database }, password = '') {
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
 		}
-		return post(base + path, data, token, method, raw, theme);
+		return post(base + path, data, token, method);
 	}
 
 	async function entries({ limit, offset, render, ...body }, item) {
@@ -189,25 +187,65 @@ async function connect({ host, user, database }, password = '') {
 		if (response.results?.length !== 1 || response.results[0]?.id !== item.id) throw Error('Unconfirmed update. Check the server before retrying.');
 	}
 
-	async function render({ path, method, body, item, text, theme }) {
-		// Never forward arbitrary URLs, mutations, actions or caller-supplied headers.
-		const part = '[a-zA-Z_][a-zA-Z_0-9]*';
-		const get = new RegExp('^/(permissions|entities/' + part + '/' + part + '/info)$');
-		const read = new RegExp('^/(views/by_name/' + part + '/' + part + '/(entries|info)|domains/' + part + '/' + part + '/' + part + '/entries)$');
-		if (method === 'GET' && get.test(path)) return request(path, undefined, method, true, theme);
-		if (method !== 'POST' || (!read.test(path) && path !== '/views/anonymous/entries')) return { status: 403, body: { error: 'forbidden', message: 'Read-only CRM preview' } };
-		if (text && path === '/views/by_name/' + item.schema + '/' + item.name + '/entries') {
-			return request('/views/anonymous/entries', { ...body, query: text }, method, true, theme);
+	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
+	async function userView({ item, text, args, operation }) {
+		switch (operation.type) {
+			case 'load': {
+				const { offset, limit } = operation;
+				if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 250) throw Error('Invalid page.');
+				const path = text ? 'anonymous' : 'by_name/' + segment(item.schema) + '/' + segment(item.name);
+				const view = await request('/views/' + path + '/entries', {
+					...(text ? { query: text } : {}), args, chunk: { offset, limit: limit + 1 }
+				});
+				const more = view.result.rows.length > limit;
+				if (more) view.result.rows.length = limit;
+				const entities = new Map();
+				for (const row of view.result.rows) {
+					if (row.domainId == null) continue;
+					for (const binding of Object.values(view.info.domains?.[row.domainId] || {})) {
+						const target = row.entityIds?.[binding.idColumn];
+						if (!target || !binding.field) continue;
+						const entity = target.subEntity || binding.ref.entity;
+						entities.set(entity.schema + '.' + entity.name, entity);
+					}
+				}
+				// Domain metadata alone can advertise full access even for a restricted role.
+				view.permissions = {};
+				let restricted = false;
+				const queue = [...entities];
+				async function loadPermissions() {
+					while (queue.length) {
+						const [key, entity] = queue.pop();
+						try {
+							const ref = segment(entity.schema) + '/' + segment(entity.name);
+							const { isFrozen, columnFields } = await request('/entities/' + ref + '/info', undefined, 'GET');
+							view.permissions[key] = { isFrozen, columnFields };
+						} catch { restricted = true; }
+					}
+				}
+				await Promise.all(Array.from({ length: Math.min(4, queue.length) }, loadPermissions));
+				return { view, more, restricted };
+			}
+			case 'save': {
+				const { operations } = operation;
+				if (!Array.isArray(operations) || !operations.length || operations.some(op => op.type !== 'update' || !Number.isSafeInteger(op.id))) {
+					throw Error('Invalid UserView update.');
+				}
+				const result = await request('/transaction/', { operations });
+				if (result.results?.length !== operations.length || operations.some((op, i) => op.id !== result.results[i]?.id)) {
+					throw Error('Save was not confirmed. Check the server before retrying.');
+				}
+				return { saved: true };
+			}
+			case 'action': {
+				const ref = segment(operation.schema) + '/' + segment(operation.name);
+				return { action: await request('/actions/' + ref + '/run', operation.args) };
+			}
+			default: throw Error('Unknown UserView operation.');
 		}
-		const response = await request(path, body, method, true, theme);
-		// A standalone OzmaDB can have no CRM translation catalog.
-		if (response.status === 404 && path === '/views/by_name/funapp/translations_by_language/entries') {
-			return { status: 200, body: { info: { columns: [] }, result: { rows: [] } } };
-		}
-		return response;
 	}
 
-	return { catalog, source, preview, query, publish, render, close: () => controller.abort() };
+	return { catalog, source, preview, query, publish, userView, close: () => controller.abort() };
 }
 
 module.exports = { connect };

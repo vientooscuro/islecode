@@ -319,6 +319,23 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
     if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
         return true;
     }
+    // UserView drafts belong to a live connection and cannot be restored from a text backup.
+    let prompt = workbench.update_in(cx, |wb, window, cx| {
+        let name = wb.ozma.as_ref().filter(|v| v.dirty())?.title.clone();
+        Some(wb.show_save_confirm(&[name], window, cx))
+    });
+    if let Ok(Some(answer)) = prompt {
+        match answer.await.unwrap_or(ConfirmResult::Cancel) {
+            ConfirmResult::Save => {
+                let Ok(saved) = workbench.update(cx, |wb, cx| wb.save_ozma(cx)) else { return true };
+                if saved.await != Ok(true) {
+                    return true;
+                }
+            }
+            ConfirmResult::Cancel => return true,
+            ConfirmResult::DontSave => {}
+        }
+    }
     let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(true));
     let veto = backup_tracker_before_shutdown(workbench, reason, cx).await;
     let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(false));

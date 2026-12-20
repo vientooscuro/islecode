@@ -11,7 +11,6 @@ import { vscodeSrc } from '../lib/vscode-src.ts';
 
 process.chdir(join(import.meta.dir, '../../..'));
 await $`npm ci --prefix port/extensions/databases --ignore-scripts --omit=dev --no-audit --no-fund`;
-if (process.env.OZMA_SRC) await $`bash port/tools/build/ozma-renderer`;
 const build = 'out-exthost/build';
 rmSync('out-exthost', { recursive: true, force: true });
 mkdirSync(build, { recursive: true });

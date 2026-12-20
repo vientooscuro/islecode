@@ -58,12 +58,13 @@ async function handle({ type, index, text, mode, argumentsText }) {
 }
 
 parentPort.on('message', async message => {
-	if (message.type === 'crm') {
-		const { session, id } = message;
+	if (message.type === 'userView') {
+		const { session } = message;
 		try {
-			parentPort.postMessage({ session, id, ...await db.render(message) });
-		} catch {
-			parentPort.postMessage({ session, id, status: 502, body: { error: 'request', message: 'CRM request failed.' } });
+			parentPort.postMessage({ session, ...await db.userView(message) });
+		} catch (error) {
+			const detail = String(error.message || 'Request failed');
+			parentPort.postMessage({ session, error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
 		}
 		return;
 	}

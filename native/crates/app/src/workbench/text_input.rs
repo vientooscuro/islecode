@@ -53,6 +53,9 @@ impl Workbench {
         let document = self.editors.editor_model(&self.editors.group_tabs(group).0[index]).document();
         let (scheme, path) = (document.scheme.clone(), document.path.clone());
         drop(document);
+        if scheme == super::ozma::SCHEME {
+            return self.save_ozma(cx);
+        }
         if scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
             return self.save_notebook_editor(&path.to_string_lossy(), cx);
         }
