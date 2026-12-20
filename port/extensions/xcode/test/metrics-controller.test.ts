@@ -309,6 +309,21 @@ test('a prepared Mac launch consumes only its own local DAP process event and ha
 	expect(monitors.length).toBe(2);
 });
 
+test('only an owned Mac test host can arm an attach monitor', async () => {
+	const tracker = trackers();
+	const host = { type: 'lldb-dap', request: 'attach', waitFor: true, program: '/build/Trip.app/Contents/MacOS/Trip' };
+	replace(metrics, 'identify', async () => '777');
+	sessionMetrics.trackLaunch(env, host, 'macCatalyst');
+	expect(tracker({ ...host, pid: 50 })).toBeUndefined();
+	expect(tracker({ ...host, waitFor: false })).toBeUndefined();
+	expect(tracker({ ...host, request: 'launch' })).toBeUndefined();
+	tracker(host).onDidSendMessage(processEvent(51));
+	await Bun.sleep(0);
+	attach();
+	expect(monitors.at(-1).target.started).toBe('777');
+	end.emit({ id: 'launch' });
+});
+
 test('Mac metrics survive DAP restart on the existing adapter and its replacement, only for that session', async () => {
 	const tracker = trackers();
 	const launch = { type: 'lldb-dap', request: 'launch', program: '/build/Trip.app/Contents/MacOS/Trip' };

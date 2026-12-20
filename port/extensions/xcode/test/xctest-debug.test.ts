@@ -27,6 +27,24 @@ test('a selected UI test uses its runner even when all targets name the app firs
 const agent = '__PLATFORMS__/iPhoneSimulator.platform/Developer/Library/Xcode/Agents/xctest';
 const file = '<plist><dict><key>Logic</key><dict><key>TestHostPath</key><string>' + agent + '</string><key>TestBundlePath</key><string>__TESTROOT__/Debug-iphonesimulator/Logic.xctest</string></dict></dict></plist>';
 
+test('Mac and Catalyst tests choose the built desktop host and keep simulator products separate', () => {
+	const names = ['Tests_macosx27.3-arm64.xctestrun', 'Tests_iphonesimulator27.3-arm64.xctestrun'];
+	const files = names.map((name, mtime) => ({ name, mtime }));
+	for (const type of ['macOS', 'macCatalyst']) {
+		const destination = { type };
+		const folder = type === 'macCatalyst' ? 'Debug-maccatalyst' : 'Debug';
+		expect(x.pickXctestrun(files, 'Tests', undefined, destination)).toBe(names[0]);
+		const desktop = file.replace('iPhoneSimulator.platform', 'MacOSX.platform').replace('Debug-iphonesimulator', folder);
+		expect(x.chooseHost(desktop, '/built', [], 'Tests', destination)).toEqual({ agent: true });
+		expect(x.privateRun(desktop, '/built', '/local/unique-agent', destination)).toContain('/local/unique-agent');
+		const hosted = JSON.stringify({ Tests: { TestHostPath: '__TESTROOT__/' + folder + '/Trip.app', IsAppHostedTestBundle: true } });
+		expect(x.chooseHost(hosted, '/built', [], 'Tests', destination).program).toBe('/built/' + folder + '/Trip.app/Contents/MacOS/Trip');
+		const other = type === 'macOS' ? 'macCatalyst' : 'macOS';
+		expect(x.chooseHost(hosted, '/built', [], 'Tests', { type: other }).error).toMatch(/destination/);
+		expect(x.chooseHost(file, '/built', [], 'Tests', destination).error).toBeDefined();
+	}
+});
+
 test('Xcode 27 XML identifies the simulator agent and relocates the private test run only', () => {
 	expect(x.chooseHost(file, '/p', ['-only-testing:Logic'])).toEqual({ agent: true });
 	const moved = x.privateRun(file, '/built & ready', '/private/rsx-123');

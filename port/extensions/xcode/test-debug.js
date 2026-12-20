@@ -9,6 +9,7 @@ const { attach } = require('./lib/test-attach');
 const vscode = require('vscode');
 const xcodebuild = require('./lib/xcodebuild');
 const xctest = require('./lib/xctest-debug');
+const { isMac } = require('./lib/selection');
 const diagnostics = require('./lib/diagnostics');
 const simulatorUse = require('./lib/simulator-use');
 const { aliasSourceMap } = require('./lib/paths');
@@ -21,12 +22,13 @@ async function prepare(options) {
 	if (!vscode.workspace.isTrusted || vscode.env?.remoteName) {
 		throw new Error('Debugging tests needs a trusted local workspace.');
 	}
-	if (selection.destination.type !== 'iOSSimulator') {
-		throw new Error('Debugging tests works on an iOS simulator only.');
+	if (!isMac(selection.destination) && selection.destination.type !== 'iOSSimulator') {
+		throw new Error('Choose a Mac, Mac Catalyst or an iOS simulator to debug tests.');
 	}
 	if (!vscode.extensions.getExtension(LLDB_DAP)) {
 		throw new Error('Debugging tests needs the LLDB DAP extension (llvm-vs-code-extensions.lldb-dap), which is not installed or disabled.');
 	}
+	if (isMac(selection.destination)) return prepareRunner(options);
 	const udid = selection.destination.id.toUpperCase();
 	const simulators = env.runSimulators ??= new Set();
 	if (simulators.has(udid) || [...(env.simulators ?? [])].some(app => app.udid.toUpperCase() === udid)) {
@@ -79,12 +81,12 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 	}
 	const files = (await fs.promises.readdir(products, { withFileTypes: true }))
 		.filter(entry => entry.isFile() && entry.name.endsWith('.xctestrun')).map(entry => entry.name);
-	const found = xctest.pickXctestrun(await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))), selection.scheme, testPlan);
+	const found = xctest.pickXctestrun(await Promise.all(files.map(async name => ({ name, mtime: (await fs.promises.stat(path.join(products, name))).mtimeMs }))), selection.scheme, testPlan, selection.destination);
 	if (!found) {
 		throw new Error('The build wrote no xctestrun file.');
 	}
 	const text = await fs.promises.readFile(path.join(products, found), 'utf8');
-	const host = xctest.chooseHost(text, products, args, selection.scheme);
+	const host = xctest.chooseHost(text, products, args, selection.scheme, selection.destination);
 	if (host.error) {
 		throw new Error(host.error);
 	}
@@ -100,19 +102,27 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 	try {
 		let program = host.program;
 		let file;
+		const mac = isMac(selection.destination);
+		if (mac && !host.agent) {
+			const info = path.join(path.dirname(program), '..', 'Info.plist');
+			const binary = await runner.capture('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', info], { signal });
+			const name = binary.stdout.trim();
+			if (binary.code || !name || name === '.' || name === '..' || /[/\0]/.test(name)) throw new Error('Could not find the Mac test host executable.');
+			program = path.join(path.dirname(program), name);
+		}
 		if (host.agent) {
 			// Waiting for "xctest" globally can catch someone else's tests. Give this run its own agent name
 			// without changing Xcode, the build products or the bundle, and keep Xcode's result collection.
-			const sdk = await runner.capture('xcrun', ['--sdk', 'iphonesimulator', '--show-sdk-platform-path'], { cwd: env.root, signal });
+			const sdk = await runner.capture('xcrun', ['--sdk', mac ? 'macosx' : 'iphonesimulator', '--show-sdk-platform-path'], { cwd: env.root, signal });
 			const platform = sdk.stdout.trim();
-			if (sdk.code !== 0 || !path.isAbsolute(platform) || path.basename(platform) !== 'iPhoneSimulator.platform') {
-				throw new Error('Could not find the iOS simulator test agent.');
+			if (sdk.code !== 0 || !path.isAbsolute(platform) || path.basename(platform) !== (mac ? 'MacOSX.platform' : 'iPhoneSimulator.platform')) {
+				throw new Error('Could not find the Xcode test agent for this destination.');
 			}
 			temporary = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rscode-tests-'));
 			program = path.join(temporary, 'rsx' + randomUUID().slice(0, 8));
 			file = path.join(temporary, 'Debug.xctestrun');
 			await fs.promises.copyFile(path.join(platform, 'Developer/Library/Xcode/Agents/xctest'), program, fs.constants.COPYFILE_EXCL);
-			await fs.promises.writeFile(file, xctest.privateRun(text, products, program), { mode: 0o600, flag: 'wx' });
+			await fs.promises.writeFile(file, xctest.privateRun(text, products, program, selection.destination), { mode: 0o600, flag: 'wx' });
 		}
 		const config = xctest.attachConfig({
 			name: 'Xcode Tests: ' + selection.scheme + ' ' + randomUUID().slice(0, 8),
@@ -121,7 +131,8 @@ async function prepareRunner({ env, runner, selection, testPlan, args, signal, o
 			cwd: env.root,
 			sourceMap: aliasSourceMap({ roots: [env.root].filter(Boolean) }),
 		});
-		session = await attach({ debug: vscode.debug, folder: vscode.workspace.workspaceFolders?.[0], config, signal });
+		if (mac) require('./lib/metric-sessions').trackLaunch(env, config, selection.destination.type);
+		session = await attach({ debug: vscode.debug, folder: vscode.workspace.workspaceFolders?.[0], config, signal, waitForProcess: mac });
 		return { args: xctest.withoutBuilding(args, file), check: session.check, stop };
 	} catch (error) {
 		await stop();

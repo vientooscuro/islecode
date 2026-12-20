@@ -135,12 +135,13 @@ async function launchedApp(env, entry, pid, signal) {
 function trackLaunch(env, config, platform, device) {
 	if (!local() || !vscode.window.registerWebviewViewProvider || !vscode.debug.registerDebugAdapterTrackerFactory) return;
 	if (platform === 'iPhone' && !validDevice(device)) return;
+	if (config.request !== 'launch' && !(config.request === 'attach' && !device && config.waitFor === true)) return;
 	if (!env.launchMetrics) registerTrackers(env);
 	const key = config.__isleLaunch = randomUUID();
 	const timeout = setTimeout(() => env.launchMetrics.delete(key), 120000);
 	timeout.unref?.();
 	env.launchMetrics.set(key, {
-		platform, device, type: config.type, program: config.program, scheme: config.scheme,
+		platform, device, type: config.type, request: config.request, program: config.program, scheme: config.scheme,
 		configuration: config.configuration ?? 'Debug', timeout,
 	});
 }
@@ -153,7 +154,8 @@ function registerTrackers(env) {
 			const c = session.configuration;
 			const key = c?.__isleLaunch;
 			const entry = pending.get(key);
-			if (!entry || !local() || !session.id || session.type !== entry.type || c.request !== 'launch'
+			if (!entry || !local() || !session.id || session.type !== entry.type || c.request !== entry.request
+				|| (entry.request === 'attach' && (c.waitFor !== true || c.pid != null || c.processId != null))
 				|| (entry.sessionId && entry.sessionId !== session.id)
 				|| (session.workspaceFolder && session.workspaceFolder.uri?.scheme !== 'file')) return;
 			if (entry.device ? c.destination !== entry.device || c.scheme !== entry.scheme || (c.configuration ?? 'Debug') !== entry.configuration

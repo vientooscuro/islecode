@@ -2,7 +2,7 @@
 
 // startDebugging resolves after attach, but xcodebuild must launch the host before attach can finish. For a fast
 // test runner, wait for lldb-dap to prepare its target, not just for the extension host to send the request.
-async function attach({ debug, folder, config, signal, timeoutMs = 30_000 }) {
+async function attach({ debug, folder, config, signal, timeoutMs = 30_000, waitForProcess = false }) {
 	signal.throwIfAborted();
 	let session, sent, attached, failure, stopped, settled, expiry;
 	let ready, reject;
@@ -29,7 +29,9 @@ async function attach({ debug, folder, config, signal, timeoutMs = 30_000 }) {
 					}
 				},
 				onDidSendMessage(message) {
-					if (sent && message.event === 'output' && message.body?.output?.includes('Running preRunCommands:')) ready();
+					// A native host can run its entire suite during LLDB target setup.
+					const marker = waitForProcess ? 'Waiting to attach to ' : 'Running preRunCommands:';
+					if (sent && message.event === 'output' && message.body?.output?.includes(marker)) ready();
 					if (message.type === 'response' && message.command === 'attach') {
 						if (message.success) attached = true;
 						else fail(message.message || 'LLDB could not attach to the test host.');

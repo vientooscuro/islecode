@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 const { attach } = require('../lib/test-attach');
 
-function handshake({ timeoutMs = 1000, missing = false, delayed = false } = {}) {
+function handshake({ timeoutMs = 1000, waitForProcess = false, missing = false, delayed = false } = {}) {
 	const config = { name: 'Test Debug', request: 'attach', program: '/products/UITests-Runner', preRunCommands: ['target list'] };
 	const controller = new AbortController();
 	const stopped: any[] = [];
@@ -20,13 +20,28 @@ function handshake({ timeoutMs = 1000, missing = false, delayed = false } = {}) 
 		},
 		stopDebugging: async (item: any) => { stopped.push(item); },
 	};
-	const promise = attach({ debug, config, signal: controller.signal, timeoutMs });
+	const promise = attach({ debug, config, signal: controller.signal, timeoutMs, waitForProcess });
 	return { promise, record, session, stopped, controller };
 }
 
 const request = { type: 'request', command: 'attach' };
 const prepared = { type: 'event', event: 'output', body: { output: 'Running preRunCommands:\n' } };
 const attached = { type: 'response', command: 'attach', success: true };
+
+test('a fast Mac test waits for LLDB to begin waiting for its process', async () => {
+	const { promise, record } = handshake({ waitForProcess: true });
+	let armed = false;
+	void promise.then(() => { armed = true; });
+	record.tracker.onWillReceiveMessage(request);
+	record.tracker.onDidSendMessage(prepared);
+	await Bun.sleep(0);
+	expect(armed).toBe(false);
+	record.tracker.onDidSendMessage({ type: 'event', event: 'output', body: { output: 'Waiting to attach to "UITests-Runner"...' } });
+	const session = await promise;
+	record.tracker.onDidSendMessage(attached);
+	session.check();
+	session.stop();
+});
 
 test('only the assigned DAP session can arm a launch, and a test finishing without attach is an error', async () => {
 	const { promise, record, session, stopped } = handshake();
