@@ -3,8 +3,9 @@
 html, body, #app { height: 100%; }
 #app { display: flex; flex-direction: column; }
 #bar { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; padding: 10px; border-bottom: 1px solid var(--edge); }
-#bar select { min-width: min(110px, 100%); max-width: min(225px, 100%); flex: 1 1 auto; }
-#bar select:first-child { font-weight: 500; }
+#bar select { min-width: min(116px, 100%); max-width: min(225px, 100%); flex: 1 1 120px; }
+#bar select:first-child { font-weight: 500; min-width: min(92px, 100%); }
+#bar select:nth-child(2) { flex: 0 1 88px; min-width: min(82px, 100%); }
 #bar select:disabled { opacity: 1; color: var(--muted); }
 #status { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #status:empty { display: none; }

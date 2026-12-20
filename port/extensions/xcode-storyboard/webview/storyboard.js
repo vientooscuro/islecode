@@ -87,14 +87,29 @@
 		compact.addEventListener('change', reset);
 		narrow.addEventListener('change', reset);
 		let drag;
-		grip.onpointerdown = event => {
-			if (event.button !== 0) return;
+		grip.onpointerdown = grip.onmousedown = event => {
+			if (drag || event.button !== 0) return;
 			drag = { x: event.clientX, width: pane.clientWidth };
-			grip.setPointerCapture(event.pointerId);
+			if (event.pointerId !== undefined) grip.setPointerCapture(event.pointerId);
+			window.addEventListener('pointermove', resize);
+			window.addEventListener('pointerup', finish);
+			window.addEventListener('pointercancel', finish);
+			window.addEventListener('blur', finish);
 			event.preventDefault();
 		};
-		grip.onpointermove = event => { if (drag) width(drag.width + (event.clientX - drag.x) * (left ? 1 : -1)); };
-		grip.onlostpointercapture = () => { drag = undefined; saveLayout(); };
+		function resize(event) {
+			width(drag.width + (event.clientX - drag.x) * (left ? 1 : -1));
+		}
+		function finish() {
+			if (!drag) return;
+			drag = undefined;
+			window.removeEventListener('pointermove', resize);
+			window.removeEventListener('pointerup', finish);
+			window.removeEventListener('pointercancel', finish);
+			window.removeEventListener('blur', finish);
+			saveLayout();
+		}
+		grip.onlostpointercapture = finish;
 		grip.onkeydown = event => {
 			if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
 			width(pane.clientWidth + ((event.key === 'ArrowLeft') === left ? -12 : 12));

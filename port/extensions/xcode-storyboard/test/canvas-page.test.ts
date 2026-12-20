@@ -534,7 +534,8 @@ window.addEventListener('load', () => setTimeout(() => {
 	edit([...document.querySelectorAll('.field')].find(row => /Custom Note/i.test(row.querySelector('label').textContent)).querySelector('input, textarea'));
 	const canvas = document.querySelector('.cv-root');
 	canvas.setPointerCapture = () => {};
-	document.querySelector('.cv-v[data-id="Btn-01-xyz"]').dispatchEvent(new PointerEvent('pointerdown', {bubbles:true}));
+	// WKWebView skips pointerdown after closing a native select.
+	document.querySelector('.cv-v[data-id="Btn-01-xyz"]').dispatchEvent(new MouseEvent('mousedown', {bubbles:true}));
 	canvas.dispatchEvent(new PointerEvent('pointerup'));
 	setTimeout(() => {
 		edit(document.getElementById('f-title'));

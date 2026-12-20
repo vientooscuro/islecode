@@ -26,13 +26,19 @@ const frame = document.getElementById('frame');
 const bounds = frame.getBoundingClientRect();
 const stage = document.getElementById('stage');
 stage.setPointerCapture = () => {};
-stage.dispatchEvent(new PointerEvent('pointerdown', {clientX:bounds.x+bounds.width/2,clientY:bounds.y+bounds.height/4}));
-const last = sent.at(-1);
-document.body.textContent = JSON.stringify([pending,Math.abs(bounds.width/bounds.height-420/900)<0.001,bounds.bottom<window.innerHeight,last.type,Math.round(last.x),Math.round(last.y)]);
+const point = {bubbles:true,clientX:bounds.x+bounds.width/2,clientY:bounds.y+bounds.height/4};
+for (const sequence of [['pointerdown', 'mousedown', 'pointerup', 'mouseup'], ['mousedown', 'pointerup', 'mouseup']]) {
+	for (const name of sequence) frame.dispatchEvent(name.startsWith('pointer') ? new PointerEvent(name, point) : new MouseEvent(name, point));
+}
+const touches = sent.filter(m => m.type === 'touch');
+document.body.textContent = JSON.stringify([pending,Math.abs(bounds.width/bounds.height-420/900)<0.001,bounds.bottom<window.innerHeight,
+	touches.map(m => m.phase), Math.round(touches[0].x), Math.round(touches[0].y),
+	// MouseEvent rounds clientX/Y to a CSS pixel, PointerEvent preserves fractions.
+	touches.every(m => Math.abs(m.x - 210) < 420 / bounds.width && Math.abs(m.y - 225) < 900 / bounds.height)]);
 </script>`);
 		const result = spawnSync(chrome, ['--headless=new', '--no-first-run', '--disable-gpu', `--user-data-dir=${folder}/profile`, '--window-size=550,500', '--dump-dom', pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000 });
 		expect(result.status).toBe(0);
-		expect(JSON.parse(/<body>([^<]+)<\/body>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['Building…', true, true, 'touch', 210, 225]);
+		expect(JSON.parse(/<body>([^<]+)<\/body>/.exec(result.stdout)?.[1] ?? 'null')).toEqual(['Building…', true, true, ['down', 'up', 'down', 'up'], 210, 225, true]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}

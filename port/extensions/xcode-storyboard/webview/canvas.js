@@ -590,6 +590,7 @@
 			if (node) return scene.querySelector('.cv-title');
 		}
 		function endDrag() {
+			window.removeEventListener('pointerup', finishDrag);
 			drag?.line?.remove();
 			drag?.target?.classList.remove('cv-pair');
 			drag = undefined;
@@ -599,7 +600,7 @@
 		root.addEventListener('contextmenu', event => {
 			if (event.ctrlKey) event.preventDefault();
 		});
-		root.addEventListener('pointerdown', event => {
+		function beginDrag(event) {
 			if (drag || (event.button !== 0 && !(event.button === 2 && event.ctrlKey))) return;
 			root.focus();
 			const target = event.target.closest?.('.cv-v');
@@ -621,8 +622,12 @@
 				drag.revision = state().inspect?.revision;
 				drag.box = node && { left: parseFloat(node.style.left), top: parseFloat(node.style.top), width: parseFloat(node.style.width), height: parseFloat(node.style.height) };
 			}
-			root.setPointerCapture(event.pointerId);
-		});
+			if (event.pointerId !== undefined) root.setPointerCapture(event.pointerId);
+			else window.addEventListener('pointerup', finishDrag);
+		}
+		root.addEventListener('pointerdown', beginDrag);
+		// WKWebView may send only mousedown for the first press after closing a select.
+		root.addEventListener('mousedown', beginDrag);
 		root.addEventListener('pointermove', event => {
 			if (!drag) return;
 			const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
@@ -648,7 +653,7 @@
 			autoFit = false;
 			view.x = drag.vx + dx; view.y = drag.vy + dy; apply();
 		});
-		root.addEventListener('pointerup', event => {
+		function finishDrag(event) {
 			if (drag?.line && drag.moved) {
 				const dest = contact(event);
 				const scene = state().scenes.get(dest?.closest('.cv-scene')?.dataset.scene);
@@ -666,8 +671,11 @@
 				else api.choose(drag.id);
 			}
 			endDrag();
-		});
-		root.addEventListener('pointercancel', () => { endDrag(); relayout(); });
+		}
+		root.addEventListener('pointerup', finishDrag);
+		const cancelDrag = () => { if (drag) { endDrag(); relayout(); } };
+		window.addEventListener('blur', cancelDrag);
+		root.addEventListener('pointercancel', cancelDrag);
 		root.addEventListener('lostpointercapture', endDrag);
 		root.addEventListener('wheel', event => {
 			autoFit = false;
