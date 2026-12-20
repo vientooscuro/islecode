@@ -102,7 +102,7 @@ Done when: model tests on real temporary repositories cover paging, filters, the
 
 Files: new built-in extension `port/extensions/idea-keymap`, a picker in `native/crates/app/src/workbench/keymap_picker.rs`.
 
-- The setting `rscode.keymap` is `vscode` (default) or `idea`, apart from the design. Preferences: Select Keymap and the Manage menu change it, at once and without a restart.
+- The setting `rscode.keymap` is `idea` (the default, by the owner) or `vscode`, apart from the design; a missing setting means `vscode`. Preferences: Select Keymap and the Manage menu change it, at once and without a restart.
 - The bindings come from IntelliJ Community's default keymaps (Apache 2.0, named in `NOTICE.txt`) for macOS and for Linux and Windows, mapped to VS Code's commands and the port's own tool windows, each under `config.rscode.keymap == 'idea'`.
 - Where a key means something else in VS Code, the IDEA meaning wins in the same context, chords included. The user's `keybindings.json` wins over both. Terminal, inputs, lists, suggest, find and debug contexts keep working.
 - Keyboard Shortcuts shows the effective bindings; actions with no counterpart are listed in the extension's README.
