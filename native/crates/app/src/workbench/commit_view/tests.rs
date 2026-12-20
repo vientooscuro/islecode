@@ -566,6 +566,29 @@ fn the_keys_of_the_tree(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn docked_commit_keeps_the_file_list_above_structure_with_git_open(cx: &mut TestAppContext) {
+    let mut fixture = fixture(&[("a.txt", Some("before\n"), Some("after\n")), ("b.txt", None, Some("new\n"))], cx);
+    fixture.cx.simulate_resize(size(px(1660.), px(970.)));
+    fixture.run("rscode.toolWindow.structure");
+    fixture.run("rscode.toolWindow.git");
+    fixture.run(OPEN);
+    fixture.run(DOCK);
+    fixture.cx.update(|window, _| window.refresh());
+    fixture.settle();
+    let mut bounds = |id: &'static str| fixture.cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+    let (tree, message, button, lower) = (bounds("commit-tree"), bounds("commit-message"), bounds(COMMIT), bounds("structure-title"));
+    assert!(tree.size.height >= px(3. * draw::ROW_HEIGHT), "{tree:?}");
+    assert!(message.size.height >= px(30.) && tree.bottom() <= message.top());
+    assert!(message.bottom() < button.top() && button.bottom() < lower.top());
+    fixture.message("keep this draft");
+    fixture.run("rscode.toolWindow.structure");
+    fixture.settle();
+    assert!(fixture.cx.debug_bounds("commit-tree").unwrap().size.height > tree.size.height);
+    assert!(fixture.cx.debug_bounds("commit-message").unwrap().size.height > message.size.height);
+    assert_eq!(fixture.workbench.read_with(fixture.cx, |workbench, _| workbench.commit.message.value.clone()), "keep this draft");
+}
+
+#[gpui::test]
 fn the_view_docks_and_remembers_it(cx: &mut TestAppContext) {
     let mut fixture = fixture(&[("a.txt", Some("1\n"), Some("2\n"))], cx);
     fixture.run(OPEN);
