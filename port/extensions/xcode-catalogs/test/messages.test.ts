@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { validateStringsMessage } from '../messages.js';
+import { validateAssetMessage, validateStringsMessage } from '../messages.js';
 
 const ok = (message: unknown) => validateStringsMessage(message);
 
@@ -50,5 +50,51 @@ test('rejects malformed fields', () => {
 	];
 	for (const message of bad) {
 		expect(ok(message), JSON.stringify(message)).toBeUndefined();
+	}
+});
+
+const asset = (message: unknown) => validateAssetMessage(message);
+
+test('accepts well formed asset messages', () => {
+	expect(asset({ type: 'addSlot', idiom: 'universal', scale: '2x', ap: ['dark'] })).toEqual({ type: 'addSlot', idiom: 'universal', scale: '2x', ap: ['dark'] });
+	expect(asset({ type: 'addSlot', idiom: 'iphone', size: '27.5x27.5', platform: 'ios', ap: [] })).toBeDefined();
+	expect(asset({ type: 'removeSlot', index: 0 })).toBeDefined();
+	expect(asset({ type: 'pickFile', index: 3 })).toBeDefined();
+	expect(asset({ type: 'dropFile', index: 1, name: 'a.png', data: new Uint8Array(4).buffer })).toBeDefined();
+	expect(asset({ type: 'dropFile', index: 1, name: 'a.png', data: new Uint8Array(4) })).toBeDefined();
+	expect(asset({ type: 'setProp', name: 'template-rendering-intent', value: 'original' })).toBeDefined();
+	expect(asset({ type: 'setProp', name: 'preserves-vector-representation', value: true })).toBeDefined();
+	expect(asset({ type: 'setColor', index: 0, space: 'srgb', comps: { red: 0, green: 0.5, blue: 1, alpha: 1 } })).toBeDefined();
+	expect(asset({ type: 'setColor', index: 0, space: 'gray-gamma-22', comps: { white: 0.5, alpha: 1 } })).toBeDefined();
+	expect(asset({ type: 'addColor', ap: ['dark'] })).toBeDefined();
+});
+
+test('rejects malformed asset messages and names outside the set folder', () => {
+	const bytes = new Uint8Array(4);
+	const bad: object[] = [
+		{ type: 'setValue', key: 'a', lang: 'en', path: [], value: 'x' },
+		{ type: 'removeSlot', index: -1 },
+		{ type: 'removeSlot', index: 1.5 },
+		{ type: 'removeSlot', index: '1' },
+		{ type: 'addSlot', idiom: 'toaster', ap: [] },
+		{ type: 'addSlot', idiom: 'iphone', size: '../../x', ap: [] },
+		{ type: 'addSlot', idiom: 'iphone', ap: ['dark', 'dark'] },
+		{ type: 'addSlot', idiom: 'iphone', ap: ['sepia'] },
+		{ type: 'dropFile', index: 0, name: '../evil.png', data: bytes },
+		{ type: 'dropFile', index: 0, name: '/etc/passwd', data: bytes },
+		{ type: 'dropFile', index: 0, name: 'a.png', data: 'text' },
+		{ type: 'dropFile', index: 0, name: 'a.png' },
+		{ type: 'setProp', name: 'template-rendering-intent', value: true },
+		{ type: 'setProp', name: 'preserves-vector-representation', value: 'true' },
+		{ type: 'setProp', name: 'author', value: 'x' },
+		{ type: 'setColor', index: 0, space: 'cmyk', comps: { red: 0, green: 0, blue: 0, alpha: 1 } },
+		{ type: 'setColor', index: 0, space: 'srgb', comps: { red: 2, green: 0, blue: 0, alpha: 1 } },
+		{ type: 'setColor', index: 0, space: 'srgb', comps: { red: 0, green: 0, blue: 0 } },
+		{ type: 'setColor', index: 0, space: 'srgb', comps: { white: 0, alpha: 1 } },
+		{ type: 'setColor', index: 0, space: 'srgb', comps: { red: 0, green: 0, blue: 0, alpha: 1, extra: 1 } },
+		{ type: 'setColor', index: 0, space: 'srgb', comps: { red: NaN, green: 0, blue: 0, alpha: 1 } },
+	];
+	for (const message of bad) {
+		expect(asset(message), JSON.stringify(message)).toBeUndefined();
 	}
 });

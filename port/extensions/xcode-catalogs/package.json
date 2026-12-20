@@ -13,7 +13,9 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onCustomEditor:rscode.xcstrings"
+		"onCustomEditor:rscode.xcstrings",
+		"onCustomEditor:rscode.xcassets",
+		"onCommand:rscode.xcodeCatalogs.newAsset"
 	],
 	"contributes": {
 		"customEditors": [
@@ -26,6 +28,22 @@
 					}
 				],
 				"priority": "default"
+			},
+			{
+				"viewType": "rscode.xcassets",
+				"displayName": "Asset Catalog",
+				"selector": [
+					{
+						"filenamePattern": "**/*.imageset/Contents.json"
+					},
+					{
+						"filenamePattern": "**/*.appiconset/Contents.json"
+					},
+					{
+						"filenamePattern": "**/*.colorset/Contents.json"
+					}
+				],
+				"priority": "default"
 			}
 		],
 		"commands": [
@@ -34,20 +52,36 @@
 				"title": "Reopen as Text",
 				"category": "Xcode Catalogs",
 				"icon": "$(file-code)"
+			},
+			{
+				"command": "rscode.xcodeCatalogs.newAsset",
+				"title": "New Asset...",
+				"category": "Xcode Catalogs"
 			}
 		],
 		"menus": {
 			"editor/title": [
 				{
 					"command": "rscode.xcodeCatalogs.reopenAsText",
-					"when": "activeCustomEditorId == rscode.xcstrings",
+					"when": "activeCustomEditorId == rscode.xcstrings || activeCustomEditorId == rscode.xcassets",
 					"group": "navigation"
 				}
 			],
 			"commandPalette": [
 				{
 					"command": "rscode.xcodeCatalogs.reopenAsText",
-					"when": "activeCustomEditorId == rscode.xcstrings"
+					"when": "activeCustomEditorId == rscode.xcstrings || activeCustomEditorId == rscode.xcassets"
+				},
+				{
+					"command": "rscode.xcodeCatalogs.newAsset",
+					"when": "false"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "rscode.xcodeCatalogs.newAsset",
+					"when": "explorerResourceIsFolder && resourcePath =~ /\\.xcassets(\\/|$)/",
+					"group": "2_workspace@10"
 				}
 			]
 		}
