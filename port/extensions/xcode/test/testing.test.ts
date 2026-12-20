@@ -26,7 +26,8 @@ beforeAll(() => {
 	script('xcodebuild', `case "$*" in
 *-showTestPlans*) cat ${fixtures}/xcodebuild-showtestplans.json;;
 *-list*) cat ${fixtures}/xcodebuild-list-project.json;;
-*-enumerate-tests*) prev=; for a in "$@"; do [ "$prev" = -test-enumeration-output-path ] && out=$a; prev=$a; done; cp ${fixtures}/enumerate-tests.json "$out";;
+*-enumerate-tests*) prev=; for a in "$@"; do [ "$prev" = -test-enumeration-output-path ] && out=$a; prev=$a; done; if [ -f "${dir}/unbuilt" ]; then cp ${fixtures}/enumerate-tests-unbuilt.json "$out"; else cp ${fixtures}/enumerate-tests.json "$out"; fi;;
+*build-for-testing*) rm -f "${dir}/unbuilt";;
 *) prev=; for a in "$@"; do [ "$prev" = -resultBundlePath ] && b=$a; prev=$a; done; mkdir -p "$b"; echo "Test Suite started"; exit 65;;
 esac`);
 	script('xcrun', `case "$*" in
@@ -55,6 +56,7 @@ function environment() {
 beforeEach(() => {
 	reset();
 	writeFileSync(log, '');
+	rmSync(join(dir, 'unbuilt'), { force: true });
 	state.config['sweetpad.build.scheme'] = 'Probe';
 	state.config['sweetpad.build.destination'] = { id: 'iossimulator-U', type: 'iOSSimulator' };
 	state.files.set('/w/Tests/G.swift', 'import XCTest\nfinal class GreeterTests: XCTestCase {\n    func testFailing() {}\n}\n');
@@ -156,4 +158,185 @@ test('the setting turns the controller off', () => {
 	const env = environment();
 	require('../testing').register(env);
 	expect(state.controllers.length).toBe(0);
+});
+
+test('the test navigator refreshes a changed selection without building or reusing the old tree', async () => {
+	const env = { ...environment(), destinationChanged: new (vscode as any).EventEmitter() };
+	const subscriptions = require('../testing').register(env);
+	try {
+		const controller = state.controllers[0];
+		await controller.resolveHandler();
+		const old = controller.items.get('ProbeTests');
+		expect(state.contextKeys.get('rscode.xcode.testProject')).toBe('Probe');
+		state.config['sweetpad.build.scheme'] = 'ProbePlan';
+		state.config['sweetpad.build.destination'] = { id: 'iossimulator-V', type: 'iOSSimulator' };
+		state.config['rscode.xcode.testPlan'] = 'Changed';
+		const refreshed = env.destinationChanged.fire();
+		expect(controller.items.size).toBe(0);
+		await refreshed;
+		await env.destinationChanged.fire();
+		const enumerations = calls().split('\n').filter(line => line.includes('-enumerate-tests'));
+		expect(enumerations).toHaveLength(2);
+		expect(enumerations[1]).toContain('-scheme ProbePlan');
+		expect(enumerations[1]).toContain('-destination id=V');
+		expect(enumerations[1]).toContain('-testPlan Changed');
+		expect(calls()).not.toContain('build-for-testing');
+		expect(controller.items.get('ProbeTests')).not.toBe(old);
+		await controller.profiles.Run.handler(new vscode.TestRunRequest([old]), token);
+		expect(calls()).not.toContain('-resultBundlePath');
+	} finally {
+		for (const subscription of subscriptions) subscription.dispose();
+	}
+});
+
+test('the test navigator builds only on manual refresh and passes the selected plan', async () => {
+	state.config['rscode.xcode.testPlan'] = 'Fast';
+	writeFileSync(join(dir, 'unbuilt'), '');
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	expect(calls()).not.toContain('build-for-testing');
+	await controller.refreshHandler(token);
+	const build = calls().split('\n').find(line => line.endsWith('build-for-testing'));
+	expect(build).toContain('-testPlan Fast');
+	expect(controller.items.get('ProbeTests').children.size).toBe(2);
+});
+
+test('the test navigator runs only included branches and never widens an empty selection', async () => {
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	const target = controller.items.get('ProbeTests');
+	const suite = target.children.get('ProbeTests/GreeterTests');
+	const exclude = [suite.children.get('ProbeTests/GreeterTests/testFailing()'), target.children.get('ProbeTests/SwiftTestingSuite')];
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([target, suite], exclude), token);
+	const started = controller.events.filter((e: any) => e[0] === 'started').map((e: any) => e[1]);
+	expect(started).toEqual(['ProbeTests/GreeterTests/testEmptyName()', 'ProbeTests/GreeterTests/testGreeting()']);
+	await controller.profiles.Run.handler(new vscode.TestRunRequest(undefined, [target]), token);
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([suite], [target]), token);
+	const launched = calls().split('\n').filter(line => line.includes('-resultBundlePath'));
+	expect(launched).toHaveLength(1);
+	expect(launched[0].match(/-only-testing:\S+/g)).toEqual(started.map((id: string) => '-only-testing:' + id));
+});
+
+test('the test navigator reruns a parameterized function once and replaces old argument results', async () => {
+	require('../testing').register(environment());
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	const id = 'ProbeTests/SwiftTestingSuite/greetsParameterized(name:)';
+	const item = controller.items.get('ProbeTests').children.get('ProbeTests/SwiftTestingSuite').children.get(id);
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([item]), token);
+	const argument = item.children.get(id + '#"a"');
+	expect(argument).toBeDefined();
+	controller.events.length = 0;
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([item, argument]), token);
+	expect(controller.events.filter((e: any) => e[0] === 'started').map((e: any) => e[1])).toEqual([id]);
+	expect(item.children.size).toBe(2);
+	expect(item.children.get(id + '#"a"')).not.toBe(argument);
+	await controller.profiles.Run.handler(new vscode.TestRunRequest([item.children.get(id + '#"a"')]), token);
+	const launched = calls().split('\n').filter(line => line.includes('-resultBundlePath'));
+	expect(launched.map(line => line.match(/-only-testing:\S+/g))).toEqual(Array(3).fill(['-only-testing:' + id]));
+});
+
+test('the test navigator cancels through TestRun.token and rejects a selection changed before launch', async () => {
+	const env = environment();
+	require('../testing').register(env);
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	const create = controller.createTestRun;
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	let cancel: (() => void) | undefined;
+	const runToken = { onCancellationRequested: (fn: () => void) => { cancel = fn; return { dispose() { cancel = undefined; } }; } };
+	controller.createTestRun = () => ({ ...create(), token: runToken });
+	try {
+		ui.resolveSelection = async (...args: any[]) => {
+			const selected = await resolve(...args);
+			cancel?.();
+			return selected;
+		};
+		await controller.profiles.Run.handler(new vscode.TestRunRequest(), token);
+		expect(cancel).toBeUndefined();
+		expect(calls()).not.toContain('-resultBundlePath');
+		ui.resolveSelection = async (...args: any[]) => {
+			const selected = await resolve(...args);
+			env.container = { kind: 'project', path: '/w/Other.xcodeproj' };
+			return selected;
+		};
+		await controller.profiles.Run.handler(new vscode.TestRunRequest(), token);
+		expect(calls()).not.toContain('-resultBundlePath');
+		expect(controller.events.filter((e: any) => e[0] === 'end')).toHaveLength(2);
+		expect(env.running.size).toBe(0);
+	} finally {
+		ui.resolveSelection = resolve;
+	}
+});
+
+test('the test navigator drops an obsolete manual build across a round trip of destinations', async () => {
+	const env = { ...environment(), destinationChanged: new (vscode as any).EventEmitter() };
+	const subscriptions = require('../testing').register(env);
+	const ui = require('../ui');
+	const resolve = ui.resolveSelection;
+	const paused = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	ui.resolveSelection = async (...args: any[]) => {
+		const selection = await resolve(...args);
+		paused.resolve();
+		await resume.promise;
+		return selection;
+	};
+	try {
+		const controller = state.controllers[0];
+		writeFileSync(join(dir, 'unbuilt'), '');
+		const refresh = controller.refreshHandler(token);
+		await paused.promise;
+		const destination = state.config['sweetpad.build.destination'];
+		state.config['sweetpad.build.destination'] = { id: 'iossimulator-W', type: 'iOSSimulator' };
+		const switched = env.destinationChanged.fire();
+		state.config['sweetpad.build.destination'] = destination;
+		const restored = env.destinationChanged.fire();
+		resume.resolve();
+		await Promise.all([refresh, switched, restored]);
+		expect(calls().split('\n').filter(line => line.includes('-enumerate-tests'))).toHaveLength(1);
+		expect(calls()).not.toContain('build-for-testing');
+	} finally {
+		ui.resolveSelection = resolve;
+		for (const subscription of subscriptions) subscription.dispose();
+	}
+});
+
+test('the test navigator prevents a cancelled plan picker from launching the default plan', async () => {
+	const env = environment();
+	require('../testing').register(env);
+	const controller = state.controllers[0];
+	await controller.resolveHandler();
+	const ui = require('../ui');
+	const runner = ui.runner;
+	state.pick = () => undefined;
+	ui.runner = (...args: any[]) => {
+		const tools = runner(...args);
+		const capture = tools.capture;
+		tools.capture = (bin: string, args: string[], options: any) => args.includes('-showTestPlans')
+			? { code: 0, stdout: JSON.stringify({ testPlans: [{ name: 'Fast' }, { name: 'All' }] }) }
+			: capture(bin, args, options);
+		return tools;
+	};
+	try {
+		await controller.profiles.Run.handler(new vscode.TestRunRequest(), token);
+		expect(calls()).not.toContain('-resultBundlePath');
+		expect(controller.events.at(-1)).toEqual(['end']);
+	} finally {
+		ui.runner = runner;
+	}
+});
+
+test('the test navigator reports an unfiltered first run before discovery has produced a tree', async () => {
+	const env = environment();
+	require('../testing').register(env);
+	const controller = state.controllers[0];
+	await env.tests.runAll();
+	const suite = controller.items.get('ProbeTests')?.children.get('ProbeTests/GreeterTests');
+	expect(suite?.children.size).toBe(3);
+	expect(controller.events.filter((event: any) => event[0] === 'failed').map((event: any) => event[1])).toEqual(['ProbeTests/GreeterTests/testFailing()']);
+	expect(calls()).not.toContain('build-for-testing');
 });
