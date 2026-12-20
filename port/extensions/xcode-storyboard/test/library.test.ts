@@ -102,7 +102,7 @@ test('menus, commands, bar items and gestures go to the collections Interface Bu
 	expect(GESTURE_KINDS.every(tag => KINDS.includes(tag))).toBe(true);
 });
 
-test('new scenes have noncolliding locations, distinct storyboard IDs and connected navigation or tab roots', () => {
+test('new scenes have noncolliding locations, distinct storyboard IDs and connected navigation, tab or split roots', () => {
 	let text = story;
 	const initial = openDocument(text).initialViewController;
 	const locations = new Set(openDocument(text).scenes.map(scene => JSON.stringify(scene.canvas && [scene.canvas.x, scene.canvas.y])));
@@ -119,7 +119,9 @@ test('new scenes have noncolliding locations, distinct storyboard IDs and connec
 		expect(identifier).toBeTruthy();
 		expect(identifiers.has(identifier)).toBe(false);
 		identifiers.add(identifier);
-		const count = kind === 'navigationController' ? 1 : kind === 'tabBarController' ? 2 : 0;
+		const relationships = kind === 'navigationController' ? ['rootViewController'] : kind === 'tabBarController' ? ['viewControllers', 'viewControllers'] :
+			kind === 'splitViewController' ? ['masterViewController', 'detailViewController'] : [];
+		const count = relationships.length;
 		expect(doc.scenes.length).toBe(before.scenes.length + count + 1);
 		for (const scene of doc.scenes.slice(before.scenes.length)) {
 			const position = JSON.stringify([scene.canvas.x, scene.canvas.y]);
@@ -129,10 +131,8 @@ test('new scenes have noncolliding locations, distinct storyboard IDs and connec
 		}
 		const links = segues(doc).filter(link => link.from.id === id);
 		expect(links).toHaveLength(count);
-		for (const link of links) {
-			expect(link.to.tag).toBe('viewController');
-			expect(link.connection.relationship).toBe(count === 1 ? 'rootViewController' : 'viewControllers');
-		}
+		expect(links.map(link => link.connection.relationship)).toEqual(relationships);
+		for (const link of links) expect(link.to.tag).toBe('viewController');
 		if (kind === 'tableViewController' || kind === 'collectionViewController') {
 			const root = added.children.find(kid => attr(kid.el, 'key') === 'view');
 			expect(root.connections.map(link => link.property).sort()).toEqual(['dataSource', 'delegate']);

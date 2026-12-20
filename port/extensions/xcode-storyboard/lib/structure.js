@@ -10,6 +10,7 @@ const { tableModes, changeTableMode, prototypeHost, staticHost, canReorderTableI
 const { CELL_REFS, slotOf } = require('./cell-fields');
 const { buttonGroup } = require('./button-groups');
 const { memberships, structuralMask } = require('./variations');
+const { ITEM_CONTROLLERS } = require('./schema');
 const { need, finite } = require('./edit');
 
 const { attr, child } = xml;
@@ -84,7 +85,6 @@ function kindsFor(doc, id) {
 	const selected = doc.objects.get(id);
 	if (!selected || !doc.supported || doc.duplicates?.includes(id)) return [];
 	const entry = rootOf(selected);
-	if (!entry) return [];
 	const result = [];
 	if (contentOf(entry)) {
 		for (const kind of VIEW_KINDS) {
@@ -94,11 +94,11 @@ function kindsFor(doc, id) {
 		}
 	}
 	if (doc.launchScreen) return result;
-	if (doc.kind === 'storyboard' && selected.scene?.controller === selected &&
-		['viewController', 'tableViewController', 'collectionViewController'].includes(selected.tag) &&
+	if (doc.kind === 'storyboard' && selected.scene?.controller === selected && ITEM_CONTROLLERS.includes(selected.tag) &&
 		!child(selected.el, 'navigationItem') && !named(selected.el, 'navigationItem') && attr(selected.el, 'navigationItem') === undefined) {
 		result.push('navigationItem');
 	}
+	if (!entry) return result;
 	if (entry.kind === 'view' && objectList(doc, entry)) result.push(...GESTURE_KINDS);
 	if (entry.tag === 'tableView' || entry.tag === 'collectionView') {
 		if (prototypeHost(doc, entry)) {

@@ -230,6 +230,32 @@ test.skipIf(!hasIbtool)('ibtool reopens WebKit playback and data detector masks 
 	});
 }, 30000);
 
+test.skipIf(!hasIbtool)('ibtool reopens the new special scenes with their metrics, bar items and column widths', async () => {
+	let text = newStoryboard();
+	const ids = new Map<string, string>();
+	const changes: Record<string, Record<string, unknown>> = {};
+	for (const tag of ['pageViewController', 'avPlayerViewController', 'glkViewController', 'splitViewController']) {
+		const scene = addScene(openDocument(text), tag);
+		text = applyEdits(text, scene.edits);
+		const nav = addObject(openDocument(text), scene.id, 'navigationItem');
+		text = applyEdits(text, nav.edits);
+		ids.set(tag, scene.id);
+		changes[scene.id] = {
+			simulatedSizeMode: 'freeform', freeformSizeWidth: 420, freeformSizeHeight: 640,
+			simulatedStatusBar: 'lightContent', simulatedTopBar: 'navigationBar', simulatedBottomBar: 'tabBar', toolbarButtonCount: 1,
+		};
+		changes[nav.id] = { title: 'Overview' };
+	}
+	Object.assign(changes[ids.get('pageViewController')!], { transitionStyle: 'scroll', navigationOrientation: 'vertical', spineLocation: 'none' });
+	Object.assign(changes[ids.get('glkViewController')!], { preferredFramesPerSecond: 24, pauseOnWillResignActive: false, resumeOnDidBecomeActive: false });
+	Object.assign(changes[ids.get('avPlayerViewController')!], { showsPlaybackControls: false, videoGravity: 'resize' });
+	Object.assign(changes[ids.get('splitViewController')!], {
+		primaryBackgroundStyle: 'sidebar', minimumPrimaryColumnWidth: 150, maximumPrimaryColumnWidth: 450, preferredPrimaryColumnWidthFraction: 0.4,
+		minimumSupplementaryColumnWidth: 100, maximumSupplementaryColumnWidth: 390, preferredSupplementaryColumnWidthFraction: 0.5,
+	});
+	await roundTrip('storyboard', text, changes);
+}, 30000);
+
 test.skipIf(!hasIbtool)('ibtool retains library menus, weighted fonts, button backgrounds and prototype sizes', async () => {
 	let text = readFileSync(join(import.meta.dir, 'fixtures/Main.storyboard'), 'utf8');
 	const add = (kind: string, owner = 'Hvw-01-abc') => {

@@ -78,7 +78,10 @@ test.skipIf(!hasIbtool)('ibtool compiles and reopens all library kinds, nested i
 	expect(doc.objects.get(staticRow).parent.id).toBe(section);
 	expect(doc.objects.get(rowLabel).parent.parent.id).toBe(staticRow);
 	expect(doc.objects.get(command)?.parent.tag).toBe('menu');
-	expect(segues(doc).filter(link => link.connection.kind === 'relationship')).toHaveLength(3);
+	expect(segues(doc).filter(link => link.connection.kind === 'relationship')).toHaveLength(5);
+	const split = scenes.get('splitViewController');
+	expect(segues(doc).filter(link => link.from.id === split).map(link => link.connection.relationship).sort()).toEqual(['detailViewController', 'masterViewController']);
+	expect(doc.objects.get(scenes.get('glkViewController')!).children.find(kid => attr(kid.el, 'key') === 'view')?.tag).toBe('glkView');
 	expect(segues(doc).filter(link => link.connection.segueKind === 'embed')).toHaveLength(1);
 	const gestures = [...doc.connections.values()].filter(link => link.property === 'gestureRecognizers');
 	expect(gestures).toHaveLength(GESTURE_KINDS.length);

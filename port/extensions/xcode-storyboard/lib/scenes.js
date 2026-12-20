@@ -1,6 +1,6 @@
 'use strict';
-// A scene and all of its owned scenes are inserted in one edit. A relationship segue is part of a navigation
-// or tab controller's template; it never retargets an existing scene.
+// A scene and all of its owned scenes are inserted in one edit. A container's relationship
+// segues never retarget an existing scene.
 const xml = require('./xml');
 const { newId, ibNumber, rectAttrs } = require('./format');
 const { screenOf } = require('./devices');
@@ -8,7 +8,15 @@ const { listParts } = require('./library');
 const { labelOf } = require('./schema');
 
 const { attr, child, elements } = xml;
-const SCENE_KINDS = Object.freeze(['viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController']);
+const SCENE_KINDS = Object.freeze([
+	'viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController',
+	'splitViewController', 'pageViewController', 'avPlayerViewController', 'glkViewController',
+]);
+const DEFAULTS = {
+	pageViewController: [['transitionStyle', 'scroll'], ['navigationOrientation', 'horizontal'], ['spineLocation', 'none']],
+	avPlayerViewController: [['videoGravity', 'resizeAspect']],
+	glkViewController: [['preferredFramesPerSecond', '60']],
+};
 
 function idFactory(doc) {
 	const used = new Set(doc.ids);
@@ -45,8 +53,8 @@ const frame = (width, height, y = 0) => ({ name: 'rect', attrs: [['key', 'frame'
 const mask = () => ({ name: 'autoresizingMask', attrs: [['key', 'autoresizingMask'], ['widthSizable', 'YES'], ['heightSizable', 'YES']] });
 
 function rootView(doc, kind, controller, nextId, size) {
-	const list = kind !== 'viewController';
-	const name = list ? kind.replace('Controller', '') : 'view';
+	const list = kind === 'tableViewController' || kind === 'collectionViewController';
+	const name = kind === 'viewController' ? 'view' : kind.replace('Controller', '');
 	const parts = list ? listParts(name, nextId, size.width, true) : { attrs: [['contentMode', 'scaleToFill']], kids: [] };
 	const attrs = [['key', 'view'], ...parts.attrs, ['id', nextId()]];
 	const kids = [frame(size.width, size.height), mask()];
@@ -64,8 +72,8 @@ function rootView(doc, kind, controller, nextId, size) {
 	return { name, attrs, kids };
 }
 
-function scene(nextId, kind, controller, position, kids, identifier) {
-	const attrs = [['storyboardIdentifier', identifier], ['id', controller], ['sceneMemberID', 'viewController']];
+function scene(nextId, kind, controller, position, kids, identifier, title) {
+	const attrs = [['storyboardIdentifier', identifier], ['title', title], ...(DEFAULTS[kind] ?? []), ['id', controller], ['sceneMemberID', 'viewController']];
 	return {
 		name: 'scene', attrs: [['sceneID', nextId()]], kids: [
 			{ name: 'objects', kids: [
@@ -106,25 +114,27 @@ function addScene(doc, kind, nextId = idFactory(doc), embeddedSize) {
 	const identifier = embeddedSize ? undefined : storyboardIdentifier(doc, kind);
 	const children = [];
 	const kids = [];
-	if (kind === 'navigationController' || kind === 'tabBarController') {
+	if (kind === 'navigationController' || kind === 'tabBarController' || kind === 'splitViewController') {
 		const tabs = kind === 'tabBarController';
+		const split = kind === 'splitViewController';
 		const bar = tabs ? 'tabBar' : 'navigationBar';
-		kids.push({ name: bar, attrs: [['key', bar], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [
+		if (!split) kids.push({ name: bar, attrs: [['key', bar], ['contentMode', 'scaleToFill'], ['id', nextId()]], kids: [
 			frame(size.width, tabs ? 49 : 44, tabs ? size.height - 49 : 0), { name: 'autoresizingMask', attrs: [['key', 'autoresizingMask']] },
 		] });
 		const links = [];
-		for (const title of tabs ? ['First', 'Second'] : ['Root']) {
+		const destinations = tabs ? [['First', 'viewControllers'], ['Second', 'viewControllers']] :
+			split ? [['Primary', 'masterViewController'], ['Detail', 'detailViewController']] : [['Root', 'rootViewController']];
+		for (const [title, relationship] of destinations) {
 			const destination = nextId();
-			const position = { x: at.x + gap, y: at.y + (tabs ? (links.length ? 1 : -1) * (size.height / 2 + 90) : 0) };
+			const position = { x: at.x + gap, y: at.y + (destinations.length > 1 ? (links.length ? 1 : -1) * (size.height / 2 + 90) : 0) };
 			const item = tabs ? 'tabBarItem' : 'navigationItem';
-			children.push(scene(nextId, 'viewController', destination, position, [
-				rootView(doc, 'viewController', destination, nextId, size),
-				{ name: item, attrs: [['key', item], ['title', title], ['id', nextId()]] },
-			]));
-			links.push({ name: 'segue', attrs: [['destination', destination], ['kind', 'relationship'], ['relationship', tabs ? 'viewControllers' : 'rootViewController'], ['id', nextId()]] });
+			const content = [rootView(doc, 'viewController', destination, nextId, size)];
+			if (!split) content.push({ name: item, attrs: [['key', item], ['title', title], ['id', nextId()]] });
+			children.push(scene(nextId, 'viewController', destination, position, content, undefined, split ? title : undefined));
+			links.push({ name: 'segue', attrs: [['destination', destination], ['kind', 'relationship'], ['relationship', relationship], ['id', nextId()]] });
 		}
 		kids.push({ name: 'connections', kids: links });
-	} else {
+	} else if (!['pageViewController', 'avPlayerViewController'].includes(kind)) {
 		kids.push(rootView(doc, kind, id, nextId, size));
 	}
 	const edits = insertScenes(doc, [scene(nextId, kind, id, at, kids, identifier), ...children]);

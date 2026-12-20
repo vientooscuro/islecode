@@ -2,7 +2,7 @@
 // A missing metrics element inherits the container's bars. An explicit <nil> hides that bar.
 const xml = require('./xml');
 const { attr, elements } = xml;
-const CONTROLLERS = ['viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController'];
+const { SIMULATED_CONTROLLERS } = require('./schema');
 const METRICS = {
 	status: {
 		label: 'Status Bar', key: 'simulatedStatusBarMetrics',
@@ -39,7 +39,7 @@ function simulatedBars(el) {
 }
 
 function simulatedBarSection(entry) {
-	if (entry.scene?.controller !== entry || !CONTROLLERS.includes(entry.tag)) return;
+	if (entry.scene?.controller !== entry || !SIMULATED_CONTROLLERS.includes(entry.tag)) return;
 	const fields = [];
 	for (const [name, { label, tags }] of Object.entries(METRICS)) {
 		const bar = metric(entry.el, name);

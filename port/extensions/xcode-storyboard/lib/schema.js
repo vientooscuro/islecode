@@ -640,11 +640,13 @@ const CLASSES = {
 	] },
 	splitViewController: { label: 'Split View Controller', uikit: 'UISplitViewController', identity: IDENTITY_CONTROLLER, sections: [
 		{ section: 'Split View Controller', fields: [
-			choice('displayModeButtonVisibility', 'Display Mode Button', E('automatic', 'always', 'never')),
 			choice('primaryBackgroundStyle', 'Primary Background', E('none', 'sidebar')),
 			num('preferredPrimaryColumnWidthFraction', 'Primary Width Fraction', { min: 0, max: 1, step: 0.05 }),
 			num('minimumPrimaryColumnWidth', 'Minimum Primary Width', { min: 0 }),
 			num('maximumPrimaryColumnWidth', 'Maximum Primary Width', { min: 0 }),
+			num('preferredSupplementaryColumnWidthFraction', 'Supplementary Width Fraction', { min: 0, max: 1, step: 0.05 }),
+			num('minimumSupplementaryColumnWidth', 'Minimum Supplementary Width', { min: 0 }),
+			num('maximumSupplementaryColumnWidth', 'Maximum Supplementary Width', { min: 0 }),
 			choice('primaryEdge', 'Primary Edge', E('leading', 'trailing')),
 			bool('presentsWithGesture', 'Present With Gesture', { def: true }),
 		] },
@@ -652,6 +654,7 @@ const CLASSES = {
 	collectionViewController: controller('Collection View Controller', 'UICollectionViewController', [
 		bool('clearsSelectionOnViewWillAppear', 'Clear Selection on Appearance', { def: true }),
 	]),
+	hostingController: controller('Hosting Controller', 'UIHostingController'),
 	pageViewController: controller('Page View Controller', 'UIPageViewController', [
 		choice('transitionStyle', 'Transition Style', E('pageCurl', 'scroll'), { def: 'pageCurl' }),
 		choice('navigationOrientation', 'Orientation', E('horizontal', 'vertical')),
@@ -740,7 +743,12 @@ for (const [tag, cls] of Object.entries(CLASSES)) {
 		cls.sections.push(...CLASSES.viewController.sections);
 	}
 }
-for (const tag of ['viewController', 'tableViewController', 'collectionViewController', 'navigationController', 'tabBarController']) {
+const ITEM_CONTROLLERS = Object.freeze([
+	'viewController', 'tableViewController', 'collectionViewController', 'splitViewController',
+	'pageViewController', 'avPlayerViewController', 'glkViewController', 'hostingController',
+]);
+const SIMULATED_CONTROLLERS = Object.freeze([...ITEM_CONTROLLERS, 'navigationController', 'tabBarController']);
+for (const tag of SIMULATED_CONTROLLERS) {
 	CLASSES[tag].sections.push({ section: 'Simulated Size', fields: [
 		f('simulatedSizeMode', 'Size', 'enum', { simulatedMode: true, values: E('inferred', 'freeform') }),
 		...size('freeformSize', 'Freeform', 1),
@@ -806,4 +814,4 @@ function varyingFields(tag) {
 	return VARYING_BY_CLASS.get(cls);
 }
 
-module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, CELL_STYLES, varyingFields };
+module.exports = { SIZE_FIELDS, CLASSES, classOf, uikitName, labelOf, CONTENT_MODES, CELL_STYLES, varyingFields, ITEM_CONTROLLERS, SIMULATED_CONTROLLERS };

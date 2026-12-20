@@ -660,6 +660,10 @@ function rangeEdits(doc, entry, field, value) {
 	if (key === 'minimumZoomScale' || key === 'maximumZoomScale') {
 		if (read('minimumZoomScale', 1) > read('maximumZoomScale', 1)) throw new Error('Minimum zoom cannot exceed maximum zoom.');
 	}
+	if (entry.tag === 'splitViewController' && /^(minimum|maximum)(Primary|Supplementary)ColumnWidth$/.test(key)) {
+		const width = key.slice(7);
+		if (read('minimum' + width, 0) > read('maximum' + width, Infinity)) throw new Error('Minimum column width cannot exceed maximum width.');
+	}
 	if ((key === 'minimumNumberOfTouches' || key === 'maximumNumberOfTouches') && read('minimumNumberOfTouches', 1) > read('maximumNumberOfTouches', Infinity)) {
 		throw new Error('Minimum touches cannot exceed maximum touches.');
 	}

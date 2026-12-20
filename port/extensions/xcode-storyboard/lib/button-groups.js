@@ -3,6 +3,7 @@
 const xml = require('./xml');
 const { idFactory, insertSpec } = require('./scenes');
 const { titleItem } = require('./library');
+const { ITEM_CONTROLLERS } = require('./schema');
 const { attr, elements } = xml;
 
 const GROUPS = {
@@ -10,13 +11,12 @@ const GROUPS = {
 	rightBarButtonItems: { single: 'rightBarButtonItem', id: 'rightBarButtonCount', label: 'Right Buttons' },
 	toolbarItems: { id: 'toolbarButtonCount', label: 'Toolbar Buttons' },
 };
-const CONTROLLERS = ['viewController', 'tableViewController', 'collectionViewController'];
 const reference = el => el.attrs.some(a => ['ref', 'reference', 'source', 'destination', 'target'].includes(a.n));
 
 function buttonGroup(doc, owner, name) {
 	if (!Object.hasOwn(GROUPS, name) || doc.launchScreen || !owner || doc.duplicates?.includes(owner.id)) return;
 	const { single, id, label } = GROUPS[name];
-	if (single ? owner.tag !== 'navigationItem' : doc.kind !== 'storyboard' || owner.scene?.controller !== owner || !CONTROLLERS.includes(owner.tag)) return;
+	if (single ? owner.tag !== 'navigationItem' : doc.kind !== 'storyboard' || owner.scene?.controller !== owner || !ITEM_CONTROLLERS.includes(owner.tag)) return;
 	if (attr(owner.el, name) !== undefined || (single && attr(owner.el, single) !== undefined)) return;
 	const matches = elements(owner.el).filter(node => node.name === name || attr(node, 'key') === name || (single && attr(node, 'key') === single));
 	if (matches.length > 1) return;

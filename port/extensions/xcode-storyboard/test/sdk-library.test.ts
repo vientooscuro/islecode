@@ -2,9 +2,9 @@ import { expect, test } from 'bun:test';
 import { inspect } from '../lib/inspect.js';
 import { frameOf, openDocument } from '../lib/model.js';
 import { setField } from '../lib/props.js';
-import { addObject, kindsFor } from '../lib/structure.js';
+import { addObject, addScene, kindsFor, SCENE_KINDS } from '../lib/structure.js';
 import { newStoryboard } from '../lib/templates.js';
-import { applyEdits } from '../lib/xml.js';
+import { applyEdits, attr } from '../lib/xml.js';
 
 const add = (tag: string) => {
 	const initial = openDocument(newStoryboard());
@@ -153,4 +153,50 @@ test('WebKit masks preserve other configuration children and reject ambiguous or
 	expect(() => edit(xml(configuration(media.replace('audio=', 'ref="other" audio='))), name, 'video')).toThrow();
 	expect(() => edit(xml(configuration(media.replace('audio=', 'future="keep" audio='))), name, '')).toThrow();
 	expect(() => edit(xml(configuration('<reference key="dataDetectorTypes" ref="other"/>')), 'detectLink', true)).toThrow();
+});
+
+test('specialized scenes use their own content and support a navigation item without a root UIView', () => {
+	let text = newStoryboard();
+	for (const tag of ['pageViewController', 'avPlayerViewController', 'glkViewController', 'splitViewController']) {
+		expect(SCENE_KINDS).toContain(tag);
+		const scene = addScene(openDocument(text), tag);
+		text = applyEdits(text, scene.edits);
+		const doc = openDocument(text);
+		const controller = doc.objects.get(scene.id);
+		const root = controller.children.find(kid => attr(kid.el, 'key') === 'view');
+		if (tag === 'glkViewController') expect(root.tag).toBe('glkView');
+		else expect(root).toBeUndefined();
+		const data = inspect(doc, scene.id)!;
+		const names = data.sections.flatMap(section => section.fields.map(field => field.id));
+		expect(names).toContain('simulatedSizeMode');
+		expect(names).toContain('simulatedStatusBar');
+		expect(names).toContain('toolbarButtonCount');
+		expect(kindsFor(doc, scene.id)).toContain('navigationItem');
+		expect(kindsFor(doc, scene.id)).not.toContain('label');
+		const item = addObject(doc, scene.id, 'navigationItem');
+		text = applyEdits(text, item.edits);
+		expect(openDocument(text).objects.get(item.id).parent.id).toBe(scene.id);
+		expect(kindsFor(openDocument(text), scene.id)).not.toContain('navigationItem');
+	}
+	expect(SCENE_KINDS).not.toContain('hostingController');
+});
+
+test('split widths stay ordered and the inspector rejects attributes ignored by Interface Builder', () => {
+	const source = newStoryboard();
+	const scene = addScene(openDocument(source), 'splitViewController');
+	let text = applyEdits(source, scene.edits);
+	const edit = (key: string, value: number | string) => {
+		const doc = openDocument(text);
+		text = applyEdits(text, setField(doc, doc.objects.get(scene.id), key, value));
+	};
+	for (const side of ['Primary', 'Supplementary']) {
+		edit('minimum' + side + 'ColumnWidth', 100);
+		expect(() => edit('maximum' + side + 'ColumnWidth', 90)).toThrow(/width/i);
+		edit('maximum' + side + 'ColumnWidth', 340);
+		expect(() => edit('minimum' + side + 'ColumnWidth', 390)).toThrow(/width/i);
+		expect(() => edit('preferred' + side + 'ColumnWidthFraction', 1.5)).toThrow();
+	}
+	expect(() => edit('displayModeButtonVisibility', 'always')).toThrow();
+	const hosting = openDocument(source.replace('<viewController ', '<hostingController ').replace('</viewController>', '</hostingController>'));
+	expect(inspect(hosting, hosting.initialViewController!)?.cls).toBe('UIHostingController');
 });
