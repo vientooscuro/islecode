@@ -56,6 +56,52 @@ test('presentation and transition defaults match omitted Interface Builder attri
 	expect(edit(story, 'largeTitleDisplayMode', 'automatic')).toBe(story);
 	expect(edit(story, 'modalPresentationStyle', 'custom', id)).toContain('modalPresentationStyle="custom"');
 	expect(() => edit(story, 'modalPresentationStyle', 'none', id)).toThrow();
+	expect(edit(story, 'style', 'navigator')).toBe(story);
+	expect(edit(story, 'style', 'browser')).toContain('style="browser"');
+	expect(() => edit(story, 'style', 'compact')).toThrow();
+});
+
+test('navigation titles keep per-appearance fonts, shadow offsets and colors separate', () => {
+	const id = 'Nbr-01-xyz';
+	const font = { kind: 'system', size: 19, weight: 'semibold' };
+	const tint = { kind: 'system', name: 'systemPurpleColor' };
+	const change = (text: string, key: string, value: unknown) => edit(text, key, value, id);
+	const current = (text: string, key: string) => inspect(openDocument(text), id)!.sections.flatMap(s => s.fields).find(f => f.id === key)?.value;
+	let text = change(story, 'compactScrollEdgeAppearanceLargeTitleShadowY', 3);
+	text = change(text, 'compactScrollEdgeAppearanceLargeTitleFont', font);
+	text = change(text, 'compactScrollEdgeAppearanceLargeTitleShadowX', -2);
+	text = change(text, 'compactScrollEdgeAppearanceLargeTitleShadowColor', tint);
+	text = change(text, 'compactScrollEdgeAppearanceTitleColor', tint);
+	text = change(text, 'titleFont', font);
+	text = change(text, 'titleFontWeight', 'bold');
+	expect(text.match(/<navigationBarAppearance key="compactScrollEdgeAppearance"/g)).toHaveLength(1);
+	expect(text.match(/<textAttributes key="largeTitleTextAttributes"/g)).toHaveLength(1);
+	expect(text).toContain('<offsetWrapper key="textShadowOffset" horizontal="-2" vertical="3"/>');
+	expect(current(text, 'compactScrollEdgeAppearanceLargeTitleFont')).toEqual(font);
+	expect(current(text, 'titleFont')).toEqual({ kind: 'boldSystem', size: 19 });
+	expect(current(text, 'largeTitleShadowY')).toBe(0);
+	expect(current(text, 'compactScrollEdgeAppearanceLargeTitleShadowColor')).toEqual(tint);
+	expect(current(text, 'compactScrollEdgeAppearanceTitleColor')).toEqual(tint);
+	expect(change(text, 'compactScrollEdgeAppearanceLargeTitleFont', font)).toBe(text);
+	const unknown = text.replace('<textAttributes key="titleTextAttributes"', '<textAttributes ref="other" key="titleTextAttributes"');
+	expect(() => change(unknown, 'compactScrollEdgeAppearanceTitleColor', tint)).toThrow();
+});
+
+test('back indicator edits never leave a transition mask unpaired or discard an unknown image reference', () => {
+	const id = 'Nbr-01-xyz';
+	const change = (text: string, key: string, value: string) => edit(text, key, value, id);
+	let text = change(story, 'backIndicatorImage', 'Back');
+	expect(text).toContain('backIndicatorImage="Back"');
+	expect(text).toContain('backIndicatorTransitionMaskImage="Back"');
+	text = change(text, 'backIndicatorTransitionMaskImage', 'Mask');
+	expect(text).toContain('backIndicatorTransitionMaskImage="Mask"');
+	expect(() => change(text, 'backIndicatorTransitionMaskImage', '')).toThrow();
+	expect(change(text, 'backIndicatorImage', '')).toBe(story);
+	text = change(story, 'backIndicatorImageSystemName', 'chevron.left');
+	expect(text).toContain('<imageReference key="backIndicatorImage" image="chevron.left" catalog="system"/>');
+	expect(text).toContain('<imageReference key="backIndicatorTransitionMaskImage" image="chevron.left" catalog="system"/>');
+	expect(() => change(text.replace('key="backIndicatorTransitionMaskImage"', 'key="backIndicatorTransitionMaskImage" extra="keep"'), 'backIndicatorImage', '')).toThrow();
+	expect(change(text, 'backIndicatorImage', '')).toBe(story);
 });
 
 test('a controller can own a single navigation item without adding it to its view hierarchy', () => {

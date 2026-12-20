@@ -155,21 +155,28 @@ test.skipIf(!hasIbtool)('ibtool reopens bar appearances, collection selection an
 	const color = { kind: 'rgb', r: 0.25, g: 0.5, b: 1, a: 1, space: 'sRGB' };
 	await roundTrip('storyboard', text, {
 		'Nbr-01-xyz': {
+			titleFont: { kind: 'system', size: 19, weight: 'semibold' }, largeTitleColor: color,
+			titleShadowX: -1, titleShadowY: 3, titleShadowColor: color,
+			backIndicatorImage: 'star', backIndicatorTransitionMaskImage: 'heart',
+			backIndicatorImageSource: 'system', backIndicatorTransitionMaskImageSource: 'system',
 			standardAppearanceBackgroundColor: color, standardAppearanceShadowImage: 'Divider',
 			scrollEdgeAppearanceBackgroundImage: 'hero', compactAppearanceShadowColor: color,
 			compactScrollEdgeAppearanceBackgroundImage: 'heart', compactScrollEdgeAppearanceBackgroundImageSource: 'system',
-			compactScrollEdgeAppearanceBackgroundImageSymbolScale: 'large',
+			compactScrollEdgeAppearanceBackgroundImageSymbolScale: 'large', compactScrollEdgeAppearanceBackgroundImageMode: 'scaleAspectFit',
+			standardAppearanceLargeTitleFont: { kind: 'boldSystem', size: 26 }, standardAppearanceLargeTitleShadowColor: color,
+			compactAppearanceTitleShadowX: 2, compactAppearanceTitleShadowY: 1, compactAppearanceTitleColor: color,
 		},
 		[toolbar]: {
 			standardAppearanceShadowColor: color, scrollEdgeAppearanceShadowImage: 'Toolbar',
 			compactAppearanceBackgroundColor: color, compactScrollEdgeAppearanceBackgroundImage: 'Shadow',
+			compactScrollEdgeAppearanceBackgroundImageMode: 'scaleAspectFill',
 		},
 		[tabs]: {
 			backgroundImage: 'Tabs', shadowImage: 'Border', selectionIndicatorImage: 'star',
 			selectionIndicatorImageSource: 'system', selectedImageTintColor: color,
 			standardAppearanceBackgroundColor: color, scrollEdgeAppearanceShadowImage: 'Bottom',
 		},
-		[item]: { changesSelectionAsPrimaryAction: true, hidden: true },
+		[item]: { changesSelectionAsPrimaryAction: true, hidden: true, customClass: 'ToolItem', customModule: 'Demo', customModuleProvider: 'target' },
 		[controller.id]: { clearsSelectionOnViewWillAppear: false },
 		'Tbl-01-jkl': { sectionIndexColor: color, sectionIndexBackgroundColor: color, sectionIndexTrackingBackgroundColor: color },
 	});
@@ -236,6 +243,7 @@ test.skipIf(!hasIbtool)('ibtool reopens navigation items, back titles and contro
 		changes[scene.id] = { modalPresentationStyle: tag === 'viewController' ? 'custom' : 'automatic', modalTransitionStyle: 'coverVertical' };
 		changes[item.id] = {
 			title: 'Details', prompt: 'Prompt', largeTitleDisplayMode: 'always', leftItemsSupplementBackButton: true,
+			style: tag === 'viewController' ? 'editor' : tag === 'tableViewController' ? 'browser' : 'navigator',
 			backButtonTitle: 'Previous', customClass: 'ProjectItem', customModule: 'Demo', customModuleProvider: 'target',
 		};
 	}

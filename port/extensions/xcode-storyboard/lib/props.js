@@ -4,7 +4,7 @@
 const xml = require('./xml');
 const { SIZE_FIELDS } = require('./schema');
 const { fieldsOf, segments, editSegments, referenceValue, UNDER, PARENT, byKey, keyed, propertyKey, holderOf, pathParent, FONT_WEIGHTS } = require('./inspector-fields');
-const { imageField, imageValue, editImage } = require('./images');
+const { imageField, imageValue, editImage, pairedIndicator } = require('./images');
 const { addCellSlot } = require('./cell-fields');
 const { idFactory } = require('./scenes');
 const richText = require('./rich-text');
@@ -41,7 +41,11 @@ function addHolder(doc, el, field, value, kids) {
 		for (let i = field.path.length - 1; i >= parent.index; i--) {
 			const [name, key] = field.path[i];
 			const attrs = [['key', key]];
-			if (i === field.path.length - 1 && value !== undefined) attrs.push([field.attr, value]);
+			if (i === field.path.length - 1 && value !== undefined) {
+				if (name === 'offsetWrapper') {
+					for (const axis of ['horizontal', 'vertical']) attrs.push([axis, field.attr === axis ? value : '0.0']);
+				} else attrs.push([field.attr, value]);
+			}
 			kids = [{ name, attrs, kids }];
 		}
 		return addChild(doc, parent.el, kids[0]);
@@ -549,6 +553,8 @@ function editsFor(doc, entry, field, coerced) {
 	}
 	const clear = !field.additional && (field.type === 'string' || field.type === 'enum') && coerced === '';
 	if (field.imageEdit || (imageField(field) && !field.additional && field.type === 'string')) {
+		const pair = pairedIndicator(doc, holder, field, coerced);
+		if (pair) return pair;
 		const edits = editImage(doc, holder, field, coerced, spec => holder ? addChild(doc, holder, spec) : addHolder(doc, el, field, undefined, [spec]));
 		if (edits) return edits;
 	}

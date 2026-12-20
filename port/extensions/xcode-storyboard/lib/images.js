@@ -1,11 +1,13 @@
 'use strict';
 const xml = require('./xml');
+const { insertSpec } = require('./scenes');
 const { attr, elements } = xml;
 const SCALES = ['default', 'small', 'medium', 'large'];
 const IMAGE_KEYS = new Map([
 	['imageView', ['image', 'highlightedImage']], ['state', ['image', 'backgroundImage']],
 	['buttonConfiguration', ['image']], ['backgroundConfiguration', ['image']], ['segment', ['image']],
-	['barButtonItem', ['image']], ['tabBarItem', ['image', 'selectedImage']], ['navigationBar', ['shadowImage']],
+	['barButtonItem', ['image']], ['tabBarItem', ['image', 'selectedImage']],
+	['navigationBar', ['shadowImage', 'backIndicatorImage', 'backIndicatorTransitionMaskImage']],
 	['tabBar', ['backgroundImage', 'selectionIndicatorImage', 'shadowImage']],
 	['navigationBarAppearance', ['backgroundImage', 'shadowImage']], ['toolbarAppearance', ['backgroundImage', 'shadowImage']],
 	['tabBarAppearance', ['backgroundImage', 'shadowImage']],
@@ -94,4 +96,25 @@ function editImage(doc, holder, field, value, insert) {
 	return [...edits, ...insert(spec)];
 }
 
-module.exports = { imageField, imageFields, imageValue, editImage, symbolSpec };
+// UIKit requires an image and transition mask together. Start both from the same image and keep
+// subsequent edits independent. Removing the indicator resets both, including any symbol references.
+function pairedIndicator(doc, holder, field, value) {
+	if (holder?.name !== 'navigationBar' || field.imageEdit === 'source') return;
+	const keys = ['backIndicatorImage', 'backIndicatorTransitionMaskImage'];
+	if (!keys.includes(field.attr)) return;
+	if (!value) {
+		if (field.imageEdit) return [];
+		if (field.attr === keys[1] && imageValue(holder, keys[0])) throw new Error('Clear Back Indicator to remove its transition mask.');
+		return keys.flatMap(attr => editImage(doc, holder, { attr }, '') ?? xml.removeAttr(doc.xml, holder, attr));
+	}
+	if (keys.some(key => imageValue(holder, key))) return;
+	if (elements(holder).some(el => keys.includes(attr(el, 'key')))) throw new Error('The back indicator contains a different object.');
+	if (field.imageEdit !== 'symbol') return keys.flatMap(key => xml.setAttr(doc.xml, holder, key, value));
+	const indent = (xml.indentOf(doc.text, holder) ?? '') + '    ';
+	const eol = xml.eolOf(doc.text);
+	const rendered = keys.map(key => xml.render(symbolSpec(key, value), indent, eol)).join(eol);
+	const before = elements(holder).findIndex(el => ['userDefinedRuntimeAttributes', 'connections', 'variation'].includes(el.name));
+	return [...keys.flatMap(key => xml.removeAttr(doc.xml, holder, key)), ...insertSpec(doc, holder, rendered, before < 0 ? undefined : before)];
+}
+
+module.exports = { imageField, imageFields, imageValue, editImage, symbolSpec, pairedIndicator };

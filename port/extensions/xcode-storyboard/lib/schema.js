@@ -139,6 +139,23 @@ const bar = [
 	color('barTintColor', 'Bar Tint'),
 ];
 
+const titleAttributes = (prefix = '', parent = []) => {
+	const fields = [];
+	for (const [title, label] of [['title', 'Title'], ['largeTitle', 'Large Title']]) {
+		const id = prefix ? prefix + title[0].toUpperCase() + title.slice(1) : title;
+		const path = [...parent, ['textAttributes', title + 'TextAttributes']];
+		const offset = [...path, ['offsetWrapper', 'textShadowOffset']];
+		fields.push(
+			f(id + 'Font', label + ' Font', 'font', { path, key: 'fontDescription' }),
+			color(id + 'Color', label + ' Color', 'textColor', { path }),
+			color(id + 'ShadowColor', label + ' Shadow', 'textShadowColor', { path }),
+			num(id + 'ShadowX', label + ' Shadow X', { path: offset, attr: 'horizontal', def: 0 }),
+			num(id + 'ShadowY', label + ' Shadow Y', { path: offset, attr: 'vertical', def: 0 }),
+		);
+	}
+	return fields;
+};
+
 const appearances = tag => {
 	const modes = [['standardAppearance', 'Standard'], ['scrollEdgeAppearance', 'Scroll Edge']];
 	if (tag !== 'tabBar') modes.push(['compactAppearance', 'Compact'], ['compactScrollEdgeAppearance', 'Compact Scroll Edge']);
@@ -147,8 +164,10 @@ const appearances = tag => {
 		return { section: name + ' Appearance', fields: [
 			color(key + 'BackgroundColor', 'Background Color', 'backgroundColor', { path }),
 			str(key + 'BackgroundImage', 'Background Image', { path, attr: 'backgroundImage' }),
+			choice(key + 'BackgroundImageMode', 'Background Image Mode', CONTENT_MODES, { path, attr: 'backgroundImageContentMode', def: 'scaleToFill' }),
 			color(key + 'ShadowColor', 'Shadow Color', 'shadowColor', { path }),
 			str(key + 'ShadowImage', 'Shadow Image', { path, attr: 'shadowImage' }),
+			...(tag === 'navigationBar' ? titleAttributes(key, path) : []),
 		] };
 	});
 };
@@ -486,7 +505,8 @@ const CLASSES = {
 	], ...CONTROL),
 	navigationBar: classInfo('Navigation Bar', 'UINavigationBar', [
 		...bar, bool('largeTitles', 'Prefers Large Titles'), str('shadowImage', 'Shadow Image'),
-	], ...appearances('navigationBar')),
+		str('backIndicatorImage', 'Back Indicator'), str('backIndicatorTransitionMaskImage', 'Transition Mask'),
+	], { section: 'Navigation Titles', fields: titleAttributes() }, ...appearances('navigationBar')),
 	toolbar: classInfo('Toolbar', 'UIToolbar', bar, ...appearances('toolbar')),
 	tabBar: classInfo('Tab Bar', 'UITabBar', [
 		...bar,
@@ -628,6 +648,7 @@ const CLASSES = {
 		{ section: 'Navigation Item', fields: [
 			str('title', 'Title'),
 			str('prompt', 'Prompt'),
+			choice('style', 'Style', E('navigator', 'browser', 'editor'), { def: 'navigator' }),
 			choice('largeTitleDisplayMode', 'Large Title', E('automatic', 'always', 'never'), { def: 'automatic' }),
 			bool('leftItemsSupplementBackButton', 'Supplement Back Button'),
 		] },
@@ -645,7 +666,7 @@ const CLASSES = {
 			choice('menuElementState', 'State', E('off', 'on', 'mixed'), { def: 'off' }),
 		] },
 	] },
-	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: [str('userLabel', 'Label')], sections: [
+	tabBarItem: { label: 'Tab Bar Item', uikit: 'UITabBarItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Tab Bar Item', fields: [
 			str('title', 'Title'),
 			str('image', 'Image'),
@@ -660,7 +681,7 @@ const CLASSES = {
 			bool('enabled', 'Enabled'),
 		] },
 	] },
-	barButtonItem: { label: 'Bar Button Item', uikit: 'UIBarButtonItem', identity: [str('userLabel', 'Label')], sections: [
+	barButtonItem: { label: 'Bar Button Item', uikit: 'UIBarButtonItem', identity: IDENTITY_VIEW.slice(0, 4), sections: [
 		{ section: 'Bar Button Item', fields: [
 			str('title', 'Title'),
 			str('image', 'Image'),
