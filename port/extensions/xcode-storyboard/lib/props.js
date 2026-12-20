@@ -10,6 +10,7 @@ const { imageField, imageValue, editImage, pairedIndicator } = require('./images
 const { checkBarValue, clearAppearance } = require('./bar-appearance');
 const { addCellSlot } = require('./cell-fields');
 const { editListStyle } = require('./list-content');
+const { checkLayoutField, editLayout } = require('./collection-layout');
 const { addButtons } = require('./button-groups');
 const { configurationMode, configurationOf, editConfigurationMode } = require('./button-mode');
 const { addViewSlot } = require('./view-slots');
@@ -233,7 +234,8 @@ function readStrategy(node) {
 
 /** The value of a field now: a string, a boolean, a number, a color or font descriptor, or undefined when unset. */
 function readField(doc, entry, field) {
-	const el = entry.el;
+	const el = field.layoutField ? field.source : entry.el;
+	if (field.layoutMode) return field.layoutMode;
 	if (field.symbolConfig) return readSymbol(field, readFont);
 	if (field.id === 'autoshrink') return autoshrinkMode(el);
 	if (field.newSlot || field.newBackButton) return;
@@ -615,7 +617,8 @@ function editControlString(doc, holder, field, value) {
 
 /** Edits for setting `field` of `entry` to `value` (already coerced). */
 function editsFor(doc, entry, field, coerced) {
-	const el = entry.el;
+	const el = field.layoutField ? field.source : entry.el;
+	if (field.layoutMode) return editLayout(doc, entry, coerced);
 	if (field.symbolConfig) return editSymbol(doc, field, coerced, { fontSpec, addChild, setKeyed });
 	if (field.layout) return editLayoutField(doc, entry, field, coerced);
 	if (field.gesture) return editGesture(doc, entry, field, coerced, addChild);
@@ -716,6 +719,9 @@ function checkReference(entry, field, value) {
 }
 
 function checkRelated(doc, entry, field, value, coerced) {
+	if (field.layoutField || entry.tag === 'collectionViewFlowLayout' || entry.tag === 'collectionViewLayout') {
+		checkLayoutField(doc, entry, field, coerced);
+	}
 	if (entry.reference) checkReference(entry, field, coerced);
 	if (field.id === 'storyboardIdentifier' && coerced && doc.scenes.some(({ controller }) =>
 		controller && controller !== entry && (entry.reference || controller.reference) && stringProperty(controller, field.id) === coerced)) {

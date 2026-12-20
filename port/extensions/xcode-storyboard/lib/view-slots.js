@@ -7,6 +7,7 @@ const { frameOf } = require('./model');
 const { make, SIZES } = require('./library');
 const { idFactory, insertSpec } = require('./scenes');
 const { prototypeHost } = require('./table');
+const { layoutOf } = require('./collection-layout');
 const { attr, elements } = xml;
 const STRETCH = ['view', 'label', 'imageView', 'button', 'stackView', 'visualEffectView'];
 const TYPES = [...STRETCH, 'segmentedControl', 'textField', 'searchBar', 'switch', 'slider', 'stepper', 'activityIndicatorView', 'progressView', 'pageControl'];
@@ -20,12 +21,9 @@ const referenced = el => el.attrs.some(a => ['ref', 'reference', 'source', 'dest
 const available = (el, key) => attr(el, key) === undefined && !elements(el).some(kid => kid.name === key || attr(kid, 'key') === key);
 
 function supplementarySlot(doc, owner, key) {
-	if (!prototypeHost(doc, owner) || attr(owner.el, 'collectionViewLayout') !== undefined) return;
-	const layouts = elements(owner.el).filter(el => attr(el, 'key') === 'collectionViewLayout' || el.name.endsWith('Layout'));
-	const layout = layouts[0];
-	if (layouts.length !== 1 || layout.name !== 'collectionViewFlowLayout' || attr(layout, 'key') !== 'collectionViewLayout' || referenced(layout)) return;
-	const id = attr(layout, 'id');
-	if (!id || doc.duplicates?.includes(id) || doc.objects.get(id)?.el !== layout) return;
+	if (!prototypeHost(doc, owner)) return;
+	const layout = layoutOf(doc, owner)?.el;
+	if (layout?.name !== 'collectionViewFlowLayout') return;
 	const direction = attr(layout, 'scrollDirection') ?? 'vertical';
 	if (!['vertical', 'horizontal'].includes(direction)) return;
 	const header = key === 'sectionHeaderView';
