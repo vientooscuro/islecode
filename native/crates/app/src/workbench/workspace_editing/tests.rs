@@ -208,7 +208,13 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
         cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
-    workbench.update(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().set("memento/sample", "kept".into()));
+    workbench.update(cx, |workbench, _| {
+        workbench.agent_chat.input_mut().insert(None, "draft in A");
+        let mut storage=workbench.workspace_storage.lock().unwrap();
+        storage.set("memento/sample", "kept".into());
+        storage.set("islecode.agents.v1", "source session".into());
+        storage.set("islecode.agents.turns.example", "source transcript".into());
+    });
     cx.run_until_parked();
     _ = messages.try_iter().count();
 
@@ -231,6 +237,8 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     let id = exthost::session::workspace_id(&Workspace::open(untitled.clone()));
     let stored = storage::Storage::open(&user_data.join("User/workspaceStorage").join(&id).join("state.vscdb"));
     assert_eq!(stored.get("memento/sample"), Some("kept"), "the workspace storage moved with its data");
+    assert!(stored.get("islecode.agents.v1").is_none() && stored.get("islecode.agents.turns.example").is_none());
+    workbench.read_with(cx,|wb,_|assert!(wb.agent_chat.input().value.is_empty()));
 
     let target = dir.join("saved.code-workspace");
     workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));

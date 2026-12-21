@@ -293,6 +293,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen",
  "regex",
+ "rustix",
  "same-file",
  "search",
  "security-framework",

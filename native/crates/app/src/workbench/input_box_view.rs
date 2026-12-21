@@ -559,7 +559,7 @@ impl Workbench {
             InputId::Git(field) => Some(&self.git.field(field).input),
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::VariableFilter => Some(&self.debug_view.variables.filter),
-            InputId::AgentChat => Some(&self.agent_chat.input),
+            InputId::AgentChat => Some(self.agent_chat.input()),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
             InputId::NotebookFind => Some(&self.notebook_views.find.find_input),
@@ -719,7 +719,7 @@ impl Workbench {
                 Outcome::done()
             }
             InputId::AgentChat => {
-                edit(&mut self.agent_chat.input);
+                self.agent_chat.edit_input(edit);
                 cx.notify();
                 Outcome::done()
             }
@@ -836,6 +836,10 @@ impl Workbench {
         if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        if id == InputId::AgentChat && keystroke.key == "escape" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() && self.dismiss_agent_overlay(window, cx) {
+            cx.stop_propagation();
             return;
         }
         if id == InputId::AgentChat && keystroke.key == "enter" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() {

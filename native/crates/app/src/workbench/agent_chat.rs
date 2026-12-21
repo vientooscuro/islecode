@@ -1,21 +1,48 @@
-//! IsleCode's native conversations are window-local. Extension threads stay with their owners.
+//! Native agent sessions belong to one project tab. A worker has only the submitted
+//! request, cancellation token and event channel. The workbench owns all approvals.
 use super::{
     Workbench,
-    agent_runtime::{self, Provider},
+    agent_runtime::{self, Cli, Event, Provider, Request},
+    agent_tree::Tree,
     input_box_view::{InputId, InputLook, InputView},
     panel::PanelView,
+    part_view::CachedPart,
 };
-use crate::input_box::InputBox;
-use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, FocusHandle, MouseButton, SharedString, Window, div, prelude::*, px};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use crate::{commands::Outcome, input_box::InputBox};
+use futures::{StreamExt, channel::mpsc, future::AbortHandle};
+use gpui::{Context, FocusHandle, ListAlignment, ListState, SharedString, Window, div, prelude::*, px};
+use std::{
+    cell::OnceCell,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
+mod actions;
+pub(crate) use actions::COMMANDS;
+mod attachments;
+mod history;
+pub(super) use history::private_storage_key;
+mod selection;
+mod tasks;
+#[cfg(test)]
+mod tests;
+mod view;
+
 pub(super) const PANEL: &str = "islecode.panel.agents";
-const LOG: &str = "islecode-agent-log";
 const LIMIT: usize = 64 * 1024;
+const MAX_TURNS: usize = 64;
+const MAX_CHATS: usize = 32;
+const MAX_RUNNING: usize = 4;
+
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "Codex",
+        Provider::Claude => "Claude Code",
+    }
+}
 
 #[derive(Default)]
 struct Turn {
@@ -24,102 +51,412 @@ struct Turn {
     finished: Option<SharedString>,
     complete: bool,
     replacement: Option<std::ops::Range<usize>>,
+    markdown: OnceCell<Vec<crate::markdown::Block>>,
+    model: Option<String>,
+    usage: Option<(u64, u64)>,
+    actions: Vec<String>,
 }
 
-#[derive(Default)]
-struct Conversation {
-    turns: Vec<Turn>,
-    cancel: Option<Arc<AtomicBool>>,
-    notice: Option<String>,
-}
-
-// Only one unambiguous fenced block can be offered as a selection replacement.
-fn replacement_range(answer: &str) -> Option<std::ops::Range<usize>> {
-    let mut markers = answer.match_indices("```");
-    let (open, _) = markers.next()?;
-    let (close, _) = markers.next()?;
-    if markers.next().is_some() || !answer[..open].rsplit('\n').next()?.trim().is_empty() || !answer[close + 3..].split('\n').next()?.trim().is_empty() {
-        return None;
+impl Turn {
+    fn finish(&mut self, complete: bool) {
+        self.complete = complete;
+        if complete {
+            self.replacement = selection::replacement_range(&self.answer);
+        }
+        self.finished = Some(std::mem::take(&mut self.answer).into());
     }
-    let start = open + answer[open..close].find('\n')? + 1;
-    let code = answer[start..close].strip_suffix('\n')?;
-    let code = code.strip_suffix('\r').unwrap_or(code);
-    (!code.trim().is_empty()).then_some(start..start + code.len())
 }
 
-impl Drop for Conversation {
-    fn drop(&mut self) {
-        if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Relaxed);
+struct Approval {
+    title: String,
+    detail: SharedString,
+    read_only: bool,
+    reply: std::sync::mpsc::Sender<bool>,
+    id: u64,
+}
+
+#[derive(Clone)]
+struct ExtensionLaunch {
+    path: PathBuf,
+    claimed: Arc<AtomicBool>,
+}
+
+impl ExtensionLaunch {
+    fn new(path: PathBuf) -> Self {
+        Self { path, claimed: Arc::default() }
+    }
+
+    // Only the worker choosing the bundled CLI and the registry removing it
+    // can claim this installation, once each. The second must stop the launch.
+    fn claim(&self) -> bool {
+        !self.claimed.swap(true, Ordering::AcqRel)
+    }
+}
+
+struct Job {
+    label: String,
+    cancel: Arc<AtomicBool>,
+    check_abort: Option<AbortHandle>,
+    permission: Option<Approval>,
+    allow_reads: bool,
+    extension: Option<ExtensionLaunch>,
+}
+impl Job {
+    fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            cancel: Arc::default(),
+            check_abort: None,
+            permission: None,
+            allow_reads: false,
+            extension: None,
+        }
+    }
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(abort) = self.check_abort.take() {
+            abort.abort();
+        }
+        if let Some(approval) = self.permission.take() {
+            let _ = approval.reply.send(false);
         }
     }
 }
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
-impl Conversation {
+struct ContextItem {
+    label: String,
+    text: SharedString,
+    roots: Vec<PathBuf>,
+}
+
+struct Attachment {
+    label: String,
+    text: SharedString,
+}
+
+pub(super) struct ReviewGuard {
+    pub(super) tree: Tree,
+    hold: std::rc::Rc<()>,
+}
+
+struct Session {
+    key: String,
+    provider: Provider,
+    title: Option<String>,
+    model: Option<String>,
+    prefer_extension: bool,
+    approved_extension: Option<PathBuf>,
+    remote: Option<String>,
+    origin: Option<agent_runtime::Origin>,
+    // Store only the original workspace path. The task path and base must come
+    // from the verified worktree registration, never from a serialized path.
+    root: Option<PathBuf>,
+    tree: Option<Tree>,
+    turns: Vec<Turn>,
+    input: InputBox,
+    attachments: Vec<ContextItem>,
+    draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
+    job: Option<Job>,
+    notice: Option<String>,
+    unread: bool,
+    report: Option<tasks::Report>,
+    detail: Option<Attachment>,
+    loading: bool,
+    pending_history: bool,
+    generation: Arc<()>,
+    review: std::rc::Weak<()>,
+    scratch: Option<String>,
+    context_roots: Vec<PathBuf>,
+}
+
+fn new_key() -> String {
+    exthost::main_thread_storage::generate_uuid().replace('-', "")
+}
+
+impl Session {
+    fn new(provider: Provider) -> Self {
+        Self {
+            key: new_key(),
+            provider,
+            title: None,
+            model: None,
+            prefer_extension: false,
+            approved_extension: None,
+            remote: None,
+            origin: None,
+            root: None,
+            tree: None,
+            turns: Vec::new(),
+            input: Default::default(),
+            attachments: Vec::new(),
+            draft_roots: Default::default(),
+            job: None,
+            notice: None,
+            unread: false,
+            report: None,
+            detail: None,
+            loading: false,
+            pending_history: false,
+            generation: Arc::new(()),
+            review: Default::default(),
+            scratch: None,
+            context_roots: Vec::new(),
+        }
+    }
+    fn label(&self) -> String {
+        self.title.clone().unwrap_or_else(|| {
+            self.turns
+                .first()
+                .and_then(|turn| turn.question.lines().find(|s| !s.trim().is_empty()))
+                .map(|s| s.trim().chars().take(60).collect())
+                .unwrap_or_else(|| if self.root.is_some() { "Worktree Task".into() } else { "New Chat".into() })
+        })
+    }
+    fn stopped(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.cancel.load(Ordering::Acquire))
+    }
+    fn reviewing(&self) -> bool {
+        self.review.strong_count() > 0
+    }
+    fn available(&self) -> bool {
+        self.job.is_none() && !self.loading && !self.reviewing()
+    }
+    fn inline_roots(&self) -> &[PathBuf] {
+        self.draft_roots.range(..=self.input.undo_depth()).next_back().map_or(&[], |(_, roots)| roots)
+    }
+    fn insert_selection(&mut self, text: &str, mut roots: Vec<PathBuf>) {
+        if self.input.selected_range().len() != self.input.len() {
+            roots.extend_from_slice(self.inline_roots());
+        }
+        self.input.insert_separate(None, text);
+        let depth = self.input.undo_depth();
+        self.draft_roots.retain(|step, _| *step < depth);
+        roots.sort_unstable();
+        roots.dedup();
+        self.draft_roots.insert(depth, roots);
+    }
+    fn submit_context(&mut self) {
+        self.context_roots.extend(self.root.iter().cloned());
+        if let Some((_, mut roots)) = std::mem::take(&mut self.draft_roots)
+            .into_iter()
+            .rev()
+            .find(|(step, _)| *step <= self.input.undo_depth())
+        {
+            self.context_roots.append(&mut roots);
+        }
+        self.context_roots.extend(self.attachments.drain(..).flat_map(|item| item.roots));
+        self.context_roots.sort_unstable();
+        self.context_roots.dedup();
+    }
+    fn question(&self) -> Result<String, String> {
+        if self.input.value.trim().is_empty() {
+            return Err("Type a message before sending.".into());
+        }
+        let mut text = self.input.value.trim_end().to_owned();
+        for attachment in &self.attachments {
+            text.push_str("\n\n");
+            text.push_str(&attachment.label);
+            text.push_str("\n");
+            text.push_str(&attachment.text);
+        }
+        if text.len() > LIMIT {
+            return Err("Shorten the message or remove context to fit 64 KiB.".into());
+        }
+        Ok(text)
+    }
     fn prompt(&self, question: &str) -> String {
-        // Replay only whole, successful turns. Never include a partial response after Stop.
+        if self.remote.is_some() {
+            return question.to_owned();
+        }
+        self.replay(question)
+    }
+    fn replay(&self, question: &str) -> String {
+        // The opt-out path has no provider-side session. Replay only whole,
+        // successful turns and never a partially received or cancelled answer.
         let mut history = Vec::new();
-        let mut remaining = LIMIT.saturating_sub(question.len());
+        let mut remaining = LIMIT.saturating_sub(question.len() + 80);
         for turn in self.turns.iter().rev().filter(|t| t.complete) {
-            let size = turn.question.len() + turn.finished.as_ref().unwrap().len() + 24;
+            let Some(answer) = turn.finished.as_ref() else { continue };
+            let size = turn.question.len() + answer.len() + 24;
             if size > remaining {
                 break;
             }
-            history.push(turn);
+            history.push((&turn.question, answer));
             remaining -= size;
         }
         if history.is_empty() {
             return question.to_owned();
         }
         let mut prompt = String::from("Continue this conversation. Respond to the final user message.\n");
-        for turn in history.into_iter().rev() {
-            prompt.push_str(&format!("\nUser: {}\nAssistant: {}\n", turn.question, turn.finished.as_ref().unwrap()));
+        for (question, answer) in history.into_iter().rev() {
+            prompt.push_str(&format!("\nUser: {question}\nAssistant: {answer}\n"));
         }
         prompt.push_str("\nUser: ");
         prompt.push_str(question);
         prompt
     }
-
-    fn finish(&mut self, result: Result<(), String>) {
-        let stopped = self.cancel.take().is_some_and(|flag| flag.load(Ordering::Relaxed));
-        self.notice = if stopped { Some("Stopped".into()) } else { result.err() };
+    fn finish(&mut self, result: Result<Option<String>, String>) {
+        let stopped = self.stopped();
+        self.job = None;
+        let result = if stopped { Err("Stopped".into()) } else { result };
         if let Some(turn) = self.turns.last_mut() {
-            turn.complete = self.notice.is_none();
-            if turn.complete {
-                turn.replacement = replacement_range(&turn.answer);
+            turn.finish(result.is_ok());
+        }
+        match result {
+            Ok(remote) => {
+                self.remote = remote;
+                self.notice = None;
             }
-            turn.finished = Some(std::mem::take(&mut turn.answer).into());
+            Err(error) => {
+                // An interrupted provider may have persisted a partial turn.
+                // Replay our confirmed transcript on the next send instead.
+                self.remote = None;
+                self.notice = Some(error);
+            }
         }
     }
 }
 
 pub(super) struct AgentChat {
-    pub(super) input: InputBox,
     pub(super) input_view: InputView,
     pub(super) input_focus: FocusHandle,
-    other_input: InputBox,
-    provider: Provider,
-    chats: [Conversation; 2],
+    pub(super) list: ListState,
+    // Most recently selected first. Workers always address their session by key.
+    chats: Vec<Session>,
+    save: bool,
+    storage_ready: bool,
+    detail_page: Option<(String, u64)>,
+    models: [Option<(Cli, Vec<String>)>; 2],
+    #[cfg(test)]
+    drawn: std::cell::Cell<usize>,
 }
-
 impl AgentChat {
     pub(super) fn new(cx: &mut gpui::App) -> Self {
         Self {
-            input: InputBox::default(),
-            input_view: InputView::default(),
             input_focus: cx.focus_handle(),
-            other_input: InputBox::default(),
-            provider: Provider::Codex,
-            chats: Default::default(),
+            input_view: Default::default(),
+            list: ListState::new(0, ListAlignment::Bottom, px(60.)),
+            chats: vec![Session::new(Provider::Codex)],
+            save: false,
+            storage_ready: true,
+            detail_page: None,
+            models: Default::default(),
+            #[cfg(test)]
+            drawn: Default::default(),
         }
+    }
+    fn active(&self) -> &Session {
+        &self.chats[0]
+    }
+    fn active_mut(&mut self) -> &mut Session {
+        &mut self.chats[0]
+    }
+    pub(super) fn input(&self) -> &InputBox {
+        &self.active().input
+    }
+    pub(super) fn edit_input(&mut self, edit: impl FnOnce(&mut InputBox)) {
+        let s = self.active_mut();
+        if s.draft_roots.is_empty() {
+            edit(&mut s.input);
+            return;
+        }
+        let depth = s.input.undo_depth();
+        let selected = s.input.selected_range();
+        let replace_all = selected.start == 0 && selected.end > 0 && selected.end == s.input.len();
+        let redo = s.input.redo_value().map(str::to_owned);
+        edit(&mut s.input);
+        let after = s.input.undo_depth();
+        if after > depth && redo.as_ref() != Some(&s.input.value) {
+            // A new edit drops the redo branch. Clearing the draft releases the
+            // folder requirement, undoing that deletion restores it with the text.
+            s.draft_roots.retain(|step, _| *step <= depth);
+            if replace_all || s.input.value.is_empty() {
+                s.draft_roots.insert(after, Vec::new());
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn input_mut(&mut self) -> &mut InputBox {
+        &mut self.active_mut().input
+    }
+    fn find(&self, key: &str) -> Option<&Session> {
+        self.chats.iter().find(|s| s.key == key)
+    }
+    fn find_mut(&mut self, key: &str) -> Option<&mut Session> {
+        self.chats.iter_mut().find(|s| s.key == key)
+    }
+    fn running(&self) -> usize {
+        self.chats.iter().filter(|s| s.job.is_some()).count()
+    }
+    fn reset_view(&mut self) {
+        self.input_view = InputView::default();
+        self.active_mut().unread = false;
+        self.list.reset(self.active().turns.len());
+        self.list.scroll_to_end();
+    }
+    fn select_key(&mut self, key: &str) {
+        if self.input_view.marked.is_some() {
+            return;
+        }
+        if let Some(index) = self.chats.iter().position(|s| s.key == key) {
+            self.chats[..=index].rotate_right(1);
+            self.reset_view();
+        }
+    }
+    fn add(&mut self, provider: Provider) -> bool {
+        if self.input_view.marked.is_some() {
+            return false;
+        }
+        if self.chats.len() >= MAX_CHATS {
+            self.active_mut().notice = Some("Close a chat before opening another.".into());
+            return false;
+        }
+        let mut session = Session::new(provider);
+        if let Some(last) = self.chats.iter().find(|s| s.provider == provider) {
+            session.model = last.model.clone();
+            session.prefer_extension = last.prefer_extension;
+            session.approved_extension = last.approved_extension.clone();
+        }
+        self.chats.insert(0, session);
+        self.reset_view();
+        true
+    }
+    pub(super) fn extensions_changed(&mut self, running: &[exthost::scan::ScannedExtension]) {
+        for s in &mut self.chats {
+            let present = |path: &Path| {
+                running
+                    .iter()
+                    .any(|ext| ext.id.eq_ignore_ascii_case(s.provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
+            };
+            if s.approved_extension.as_deref().is_some_and(|path| !present(path)) {
+                s.approved_extension = None;
+            }
+            if let Some(job) = &mut s.job
+                && let Some(launch) = job.extension.take_if(|x| !present(&x.path))
+                && !launch.claim()
+            {
+                job.stop();
+            }
+        }
+        self.models = Default::default();
     }
     fn select(&mut self, provider: Provider) {
-        if self.provider != provider && self.input_view.marked.is_none() {
-            self.provider = provider;
-            std::mem::swap(&mut self.input, &mut self.other_input);
-            self.input_view = InputView::default();
+        if let Some(key) = self.chats.iter().find(|s| s.provider == provider).map(|s| s.key.clone()) {
+            self.select_key(&key);
+        } else {
+            self.add(provider);
         }
     }
+}
+
+enum Message {
+    Event(Event),
+    Done(Result<Option<String>, String>),
 }
 
 impl Workbench {
@@ -128,15 +465,35 @@ impl Workbench {
             id: PANEL,
             view_id: "islecode.agents",
             title: "Agents",
-            open: |wb, window, cx| {
-                wb.show_view_container(PANEL, cx);
-                wb.focus_agent_chat(window, cx);
-            },
+            open: |wb, window, cx| wb.open_agent_chat(window, cx),
             render: |wb, window, cx| wb.agent_panel(window, cx).into_any_element(),
             actions: |_, _, _| div().into_any_element(),
             visible: |_| true,
-            badge: |_| None,
+            badge: |wb| wb.agent_badge(),
         });
+        self.register_agent_actions();
+    }
+
+    fn open_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_agent_history();
+        self.open_panel_view(PANEL, cx);
+        self.agent_chat.active_mut().unread = false;
+        self.focus_agent_chat(window, cx);
+    }
+
+    pub(super) fn dismiss_agent_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let session = self.agent_chat.active_mut();
+        if let Some(permission) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
+            let (key, id) = (session.key.clone(), permission.id);
+            self.answer_agent_permission(&key, id, false, false, cx);
+            return true;
+        }
+        if session.detail.take().is_none() {
+            return false;
+        }
+        self.focus_agent_chat(window, cx);
+        cx.notify();
+        true
     }
 
     fn focus_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -144,107 +501,162 @@ impl Workbench {
         self.blink_caret(InputId::AgentChat, window, cx);
     }
 
-    fn attach_agent_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        let selection = editor.selection();
-        let (start, end) = (selection.start(), selection.end());
-        let document = editor.document();
-        let lines = &document.lines;
-        let chat = &mut self.agent_chat;
-        let session = &mut chat.chats[chat.provider as usize];
-        if start == end {
-            session.notice = Some("Select text in the editor first.".into());
-            return;
+    pub(super) fn cancel_agent_jobs(&mut self) {
+        for session in &mut self.agent_chat.chats {
+            if let Some(job) = &mut session.job {
+                job.stop();
+            }
+            session.detail = None;
+            session.review = Default::default();
         }
-        let inner = lines.get(start.line + 1..end.line).unwrap_or_default();
-        if end.line - start.line > LIMIT
-            || inner.iter().try_fold(LIMIT, |n, line| n.checked_sub(line.len() + 1)).is_none()
-            || (if start.line == end.line { end.column - start.column } else { end.column }) > LIMIT
-            || lines[start.line]
-                .chars()
-                .skip(start.column)
-                .take(if start.line == end.line { end.column - start.column } else { LIMIT + 1 })
-                .count()
-                > LIMIT
-        {
-            session.notice = Some("Select fewer lines (64 KiB limit).".into());
-            return;
+    }
+
+    pub(super) fn agent_review_current(&self, guard: &ReviewGuard) -> bool {
+        let s = self.agent_chat.active();
+        s.review.ptr_eq(&std::rc::Rc::downgrade(&guard.hold)) && s.tree.as_ref() == Some(&guard.tree) && self.agent_can_run(s)
+    }
+
+    pub(super) fn agent_root_trusted(&self, root: &Path) -> bool {
+        self.workspace_trust.is_trusted()
+            && self
+                .workspace()
+                .is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path() == Some(root)))
+            && self.workspace_trust.file_trust_info(root).0
+    }
+
+    fn agent_cli(&self, cx: &gpui::App) -> Cli {
+        let session = self.agent_chat.active();
+        let extension = cx.try_global::<crate::AppState>().and_then(|app| {
+            self.extensions
+                .iter()
+                .find(|ext| {
+                    ext.id.eq_ignore_ascii_case(session.provider.extension_id())
+                        && ext.location.parent() == Some(app.user_extensions_folder.as_path())
+                        && ext.description["isUnderDevelopment"] != true
+                })
+                .map(|ext| ext.location.clone())
+        });
+        Cli {
+            approved_location: extension.is_some() && session.approved_extension == extension,
+            profile: self.extensions_viewlet.user.as_ref().map(|user| user.extensions_file.clone()),
+            extension,
+            prefer_extension: session.prefer_extension,
         }
-        let file = document.path.file_name().unwrap_or_default().to_string_lossy();
-        let text = crate::editor::text_between(lines, start, end);
-        let addition = format!("\n{file}:{}-{}\n```\n{text}\n```\n", start.line + 1, end.line + 1);
-        if addition.len() + chat.input.value.len() > LIMIT {
-            session.notice = Some("Message and selection exceed 64 KiB.".into());
-            return;
-        }
-        chat.input.insert_separate(None, &addition);
-        drop(document);
-        session.notice = None;
-        self.focus_agent_chat(window, cx);
+    }
+
+    fn agent_can_run(&self, session: &Session) -> bool {
+        session
+            .root
+            .iter()
+            .chain(&session.context_roots)
+            .chain(session.inline_roots())
+            .chain(session.attachments.iter().flat_map(|item| &item.roots))
+            .all(|root| self.agent_root_trusted(root))
     }
 
     pub(super) fn send_agent_message(&mut self, cx: &mut Context<Self>) {
-        let chat = &mut self.agent_chat;
-        let provider = chat.provider;
-        let session = &mut chat.chats[provider as usize];
-        if session.cancel.is_some() || chat.input_view.marked.is_some() || chat.input.value.trim().is_empty() {
+        self.load_agent_history();
+        let chat = &self.agent_chat;
+        let session = chat.active();
+        if !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || session.input.value.trim().is_empty() {
             return;
         }
-        if chat.input.value.len() > LIMIT {
-            session.notice = Some("Shorten your message to 64 KiB.".into());
+        let error = if chat.running() >= MAX_RUNNING {
+            Some("Wait for an active job or stop one first.")
+        } else if !self.agent_can_run(session) {
+            Some("This chat contains context from an unavailable or untrusted folder. Restore trust or start a new chat.")
+        } else if !self.workspace_trust.is_trusted() && !session.attachments.is_empty() {
+            Some("Remove attachments or trust the workspace before sending.")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.agent_chat.active_mut().notice = Some(error.into());
             cx.notify();
             return;
         }
-        let prompt = session.prompt(&chat.input.value);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = cancel.clone();
+        let question = match session.question() {
+            Ok(s) => s,
+            Err(e) => {
+                self.agent_chat.active_mut().notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let key = session.key.clone();
+        let mut job = Job::new("Starting");
+        let cli = self.agent_cli(cx);
+        let extension = cli.extension.clone().map(ExtensionLaunch::new);
+        job.extension = extension.clone();
+        let worker = job.cancel.clone();
+        let cancel = worker.clone();
+        let mut request = Request {
+            cli,
+            resume_origin: session.origin.clone(),
+            provider: session.provider,
+            prompt: session.prompt(&question),
+            resume: session.remote.clone(),
+            model: session.model.clone(),
+            worktree: None,
+            persist: chat.save,
+            session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
+            replay: session.remote.as_ref().map(|_| session.replay(&question)),
+        };
+        let root = session.root.clone();
+        let tree_key = key.clone();
         let (tx, mut rx) = mpsc::unbounded();
         let started = std::thread::Builder::new().name("agent-chat".into()).spawn(move || {
-            let result = agent_runtime::run(provider, prompt, worker_cancel, |delta| {
-                let _ = tx.unbounded_send(Ok(delta));
-            });
-            let _ = tx.unbounded_send(Err(result));
+            let result = (|| {
+                if let Some(root) = root {
+                    let tree = Tree::recover(&root, &tree_key)?;
+                    request.worktree = Some(tree.path);
+                }
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Stopped".into());
+                }
+                agent_runtime::run(request, cancel.clone(), |event| {
+                    if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_))) && !extension.as_ref().is_some_and(ExtensionLaunch::claim) {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    let _ = tx.unbounded_send(Message::Event(event));
+                })
+            })();
+            let _ = tx.unbounded_send(Message::Done(result));
         });
         if let Err(error) = started {
-            session.notice = Some(error.to_string());
+            self.agent_chat.active_mut().notice = Some(error.to_string());
             cx.notify();
             return;
         }
-        session.cancel = Some(cancel);
+        let session = self.agent_chat.active_mut();
+        session.job = Some(job);
+        session.report = None;
+        session.submit_context();
         session.notice = None;
-        if session.turns.len() >= 16 {
-            session.turns.remove(0);
+        session.detail = None;
+        session.input = InputBox::default();
+        let mut bytes = session
+            .turns
+            .iter()
+            .map(|t| t.question.len() + t.finished.as_ref().map_or(0, |s| s.len()))
+            .sum::<usize>();
+        while session.turns.len() >= MAX_TURNS || bytes > 1024 * 1024 {
+            let removed = session.turns.remove(0);
+            bytes -= removed.question.len() + removed.finished.as_ref().map_or(0, |s| s.len());
         }
         session.turns.push(Turn {
-            question: std::mem::take(&mut chat.input).value.into(),
+            question: question.into(),
+            model: session.model.clone(),
             ..Default::default()
         });
-        self.scrollable_handle(LOG).scroll_to_bottom();
+        self.agent_chat.reset_view();
+        self.store_agent_sessions();
         cx.notify();
         cx.spawn(async move |wb, cx| {
             loop {
-                let event = rx.next().await.unwrap_or_else(|| Err(Err("Agent worker stopped.".into())));
-                let done = event.is_err();
-                if wb
-                    .update(cx, |wb, cx| {
-                        let session = &mut wb.agent_chat.chats[provider as usize];
-                        match event {
-                            Ok(text) => session.turns.last_mut().unwrap().answer.push_str(&text),
-                            Err(result) => session.finish(result),
-                        }
-                        if wb.agent_chat.provider == provider {
-                            let handle = wb.scrollable_handle(LOG);
-                            if handle.max_offset().y + handle.offset().y <= px(1.) {
-                                handle.scroll_to_bottom();
-                            }
-                            cx.notify();
-                        } else if done {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                    || done
-                {
+                let message = rx.next().await.unwrap_or_else(|| Message::Done(Err("Agent worker stopped.".into())));
+                let done = matches!(message, Message::Done(_));
+                if wb.update(cx, |wb, cx| wb.agent_message(&key, &worker, message, cx)).is_err() || done {
                     break;
                 }
             }
@@ -252,273 +664,124 @@ impl Workbench {
         .detach();
     }
 
-    fn preview_agent_replacement(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let provider = self.agent_chat.provider;
-        let Some(editor) = self.editors.active().filter(|e| {
-            e.document().scheme == "file" && e.selections.len() == 1 && e.selection().start() != e.selection().end() && self.active_editor_readonly().is_none()
-        }) else {
-            self.agent_chat.chats[provider as usize].notice = Some("Select a range in an editable file first.".into());
-            cx.notify();
+    fn agent_message(&mut self, key: &str, worker: &Arc<AtomicBool>, message: Message, cx: &mut Context<Self>) {
+        let Some(session) = self.agent_chat.find(key) else {
             return;
         };
-        let turn = &self.agent_chat.chats[provider as usize].turns[index];
-        let Some(code) = turn.finished.as_ref().and_then(|text| text.get(turn.replacement.clone()?)) else {
+        let visible = self.agent_chat.active().key == key && self.panel_view_visible(PANEL);
+        let permitted = self.agent_can_run(session);
+        let Some(session) = self.agent_chat.find_mut(key) else {
             return;
         };
-        let model = editor.text_model();
-        let path = model.document.path.clone();
-        let id = editor.model_id;
-        let selection = editor.selection();
-        let range = super::rename::range_value(&model.document.lines, selection.start(), selection.end());
-        let dto = serde_json::json!({"edits":[{"resource":model.document.uri(),"versionId":model.version_id,"textEdit":{"range":range,"text":code}}]});
-        drop(model);
-        // A skipped dialog must never turn Preview into an immediate edit.
-        let crate::commands::Outcome::Pending(reply) = self.preview_workspace_edit(&dto, window, cx) else {
+        let Some(job) = session.job.as_mut() else {
             return;
         };
-        cx.spawn(async move |wb, cx| {
-            let Ok(Ok(checked)) = reply.await else { return };
-            if checked["edits"].as_array().is_none_or(Vec::is_empty) {
+        if !Arc::ptr_eq(worker, &job.cancel) {
+            return;
+        }
+        if !permitted {
+            job.stop();
+        }
+        let Some(turn) = session.turns.last_mut() else {
+            return;
+        };
+        match message {
+            Message::Done(result) => {
+                session.finish(result);
+                session.unread = !visible;
+                self.store_agent_turns(key);
+                self.store_agent_sessions();
+            }
+            Message::Event(event) => {
+                if job.cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                match event {
+                    Event::Text(text) => turn.answer.push_str(&text),
+                    Event::CliOrigin(origin) => {
+                        if matches!(origin, agent_runtime::Origin::Standalone(_)) {
+                            job.extension = None;
+                        }
+                        if session.origin.as_ref() != Some(&origin) {
+                            session.remote = None;
+                        }
+                        session.origin = Some(origin);
+                    }
+                    Event::NewScratch(id) => {
+                        session.scratch = Some(id);
+                        session.remote = None;
+                    }
+                    Event::Model(model) => turn.model = Some(model),
+                    Event::Status(label) => job.label = label,
+                    Event::Usage { input, output } => turn.usage = Some((input, output)),
+                    Event::Approval {
+                        title,
+                        detail,
+                        read_only,
+                        reply,
+                    } => {
+                        if !permitted || session.root.is_none() {
+                            let _ = reply.send(false);
+                            return;
+                        }
+                        if read_only && job.allow_reads {
+                            turn.actions.push(title);
+                            let _ = reply.send(true);
+                            return;
+                        }
+                        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                        job.permission = Some(Approval {
+                            title,
+                            detail: detail.into(),
+                            read_only,
+                            reply,
+                            id: NEXT.fetch_add(1, Ordering::Relaxed),
+                        });
+                        session.detail = None;
+                        cx.notify();
+                        return;
+                    }
+                }
+                if !visible {
+                    return;
+                }
+                let count = session.turns.len();
+                self.agent_chat.list.remeasure_items(count - 1..count);
+                let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
+                self.notify_parts(&[CachedPart::Grid(self.container_location(container))], cx);
                 return;
             }
-            let _ = wb.update(cx, |wb, cx| {
-                let valid = wb.editors.model("file", &path).is_some_and(|e| e.model_id == id && !wb.document_readonly(e));
-                if !valid
-                    || wb
-                        .apply_workspace_text_edits(
-                            &checked["edits"],
-                            &serde_json::Value::Null,
-                            files::operations::new_undo_group(),
-                            Some("Agent Suggestion"),
-                            cx,
-                        )
-                        .is_err()
-                {
-                    wb.agent_chat.chats[provider as usize].notice = Some("The file changed or became read-only. Preview the selection again.".into());
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        }
+        if self.agent_chat.active().key == key {
+            let count = self.agent_chat.active().turns.len();
+            self.agent_chat.list.remeasure_items(count - 1..count);
+        }
+        cx.notify();
     }
 
-    fn agent_panel(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
-        let chat = &self.agent_chat;
-        let provider = chat.provider;
-        let session = &chat.chats[provider as usize];
-        let busy = session.cancel.is_some();
-        let (name, extension) = match provider {
-            Provider::Codex => ("Codex", "chatgpt.openSidebar"),
-            Provider::Claude => ("Claude Code", "claude-vscode.sidebar.open"),
+    fn answer_agent_permission(&mut self, key: &str, id: u64, allow: bool, remember: bool, cx: &mut Context<Self>) {
+        let valid = self
+            .agent_chat
+            .find(key)
+            .is_some_and(|s| self.agent_can_run(s) && s.root.is_some() && !s.stopped());
+        let Some(session) = self.agent_chat.find_mut(key) else {
+            return;
         };
-        let muted = self.foreground_or("descriptionForeground");
-        let accent = self.foreground_or("textLink.foreground");
-        let mut bar = div().flex().flex_wrap().items_center().gap_1().p_1();
-        for (id, label, p) in [("agents-codex", "Codex", Provider::Codex), ("agents-claude", "Claude Code", Provider::Claude)] {
-            bar = bar.child(self.debug_chip(id, label, p == provider, cx, move |wb, window, cx| {
-                wb.agent_chat.select(p);
-                wb.scrollable_handle(LOG).scroll_to_bottom();
-                wb.focus_agent_chat(window, cx);
-            }));
-            if chat.chats[p as usize].cancel.is_some() {
-                bar = bar.child(div().text_color(accent).child("…"));
-            }
+        let Some(job) = session.job.as_mut() else {
+            return;
+        };
+        if !job.permission.as_ref().is_some_and(|p| p.id == id) {
+            return;
         }
-        if self.commands.get(extension).is_some() || self.host.activation_events.contains(&format!("onCommand:{extension}")) {
-            bar = bar.child(self.debug_chip("agents-extension", "Open Extension", false, cx, move |wb, window, cx| {
-                wb.execute_command(extension, vec![], window, cx);
-            }));
+        let request = job.permission.take().unwrap();
+        let granted = valid && allow && (!remember || request.read_only);
+        if granted && remember {
+            job.allow_reads = true;
         }
-        if !busy && !session.turns.is_empty() {
-            bar = bar.child(self.debug_chip("agents-clear", "Clear Chat", false, cx, move |wb, _, _| {
-                let session = &mut wb.agent_chat.chats[provider as usize];
-                if session.cancel.is_none() {
-                    *session = Conversation::default();
-                }
-            }));
+        if let Some(turn) = session.turns.last_mut() {
+            turn.actions.push(if granted { request.title } else { format!("Denied · {}", request.title) });
         }
-        let mut rows = div().id("agent-turns").px_3().py_1();
-        if session.turns.is_empty() {
-            rows = rows.child(div().text_color(muted).child(format!(
-                "Ask {name} via CLI. Add a selection to include code. Recent messages stay in this window and are sent with follow-ups."
-            )));
-        }
-        for (i, turn) in session.turns.iter().enumerate() {
-            rows = rows
-                .child(div().text_color(muted).child("You"))
-                .child(div().mb_2().child(turn.question.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_color(accent)
-                        .child(name)
-                        .when(turn.replacement.is_some(), |row| {
-                            row.child(
-                                div()
-                                    .id(("preview-agent", i))
-                                    .cursor_pointer()
-                                    .child("Preview in Selection")
-                                    .on_click(cx.listener(move |wb, _, window, cx| wb.preview_agent_replacement(i, window, cx))),
-                            )
-                        })
-                        .when(turn.finished.as_ref().is_some_and(|s| !s.is_empty()) || !turn.answer.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .id(("copy-answer", i))
-                                    .cursor_pointer()
-                                    .text_color(muted)
-                                    .child("Copy")
-                                    .on_click(cx.listener(move |wb, _, _, cx| {
-                                        if let Some(turn) = wb.agent_chat.chats[provider as usize].turns.get(i) {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                turn.finished.as_ref().map_or_else(|| turn.answer.clone(), |s| s.to_string()),
-                                            ));
-                                        }
-                                    })),
-                            )
-                        }),
-                )
-                .child(div().mb_3().child(turn.finished.clone().unwrap_or_else(|| turn.answer.clone().into())));
-        }
-        if busy {
-            rows = rows.child(div().text_color(muted).child("Working…"));
-        }
-        if let Some(notice) = &session.notice {
-            rows = rows.child(div().text_color(self.foreground_or("errorForeground")).child(notice.clone()));
-        }
-        let focused = chat.input_focus.is_focused(window);
-        let input = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h(px(54.))
-            .bg(self.color("input.background"))
-            .rounded_md()
-            .p_1()
-            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| wb.focus_agent_chat(window, cx)))
-            .child(self.input_text(
-                InputId::AgentChat,
-                InputLook {
-                    password: false,
-                    focused,
-                    placeholder: Some("Ask a question · Shift+Enter for a new line".into()),
-                },
-                cx,
-            ));
-        let actions = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(self.debug_chip("agents-selection", "Add Selection", false, cx, |wb, window, cx| {
-                wb.attach_agent_selection(window, cx)
-            }))
-            .child(
-                self.debug_chip("agents-submit", if busy { "Stop" } else { "Send" }, true, cx, move |wb, window, cx| {
-                    if let Some(cancel) = &wb.agent_chat.chats[provider as usize].cancel {
-                        cancel.store(true, Ordering::Relaxed);
-                    } else if !busy {
-                        wb.send_agent_message(cx);
-                        wb.focus_agent_chat(window, cx);
-                    }
-                }),
-            );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .text_size(px(13.))
-            .line_height(px(19.))
-            .child(bar)
-            .child(self.scrollable(LOG, None, rows, cx).flex_1())
-            .child(div().flex().flex_none().items_center().gap_1().p_2().child(input).child(actions))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::islands::tests::{Folder, run, window};
-    use super::*;
-
-    #[gpui::test]
-    fn agent_replacement_requires_confirmation_and_rejects_stale_edits(cx: &mut gpui::TestAppContext) {
-        let folder = Folder::new("agent-preview");
-        let (wb, cx) = window(&folder, "islands", cx);
-        let path = folder.0.join("OzmaBot/api/auth.py");
-        wb.update_in(cx, |wb, window, cx| wb.open_file_in_active_group("file", path, false, window, cx));
-        cx.run_until_parked();
-        run(&wb, "islecode.toolWindow.agents", cx);
-        wb.update_in(cx, |wb, window, cx| {
-            let editor = wb.editors.active_mut().unwrap();
-            editor.move_to(crate::editor::Position::new(0, 0), false);
-            editor.move_to(crate::editor::Position::new(0, 6), true);
-            wb.attach_agent_selection(window, cx);
-            assert!(wb.agent_chat.input.value.contains("auth.py:1-1\n```\nimport\n```"));
-            let chat = &mut wb.agent_chat.chats[0];
-            chat.turns.push(Turn {
-                answer: "Try this:\n```python\nfrom\n```".into(),
-                ..Default::default()
-            });
-            chat.finish(Ok(()));
-            wb.preview_agent_replacement(0, window, cx);
-        });
-        cx.run_until_parked();
-        let line = |cx: &mut gpui::VisualTestContext| wb.read_with(cx, |wb, _| wb.editors.active().unwrap().document().lines[0].clone());
-        assert_eq!(line(cx), "import os");
-        run(&wb, "refactorPreview.discard", cx);
-        assert_eq!(line(cx), "import os");
-        wb.update_in(cx, |wb, window, cx| wb.preview_agent_replacement(0, window, cx));
-        run(&wb, "refactorPreview.apply", cx);
-        assert_eq!(line(cx), "from os");
-        wb.update_in(cx, |wb, window, cx| {
-            let editor = wb.editors.active_mut().unwrap();
-            editor.move_to(crate::editor::Position::new(0, 0), false);
-            editor.move_to(crate::editor::Position::new(0, 4), true);
-            wb.preview_agent_replacement(0, window, cx);
-            wb.run_on_active_editor(|editor| editor.type_text("later"), cx);
-        });
-        run(&wb, "refactorPreview.apply", cx);
-        assert_eq!(line(cx), "later os");
-    }
-
-    #[test]
-    fn stopped_turn_is_not_replayed() {
-        let mut session = Conversation::default();
-        session.turns.push(Turn {
-            question: "first".into(),
-            finished: Some("answer".into()),
-            complete: true,
-            ..Default::default()
-        });
-        session.turns.push(Turn {
-            question: "private".into(),
-            answer: "partial".into(),
-            ..Default::default()
-        });
-        session.cancel = Some(Arc::new(AtomicBool::new(true)));
-        session.finish(Ok(()));
-        let prompt = session.prompt("next");
-        assert!(prompt.contains("answer") && prompt.ends_with("next"));
-        assert!(!prompt.contains("private") && !prompt.contains("partial"));
-    }
-
-    #[gpui::test]
-    fn agent_panel_preserves_drafts(cx: &mut gpui::TestAppContext) {
-        let folder = Folder::new("agent-drafts");
-        let (wb, cx) = window(&folder, "islands", cx);
-        run(&wb, "islecode.toolWindow.agents", cx);
-        cx.simulate_input("first");
-        cx.simulate_keystrokes("shift-enter");
-        cx.simulate_input("second");
-        wb.update(cx, |wb, _| {
-            assert!(wb.panel_view_visible(PANEL));
-            assert_eq!(wb.agent_chat.input.value, "first\nsecond");
-            wb.agent_chat.select(Provider::Claude);
-            assert!(wb.agent_chat.input.value.is_empty());
-            wb.agent_chat.input.insert(None, "separate");
-            wb.agent_chat.select(Provider::Codex);
-            assert_eq!(wb.agent_chat.input.value, "first\nsecond");
-        });
+        let _ = request.reply.send(granted);
+        cx.notify();
     }
 }
