@@ -4,6 +4,8 @@ mod buttons;
 mod export;
 #[path = "expand.rs"]
 mod expand;
+#[path = "results.rs"]
+mod results;
 
 use super::*;
 use gpui::{Entity, VisualTestContext};

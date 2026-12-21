@@ -161,7 +161,7 @@ impl Workbench {
             return;
         }
         if let Some(action) = model::action(&link) {
-            self.ozma_action_dialog(action, &link["confirm"], window, cx);
+            self.ozma_action_dialog(action, &link["confirm"], super::super::links::Origin::Click(scope), window, cx);
             return;
         }
         let modifiers = window.modifiers();

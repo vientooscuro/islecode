@@ -178,7 +178,7 @@ impl View {
             return;
         }
         self.cache.discard_reply = matches!(self.phase,
-            Phase::Loading(_) | Phase::Labels(_) | Phase::Options | Phase::Selecting | Phase::Resolve(_) | Phase::Markup(_) | Phase::Running
+            Phase::Loading(_) | Phase::Labels(_) | Phase::Options | Phase::Selecting | Phase::Resolve(_) | Phase::Markup(_) | Phase::Running(_)
         );
         if matches!(self.phase, Phase::Confirming) {
             self.phase = Phase::Idle;

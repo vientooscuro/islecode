@@ -9,6 +9,14 @@ pub(super) enum Confirmation {
     Unknown,
 }
 
+// UserView.vue::redirectOnInsert counts inserts of the main entity across the
+// whole transaction, including related forms targeting that same entity.
+pub(super) fn single_insert(operations: &[Value], main: &Value) -> Option<usize> {
+    let mut inserts = operations.iter().enumerate().filter(|(_, op)| op["type"] == "insert" && op["entity"] == *main);
+    let (index, _) = inserts.next()?;
+    inserts.next().is_none().then_some(index)
+}
+
 pub(super) fn confirm(operations: &[Value], reply: &Value) -> Confirmation {
     let Some(results) = reply["results"].as_array().filter(|a| a.len() == operations.len()) else {
         return Confirmation::Unknown;

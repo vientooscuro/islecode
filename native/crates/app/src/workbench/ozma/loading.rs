@@ -292,6 +292,11 @@ impl View {
                 return;
             }
             Page::Main(mut page) => {
+                if page.request.scope == 0 && page.request.movement == PageMove::Reload && self.live.inflight.is_none()
+                    && self.redirect_page(&page.model)
+                {
+                    return;
+                }
                 // Appends and sparse patches join the existing model and keep
                 // its resolved references, including errors awaiting Retry.
                 if (page.request.movement == PageMove::Append || page.patch.is_some())

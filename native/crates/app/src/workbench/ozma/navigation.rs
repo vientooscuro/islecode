@@ -34,7 +34,7 @@ impl Route {
         Self::named(link, schema, None, &data["defaults"])
     }
 
-    fn named(link: &Value, home: &str, id: Option<i64>, defaults: &Value) -> Option<Self> {
+    pub(super) fn named(link: &Value, home: &str, id: Option<i64>, defaults: &Value) -> Option<Self> {
         if link.get("href").is_some() || link.get("action").is_some() || link.get("document_template").is_some() || link["disabled"] == true || link["soft_disabled"] == true
             || link["visible"] == false || link.get("new").is_some_and(|v| !v.is_boolean())
         {
@@ -44,12 +44,8 @@ impl Route {
         if target["args"].get("id").is_some_and(|value| !value.is_string() && !value.is_number()) {
             return None;
         }
-        // Match the path segments accepted by the Ozma driver before allocating a tab.
-        for part in ["schema", "name"] {
-            let name = target[part].as_str()?;
-            if matches!(name, "" | "." | "..") || name.contains("__") || name.contains(['/', '\\', ' ', '\0']) {
-                return None;
-            }
+        if !valid_ref(&target) {
+            return None;
         }
         Some(Self {
             seed_draft: target["new"] == true,
@@ -59,6 +55,13 @@ impl Route {
             ..Self::default()
         })
     }
+}
+
+// Match the path segments accepted by the Ozma driver.
+pub(super) fn valid_ref(reference: &Value) -> bool {
+    ["schema", "name"].iter().all(|part| reference[*part].as_str().is_some_and(|name| {
+        !matches!(name, "" | "." | "..") && !name.contains("__") && !name.contains(['/', '\\', ' ', '\0'])
+    }))
 }
 
 pub(super) struct Location {
@@ -177,9 +180,14 @@ impl View {
         Route::named(link, self.home_at(scope), None, defaults)
     }
 
-    fn open_tab(&mut self, route: &Route) {
+    pub(super) fn tab_request(&mut self, route: &Route) -> Value {
         self.phase = Phase::OpeningTab;
-        self.send(json!({"type":"openTab","target":route.target,"defaults":route.defaults}));
+        json!({"type":"openTab","target":route.target,"defaults":route.defaults})
+    }
+
+    fn open_tab(&mut self, route: &Route) {
+        let request = self.tab_request(route);
+        self.send(request);
     }
 
     pub(super) fn home_schema(&self) -> &str {
@@ -252,31 +260,18 @@ impl View {
         false
     }
 
-    // UserView.vue::redirectOnInsert applies only to a creation route and a single insert.
-    pub(super) fn after_create(&mut self, created: Option<i64>) {
-        let Some(id) = created else {
-            self.leave_creation();
-            return;
-        };
-        let custom = self.model.as_ref().and_then(|m| m.attrs.get("post_create_link"));
-        let redirect = custom
-            .filter(|l| l["new"] != true && l.get("action").is_none() && l.get("href").is_none())
-            .and_then(|link| target(link, self.home_schema(), Some(id)));
-        if let Some(target) = redirect.or_else(|| {
-            let current = self.route.target.as_ref()?;
-            Some(json!({"schema":current["schema"],"name":current["name"],"args":{"id":id}}))
-        }) {
-            self.route = Route {
-                args: target["args"].clone(),
-                target: Some(target),
-                ..Route::default()
-            };
-        } else {
-            self.restore_location();
+    // A committed write invalidates the model. Keep the return position
+    // prepared by remember_reload, never a cache entry containing old rows.
+    pub(super) fn result_route(&mut self, route: Route, replace: bool) {
+        let previous = std::mem::replace(&mut self.route, route);
+        let (layout, grid) = self.return_to.take().unwrap_or((self.layout, None));
+        if !replace {
+            self.history.push(Location { route: previous, layout, grid, related: self.nested.take_saved(), cached: None });
         }
+        self.reset_navigation();
     }
 
-    fn navigate(&mut self) {
+    fn reset_navigation(&mut self) {
         self.filters = None;
         self.frames.clear();
         self.search = Default::default();
@@ -289,8 +284,12 @@ impl View {
         self.grid.columns = Default::default();
         self.calendar = None;
         self.detail = None;
-        self.status.clear();
         self.revision += 1;
+    }
+
+    fn navigate(&mut self) {
+        self.reset_navigation();
+        self.status.clear();
         let request = self.load();
         self.send(request);
     }
@@ -404,7 +403,7 @@ impl Workbench {
         }
         if link["action"].is_object() {
             if super::widgets::enabled_link(&link) && let Some(action) = model::action(&link) {
-                self.ozma_action_dialog(action, &link["confirm"], window, cx);
+                self.ozma_action_dialog(action, &link["confirm"], super::links::Origin::Click(scope), window, cx);
             }
             return;
         }
@@ -414,13 +413,20 @@ impl Workbench {
         };
         let modifiers = window.modifiers();
         let new_tab = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
-        if new_tab {
+        if new_tab || link["target"] == "blank" {
             view.open_tab(&route);
             cx.notify();
             return;
         }
         if view.dirty() {
             self.ozma_error("Save or discard changes before opening another view.", cx);
+            return;
+        }
+        if link["target"] == "root" && link["replace"] == true {
+            view.return_to = None;
+            view.route = route;
+            view.navigate();
+            cx.notify();
             return;
         }
         let grid = view.model.as_ref().map(|m| view.grid.remember(m, view.detail));
