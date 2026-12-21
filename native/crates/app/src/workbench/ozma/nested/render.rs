@@ -212,7 +212,18 @@ impl Workbench {
         if !form {
             return header.w_full().into_any_element();
         }
+        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
+        let measure = entry.filter(|c| !expanded && loaded.is_some() && c.error.is_none() && height.is_none() && view.in_scrolled_detail(parent));
         let mut body = div()
+            .when_some(measure, |d, child| {
+                // Only measure this panel below its header. A form may grow as its own children load.
+                let height = child.auto_height.get_or_init(Default::default).clone();
+                d.on_children_prepainted(move |bounds, _, _| {
+                    if let [header, .., last] = bounds.as_slice() {
+                        height.set(last.bottom() - header.bottom());
+                    }
+                })
+            })
             .id(key.clone())
             .role(Role::Group)
             .aria_label(title)
@@ -237,12 +248,13 @@ impl Workbench {
                     .child(message.to_owned()),
             );
         }
-        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
         let (Some(child), Some(m)) = (entry, loaded) else {
             // Keep the restored panel's space until its read finishes. Otherwise GPUI
             // clamps the parent scroll offset to the temporary header-only height.
-            if let Some(h) = height && limit.is_none() && entry.is_some_and(|c| c.restore.is_some() && c.error.is_none()) {
-                body = body.child(div().flex_none().h(px(h)));
+            if limit.is_none() && let Some(child) = entry.filter(|c| c.restore.is_some() && c.error.is_none())
+                && let Some(h) = height.map(px).or_else(|| child.auto_height.get().map(|h| h.get()))
+            {
+                body = body.child(div().flex_none().h(h));
             }
             return body.into_any_element();
         };

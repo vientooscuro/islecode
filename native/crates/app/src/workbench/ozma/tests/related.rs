@@ -714,21 +714,22 @@ fn userview_edge_filtered_infinite_turn_forwards_the_cursor(cx: &mut gpui::TestA
     assert!(op.get("boundary").is_none());
 }
 
-#[gpui::test]
-fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut gpui::TestAppContext) {
+fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, related: &Value, height: Option<u32>) -> gpui::Pixels {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
-    let (wb, cx) = fixture(cx);
     let mut parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
     parent["result"]["attributes"]["type"] = json!("table");
-    parent["result"]["columnAttributes"][2]["control_height"] = json!(1000);
+    if let Some(height) = height {
+        parent["result"]["columnAttributes"][2]["control_height"] = json!(height);
+    }
     parent["result"]["rows"][0]["entityIds"]["1"]["id"] = json!(101);
     parent["info"]["domains"]["1"]["caption"]["ref"]["entity"]["name"] = json!("contacts");
     parent["permissions"]["crm.contacts"] = parent["permissions"]["crm.deals"].clone();
-    let related = project(8, "Child", Value::Null);
-    let mut child = open(&wb, cx, parent.clone());
+    let other = project(9, "Other", json!({"ref":{"name":"tasks"}}));
+    parent["result"]["rows"].as_array_mut().unwrap().push(other["result"]["rows"][0].clone());
+    let mut child = open(wb, cx, parent.clone());
     click(cx, "ozma-open-0");
     assert_eq!(sent(&mut child)["target"]["name"], "tasks");
-    let mut link = load(&wb, cx, related.clone());
+    let mut link = load(wb, cx, related.clone());
     let initial = cx.debug_bounds("ozma-entry-0").unwrap();
     cx.simulate_event(ScrollEvent {
         position: initial.origin + point(px(15.), px(20.)),
@@ -740,17 +741,56 @@ fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut
     assert!(top < initial.top() - px(150.), "the detail did not scroll from {initial:?} to {top:?}");
     wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
     sent(&mut link);
-    let mut back = table_page(&wb, cx, &[9], 10, false);
+    let mut back = table_page(wb, cx, &[9], 10, false);
     click(cx, "ozma-back");
     sent(&mut back);
-    let mut child = load(&wb, cx, parent);
+    let mut child = load(wb, cx, parent);
     assert_eq!(sent(&mut child)["target"]["name"], "tasks");
     // The loading status moves the whole viewport, so compare the inset until it disappears.
     let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
     let loading = cx.debug_bounds("ozma-entry-0").unwrap().top() - viewport.top();
+    assert_eq!(loading, top - initial.top());
+    top
+}
+
+#[gpui::test]
+fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let related = project(8, "Child", Value::Null);
+    let top = restore_scrolled_detail(&wb, cx, &related, Some(1000));
     let _idle = load(&wb, cx, related);
-    let loaded = cx.debug_bounds("ozma-entry-0").unwrap().top();
-    assert_eq!((loading, loaded), (top - initial.top(), top));
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
+}
+
+#[gpui::test]
+fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    let mut related = project(8, "Child", Value::Null);
+    for i in 0..28 {
+        related["info"]["columns"].as_array_mut().unwrap().push(json!({"name":format!("field_{i}"), "valueType":{"type":"string"}}));
+        related["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"caption":format!("Field {i}")}));
+        related["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":format!("Row {i}")}));
+    }
+    let top = restore_scrolled_detail(&wb, cx, &related, None);
+    let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
+    let before = cx.debug_bounds("ozma-entry-0").unwrap().top();
+    cx.simulate_event(ScrollEvent {
+        position: viewport.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(90.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("ozma-entry-0").unwrap().top() - before;
+    assert!(moved > px(60.));
+    let mut next = load(&wb, cx, related);
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top + moved);
+    click(cx, "ozma-done");
+    click(cx, "ozma-open-1");
+    assert_eq!(sent(&mut next)["target"]["name"], "tasks");
+    let fresh = cx.debug_bounds("ozma-entry-1").unwrap();
+    assert!(fresh.size.height < viewport.size.height);
+    assert_eq!(fresh.top(), viewport.top());
 }
 
 #[gpui::test]

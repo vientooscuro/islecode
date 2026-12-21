@@ -5,7 +5,11 @@ mod render;
 use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation, pages::PageMove};
 use gpui::Context;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    rc::Rc,
+};
 
 // The open form loads all its visible panels. Limit only their recursive fan-out.
 const RECURSIVE_LOADS: usize = 6;
@@ -28,6 +32,7 @@ pub(super) struct Nested {
 // Carry query and presentation state across a clean read, never a child's data or failed request.
 struct SavedPage {
     scope: usize,
+    auto_height: gpui::Pixels,
     restore: Option<Box<super::table::SavedGrid>>,
     target: Value,
     defaults: Value,
@@ -42,7 +47,8 @@ struct Child {
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
-    expand_focus: std::cell::OnceCell<gpui::FocusHandle>,
+    expand_focus: OnceCell<gpui::FocusHandle>,
+    auto_height: OnceCell<Rc<Cell<gpui::Pixels>>>,
     query: PageQuery,
     retry: Option<(PageQuery, PageMove)>,
     restore: Option<Box<super::table::SavedGrid>>,
@@ -255,6 +261,7 @@ impl View {
             let slot = (child.parent, child.row, child.col);
             (slot, SavedPage {
                 scope,
+                auto_height: child.auto_height.get().map(|h| h.get()).unwrap_or_default(),
                 restore,
                 target: child.target.clone(),
                 defaults: child.defaults.clone(),
@@ -292,6 +299,16 @@ impl View {
             *detail = row;
         }
         self.remeasure_ancestors(scope);
+    }
+
+    fn in_scrolled_detail(&self, mut scope: usize) -> bool {
+        loop {
+            if self.detail_at(scope).is_some() {
+                return true;
+            }
+            let Some(child) = self.nested.entries.get(&scope) else { return false };
+            scope = child.parent;
+        }
     }
 
     pub(super) fn remeasure_ancestors(&self, mut scope: usize) {
@@ -481,6 +498,8 @@ impl View {
             self.nested.recursive_loads += 1;
         }
         let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
+        let auto_height = saved.as_ref().filter(|s| !manual && s.restore.is_some() && s.auto_height > gpui::px(0.))
+            .map(|s| OnceCell::from(Rc::new(Cell::new(s.auto_height)))).unwrap_or_default();
         let (scope, query, restore) = if let Some(saved) = saved {
             (saved.scope, saved.query, saved.restore)
         } else {
@@ -499,6 +518,7 @@ impl View {
                 read_only,
                 soft_disabled,
                 expand_focus: Default::default(),
+                auto_height,
                 query,
                 retry: None,
                 restore,
