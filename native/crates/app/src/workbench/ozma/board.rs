@@ -1,6 +1,7 @@
 //! OzmaCRM components/views/Board.vue. A drop changes only the dragged record. In particular,
 //! mounting a board must not write random ranks to records with missing or duplicate orders.
 mod render;
+pub(super) mod scroll;
 
 use super::model::Model;
 use serde_json::{Value, json};
@@ -126,9 +127,31 @@ fn next_rank(before: Option<f64>, after: Option<f64>) -> Result<f64, &'static st
     Ok(rank)
 }
 
+fn card_field(model: &Model, row: usize, col: usize, group: usize, order: Option<usize>) -> (bool, bool) {
+    let visible = model.attr(row, col, "visible").as_bool().unwrap_or(col != group && Some(col) != order);
+    if !visible || model.attr(row, col, "control") == "buttons" {
+        return (false, false);
+    }
+    // Empty fields still belong to the record form, even when no line is drawn.
+    let cell = &model.rows[row][col];
+    (!cell.card_text().trim().is_empty(), cell.editable && model.control(row, col) != "iframe")
+}
+
 impl Board {
     pub(super) fn get(model: &Model) -> Result<&Self, &'static str> {
         model.board.get_or_init(|| Self::project(model)).as_ref().map_err(|e| *e)
+    }
+
+    pub(super) fn same_card_layout(&self, old: &Model, row: usize, page: &Model, index: usize) -> bool {
+        old.value(row, self.group) == page.value(index, self.group)
+            && old.rows[row][self.group].display == page.rows[index][self.group].display
+            && old.rows[row][self.group].kind == page.rows[index][self.group].kind
+            && self.order.is_none_or(|col| old.value(row, col) == page.value(index, col))
+            && old.can_delete(row) == page.can_delete(index)
+            && old.row_actions[row].is_empty() == page.row_actions[index].is_empty()
+            && (0..old.columns.len()).all(|col| {
+                card_field(old, row, col, self.group, self.order) == card_field(page, index, col, self.group, self.order)
+            })
     }
 
     fn project(model: &Model) -> Result<Self, &'static str> {
@@ -188,14 +211,11 @@ impl Board {
             }
             let mut lines = Vec::new();
             let mut editable = false;
-            for (col, cell) in cells.iter().enumerate() {
-                let visible = model.attr(row, col, "visible").as_bool().unwrap_or(col != group && Some(col) != order);
-                if visible && model.attr(row, col, "control") != "buttons" {
-                    // Empty fields still belong to the record form, even when no line is drawn.
-                    editable |= cell.editable && model.control(row, col) != "iframe";
-                    if !cell.card_text().trim().is_empty() {
-                        lines.push(col);
-                    }
+            for col in 0..cells.len() {
+                let (line, edit) = card_field(model, row, col, group, order);
+                editable |= edit;
+                if line {
+                    lines.push(col);
                 }
             }
             let rank = order.and_then(|col| model.value(row, col).as_f64());
@@ -320,6 +340,56 @@ pub(super) mod tests {
                 "columnAttributes":[{"board_group":true,"visible":false},{"board_order":true},{"row_link":{"ref":{"schema":"crm","name":"deal_form"}}}]
             }
         })
+    }
+
+    #[test]
+    fn board_scroll_tracks_unique_rows_and_falls_back_for_ambiguous_or_moved_cards() {
+        use super::super::{Grid, PageQuery};
+        use gpui::{ListOffset, px};
+        let old = Model::parse(&data()).unwrap();
+        let mut grid = Grid::default();
+        grid.reset(&old);
+        let top = ListOffset { item_ix: 1, offset_in_item: px(9.) };
+        let board = Board::get(&old).unwrap();
+        assert_eq!(board.lanes[0].cards[1].row, 0);
+        grid.board_scroll.viewport(&old, board, 0.).list(0).unwrap().scroll_to(top);
+        for (change, expected) in [("insert", 2), ("duplicate", 1), ("rank", 1), ("lane", 1)] {
+            let mut page = data();
+            let rows = &mut page["result"]["rows"];
+            let mut added = rows[0].clone();
+            added["mainId"] = json!(if change == "duplicate" { 1 } else { 4 });
+            added["entityIds"]["0"]["id"] = added["mainId"].clone();
+            rows.as_array_mut().unwrap().insert(0, added);
+            if change == "rank" {
+                rows[1]["values"][1]["value"] = json!(-1);
+            } else if change == "lane" {
+                rows[1]["values"][0]["value"] = json!("doing");
+            }
+            let model = Model::parse(&page).unwrap();
+            let mut next = Grid::default();
+            next.restore(&model, &PageQuery::default(), None, *grid.remember(&old, None));
+            assert!(model.board.get().is_none());
+            let list = next.board_scroll.viewport(&model, Board::get(&model).unwrap(), 0.).list(0).unwrap();
+            assert_eq!(list.logical_scroll_top(), ListOffset { item_ix: expected, ..top }, "{change}");
+        }
+    }
+
+    #[test]
+    fn board_scroll_reuses_the_projection_for_a_text_patch_but_not_a_line_change() {
+        use super::super::realtime::Patch;
+        let mut model = Model::parse(&data()).unwrap();
+        let generation = Board::get(&model).unwrap().generation.clone();
+        for text in ["Renamed", ""] {
+            let mut patch = data();
+            patch["result"]["rows"].as_array_mut().unwrap().truncate(1);
+            patch["result"]["rows"][0]["values"][2]["value"] = json!(text);
+            let delta = Patch::parse(json!({"base":"a","length":3,"indices":[0],"moves":[]}), "a", 3, 3, 1).unwrap();
+            model.apply_rows(Model::parse(&patch).unwrap(), &delta);
+            let board = Board::get(&model).unwrap();
+            assert_eq!(Arc::ptr_eq(&generation, &board.generation), !text.is_empty());
+            assert_eq!(board.lanes[0].cards[1].lines.is_empty(), text.is_empty());
+            assert_eq!(model.rows[0][2].card_text(), text);
+        }
     }
 
     #[test]

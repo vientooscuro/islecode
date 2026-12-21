@@ -1,39 +1,13 @@
 //! OzmaCRM kanban/{Board,Column,Card}.vue and views/board/RowCard.vue.
-//! Keep GPUI list state in the window, separate from the cached projection.
 use super::super::{View, Workbench, variant};
-use super::{Board, MIN_CARD_HEIGHT, Model};
+use super::{Board, MIN_CARD_HEIGHT, Model, scroll};
 use crate::theme::{color_mix, is_lighter, make_opaque};
 use crate::workbench::editor_view::parse_css_color;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, ListAlignment, ListState, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
+    AnyElement, ClickEvent, Context, EntityId, FontWeight, KeyDownEvent, Render, Rgba, Role, SharedString, Window, div, list, prelude::*, px, rgb,
 };
 use serde_json::Value;
 use std::sync::Arc;
-
-#[derive(IntoElement)]
-struct Cards {
-    lane: usize,
-    count: usize,
-    generation: Arc<()>,
-    render_item: Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>,
-}
-
-impl RenderOnce for Cards {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(("ozma-cards", self.lane), cx, |_, _| {
-            (self.generation.clone(), ListState::new(self.count, ListAlignment::Top, px(100.)))
-        });
-        if !Arc::ptr_eq(&self.generation, &state.read(cx).0) {
-            state.update(cx, |(generation, list), _| {
-                *generation = self.generation;
-                let offset = list.logical_scroll_top();
-                list.reset(self.count);
-                list.scroll_to(offset);
-            });
-        }
-        list(state.read(cx).1.clone(), self.render_item).size_full()
-    }
-}
 
 #[derive(Clone)]
 struct DraggedCard {
@@ -105,22 +79,19 @@ impl Workbench {
         } else {
             palette.resolve(&model.attrs["kanban_variant"], &model.attrs["background_color"], false)
         };
+        let padding = if view.design.native() { 0. } else if view.design.cards() { 16. } else { 36. };
+        let scroll = view.grid_at(scope).board_scroll.viewport(model, board, padding);
         let mut container = div()
-            .id("ozma-board")
+            .id(model.ui_id("ozma-board"))
             .flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
             .items_start()
             .overflow_x_scroll()
-            .gap(px(10.))
-            .px(px(if view.design.native() {
-                0.
-            } else if view.design.cards() {
-                16.
-            } else {
-                36.
-            }))
+            .track_scroll(&scroll.horizontal)
+            .gap(px(scroll::GAP))
+            .px(px(padding))
             .py(px(if view.design.native() { 4. } else { 30. }))
             .text_size(px(if view.design.native() { 14. } else { 16. }))
             .line_height(px(24.));
@@ -202,7 +173,10 @@ impl Workbench {
                     .drag_over::<DraggedCard>(move |s, _, _, _| s.border_1().border_color(focus))
                     .on_drop(self.ozma_listener(cx, move |wb, card: &DraggedCard, _, cx| wb.drop_board_card(scope, card, lane_index, count, cx)));
             }
-            if count == 0 {
+            if let Some(state) = scroll.list(lane_index) {
+                let cards = list(state, self.ozma_processor(cx, move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx)));
+                column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards.size_full()));
+            } else {
                 column = column.child(
                     div().h(px(100.)).child(
                         div()
@@ -216,14 +190,6 @@ impl Workbench {
                             .child("Empty"),
                     ),
                 );
-            } else {
-                let cards = Cards {
-                    lane: lane_index,
-                    count,
-                    generation: board.generation.clone(),
-                    render_item: Box::new(self.ozma_processor(cx, move |wb, pos, _, cx| wb.board_card(scope, lane_index, pos, colors, cx))),
-                };
-                column = column.child(div().h(px(lane.height.max(100.))).min_h_0().flex_shrink(1.).child(cards));
             }
             container = container.child(column);
         }

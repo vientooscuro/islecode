@@ -212,7 +212,18 @@ impl Workbench {
         if !form {
             return header.w_full().into_any_element();
         }
+        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
+        let measure = entry.filter(|c| !expanded && loaded.is_some() && c.error.is_none() && height.is_none() && view.in_scrolled_detail(parent));
         let mut body = div()
+            .when_some(measure, |d, child| {
+                // Only measure this panel below its header. A form may grow as its own children load.
+                let height = child.auto_height.get_or_init(Default::default).clone();
+                d.on_children_prepainted(move |bounds, _, _| {
+                    if let [header, .., last] = bounds.as_slice() {
+                        height.set(last.bottom() - header.bottom());
+                    }
+                })
+            })
             .id(key.clone())
             .role(Role::Group)
             .aria_label(title)
@@ -237,7 +248,16 @@ impl Workbench {
                     .child(message.to_owned()),
             );
         }
-        let (Some(child), Some(m)) = (entry, loaded) else { return body.into_any_element() };
+        let (Some(child), Some(m)) = (entry, loaded) else {
+            // Keep the restored panel's space until its read finishes. Otherwise GPUI
+            // clamps the parent scroll offset to the temporary header-only height.
+            if limit.is_none() && let Some(child) = entry.filter(|c| c.restore.is_some() && c.error.is_none())
+                && let Some(h) = height.map(px).or_else(|| child.auto_height.get().map(|h| h.get()))
+            {
+                body = body.child(div().flex_none().h(h));
+            }
+            return body.into_any_element();
+        };
         let scope = m.scope;
         let layout = if child.detail.is_some() { Layout::Form } else { view.layout_at(scope) };
         if !disabled && child.detail.is_none() && child.grid.sizes_open && view.idle() && !view.page_dirty(scope) {
@@ -264,14 +284,18 @@ impl Workbench {
         if expanded {
             return body.child(self.ozma_content(view, m, layout, window, cx)).into_any_element();
         }
-        let height = model.attr(row, col, "control_height").as_f64().map(|h| h.clamp(100., 1200.) as f32);
         let record = child.detail.or_else(|| (m.rows.len() == 1).then_some(0));
         if layout == Layout::Form
             && let Some(r) = record.filter(|&r| r < m.rows.len())
             && height.is_none()
         {
-            // A single embedded form grows with the parent, including its editor and subforms.
-            return body.child(self.ozma_entry(view, m, r, px(560.), window, cx)).into_any_element();
+            // An anonymous row cannot restore its children. Keep the measured
+            // parent panel open until their reads finish, without moving the scroll.
+            let mut form = self.ozma_entry(view, m, r, px(560.), window, cx);
+            if view.nested.restoring_heights && let Some(h) = child.auto_height.get() && h.get() > px(0.) {
+                form = form.min_h(h.get());
+            }
+            return body.child(form).into_any_element();
         }
         let h = height.unwrap_or_else(|| match layout {
             Layout::Table => (view.design.row_height(true, view.compact) + m.rows.len().min(7) as f32 * view.design.row_height(false, view.compact) + 14.).max(105.),

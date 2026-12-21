@@ -77,14 +77,16 @@ impl Workbench {
         let cell = &model.rows[row][col];
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
         let always = self.theme.kind.is_high_contrast() || long;
-        // A 50px column has only 26px between its gutters. Keep small values
-        // at their natural width and put the contextual button in the gutter.
-        let overlay = !form && (!always || super::table::width(view, model, col) < 88.);
+        // The narrowest columns reserve 32px for four digits beside a 16px action.
+        let width = (!form).then(|| super::table::width(view, model, col));
+        let narrow = width.is_some_and(|w| w <= super::table::NARROW_COLUMN);
+        let overlay = !narrow && width.is_some_and(|w| !always || w < 88.);
         let right_aligned = matches!(cell.kind["type"].as_str(), Some("int" | "bigint" | "decimal"));
         let button = self.ozma_icon_button(model.ui_id(format!("ozma-inspect-{row}-{col}")), "screen-full", "Show Full Value", cx,
             move |wb, window, cx| wb.ozma_show_value(scope, row, col, window, cx))
             .relative()
             .size(px(20.))
+            .when(narrow, |el| el.w(px(16.)))
             .when(overlay, |el| {
                 el.absolute().bg(p.surface)
                     .when(right_aligned, |el| el.left(px(-10.)))
@@ -100,7 +102,8 @@ impl Workbench {
             .flex()
             .w_full()
             .min_w_0()
-            .gap(px(3.))
+            .gap(px(if narrow { 0. } else { 3. }))
+            .when(narrow && right_aligned, |el| el.flex_row_reverse())
             .when(form && long, |el| el.items_start())
             .when(!form || !long, |el| el.items_center())
             .on_key_down(self.ozma_listener(cx, move |wb, event: &KeyDownEvent, window, cx| {

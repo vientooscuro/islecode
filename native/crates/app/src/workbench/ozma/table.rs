@@ -12,6 +12,7 @@ use std::{
 };
 
 const TECHNICAL: f32 = 44.;
+pub(super) const NARROW_COLUMN: f32 = 64.;
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
     (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
@@ -30,6 +31,7 @@ pub(super) struct Grid {
     pub forms: ListState,
     pub fields: Vec<std::cell::OnceCell<Vec<super::form::geometry::Block>>>,
     pub detail_scroll: ScrollHandle,
+    pub board_scroll: super::board::scroll::Scroll,
     pub collapsed: BTreeSet<(usize, usize, usize)>,
     pub scroll: ScrollHandle,
     pub filter: String,
@@ -45,7 +47,8 @@ pub(super) struct Grid {
     totals: Vec<Option<Total>>,
 }
 
-struct Position {
+pub(super) struct Position {
+    board: Option<Box<super::board::scroll::Position>>,
     list: gpui::ListOffset,
     top: Option<usize>,
     forms: gpui::ListOffset,
@@ -56,7 +59,7 @@ struct Position {
 pub(super) struct SavedGrid {
     rows: super::model::records::SavedRows,
     position: Position,
-    detail: Option<super::model::records::SavedDetail>,
+    detail: Option<(super::model::records::SavedDetail, gpui::Point<gpui::Pixels>)>,
     columns: columns::Columns,
     order: Option<(usize, bool)>,
     horizontal: gpui::Point<gpui::Pixels>,
@@ -112,6 +115,7 @@ impl Default for Grid {
             forms: ListState::new(0, ListAlignment::Top, px(100.)),
             fields: Vec::new(),
             detail_scroll: ScrollHandle::new(),
+            board_scroll: Default::default(),
             scroll: ScrollHandle::new(),
             filter: String::new(),
             local_filter: false,
@@ -144,8 +148,9 @@ impl Grid {
         }
         next.project(model);
         if compatible && same_page && let Some(old) = old {
-            let remap = model.restored_rows(old, &self.anchor_rows());
-            next.apply_position(model, self.position(), &remap);
+            let (wanted, position) = self.anchor_rows(old);
+            let remap = model.restored_rows(old, &wanted);
+            next.apply_position(model, position, &remap);
         }
         if let Some(events) = events && !model.dirty() {
             next.timeline.install(events);
@@ -303,23 +308,23 @@ impl Grid {
             .chain(self.rows.get(list.item_ix).copied().filter(move |_| list.item_ix > 0 || list.offset_in_item > px(0.)))
     }
 
-    pub fn anchor_rows(&self) -> BTreeSet<usize> {
-        self.anchors().collect()
-    }
-
-    fn position(&self) -> Position {
+    pub fn anchor_rows(&self, model: &Model) -> (BTreeSet<usize>, Position) {
+        let board = self.board_scroll.remember(model);
+        let wanted = self.anchors().chain(board.iter().flat_map(|p| p.rows())).collect();
         let list = self.list.logical_scroll_top();
-        Position {
+        (wanted, Position {
+            board,
             top: self.rows.get(list.item_ix).copied(),
             list,
             forms: self.forms.logical_scroll_top(),
             selected: self.selected.clone(),
             collapsed: self.collapsed.clone(),
-        }
+        })
     }
 
     fn apply_position(&mut self, model: &Model, position: Position, remap: &BTreeMap<usize, usize>) {
-        let Position { mut list, top, mut forms, selected, collapsed } = position;
+        let Position { mut list, top, mut forms, selected, collapsed, board } = position;
+        self.board_scroll.restore(model, board, |row| remap.get(&row).copied());
         self.selected = selected.iter().filter_map(|r| remap.get(r).copied().filter(|&row| !model.deleted(row))).collect();
         self.update_selection(model);
         self.collapsed = collapsed.into_iter().filter_map(|(r, b, i)| Some((*remap.get(&r)?, b, i))).collect();
@@ -333,8 +338,7 @@ impl Grid {
         self.forms.scroll_to(forms);
     }
 
-    pub fn rebase(&mut self, model: &Model, query: &PageQuery, remap: &BTreeMap<usize, usize>) {
-        let position = self.position();
+    pub fn rebase(&mut self, model: &Model, query: &PageQuery, position: Position, remap: &BTreeMap<usize, usize>) {
         self.replace(None, model, query, false, None);
         self.apply_position(model, position, remap);
     }
@@ -342,12 +346,12 @@ impl Grid {
     // Back and Save replace the model before the response arrives. Keep only the
     // column preferences, anchors and unique identities needed for a fresh read.
     pub fn remember(&self, model: &Model, detail: Option<usize>) -> Box<SavedGrid> {
-        let mut wanted = self.anchor_rows();
+        let (mut wanted, position) = self.anchor_rows(model);
         wanted.extend(detail);
         Box::new(SavedGrid {
             rows: model.save_rows(&wanted),
-            position: self.position(),
-            detail: detail.map(|row| model.save_detail(row)),
+            position,
+            detail: detail.map(|row| (model.save_detail(row), self.detail_scroll.offset())),
             columns: self.columns.clone(),
             order: self.order,
             horizontal: self.scroll.offset(),
@@ -378,7 +382,8 @@ impl Grid {
         // Only an unchanged wire row has a reverse edge. A replacement at the same
         // position cannot supply an anonymous identity, even when its values match.
         if let Some(retained) = retained {
-            for from in self.anchors().chain(saved.detail.as_ref().map(|detail| detail.row)) {
+            let board = saved.position.board.iter().flat_map(|p| p.rows());
+            for from in self.anchors().chain(board).chain(saved.detail.as_ref().map(|(detail, _)| detail.row)) {
                 if let Some(&Some(to)) = retained.get(from) && model.main_id(to).is_none() {
                     remap.insert(from, to);
                 }
@@ -386,7 +391,10 @@ impl Grid {
         }
         self.replace(None, model, query, false, events);
         self.apply_position(model, saved.position, &remap);
-        model.map_detail(saved.detail?, &remap)
+        let (detail, offset) = saved.detail?;
+        let row = model.map_detail(detail, &remap)?;
+        self.detail_scroll.set_offset(offset);
+        Some(row)
     }
 
     fn sort(&mut self, model: &Model, col: usize) {
@@ -583,7 +591,7 @@ impl Workbench {
             .overflow_hidden()
             .flex()
             .items_center()
-            .px(px(12.))
+            .px(px(if w <= NARROW_COLUMN { ((w - 48.) * 0.5).min(4.) } else { 12. }))
             .text_align(align)
             .when(align == TextAlign::Right, |el| el.justify_end())
             .when(align == TextAlign::Center, |el| el.justify_center());

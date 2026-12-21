@@ -504,3 +504,25 @@ fn scalar_select_access_respects_domain_and_subentity_permissions_without_a_main
     assert!(!restricted.rows[0][1].select_allowed);
     assert!(restricted.inspection_text(0, 1).is_none());
 }
+
+#[test]
+fn detail_scroll_follows_only_the_same_record_and_join_on_restore() {
+    let original = Model::parse(&table()).unwrap();
+    let mut grid = Grid::default();
+    grid.reset(&original);
+    let offset = gpui::point(px(0.), px(-123.));
+    grid.detail_scroll.set_offset(offset);
+    assert_eq!(grid.detail_scroll.offset(), offset);
+    for (joined, expected) in [(7, Some(1)), (8, None)] {
+        let mut page = table();
+        let mut row = page["result"]["rows"][0].clone();
+        row["entityIds"]["1"]["id"] = json!(joined);
+        page["result"]["rows"][0]["mainId"] = json!(77);
+        page["result"]["rows"].as_array_mut().unwrap().push(row);
+        let next = Model::parse(&page).unwrap();
+        let saved = grid.remember(&original, Some(0));
+        let mut restored = Grid::default();
+        assert_eq!(restored.restore(&next, &PageQuery::default(), None, *saved), expected);
+        assert_eq!(restored.detail_scroll.offset(), if expected.is_some() { offset } else { Default::default() });
+    }
+}

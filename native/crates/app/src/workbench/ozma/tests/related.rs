@@ -717,6 +717,134 @@ fn userview_edge_filtered_infinite_turn_forwards_the_cursor(cx: &mut gpui::TestA
     assert!(op.get("boundary").is_none());
 }
 
+fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, related: &Value, height: Option<u32>, nested: Option<&Value>) -> gpui::Pixels {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
+    parent["result"]["attributes"]["type"] = json!("table");
+    if let Some(height) = height {
+        parent["result"]["columnAttributes"][2]["control_height"] = json!(height);
+    }
+    parent["result"]["rows"][0]["entityIds"]["1"]["id"] = json!(101);
+    parent["info"]["domains"]["1"]["caption"]["ref"]["entity"]["name"] = json!("contacts");
+    parent["permissions"]["crm.contacts"] = parent["permissions"]["crm.deals"].clone();
+    let other = project(9, "Other", json!({"ref":{"name":"tasks"}}));
+    parent["result"]["rows"].as_array_mut().unwrap().push(other["result"]["rows"][0].clone());
+    let mut child = open(wb, cx, parent.clone());
+    click(cx, "ozma-open-0");
+    assert_eq!(sent(&mut child)["target"]["name"], "tasks");
+    let mut link = load(wb, cx, related.clone());
+    if let Some(nested) = nested {
+        assert_eq!(sent(&mut link)["target"]["name"], "events");
+        link = load(wb, cx, nested.clone());
+    }
+    let initial = cx.debug_bounds("ozma-entry-0").unwrap();
+    cx.simulate_event(ScrollEvent {
+        position: initial.origin + point(px(15.), px(20.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let top = cx.debug_bounds("ozma-entry-0").unwrap().top();
+    assert!(top < initial.top() - px(150.), "the detail did not scroll from {initial:?} to {top:?}");
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    sent(&mut link);
+    let mut back = table_page(wb, cx, &[9], 10, false);
+    click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    sent(&mut back);
+    let mut back = table_page(wb, cx, &[9], 10, false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    click(cx, "ozma-back");
+    sent(&mut back);
+    let mut child = load(wb, cx, parent);
+    assert_eq!(sent(&mut child)["target"]["name"], "tasks");
+    // The loading status moves the whole viewport, so compare the inset until it disappears.
+    let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
+    let loading = cx.debug_bounds("ozma-entry-0").unwrap().top() - viewport.top();
+    assert_eq!(loading, top - initial.top());
+    top
+}
+
+#[gpui::test]
+fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let related = project(8, "Child", Value::Null);
+    let top = restore_scrolled_detail(&wb, cx, &related, Some(1000), None);
+    let _idle = load(&wb, cx, related);
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
+}
+
+fn tall_project() -> Value {
+    let mut related = project(8, "Child", Value::Null);
+    for i in 0..28 {
+        related["info"]["columns"].as_array_mut().unwrap().push(json!({"name":format!("field_{i}"), "valueType":{"type":"string"}}));
+        related["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"caption":format!("Field {i}")}));
+        related["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":format!("Row {i}")}));
+    }
+    related
+}
+
+fn check_anonymous_child(cx: &mut gpui::TestAppContext, fixed: bool) {
+    let (wb, cx) = fixture(cx);
+    let mut computed = json!({
+        "info":{"columns":[{"name":"panel","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form","block_sizes":[12]},"columnAttributes":[{"control":"user_view","caption":false}],
+            "rows":[{"values":[{"value":{"ref":{"name":"events"}}}]}]}
+    });
+    let content = if fixed {
+        computed["result"]["columnAttributes"][0]["control_height"] = json!(1000);
+        project(10, "Events", Value::Null)
+    } else {
+        tall_project()
+    };
+    let top = restore_scrolled_detail(&wb, cx, &computed, None, Some(&content));
+    let offset = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.offset());
+    let initial = offset(cx);
+    let mut nested = load(&wb, cx, computed);
+    assert_eq!(sent(&mut nested)["target"]["name"], "events");
+    let waiting = offset(cx);
+    let _idle = load(&wb, cx, content);
+    assert_eq!((waiting, cx.debug_bounds("ozma-entry-0").unwrap().top()), (initial, top));
+}
+
+#[gpui::test]
+fn detail_scroll_waits_for_a_fixed_panel_inside_an_anonymous_form(cx: &mut gpui::TestAppContext) {
+    check_anonymous_child(cx, true);
+}
+
+#[gpui::test]
+fn detail_scroll_waits_for_a_growing_panel_inside_an_anonymous_form(cx: &mut gpui::TestAppContext) {
+    check_anonymous_child(cx, false);
+}
+
+#[gpui::test]
+fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    let related = tall_project();
+    let top = restore_scrolled_detail(&wb, cx, &related, None, None);
+    let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
+    let before = cx.debug_bounds("ozma-entry-0").unwrap().top();
+    cx.simulate_event(ScrollEvent {
+        position: viewport.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(90.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let moved = cx.debug_bounds("ozma-entry-0").unwrap().top() - before;
+    assert!(moved > px(60.));
+    let mut next = load(&wb, cx, related);
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top + moved);
+    click(cx, "ozma-done");
+    click(cx, "ozma-open-1");
+    assert_eq!(sent(&mut next)["target"]["name"], "tasks");
+    let fresh = cx.debug_bounds("ozma-entry-1").unwrap();
+    assert!(fresh.size.height < viewport.size.height);
+    assert_eq!(fresh.top(), viewport.top());
+}
+
 #[gpui::test]
 fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
@@ -851,6 +979,144 @@ fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gp
         click(cx, "ozma-menu-entry-1");
         assert_eq!(sent(&mut request)["target"]["name"], "open");
     }
+}
+
+fn long_board() -> Value {
+    let mut page = board::tests::data();
+    page["result"]["attributes"]["board_column_width"] = json!(840);
+    page["result"]["rows"] = Value::Array((0..20).map(|i| json!({
+        "domainId":0,"entityIds":{"0":{"id":i+1}},"mainId":i+1,
+        "values":[{"value":"new"},{"value":i},{"value":format!("Deal {i}")}]
+    })).collect());
+    page
+}
+
+fn scroll_board(cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let lane = cx.debug_bounds("ozma-board-column-0").unwrap();
+    let start = cx.debug_bounds("ozma-board-card-4").unwrap().origin;
+    for (y, dx, dy) in [(100., 0., -105.), (14., -128., 0.)] {
+        cx.simulate_event(ScrollEvent {
+            position: lane.origin + point(px(80.), px(y)),
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let moved = cx.debug_bounds("ozma-board-card-4").unwrap().origin;
+    assert!(moved.x < start.x - px(80.) && moved.y < start.y - px(80.), "{start:?} -> {moved:?}");
+    moved
+}
+
+#[gpui::test]
+fn board_scroll_stays_with_the_top_card_when_a_rank_patch_moves_another_ahead(cx: &mut gpui::TestAppContext) {
+    check_rank_patch(cx, false);
+}
+
+#[gpui::test]
+fn board_scroll_when_a_patch_renames_the_top_card_and_moves_another_ahead(cx: &mut gpui::TestAppContext) {
+    check_rank_patch(cx, true);
+}
+
+fn check_rank_patch(cx: &mut gpui::TestAppContext, rename: bool) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(700.)));
+    let mut page = long_board();
+    let _pending = open(&wb, cx, page.clone());
+    let first = cx.debug_bounds("ozma-board-card-0").unwrap();
+    for _ in 0..3 {
+        cx.simulate_event(ScrollEvent {
+            position: first.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let top = cx.debug_bounds("ozma-board-card-5").unwrap();
+    assert!(top.top() < first.top() && top.bottom() > first.top(), "{first:?} {top:?}");
+    let mut last = page["result"]["rows"].as_array_mut().unwrap().pop().unwrap();
+    last["values"][1]["value"] = json!(-1);
+    let indices = if rename {
+        let mut first = page["result"]["rows"][5].take();
+        first["values"][2]["value"] = json!("Renamed");
+        page["result"]["rows"] = json!([first, last]);
+        vec![5, 19]
+    } else {
+        page["result"]["rows"] = json!([last]);
+        vec![19]
+    };
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        view.load();
+        let Phase::Loading(request) = std::mem::replace(&mut view.phase, Phase::Idle) else { panic!() };
+        let delta = json!({"base":"a","length":20,"indices":indices,"moves":[]});
+        let patch = super::super::realtime::Patch::parse(delta, "a", 20, 20, indices.len()).unwrap();
+        view.accept_live(*request, Model::parse(&page).unwrap(), Some(patch), None, false, cx);
+        assert_eq!(view.model_at(0).unwrap().value(19, 1), -1);
+        if rename {
+            assert_eq!(view.model_at(0).unwrap().value(5, 2), "Renamed");
+        }
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("ozma-board-card-5").unwrap().origin, top.origin);
+}
+
+#[gpui::test]
+fn board_scroll_survives_another_native_tab_and_a_shorter_lane_starts_at_the_top(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = long_board();
+    let mut pending = open(&wb, cx, page.clone());
+    let first = cx.debug_bounds("ozma-board-card-0").unwrap().top();
+    let position = scroll_board(cx);
+    reply(&wb, cx, json!({"session":"other","open":true,"schema":"crm","title":"Other"}));
+    let _other = reply(&wb, cx, json!({"session":"other","view":project(1, "Other", Value::Null)}));
+    assert!(cx.debug_bounds("ozma-board-card-4").is_none());
+    click(cx, "tab-name-0");
+    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+    click(cx, "ozma-reload");
+    sent(&mut pending);
+    page["result"]["rows"].as_array_mut().unwrap().truncate(1);
+    let _idle = load(&wb, cx, page);
+    let only = cx.debug_bounds("ozma-board-card-0").unwrap();
+    assert_eq!(only.top(), first);
+    assert_eq!(only.left(), position.x);
+}
+
+#[gpui::test]
+fn board_scroll_in_a_child_follows_the_lane_key_on_back(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
+    let mut page = long_board();
+    let mut child = open(&wb, cx, parent.clone());
+    assert_eq!(sent(&mut child)["scope"], 1);
+    let mut pending = load(&wb, cx, page.clone());
+    click(cx, "ozma-child-1-expand");
+    let position = scroll_board(cx);
+    click(cx, "ozma-board-card-4");
+    assert_eq!(sent(&mut pending)["target"]["name"], "deal_form");
+    let mut back = load(&wb, cx, page.clone());
+    let fresh = cx.debug_bounds("ozma-board-card-4").unwrap().origin;
+    assert!(fresh.x > position.x && fresh.y > position.y);
+    click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+    click(cx, "ozma-board-card-4");
+    assert_eq!(sent(&mut back)["target"]["name"], "deal_form");
+    let mut back = load(&wb, cx, page.clone());
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    click(cx, "ozma-back");
+    sent(&mut back);
+    let mut restored = load(&wb, cx, parent);
+    assert_eq!(sent(&mut restored)["scope"], 1);
+    // Leave enough content after the moved lane to restore its full inset.
+    page["result"]["attributes"]["board_column_width"] = json!(1120);
+    page["result"]["attributes"]["board_columns"] = json!(["doing","new","done"]);
+    page["result"]["rows"].as_array_mut().unwrap().remove(0);
+    let _idle = load(&wb, cx, page);
+    click(cx, "ozma-child-1-expand");
+    assert_eq!(cx.debug_bounds("ozma-board-card-3").unwrap().origin, position);
 }
 
 #[gpui::test]

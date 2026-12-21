@@ -5,7 +5,11 @@ mod render;
 use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation, pages::PageMove};
 use gpui::Context;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    rc::Rc,
+};
 
 // The open form loads all its visible panels. Limit only their recursive fan-out.
 const RECURSIVE_LOADS: usize = 6;
@@ -19,6 +23,7 @@ pub(super) struct Nested {
     saved: BTreeMap<(usize, usize, usize), SavedPage>,
     parent_rows: BTreeMap<usize, super::model::records::SavedRows>,
     queue: VecDeque<usize>,
+    restoring_heights: bool,
     // Ancestors remain mounted in the model but only the top panel is laid out.
     pub(super) expanded: Vec<usize>,
     serial: usize,
@@ -28,6 +33,7 @@ pub(super) struct Nested {
 // Carry query and presentation state across a clean read, never a child's data or failed request.
 struct SavedPage {
     scope: usize,
+    auto_height: gpui::Pixels,
     restore: Option<Box<super::table::SavedGrid>>,
     target: Value,
     defaults: Value,
@@ -42,7 +48,8 @@ struct Child {
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
-    expand_focus: std::cell::OnceCell<gpui::FocusHandle>,
+    expand_focus: OnceCell<gpui::FocusHandle>,
+    auto_height: OnceCell<Rc<Cell<gpui::Pixels>>>,
     query: PageQuery,
     retry: Option<(PageQuery, PageMove)>,
     restore: Option<Box<super::table::SavedGrid>>,
@@ -272,6 +279,7 @@ impl View {
             let slot = (child.parent, child.row, child.col);
             (slot, SavedPage {
                 scope,
+                auto_height: child.auto_height.get().map(|h| h.get()).unwrap_or_default(),
                 restore,
                 target: child.target.clone(),
                 defaults: child.defaults.clone(),
@@ -297,11 +305,27 @@ impl View {
 
     pub(super) fn set_detail(&mut self, scope: usize, row: Option<usize>) {
         self.calendar = None;
-        if scope == 0 {
-            self.detail = row;
+        let (detail, grid) = if scope == 0 {
+            (&mut self.detail, &self.grid)
         } else if let Some(child) = self.nested.entries.get_mut(&scope) {
-            child.detail = row;
-            self.remeasure_ancestors(scope);
+            (&mut child.detail, &child.grid)
+        } else {
+            return;
+        };
+        if *detail != row {
+            grid.detail_scroll.set_offset(Default::default());
+            *detail = row;
+        }
+        self.remeasure_ancestors(scope);
+    }
+
+    fn in_scrolled_detail(&self, mut scope: usize) -> bool {
+        loop {
+            if self.detail_at(scope).is_some() {
+                return true;
+            }
+            let Some(child) = self.nested.entries.get(&scope) else { return false };
+            scope = child.parent;
         }
     }
 
@@ -492,6 +516,9 @@ impl View {
             self.nested.recursive_loads += 1;
         }
         let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
+        let auto_height = saved.as_ref().filter(|s| !manual && s.restore.is_some() && s.auto_height > gpui::px(0.))
+            .map(|s| OnceCell::from(Rc::new(Cell::new(s.auto_height)))).unwrap_or_default();
+        self.nested.restoring_heights |= auto_height.get().is_some();
         let (scope, query, restore) = if let Some(saved) = saved {
             (saved.scope, saved.query, saved.restore)
         } else {
@@ -510,6 +537,7 @@ impl View {
                 read_only,
                 soft_disabled,
                 expand_focus: Default::default(),
+                auto_height,
                 query,
                 retry: None,
                 restore,
@@ -571,8 +599,9 @@ impl View {
                 let request = self.start_page(scope, query);
                 self.send(request);
             }
-            break;
+            return;
         }
+        self.nested.restoring_heights = false;
     }
 
     fn remove_branch(&mut self, scope: usize) {
@@ -689,9 +718,9 @@ impl View {
             .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
             .map(|p| grid.replacement_widths(old, &page, p));
         let saved = widths.is_none().then(|| grid.remember(old, detail));
+        let board = widths.as_ref().and_then(|_| grid.board_scroll.remember(old));
         let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
             .then(|| (grid.filter.clone(), grid.local_filter));
-        let child_rows = old.save_rows(&children);
         // Computed forms often have no row keys at all. Keep such a placement only
         // for the same projection, exact link, arguments, defaults and access mode.
         let anonymous = old.main == page.main && old.column_info == page.column_info
@@ -708,6 +737,11 @@ impl View {
             };
             Some((r, to))
         }).collect();
+        let mut wanted = children;
+        if let (Some(position), Some(delta)) = (&board, &patch) {
+            position.include_replaced_rows(old, &page, delta, &mut wanted);
+        }
+        let saved_rows = old.save_rows(&wanted);
         let model = if let Some(patch) = &patch {
             let mut model = if scope == 0 { self.model.take() } else { self.nested.entries.get_mut(&scope).and_then(|entry| entry.model.take()) }.unwrap();
             model.apply_rows(page, patch);
@@ -715,7 +749,7 @@ impl View {
         } else {
             page
         };
-        let mut remap = model.map_rows(&child_rows);
+        let mut remap = model.map_rows(&saved_rows);
         for (from, to) in placements {
             if to < model.rows.len() && model.main_id(to).is_none() && !remap.values().any(|&dest| dest == to) {
                 remap.insert(from, to);
@@ -731,7 +765,6 @@ impl View {
             (&mut entry.model, &mut entry.grid, &mut entry.query, &mut entry.detail)
         };
         if let Some(saved) = saved {
-            let scroll = grid.detail_scroll.offset();
             *detail = grid.restore_moved(&model, &query, events, *saved, retained);
             if let Some((filter, preview)) = dormant {
                 grid.filter = filter;
@@ -741,11 +774,11 @@ impl View {
                     grid.refresh(&model);
                 }
             }
-            if detail.is_some() {
-                grid.detail_scroll.set_offset(scroll);
-            }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);
+            if model.board.get().is_none() {
+                grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
+            }
         }
         *current = Some(model);
         *committed = query;
@@ -771,12 +804,12 @@ impl View {
             page.inherit(other);
         }
         let remap = if movement == PageMove::Prefix {
-            let mut wanted = self.grid_at(scope).anchor_rows();
+            let (mut wanted, position) = self.grid_at(scope).anchor_rows(old);
             wanted.extend(self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row));
             let remap = page.restored_rows(old, &wanted);
             self.frames.remove_scope(scope);
             self.rebase_children(&page, &remap);
-            Some(remap)
+            Some((position, remap))
         } else {
             None
         };
@@ -788,14 +821,16 @@ impl View {
             entry.error = None;
             (&mut entry.model, &mut entry.grid, &mut entry.query)
         };
-        if let Some(remap) = remap {
-            grid.rebase(&page, &query, &remap);
+        if let Some((position, remap)) = remap {
+            grid.rebase(&page, &query, position, &remap);
             *current = Some(page);
         } else {
             let model = current.as_mut().unwrap();
             let start = model.rows.len();
+            let board = grid.board_scroll.remember(model);
             model.append(page);
             grid.append(model, start);
+            grid.board_scroll.restore(model, board, Some);
         }
         *committed = query;
         if self.model_at(self.search.scope).is_none() {

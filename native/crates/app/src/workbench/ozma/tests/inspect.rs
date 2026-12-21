@@ -124,12 +124,20 @@ fn narrow_cells_keep_their_text_and_switching_tabs_discards_the_viewer(cx: &mut 
     let (wb, cx) = fixture(cx);
     cx.simulate_accessibility_activation();
     let mut request = show(&wb, cx, json!({
-        "info":{"columns":[{"name":"internal_count","valueType":{"type":"int"}}]},
-        "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"column_width":50,"caption":false}],
-            "rows":[{"values":[{"value":42}]}]}
+        "info":{"columns":[{"name":"internal_count","valueType":{"type":"int"}},{"name":"code","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"column_width":50,"caption":false},{"column_width":64}],
+            "rows":[{"values":[{"value":1048},{"value":"West"}]}]}
     }));
-    let value = cx.debug_bounds("ozma-value-0-0").unwrap();
-    assert!(value.size.width >= gpui::px(20.), "the compact action left only {:?} for the number", value.size.width);
+    for (header, field, button, width, minimum) in [
+        ("ozma-column-0", "ozma-value-0-0", "ozma-inspect-0-0", 50., 32.),
+        ("ozma-column-1", "ozma-value-0-1", "ozma-inspect-0-1", 64., 40.),
+    ] {
+        let value = cx.debug_bounds(field).unwrap();
+        let action = cx.debug_bounds(button).unwrap();
+        assert_eq!(cx.debug_bounds(header).unwrap().size.width, gpui::px(width));
+        assert!(value.size.width >= gpui::px(minimum), "the compact action left only {:?}", value.size.width);
+        assert!(action.right() <= value.left() || action.left() >= value.right());
+    }
     click(cx, "ozma-inspect-0-0");
     assert!(cx.debug_bounds("ozma-inspector").is_some());
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
@@ -138,7 +146,7 @@ fn narrow_cells_keep_their_text_and_switching_tabs_discards_the_viewer(cx: &mut 
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("42"));
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("1048"));
     wb.update_in(cx, |wb, window, cx| {
         wb.execute_command("_isle.ozma.userView", vec![json!({"session":"another","open":true,"schema":"demo"})], window, cx)
     });
