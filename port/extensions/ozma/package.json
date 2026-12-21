@@ -1,9 +1,9 @@
 {
   "name": "ozma",
   "publisher": "rscode",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "displayName": "OzmaCRM and OzmaDB",
-  "description": "Edit nested CRM records and formatted notes in native IsleCode UserViews. Run actions, publish FunQL and server-side JavaScript, and inspect SQL.",
+  "description": "Work with live OzmaCRM UserViews in IsleCode. Edit nested records and notes, run actions, publish FunQL and JavaScript, and inspect SQL.",
   "license": "LicenseRef-IsleCode-1.0",
   "engines": {
     "vscode": "^1.151.0"
