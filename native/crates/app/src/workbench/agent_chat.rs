@@ -26,6 +26,7 @@ mod attachments;
 mod history;
 mod import;
 mod media;
+mod provider_log;
 mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
@@ -157,6 +158,7 @@ struct Session {
     model: Option<String>,
     prefer_extension: bool,
     approved_extension: Option<PathBuf>,
+    shared: Option<import::Shared>,
     remote: Option<String>,
     origin: Option<agent_runtime::Origin>,
     // Store only the original workspace path. The task path and base must come
@@ -194,6 +196,7 @@ impl Session {
             model: None,
             prefer_extension: false,
             approved_extension: None,
+            shared: None,
             remote: None,
             origin: None,
             root: None,
@@ -280,7 +283,7 @@ impl Session {
         Ok(text)
     }
     fn prompt(&self, question: &str) -> String {
-        if self.remote.is_some() {
+        if self.shared.is_some() || self.remote.is_some() {
             return question.to_owned();
         }
         self.replay(question)
@@ -324,9 +327,9 @@ impl Session {
                 self.notice = None;
             }
             Err(error) => {
-                // An interrupted provider may have persisted a partial turn.
-                // Replay our confirmed transcript on the next send instead.
-                self.remote = None;
+                if self.shared.is_none() {
+                    self.remote = None;
+                }
                 self.notice = Some(error);
             }
         }
@@ -499,6 +502,7 @@ impl Workbench {
             self.sync_agent_history(cx);
         }
         self.open_panel_view(PANEL, cx);
+        self.watch_shared_chat(cx);
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
     }
@@ -591,7 +595,9 @@ impl Workbench {
         if !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || session.input.value.trim().is_empty() {
             return;
         }
-        let error = if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
+        let error = if session.shared.is_some() && !self.agent_sync_enabled() {
+            Some("Enable Provider History Sync to continue this shared chat.")
+        } else if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
             Some("Choose a trusted worktree task first.")
         } else if chat.running() >= MAX_RUNNING {
             Some("Wait for an active job or stop one first.")
@@ -628,7 +634,9 @@ impl Workbench {
             job.peer = other_cli.extension.clone().map(ExtensionLaunch::new);
             teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
         });
+        let shared = session.shared.clone();
         let mut request = Request {
+            shared_root: shared.as_ref().map(|link| link.root.clone()),
             cli,
             autonomous,
             images: session.attachments.iter().filter_map(|a| a.image.clone()).collect(),
@@ -638,9 +646,9 @@ impl Workbench {
             resume: session.remote.clone(),
             model: session.model.clone(),
             worktree: None,
-            persist: chat.save,
+            persist: chat.save || shared.is_some(),
             session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
-            replay: session.remote.as_ref().map(|_| session.replay(&question)),
+            replay: session.remote.as_ref().filter(|_| shared.is_none()).map(|_| session.replay(&question)),
         };
         let root = session.root.clone();
         let tree_key = key.clone();
@@ -661,6 +669,9 @@ impl Workbench {
                 } else {
                     false
                 };
+                if let Some(link) = shared {
+                    link.check(request.resume.as_deref())?;
+                }
                 agent_runtime::run(request, cancel.clone(), |event| {
                     if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_)))
                         && !claimed
@@ -739,28 +750,32 @@ impl Workbench {
             Message::Done(result) => {
                 session.finish(result);
                 session.unread = !visible;
+                self.watch_shared_chat(cx);
                 self.store_agent_turns(key);
                 self.store_agent_sessions();
             }
             Message::Event(event) => {
-                if job.cancel.load(Ordering::Acquire) {
+                if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_)) {
                     return;
                 }
                 match event {
+                    Event::SharedId(id) => session.remote = Some(id),
                     Event::Text(text) => turn.answer.push_str(&text),
                     Event::CliOrigin(origin) => {
                         job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {
                             job.extension = None;
                         }
-                        if session.origin.as_ref() != Some(&origin) {
+                        if session.shared.is_none() && session.origin.as_ref() != Some(&origin) {
                             session.remote = None;
                         }
                         session.origin = Some(origin);
                     }
                     Event::NewScratch(id) => {
                         session.scratch = Some(id);
-                        session.remote = None;
+                        if session.shared.is_none() {
+                            session.remote = None;
+                        }
                     }
                     Event::Model(model) => turn.model = Some(model),
                     Event::Status(label) => job.label = label,

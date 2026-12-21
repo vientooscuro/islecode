@@ -33,6 +33,7 @@ pub(super) struct Request {
     pub resume: Option<String>,
     pub resume_origin: Option<Origin>,
     pub persist: bool,
+    pub shared_root: Option<PathBuf>,
     pub worktree: Option<PathBuf>,
     pub session_key: String,
     pub replay: Option<String>,
@@ -41,6 +42,7 @@ pub(super) struct Request {
 pub(super) enum Event {
     CliOrigin(Origin),
     NewScratch(String),
+    SharedId(String),
     Text(String),
     Status(String),
     Step(String),
@@ -120,8 +122,19 @@ impl Cli {
 }
 
 impl Request {
+    fn prepare_shared(&mut self) -> Result<(), String> {
+        if let Some(root) = &self.shared_root {
+            if !root.is_absolute() || !root.is_dir() || self.worktree.is_some() || self.autonomous {
+                return Err("Shared chats require a local project without worktree tools.".into());
+            }
+            self.persist = true;
+            self.replay = None;
+        }
+        Ok(())
+    }
+
     fn bind_origin(&mut self, origin: &Origin) -> Result<(), String> {
-        if self.resume.is_some() && self.resume_origin.as_ref() != Some(origin) {
+        if self.shared_root.is_none() && self.resume.is_some() && self.resume_origin.as_ref() != Some(origin) {
             self.resume = None;
             self.prompt = self.replay.take().ok_or("Cannot reconnect without local context.")?;
         }
@@ -213,6 +226,10 @@ impl Scratch {
         getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
         let key = format!("{:032x}", u128::from_ne_bytes(nonce));
         let scratch = Self::new(&key)?;
+        // Shared sessions are identified by the project cwd. A fresh staging directory is invisible to the chat.
+        if request.shared_root.is_some() {
+            return Ok(scratch);
+        }
         if request.resume.take().is_some() {
             request.prompt = request.replay.take().ok_or("Cannot restart this chat without local context.")?;
         }
@@ -336,7 +353,7 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
         return Err("The CLI changed during this request. Reconnect to continue.".into());
     }
     let mut cmd = cli_command(&launch.binary);
-    cmd.current_dir(&scratch.0);
+    cmd.current_dir(request.shared_root.as_ref().unwrap_or(&scratch.0));
     let schema = scratch.0.join("response.json");
     match request.provider {
         Provider::Codex => {
@@ -372,7 +389,10 @@ fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Co
             if let Some(model) = &request.model {
                 cmd.args(["--model", model]);
             }
-            // --no-subagents only works on a new thread. Its policy is inherited on resume.
+            // Imported threads may have allowed delegation in the native client.
+            if request.shared_root.is_some() {
+                cmd.args(["--disable", "multi_agent", "--disable", "multi_agent_v2"]);
+            }
             if let Some(id) = resume {
                 cmd.args(["resume", id]);
             } else {
@@ -520,13 +540,21 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
                 }
                 let event: Value = serde_json::from_str(&line).map_err(|_| format!("Unexpected {provider:?} CLI output."))?;
                 let kind = event["type"].as_str().unwrap_or_default();
-                if (provider == Provider::Codex && kind == "thread.started") || (provider == Provider::Claude && kind == "result") {
+                let init = request.shared_root.is_some()
+                    && provider == Provider::Claude
+                    && kind == "system"
+                    && event["subtype"] == "init"
+                    && event["session_id"].is_string();
+                if init || (provider == Provider::Codex && kind == "thread.started") || (provider == Provider::Claude && kind == "result") {
                     let id = event[if provider == Provider::Codex { "thread_id" } else { "session_id" }]
                         .as_str()
                         .filter(|id| valid_id(id))
                         .ok_or_else(failed)?;
-                    if resume.is_some_and(|old| old != id) {
+                    if resume.is_some_and(|old| old != id) || turn.session.as_deref().is_some_and(|old| old != id) {
                         return Err("The provider resumed a different chat.".into());
+                    }
+                    if request.shared_root.is_some() && turn.session.is_none() {
+                        emit(Event::SharedId(id.into()));
                     }
                     turn.session = Some(id.into());
                 }
@@ -597,6 +625,7 @@ fn delta(provider: Provider, event: &Value, emitted: bool) -> Result<Option<&str
 }
 
 pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl FnMut(Event)) -> Result<Option<String>, String> {
+    request.prepare_shared()?;
     if request.resume.as_ref().is_some_and(|id| !request.persist || !valid_id(id)) {
         return Err("Invalid provider session ID.".into());
     }
@@ -658,6 +687,7 @@ mod tests {
             persist: true,
             session_key: key,
             model: None,
+            shared_root: None,
             worktree: None,
             replay: Some("local context".into()),
         };
@@ -701,6 +731,52 @@ mod tests {
     }
 
     #[test]
+    fn shared_resume_keeps_the_project_and_id_across_cli_and_scratch_changes() {
+        let key = format!("{:032x}", getrandom::u64().unwrap());
+        let project = Scratch::new(&key).unwrap();
+        let id = "12345678-1234-1234-1234-123456789abc";
+        for provider in [Provider::Codex, Provider::Claude] {
+            let mut request = Request {
+                provider,
+                cli: Default::default(),
+                images: Vec::new(),
+                autonomous: false,
+                prompt: "latest".into(),
+                resume: Some(id.into()),
+                resume_origin: Some(Origin::Standalone(0)),
+                persist: false,
+                session_key: key.clone(),
+                model: None,
+                shared_root: Some(project.0.clone()),
+                worktree: None,
+                replay: Some("old messages".into()),
+            };
+            request.prepare_shared().unwrap();
+            request.bind_origin(&Origin::Extension("extension".into())).unwrap();
+            let stage = Scratch::for_request(&mut request, &mut |_| panic!("must not reset chat")).unwrap();
+            assert_ne!(stage.0, project.0);
+            assert_eq!(request.prompt, "latest");
+            assert!(request.persist && request.replay.is_none());
+            assert_eq!(request.resume.as_deref(), Some(id));
+            let binary = std::env::current_exe().unwrap();
+            let launch = Launch {
+                media: Default::default(),
+                request: &request,
+                scratch: &stage,
+                modified: binary.metadata().unwrap().modified().unwrap(),
+                binary,
+                started: Instant::now(),
+            };
+            let cmd = command(&launch, request.resume.as_deref(), false).unwrap();
+            assert_eq!(cmd.get_current_dir(), Some(project.0.as_path()));
+            assert!(cmd.get_args().any(|arg| arg == id));
+            assert!(!cmd.get_args().any(|arg| arg == "--ephemeral" || arg == "--no-session-persistence"));
+            request.worktree = Some(project.0.clone());
+            assert!(request.prepare_shared().is_err());
+        }
+    }
+
+    #[test]
     fn provider_resume_stays_on_its_original_cli() {
         let mut request = Request {
             cli: Default::default(),
@@ -713,6 +789,7 @@ mod tests {
             persist: true,
             session_key: "unused".into(),
             model: None,
+            shared_root: None,
             worktree: None,
             replay: Some("local transcript".into()),
         };
@@ -774,6 +851,7 @@ fn live_cancellation_stops_both_provider_processes() {
             persist: false,
             resume: None,
             replay: None,
+            shared_root: None,
             worktree: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));

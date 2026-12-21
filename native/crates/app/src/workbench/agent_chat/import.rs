@@ -1,26 +1,29 @@
-//! Local CLI transcripts are an opt-in source for the session picker. Their
-//! remote IDs, tools, attachments and settings never enter a native request.
+//! Provider logs are read-only. Only the provider CLI appends turns by UUID.
+use super::provider_log::read_chat;
 use super::*;
+#[cfg(test)]
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    io::{Read, Seek, SeekFrom},
     time::SystemTime,
 };
 
 const SYNC: &str = "islecode.agents.syncLocalHistory";
-const TAIL: usize = 1024 * 1024;
+
 const RECENT: usize = 24;
 const MAX_FILES: usize = 4096;
 
 #[derive(Default)]
 pub(super) struct Imports {
+    watcher: Option<Arc<()>>,
     loading: Option<Arc<()>>,
     items: Vec<Arc<Snapshot>>,
 }
 
 struct Snapshot {
+    id: String,
+    busy: bool,
     path: PathBuf,
     root: PathBuf,
     modified: SystemTime,
@@ -39,13 +42,19 @@ impl Workbench {
         if !self.agent_chat.storage_ready {
             self.agent_chat.active_mut().notice = Some("Project storage is unavailable.".into());
         } else if self.agent_sync_enabled() {
+            if self.agent_chat.chats.iter().any(|s| s.shared.is_some() && s.job.is_some()) {
+                self.agent_chat.active_mut().notice = Some("Stop active shared requests before disabling sync.".into());
+                cx.notify();
+                return;
+            }
             self.workspace_storage.lock().unwrap().delete(SYNC);
             self.agent_chat.imports = Imports::default();
-            self.agent_chat.active_mut().notice = Some("Local history sync off. Saved copies remain in this project.".into());
+            self.agent_chat.active_mut().notice = Some("Sync off. Shared chats are paused.".into());
         } else if self.workspace_folders().iter().any(|root| self.agent_root_trusted(root)) {
             self.workspace_storage.lock().unwrap().set(SYNC, "true".into());
             self.agent_chat.active_mut().notice = Some("Reading recent local chats…".into());
             self.sync_agent_history(cx);
+            self.watch_shared_chat(cx);
         } else {
             self.agent_chat.active_mut().notice = Some("Open a trusted local folder to sync chat history.".into());
         }
@@ -81,7 +90,7 @@ impl Workbench {
                 wb.agent_chat.imports.items = items;
                 for s in &mut wb.agent_chat.chats {
                     if s.notice.as_deref() == Some("Reading recent local chats…") {
-                        s.notice = Some(format!("Found {count} local chats. Use Switch Chat to open a copy."));
+                        s.notice = Some(format!("Found {count} local chats. Use Switch Chat to continue a session."));
                     }
                 }
                 cx.notify();
@@ -95,12 +104,11 @@ impl Workbench {
             return;
         }
         for item in &self.agent_chat.imports.items {
-            if self.agent_root_trusted(&item.root) {
+            if self.agent_root_trusted(&item.root) && !self.agent_chat.chats.iter().any(|s| s.matches_log(item)) {
                 let label: String = item
                     .turns
                     .front()
-                    .unwrap()
-                    .0
+                    .map_or("Interrupted Chat", |(q, _)| q.as_str())
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
@@ -109,7 +117,7 @@ impl Workbench {
                     .collect();
                 rows.push((
                     label,
-                    format!("{} · Open Local Copy · {} turns", provider_name(item.provider), item.turns.len()),
+                    format!("{} · Shared · {} turns", provider_name(item.provider), item.turns.len()),
                     item.key.clone(),
                 ));
             }
@@ -125,24 +133,18 @@ impl Workbench {
             self.agent_chat.active_mut().notice = Some("This chat changed. Reopen Switch Chat.".into());
             return;
         };
-        if !self.agent_sync_enabled() || !self.agent_root_trusted(&item.root) || !self.agent_chat.add(item.provider) {
+        if !self.agent_sync_enabled() || !self.agent_root_trusted(&item.root) {
             return;
         }
-        let s = self.agent_chat.active_mut();
-        s.context_roots.push(item.root.clone());
-        for (q, a) in &item.turns {
-            let mut turn = Turn {
-                question: q.clone().into(),
-                answer: a.clone(),
-                ..Default::default()
-            };
-            turn.finish(true);
-            s.turns.push(turn);
+        if let Some(key) = self.agent_chat.chats.iter().find(|s| s.matches_log(&item)).map(|s| s.key.clone()) {
+            self.agent_chat.select_key(&key);
+        } else if self.agent_chat.add(item.provider) {
+            let s = self.agent_chat.active_mut();
+            s.share(item.root.clone());
+            s.remote = Some(item.id.clone());
+            s.apply_log(item);
+            self.agent_chat.reset_view();
         }
-        s.notice = Some("Independent copy. Sending replays recent messages in a new thread.".into());
-        let key = s.key.clone();
-        self.agent_chat.reset_view();
-        self.store_agent_turns(&key);
     }
 }
 
@@ -203,14 +205,16 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
         for (modified, path, size) in files.into_iter().take(256) {
             if let Some(previous) = cache.get(&path).filter(|s| s.modified == modified && s.size == size && roots.contains(&s.root)) {
                 out.push(previous.clone());
-            } else if let Some((root, turns)) = read_chat(provider, &path, roots, size) {
+            } else if let Some((root, id, turns, busy)) = read_chat(provider, &path, roots, size) {
                 out.push(Arc::new(Snapshot {
                     root,
                     path,
                     provider,
                     modified,
                     size,
-                    key: format!("local/{}", new_key()),
+                    key: format!("local/{provider:?}/{id}"),
+                    id,
+                    busy,
                     turns,
                 }));
             } else {
@@ -226,129 +230,58 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
     out
 }
 
-fn read_chat(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<(PathBuf, VecDeque<(String, String)>)> {
-    if path.canonicalize().ok()? != path {
-        return None;
-    }
-    #[cfg(unix)]
-    let mut file = {
-        use rustix::fs::{Mode, OFlags, open};
-        use std::os::unix::fs::MetadataExt;
-        let file = fs::File::from(open(path, OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW, Mode::empty()).ok()?);
-        if file.metadata().ok()?.nlink() != 1 {
-            return None;
-        }
-        file
-    };
-    #[cfg(not(unix))]
-    let mut file = fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    (&mut file).take(128 * 1024).read_to_end(&mut bytes).ok()?;
-    let root = bytes
-        .split(|b| *b == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .find_map(|record| {
-            let source = match provider {
-                Provider::Codex if record["type"] == "session_meta" => &record["payload"],
-                Provider::Claude => &record,
-                _ => return None,
-            };
-            source["cwd"].as_str().map(PathBuf::from)
-        })?;
-    if !roots.contains(&root) {
-        return None;
-    }
-    let start = size.saturating_sub(TAIL as u64);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    bytes.clear();
-    file.take(TAIL as u64).read_to_end(&mut bytes).ok()?;
-    let mut turns = VecDeque::new();
-    let mut pending = None;
-    // The first complete record after a tail seek may belong to another root.
-    let mut confirmed = start == 0;
-    let mut total = 0;
-    for line in bytes.split(|b| *b == b'\n').skip(usize::from(start != 0)) {
-        let Ok(row) = serde_json::from_slice::<Value>(line) else { continue };
-        let cwd = if provider == Provider::Codex && matches!(row["type"].as_str(), Some("turn_context" | "session_meta")) {
-            Some(row["payload"]["cwd"].as_str()?)
-        } else {
-            row["cwd"].as_str()
-        };
-        if let Some(cwd) = cwd {
-            if Path::new(cwd) != root {
-                return None;
-            }
-            confirmed = true;
-        }
-        if !confirmed {
-            continue;
-        }
-        let Some((is_user, text)) = visible(provider, &row) else { continue };
-        if is_user {
-            pending = Some(text);
-        } else if let Some(question) = pending.take() {
-            let size = question.len() + text.len();
-            if size > LIMIT {
-                continue;
-            }
-            total += size;
-            turns.push_back((question, text));
-            while total > LIMIT || turns.len() > MAX_TURNS {
-                let (q, a) = turns.pop_front()?;
-                total -= q.len() + a.len();
-            }
-        }
-    }
-    (!turns.is_empty()).then_some((root, turns))
-}
-
-fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
-    let (user, text) = match provider {
-        Provider::Codex if row["type"] == "event_msg" => {
-            let p = &row["payload"];
-            let user = match p["type"].as_str()? {
-                "user_message" => true,
-                "agent_message" if p["phase"] != "commentary" => false,
-                _ => return None,
-            };
-            (user, p["message"].as_str()?.to_owned())
-        }
-        Provider::Claude if row["isSidechain"] != true && row["isMeta"] != true && row["isCompactSummary"] != true => {
-            let user = match row["type"].as_str()? {
-                "user" => true,
-                "assistant" => false,
-                _ => return None,
-            };
-            let content = &row["message"]["content"];
-            let text = if let Some(s) = content.as_str() {
-                s.to_owned()
-            } else {
-                let parts = content.as_array()?;
-                if parts.iter().any(|p| matches!(p["type"].as_str(), Some("tool_use" | "tool_result"))) {
-                    return None;
-                }
-                parts
-                    .iter()
-                    .filter(|p| p["type"] == "text")
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            (user, text)
-        }
-        _ => return None,
-    };
-    (!text.trim().is_empty() && text.len() <= LIMIT && !text.contains('\0')).then_some((user, text))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::workbench::islands::tests::Folder;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires signed-in provider CLIs and model quota"]
+    fn live_shared_provider_history() {
+        let folder = Folder::new("agent-shared-live");
+        let root = folder.0.canonicalize().unwrap();
+        for provider in [Provider::Codex, Provider::Claude] {
+            let mut s = Session::new(provider);
+            s.share(root.clone());
+            for question in ["Remember the word indigo. Reply only OK.", "Repeat only the word I asked you to remember."] {
+                s.shared.as_ref().unwrap().check(s.remote.as_deref()).unwrap();
+                let request = Request {
+                    provider,
+                    cli: Cli::default(),
+                    images: vec![],
+                    autonomous: false,
+                    model: None,
+                    prompt: s.prompt(question),
+                    resume: s.remote.clone(),
+                    resume_origin: None,
+                    shared_root: Some(root.clone()),
+                    persist: true,
+                    session_key: new_key(),
+                    worktree: None,
+                    replay: None,
+                };
+                let mut announced = None;
+                let id = agent_runtime::run(request, Arc::new(AtomicBool::new(false)), |ev| {
+                    if let Event::SharedId(id) = ev {
+                        announced = Some(id);
+                    }
+                })
+                .unwrap()
+                .unwrap();
+                assert_eq!(announced.as_ref(), Some(&id));
+                if let Some(previous) = &s.remote {
+                    assert_eq!(&id, previous);
+                }
+                let log = s.shared.as_ref().unwrap().refresh(provider, &id).expect("missing updated provider log");
+                s.remote = Some(id);
+                s.apply_log(log);
+                assert_eq!(s.turns.last().unwrap().question.as_str(), question);
+            }
+            assert_eq!(s.turns.len(), 2);
+            assert!(s.turns[1].finished.as_deref().unwrap().to_ascii_lowercase().contains("indigo"));
+        }
+    }
 
     #[test]
     fn local_history_sync_limits_roles_and_workspace_and_tracks_updates() {
@@ -358,8 +291,8 @@ mod tests {
         let roots = vec![root.clone()];
         let codex = dir.join("sessions");
         let claude = dir.join("projects");
-        let c = codex.join("2026/12/12/rollout.jsonl");
-        let a = claude.join("dummy/chat.jsonl");
+        let c = codex.join("2026/12/12/rollout-12345678-1234-1234-1234-123456789abc.jsonl");
+        let a = claude.join("dummy/12345678-1234-1234-1234-123456789abc.jsonl");
         let write = |path: &Path, rows: Vec<Value>| {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
@@ -367,7 +300,7 @@ mod tests {
         write(
             &c,
             vec![
-                json!({"type":"session_meta","payload":{"cwd":root}}),
+                json!({"type":"session_meta","payload":{"cwd":root,"id":"12345678-1234-1234-1234-123456789abc"}}),
                 json!({"type":"event_msg","payload":{"type":"user_message","message":"hello"}}),
                 json!({"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"not final"}}),
                 json!({"type":"event_msg","payload":{"type":"agent_message","message":"world"}}),
@@ -376,7 +309,7 @@ mod tests {
         write(
             &a,
             vec![
-                json!({"cwd":root,"type":"user","message":{"content":"test"}}),
+                json!({"cwd":root,"sessionId":"12345678-1234-1234-1234-123456789abc","type":"user","message":{"content":"test"}}),
                 json!({"type":"assistant","message":{"content":[{"type":"tool_use","input":"internal"}]}}),
                 json!({"type":"user","message":{"content":[{"type":"tool_result","content":"internal"}]}}),
                 json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"internal"},{"type":"text","text":"ok"}]}}),
@@ -396,14 +329,44 @@ mod tests {
         }
         assert!(scan_dirs(&codex, &claude, &[dir.join("other")], items.clone()).is_empty());
         let old = items.iter().find(|s| s.provider == Provider::Codex).unwrap().clone();
-        write(&a, vec![json!({"cwd":root,"type":"user","message":{"content":"in progress"}})]);
+        let mut session = Session::new(Provider::Codex);
+        session.share(root.clone());
+        session.remote = Some(old.id.clone());
+        session.apply_log(old.clone());
+        session.input.set_value("draft".into());
+        session.turns.push(Turn::default());
+        session.finish(Err("stopped".into()));
+        assert_eq!(session.prompt("next"), "next");
+        let link = session.shared.as_ref().unwrap();
+        link.check(session.remote.as_deref()).unwrap();
+        let data = fs::read_to_string(&c).unwrap();
+        fs::write(
+            &c,
+            format!(
+                "{data}\n{}\n{}",
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"second"}}),
+                json!({"type":"event_msg","payload":{"type":"agent_message","message":"answer"}})
+            ),
+        )
+        .unwrap();
+        assert!(link.check(session.remote.as_deref()).is_err());
+        let updated = link.refresh(Provider::Codex, &old.id).unwrap();
+        session.apply_log(updated.clone());
+        assert_eq!(session.input.value, "draft");
+        assert_eq!(session.turns[1].question.as_str(), "second");
+        let items = vec![updated.clone()];
+        let old = updated;
+        write(
+            &a,
+            vec![json!({"cwd":root,"sessionId":"12345678-1234-1234-1234-123456789abc","type":"user","message":{"content":"in progress"}})],
+        );
         let refreshed = scan_dirs(&codex, &claude, &roots, items);
         assert_eq!(refreshed.len(), 1);
         assert!(Arc::ptr_eq(&refreshed[0], &old));
         write(
             &c,
             vec![
-                json!({"type":"session_meta","payload":{"cwd":root}}),
+                json!({"type":"session_meta","payload":{"cwd":root,"id":"12345678-1234-1234-1234-123456789abc"}}),
                 json!({"type":"turn_context","payload":{"cwd":dir.join("other")}}),
                 json!({"type":"event_msg","payload":{"type":"user_message","message":"foreign"}}),
                 json!({"type":"event_msg","payload":{"type":"agent_message","message":"reply"}}),
@@ -412,5 +375,208 @@ mod tests {
         assert!(scan_dirs(&codex, &claude, &roots, vec![]).is_empty());
         fs::remove_file(&c).unwrap();
         assert!(scan_dirs(&codex, &claude, &roots, refreshed).is_empty());
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Shared {
+    pub(super) root: PathBuf,
+    last: Option<Arc<Snapshot>>,
+}
+
+impl Shared {
+    pub(super) fn check(&self, resume: Option<&str>) -> Result<(), String> {
+        let Some(id) = resume else {
+            return if self.last.is_none() {
+                Ok(())
+            } else {
+                Err("Missing shared session ID.".into())
+            };
+        };
+        let stale = "Shared history changed or is unavailable. Check the latest reply before restoring your prompt.";
+        let log = self.last.as_ref().ok_or(stale)?;
+        if log.busy {
+            return Err("A provider turn is still in progress. Wait before restoring your prompt.".into());
+        }
+        let meta = fs::symlink_metadata(&log.path).map_err(|_| stale)?;
+        if log.id != id
+            || meta.modified().ok() != Some(log.modified)
+            || meta.len() != log.size
+            || !matches!(super::provider_log::read_for_resume(log.provider, &log.path, &self.root, log.size),
+                Some((_, current, turns, false)) if current == id && turns == log.turns)
+        {
+            return Err(stale.into());
+        }
+        Ok(())
+    }
+
+    fn refresh(&self, provider: Provider, id: &str) -> Option<Arc<Snapshot>> {
+        let roots = std::slice::from_ref(&self.root);
+        if let Some(old) = &self.last {
+            let meta = fs::symlink_metadata(&old.path).ok()?;
+            let modified = meta.modified().ok()?;
+            let size = meta.len();
+            if size == old.size && modified == old.modified {
+                return None;
+            }
+            let (root, current, turns, busy) = read_chat(provider, &old.path, roots, size)?;
+            return (id == current).then(|| {
+                Arc::new(Snapshot {
+                    provider,
+                    root,
+                    path: old.path.clone(),
+                    id: current,
+                    turns,
+                    busy,
+                    modified,
+                    size,
+                    key: old.key.clone(),
+                })
+            });
+        }
+        let home = crate::home_dir()?;
+        let (dir, depth) = match provider {
+            Provider::Codex => (history_dir(&home, "CODEX_HOME", ".codex").join("sessions"), 3),
+            Provider::Claude => (history_dir(&home, "CLAUDE_CONFIG_DIR", ".claude").join("projects"), 1),
+        };
+        let mut files = Vec::new();
+        let mut budget = MAX_FILES;
+        candidates(&dir, depth, &mut budget, &mut files);
+        files.into_iter().find_map(|(modified, path, size)| {
+            if !path.file_stem()?.to_str()?.ends_with(id) {
+                return None;
+            }
+            let (root, current, turns, busy) = read_chat(provider, &path, roots, size)?;
+            (current == id).then(|| {
+                Arc::new(Snapshot {
+                    root,
+                    id: current,
+                    turns,
+                    busy,
+                    modified,
+                    path,
+                    size,
+                    provider,
+                    key: format!("local/{provider:?}/{id}"),
+                })
+            })
+        })
+    }
+}
+
+impl Session {
+    pub(super) fn share(&mut self, root: PathBuf) {
+        self.context_roots.push(root.clone());
+        self.shared = Some(Shared { root, last: None });
+    }
+
+    fn matches_log(&self, item: &Snapshot) -> bool {
+        self.provider == item.provider && self.remote.as_ref() == Some(&item.id) && self.shared.as_ref().is_some_and(|s| s.root == item.root)
+    }
+
+    fn apply_log(&mut self, item: Arc<Snapshot>) {
+        if !self.matches_log(&item) || self.job.is_some() {
+            return;
+        }
+        let shared = self.shared.as_mut().unwrap();
+        let same = self.turns.len() == item.turns.len()
+            && self
+                .turns
+                .iter()
+                .zip(&item.turns)
+                .all(|(t, (q, a))| t.complete && t.question.as_str() == q && t.finished.as_deref() == Some(a.as_str()));
+        if !same && shared.last.as_ref().is_none_or(|old| old.turns != item.turns) {
+            let interrupted = if self.turns.last().is_some_and(|t| !t.complete) {
+                self.turns.pop()
+            } else {
+                None
+            };
+            self.turns = item
+                .turns
+                .iter()
+                .map(|(q, a)| {
+                    let mut t = Turn {
+                        question: q.clone().into(),
+                        answer: a.clone(),
+                        ..Default::default()
+                    };
+                    t.finish(true);
+                    t
+                })
+                .collect();
+            self.turns.extend(interrupted);
+        }
+        const BUSY: &str = "Waiting for the provider to finish this turn.";
+        if item.busy {
+            self.notice = Some(BUSY.into());
+        } else if self.notice.as_deref() == Some(BUSY) {
+            self.notice = None;
+        }
+        shared.last = Some(item);
+    }
+}
+
+impl Workbench {
+    pub(super) fn watch_shared_chat(&mut self, cx: &mut Context<Self>) {
+        self.agent_chat.imports.watcher = None;
+        let session = self.agent_chat.active();
+        if session.shared.is_none() || session.remote.is_none() || !self.agent_sync_enabled() {
+            return;
+        }
+        let stamp = Arc::new(());
+        self.agent_chat.imports.watcher = Some(stamp.clone());
+        cx.spawn(async move |wb, cx| {
+            let mut misses = 0;
+            loop {
+                let Ok(Some((link, provider, id))) = wb.update(cx, |wb, _| {
+                    let s = wb.agent_chat.active();
+                    if !wb.agent_chat.imports.watcher.as_ref().is_some_and(|w| Arc::ptr_eq(w, &stamp))
+                        || !wb.panel_view_visible(PANEL)
+                        || !wb.agent_sync_enabled()
+                        || !wb.agent_can_run(s)
+                        || s.job.is_some()
+                    {
+                        return None;
+                    }
+                    Some((s.shared.clone()?, s.provider, s.remote.clone()?))
+                }) else {
+                    break;
+                };
+                let discovering = link.last.is_none();
+                let read = cx.background_executor().spawn(async move { link.refresh(provider, &id) });
+                if let Some(item) = read.await {
+                    let _ = wb.update(cx, |wb, cx| {
+                        if !wb.agent_chat.imports.watcher.as_ref().is_some_and(|w| Arc::ptr_eq(w, &stamp))
+                            || !wb.agent_sync_enabled()
+                            || !wb.agent_root_trusted(&item.root)
+                        {
+                            return;
+                        }
+                        let s = wb.agent_chat.active_mut();
+                        if !s.matches_log(&item) || s.job.is_some() {
+                            return;
+                        }
+                        s.apply_log(item);
+                        let len = s.turns.len();
+                        wb.agent_chat.list.reset(len);
+                        wb.agent_chat.list.scroll_to_end();
+                        cx.notify();
+                    });
+                } else if discovering {
+                    misses += 1;
+                    if misses >= 3 {
+                        let _ = wb.update(cx, |wb, cx| {
+                            if wb.agent_chat.imports.watcher.as_ref().is_some_and(|w| Arc::ptr_eq(w, &stamp)) {
+                                wb.agent_chat.active_mut().notice = Some("Provider log unavailable. Reopen this chat to refresh.".into());
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    }
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
     }
 }
