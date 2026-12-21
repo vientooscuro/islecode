@@ -969,3 +969,23 @@ fn peer_shutdown_after_review_keeps_the_lead_running(cx: &mut gpui::TestAppConte
         assert!(!token.load(Ordering::Acquire));
     });
 }
+
+// A shared chat resumes in the folder its CLI started in, which may be inside a workspace folder.
+#[gpui::test]
+fn a_folder_inside_a_trusted_workspace_folder_is_an_agent_root(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-subfolder-root");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, _| {
+        wb.workspace_trust.enabled = false;
+        let root = wb.workspace_folders()[0].clone();
+        let mut sibling = root.clone().into_os_string();
+        sibling.push("-other");
+        assert!(wb.agent_root_trusted(&root));
+        assert!(wb.agent_root_trusted(&root.join("OzmaBot")));
+        assert!(!wb.agent_root_trusted(&root.join("OzmaBot/../..")));
+        assert!(!wb.agent_root_trusted(root.parent().unwrap()));
+        assert!(!wb.agent_root_trusted(Path::new(&sibling)));
+        wb.workspace_trust.enabled = true;
+        assert!(!wb.agent_root_trusted(&root.join("OzmaBot")), "an untrusted workspace trusts none of its folders");
+    });
+}

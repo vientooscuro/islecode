@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     fs,
     io::{BufRead, BufReader, Read, Seek},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 const MIB: usize = 1024 * 1024;
@@ -19,6 +19,17 @@ pub(super) enum LogState {
 }
 
 type ChatLog = (PathBuf, String, VecDeque<(String, String)>, LogState);
+
+/// Whether `path` is one of `roots` or a folder inside one. A provider records the folder its CLI started in, which
+/// is often a subfolder of the opened project, such as an app target under the repository root. Only plain
+/// components count: `..` passes a lexical prefix check while naming a folder outside the root.
+pub(super) fn within(path: &Path, roots: &[PathBuf]) -> bool {
+    plain(path) && roots.iter().any(|root| path.starts_with(root))
+}
+
+pub(super) fn plain(path: &Path) -> bool {
+    path.components().all(|part| matches!(part, Component::Prefix(_) | Component::RootDir | Component::Normal(_)))
+}
 
 pub(super) fn read_summary(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> Option<ChatLog> {
     read_log(provider, path, roots, size, true)
@@ -54,7 +65,9 @@ fn read_log(provider: Provider, path: &Path, roots: &[PathBuf], size: u64, listi
     }
     let (root, id) = identity(&mut file, provider)?;
     let stem = path.file_stem()?.to_str()?;
-    if !roots.contains(&root)
+    // A subfolder must not be a link: the CLI resumes in it, and a link could lead out of the trusted root.
+    if !within(&root, roots)
+        || (!roots.contains(&root) && root.canonicalize().ok().as_ref() != Some(&root))
         || !agent_runtime::valid_id(&id)
         || !(stem == id || (provider == Provider::Codex && stem.strip_suffix(&id).is_some_and(|prefix| prefix.ends_with('-'))))
     {

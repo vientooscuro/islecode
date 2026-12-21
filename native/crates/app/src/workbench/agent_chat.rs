@@ -561,11 +561,13 @@ impl Workbench {
         s.review.ptr_eq(&std::rc::Rc::downgrade(&guard.hold)) && s.tree.as_ref() == Some(&guard.tree) && self.agent_can_run(s)
     }
 
+    // A workspace folder, or a folder inside one where a provider chat started (a shared chat resumes there).
     pub(super) fn agent_root_trusted(&self, root: &Path) -> bool {
         self.workspace_trust.is_trusted()
+            && provider_log::plain(root)
             && self
                 .workspace()
-                .is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path() == Some(root)))
+                .is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path().is_some_and(|folder| root.starts_with(folder))))
             && self.workspace_trust.file_trust_info(root).0
     }
 
