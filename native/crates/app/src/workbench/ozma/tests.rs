@@ -196,7 +196,7 @@ fn save_confirmation_guards_save_and_run_and_preserves_cancelled_edits(cx: &mut 
     let run = |wb: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
         let v = wb.ozma.as_ref().unwrap();
         assert!(v.dirty());
-        wb.ozma_submit(Some(v.model.as_ref().unwrap().first_action()), cx)
+        wb.ozma_submit(Some(AfterSave::Action(v.model.as_ref().unwrap().first_action())), cx)
     };
     wb.update(cx, run);
     cx.simulate_keystrokes("escape");
@@ -231,7 +231,7 @@ fn native_view_saves_before_actions_and_keeps_rejected_edits(cx: &mut gpui::Test
         let model = view.model.as_mut().unwrap();
         model.edit(0, 0, Some("12")).unwrap();
         let action = model.first_action();
-        view.submit(Some(action));
+        view.submit(Some(AfterSave::Action(action)));
     };
     wb.update(cx, submit);
     assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["operations"][0]["fields"], json!({"score":12}));

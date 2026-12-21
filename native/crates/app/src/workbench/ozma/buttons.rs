@@ -2,7 +2,7 @@
 //! metadata. Draw only the current level and resolve the payload on an explicit click.
 use super::{Model, Ticket, View, Workbench, model};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use indexmap::IndexSet;
 
 mod menu;
 mod render;
@@ -174,14 +174,8 @@ impl<'a> Button<'a> {
         self.raw["disabled"] != true && self.raw["soft_disabled"] != true
     }
 
-    // A template is data until the native document command is available. Never
-    // interpret a template's display name as a UserView or expose a dead item.
     pub(super) fn available(self) -> bool {
-        match self.kind {
-            Kind::Document => false,
-            Kind::Group => self.children().any(Self::available),
-            _ => true,
-        }
+        self.kind != Kind::Group || self.children().any(Self::available)
     }
 
     fn key(self) -> Key {
@@ -289,7 +283,7 @@ impl Model {
         Key { source: Source::Row(row, item.col), index: item.index }.get(self)
     }
 
-    pub(super) fn button_link(&self, button: Button<'_>, selected: &BTreeSet<usize>) -> Option<Value> {
+    pub(super) fn button_link(&self, button: Button<'_>, selected: &IndexSet<usize>) -> Option<Value> {
         if !button.enabled() || button.kind == Kind::Group {
             return None;
         }

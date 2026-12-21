@@ -1,5 +1,7 @@
 #[path = "buttons.rs"]
 mod buttons;
+#[path = "export.rs"]
+mod export;
 #[path = "expand.rs"]
 mod expand;
 
@@ -106,7 +108,7 @@ fn userview_pages_keep_search_size_and_only_unambiguous_selection(cx: &mut gpui:
     assert_eq!(op["offset"], 5);
     assert_eq!(op["search"], "needle");
     let mut repeat = table_page(&wb, cx, &[16, 15], 5, false);
-    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.selected, std::collections::BTreeSet::from([0])));
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.selected, indexmap::IndexSet::from([0])));
     click(cx, "ozma-reload");
     sent(&mut repeat);
     let mut clear = table_page(&wb, cx, &[16, 16], 5, false);
@@ -525,7 +527,7 @@ fn userview_window_nested_retry_replaces_the_prefix_without_losing_sort_or_paren
         let view = wb.ozma.as_ref().unwrap();
         assert_eq!(view.model_at(0).unwrap().value(0, 0), "Pending parent");
         assert_eq!(view.grid_at(1).rows, [1, 2, 0]);
-        assert_eq!(view.grid_at(1).selected, std::collections::BTreeSet::from([1]));
+        assert_eq!(view.grid_at(1).selected, indexmap::IndexSet::from([1]));
         wb.ozma_patch(1, vec![(0, 0, json!("Pending child"))], cx);
     });
     cx.run_until_parked();
@@ -1790,7 +1792,7 @@ fn aliases_across_forms_share_a_single_update_and_parent_action(cx: &mut gpui::T
     wb.update(cx, |wb, _| {
         let v = wb.ozma.as_mut().unwrap();
         assert_eq!(v.model_at(0).unwrap().value(0, 0), "Latest");
-        v.submit(Some(v.model_at(0).unwrap().first_action()));
+        v.submit(Some(AfterSave::Action(v.model_at(0).unwrap().first_action())));
     });
     assert_eq!(
         sent(&mut save)["operations"],
@@ -2336,7 +2338,7 @@ fn tab_history_revocation_beats_a_delayed_action_and_its_write_notification(cx: 
     wb.update(cx, |wb, _| {
         let view = wb.ozma.as_mut().unwrap();
         let action = view.model.as_ref().unwrap().first_action();
-        view.submit(Some(action));
+        view.submit(Some(AfterSave::Action(action)));
     });
     assert_eq!(sent(&mut pending)["type"], "action");
     for (generation, reason) in [(3, "access"), (4, "write")] {

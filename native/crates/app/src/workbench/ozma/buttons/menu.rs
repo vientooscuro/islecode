@@ -80,7 +80,7 @@ impl Menu {
     fn items(&mut self, view: &View, model: &Model, dropdown: Dropdown) -> Vec<MenuAction> {
         let mut items = Vec::new();
         let mut path = Vec::new();
-        let panel = &model.panel;
+        let panel = if view.can_edit_at(model.scope) { &model.panel } else { &super::Panel::default() };
         match dropdown {
             Dropdown::Group(key) => {
                 if let Some(group) = key.get(model).filter(|b| b.enabled()) {
@@ -126,6 +126,18 @@ impl Menu {
                     } else {
                         panel.more.iter().for_each(&mut add);
                         panel.desktop.iter().skip(shown).for_each(add);
+                    }
+                    if !self.in_tab && view.allow_csv(model) {
+                        if !items.is_empty() {
+                            items.push(MenuAction::Separator);
+                        }
+                        let (ticket, scope) = (self.ticket, self.scope);
+                        let id = "ozma.csv".to_owned();
+                        self.runs.insert(id.clone(), Rc::new(move |wb, _, cx| {
+                            wb.ozma_export_csv(ticket, scope, selection, cx);
+                        }));
+                        let title = if selection { "Export Selection to CSV…" } else { "Export to CSV…" };
+                        items.push(MenuAction::Command { id, title: title.into(), enabled: true, checked: false, alt: None });
                     }
                     if !self.in_tab && self.scope == 0 && !view.catalog.is_empty() {
                         if !items.is_empty() {

@@ -78,7 +78,7 @@ fn sparse_rows_move_atomically_preserving_selection_and_the_current_reply(cx: &m
         assert_eq!(model.rows.len(), 4);
         assert_eq!(view.route.query.loaded, 4);
         assert_eq!((0..4).map(|row| model.value(row, 0).as_str().unwrap()).collect::<Vec<_>>(), ["two", "one", "updated", "new"]);
-        assert_eq!(view.grid.selected, std::collections::BTreeSet::from([1]));
+        assert_eq!(view.grid.selected, indexmap::IndexSet::from([1]));
     });
     event(&wb, cx, FIRST, "reload");
     advance(cx, 2000);
@@ -456,7 +456,7 @@ fn patch_moves_anonymous_group_anchors_only_while_the_original_row_survives(cx: 
     wb.update(cx, |wb, _| {
         let view = wb.ozma.as_ref().unwrap();
         assert_eq!(view.model_at(0).unwrap().value(2, 0), 3);
-        assert_eq!(view.grid.selected, std::collections::BTreeSet::from([2]));
+        assert_eq!(view.grid.selected, indexmap::IndexSet::from([2]));
         assert_eq!(view.detail, Some(2));
         assert!(view.grid.collapsed.contains(&(2, 0, 0)));
         assert_eq!(view.grid.list.logical_scroll_top(), gpui::ListOffset { item_ix: 2, offset_in_item: gpui::px(5.) });

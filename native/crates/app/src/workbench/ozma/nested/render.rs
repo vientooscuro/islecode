@@ -266,16 +266,16 @@ impl Workbench {
         if !disabled && layout == Layout::Table && (view.idle() || view.search.running == Some(scope)) {
             body = body.child(div().flex().flex_none().min_w_0().px(px(8.)).py(px(4.)).child(self.ozma_search(view, m, window, cx)));
         }
-        if !disabled && view.idle() && view.can_edit_at(scope) && child.detail.is_none() {
+        if !disabled && view.idle() && child.detail.is_none() && (view.can_edit_at(scope) || view.allow_csv(m)) {
             let selected = &child.grid.selected;
             if !selected.is_empty() {
                 body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).px(px(8.)).child(self.ozma_selected_actions(view, m, cx)));
-            } else if m.has_creation() || m.has_panel() {
+            } else if m.has_creation() || m.has_panel() || view.allow_csv(m) {
                 let mut tools = div().flex().flex_wrap().items_center().gap(px(4.)).px(px(8.)).py(px(4.));
-                if m.has_creation() {
+                if m.has_creation() && view.can_edit_at(scope) {
                     tools = tools.child(self.ozma_creation_button(view, m, cx));
                 }
-                if m.has_panel() {
+                if m.has_panel() || view.allow_csv(m) {
                     tools = tools.child(self.ozma_panel_buttons(view, m, false, cx));
                 }
                 body = body.child(tools);

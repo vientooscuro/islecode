@@ -4,6 +4,7 @@ mod board;
 mod buttons;
 mod cache;
 mod edit;
+mod export;
 mod form;
 mod frame;
 mod inspect;
@@ -49,6 +50,11 @@ const PAGE: usize = 50;
 
 type Reply = oneshot::Sender<Result<Value, Value>>;
 
+enum AfterSave {
+    Action(Action),
+    Document(Value),
+}
+
 enum Phase {
     Loading(Box<PageRequest>),
     Selecting,
@@ -60,12 +66,13 @@ enum Phase {
     Confirming,
     OpeningTab,
     Saving {
-        action: Option<Action>,
+        action: Option<AfterSave>,
         operations: Vec<Value>,
         created: Option<usize>,
     },
     Options,
     Running,
+    Exporting { ticket: Ticket, reload: bool },
     Closed,
 }
 
@@ -227,9 +234,14 @@ impl View {
         self.resume_search(cx);
     }
 
-    fn run(&mut self, action: Action) -> Value {
-        self.phase = Phase::Running;
-        json!({"type":"action","schema":action.schema,"name":action.name,"args":action.args})
+    fn run(&mut self, after: AfterSave, saved: bool) -> Value {
+        match after {
+            AfterSave::Action(action) => {
+                self.phase = Phase::Running;
+                json!({"type":"action","schema":action.schema,"name":action.name,"args":action.args})
+            }
+            AfterSave::Document(request) => self.export(request, saved),
+        }
     }
 
     fn send(&mut self, request: Value) {
@@ -274,7 +286,7 @@ impl View {
         }
     }
 
-    fn submit(&mut self, action: Option<Action>) {
+    fn submit(&mut self, action: Option<AfterSave>) {
         if !self.idle() || self.input.view.marked.is_some() {
             return;
         }
@@ -294,7 +306,7 @@ impl View {
             self.phase = Phase::Saving { action, operations, created };
             self.send(request);
         } else if let Some(action) = action {
-            let request = self.run(action);
+            let request = self.run(action, false);
             self.send(request);
         }
     }
@@ -361,7 +373,7 @@ impl View {
                         self.detail = None;
                         let request = if state == Confirmation::Committed {
                             self.status = "Transaction committed.".into();
-                            if let Some(action) = action { self.run(action) } else { self.load() }
+                            if let Some(action) = action { self.run(action, true) } else { self.load() }
                         } else {
                             self.status = "A trigger cancelled an insert. Other changes may have been committed. Reloaded without running the action.".into();
                             self.load()
@@ -371,6 +383,20 @@ impl View {
                 }
             }
             Phase::Options => unreachable!("option responses are routed to the native picker"),
+            Phase::Exporting { ticket, reload } => {
+                if self.hidden_until_reload || ticket != self.ticket() {
+                    return self.wait_for_request();
+                }
+                if let Some(message) = error.or_else(|| (data["exported"] == true).then_some("File saved.")) {
+                    if !self.status.is_empty() {
+                        self.status.push(' ');
+                    }
+                    self.status.push_str(message);
+                }
+                if reload {
+                    return Outcome::Ready(Ok(self.load()));
+                }
+            }
             Phase::Running => {
                 if std::mem::take(&mut self.cache.discard_reply) {
                     // The subsequent write notification cannot restore revoked
@@ -475,6 +501,12 @@ impl Workbench {
                 return Outcome::Ready(Ok(Value::Bool(disconnected)));
             }
             let Some(tab) = wb.ozma.session(session) else { return Outcome::done() };
+            // A dialog or a file write can outlive a tab. The probe cannot consume
+            // the pending request or be mistaken for a completed transaction.
+            if data["checkFile"] == true {
+                let allowed = !wb.ozma.draining() && wb.ozma.get(tab).is_some_and(View::file_allowed);
+                return Outcome::Ready(Ok(Value::Bool(allowed)));
+            }
             if data["closed"] == true {
                 if let Some(view) = wb.ozma.get_mut(tab) {
                     view.disconnect();
@@ -562,7 +594,8 @@ impl Workbench {
                 result
             }
             Phase::Preparing(_) | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
-            Phase::Saving { .. } | Phase::Running => view.accept(&data),
+            Phase::Exporting { .. } if !data["exported"].is_boolean() => Outcome::done(),
+            Phase::Saving { .. } | Phase::Running | Phase::Exporting { .. } => view.accept(&data),
         }
     }
 

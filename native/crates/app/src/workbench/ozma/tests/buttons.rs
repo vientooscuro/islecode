@@ -110,15 +110,17 @@ fn selected_actions_use_entry_values_and_preserve_explicit_ids(cx: &mut gpui::Te
             attrs["panel_buttons"][0]["args"]["ids"] = json!([99]);
         }
         page["result"]["columnAttributes"][0] = json!({"entry_id":true});
+        page["result"]["rows"].as_array_mut().unwrap().push(project(9, "Second", Value::Null)["result"]["rows"][0].take());
         let mut pending = open(&wb, cx, page);
         assert!(cx.debug_bounds("ozma-action-None-0").is_none());
-        click(cx, "ozma-check-all");
+        click(cx, "ozma-check-1");
+        click(cx, "ozma-check-0");
         click(cx, "ozma-action-None-0");
         wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().1.contains("Submit entries?")));
         assert!(pending.try_recv().unwrap().is_none());
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let ids = if explicit { json!([99]) } else { json!(["First"]) };
+        let ids = if explicit { json!([99]) } else { json!(["Second","First"]) };
         assert_eq!(sent(&mut pending)["args"], json!({"stage":"ready","ids":ids}));
     }
 }

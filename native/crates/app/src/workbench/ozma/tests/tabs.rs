@@ -368,7 +368,7 @@ fn review_closing_an_auxiliary_window_preserves_an_in_flight_server_action(cx: &
     let mut request = load(&wb, cx, "one", page);
     wb.update_in(cx, |wb, w, cx| {
         let action = wb.ozma.as_ref().unwrap().model.as_ref().unwrap().first_action();
-        wb.ozma_submit(Some(action), cx);
+        wb.ozma_submit(Some(AfterSave::Action(action)), cx);
         drop(wb.execute_command("workbench.action.moveEditorToNewWindow", vec![], w, cx));
     });
     assert_eq!(sent(&mut request)["type"], "action");

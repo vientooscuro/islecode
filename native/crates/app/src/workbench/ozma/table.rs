@@ -5,6 +5,7 @@ mod fit;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
+use indexmap::IndexSet;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,7 +23,8 @@ pub(super) fn row_link_enabled(link: &Value) -> bool {
 
 pub(super) struct Grid {
     pub timeline: super::special::Timeline,
-    pub selected: BTreeSet<usize>,
+    // OzmaCRM iterates its Set in insertion order for both CSV and bulk actions.
+    pub selected: IndexSet<usize>,
     pub changed: BTreeSet<(usize, usize)>,
     pub changed_token: Option<String>,
     pub can_delete_selected: bool,
@@ -52,7 +54,7 @@ pub(super) struct Position {
     list: gpui::ListOffset,
     top: Option<usize>,
     forms: gpui::ListOffset,
-    selected: BTreeSet<usize>,
+    selected: Vec<usize>,
     collapsed: BTreeSet<(usize, usize, usize)>,
 }
 
@@ -102,7 +104,7 @@ impl Default for Grid {
     fn default() -> Self {
         Self {
             timeline: Default::default(),
-            selected: BTreeSet::new(),
+            selected: IndexSet::new(),
             changed: BTreeSet::new(),
             changed_token: None,
             can_delete_selected: false,
@@ -182,13 +184,10 @@ impl Grid {
                     || self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(&filter))
             })
             .collect();
+        // Check membership before sorting the projection so filtering never reorders a selection.
+        self.selected.retain(|&r| r < model.rows.len() && !model.deleted(r) && (filter.is_empty() || self.rows.binary_search(&r).is_ok()));
         if let Some(order) = self.order {
             self.rows.sort_by(|&a, &b| compare(model, order, a, b));
-        }
-        if filter.is_empty() {
-            self.selected.retain(|&r| r < model.rows.len() && !model.deleted(r));
-        } else if !self.selected.is_empty() {
-            self.selected = self.rows.iter().copied().filter(|r| self.selected.contains(r) && !model.deleted(*r)).collect();
         }
         self.update_selection(model);
         self.totals = (0..model.columns.len()).map(|_| None).collect();
@@ -317,7 +316,7 @@ impl Grid {
             top: self.rows.get(list.item_ix).copied(),
             list,
             forms: self.forms.logical_scroll_top(),
-            selected: self.selected.clone(),
+            selected: self.selected.iter().copied().collect(),
             collapsed: self.collapsed.clone(),
         })
     }
@@ -549,15 +548,15 @@ impl Workbench {
                     && let Some((model, grid)) = view.grid_data(scope)
                 {
                     if let Some(r) = row {
-                        if !model.deleted(r) && !grid.selected.remove(&r) {
+                        if !model.deleted(r) && !grid.selected.shift_remove(&r) {
                             grid.selected.insert(r);
                         }
                     } else {
-                        let rows = grid.rows.iter().copied().filter(|r| !model.deleted(*r)).collect::<BTreeSet<_>>();
-                        if grid.selected == rows {
+                        let rows = grid.rows.iter().copied().filter(|r| !model.deleted(*r));
+                        if rows.clone().all(|r| grid.selected.contains(&r)) {
                             grid.selected.clear();
                         } else {
-                            grid.selected = rows;
+                            grid.selected.extend(rows);
                         }
                     }
                     grid.update_selection(model);

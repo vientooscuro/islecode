@@ -83,6 +83,7 @@ pub struct Model {
     pub(super) form_mode: Option<Box<str>>,
     user_strings: Value,
     pub attrs: Value,
+    pub(super) export_to_csv: bool,
     pub column_attrs: Vec<Value>,
     pub column_info: Vec<Value>,
     pub row_attrs: Vec<Value>,
@@ -343,6 +344,7 @@ impl Model {
             form_mode: mode.map(Into::into),
             user_strings: payload["userStrings"].clone(),
             attrs: attributes(source_attrs),
+            export_to_csv: source_attrs["export_to_csv"] == true,
             column_info: columns.clone(),
             row_attrs: rows.iter().map(|row| row["attributes"].clone()).collect(),
             main: info["mainEntity"]["entity"].clone(),
@@ -820,10 +822,10 @@ pub(in crate::workbench::ozma) mod tests {
         let buttons = model.attr_buttons().collect::<Vec<_>>();
         assert_eq!(buttons.len(), 2);
         let nested = buttons[0].children().next().unwrap();
-        let submit = super::action(&model.button_link(nested, &BTreeSet::new()).unwrap()).unwrap();
+        let submit = super::action(&model.button_link(nested, &Default::default()).unwrap()).unwrap();
         assert_eq!(submit.confirm.as_deref(), Some("Proceed?"));
         assert_eq!(submit.args, json!({"mode":"all"}));
-        let checked = BTreeSet::from([0]);
+        let checked = indexmap::IndexSet::from([0]);
         assert_eq!(model.button_link(buttons[1], &checked).unwrap()["args"], json!({"ids":[42]}));
         data["result"]["columnAttributes"] = json!([{"entry_id":true}]);
         data["info"]["mainEntity"] = Value::Null;

@@ -1,5 +1,5 @@
 use super::{
-    Action, Design, Layout, Phase, View, Workbench,
+    Action, AfterSave, Design, Layout, Phase, View, Workbench,
     model::{self, Model},
 };
 use crate::main_thread_quick_open::Owner;
@@ -71,7 +71,7 @@ impl View {
 }
 
 impl Workbench {
-    pub(super) fn ozma_submit(&mut self, action: Option<Action>, cx: &mut Context<Self>) {
+    pub(super) fn ozma_submit(&mut self, action: Option<AfterSave>, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.input.view.marked.is_none()) else { return };
         let Some(prompt) = view.validate_all().ok().and_then(|()| save_prompt(view)) else {
             view.submit(action);
@@ -195,7 +195,7 @@ impl Workbench {
                 match result.values.first().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object) {
                     Some(args) => {
                         action.args = args;
-                        wb.ozma_submit(Some(action), cx);
+                        wb.ozma_submit(Some(AfterSave::Action(action)), cx);
                     }
                     None => view.status = "Action arguments must be a JSON object.".into(),
                 }
@@ -271,7 +271,7 @@ impl Workbench {
         let scope = model.scope;
         let grid = view.grid_at(scope);
         let mut bar = self.ozma_panel_buttons(view, model, true, cx);
-        if grid.can_delete_selected {
+        if grid.can_delete_selected && view.can_edit_at(scope) {
             let (id, label) = if scope == 0 { ("ozma-remove-selected", "Delete Selected…") } else { ("ozma-delete-selected", "Delete Selected") };
             let ticket = view.ticket();
             bar = bar.child(self.ozma_button(model.ui_id(id), label, false, cx, move |wb, w, cx| {
@@ -473,7 +473,7 @@ impl Workbench {
                         |wb, w, cx| wb.ozma_insert(Vec::new(), w, cx),
                     ));
                 }
-                if model.has_panel() || !view.catalog.is_empty() {
+                if model.has_panel() || view.allow_csv(model) || !view.catalog.is_empty() {
                     toolbar = toolbar.child(self.ozma_panel_buttons(view, model, false, cx));
                 }
             }
@@ -795,6 +795,7 @@ impl Workbench {
             Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",
             Phase::Running => "Running action…",
+            Phase::Exporting { .. } => "Preparing export…",
             _ => view.status.as_str(),
         };
         if !status.is_empty() {
@@ -868,6 +869,7 @@ impl Workbench {
                     || view.detail.is_some()
                     || !view.catalog.is_empty()
                     || model.has_panel()
+                    || view.allow_csv(model)
                     || model.has_creation()
                     || layout == Layout::Table && (model.can_insert() || !view.grid.selected.is_empty())
                     || layout == Layout::Form && (model.can_insert() || model.rows.len() == 1))

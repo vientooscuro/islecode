@@ -63,6 +63,14 @@ impl Model {
     }
 
     fn row_id(&self, row: usize, column: Option<usize>) -> Option<RowId> {
+        if column.is_none() {
+            self.records.get(row)?.as_ref()?;
+        }
+        self.projected_id(row, column)
+    }
+
+    // A read-only subtype can still identify its row for export.
+    fn projected_id(&self, row: usize, column: Option<usize>) -> Option<RowId> {
         if row >= self.original_rows {
             return None;
         }
@@ -70,24 +78,45 @@ impl Model {
             let value = self.value(row, col);
             return (value.is_number() || value.as_str().is_some_and(|v| !v.is_empty())).then(|| RowId::Entry(self.main_id(row), value.clone()));
         }
-        self.records.get(row)?.as_ref()?;
         self.main_id(row).map(RowId::Main)
     }
 
     // A join can project a record more than once. Reject ambiguous keys in both
     // responses, even if only one of the duplicate rows was selected.
     pub(in crate::workbench::ozma) fn save_rows(&self, rows: &BTreeSet<usize>) -> SavedRows {
+        self.unique_rows(rows.iter().copied(), Self::row_id)
+    }
+
+    fn unique_rows(&self, rows: impl Iterator<Item = usize>, identify: impl Fn(&Self, usize, Option<usize>) -> Option<RowId>) -> SavedRows {
         let column = self.entry_column();
         let col = column.as_ref().map(|c| c.0);
-        let mut ids: std::collections::HashMap<_, _> = rows.iter().filter_map(|&r| Some((self.row_id(r, col)?, r))).collect();
+        let mut ids: std::collections::HashMap<_, _> = rows.filter_map(|r| Some((identify(self, r, col)?, r))).collect();
         if !ids.is_empty() {
             for row in 0..self.original_rows {
-                if let Some(id) = self.row_id(row, col) && ids.get(&id).is_some_and(|&r| r != row) {
+                if let Some(id) = identify(self, row, col) && ids.get(&id).is_some_and(|&r| r != row) {
                     ids.remove(&id);
                 }
             }
         }
         SavedRows { main: self.main.clone(), column, ids }
+    }
+
+    // Keep the entry key of a join, including when the query has no main entity.
+    // The worker rechecks uniqueness and order against a fresh authorized read.
+    pub(in crate::workbench::ozma) fn csv_selection(&self, selected: &indexmap::IndexSet<usize>) -> Option<Value> {
+        let keys = self.unique_rows(selected.iter().copied(), Self::projected_id);
+        if selected.is_empty() || keys.ids.len() != selected.len() {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(selected.len());
+        for &row in selected {
+            let id = self.projected_id(row, keys.column.as_ref().map(|column| column.0))?;
+            rows.push(match id {
+                RowId::Main(main) => json!([main, null]),
+                RowId::Entry(main, value) => json!([main, value]),
+            });
+        }
+        Some(json!({"main":keys.main, "entry":keys.column.map(|(_, name)| name), "rows":rows}))
     }
 
     pub(in crate::workbench::ozma) fn map_rows(&self, saved: &SavedRows) -> BTreeMap<usize, usize> {
@@ -233,7 +262,7 @@ impl Model {
 
     // UserViewCommon.vue::selectedRowIds prefers entry_id, even when there is a main entity.
     // Only a clicked selection action needs this list. A render must not walk the selection.
-    pub(in crate::workbench::ozma) fn selected_ids(&self, rows: &BTreeSet<usize>) -> Option<Vec<Value>> {
+    pub(in crate::workbench::ozma) fn selected_ids(&self, rows: &indexmap::IndexSet<usize>) -> Option<Vec<Value>> {
         let entry_id = self.column_attrs.iter().position(|a| a["entry_id"] == true);
         if entry_id.is_none() && !self.main.is_object() {
             return None;

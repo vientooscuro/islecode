@@ -32,7 +32,7 @@ fn bar() -> Div {
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_panel_buttons(&self, view: &View, model: &Model, selection: bool, cx: &mut Context<Self>) -> Div {
         let scope = model.scope;
-        let panel = &model.panel;
+        let panel = if view.can_edit_at(scope) { &model.panel } else { &super::Panel::default() };
         let keys = if selection { &panel.selection } else { &panel.desktop };
         let mut controls = bar();
         for (index, key) in keys.iter().take(INLINE).enumerate() {
@@ -41,7 +41,9 @@ impl Workbench {
                 controls = controls.child(self.ozma_projected_button(model, button, model.ui_id(id), true, cx));
             }
         }
-        if keys.len() > INLINE || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation()) || scope == 0 && !view.catalog.is_empty() {
+        if keys.len() > INLINE || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation())
+            || scope == 0 && !view.catalog.is_empty() || view.allow_csv(model)
+        {
             let face = self.ozma_icon_face(model.ui_id("ozma-actions"), "ellipsis", "More Actions");
             controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::More { selection, shown: INLINE }, cx));
         }
@@ -193,7 +195,9 @@ impl Workbench {
         if self.ozma_button_view(ticket).is_none() {
             return;
         }
-        if in_tab {
+        if link["document_template"].is_object() {
+            self.ozma_document(scope, link, cx);
+        } else if in_tab {
             self.ozma_link_in_tab(ticket.view, scope, &link, source.field(), cx);
         } else {
             self.ozma_link_at(scope, link, source.field(), window, cx);
