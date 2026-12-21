@@ -36,7 +36,7 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 
 - Syntax tokens come from the `textmate` crate: `textmate/src/grammar.rs::Grammar` tokenizes a line from the state at the end of the line before.
 - `app/src/syntax.rs::Tokenization` keeps the tokens per line. Lines are tokenized as far as the view reads them, and the rest in the background, as upstream's `textModelTokens.ts`. An edit clears the affected lines’ tokens because their old byte offsets may fall inside a UTF-8 character in the new text.
-- By default, IsleCode highlights semantic tokens from language extensions in every theme. `app/src/workbench/semantic_tokens.rs::semantic_coloring_enabled` reads `editor.semanticHighlighting.enabled`. Set it to `false` to disable semantic highlighting or `"configuredByTheme"` to follow the theme.
+- By default, IsleCode highlights semantic tokens from language extensions in every theme. `app/src/workbench/semantic_tokens.rs::semantic_coloring_enabled` reads `editor.semanticHighlighting.enabled`. Set it to `false` to disable highlighting or `"configuredByTheme"` to follow the theme and the `enabled` flag in `editor.semanticTokenColorCustomizations`. A boolean value, including the default `true`, takes precedence over that flag.
 - Bracket pair colors and matching are in `app/src/brackets`.
 - A token's color comes from the theme: `textmate/src/theme.rs::Theme` resolves scopes to styles, and `app/src/theme.rs` loads the theme file with upstream's color defaults.
 
