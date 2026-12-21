@@ -102,6 +102,7 @@ pub struct Model {
     pub rows: Vec<Vec<Cell>>,
     pub actions: Vec<Action>,
     pub row_actions: Vec<Vec<Action>>,
+    pub(super) has_row_links: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
 }
@@ -289,6 +290,10 @@ pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
     }
 }
 
+pub(super) fn table_column_visible(column: &Value, view: &Value) -> bool {
+    column.get("visible").or_else(|| view.get("visible")).is_none_or(|v| crate::contextkey::truthy(Some(v)))
+}
+
 impl Model {
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
@@ -362,6 +367,7 @@ impl Model {
             rows: Vec::with_capacity(rows.len()),
             actions: Vec::new(),
             row_actions: Vec::with_capacity(rows.len()),
+            has_row_links: false,
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
@@ -402,6 +408,9 @@ impl Model {
                 let is_buttons = control == "buttons";
                 if !disabled && cell_attrs.get("buttons").is_some() && (!table || model.column_visible(i)) {
                     buttons(&cell_attrs["buttons"], None, &mut actions);
+                }
+                if !disabled && !model.has_row_links && inherited("row_link").is_some_and(super::table::row_link_enabled) {
+                    model.has_row_links = true;
                 }
                 let source = domain.and_then(|d| d.get(col["name"].as_str()?)).unwrap_or(&Value::Null);
                 let origin = origin(source, &row["entityIds"]);
@@ -491,6 +500,7 @@ impl Model {
         self.rows.extend(page.rows);
         self.row_attrs.extend(page.row_attrs);
         self.row_actions.extend(page.row_actions);
+        self.has_row_links |= page.has_row_links;
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
@@ -524,7 +534,7 @@ impl Model {
     }
 
     pub(super) fn column_visible(&self, col: usize) -> bool {
-        self.column_attr(col, "visible").is_none_or(|value| crate::contextkey::truthy(Some(value)))
+        table_column_visible(&self.column_attrs[col], &self.attrs)
     }
 
     pub(super) fn visible(&self, row: usize, col: usize) -> bool {
@@ -533,6 +543,10 @@ impl Model {
         } else {
             self.attr(row, col, "visible") != false
         }
+    }
+
+    pub(super) fn has_delete_action(&self) -> bool {
+        self.delete_allowed || self.rows.len() > self.original_rows
     }
 
     pub(super) fn column_caption(&self, col: usize) -> &str {

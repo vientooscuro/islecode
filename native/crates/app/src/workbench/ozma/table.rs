@@ -3,11 +3,21 @@
 mod columns;
 mod fit;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, Window, div, list, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
-const SELECT: f32 = 44.;
+const TECHNICAL: f32 = 44.;
+
+pub(super) fn row_link_enabled(link: &Value) -> bool {
+    (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
+        && super::widgets::enabled_link(link)
+        && link["display"] != "mobile"
+}
 
 pub(super) struct Grid {
     pub timeline: super::special::Timeline,
@@ -331,12 +341,76 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
     initial.max(view.fitted_width(model, col))
 }
 
-fn right(model: &Model, col: usize) -> bool {
-    let info = &model.column_info[col];
-    let kind = info.get("punType").unwrap_or(&info["valueType"]);
-    match model.column_attrs[col]["text_align"].as_str() {
-        Some(align) => align == "right" || align == "end",
-        None => matches!(kind["type"].as_str(), Some("int" | "decimal")),
+impl Model {
+    pub(super) fn table_disabled(&self, row: usize, col: usize) -> bool {
+        [&self.attrs, &self.row_attrs[row], &self.column_attrs[col], &self.rows[row][col].attrs].iter().any(|a| a["soft_disabled"] == true)
+    }
+
+    pub(super) fn column_align(&self, col: usize) -> TextAlign {
+        let info = &self.column_info[col];
+        let kind = info.get("punType").filter(|kind| !kind.is_null()).unwrap_or(&info["valueType"]);
+        match self.column_attr(col, "text_align").and_then(Value::as_str) {
+            Some("left") => TextAlign::Left,
+            Some("center") => TextAlign::Center,
+            Some("right") => TextAlign::Right,
+            _ if matches!(kind["type"].as_str(), Some("int" | "decimal")) => TextAlign::Right,
+            _ => TextAlign::Left,
+        }
+    }
+}
+
+struct Column {
+    index: usize,
+    width: f32,
+    align: TextAlign,
+    pinned: bool,
+    visible: bool,
+}
+
+// Resolve the same geometry once for the header, visible rows and footer. Sticky cells are
+// laid out with the row so even a fixed multiline column contributes to its measured height.
+struct Projection {
+    columns: Vec<Column>,
+    selection: bool,
+    links: bool,
+    fixed: f32,
+    tools: f32,
+    width: f32,
+    viewport: f32,
+    scroll: f32,
+}
+
+impl Projection {
+    fn new(view: &View, model: &Model) -> Self {
+        let grid = view.grid_at(model.scope);
+        let scroll = f32::from(grid.scroll.offset().x);
+        let viewport = f32::from(grid.scroll.bounds().size.width);
+        let selection = model.attrs["disable_selection_column"] != true;
+        let links = model.has_row_links && view.parent.is_none() && view.allows_actions_at(model.scope);
+        let mut fixed = TECHNICAL * (u8::from(selection) + u8::from(links)) as f32;
+        let tools = if !view.can_edit_at(model.scope) || view.parent.is_some() || model.blank || model.attrs["soft_disabled"] == true {
+            0.
+        } else if model.has_delete_action() {
+            68.
+        } else {
+            36.
+        };
+        let mut columns = Vec::with_capacity(grid.cols.len());
+        let mut offset = 0.;
+        for &index in &grid.cols {
+            let width = width(view, model, index);
+            let pinned = model.fixed(index) && (viewport <= 1. || fixed + width + tools + 12. < viewport);
+            let left = fixed + offset + scroll;
+            let visible = pinned || viewport <= 1. || (left < viewport + 100. && left + width > fixed - 100.);
+            columns.push(Column { index, width, align: model.column_align(index), pinned, visible });
+            if pinned {
+                fixed += width;
+            } else {
+                offset += width;
+            }
+        }
+        let width = fixed + offset + tools + grid.action_count as f32 * 160.;
+        Self { columns, selection, links, fixed, tools, width, viewport, scroll }
     }
 }
 
@@ -357,7 +431,7 @@ impl Workbench {
             .aria_label(if row.is_some() { "Select Row" } else { "Select All Rows" })
             .tab_index(0)
             .flex_none()
-            .w(px(SELECT))
+            .w(px(TECHNICAL))
             .h_full()
             .flex()
             .items_center()
@@ -399,25 +473,34 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, col: usize, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, column: &Column, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
-        let w = width(view, model, col);
+        let col = column.index;
+        let w = column.width;
+        let align = column.align;
         let base = div()
             .flex_none()
             .w(px(w))
-            .h_full()
+            .overflow_hidden()
             .flex()
             .items_center()
             .px(px(12.))
-            .when(right(model, col), |el| el.justify_end().text_right())
-            .when(model.column_attrs[col]["text_align"] == "center", |el| el.justify_center().text_center());
+            .text_align(align)
+            .when(align == TextAlign::Right, |el| el.justify_end())
+            .when(align == TextAlign::Center, |el| el.justify_center());
         if footer {
             return base.child(view.grid_at(model.scope).totals[col].as_ref().map(Total::label).unwrap_or_default()).into_any_element();
         }
         if let Some(row) = row {
             let cell = &model.rows[row][col];
             let (background, fg) = self.ozma_cell_colors(model, row, col, &p);
+            let attr = |name: &str| model.row_attrs[row].get(name).unwrap_or(&model.attrs[name]);
+            let vertical = attr("vertical_alignment").as_str();
+            let padding = attr("vertical_padding").as_f64().map_or(if view.compact { 1. } else { 3. }, |v| v.clamp(0., 64.) as f32);
             return base
+                .py(px(padding))
+                .when(vertical == Some("top"), |d| d.items_start())
+                .when(vertical == Some("bottom"), |d| d.items_end())
                 .when_some(background, |el, color| el.bg(color))
                 .when_some(fg, |el, color| el.text_color(color))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
@@ -427,6 +510,10 @@ impl Workbench {
         let caption = model.column_caption(col).to_owned();
         let scope = model.scope;
         let selector = model.ui_id(format!("ozma-column-{col}"));
+        let lines = model.column_attr(col, "caption_lines")
+            .or_else(|| model.attrs.get("caption_lines_number"))
+            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+            .unwrap_or(1);
         base.id(("ozma-column", col))
             .relative()
             .debug_selector(move || selector.clone())
@@ -443,7 +530,7 @@ impl Workbench {
                     cx.notify();
                 }
             }))
-            .child(div().min_w_0().when(model.column_attrs[col]["caption_lines"] != true, |el| el.truncate()).child(caption))
+            .child(div().min_w_0().when(lines == 1, |el| el.truncate()).when(lines > 1, |el| el.line_clamp(lines.min(14) as usize)).child(caption))
             .child(self.ozma_resize_column(view, scope, col, w, cx))
             .when_some(view.grid_at(scope).order.filter(|(i, _)| *i == col), |el, (_, desc)| {
                 el.child(self.icon(if desc { "arrow-down" } else { "arrow-up" }, 14., 13., p.link))
@@ -451,7 +538,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_line(&self, view: &View, model: &Model, row: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn ozma_table_line(&self, view: &View, model: &Model, projection: &Projection, row: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.ozma_palette();
         let grid = view.grid_at(model.scope);
         let selected = row.is_some_and(|r| grid.selected.contains(&r));
@@ -482,10 +569,11 @@ impl Workbench {
         }
         let mut line = div()
             .flex()
+            .flex_row_reverse()
             .flex_none()
             .relative()
             .w_full()
-            .items_center()
+            .items_stretch()
             .bg(bg)
             .border_b_1()
             .border_color(p.border)
@@ -493,40 +581,63 @@ impl Workbench {
             .when(deleted, |el| {
                 el.text_color(p.muted).bg(crate::theme::color_mix(self.color("errorForeground"), 0.08, p.surface))
             });
-        let x = grid.scroll.offset().x;
-        let mut fixed = div().flex().h_full().flex_none().items_center().bg(bg);
-        let mut fixed_width = if model.attrs["disable_selection_column"] == true { 0. } else { SELECT };
-        if fixed_width == 0. {
-            fixed = fixed.w(px(0.));
-        } else if footer {
-            fixed = fixed.child(div().w(px(SELECT)));
-        } else if deleted {
-            fixed = fixed.child(self.icon("trash", SELECT, 15., self.color("errorForeground")));
-        } else {
-            fixed = fixed.child(self.ozma_check(view, model, row, cx));
+        let mut scrolling = div().flex().flex_1().min_w_0().items_stretch();
+        let mut fixed = div()
+            .flex()
+            .flex_none()
+            .relative()
+            .left(px(-projection.scroll))
+            .w(px(projection.fixed))
+            .items_stretch()
+            .block_mouse_except_scroll()
+            .bg(bg);
+        if projection.selection {
+            fixed = if footer {
+                fixed.child(div().w(px(TECHNICAL)).flex_none())
+            } else if deleted {
+                fixed.child(self.icon("trash", TECHNICAL, 15., self.color("errorForeground")).self_center())
+            } else {
+                fixed.child(self.ozma_check(view, model, row, cx))
+            };
         }
-        let visible_width = grid.scroll.bounds().size.width;
-        let mut offset = 0.;
-        for &col in &grid.cols {
+        if projection.links {
+            let mut slot = div().w(px(TECHNICAL)).flex_none().flex().items_center().justify_center();
+            if let Some(row) = row
+                && !deleted && !model.is_new(row)
+                && view.idle()
+                && let Some((source, link)) = model.row_link_source(row)
+                && !model.table_disabled(row, source) && row_link_enabled(&link)
+            {
+                let scope = model.scope;
+                let ticket = view.ticket();
+                let role = if link["action"].is_object() { Role::Button } else { Role::Link };
+                slot = slot.child(
+                    self.ozma_icon_button(model.ui_id(format!("ozma-row-link-{row}")), "edit", "Open Linked Record", cx, move |wb, w, cx| {
+                        if wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket) && v.allows_actions_at(scope)) {
+                            wb.ozma_link_at(scope, link.clone(), Some(row), w, cx);
+                        }
+                    }).role(role)
+                );
+            }
+            fixed = fixed.child(slot);
+        }
+        for column in &projection.columns {
+            let col = column.index;
             if let Some(r) = row && model.rows[r][col].media.is_some() {
                 height = height.max(model.table_media_height(r, col) + 4.);
             }
             if let Some(h) = row.and_then(|r| view.frames.height(model.scope, r, col)) {
                 height = height.max(h + 42.);
             }
-            let w = width(view, model, col);
-            if model.fixed(col) && (visible_width <= px(1.) || px(fixed_width + w + 80.) < visible_width) {
-                fixed = fixed.child(self.ozma_table_cell(view, model, row, col, footer, window, cx));
-                fixed_width += w;
+            if !column.visible {
+                scrolling = scrolling.child(div().w(px(column.width)).flex_none());
+                continue;
+            }
+            let cell = self.ozma_table_cell(view, model, row, column, footer, window, cx);
+            if column.pinned {
+                fixed = fixed.child(cell);
             } else {
-                // Avoid constructing off-screen controls in wide queries.
-                let from = px(fixed_width + offset) + x;
-                if visible_width <= px(1.) || (from < visible_width + px(100.) && from + px(w) > px(fixed_width - 100.)) {
-                    line = line.child(self.ozma_table_cell(view, model, row, col, footer, window, cx));
-                } else {
-                    line = line.child(div().w(px(w)).flex_none());
-                }
-                offset += w;
+                scrolling = scrolling.child(cell);
             }
         }
         if let Some(r) = row
@@ -535,38 +646,46 @@ impl Workbench {
             && view.allows_actions_at(model.scope)
             && !deleted
         {
-            line = line.child(self.ozma_actions(Some(r), &model.row_actions[r], cx));
+            scrolling = scrolling.child(self.ozma_actions(Some(r), &model.row_actions[r], cx));
         }
-        line = line.pl(px(fixed_width)).child(fixed.absolute().left(-x).top_0().border_r_1().border_color(p.border));
-        let tools = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .w(px(68.))
-            .pr(px(5.))
-            .h_full()
-            .bg(bg)
-            .when(!view.design.cards(), |d| d.border_l_1().border_color(p.border))
-            .when(visible_width > px(1.), |el| el.absolute().left(visible_width - x - px(68.)).top_0())
-            .when_some(row, |el, r| el.child(self.ozma_row_tools_at(model.scope, r, cx)));
-        line.h(px(height)).child(tools)
+        line = line.child(scrolling);
+        if projection.fixed > 0. {
+            line = line.child(fixed.border_r_1().border_color(p.border));
+        }
+        if projection.tools > 0. {
+            let sticky = projection.viewport > projection.fixed + projection.tools;
+            let tools = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .block_mouse_except_scroll()
+                .w(px(projection.tools))
+                .pr(px(5.))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .bg(bg)
+                .when(!view.design.cards(), |d| d.border_l_1().border_color(p.border))
+                .when(sticky, |el| el.left(px(projection.viewport - projection.scroll - projection.tools)))
+                .when(!sticky, |el| el.right_0())
+                .when_some(row, |el, r| el.child(self.ozma_row_tools_at(model.scope, r, cx)));
+            line = line.child(tools);
+        }
+        line.min_h(px(height))
     }
 
     pub(super) fn ozma_table(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let scope = model.scope;
         let grid = view.grid_at(scope);
-        let width = if model.attrs["disable_selection_column"] == true { 0. } else { SELECT }
-            + grid.cols.iter().map(|&i| width(view, model, i)).sum::<f32>()
-            + 68.
-            + grid.action_count as f32 * 160.;
+        let projection = Rc::new(Projection::new(view, model));
         let mut table = div()
             .flex()
             .flex_col()
             .min_w_full()
-            .w(px(width))
+            .w(px(projection.width))
             .h_full()
-            .child(self.ozma_table_line(view, model, None, false, window, cx));
+            .child(self.ozma_table_line(view, model, &projection, None, false, window, cx));
         if grid.rows.is_empty() {
             table = table.child(
                 div()
@@ -575,6 +694,7 @@ impl Workbench {
                     .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
             );
         } else {
+            let projection = projection.clone();
             let rows = list(
                 grid.list.clone(),
                 self.ozma_processor(cx, move |wb, index: usize, window, cx| {
@@ -583,7 +703,7 @@ impl Workbench {
                     let grid = view.grid_at(scope);
                     let Some(&r) = grid.rows.get(index) else { return div().into_any_element() };
                     let selector = model.ui_id(format!("ozma-table-row-{r}"));
-                    let line = wb.ozma_table_line(view, model, Some(r), false, window, cx);
+                    let line = wb.ozma_table_line(view, model, &projection, Some(r), false, window, cx);
                     div()
                         .id(("ozma-table-row", r))
                         .group("ozma-row")
@@ -598,7 +718,7 @@ impl Workbench {
             table = table.child(div().flex_1().min_h_0().child(rows));
         }
         if grid.totals.iter().any(Option::is_some) {
-            table = table.child(self.ozma_table_line(view, model, None, true, window, cx));
+            table = table.child(self.ozma_table_line(view, model, &projection, None, true, window, cx));
         }
         div()
             .id(model.ui_id("ozma-table"))

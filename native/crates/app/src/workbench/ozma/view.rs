@@ -355,17 +355,14 @@ impl Workbench {
         } else {
             self.ozma_actions(Some(row), &model.row_actions[row], cx)
         };
-        if table_row {
-            let link = model.row_link(row);
+        if table_row && model.attrs["soft_disabled"] != true && model.row_attrs[row]["soft_disabled"] != true {
             bar = bar.child(contextual(self.ozma_icon_button(
                 model.ui_id(format!("ozma-open-{row}")),
                 "open-preview",
                 "Open Record",
                 cx,
-                move |wb, w, cx| {
-                    if let Some(link) = &link {
-                        wb.ozma_link_at(scope, link.clone(), None, w, cx);
-                    } else if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                move |wb, _, cx| {
+                    if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) {
                         view.set_detail(scope, Some(row));
                         view.load_visible(scope);
                         cx.notify();

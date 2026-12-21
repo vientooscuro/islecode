@@ -7,7 +7,7 @@ use super::{
 };
 use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, TextAlign, Window, div, prelude::*, px, rgb};
 use serde_json::Value;
 
 impl Model {
@@ -185,7 +185,8 @@ impl Workbench {
             return self.ozma_input_field(view, window, cx);
         }
         let allows_actions = view.allows_actions_at(scope);
-        let enabled = view.idle() && allows_actions && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
+        let inactive = if form { attr("soft_disabled") == true } else { model.table_disabled(row, col) };
+        let enabled = view.idle() && allows_actions && !disabled && !model.deleted(row) && !inactive;
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
         // A picker or a related request suspends interaction, not the field's layout.
@@ -197,6 +198,9 @@ impl Workbench {
         if !form && !model.deleted(row) && control == "buttons" {
             return self.ozma_table_buttons(model, row, value, &id, enabled, cx);
         }
+        // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
+        // editing, filtering and form details, even for very long code or JSON fields.
+        let display = if form { &cell.display[..] } else { &cell.display[..cell.display.floor_char_boundary(cell.display.len().min(4096))] };
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
@@ -204,14 +208,14 @@ impl Workbench {
             .id(id.clone())
             .debug_selector(move || selector.clone())
             .role(if editable { Role::Button } else { Role::Group })
-            .aria_label(format!("{}: {}", model.columns[col], cell.display))
+            .aria_label(format!("{}: {}", model.columns[col], display))
             .flex()
             .w_full()
             .min_w_0()
             .gap(px(6.))
             .items_center();
         if model.deleted(row) {
-            return content.line_through().child(div().truncate().child(cell.display.clone())).into_any_element();
+            return content.line_through().child(div().truncate().child(display.to_owned())).into_any_element();
         }
         if control == "buttons" {
             return if enabled {
@@ -241,16 +245,9 @@ impl Workbench {
             return content.overflow_hidden().child(media.render(h)).into_any_element();
         }
         let link = attr("link");
-        let array_link = kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
-        let linked = enabled
-            && !array_link
-            && !value.is_null()
-            && (form || !cell.display.is_empty())
-            && (link.is_object() || link.is_string())
-            && link["visible"] != false
-            && link["disabled"] != true
-            && link["soft_disabled"] != true
-            && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"));
+        let link_enabled = enabled && enabled_link(link) && (form || link["display"] != "mobile");
+        let array_link = link_enabled && kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
+        let linked = link_enabled && !array_link && !value.is_null() && (form || !cell.display.is_empty());
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
         let multi = form && (rich || text_type == "multiline" || static_text);
@@ -335,23 +332,36 @@ impl Workbench {
                 .children(link_button)
                 .into_any_element();
         }
-        let numeric = matches!(kind, "int" | "decimal") && attr("text_align").as_str().is_none_or(|s| s == "right");
+        let numeric = matches!(kind, "int" | "decimal");
         let editorial = view.design.cards() && !form;
-        let wrap = editorial && !view.design.native() && !view.compact && kind == "string" && attr("nowrap") != true && attr("editorial_wrap_cells") != false;
+        let code = !form && text_type == "codeeditor";
+        let multiline = !form && (code || text_type == "multiline" || (kind == "string" && display.contains(['\r', '\n'])));
+        let wrap = !form && kind == "string" && attr("nowrap") != true && attr("editorial_wrap_cells") != false
+            && (multiline || (!view.compact && !model.fits_content(col)));
+        if !form {
+            let align = model.column_align(col);
+            content = content
+                .when(align == TextAlign::Center, |d| d.justify_center())
+                .when(align == TextAlign::Right, |d| d.justify_end())
+                .when(code, |d| d.font_family("Menlo"));
+        }
         let column_name = &model.column_info[col]["name"];
         let has_avatar = attr("avatar") == true || control == "avatar" || (editorial && column_name.is_string() && model.attrs["editorial_avatar_column"] == *column_name);
         let mut text = div()
             .min_w_0()
-            .when(wrap, |e| e.line_height(px(16.)).line_clamp(2))
+            .when(wrap, |e| e.line_height(px(16.)).whitespace_normal().line_clamp(if multiline { 14 } else { 2 }))
             .when(!multi && !wrap, |e| e.truncate())
-            .when(form || linked, |e| e.flex_1())
-            .when(numeric, |e| e.text_right());
-        if numeric {
+            .when(form || linked || wrap, |e| e.flex_1());
+        if form && numeric && attr("text_align").as_str().is_none_or(|s| s == "right") {
+            text = text.text_right();
             content = content.justify_end();
         }
         let tone = attr("status_tone").as_str().and_then(tone);
         match kind {
-            "bool" if view.design.cards() && (!form || plain) => {
+            "bool" if !form && value.is_null() => {
+                content = content.min_h(px(18.));
+            }
+            "bool" if view.design.cards() && (plain || (!form && !view.design.native())) => {
                 if value == true && !form {
                     let color = if self.theme.kind.is_light() { rgb(0x047857) } else { rgb(0x67e8b6) };
                     content = content.child(
@@ -376,6 +386,9 @@ impl Workbench {
                 }
             }
             "bool" => {
+                if !form && model.column_attr(col, "text_align").is_none() {
+                    content = content.justify_center();
+                }
                 let check = div()
                     .size(px(16.))
                     .flex_none()
@@ -421,7 +434,7 @@ impl Workbench {
                         .px(px(6.))
                         .py(px(2.))
                         .child(div().truncate().child(name));
-                    if enabled && array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
+                    if array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
                         let mut target = link.clone();
                         if target.get("args").is_none() {
                             target["args"] = serde_json::json!({});
@@ -453,7 +466,7 @@ impl Workbench {
                 };
                 content = content.child(text.text_color(color).font_weight(FontWeight::MEDIUM).child(amount.clone()));
             }
-            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!attr("option_variant").is_null() && editorial))
+            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!numeric && !attr("option_variant").is_null() && editorial))
                 && !plain
                 && (!editorial || (attr("status_dot") != false && attr("editorial_plain_cells") != true)) =>
             {
@@ -487,11 +500,11 @@ impl Workbench {
                         .bg(back)
                         .text_color(color)
                         .when(view.design.cards(), |el| el.child(div().flex_none().size(px(6.)).rounded_full().bg(color)))
-                        .child(div().min_w_0().truncate().child(cell.display.clone())),
+                        .child(div().min_w_0().truncate().child(display.to_owned())),
                 );
             }
             "reference" if editorial && !has_avatar && attr("editorial_plain_cells") != true => {
-                content = content.justify_end().child(
+                content = content.child(
                     div()
                         .min_w_0()
                         .truncate()
@@ -502,7 +515,7 @@ impl Workbench {
                         .py(px(4.))
                         .font_weight(FontWeight::MEDIUM)
                         .when(linked, |d| d.text_color(p.link))
-                        .child(cell.display.clone()),
+                        .child(display.to_owned()),
                 );
             }
             _ => {
@@ -518,7 +531,7 @@ impl Workbench {
                             .collect::<String>()
                             .to_uppercase()
                     } else {
-                        cell.display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
+                        display.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase()
                     };
                     let hash = cell.display.encode_utf16().take(96).fold(0usize, |acc, ch| (acc * 31 + ch as usize) % 97);
                     let tint = rgb([0x14b8a6, 0x6378c8, 0xa855f7, 0xe0a800, 0xec4899, 0x10b981, 0xd97757, 0x3b82f6][hash % 8]);
@@ -539,7 +552,7 @@ impl Workbench {
                 if kind == "reference" && linked {
                     text = text.text_color(p.link);
                 }
-                content = content.child(text.child(cell.display.clone()));
+                content = content.child(text.child(display.to_owned()));
             }
         }
         if form && !plain && editable && matches!(kind, "date" | "datetime" | "localdatetime" | "reference" | "bool" | "enum" | "array") {
