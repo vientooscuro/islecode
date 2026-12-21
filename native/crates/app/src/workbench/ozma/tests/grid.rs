@@ -69,6 +69,7 @@ fn column_projection_is_shared_by_the_header_and_chooser(cx: &mut gpui::TestAppC
 fn array_puns_are_searchable_as_text_while_ids_stay_structured() {
     let mut page = table();
     page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+    page["result"]["columnAttributes"][2] = json!({"column_fit_content":true});
     page["result"]["rows"][0]["values"][2] = json!({"value":[2,3],"pun":["One","Two"]});
     let model = Model::parse(&page).unwrap();
     assert_eq!(model.rows[0][2].display, "One,Two");
@@ -84,11 +85,24 @@ fn array_puns_are_searchable_as_text_while_ids_stay_structured() {
     let batches = model.label_batches("crm");
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].request()["ids"], json!([3,5]));
+    let before = model.rows[0][2].fitted_width;
     batches[0].apply(&mut model, &json!({"options":[{"id":3,"label":"Three"}]}));
-    assert_eq!(model.array_label(0, 2, &json!(3)), "Three");
+    assert_eq!(model.array_label(0, 2, &model.value(0, 2)[1]), "Three");
     assert_eq!(model.array_label(1, 2, &json!(3)), "Three");
     assert_eq!(model.array_label(1, 2, &json!(4)), "West, Area");
     assert_eq!(model.array_label(1, 2, &json!(5)), "5");
+    assert_eq!(model.rows[0][2].display, "One,Three");
+    assert_eq!(model.rows[1][2].display, "Three,West, Area,5");
+    assert!(model.rows[0][2].fitted_width > before);
+    let mut grid = Grid::default();
+    grid.reset(&model);
+    grid.local_filter = true;
+    grid.filter = "three".into();
+    grid.refresh(&model);
+    assert_eq!(grid.rows, [0, 1]);
+    grid.filter = "two".into();
+    grid.refresh(&model);
+    assert!(grid.rows.is_empty());
 }
 
 #[test]

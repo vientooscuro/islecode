@@ -16,7 +16,7 @@ struct Source {
 }
 
 impl Source {
-    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, ids: impl Iterator<Item = i64>) {
+    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, ids: impl Iterator<Item = i64>) -> Option<usize> {
         let mut last = None;
         for id in ids {
             let index = if let Some(&batch) = self.batches.get(&id) {
@@ -43,9 +43,7 @@ impl Source {
             }
             last = Some(index.max(last.unwrap_or(0)));
         }
-        if let Some(last) = last {
-            batches[last].finish.push(position);
-        }
+        last
     }
 }
 
@@ -151,35 +149,42 @@ impl Model {
                     continue;
                 };
                 let names = self.names.get(&(row, col));
-                if let Some(names) = names {
-                    labeled.push(((row, col), names));
-                }
                 let mut missing = values.iter().filter_map(Value::as_i64).filter(|id| names.is_none_or(|labels| !labels.contains_key(id))).peekable();
-                if missing.peek().is_none() {
-                    continue;
-                }
-                let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
-                let group = if let Some(index) = sources.iter().position(|g| g.source == source) {
-                    &mut sources[index]
-                } else if sources.len() < MAX_SOURCES {
-                    sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
-                    sources.last_mut().unwrap()
+                let last = if missing.peek().is_some() {
+                    let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
+                    let group = if let Some(index) = sources.iter().position(|g| g.source == source) {
+                        &mut sources[index]
+                    } else if sources.len() < MAX_SOURCES {
+                        sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
+                        sources.last_mut().unwrap()
+                    } else {
+                        continue;
+                    };
+                    group.add(&mut batches, (row, col), missing)
                 } else {
-                    continue;
+                    None
                 };
-                group.add(&mut batches, (row, col), missing);
+                if let Some(names) = names {
+                    labeled.push(((row, col), names, last));
+                } else if let Some(last) = last {
+                    batches[last].finish.push((row, col));
+                }
             }
         }
         // A different row may have requested the same ID. Let the directory response
         // replace its fallback label in this picker scope without requesting it twice.
         if !sources.is_empty() {
-            for ((row, col), names) in labeled {
+            for ((row, col), names, mut last) in labeled {
                 let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
                 let Some(group) = sources.iter().find(|g| g.source == source) else { continue };
                 for id in names.keys() {
                     if let Some(&batch) = group.batches.get(id) {
                         batches[batch].ids.entry(*id).or_default().push((row, col));
+                        last = Some(batch.max(last.unwrap_or(0)));
                     }
+                }
+                if let Some(last) = last {
+                    batches[last].finish.push((row, col));
                 }
             }
         }

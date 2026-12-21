@@ -104,10 +104,12 @@ impl Model {
         if let Some(text) = cell.field.as_ref().and_then(|f| self.labels.get(f)) {
             return text.clone();
         }
-        if !cell.dirty
-            && let Some(text) = &cell.pun
+        // Directory labels can supersede individual names in an array pun.
+        let pun = cell.pun.as_deref().filter(|_| !cell.dirty);
+        if let Some(text) = pun
+            && !(value.is_array() && self.names.contains_key(&(row, col)))
         {
-            return text.clone();
+            return text.to_owned();
         }
         let date_format = match exthost::language_packs::nls().language.split('-').next().unwrap_or("en") {
             "en" => "%-m/%-d/%Y",
@@ -142,7 +144,8 @@ impl Model {
                     return crate::contextkey::js_string(Some(value));
                 }
                 if let Some(values) = value.as_array() {
-                    return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(", ");
+                    let separator = if pun.is_some() { "," } else { ", " };
+                    return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(separator);
                 }
             }
             Some("json") => return value.to_string(),
