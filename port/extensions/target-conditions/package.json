@@ -4,7 +4,7 @@
 	"description": "Dims the #if branches of Swift and Objective-C files that the chosen Xcode target and configuration do not compile, and shows which targets take each branch.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"

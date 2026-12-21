@@ -4,7 +4,7 @@
 <component type="desktop">
 	<id>@@DESKTOP_NAME@@.desktop</id>
 	<metadata_license>MIT</metadata_license>
-	<project_license>LicenseRef-IsleCode-1.0 AND Apache-2.0 AND MIT</project_license>
+	<project_license>LicenseRef-IsleCode-1.1 AND Apache-2.0 AND MIT</project_license>
 	<name>@@NAME_LONG@@</name>
 	<url type="homepage">https://islecode.dev</url>
 	<summary>Visual Studio Code, rebuilt in Rust</summary>

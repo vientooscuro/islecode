@@ -3,7 +3,7 @@ Version:  @@VERSION@@
 Release:  @@RELEASE@@
 Summary:  Visual Studio Code, rebuilt in Rust
 Group:    Development/Tools
-License:  LicenseRef-IsleCode-1.0 AND Apache-2.0 AND MIT
+License:  LicenseRef-IsleCode-1.1 AND Apache-2.0 AND MIT
 URL:      https://github.com/vientooscuro/islecode
 Requires: @@DEPENDENCIES@@
 AutoReqProv: no

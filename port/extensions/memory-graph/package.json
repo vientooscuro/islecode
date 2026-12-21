@@ -4,7 +4,7 @@
 	"description": "Explore object references, cycles and paths from roots in debug frames and heap snapshots.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"engines": { "vscode": "^1.148.0" },
 	"categories": ["Debuggers"],
 	"main": "./extension.js",

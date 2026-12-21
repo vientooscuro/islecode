@@ -38,7 +38,7 @@ Visitors arrive from GitHub, Hacker News or a shared link, on a desktop or lapto
 
 ## Brand Commitments
 
-Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App icon: `port/assets/icon.png`. Voice in the README: plain statements, exact numbers, no superlatives. The downloads are upstream RSCode by Artur Rok (Apache-2.0), derived from VS Code by Microsoft (MIT). This fork is based on IsleCode by [vientooscuro](https://github.com/vientooscuro) under the IsleCode License 1.0.
+Name: RSCode. Tagline in the README: "Visual Studio Code, rebuilt in Rust". App icon: `port/assets/icon.png`. Voice in the README: plain statements, exact numbers, no superlatives. The downloads are upstream RSCode by Artur Rok (Apache-2.0), derived from VS Code by Microsoft (MIT). This fork is based on IsleCode by [vientooscuro](https://github.com/vientooscuro) under the IsleCode License 1.1.
 
 ## Evidence on Hand
 

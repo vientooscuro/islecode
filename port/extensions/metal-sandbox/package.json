@@ -4,7 +4,7 @@
 	"description": "Run a Metal compute or Core Image kernel on test images with this Mac's GPU, see the result and its GPU time, without building the app.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"

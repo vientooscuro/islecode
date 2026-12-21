@@ -35,7 +35,7 @@ def manifest(language, title, engine, options):
         "name": kind + "-debug", "publisher": "islecode", "version": "1.1.0" if language == "rust" else "1.0.0",
         "displayName": "IsleCode Debug for " + title,
         "description": "Launch and inspect " + title + " programs with " + engine + ".",
-        "license": "LicenseRef-IsleCode-1.0", "engines": {"vscode": "^1.148.0"},
+        "license": "LicenseRef-IsleCode-1.1", "engines": {"vscode": "^1.148.0"},
         "main": "./extension.js", "categories": ["Debuggers"],
         "activationEvents": ["onDebugResolve:" + kind, "onCommand:" + command],
         "capabilities": {"untrustedWorkspaces": {"supported": False}},

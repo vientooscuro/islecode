@@ -4,7 +4,7 @@
 	"description": "Inspect Core ML models (.mlmodel, .mlpackage, .mlmodelc): metadata, inputs and outputs, the compute plan per device and latency measured on this Mac.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"

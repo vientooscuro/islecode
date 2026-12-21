@@ -4,7 +4,7 @@
 	"description": "The stage times of each frame of a running app against a per-frame budget, live in the panel, with baselines to compare a change against and a Markdown report.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"

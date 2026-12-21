@@ -137,7 +137,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		const file = join(target, 'package.json');
 		const builtin = JSON.parse(readFileSync(file, 'utf8'));
 		if (filterBuiltinContributions(builtin, platform)) writeFileSync(file, JSON.stringify(builtin, null, '\t') + '\n');
-		if (builtin.license === 'LicenseRef-IsleCode-1.0') {
+		if (builtin.license === 'LicenseRef-IsleCode-1.1') {
 			cpSync(join(root, 'LICENSE.txt'), join(target, 'LICENSE.txt'));
 			cpSync(join(root, 'NOTICE.txt'), join(target, 'NOTICE.txt'));
 		}

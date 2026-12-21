@@ -4,7 +4,7 @@
   "version": "1.5.0",
   "displayName": "OzmaCRM and OzmaDB",
   "description": "Work with live OzmaCRM UserViews in IsleCode. Edit nested records and notes, run actions, publish FunQL and JavaScript, and inspect SQL.",
-  "license": "LicenseRef-IsleCode-1.0",
+  "license": "LicenseRef-IsleCode-1.1",
   "engines": {
     "vscode": "^1.151.0"
   },

@@ -4,7 +4,7 @@
 	"description": "Monitor CPU, memory, energy, disk and network usage for local programs in Run and Debug.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"engines": {
 		"vscode": "^1.148.0"
 	},

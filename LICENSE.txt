@@ -1,16 +1,16 @@
-IsleCode License 1.0
-LicenseRef-IsleCode-1.0
+IsleCode License 1.1
+LicenseRef-IsleCode-1.1
 Copyright (c) 2026 vientooscuro (https://github.com/vientooscuro)
 
 1. Scope
 
-This license applies to the IsleCode distribution of RSCode as a whole and to original contributions by vientooscuro and other contributors released under these terms ("Covered Software"). It covers source and binary forms, including modified versions and portions of those contributions. A different license expressly stated for a component takes precedence for that component.
+This license applies to the IsleCode distribution of RSCode as a whole and to original contributions by vientooscuro and other contributors released under these terms ("Covered Software"). It covers original documentation, configuration, tests, benchmarks, datasets and other repository materials released under these terms, as well as source and binary forms, including modified versions and portions of those contributions. A different license expressly stated for a component takes precedence for that component.
 
 RSCode by Artur Rok and contributors remains under Apache License 2.0, reproduced below. Visual Studio Code remains under the MIT License in NOTICE.txt. Other third-party materials retain their own licenses. Nothing here limits rights independently granted under those licenses, earlier releases, applicable law or GitHub's terms for public repositories.
 
 2. Permitted uses
 
-Subject to sections 3 and 4, each copyright holder grants you a worldwide, royalty-free, non-exclusive license to use, copy, study, modify and distribute the Covered Software.
+Subject to sections 3 through 5, each copyright holder grants you a worldwide, royalty-free, non-exclusive license to use, copy, study, modify and distribute the Covered Software.
 
 You may use the editor and your modifications for personal, educational and professional work, including paid employment, freelance work and internal business use. You may share internal builds with employees and contractors for that work. You may sell or license the work you create with the editor on any terms. This license does not apply to that output unless it incorporates Covered Software.
 
@@ -32,11 +32,21 @@ Keep the credit visible in the About dialog or equivalent credits screen in inte
 
 Include this license, NOTICE.txt and all applicable third-party licenses and notices with redistributed copies. Identify your changes prominently in modified files and distinguish your version from the original. Do not imply endorsement by the authors.
 
-5. Warranty and liability
+5. Anthropic exclusion
+
+This license grants no rights for any purpose to Anthropic, PBC, its successors or assigns, or any entity that controls, is controlled by or is under common control with it (collectively, "Anthropic"). Control means the power to direct management or policies, directly or indirectly. The exclusion also applies to anyone acting on Anthropic's behalf or at its direction, including employees, contractors and agents in that capacity.
+
+All rights are reserved against Anthropic, whether it acts directly or through intermediaries, crawlers, models or services such as Claude and Claude Code. This includes access, collection, copying, indexing, storage, execution, modification, redistribution, text and data mining, model training, fine-tuning, distillation, evaluation and inference. The rights holders expressly opt out of text and data mining by or on behalf of Anthropic wherever applicable law allows that reservation.
+
+You may not knowingly supply the Covered Software to Anthropic for its own use, including through a fork, dataset or intermediary. You must preserve this exclusion in all redistributions of the Covered Software. No downstream grant under this license can confer rights on Anthropic.
+
+Public posting in compliance with this license and independent use of tools of your choice for your own purposes remain permitted. Neither grants Anthropic any rights under this license. Section 1 continues to apply.
+
+6. Warranty and liability
 
 To the extent permitted by law, the Covered Software is provided "as is", without warranties of any kind, including merchantability, fitness for a particular purpose and noninfringement. No author or copyright holder is liable for damages arising from its use or distribution.
 
-End of IsleCode License 1.0
+End of IsleCode License 1.1
 
 -------------------------------------------------------------------------------
 License for the underlying RSCode port and applicable third-party components

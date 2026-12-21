@@ -22,7 +22,7 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
-This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). You can use it for paid work. The [license](#license) restricts commercial distribution of the editor.
+This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). You can use it for paid work. The [license](#license) restricts commercial distribution of the editor and grants no rights to Anthropic.
 
 ## IsleCode
 
@@ -321,7 +321,9 @@ See [packaging](docs/packaging.md#islecode-desktop-packages), [contributing](CON
 
 Based on IsleCode by [vientooscuro](https://github.com/vientooscuro).
 
-The [IsleCode License 1.0](LICENSE.txt) allows professional use, internal builds and commercial work created with the editor. You may share noncommercial forks for free. Keep the credit and profile URL in all copies, the About screen, README and accompanying documentation. Selling the editor, bundling it in a commercial product or offering it as a paid service requires written permission.
+The [IsleCode License 1.1](LICENSE.txt) allows professional use, internal builds and commercial work created with the editor. You may share noncommercial forks for free. Keep the credit and profile URL in all copies, the About screen, README and accompanying documentation. Selling the editor, bundling it in a commercial product or offering it as a paid service requires written permission.
+
+Section 5 excludes Anthropic, its affiliates, successors, assigns and anyone acting on its behalf from all licensed uses, including AI training and evaluation. You may choose your own tools for independent work. You may not knowingly supply covered material to Anthropic for its own use.
 
 The underlying [RSCode](https://github.com/rokartur/rscode) port by Artur Rok and contributors remains Apache-2.0. VS Code remains MIT. See [NOTICE.txt](NOTICE.txt) and the bundled `ThirdPartyNotices.txt` for third-party terms. Earlier grants remain in force.
 

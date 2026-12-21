@@ -4,7 +4,7 @@
 	"description": "Compare two renders of the same pictures or videos, or two folders of them: side by side, swipe, onion skin, difference heat map and blink, with PSNR, SSIM, flicker and pass or fail thresholds.",
 	"version": "1.0.0",
 	"publisher": "rscode",
-	"license": "LicenseRef-IsleCode-1.0",
+	"license": "LicenseRef-IsleCode-1.1",
 	"homepage": "https://github.com/vientooscuro",
 	"engines": {
 		"vscode": "^1.148.0"

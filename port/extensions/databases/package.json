@@ -4,7 +4,7 @@
   "description": "Browse and query PostgreSQL, MySQL, MariaDB, MongoDB and SQLite.",
   "version": "1.5.0",
   "publisher": "rscode",
-  "license": "LicenseRef-IsleCode-1.0",
+  "license": "LicenseRef-IsleCode-1.1",
   "engines": {
     "vscode": "^1.151.0"
   },
