@@ -133,6 +133,34 @@ test('SweetPad enabled: Run delegates', async () => {
 	expect(executed).toContain('sweetpad.build.launch');
 });
 
+test('Run Without Debugging preserves launch tasks and uses a Run session only for trusted noDebug launches', async () => {
+	setPlatform('darwin');
+	const ctx = context();
+	await require('../extension').activate(ctx);
+	const { provider } = debugProviders[0];
+	const [dynamic] = provider.provideDebugConfigurations();
+	const config = { ...dynamic, noDebug: true, preLaunchTask: 'Prepare', postDebugTask: 'Cleanup' };
+	try {
+		expect(await provider.resolveDebugConfiguration(undefined, { noDebug: true })).toEqual({ ...dynamic, noDebug: true });
+		expect(await provider.resolveDebugConfiguration(undefined, config)).toEqual(config);
+		expect(await provider.resolveDebugConfiguration(undefined, { ...config, request: 'attach' })).toBeUndefined();
+		expect(await provider.resolveDebugConfiguration(undefined, config, { isCancellationRequested: true })).toBeUndefined();
+		const factory = state.adapterFactories.get(dynamic.type);
+		expect(factory.createDebugAdapterDescriptor({ configuration: dynamic })).toBeUndefined();
+		const adapter = factory.createDebugAdapterDescriptor({ configuration: config }).implementation;
+		const messages: any[] = [];
+		adapter.onDidSendMessage((message: any) => messages.push(message));
+		state.trusted = false;
+		adapter.handleMessage({ seq: 1, type: 'request', command: 'launch' });
+		await adapter.running;
+		expect(messages).toMatchObject([{ request_seq: 1, success: false }]);
+		expect(executed).not.toContain('sweetpad.build.launch');
+		adapter.dispose();
+	} finally {
+		for (const item of ctx.subscriptions) item?.dispose();
+	}
+});
+
 test('standalone commands have independent platform, trust and monitoring guards', () => {
 	const manifest = require('../package.json');
 	const gate = /rscode\.xcode\.active/;

@@ -177,6 +177,7 @@ fn windows_and_linux_keys_in_the_editor_are_ideas() {
         ("ctrl+alt+l", "editor.action.formatDocument"),
         ("shift+f10", "workbench.action.debug.run"),
         ("shift+f9", "workbench.action.debug.start"),
+        ("ctrl+f8", "editor.debug.action.toggleBreakpoint"),
         ("ctrl+q", "editor.action.showHover"),
         ("ctrl+r", "editor.action.startFindReplaceAction"),
         ("alt+1", "workbench.view.explorer"),
@@ -206,6 +207,11 @@ fn the_terminal_keeps_its_keys() {
         ("alt+f12", "workbench.action.terminal.toggleTerminal"),
         ("cmd+backspace", "workbench.action.terminal.sendSequence"),
     ]);
+    let mut paused = context("idea", TERMINAL);
+    paused.insert("inDebugMode".into(), json!(true));
+    paused.insert("debugState".into(), json!("stopped"));
+    let mac = resolver(Os::Macintosh, "idea", &[], Vec::new());
+    assert_eq!(["ctrl+d", "ctrl+r", "f7", "f8", "f9"].map(|key| press(&mac, &paused, key)), ["nothing"; 5]);
     // A key without Cmd reaches the workbench from the shell only through a command on the terminal's list.
     for os in [Os::Windows, Os::Linux] {
         assert_keys(os, "idea", TERMINAL, &[("alt+1", "runCommands"), ("ctrl+shift+a", "workbench.action.showCommands"), ("ctrl+w", "nothing"), ("ctrl+y", "nothing")]);
@@ -277,14 +283,146 @@ fn a_tool_window_key_closes_its_own_card() {
 }
 
 #[test]
-fn stepping_keys_debug_in_both_the_editor_and_a_diff() {
+fn run_and_debug_keys_restart_only_a_matching_session() {
+    for os in SYSTEMS {
+        let resolver = resolver(os, "idea", &[], Vec::new());
+        let keys = if os == Os::Macintosh { ["ctrl+d", "ctrl+r"] } else { ["shift+f9", "shift+f10"] };
+        let start = "workbench.action.debug.start";
+        let run = "workbench.action.debug.run";
+        let restart = "workbench.action.debug.restart";
+        for (state, no_debug, expected) in [
+            ("inactive", false, [start, run]),
+            ("initializing", false, ["nothing", "nothing"]),
+            ("running", false, [restart, run]),
+            ("stopped", false, [restart, run]),
+            ("running", true, [start, restart]),
+        ] {
+            let mut editor = context("idea", EDITOR);
+            editor.insert("debugState".into(), json!(state));
+            editor.insert("inDebugMode".into(), json!(state != "inactive"));
+            editor.insert("focusedSessionIsNoDebug".into(), json!(no_debug));
+            assert_eq!(keys.map(|key| press(&resolver, &editor, key)), expected, "{os:?} {state} noDebug={no_debug}");
+        }
+    }
+}
+
+#[gpui::test]
+fn running_from_debug_moves_the_restart_key_unless_the_user_changed_focus(cx: &mut TestAppContext) {
+    use crate::workbench::debug_service::Reveal;
+    use crate::workbench::variable_menu::tests::{respond, stopped_session};
+
     let resolver = resolver(Os::Macintosh, "idea", &[], Vec::new());
-    let mut debugging = context("idea", &[EDITOR, &["inDebugMode"]].concat());
-    debugging.insert("debugState".into(), json!("stopped"));
-    let keys = [("f7", "workbench.action.debug.stepInto"), ("f8", "workbench.action.debug.stepOver"), ("shift+f8", "workbench.action.debug.stepOut"), ("f9", "workbench.action.debug.continue"), ("cmd+f2", "workbench.action.debug.stop"), ("alt+f9", "editor.debug.action.runToCursor"), ("ctrl+d", "workbench.action.debug.restart")];
-    assert_eq!(keys.map(|(key, _)| press(&resolver, &debugging, key)), keys.map(|(_, command)| command.to_owned()));
-    let diff = context("idea", &[EDITOR, &["textCompareEditorActive", "textCompareEditorVisible", "isInDiffEditor"]].concat());
-    assert_eq!([press(&resolver, &diff, "f7"), press(&resolver, &diff, "shift+f7")], ["workbench.action.compareEditor.nextChange", "workbench.action.compareEditor.previousChange"]);
+    let shortcut = |wb: &Workbench, window: &gpui::Window, key: &str| {
+        let mut keys = crate::contextkey::KeyContext::default();
+        keys.insert("config.rscode.keymap".into(), json!("idea"));
+        wb.debug_context(window, &mut keys);
+        let Resolution::KbFound { command, args, .. } = resolver.resolve(&keys, &[], parse_keybinding(key)[0]) else { panic!("{key} is available") };
+        (command, args.into_iter().collect::<Vec<_>>())
+    };
+    for scenario in ["run", "debug", "user focus", "managed child", "compound"] {
+        let switch_focus = scenario == "user focus";
+        let run = scenario != "debug";
+        let key = if run { "ctrl+r" } else { "ctrl+d" };
+        let (wb, cx, host) = stopped_session(cx, json!({}));
+        wb.update_in(cx, |wb, window, cx| {
+            wb.debug.sessions[0].handle = 7;
+            wb.debug.sessions[0].configuration["noDebug"] = json!(!run);
+            if scenario == "managed child" {
+                let mut child = crate::debug::session::Session::new("child".into(), 9, json!({ "type": "mock", "noDebug": true }), json!({}), None, json!({ "parentSessionID": "s", "lifecycleManagedByParent": true }));
+                child.initialized = true;
+                wb.debug.sessions.push(child);
+                wb.debug.focus = wb.debug.focus_target(Some("child"), None);
+            }
+            wb.debug.adapter_types.push("mock".into());
+            wb.debug.debuggers = config::debuggers::debuggers(&[("mock", &json!({ "contributes": { "debuggers": [{ "type": "mock" }] } }))]);
+            let selected = if scenario == "compound" { "Apps" } else { "App" };
+            wb.debug.selected = Some((Some(PathBuf::from("/project")), selected.into()));
+            let mut settings = wb.settings.lock().unwrap();
+            settings.configuration.has_workspace = true;
+            settings.configuration.workspace.set_value("launch", json!({
+                "configurations": [{ "name": "App", "type": "mock", "request": "launch" }],
+                "compounds": [{ "name": "Apps", "configurations": ["App"] }]
+            }));
+            settings.configuration.layers_changed();
+            drop(settings);
+            let (command, args) = shortcut(wb, window, key);
+            drop(wb.execute_command(&command, args.clone(), window, cx));
+            assert!(matches!(wb.execute_command(&command, args, window, cx), crate::commands::Outcome::Ready(Ok(_))));
+        });
+        let mut launched = false;
+        for _ in 0..20 {
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                let result = match message.method {
+                    "$substituteVariables" => message.args[1].clone(),
+                    "$sendDAMessage" => {
+                        let request = &message.args[1];
+                        if request["command"] == "launch" {
+                            assert_eq!(request["arguments"]["noDebug"] == true, run, "{scenario}");
+                            launched = true;
+                            if switch_focus {
+                                wb.update_in(cx, |wb, window, cx| {
+                                    let other = crate::debug::session::Session::new("other".into(), 8, json!({ "type": "mock" }), json!({}), None, json!({}));
+                                    wb.debug.sessions.push(other);
+                                    wb.set_debug_focus(wb.debug.focus_target(Some("other"), None), Reveal::No, window, cx);
+                                });
+                            }
+                        }
+                        respond(&wb, cx, request, true, json!({}));
+                        Value::Null
+                    }
+                    _ => Value::Null,
+                };
+                if let Some(reply) = message.reply {
+                    let _ = reply.send(Ok(result));
+                }
+            }
+            if launched {
+                break;
+            }
+        }
+        cx.run_until_parked();
+        assert!(launched, "{scenario}");
+        wb.update_in(cx, |wb, window, _| {
+            if switch_focus {
+                assert_eq!(wb.debug.focus.session.as_deref(), Some("other"));
+            } else {
+                assert_eq!(wb.debug.focused_session().unwrap().handle, 1);
+                assert_eq!(shortcut(wb, window, key).0, "workbench.action.debug.restart", "{scenario}");
+            }
+        });
+    }
+}
+
+#[test]
+fn stepping_keys_debug_in_both_the_editor_and_a_diff() {
+    for os in SYSTEMS {
+        let mut defaults = default_keybindings_in(os, &[keymap()]);
+        defaults.extend(super::super::commit_view::keybindings());
+        let resolver = Resolver::new(effective_defaults(&defaults, &json!("idea")), Vec::new());
+        let diff = context("idea", &[EDITOR, &["textCompareEditorActive", "textCompareEditorVisible", "isInDiffEditor"]].concat());
+        assert_eq!(["f7", "shift+f7"].map(|key| press(&resolver, &diff, key)), ["workbench.action.compareEditor.nextChange", "workbench.action.compareEditor.previousChange"]);
+        let mut commit = context("idea", &["commitFocus", "commitDiffFocus"]);
+        commit.insert("config.rscode.design".into(), json!("islands"));
+        assert_eq!(press(&resolver, &commit, "f7"), "rscode.commit.nextChange");
+        for mut debugging in [context("idea", EDITOR), diff, commit] {
+            debugging.insert("inDebugMode".into(), json!(true));
+            debugging.insert("debugState".into(), json!("stopped"));
+            for (key, command) in [
+                ("f7", "workbench.action.debug.stepInto"),
+                ("f8", "workbench.action.debug.stepOver"),
+                ("shift+f8", "workbench.action.debug.stepOut"),
+                ("f9", "workbench.action.debug.continue"),
+            ] {
+                assert_eq!(press(&resolver, &debugging, key), command, "{os:?} {key}");
+                let label = resolver.lookup_primary_keybinding(command, &debugging).map(|item| user_settings_label(&item.keybinding));
+                assert_eq!(label.as_deref(), Some(key), "{os:?} {command}");
+            }
+            if os == Os::Macintosh && debugging.contains_key("editorTextFocus") {
+                assert_eq!(["alt+cmd+r", "cmd+f2", "alt+f9"].map(|key| press(&resolver, &debugging, key)), ["workbench.action.debug.continue", "workbench.action.debug.stop", "editor.debug.action.runToCursor"]);
+            }
+        }
+    }
 }
 
 /// With `vscode` selected the extension's rules answer no key, so every key resolves as without the extension.
@@ -449,7 +587,9 @@ fn labels_show_the_selected_keymap() {
         ("workbench.action.findInFiles", "shift+cmd+f", "shift+cmd+f"),
         ("workbench.action.terminal.toggleTerminal", "alt+f12", "ctrl+`"),
         ("workbench.action.debug.start", "ctrl+d", "f5"),
+        ("workbench.action.debug.run", "ctrl+r", "ctrl+f5"),
         ("workbench.action.debug.stepOver", "f8", "f10"),
+        ("workbench.action.debug.continue", "f9", "f5"),
         ("workbench.view.explorer", "cmd+1", "shift+cmd+e"),
         ("editor.action.quickFix", "alt+enter", "cmd+."),
         ("editor.action.rename", "shift+f6", "f2"),
@@ -473,12 +613,17 @@ fn labels_show_the_selected_keymap() {
     }
 }
 
-/// A window with the extension loaded, its setting in a user folder of its own.
-fn window<'a>(name: &str, cx: &'a mut TestAppContext) -> (Folder, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+fn profile(name: &str) -> Folder {
     let folder = Folder(std::env::temp_dir().join(format!("rscode-keymap-{name}-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&folder.0);
     std::fs::create_dir_all(folder.0.join("User")).unwrap();
     std::fs::write(folder.0.join("a.txt"), "one\ntwo").unwrap();
+    folder
+}
+
+/// A window with the extension loaded, its setting in a user folder of its own.
+fn window<'a>(name: &str, cx: &'a mut TestAppContext) -> (Folder, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let folder = profile(name);
     let (workbench, cx) = open(None, &stores(), cx);
     load(&folder, &workbench, cx);
     (folder, workbench, cx)
@@ -498,6 +643,47 @@ struct Folder(PathBuf);
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[gpui::test]
+fn debug_text_fields_keep_control_d_and_control_r(cx: &mut TestAppContext) {
+    use crate::workbench::input_box_view::InputId;
+    use crate::workbench::variable_menu::tests::stopped_session;
+
+    let resolver = resolver(Os::Macintosh, "idea", &[], Vec::new());
+    let (wb, cx, _host) = stopped_session(cx, json!({}));
+    wb.update_in(cx, |wb, window, cx| {
+        wb.debug.debuggers = config::debuggers::debuggers(&[("mock", &json!({ "contributes": { "debuggers": [{ "type": "mock" }] } }))]);
+        for id in [InputId::VariableFilter, InputId::DebugConsoleFilter, InputId::ReplFind, InputId::DebugView, InputId::BreakpointWidget, InputId::BreakpointFilter] {
+            window.focus(wb.input_focus(id), cx);
+            let context = wb.keybinding_context(window);
+            for key in ["ctrl+d", "ctrl+r"] {
+                assert!(matches!(resolver.resolve(&context, &[], parse_keybinding(key)[0]), Resolution::NoMatchingKb), "{key} in {id:?}");
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn function_keys_send_step_in_next_and_continue_to_the_stopped_thread(cx: &mut TestAppContext) {
+    use crate::workbench::variable_menu::tests::{respond, sent_request, stopped_session};
+
+    let folder = profile("debug-steps");
+    let (wb, cx, host) = stopped_session(cx, json!({}));
+    load(&folder, &wb, cx);
+    wb.update_in(cx, |wb, window, cx| {
+        wb.open_file(folder.0.join("a.txt"), true, window, cx);
+        wb.debug.sessions[0].set_threads(&[json!({ "id": 1, "name": "main" })]);
+    });
+    for (key, command) in [("f7", "stepIn"), ("f8", "next"), ("f9", "continue")] {
+        wb.update(cx, |wb, _| wb.debug.sessions[0].stop_threads(&json!({ "reason": "breakpoint", "threadId": 1 })));
+        cx.run_until_parked();
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let request = sent_request(&host, command);
+        assert_eq!(request["arguments"]["threadId"], 1);
+        respond(&wb, cx, &request, true, json!({}));
     }
 }
 

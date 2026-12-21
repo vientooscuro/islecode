@@ -6,7 +6,7 @@
 //     with platform/, plugins/git4idea, plugins/github and plugins/terminal, at the commit of cgmanifest.json
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { mapping, native, pending, unmapped, type Rule } from './mapping.ts';
+import { extraBindings, mapping, native, pending, unmapped, type Rule } from './mapping.ts';
 import { type Platform, readShortcuts, type Shortcuts } from './source.ts';
 
 const root = join(import.meta.dir, '../../../..');
@@ -99,11 +99,12 @@ function place(shortcuts: Shortcuts, platform: Platform): Placed[] {
 			const when = condition(platform, action, rule, key);
 			if (when === undefined || (rule.firstKey && position > 0)) return;
 			const keepDefault = rules.some(rule => rule.keepDefault);
-			placed.push({ action, platform, slot: `${action}/${index}/${position}`, key, command: rule.command, args: rule.args, when, keepDefault, upstream: rule.when === undefined });
+			const slot = `${action}/${index}/${key === rule.primaryKey ? -1 : position}`;
+			placed.push({ action, platform, slot, key, command: rule.command, args: rule.args, when, keepDefault, upstream: rule.when === undefined });
 			// The terminal hands the shell every key without Cmd whose command is not on its list; runCommands is.
 			if (IN_TERMINAL.has(action) && !key.includes('cmd+') && !/^(\w+) \1$/.test(key) && !SKIPS_SHELL.has(rule.command)) {
 				const step = rule.args === undefined ? rule.command : { command: rule.command, args: rule.args };
-				placed.push({ action, platform, slot: `${action}/${index}/${position}/terminal`, key, command: 'runCommands', args: { commands: [step] }, when: and('terminalFocus', when), keepDefault });
+				placed.push({ action, platform, slot: `${slot}/terminal`, key, command: 'runCommands', args: { commands: [step] }, when: and('terminalFocus', when), keepDefault });
 			}
 		}));
 	}
@@ -171,11 +172,12 @@ export function keybindings(shortcuts: Shortcuts): Keybinding[] {
 	}
 	// Within an action the rules keep the order of mapping.ts.
 	const index = (slot: string) => Number(slot.split('/')[1]) || 0;
-	// IDEA shows an action's first key, VS Code a command's last one.
+	// VS Code shows the last key. Put the preferred key (by default IDEA's first) there.
 	const position = (slot: string) => Number(slot.split('/')[2]) || 0;
 	return result.map((entry, written) => ({ ...entry, written }))
 		.sort((a, b) => order.get(a.slot)! - order.get(b.slot)! || (a.slot.startsWith('remove/') ? 0 : index(a.slot) - index(b.slot) || position(b.slot) - position(a.slot)) || a.written - b.written)
-		.map(entry => entry.rule);
+		.map(entry => entry.rule)
+		.concat(extraBindings.map(rule => ({ ...rule, when: IDEA })));
 }
 
 const matches = (pattern: string, action: string) => new RegExp(`^${pattern.split('*').map(part => part.replace(/[.$+-]/g, '\\$&')).join('.*')}$`).test(action);

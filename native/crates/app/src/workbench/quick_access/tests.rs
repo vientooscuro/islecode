@@ -475,6 +475,16 @@ fn the_xcode_dynamic_configuration_is_selected_without_a_launch_json(cx: &mut Te
     register("rscode-xcode", 3, cx);
     replies(cx);
     assert_eq!(asked.take(), Vec::<serde_json::Value>::new());
+
+    workbench.update_in(cx, |wb, window, cx| {
+        for _ in 0..2 {
+            drop(wb.execute_command("workbench.action.debug.run", Vec::new(), window, cx));
+        }
+        assert!(wb.debug.initializing);
+    });
+    replies(cx);
+    assert_eq!(asked.take(), vec![json!(2)], "a repeated Run while the provider is pending asks only once");
+    assert!(!workbench.read_with(cx, |wb, _| wb.debug.initializing));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

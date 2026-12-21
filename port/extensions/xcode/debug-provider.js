@@ -1,7 +1,7 @@
 'use strict';
 const vscode = require('vscode');
 const processSessions = require('./lib/metric-sessions');
-const { chooseDebugRoute, prepareSimulatorSession, deviceSessionConfig, sweetpadBuildArgs } = require('./lib/debug');
+const { chooseDebugRoute, dynamicConfigurations, prepareSimulatorSession, deviceSessionConfig, sweetpadBuildArgs } = require('./lib/debug');
 const { aliasSourceMap } = require('./lib/paths');
 const devices = require('./lib/devices');
 const diagnostics = require('./lib/diagnostics');
@@ -214,6 +214,11 @@ async function resolveDevice(env, folder, chosen, signal) {
 async function resolve(env, folder, config, token) {
 	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
+	}
+	// The debugger picker can supply just { noDebug: true }. Keep launch tasks on the Run session.
+	if (config.noDebug === true) {
+		if (config.request !== undefined && config.request !== 'launch') return;
+		return { ...dynamicConfigurations()[0], ...config };
 	}
 	const cancelled = new AbortController();
 	const listener = token?.onCancellationRequested(() => cancelled.abort());

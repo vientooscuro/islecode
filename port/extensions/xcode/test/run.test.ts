@@ -69,6 +69,124 @@ test('Run still delegates directly when the scheme has no active launch diagnost
 	expect(calls).toHaveLength(0);
 });
 
+test('Run Without Debugging uses the simulator and environment from launch.json without pausing or changing the selected Mac', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'macOS' };
+	const config = { scheme: 'Probe', destination: { type: 'iOSSimulator', id: udid }, launchEnvironment: { MODE: 'test' } };
+	await require('../run').runConfiguration(env, undefined, config);
+	expect(launched()!.args).toEqual(['simctl', 'launch', '--console', udid, 'dev.example.Probe']);
+	expect(launched()!.options.env.SIMCTL_CHILD_MODE).toBe('test');
+	expect(require('../ui').selectedMac(env)).toBeTruthy();
+	expect(state.executed).toEqual([]);
+	expect(env.running.size).toBe(0);
+});
+
+test('Run Without Debugging never replaces a missing scheme or destination with the active one', async () => {
+	const { runConfiguration } = require('../run');
+	await expect(runConfiguration(env, undefined, { destination: { type: 'iOSDevice', id: 'other' } })).rejects.toThrow(/SweetPad/);
+	await expect(runConfiguration(env, undefined, { scheme: 'Gone' })).rejects.toThrow(/unavailable/);
+	await expect(runConfiguration(env, undefined, { destination: { type: 'iOSDevice' } })).rejects.toThrow(/valid run destination/);
+	expect(built()).toBeUndefined();
+	expect(state.executed).toEqual([]);
+});
+
+test('Run Without Debugging cancels a pending device launch during SweetPad activation', async () => {
+	state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'A' };
+	const pending = Promise.withResolvers<void>();
+	const active = Promise.withResolvers<void>();
+	state.sweetpad = { isActive: false, activate() { pending.resolve(); return active.promise; } };
+	const controller = new AbortController();
+	const running = require('../run').runConfiguration(env, undefined, {}, { signal: controller.signal });
+	await pending.promise;
+	controller.abort();
+	active.resolve();
+	await running;
+	expect(state.executed).toEqual([]);
+});
+
+test('Run Without Debugging stops only its own SweetPad launch, even if Stop precedes registration', async () => {
+	const original = vscode.commands.executeCommand;
+	const onDidStartTask = vscode.tasks.onDidStartTask;
+	const destination = { type: 'iOSDevice', id: 'A' };
+	try {
+		for (const scenario of ['before', 'after', 'device changed']) {
+			state.config['sweetpad.build.destination'] = destination;
+			const controller = new AbortController();
+			const dispatched = Promise.withResolvers<void>();
+			const done = Promise.withResolvers<void>();
+			let registered: any;
+			vscode.tasks.onDidStartTask = fn => {
+				registered = fn;
+				return { dispose() { registered = undefined; } };
+			};
+			vscode.commands.executeCommand = async (id: string, args: any) => {
+				expect([id, args]).toEqual(['sweetpad.build.launch', { scheme: 'Probe' }]);
+				dispatched.resolve();
+				await done.promise;
+			};
+			let started = false;
+			const run = require('../run').runConfiguration(env, undefined, { destination }, { signal: controller.signal, onLaunch() { started = true; } });
+			await dispatched.promise;
+			await expect(require('../run').runConfiguration(env, undefined, { destination })).rejects.toThrow(/launch is in progress/);
+			const stopped: string[] = [];
+			const register = (scheme: string) => registered({ execution: {
+				task: { source: 'sweetpad', name: 'Launch', definition: { lockId: 'sweetpad.build', metadata: { scheme } } },
+				terminate() { stopped.push(scheme); },
+			} });
+			if (scenario === 'before') controller.abort();
+			if (scenario === 'device changed') state.config['sweetpad.build.destination'] = { type: 'iOSDevice', id: 'B' };
+			register('Other');
+			register('Probe');
+			if (scenario === 'after') controller.abort();
+			done.resolve();
+			if (scenario === 'device changed') await expect(run).rejects.toThrow(/SweetPad/);
+			else await run;
+			expect(started).toBe(scenario === 'after');
+			expect(stopped).toEqual(['Probe']);
+			expect(registered).toBeUndefined();
+		}
+	} finally {
+		vscode.commands.executeCommand = original;
+		vscode.tasks.onDidStartTask = onDidStartTask;
+	}
+});
+
+test('Run Without Debugging acknowledges launch before exit and releases the simulator before disconnect completes', async () => {
+	const { RunAdapter } = require('../run-adapter');
+	for (const action of ['disconnect', 'restart', 'exit']) {
+		const adapter = new RunAdapter(env, { configuration: { type: 'rscode-xcode', request: 'launch', noDebug: true } });
+		const messages: any[] = [];
+		adapter.onDidSendMessage((message: any) => messages.push(message));
+		const launched = Promise.withResolvers<AbortSignal>();
+		const exited = Promise.withResolvers<any>();
+		stream = async (args, options) => {
+			if (args[1] !== 'launch') return capture();
+			launched.resolve(options.signal);
+			return exited.promise;
+		};
+		const send = (seq: number, command: string) => adapter.handleMessage({ seq, type: 'request', command });
+		send(1, 'initialize');
+		send(2, 'launch');
+		const signal = await launched.promise;
+		expect(messages).toMatchObject([{ request_seq: 1, success: true, body: { supportsRestartRequest: true } }, { event: 'initialized' }, { request_seq: 2, success: true }]);
+		if (action === 'restart') {
+			adapter.handleMessage({ seq: 9, type: 'request', command: 'restart', arguments: { arguments: { type: 'other', request: 'launch', noDebug: true } } });
+			expect(messages.pop()).toMatchObject({ request_seq: 9, success: false });
+			expect(signal.aborted).toBe(false);
+		}
+		expect(env.runSimulators.has(udid)).toBe(true);
+		const result = action !== 'exit' && send(3, action);
+		expect(signal.aborted).toBe(action !== 'exit');
+		expect(messages).toHaveLength(3);
+		stream = async () => capture();
+		exited.resolve(action === 'exit' ? capture() : { aborted: true });
+		await (result || adapter.running);
+		expect(env.runSimulators.size).toBe(0);
+		if (action !== 'exit') expect(messages[3]).toMatchObject({ request_seq: 3, success: true });
+		expect(messages.filter(m => m.event === 'terminated')).toHaveLength(action === 'disconnect' ? 0 : 1);
+		adapter.dispose();
+	}
+});
+
 test('Run builds with sanitizers, installs and streams unpaused launch output without logging arguments', async () => {
 	diagnose({ addressSanitizer: true, undefinedBehaviorSanitizer: true, mallocScribble: true, launchArguments: ['-Flag', 'two words'], environment: { MY_VAR: 'some value' } });
 	stream = async (args, options) => {
@@ -349,8 +467,9 @@ test('cancelling a device choice keeps Catalyst and a confirmed simulator goes t
 	}
 });
 
-test('Run on Mac passes arguments directly to the executable, keeps private options out of logs and owns Stop', async () => {
-	state.config['sweetpad.build.destination'] = { id: 'local', type: 'macOS' };
+for (const override of [false, true]) test(`Run on Mac passes arguments directly to the executable, keeps private options out of logs and owns Stop (${override ? 'launch.json' : 'selected'})`, async () => {
+	const destination = { id: 'local', type: 'macOS' };
+	if (!override) state.config['sweetpad.build.destination'] = destination;
 	diagnose({ launchArguments: ['--region', 'Private Region'], environment: { REGION: 'Private Region' } });
 	product = JSON.stringify([{ buildSettings: {
 		PRODUCT_TYPE: 'com.apple.product-type.application', PLATFORM_NAME: 'macosx', CONFIGURATION: 'Debug',
@@ -370,7 +489,8 @@ test('Run on Mac passes arguments directly to the executable, keeps private opti
 		expect(options.signal.aborted).toBeTrue();
 		return { code: null, aborted: true };
 	};
-	await commands.run(env);
+	if (override) await require('../run').runConfiguration(env, undefined, { destination });
+	else await commands.run(env);
 	expect(state.messages).toEqual([]);
 	expect(ran).toEqual(['/usr/bin/xcodebuild', '/tmp/Build Products/Trip Probe.app/Contents/MacOS/Trip Probe']);
 	expect(state.executed).toEqual([]);

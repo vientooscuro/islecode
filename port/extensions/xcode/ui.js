@@ -592,13 +592,16 @@ async function loadLaunchConfiguration(env, scheme, current) {
  * settings (sweetpad.build.*, then the launch configuration's own fields) first, else what the user chose before;
  * with `ask` the missing ones are asked once and remembered in workspaceState. Undefined when the user cancels.
  */
-async function resolveSelection(env, { ask, overrides, signal, allowGeneric = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
+async function resolveSelection(env, { ask, overrides, signal, allowGeneric = false, requireExactScheme = false, pickDestination: chooseDestination = pickDestination, acceptChoice = () => true }) {
 	const current = stillCurrent(env, signal);
 	if (!current()) return;
 	if (env.checkingDestination) await env.checkingDestination.done;
 	if (!current()) return;
 	const info = await listContainer(env, signal);
 	if (!current()) return;
+	if (requireExactScheme && overrides?.scheme !== undefined && !info.schemes.includes(overrides.scheme)) {
+		throw new Error('The scheme from launch.json is unavailable.');
+	}
 	const share = !overrides?.scheme && !overrides?.destination && !overrides?.configuration;
 	const initial = currentSelection(env, info, overrides);
 	let localLaunch;

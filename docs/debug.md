@@ -43,13 +43,26 @@ A flow that waits on the adapter (a start, a restart, a lazy variable) is an asy
 
 ## Visual debugging in Islands
 
-Every language with a Debug Adapter Protocol (DAP) extension can use the same layout. Select the Islands design, open a trusted project, set a breakpoint with F9 and start debugging with F5. If several extensions handle the same language, pick the debugger you want. On the first pause with a stack frame, the panel pairs Variables and Watch with the selected session's console. Use the Variables button to hide the tree, or close the panel to return the views to the sidebar. A custom view placement, `debug.openDebug` set to `neverOpen`, and Run Without Debugging keep their respective behavior.
+Every language with a Debug Adapter Protocol (DAP) extension can use the same layout. Select the Islands design, open a trusted project, set a breakpoint and start debugging. If several extensions handle the same language, pick the debugger you want. On the first pause with a stack frame, the panel pairs Variables and Watch with the selected session's console. Use the Variables button to hide the tree, or close the panel to return the views to the sidebar. A custom view placement, `debug.openDebug` set to `neverOpen`, and Run Without Debugging keep their respective behavior.
+
+The default IntelliJ IDEA keymap uses the following shortcuts.
+
+| Action | macOS | Windows and Linux |
+|---|---|---|
+| Start Debugging | Ctrl+D | Shift+F9 |
+| Run Without Debugging | Ctrl+R | Shift+F10 |
+| Step Into | F7 | F7 |
+| Step Over | F8 | F8 |
+| Continue | F9 or Option+Cmd+R | F9 |
+| Toggle Breakpoint | Cmd+F8 | Ctrl+F8 |
+
+On a pause, F7 steps into a call even in a diff. Continue resumes execution until the next stop or the end of the program. Repeating Run or Debug restarts the focused session in the same mode. Switching modes starts a new session using the selected configuration. User shortcuts take precedence. With `"rscode.keymap": "vscode"`, F5 starts or continues debugging and F9 toggles a breakpoint.
 
 Use the call stack to change threads and frames. The variable tree can filter by name, type or value, sort rows and toggle types. Evaluation, expandable values and data breakpoints depend on the adapter. LLDB commands are available for LLDB sessions only. A third-party extension needs no IsleCode API to participate.
 
 ### Optional debugger extensions
 
-Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the six packages from the generated `dist` directory next to `port/debug-plugins/package.py` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. F5 honors the selected launch configuration first.
+Run `python3 port/debug-plugins/package.py` from the repository root. Install any of the six packages from the generated `dist` directory next to `port/debug-plugins/package.py` with "Extensions: Install from VSIX...". Each package includes its own copy of the shared provider. Install the compiler and adapter separately on the machine that runs IsleCode. The editor title action starts the active source directly. Start Debugging honors the selected launch configuration first.
 
 | Language and launch type | Default target | Local tools and overrides |
 |---|---|---|
@@ -88,7 +101,7 @@ A `.vscode/launch.json` example for an existing build task:
 }
 ```
 
-An explicit `program` skips the provider's automatic build. Relative program paths use the project root. Build options can reference `${workspaceFolder}`, `${file}` and `${fileDirname}`. Stop and press F5 to rebuild after edits. Restart can reuse a previously resolved executable.
+An explicit `program` skips the provider's automatic build. Relative program paths use the project root. Build options can reference `${workspaceFolder}`, `${file}` and `${fileDirname}`. Stop and start a new session to rebuild after edits. Restart can reuse a previously resolved executable.
 
 Run `node --test port/debug-plugins/*.test.js` to check the packages, provider registrations and target selection.
 
@@ -132,7 +145,9 @@ Select the issue counts in the title bar or open Issues to see the latest build 
 
 ## Debug an Apple app
 
-In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Run starts the built executable, F5 starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
+In a trusted local Xcode project, select a scheme and a destination. My Mac builds the native macOS app. Mac Catalyst uses `platform=macOS,variant=Mac Catalyst` and its own executable, even when Xcode lists the same machine for both. A compatible iOS target exposes Mac Catalyst and Mac Interface in General under Deployment. Save the settings and refresh destinations after changing them. Ctrl+R runs the built executable. Ctrl+D starts it in LLDB. Both use the arguments and enabled environment variables from the selected scheme. For debugging a test, select one test target and choose its test plan if the scheme has several.
+
+For an Xcode launch configuration, Run Without Debugging keeps the launch tasks and runs the Mac executable or an unpaused simulator app in the Xcode console. Stop an existing session on the same simulator or select another simulator before changing modes. A device launch uses SweetPad and requires its selected scheme, configuration and device to match any explicit overrides in `launch.json`.
 
 The destination in the status bar opens Choose Destination. A saved Mac choice applies to its scheme only. Selecting a simulator or a phone in SweetPad clears the previous Mac override. An explicit destination in a launch configuration still takes precedence for that launch. When the selected scheme or device changes, Testing discards obsolete discovery results. Use Refresh to prepare missing test products for the new destination.
 

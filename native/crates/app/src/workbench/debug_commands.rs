@@ -25,6 +25,10 @@ impl Workbench {
         self.register_debug_memory_commands();
         let start = |no_debug: bool| {
             move |workbench: &mut Workbench, _: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| {
+                // While another session has focus, debugState still describes it during a new launch.
+                if workbench.debug.initializing {
+                    return Outcome::done();
+                }
                 if let Some((folder, name, debug_type)) = workbench.selected_dynamic() {
                     workbench.start_dynamic(folder, name, debug_type, json!({ "noDebug": no_debug, "startedByUser": true }), window, cx);
                     return Outcome::done();
@@ -80,15 +84,25 @@ impl Workbench {
             });
         }
         self.commands.register("workbench.action.debug.restart", move |workbench, args, window, cx| {
-            let Some(mut session_id) = workbench.context_session(&args) else { return start(false)(workbench, args, window, cx) };
+            let mode = args.first().and_then(|arg| arg["noDebug"].as_bool());
+            let Some(mut session_id) = workbench.context_session(&args) else { return start(mode.unwrap_or(false))(workbench, args, window, cx) };
             // The restart goes to the root parent unless the toolbar shows sub-sessions.
             let show_sub_sessions = workbench.setting("debug.showSubSessionsInToolBar") == true;
-            while !show_sub_sessions
+            while (!show_sub_sessions || mode.is_some())
                 && let Some(session) = workbench.debug.session(&session_id)
                 && session.options["lifecycleManagedByParent"] == true
                 && let Some(parent) = session.parent.clone()
             {
                 session_id = parent;
+            }
+            // A managed child's mode can differ from that of the session that would actually restart.
+            if let Some(no_debug) = mode {
+                if workbench.debug.initializing {
+                    return Outcome::done();
+                }
+                if workbench.debug.session(&session_id).is_none_or(|session| session.no_debug() != no_debug) {
+                    return start(no_debug)(workbench, args, window, cx);
+                }
             }
             workbench.remove_repl_expressions(&session_id);
             Outcome::Pending(workbench.restart_session(session_id, None, window, cx))
@@ -552,9 +566,12 @@ impl Workbench {
         }
         context.insert(format!("viewContainer.{VIEWLET_ID}.enabled"), json!(true));
         context.insert(format!("{REPL_VIEW_ID}.active"), json!(true));
-        context.insert("inDebugRepl".into(), json!(self.debug_console.focus.is_focused(window) || self.debug_console.input_focus.is_focused(window) || self.debug_console.find.focus.is_focused(window)));
+        let in_editor = self.editor_focus.is_focused(window);
+        let repl_input = !in_editor && self.debug_console.input_focus.is_focused(window);
+        let repl_find = !in_editor && self.debug_console.find.focus.is_focused(window);
+        context.insert("inDebugRepl".into(), json!(repl_input || repl_find || !in_editor && self.debug_console.focus.is_focused(window)));
         // repl.ts: the input is a code editor and a history navigation widget.
-        if self.debug_console.input_focus.is_focused(window) {
+        if repl_input {
             for key in ["textInputFocus", "inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {
                 context.insert(key.into(), json!(true));
             }
@@ -566,6 +583,15 @@ impl Workbench {
             context.remove("supportedCodeAction");
             self.lldb_input_context(context);
             self.repl_suggest_context(context);
+        } else if !in_editor && (repl_find
+            || self.debug_console.filter_focus.is_focused(window)
+            || self.debug_view.variables.filter_focus.is_focused(window)
+            || self.debug_view.input_focus.is_focused(window)
+            || self.debug_view.widget_focus.is_focused(window)
+            || self.debug_view.navigator.filter.focus.is_focused(window)
+            || self.debug_view.navigator.form.as_ref().is_some_and(|form| form.fields.iter().any(|field| field.focus.is_focused(window))))
+        {
+            context.insert("inputFocus".into(), json!(true));
         }
         context.insert("breakpointWidgetVisible".into(), json!(self.breakpoint_widget.is_some()));
         context.insert("inBreakpointWidget".into(), json!(self.breakpoint_widget.is_some() && self.debug_view.widget_focus.is_focused(window)));

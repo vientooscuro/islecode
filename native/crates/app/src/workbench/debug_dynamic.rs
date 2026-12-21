@@ -183,14 +183,25 @@ impl Workbench {
     /// `selectedConfiguration.getConfig()` of a dynamic selection: the type's provider's configuration of that name
     /// for the folder, started with `options`.
     pub(super) fn start_dynamic(&mut self, folder: Option<PathBuf>, name: String, debug_type: String, options: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.debug.initializing {
+            return;
+        }
+        // Include the provider round trip in the launch, so a repeated shortcut cannot start a second process.
+        self.debug.initializing = true;
+        cx.notify();
         let launches: Vec<Launch> = folder.clone().map(Launch::Folder).into_iter().collect();
         cx.spawn_in(window, async move |this, cx| {
-            let configurations = match provide_dynamic_configurations(&this, cx, &debug_type, launches).await {
-                Ok(configurations) => configurations,
-                Err(message) => return drop(on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message))),
-            };
-            let config = configurations.into_iter().map(|(_, config)| config).find(|config| config["name"].as_str() == Some(&name));
-            let _ = on_workbench(&this, cx, |workbench, window, cx| drop(workbench.start_debugging(folder, config.unwrap_or(Value::Null), options, DebugTasks::PreLaunch, window, cx)));
+            let result = provide_dynamic_configurations(&this, cx, &debug_type, launches).await;
+            let _ = on_workbench(&this, cx, |workbench, window, cx| {
+                workbench.debug.initializing = false;
+                cx.notify();
+                let configurations = match result {
+                    Ok(configurations) => configurations,
+                    Err(message) => return workbench.notify_error(message),
+                };
+                let config = configurations.into_iter().map(|(_, config)| config).find(|config| config["name"].as_str() == Some(&name));
+                drop(workbench.start_debugging(folder, config.unwrap_or(Value::Null), options, DebugTasks::PreLaunch, window, cx));
+            });
         })
         .detach();
     }
