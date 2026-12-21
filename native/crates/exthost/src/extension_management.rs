@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use config::registry::Registry;
 
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
-use crate::stores::{GalleryExtension, STORE_KEY, extension_key, is_folder_name};
+use crate::stores::{GalleryExtension, STORE_KEY, VerifiedVsix, extension_key, is_folder_name};
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
@@ -30,7 +30,13 @@ static PROFILE_CHANGES: Mutex<()> = Mutex::new(());
 enum InstallSource<'a> {
     Local,
     Gallery(&'a GalleryExtension),
-    LanguageServer(&'a GalleryExtension),
+    LanguageServer(&'a GalleryExtension, &'a Weak<()>),
+}
+
+fn check_install_permit(permit: &Weak<()>) -> anyhow::Result<()> {
+    // Only the workbench owns the permission. Holding a strong reference here would prevent revocation.
+    anyhow::ensure!(permit.strong_count() != 0, "Language server installation was canceled.");
+    Ok(())
 }
 
 pub struct UserExtensions {
@@ -108,8 +114,9 @@ impl UserExtensions {
     }
 
     /// Install only the verified VSIX. The workbench checked the required dependencies and does not request pack members.
-    pub fn install_language_server(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
-        let (archive, manifest) = read_vsix(vsix)?;
+    pub fn install_language_server(&self, vsix: VerifiedVsix, gallery: &GalleryExtension, permit: &Weak<()>) -> anyhow::Result<ScannedExtension> {
+        check_install_permit(permit)?;
+        let (archive, manifest) = parse_vsix(vsix.0)?;
         if is_language_pack(&manifest) {
             bail!("Cannot install a language pack as a language server.");
         }
@@ -119,14 +126,15 @@ impl UserExtensions {
         if required != checked {
             bail!("Extension dependencies for '{}' differ from the Marketplace.", gallery.id);
         }
-        self.install(&manifest, InstallSource::LanguageServer(gallery), |temp| archive.extract("extension", temp))
+        self.install(&manifest, InstallSource::LanguageServer(gallery, permit), |temp| archive.extract("extension", temp))
     }
 
     /// `fill` writes the extension's files into the temporary folder that becomes its location.
     fn install(&self, manifest: &Value, source: InstallSource<'_>, fill: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<ScannedExtension> {
-        let gallery = match source {
-            InstallSource::Local => None,
-            InstallSource::Gallery(gallery) | InstallSource::LanguageServer(gallery) => Some(gallery),
+        let (gallery, permit) = match source {
+            InstallSource::Local => (None, None),
+            InstallSource::Gallery(gallery) => (Some(gallery), None),
+            InstallSource::LanguageServer(gallery, permit) => (Some(gallery), Some(permit)),
         };
         let id = gallery_extension_id(manifest);
         let version = manifest["version"].as_str().unwrap_or_default();
@@ -145,13 +153,13 @@ impl UserExtensions {
         if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
-        let language_server = matches!(source, InstallSource::LanguageServer(_));
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it
         // replaces is the default profile's application scoped entry before the profile's own.
         let default_file = self.default_profile_file();
         let read_profiles = || -> anyhow::Result<_> {
             let mut location = self.folder.join(&key);
-            if language_server {
+            if let Some(permit) = permit {
+                check_install_permit(permit)?;
                 let removed = self.removed()?;
                 if location.is_symlink() || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
                     bail!("Extension folder '{key}' is unavailable.");
@@ -173,7 +181,7 @@ impl UserExtensions {
             }
             let defaults = self.read_profile(&default_file)?;
             let profile = self.profile()?;
-            if language_server {
+            if permit.is_some() {
                 let shared = defaults.iter().filter(|entry| is_application_scoped(entry) || entry["metadata"]["isBuiltin"] == true);
                 if profile.iter().chain(shared).any(|entry| entry_id(entry).eq_ignore_ascii_case(&id)) {
                     bail!("Extension '{id}' is already installed.");
@@ -224,15 +232,17 @@ impl UserExtensions {
                 metadata.insert("isPreReleaseVersion".into(), json!(gallery.is_pre_release_version));
                 metadata.insert("hasPreReleaseVersion".into(), json!(has_pre_release || gallery.is_pre_release_version));
                 metadata.insert("preRelease".into(), json!(gallery.is_pre_release_version || pre_release));
-                if language_server {
+                if let Some(permit) = permit {
                     return self.extract(fill, Some(manifest), |temp| {
                         // An install in another window may have changed either profile during extraction.
                         let _guard = PROFILE_CHANGES.lock().unwrap();
                         let (_, mut profile, location) = read_profiles()?;
                         let metadata = Value::Object(metadata);
+                        check_install_permit(permit)?;
                         std::fs::rename(temp, &location)?;
                         let installed = self.scan_valid(&location, &metadata).and_then(|installed| {
                             profile.push(profile_entry(&id, version, &location, metadata));
+                            check_install_permit(permit)?;
                             self.write_profile(&self.extensions_file, &profile)?;
                             Ok(installed)
                         });
@@ -544,7 +554,7 @@ impl UserExtensions {
 pub enum Job {
     InstallVsix(PathBuf),
     InstallGallery(PathBuf, Box<GalleryExtension>),
-    InstallLanguageServer(PathBuf, Box<GalleryExtension>),
+    InstallLanguageServer(VerifiedVsix, Box<GalleryExtension>, Weak<()>),
     InstallFolder(PathBuf),
     Uninstall(String),
     /// An enablement change: the extensions to start and the ids to stop, nothing on disk.
@@ -560,7 +570,7 @@ pub struct WindowExtensions {
 }
 
 impl WindowExtensions {
-    fn install_language_server(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
+    fn install_language_server(&self, vsix: VerifiedVsix, gallery: &GalleryExtension, permit: &Weak<()>) -> anyhow::Result<ScannedExtension> {
         if self.running.iter().chain(&self.builtins).any(|extension| extension.id.eq_ignore_ascii_case(&gallery.id)) {
             bail!("Extension '{}' is already present.", gallery.id);
         }
@@ -569,12 +579,13 @@ impl WindowExtensions {
                 bail!("Dependency '{dependency}' of '{}' is not running.", gallery.id);
             }
         }
-        self.user.install_language_server(vsix, gallery)
+        self.user.install_language_server(vsix, gallery, permit)
     }
 
     /// Runs `job` on disk, then `_deltaExtensions`: the configuration extension point, then the host.
     /// Answers the running extensions afterwards; an extension that already activated stays until a restart.
     pub fn run(&mut self, session: &mut Session, job: Job) -> anyhow::Result<Vec<ScannedExtension>> {
+        let mut install_permit = None;
         let (mut to_add, to_remove) = match job {
             Job::InstallVsix(vsix) => {
                 let installed = self.user.install_vsix(&vsix)?;
@@ -586,7 +597,11 @@ impl WindowExtensions {
                 let id = installed.id.clone();
                 (vec![installed], vec![id])
             }
-            Job::InstallLanguageServer(vsix, gallery) => (vec![self.install_language_server(&vsix, &gallery)?], Vec::new()),
+            Job::InstallLanguageServer(vsix, gallery, permit) => {
+                let installed = self.install_language_server(vsix, &gallery, &permit)?;
+                install_permit = Some(permit);
+                (vec![installed], Vec::new())
+            }
             Job::InstallFolder(folder) => {
                 let installed = self.user.install_folder(&folder)?;
                 let id = installed.id.clone();
@@ -601,26 +616,41 @@ impl WindowExtensions {
         };
         self.proposed_api.update_enabled_api_proposals(&mut to_add);
         let (to_add, to_remove) = session.applicable_delta(&to_add, &to_remove);
+        if let Some(permit) = &install_permit {
+            check_install_permit(permit)?;
+        }
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
+        let previous_len = self.running.len();
         self.running.extend(to_add.iter().map(|extension| (*extension).clone()));
-        let mut schema_event = None;
-        if let Some(configuration) = &session.configuration {
-            let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
-            let mut settings = configuration.settings.lock().unwrap();
-            let schemas_before = schema_contents(&settings);
-            let change = settings.set_registry(Registry::with_extensions(&described));
-            let args = changed_args(&settings, configuration.send_scopes, &change);
-            schema_event = schema_changes(&schemas_before, &schema_contents(&settings));
-            drop(settings);
-            if !change.is_empty() {
-                session.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
-            }
+        let schema_event = self.update_configuration(session);
+        if let Some(permit) = &install_permit
+            && let Err(error) = check_install_permit(permit)
+        {
+            // Automatic installs only append. Undo the registry change if the host cannot receive the delta.
+            self.running.truncate(previous_len);
+            drop(self.update_configuration(session));
+            return Err(error);
         }
         session.delta_extensions(&to_add, &to_remove)?;
         if let Some(event) = schema_event {
             session.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
         }
         Ok(self.running.clone())
+    }
+
+    fn update_configuration(&self, session: &mut Session) -> Option<Value> {
+        let configuration = session.configuration.as_ref()?;
+        let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
+        let mut settings = configuration.settings.lock().unwrap();
+        let schemas_before = schema_contents(&settings);
+        let change = settings.set_registry(Registry::with_extensions(&described));
+        let args = changed_args(&settings, configuration.send_scopes, &change);
+        let schema_event = schema_changes(&schemas_before, &schema_contents(&settings));
+        drop(settings);
+        if !change.is_empty() {
+            session.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
+        }
+        schema_event
     }
 }
 
@@ -641,7 +671,11 @@ pub fn vsix_manifest(vsix: &Path) -> anyhow::Result<Value> {
 }
 
 fn read_vsix(vsix: &Path) -> anyhow::Result<(Archive, Value)> {
-    let archive = Archive::open(std::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)?;
+    parse_vsix(std::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)
+}
+
+fn parse_vsix(bytes: Vec<u8>) -> anyhow::Result<(Archive, Value)> {
+    let archive = Archive::open(bytes)?;
     let manifest_entry = archive.entry("extension/package.json").context("extension/package.json not found in zip")?;
     let manifest = serde_json::from_slice(&archive.read(manifest_entry)?).map_err(|_| anyhow::anyhow!("VSIX invalid: package.json is not a JSON file."))?;
     Ok((archive, manifest))
