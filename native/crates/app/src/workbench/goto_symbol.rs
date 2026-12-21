@@ -269,6 +269,10 @@ impl Workbench {
         self.run_symbol_navigation(action, None, Some(span), window, cx);
     }
 
+    fn symbol_position(editor: &OpenEditor, at: Position) -> Value {
+        json!({ "lineNumber": at.line + 1, "column": utf16_column(&editor.document().lines[at.line], at.column) + 1 })
+    }
+
     /// `SymbolNavigationAction.runEditorCommand`: the links at the cursor; a change of the text or the cursor before
     /// they arrive drops them (`EditorStateCancellationTokenSource` with Value and Position).
     /// `anchor` is the `SymbolNavigationAnchor` range asked at its start instead of the cursor; the peek opens over it.
@@ -279,10 +283,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let head = editor.selection().head;
         let asked = anchor.as_ref().map_or(head, |anchor| anchor.start);
-        let position = json!({ "lineNumber": asked.line + 1, "column": utf16_column(&editor.document().lines[asked.line], asked.column) + 1 });
         let task = match &generic {
             Some(generic) => Task::ready(generic.locations.clone()),
-            None => self.provide_locations(action.kind, editor, position, action.compact, cx),
+            None => self.provide_locations(action.kind, editor, Self::symbol_position(editor, asked), action.compact, cx),
         };
         self.navigate_to_locations(action, task, generic, anchor, window, cx);
     }
@@ -350,8 +353,7 @@ impl Workbench {
             };
             let mut parts = vec![MessagePart::text(message)];
             let doc = editor.document();
-            if action.id == "editor.action.revealDefinition" && fallback::enabled(self, &doc)
-                && self.language_features.ordered(DEFINITION.register, &Candidate { uri: &doc.uri(), language: &doc.language_id }).is_empty()
+            if action.id == "editor.action.revealDefinition" && fallback::enabled(self, &doc) && !fallback::has_provider(self, &doc)
             {
                 parts.push(self.missing_server_hint(&doc.language_id));
             }

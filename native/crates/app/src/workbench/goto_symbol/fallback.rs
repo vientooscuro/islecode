@@ -39,7 +39,11 @@ pub(super) fn enabled(wb: &Workbench, doc: &TextDocument) -> bool {
         return false;
     }
     // SourceKit and rust-analyzer can register before they have indexed the workspace.
-    matches!(language, "swift" | "rust") || wb.language_features.ordered(DEFINITION.register, &Candidate { uri: &doc.uri(), language }).is_empty()
+    matches!(language, "swift" | "rust") || !has_provider(wb, doc)
+}
+
+pub(super) fn has_provider(wb: &Workbench, doc: &TextDocument) -> bool {
+    !wb.language_features.ordered(DEFINITION.register, &Candidate { uri: &doc.uri(), language: &doc.language_id }).is_empty()
 }
 
 pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workbench) -> bool + 'static, cancel: &CancelOnDrop, cx: &mut Context<Workbench>) -> Task<Vec<Location>> {
@@ -70,35 +74,58 @@ pub(super) fn with_fallback(task: Task<Vec<Location>>, current: impl Fn(&Workben
             return links;
         }
         let (symbol, mut local) = cx.background_spawn(async move { source.lookup(outline) }).await;
-        let Some(symbol) = symbol else { return local };
         // A member of a different receiver in this file is no better a match than one in another file.
-        if cancellation.is_cancelled() || symbol.receiver != Receiver::Other && !local.is_empty() {
+        if let Some(symbol) = symbol
+            && (symbol.receiver == Receiver::Other || local.is_empty())
+            && !cancellation.is_cancelled()
+            && let Ok(Some(project)) = wb.read_with(cx, |wb, _| current(wb).then(|| Project::new(wb, &symbol)).flatten())
+        {
+            let root = project.query.folder_queries[0].folder.clone();
+            let valid = |cx: &gpui::AsyncApp| wb.read_with(cx, |wb, _| current(wb) && project_root(wb) == Some(&root)).unwrap_or(false);
+            let results = search_project(project, symbol, &cancellation, valid, cx).await;
+            local.extend(results.into_iter().take(MAX_RESULTS - local.len()));
+        }
+        if local.len() == 1 || cancellation.is_cancelled() {
             return local;
         }
-        let Ok(Some(project)) = wb.read_with(cx, |wb, _| current(wb).then(|| Project::new(wb, &symbol)).flatten()) else { return local };
-        let root = project.query.folder_queries[0].folder.clone();
-        let valid = |wb: &Workbench| current(wb) && project_root(wb) == Some(&root);
-        let token = cancellation.clone();
-        let mut search = cx.background_spawn(async move { project.search(&symbol, &token) });
-        // Dropping a background task alone does not stop its ripgrep child.
-        for _ in 0..20 {
-            let timer = cx.background_executor().timer(Duration::from_millis(100));
-            match select(search, timer).await {
-                Either::Left((locations, _)) => {
-                    if wb.read_with(cx, |wb, _| valid(wb)).unwrap_or(false) {
-                        local.extend(locations.into_iter().take(MAX_RESULTS - local.len()));
-                    }
-                    return local;
-                }
-                Either::Right((_, pending)) => search = pending,
-            }
-            if !wb.read_with(cx, |wb, _| valid(wb)).unwrap_or(false) {
-                break;
-            }
+        // During a workspace reload rust-analyzer can return an empty list between two
+        // correct replies. Give it one bounded retry before showing ambiguous matches.
+        let can_retry = |wb: &Workbench| current(wb) && wb.editors.active().is_some_and(|editor| has_provider(wb, &editor.document()));
+        if !wb.read_with(cx, |wb, _| can_retry(wb)).unwrap_or(false) {
+            return local;
         }
-        cancellation.cancel();
-        local
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+        let Ok(Some(retry)) = wb.update(cx, |wb, cx| {
+            if cancellation.is_cancelled() || !can_retry(wb) {
+                return None;
+            }
+            let editor = wb.editors.active()?;
+            let position = Workbench::symbol_position(editor, editor.selection().head);
+            Some(wb.provide_locations(DEFINITION, editor, position, false, cx))
+        }) else { return local };
+        match select(retry, cx.background_executor().timer(Duration::from_millis(500))).await {
+            Either::Left((links, _)) if !links.is_empty() => links,
+            _ => local,
+        }
     })
+}
+
+async fn search_project(project: Project, symbol: Symbol, cancellation: &Arc<Cancellation>, valid: impl Fn(&gpui::AsyncApp) -> bool, cx: &gpui::AsyncApp) -> Vec<Location> {
+    let token = cancellation.clone();
+    let mut search = cx.background_spawn(async move { project.search(&symbol, &token) });
+    // Dropping a background task alone does not stop its ripgrep child.
+    for _ in 0..20 {
+        let timer = cx.background_executor().timer(Duration::from_millis(100));
+        match select(search, timer).await {
+            Either::Left((locations, _)) => return if valid(cx) { locations } else { Vec::new() },
+            Either::Right((_, pending)) => search = pending,
+        }
+        if !valid(cx) {
+            break;
+        }
+    }
+    cancellation.cancel();
+    Vec::new()
 }
 
 fn snapshot(document: &TextDocument, budget: usize) -> Option<String> {

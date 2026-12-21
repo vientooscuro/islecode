@@ -220,15 +220,19 @@ fn live_rust_install_on_first_open(cx: &mut TestAppContext) {
         wb.stores = wb.configured_stores();
         wb.host_launch = Some(HostLaunch { process: HostProcess::Runtime(exthost::Runtime::Bun), user_data: data.clone() });
         wb.start_extension_hosts(window, cx);
+        wb.load_keybindings(crate::keybindings::default_keybindings(&wb.extensions), data.join("User/keybindings.json"));
         wb.open_file(source.clone(), true, window, cx);
         let editor = wb.editors.active_mut().unwrap();
         assert_eq!(editor.document().language_id, "rust");
         editor.move_to(Position::new(3, column), false);
+        wb.send_host_changes();
     });
     let deadline = Instant::now() + Duration::from_secs(90);
     let pump = |cx: &mut gpui::VisualTestContext, stage: &str| {
         assert!(Instant::now() < deadline, "timed out waiting for {stage}");
-        std::thread::sleep(Duration::from_millis(20));
+        let tick = Duration::from_millis(20);
+        std::thread::sleep(tick);
+        cx.executor().advance_clock(tick);
         cx.run_until_parked();
     };
     while !wb.read_with(cx, |wb, _| {
@@ -248,15 +252,23 @@ fn live_rust_install_on_first_open(cx: &mut TestAppContext) {
                 break value.unwrap();
             }
         };
-        if links.as_array().is_some_and(|links| links.iter().any(|link| link["uri"]["path"] == file_uri(&target)["path"])) {
+        if let Some([link]) = links.as_array().map(Vec::as_slice)
+            && link["uri"]["path"] == file_uri(&target)["path"]
+            && crate::references_model::Location::from_dto(link).is_some_and(|location| location.selection().start == (3, 12))
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     let keys = if cfg!(target_os = "macos") { ["cmd-b", "cmd-[", "cmd-]"] } else { ["ctrl-b", "ctrl-alt-left", "ctrl-alt-right"] };
     for (key, (path, pos)) in keys.into_iter().zip([(&target, Position::new(2, 11)), (&source, Position::new(3, column)), (&target, Position::new(2, 11))]) {
+        let pressed = Instant::now();
         cx.simulate_keystrokes(key);
         while !wb.read_with(cx, |wb, _| wb.editors.active().is_some_and(|editor| editor.document().path == *path && editor.selection().head == pos)) {
+            wb.read_with(cx, |wb, _| {
+                assert!(!wb.references_peek_visible(), "{key} showed multiple matches for Window::viewport_size");
+                assert!(pressed.elapsed() < Duration::from_secs(10), "{key} did not move to {path:?} at {pos:?}");
+            });
             pump(cx, key);
         }
     }

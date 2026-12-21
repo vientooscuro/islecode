@@ -320,6 +320,52 @@ fn rust_definition_shortcut_finds_the_method_while_indexing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn rust_definition_shortcut_retries_a_transient_empty_result_before_showing_multiple_matches(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "rust-reindex", "rust", "main.rs", "window.viewport_size();");
+    let target = dir.join("window.rs");
+    std::fs::write(&target, "impl Other { fn viewport_size(&self) {} }\nimpl Window {\n    pub fn viewport_size(&self) {}\n}").unwrap();
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("rust")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(0, 10), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    answer(&host, "$provideDefinition", json!([]), cx);
+    wb.read_with(cx, |wb, _| assert!(!wb.references_peek_visible()));
+    cx.executor().advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    let request = host.try_iter().find(|m| m.method == "$provideDefinition").expect("retry the provider");
+    assert_eq!(request.args[2], json!({"lineNumber":1,"column":11}));
+    request.reply.unwrap().send(Ok(json!([{
+        "uri": exthost::scan::file_uri(&target),
+        "range": { "startLineNumber": 3, "startColumn": 5, "endLineNumber": 3, "endColumn": 35 },
+        "targetSelectionRange": { "startLineNumber": 3, "startColumn": 12, "endLineNumber": 3, "endColumn": 25 }
+    }]))).unwrap();
+    assert_history_position(&wb, cx, DEFINITION_KEY, &target, Position::new(2, 11));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn definition_shortcut_keeps_ambiguous_matches_when_the_retry_stalls(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "rust-retry-timeout", "rust", "main.rs", "window.width();\nimpl A { fn width() {} }\nimpl B { fn width() {} }");
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("rust")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(0, 8), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    answer(&host, "$provideDefinition", json!([]), cx);
+    cx.executor().advance_clock(std::time::Duration::from_millis(250));
+    cx.run_until_parked();
+    let pending = host.try_iter().find(|m| m.method == "$provideDefinition").expect("retry the provider");
+    wb.read_with(cx, |wb, _| assert!(!wb.references_peek_visible()));
+    cx.executor().advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.references_peek_visible()));
+    assert!(host.try_iter().all(|m| m.method != "$provideDefinition"));
+    drop(pending);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn definition_shortcut_before_registration_cannot_override_a_later_semantic_jump(cx: &mut TestAppContext) {
     let text = "run()\ncustom run {}\nexact run {}";
     let (wb, cx, host, dir) = idea_editor(cx, "late-provider", "test-cobalt", "main.cobalt", text);
