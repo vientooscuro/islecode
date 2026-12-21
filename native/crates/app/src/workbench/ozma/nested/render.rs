@@ -275,23 +275,29 @@ impl Workbench {
         if !disabled && child.detail.is_none() && child.grid.sizes_open && view.idle() && !view.page_dirty(scope) {
             body = body.child(self.ozma_sizes(view, m, cx));
         }
-        if !disabled && layout == Layout::Table && (view.idle() || view.search.running == Some(scope)) {
+        let search = !disabled && layout == Layout::Table && (view.idle() || view.search.running == Some(scope));
+        let actions = !disabled && view.idle() && child.detail.is_none() && (view.can_edit_at(scope) || view.allow_csv(m));
+        let selected = !child.grid.selected.is_empty();
+        let tools = actions && !selected && (m.has_creation() || m.has_panel() || view.has_view_commands(m, false));
+        let shared = view.design.native() && search && tools;
+        if search && !shared {
             body = body.child(div().flex().flex_none().min_w_0().px(px(8.)).py(px(4.)).child(self.ozma_search(view, m, window, cx)));
         }
-        if !disabled && view.idle() && child.detail.is_none() && (view.can_edit_at(scope) || view.allow_csv(m)) {
-            let selected = &child.grid.selected;
-            if !selected.is_empty() {
-                body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).px(px(8.)).child(self.ozma_selected_actions(view, m, cx)));
-            } else if m.has_creation() || m.has_panel() || view.has_view_commands(m, false) {
-                let mut tools = div().flex().flex_wrap().items_center().gap(px(4.)).px(px(8.)).py(px(4.));
-                if m.has_creation() && view.can_edit_at(scope) {
-                    tools = tools.child(self.ozma_creation_button(view, m, cx));
-                }
-                if m.has_panel() || view.has_view_commands(m, false) {
-                    tools = tools.child(self.ozma_panel_buttons(view, m, false, cx));
-                }
-                body = body.child(tools);
+        if actions && selected {
+            body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).px(px(8.)).child(self.ozma_selected_actions(view, m, cx)));
+        } else if tools {
+            let mut row = div().flex().flex_wrap().items_center().gap(px(4.)).px(px(8.)).py(px(4.));
+            if shared {
+                let field = div().flex().flex_1().flex_basis(px(144.)).min_w_0().child(self.ozma_search(view, m, window, cx));
+                row = row.flex_none().min_w_0().gap(px(6.)).py(px(6.)).child(field);
             }
+            if m.has_creation() && view.can_edit_at(scope) {
+                row = row.child(self.ozma_creation_button(view, m, cx));
+            }
+            if m.has_panel() || view.has_view_commands(m, false) {
+                row = row.child(self.ozma_panel_buttons(view, m, false, cx));
+            }
+            body = body.child(row);
         }
         if expanded {
             return body.child(self.ozma_content(view, m, layout, window, cx)).into_any_element();

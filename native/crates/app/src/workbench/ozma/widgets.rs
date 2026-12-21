@@ -96,18 +96,41 @@ impl Model {
 impl Workbench {
     pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let widget = self.ozma_value(view, model, row, col, form, disabled, window, cx);
-        if disabled {
-            return widget;
-        }
-        self.ozma_inspectable_widget(view, model, row, col, form, widget, cx)
+        self.ozma_inspectable_widget(view, model, row, col, form, disabled, widget, cx)
     }
 
     fn ozma_value(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let cell = &model.rows[row][col];
+        let id = model.ui_id(format!("ozma-value-{row}-{col}"));
+        let selector = id.clone();
+        let preview = if form { super::model::preview } else { super::model::table_preview };
+        let pun = cell.current_pun();
+        let caption_text = |slot: gpui::Div, caption: std::borrow::Cow<'_, str>| {
+            slot.debug_selector(|| model.ui_id(format!("ozma-projected-{row}-{col}"))).child(caption.into_owned())
+        };
+        if !cell.select_allowed {
+            // Avoid type-specific controls, media and links that would expose the underlying value.
+            let caption = pun.map(preview).unwrap_or_else(|| crate::nls::localize_key(None, "Restricted Value"));
+            return div()
+                .id(id)
+                .debug_selector(move || selector.clone())
+                .role(Role::Group)
+                .aria_label(format!("{}: {}", model.field_caption(Some(row), col), caption))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .text_color(p.muted)
+                .when(form, |d| d.min_h(px(32.)).px(px(8.)).gap(px(4.)))
+                .child(caption_text(div().flex_1().min_w_0().truncate(), caption))
+                .when(form, |d| d.child(self.icon("lock", 16., 14., p.muted)))
+                .into_any_element();
+        }
         let value = model.value(row, col);
         let attr = |key: &str| model.attr(row, col, key);
         let control = model.control(row, col);
+        let native = view.design.native();
         let kind = cell.kind["type"].as_str().unwrap_or_default();
         let scope = model.scope;
         if form && let Some(note) = self.ozma_note_at(view, scope, row, col, window, cx) {
@@ -130,29 +153,43 @@ impl Workbench {
         let editable = writable && (enabled || view.text_edit.is_some());
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
-        let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         if !model.deleted(row) && control == "buttons" {
             return self.ozma_cell_buttons(model, row, col, &id, enabled, cx);
         }
         // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
         // editing, filtering and form details, even for very long code or JSON fields.
-        let display = if form {
-            super::model::preview(&cell.display)
+        let missing = value.is_null() || value.as_str() == Some("");
+        let projected = if missing {
+            pun
+        } else if kind == "bool" && !cell.display.is_empty() && (pun.is_some() || !matches!(cell.display.as_str(), "true" | "false")) {
+            Some(cell.display.as_str())
         } else {
-            super::model::table_preview(&cell.display)
+            None
         };
-        let selector = id.clone();
+        let display = preview(projected.unwrap_or(&cell.display));
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
         // values.ts::valueIsNull checks the raw value. A pun can be empty even for false.
-        let empty = value.is_null() || if form { value.as_str() == Some("") } else { cell.display.is_empty() };
+        let empty = if form || native && kind == "bool" { missing } else { value.is_null() || cell.display.is_empty() };
         let bool_text = match value.as_bool() {
-            Some(true) => "Yes",
-            Some(false) => "No",
-            None => "",
+            Some(true) => crate::nls::localize_key(None, "Yes"),
+            Some(false) => crate::nls::localize_key(None, "No"),
+            None => std::borrow::Cow::Borrowed(""),
         };
-        let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
-        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { display.as_ref() };
+        let placeholder = if empty {
+            model.user_label(attr("placeholder")).filter(|s| !s.is_empty()).unwrap_or(if native && !form && value.is_null() { "–" } else { "" })
+        } else {
+            ""
+        };
+        let value_label = if projected.is_some() {
+            display.as_ref()
+        } else if empty {
+            placeholder
+        } else if (form || native) && kind == "bool" {
+            bool_text.as_ref()
+        } else {
+            display.as_ref()
+        };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
@@ -190,12 +227,16 @@ impl Workbench {
         let link_enabled = enabled && enabled_link(link) && (form || link["display"] != "mobile");
         let array_link = link_enabled && kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
         let linked = link_enabled && !array_link && !value.is_null() && (form || !cell.display.is_empty());
+        let select_view = kind == "reference" && editable && enabled
+            && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty()));
+        let table_actions = native && !form && (select_view || editable && linked);
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
         let multi = form && (rich || text_type == "multiline" || static_text);
         let inline = form && view.design.cards() && !model.is_new(row);
         let plain = inline && !multi;
-        if plain {
+        let single = native && plain && !show_editor;
+        if plain && !native {
             content = content
                 .min_h(px(31.))
                 .justify_end()
@@ -207,27 +248,42 @@ impl Workbench {
                 })
                 .when(cell.dirty, |d| d.text_color(p.link).border_b_1().border_color(p.accent));
         }
-        if form && !static_text && (!inline || show_editor) {
+        if single || form && !static_text && (!inline || show_editor) {
+            let border = if cell.dirty {
+                p.accent
+            } else if cell.required && value.is_null() {
+                self.color("errorForeground")
+            } else if !native || self.theme.kind.is_high_contrast() {
+                p.control
+            } else if note {
+                p.border
+            } else {
+                gpui::transparent_black().into()
+            };
+            let fill = if native { writable && !note } else { !editable && !show_editor };
             content = content
-                .when(!note, |d| d.px(px(10.)).py(px(6.)))
-                .rounded(px(7.))
+                .rounded(px(if native { 6. } else { 7. }))
                 .border_1()
-                .border_color(if cell.dirty {
-                    p.accent
-                } else if cell.required && value.is_null() {
-                    self.color("errorForeground")
-                } else {
-                    p.control
-                })
-                .bg(if editable || show_editor { p.surface } else { p.header })
-                .when(!show_editor, |d| d.min_h(px(height.unwrap_or(if multi { 80. } else { 36. }))))
+                .border_color(border)
+                .when(!single || writable, |d| d.bg(if fill { p.header } else { p.surface }))
+                .when(single, |d| d.flex_wrap().gap(px(4.)).px(px(8.)).min_h(px(32.)))
+                .when(!single && !note, |d| d.px(px(10.)).py(px(6.)))
+                .when(!single && !show_editor, |d| d.min_h(px(height.unwrap_or(if multi { 80. } else { 36. }))))
                 .when_some(text_area, |d, h| d.h(px(h)).items_start().overflow_y_scroll());
+        }
+        if native && !form {
+            content = content
+                .min_h(px(22.))
+                .rounded(px(4.))
+                .when(table_actions, |d| d.flex_wrap().gap(px(4.)))
+                .when(inactive, |d| d.text_color(p.muted))
+                .when(editable || linked, |d| d.focus_visible(move |d| d.bg(p.selected).underline()));
         }
         if editable {
             content = content
                 .tab_index(0)
                 .cursor_pointer()
-                .hover(|el| el.bg(if note { p.surface } else { p.hover }).border_color(p.accent))
+                .hover(|el| el.bg(if note { p.surface } else if native && !form { p.selected } else { p.hover }).border_color(p.accent))
                 .when(form, |el| el.focus_visible(move |s| s.border_1().border_color(p.focus)))
                 .on_click(self.ozma_listener(cx, move |wb, event: &ClickEvent, w, cx| {
                     if form || !wb.ozma.as_ref().is_some_and(|view| view.extending_range(scope, event)) {
@@ -240,6 +296,7 @@ impl Workbench {
                 .tab_index(0)
                 .cursor_pointer()
                 .text_color(p.link)
+                .when(native && form, |d| d.focus_visible(move |s| s.border_color(p.focus)))
                 .hover(|el| el.underline());
             content = self.ozma_link_control(content, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx);
         }
@@ -256,14 +313,18 @@ impl Workbench {
             self.ozma_link_control(icon, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx).size(px(18.))
         });
         if rich && let Some(preview) = &cell.rich {
-            let body = if show_editor && cell.display.is_empty() {
+            let body = if projected.is_some() {
+                caption_text(div(), display)
+            } else if show_editor && cell.display.is_empty() {
                 div().text_color(p.muted).child(model.user_label(attr("placeholder")).unwrap_or("Empty").to_owned())
             } else {
                 self.ozma_preview(&id, preview, &view.pictures, enabled, cx)
             };
             if note {
+                // Keep the full editor height on activation and honor every declared control_height.
+                let compact = native && cell.display.is_empty() && model.control_height(row, col).is_none();
                 return content
-                    .h(px(model.note_control_height(row, col)))
+                    .h(px(if compact { 144. } else { model.note_control_height(row, col) }))
                     .items_stretch()
                     .overflow_hidden()
                     .child(self.ozma_note_preview(model, row, col, body, editable, cx))
@@ -299,14 +360,21 @@ impl Workbench {
                 e.line_height(px(16.)).whitespace_normal().line_clamp(lines).max_h(px(lines as f32 * 16.)).overflow_hidden()
             })
             .when(!multi && !wrap, |e| e.truncate())
-            .when(form || linked || wrap, |e| e.flex_1());
-        if form && numeric && attr("text_align").as_str().is_none_or(|s| s == "right") {
+            .when(form || linked || wrap || table_actions, |e| e.flex_1())
+            // Wrap trailing actions before they obscure the value or run into the inspector.
+            .when(table_actions || single, |e| e.flex_basis(px(40.)));
+        if native && form {
+            text = text.text_align(super::table::text_align(attr("text_align").as_str(), numeric));
+        } else if form && numeric && attr("text_align").as_str().is_none_or(|s| s == "right") {
             text = text.text_right();
             content = content.justify_end();
         }
         let tone = attr("status_tone").as_str().and_then(tone);
         match kind {
-            _ if form && empty && !placeholder.is_empty() => {
+            _ if projected.is_some() => {
+                content = content.child(caption_text(text, display));
+            }
+            _ if form && empty && !placeholder.is_empty() || native && !form && value.is_null() => {
                 content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
             }
             "bool" if !form && value.is_null() => {
@@ -327,11 +395,11 @@ impl Workbench {
                             .child(self.icon("check", 14., 13., color)),
                     );
                 } else {
-                    content = content.child(text.child(bool_text));
+                    content = content.child(text.child(bool_text.into_owned()));
                 }
             }
             "bool" => {
-                if !form && model.column_attr(col, "text_align").is_none() {
+                if !form && !native && model.column_attr(col, "text_align").is_none() {
                     content = content.justify_center();
                 }
                 let check = div()
@@ -347,7 +415,7 @@ impl Workbench {
                     .when(value.is_null(), |el| el.child(self.icon("dash", 14., 10., p.muted)));
                 content = content.child(check);
                 if form {
-                    content = content.child(text.child(if value.is_null() { "Not Set" } else { bool_text }));
+                    content = content.child(text.child(if value.is_null() { super::chrome::label("Not Set") } else { bool_text.into_owned() }));
                 }
             }
             _ if empty => {
@@ -432,7 +500,7 @@ impl Workbench {
                         .child(div().min_w_0().truncate().child(display.into_owned())),
                 );
             }
-            "reference" if editorial && !has_avatar && attr("editorial_plain_cells") != true => {
+            "reference" if editorial && !native && !has_avatar && attr("editorial_plain_cells") != true => {
                 content = content.child(
                     div()
                         .min_w_0()
@@ -454,6 +522,9 @@ impl Workbench {
                             .iter()
                             .filter_map(|name| {
                                 let col = model.column_info.iter().position(|c| c["name"] == *name)?;
+                                if !model.rows[row][col].select_allowed {
+                                    return None;
+                                }
                                 model.value(row, col).as_str()?.trim().chars().next()
                             })
                             .take(3)
@@ -478,7 +549,7 @@ impl Workbench {
                             .child(initials),
                     );
                 }
-                if kind == "reference" && linked {
+                if kind == "reference" && linked && (!native || !editable) {
                     text = text.text_color(p.link);
                 }
                 content = content.child(text.child(display.into_owned()));
@@ -509,14 +580,15 @@ impl Workbench {
                 }
             }
         }
-        if kind == "reference" && editable && enabled && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty())) {
-            content = content.child(self.ozma_icon_button(
+        if select_view {
+            let select = self.ozma_icon_button(
                 model.ui_id(format!("ozma-select-{row}-{col}")),
                 "list-selection",
                 "Choose From UserView",
                 cx,
                 move |wb, w, cx| wb.ozma_select_view(scope, row, col, w, cx),
-            ));
+            );
+            content = content.child(select.when(table_actions, |d| d.size(px(18.))));
         }
         content.children(link_button).into_any_element()
     }

@@ -162,6 +162,13 @@ fn public_json(value: &Value) -> bool {
     }
 }
 
+impl Cell {
+    // A server caption is independent of select access. Never reconstruct it from a denied or edited raw value.
+    pub(in crate::workbench::ozma) fn current_pun(&self) -> Option<&str> {
+        self.pun.as_deref().filter(|label| !self.dirty && !label.is_empty())
+    }
+}
+
 impl Model {
     fn text_control(&self, row: usize, col: usize) -> bool {
         matches!(self.control(row, col), "" | "static_text" | "codeeditor" | "text" | "multiline" | "markdown" | "wysiwyg")

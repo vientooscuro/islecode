@@ -14,7 +14,10 @@ use std::{
 };
 
 const TECHNICAL: f32 = 44.;
-pub(super) const NARROW_COLUMN: f32 = 64.;
+
+pub(super) fn compact_cell(view: &View, width: f32) -> bool {
+    width <= if view.design.native() { 80. } else { 64. }
+}
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
     (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
@@ -447,13 +450,17 @@ impl Model {
     pub(super) fn column_align(&self, col: usize) -> TextAlign {
         let info = &self.column_info[col];
         let kind = info.get("punType").filter(|kind| !kind.is_null()).unwrap_or(&info["valueType"]);
-        match self.column_attr(col, "text_align").and_then(Value::as_str) {
-            Some("left") => TextAlign::Left,
-            Some("center") => TextAlign::Center,
-            Some("right") => TextAlign::Right,
-            _ if matches!(kind["type"].as_str(), Some("int" | "decimal")) => TextAlign::Right,
-            _ => TextAlign::Left,
-        }
+        text_align(self.column_attr(col, "text_align").and_then(Value::as_str), matches!(kind["type"].as_str(), Some("int" | "decimal")))
+    }
+}
+
+pub(super) fn text_align(setting: Option<&str>, numeric: bool) -> TextAlign {
+    match setting {
+        Some("left") => TextAlign::Left,
+        Some("center") => TextAlign::Center,
+        Some("right") => TextAlign::Right,
+        _ if numeric => TextAlign::Right,
+        _ => TextAlign::Left,
     }
 }
 
@@ -594,13 +601,23 @@ impl Workbench {
         let col = column.index;
         let w = column.width;
         let align = column.align;
+        // Leave the leading gutter for range selection, even at the 50px minimum.
+        let (left, right) = if !compact_cell(view, w) {
+            (12., 12.)
+        } else if view.design.native() {
+            ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
+        } else {
+            let pad = ((w - 48.) * 0.5).min(4.);
+            (pad, pad)
+        };
         let base = div()
             .flex_none()
             .w(px(w))
             .overflow_hidden()
             .flex()
             .items_center()
-            .px(px(if w <= NARROW_COLUMN { ((w - 48.) * 0.5).min(4.) } else { 12. }))
+            .pl(px(left))
+            .pr(px(right))
             .text_align(align)
             .when(align == TextAlign::Right, |el| el.justify_end())
             .when(align == TextAlign::Center, |el| el.justify_center());
@@ -663,7 +680,9 @@ impl Workbench {
         let row = index.map(|i| grid.rows[i]);
         let selected = row.is_some_and(|r| grid.selected.contains(&r));
         let deleted = row.is_some_and(|r| model.deleted(r));
-        let mut bg = if row.is_none() {
+        let mut bg = if row.is_none() && !footer && view.design.native() && !self.theme.kind.is_high_contrast() {
+            crate::theme::color_mix(p.text, 0.07, p.surface)
+        } else if row.is_none() {
             p.header
         } else if selected {
             p.selected
@@ -705,6 +724,7 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .when(row.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(p.muted).text_size(px(12.)))
+            .when(row.is_none() && !footer && view.design.native(), |el| el.text_color(p.text))
             .when(deleted, |el| {
                 el.text_color(p.muted).bg(crate::theme::color_mix(self.color("errorForeground"), 0.08, p.surface))
             });
