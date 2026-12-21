@@ -541,7 +541,8 @@ impl Workbench {
             {
                 let insert = |wb: &mut Self, w: &mut Window, cx: &mut Context<Self>| wb.ozma_insert(Vec::new(), w, cx);
                 toolbar = toolbar.child(if view.design.native() {
-                    self.ozma_new_face("ozma-new".into(), "New Record", !view.dirty(), compact)
+                    let (title, icon) = if model.has_creation() { ("Add Entry", "insert") } else { ("New Record", "add") };
+                    self.ozma_new_face("ozma-new".into(), title, icon, !view.dirty(), compact)
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| insert(wb, w, cx)))
                 } else {
                     self.ozma_button_control(

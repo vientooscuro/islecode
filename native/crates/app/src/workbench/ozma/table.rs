@@ -807,10 +807,10 @@ impl Workbench {
             .w(px(projection.width))
             .h_full()
             .child(self.ozma_table_line(view, model, &projection, None, false, window, cx));
+        let empty = grid.rows.is_empty() && scope == 0 && view.design.native();
         if grid.rows.is_empty() {
-            table = if scope == 0 && view.design.native() {
-                // Pin the message to the visible pane, as for the row tools.
-                table.child(self.ozma_empty(view, true).relative().left(px(-projection.scroll)).w(px(projection.viewport)))
+            table = if empty {
+                table.child(div().flex_1().min_h_0())
             } else {
                 table.child(
                     div()
@@ -835,10 +835,11 @@ impl Workbench {
             .size_full();
             table = table.child(div().flex_1().min_h_0().child(rows));
         }
-        if grid.totals.iter().any(Option::is_some) {
+        let totals = grid.totals.iter().any(Option::is_some);
+        if totals {
             table = table.child(self.ozma_table_line(view, model, &projection, None, true, window, cx));
         }
-        div()
+        let pane = div()
             .id(model.ui_id("ozma-table"))
             .role(Role::Table)
             .aria_label(label(&model.attrs["title"]).unwrap_or(&view.title).to_owned())
@@ -849,7 +850,22 @@ impl Workbench {
             .bg(p.surface)
             .overflow_x_scroll()
             .track_scroll(&grid.scroll)
-            .child(table)
+            .child(table);
+        if !empty {
+            return pane.into_any_element();
+        }
+        // A new scroll handle has no bounds until prepaint. Center the message
+        // in the unscrolled pane in the same layout pass as the column headings.
+        let header = px(view.design.row_height(true, view.compact));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(pane)
+            .child(self.ozma_empty(view, true).absolute().left_0().right_0().top(header).bottom(if totals { header } else { px(0.) }))
             .into_any_element()
     }
 }

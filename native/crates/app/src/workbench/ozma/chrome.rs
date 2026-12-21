@@ -1,6 +1,6 @@
 //! Islands header for the root UserView. The containing editor group determines
 //! how many CRM commands stay inline. Their menus consume the remaining suffix.
-use super::{Layout, Model, Phase, View, Workbench, pages::PageMove};
+use super::{Layout, Model, Phase, View, Workbench};
 use crate::workbench::{islands, part_view::redraw_after_frame};
 use gpui::{AnyElement, Context, Div, FontWeight, Role, SharedString, Stateful, Window, canvas, div, prelude::*, px};
 use std::cell::Cell;
@@ -140,6 +140,8 @@ impl Workbench {
                 }
                 if table && !view.grid.selected.is_empty() && !compact {
                     reserve += 220.;
+                } else if model.has_creation() && model.can_insert() && (view.dirty() || view.route.metadata_only()) {
+                    reserve += if compact { 48. } else { 140. };
                 }
                 let slots = ((width - reserve) / super::buttons::row_width(1)) as usize;
                 controls = self.ozma_commands(controls, view, model, slots, compact, cx);
@@ -304,7 +306,7 @@ impl Workbench {
             }
         };
         if view.design.native() {
-            self.ozma_tool_icon("ozma-columns", "layout-column", "Columns", cx, toggle)
+            self.ozma_tool_icon("ozma-columns", "split-horizontal", "Columns", cx, toggle)
                 .when(view.grid.columns.open, |d| d.bg(self.ozma_palette().selected))
         } else {
             self.ozma_button_control("ozma-columns", "Columns", false, cx, toggle)
@@ -358,14 +360,13 @@ impl Workbench {
             .child(status.to_owned());
         // A failed search can leave an appendable old page on screen. In that
         // case the footer cannot retry the new query using the old boundary.
-        if view.design.native() && view.grid.failed == Some(PageMove::Reload) && view.idle() && !view.dirty() && !view.shows_load_more() {
-            let offset = view.route.query.offset;
+        if view.design.native() && view.can_retry_page() {
             return row()
                 .bg(p.surface)
                 .rounded(px(7.))
                 .pr(px(6.))
                 .child(message.min_w_0().flex_1())
-                .child(self.ozma_button("ozma-retry", label("Retry"), false, cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)))
+                .child(self.ozma_button("ozma-retry", label("Retry"), false, cx, |wb, _, cx| wb.ozma_retry_page(cx)))
                 .into_any_element();
         }
         message.into_any_element()

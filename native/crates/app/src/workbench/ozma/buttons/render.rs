@@ -111,7 +111,7 @@ impl Workbench {
         self.ozma_creation_control(view, model, false, cx)
     }
 
-    pub(in crate::workbench::ozma) fn ozma_new_face(&self, id: String, title: &'static str, primary: bool, compact: bool) -> Stateful<Div> {
+    pub(in crate::workbench::ozma) fn ozma_new_face(&self, id: String, title: &'static str, icon: &'static str, primary: bool, compact: bool) -> Stateful<Div> {
         let p = self.ozma_palette();
         let title = super::super::chrome::label(title);
         self.ozma_button_box(id.into(), title.clone().into(), primary)
@@ -121,7 +121,7 @@ impl Workbench {
             .gap(px(5.))
             .h(px(28.))
             .when(compact, |d| d.px_0().w(px(28.)))
-            .child(self.icon("add", 16., 15., if primary { p.on_accent } else { p.text }))
+            .child(self.icon(icon, 16., 15., if primary { p.on_accent } else { p.text }))
             .when(!compact, |d| d.child(div().max_w(px(150.)).truncate().child(title.clone())))
             .tooltip(self.title_tooltip(title))
     }
@@ -133,7 +133,7 @@ impl Workbench {
         let primary = !view.create_in_tab(scope);
         let face = |title| {
             if native {
-                self.ozma_new_face(id.clone(), title, primary, compact)
+                self.ozma_new_face(id.clone(), title, "add", primary, compact)
             } else {
                 self.ozma_button_face(id.clone(), title, true)
             }
@@ -155,9 +155,9 @@ impl Workbench {
             return self.ozma_button_link(face(title), scope, button.key(), cx).into_any_element();
         }
         let p = self.ozma_palette();
-        let face = face("New Record").when(!compact, |d| {
-            d.child(self.icon("chevron-down", 14., 12., if native && primary { p.on_accent } else { p.text }))
-        });
+        let face = face(if native { "New Record…" } else { "New Record" })
+            .when(compact, |d| d.w(px(44.)).gap(px(3.)))
+            .child(self.icon("chevron-down", 14., 12., if native && primary { p.on_accent } else { p.text }));
         self.ozma_dropdown(face, scope, Dropdown::Create, cx).into_any_element()
     }
 

@@ -240,3 +240,107 @@ fn a_failed_search_retries_its_draft_over_an_infinite_page(cx: &mut gpui::TestAp
     click(cx, "ozma-retry");
     assert_eq!(sent(&mut retry), request);
 }
+
+#[gpui::test]
+fn retry_reuses_the_failed_page_size_and_expires_with_the_view(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true,"args":{"state":"open"}}));
+    let mut next = table_page(&wb, cx, &[1, 2], 10, true);
+    click(cx, "ozma-next");
+    assert_eq!(sent(&mut next)["offset"], 10);
+    let mut resize = table_page(&wb, cx, &[11, 12], 10, true);
+    click(cx, "ozma-page-size");
+    click(cx, "ozma-page-size-5");
+    let requested = sent(&mut resize);
+    assert_eq!(requested["offset"], 0);
+    assert_eq!(requested["limit"], 5);
+    let fail = |cx: &mut VisualTestContext| {
+        let Outcome::Pending(retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else {
+            panic!()
+        };
+        retry
+    };
+    let mut retry = fail(cx);
+    wb.read_with(cx, |wb, _| {
+        let query = &wb.ozma.as_ref().unwrap().route.query;
+        assert_eq!((query.offset, query.page_size), (10, 10));
+    });
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry), requested);
+    let mut refresh = fail(cx);
+    assert!(cx.debug_bounds("ozma-retry").is_some());
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_mut().unwrap().invalidate(&json!({"generation":2,"reason":"schema"}), cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-retry").is_none());
+    click(cx, "ozma-reload");
+    let request = sent(&mut refresh);
+    assert_eq!(request["offset"], 10);
+    assert_eq!(request["limit"], 10);
+}
+
+#[gpui::test]
+fn compact_creation_menu_and_inline_insert_are_distinct_while_dirty(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(size(px(450.), px(690.)));
+    cx.simulate_accessibility_activation();
+    let mut page = project(7, "First", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","create_buttons":[
+        {"caption":"Task","ref":{"name":"task"}},{"caption":"Issue","ref":{"name":"issue"}}
+    ]});
+    let mut pending = open(&wb, cx, page);
+    type_in(cx, "ozma-value-0-0", "Changed");
+    separate(
+        cx,
+        &[
+            "ozma-title",
+            "ozma-save",
+            "ozma-discard",
+            "ozma-input",
+            "ozma-create-link",
+            "ozma-new",
+            "ozma-columns",
+        ],
+    );
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Add Entry") && tree.contains("New Record…"));
+    assert!(bounds(cx, "ozma-create-link").size.width > bounds(cx, "ozma-new").size.width);
+    click(cx, "ozma-create-link");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.context_menu.as_ref().unwrap().levels[0].actions.len(), 2));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-new");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, Some(1)));
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn empty_table_after_form_uses_the_existing_editor_width(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "First", Value::Null);
+    page["result"]["rows"] = json!([]);
+    page["result"]["columnAttributes"][0] = json!({"column_width":2400});
+    let _pending = open(&wb, cx, page);
+    let center = bounds(cx, "ozma-body").center().x;
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        assert_eq!(view.grid.scroll.bounds().size.width, px(0.));
+        view.layout = Layout::Table;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let message = bounds(cx, "ozma-empty");
+    assert!(
+        message.size.width > px(60.) && (message.center().x - center).abs() < px(2.),
+        "{message:?} over x={center:?}"
+    );
+    let header = bounds(cx, "ozma-column-0");
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.scroll.set_offset(gpui::point(px(-240.), px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "ozma-column-0").left(), header.left() - px(240.));
+    assert_eq!(bounds(cx, "ozma-empty"), message);
+}
