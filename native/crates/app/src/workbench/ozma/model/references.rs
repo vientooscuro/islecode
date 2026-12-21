@@ -43,12 +43,13 @@ impl Batch {
     pub fn apply(self, model: &mut Model, reply: &Value) -> Updates {
         let options = reply["options"].as_array();
         if let Some(index) = model.directory.as_mut().filter(|d| Arc::ptr_eq(&d.revision, &self.revision)) {
-            if cache::forbidden(reply) {
+            // Only an explicit options array (including []) is a final answer.
+            // A transport failure becomes null, without a server error field.
+            let retry = index.retry.take().is_some();
+            if cache::forbidden(reply) || (retry && options.is_none()) {
                 model.cache_bytes = usize::MAX;
             }
-            // Retry the exact failed IDs once. An empty options array is a real
-            // negative answer. A second error is never cached as one.
-            if index.retry.take().is_none() && options.is_none() {
+            if !retry && options.is_none() {
                 index.retry = Some(Retry { batch: self, delayed: false });
                 return Updates::default();
             }

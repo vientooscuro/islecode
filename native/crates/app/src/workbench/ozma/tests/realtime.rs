@@ -1226,6 +1226,7 @@ fn label_fix_transient_failure_delays_once_and_a_successful_miss_stays_final(cx:
         let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
         assert_eq!(model.rows[2][2].display, "Restored");
         assert!(!model.labels_pending());
+        assert_ne!(model.snapshot_bytes(), usize::MAX);
     });
     assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
     assert!(pending.try_recv().unwrap().is_none());
@@ -1235,15 +1236,27 @@ fn label_fix_transient_failure_delays_once_and_a_successful_miss_stays_final(cx:
 fn label_fix_repeated_failure_stops_until_manual_reload(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let (mut pending, messages) = pending_labels(&wb, cx);
-    for _ in 0..2 {
-        label_read(&messages, 3).send(Ok(json!({"generation":0}))).unwrap();
+    for attempt in 0..2 {
+        label_read(&messages, 3).send(Err(json!({"message":"Disconnected"}))).unwrap();
         cx.run_until_parked();
+        if attempt == 0 {
+            wb.read_with(cx, |wb, _| {
+                let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+                assert!(model.labels_pending());
+                assert_ne!(model.snapshot_bytes(), usize::MAX);
+            });
+        }
         advance(cx, 1200);
     }
     label_read(&messages, 4).send(Ok(json!({"generation":0,"options":[]}))).unwrap();
     cx.run_until_parked();
     advance(cx, 10_000);
     assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        assert!(!view.model_at(0).unwrap().labels_pending());
+        assert!(view.cache_page(cx).is_none());
+    });
     click(cx, "ozma-reload");
     assert_eq!(sent(&mut pending)["type"], "load");
     let mut fresh = reply(&wb, cx, json!({"session":"one","view":label_page(&[1,2,3,4]),"pageToken":THIRD}));
