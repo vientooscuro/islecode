@@ -548,6 +548,7 @@ impl Workbench {
                         .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| {
                             if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
                                 view.layout = layout;
+                                view.range = None;
                                 view.grid.columns.layouts = false;
                                 view.grid.columns.open = false;
                                 view.calendar = None;

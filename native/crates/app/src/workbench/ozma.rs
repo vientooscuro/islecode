@@ -112,6 +112,7 @@ pub(super) struct View {
     frames: frame::Frames,
     pictures: std::rc::Rc<pictures::Pictures>,
     grid: Grid,
+    range: Option<Box<table::range::Selection>>,
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
@@ -162,6 +163,7 @@ impl View {
             pictures: Default::default(),
             schema,
             grid: Grid::default(),
+            range: None,
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
@@ -217,6 +219,7 @@ impl View {
 
     fn changed(&mut self, cx: &mut Context<Workbench>) {
         self.revision += 1;
+        self.range = None;
         self.inspector = None;
         self.calendar = None;
         self.status.clear();

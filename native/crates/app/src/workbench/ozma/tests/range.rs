@@ -1,0 +1,118 @@
+//! OzmaCRM Table.vue moveCursor, expandSelection and copySelectedCells.
+use super::*;
+use gpui::{Modifiers, MouseButton, Pixels, Point, point, px};
+
+fn page(rows: usize) -> Value {
+    let mut page = model::records::tests::writable();
+    page["info"]["columns"][2]["valueType"] = json!({"type":"string"});
+    page["result"]["rows"] = (0..rows).map(|i| json!({
+        "mainId":i+1,"domainId":1,"entityIds":{"1":{"id":i+1}},
+        "values":[{"value":format!("Deal {i}")},{"value":"new"},{"value":format!("Tag {i}")}]
+    })).collect();
+    page
+}
+
+fn edge(cx: &mut VisualTestContext, column: &'static str, row: &'static str) -> Point<Pixels> {
+    point(cx.debug_bounds(column).unwrap().left() + px(4.), cx.debug_bounds(row).unwrap().center().y)
+}
+
+fn select_first(cx: &mut VisualTestContext) {
+    let p = edge(cx, "ozma-column-0", "ozma-table-row-0");
+    cx.simulate_click(p, Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+}
+
+#[gpui::test]
+fn copy_uses_visible_cells_and_leaves_text_commands_with_the_input(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    data["result"]["rows"][1]["values"][0]["value"] = json!("A\t\"B\"\nC");
+    let _pending = open(&wb, cx, data);
+    select_first(cx);
+    cx.simulate_keystrokes("shift-right shift-down cmd-c");
+    assert_eq!(clipboard(cx), "Deal 0\tTag 0\n\"A\t\"\"B\"\"\nC\"\tTag 1\n");
+    cx.simulate_keystrokes("left up f2");
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().text_edit.is_some()));
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(clipboard(cx), "Deal 0");
+    cx.simulate_keystrokes("escape right ctrl-c");
+    assert_eq!(clipboard(cx), "Tag 0\n");
+    cx.simulate_keystrokes("escape left cmd-c");
+    assert_ne!(clipboard(cx), "Deal 0\n");
+}
+
+#[gpui::test]
+fn drag_and_shift_click_cross_fixed_cells_without_editing_or_selecting_rows(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    data["result"]["columnAttributes"][2] = json!({"fixed":true});
+    data["result"]["rows"][1]["values"][2]["attributes"] = json!({"visible":false});
+    let _pending = open(&wb, cx, data);
+    let from = cx.debug_bounds("ozma-value-0-0").unwrap().center();
+    let to = edge(cx, "ozma-column-2", "ozma-table-row-1");
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    wb.update_in(cx, |wb, w, cx| wb.execute_command("editor.action.clipboardCopyAction", vec![], w, cx));
+    assert_eq!(clipboard(cx), "Tag 0\tDeal 0\n\tDeal 1\n");
+    let end = cx.debug_bounds("ozma-value-1-0").unwrap().center();
+    cx.simulate_click(end, Modifiers { shift:true, ..Default::default() });
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(cx), "Deal 0\nDeal 1\n");
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.text_edit.is_none() && view.grid.selected.is_empty() && !view.dirty());
+    });
+    let fixed = edge(cx, "ozma-column-2", "ozma-table-row-0");
+    cx.simulate_click(fixed, Modifiers::none());
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(cx), "Tag 0\n");
+    click(cx, "ozma-value-1-0");
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().text_edit.is_some()));
+}
+
+#[gpui::test]
+fn paging_reveals_the_cursor_and_sort_invalidates_the_old_range(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(860.), px(520.)));
+    let mut data = page(30);
+    data["result"]["columnAttributes"][0] = json!({"column_width":630});
+    data["result"]["columnAttributes"][2] = json!({"column_width":320});
+    let _pending = open(&wb, cx, data);
+    select_first(cx);
+    cx.simulate_keystrokes("pagedown pagedown pagedown pageup right cmd-c");
+    assert_eq!(clipboard(cx), "Tag 10\n");
+    wb.update(cx, |wb, _| {
+        let grid = &wb.ozma.as_ref().unwrap().grid;
+        assert!(grid.scroll.offset().x < px(0.));
+        assert!(grid.list.bounds_for_item(10).unwrap().bottom() <= grid.list.viewport_bounds().bottom());
+    });
+    click(cx, "ozma-column-2");
+    cx.simulate_keystrokes("left cmd-c");
+    assert!(!clipboard(cx).starts_with("Deal "));
+}
+
+#[gpui::test]
+fn child_range_excludes_inaccessible_cells_and_yields_to_search(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(9, "Parent", json!({"ref":{"name":"tasks"}})));
+    sent(&mut child);
+    let mut data = page(2);
+    data["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = json!(false);
+    data["result"]["rows"][0]["values"][2]["attributes"] = json!({"password":true});
+    let _pending = load(&wb, cx, data);
+    let p = edge(cx, "ozma-child-1-column-0", "ozma-child-1-table-row-0");
+    cx.simulate_click(p, Modifiers::none());
+    cx.simulate_keystrokes("shift-right shift-down cmd-c");
+    assert_eq!(clipboard(cx), "\t\n\tTag 1\n");
+    click(cx, "ozma-child-1-input");
+    cx.simulate_input("Query");
+    cx.simulate_keystrokes("cmd-a cmd-c");
+    assert_eq!(clipboard(cx), "Query");
+}

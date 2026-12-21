@@ -290,6 +290,7 @@ impl View {
             return;
         }
         self.inspector = None;
+        self.range = None;
         self.finish_page(page.request.scope, None);
         let refresh = self.live.inflight.take();
         let schema = refresh.as_ref().is_some_and(|r| r.schema());

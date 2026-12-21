@@ -2,6 +2,7 @@
 //! Variable-height rows are virtualized. The header and footer share the horizontal scroll.
 mod columns;
 mod fit;
+pub(super) mod range;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
@@ -41,6 +42,7 @@ pub(super) struct Grid {
     pub failed: Option<PageMove>,
     pub sizes_open: bool,
     action_count: usize,
+    epoch: u64,
     pub columns: columns::Columns,
     cols: Vec<usize>,
     fitted: Vec<u16>,
@@ -125,6 +127,7 @@ impl Default for Grid {
             failed: None,
             sizes_open: false,
             action_count: 0,
+            epoch: 0,
             columns: Default::default(),
             collapsed: BTreeSet::new(),
         }
@@ -143,7 +146,7 @@ impl Grid {
     pub fn replace(&mut self, old: Option<&Model>, model: &Model, query: &PageQuery, same_page: bool, events: Option<super::special::Events>) {
         let mut columns = std::mem::take(&mut self.columns);
         let compatible = columns.reconcile(model);
-        let mut next = Self { columns, filter: query.search.clone(), ..Default::default() };
+        let mut next = Self { epoch: self.epoch, columns, filter: query.search.clone(), ..Default::default() };
         if compatible {
             next.order = self.order;
             next.scroll = self.scroll.clone();
@@ -172,6 +175,7 @@ impl Grid {
     }
 
     pub fn refresh(&mut self, model: &Model) {
+        self.epoch += 1;
         if self.fields.len() != model.rows.len() {
             self.fields = (0..model.rows.len()).map(|_| std::cell::OnceCell::new()).collect();
             self.collapsed.clear();
@@ -219,6 +223,7 @@ impl Grid {
     // Splice retains measured heights and moves the viewport anchor with the same row,
     // including when a sorted insertion lands before it.
     pub fn append(&mut self, model: &Model, start: usize) {
+        self.epoch += 1;
         self.changed.clear();
         self.changed_token = None;
         let end = model.rows.len();
@@ -283,6 +288,7 @@ impl Grid {
     }
 
     pub fn replace_cells(&mut self, indices: &[usize], widths: Vec<(usize, u16)>) {
+        self.epoch += 1;
         self.failed = None;
         let mut resized = false;
         for (col, width) in widths {
@@ -494,7 +500,7 @@ impl Projection {
         let mut offset = 0.;
         for &index in &grid.cols {
             let width = width(view, model, index);
-            let pinned = model.fixed(index) && (viewport <= 1. || fixed + width + tools + 12. < viewport);
+            let pinned = offset == 0. && model.fixed(index) && (viewport <= 1. || fixed + width + tools + 12. < viewport);
             let left = fixed + offset + scroll;
             let visible = pinned || viewport <= 1. || (left < viewport + 100. && left + width > fixed - 100.);
             columns.push(Column { index, width, align: model.column_align(index), pinned, visible });
@@ -584,7 +590,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, column: &Column, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, column: &Column, footer: bool, highlight: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let col = column.index;
         let w = column.width;
@@ -616,7 +622,9 @@ impl Workbench {
                 .when_some(fg, |el, color| el.text_color(color))
                 .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
+                .when(highlight.is_some(), |el| el.relative().bg(p.selected))
                 .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
+                .when(highlight == Some(true), |el| el.child(div().absolute().inset_0().border_2().border_color(p.focus).rounded(px(3.))))
                 .into_any_element();
         }
         let caption = model.column_caption(col).to_owned();
@@ -650,7 +658,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_line(&self, view: &View, model: &Model, projection: &Projection, index: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_line(&self, view: &View, model: &Model, projection: &Rc<Projection>, index: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let grid = view.grid_at(model.scope);
         let row = index.map(|i| grid.rows[i]);
@@ -738,7 +746,8 @@ impl Workbench {
             }
             fixed = fixed.child(slot);
         }
-        for column in &projection.columns {
+        let range = view.table_range(model.scope).filter(|r| r.focus.is_focused(window));
+        for (visual, column) in projection.columns.iter().enumerate() {
             let col = column.index;
             if let Some(r) = row && model.rows[r][col].media.is_some() {
                 height = height.max(model.table_media_height(r, col) + 4.);
@@ -750,7 +759,8 @@ impl Workbench {
                 scrolling = scrolling.child(div().w(px(column.width)).flex_none());
                 continue;
             }
-            let cell = self.ozma_table_cell(view, model, row, column, footer, window, cx);
+            let highlight = range.and_then(|range| range.highlight(index?, visual));
+            let cell = self.ozma_table_cell(view, model, row, column, footer, highlight, window, cx);
             if column.pinned {
                 fixed = fixed.child(cell);
             } else {
@@ -767,6 +777,10 @@ impl Workbench {
         }
         line = line.child(scrolling);
         if projection.fixed > 0. {
+            // The sticky hitbox blocks the table's pointer listeners along with the cells underneath.
+            if row.is_some() && projection.columns.first().is_some_and(|c| c.pinned) {
+                fixed = self.ozma_range_pointer(fixed, model.scope, projection.clone(), cx);
+            }
             line = line.child(fixed.border_r_1().border_color(p.border));
         }
         if projection.tools > 0. {
@@ -849,6 +863,7 @@ impl Workbench {
             .bg(p.surface)
             .overflow_x_scroll()
             .track_scroll(&grid.scroll)
+            .map(|d| self.ozma_range_events(d, view, scope, projection, cx))
             .child(table)
             .into_any_element()
     }

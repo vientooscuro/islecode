@@ -310,7 +310,7 @@ impl Workbench {
             view.status.clear();
             view.reset_input();
         }
-        window.focus(&self.editor_focus, cx);
+        window.focus(view.range_focus().unwrap_or(&self.editor_focus), cx);
         cx.notify();
     }
 
@@ -335,6 +335,10 @@ impl Workbench {
         }
         if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
             return self.ozma_calendar_key(&key.key, cx);
+        }
+        if self.ozma_range_key(key, window, cx) {
+            window.prevent_default();
+            return true;
         }
         if key.key == "escape"
             && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
@@ -362,7 +366,8 @@ impl Workbench {
             && !key.modifiers.platform
             && !key.modifiers.alt
             && let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
-            && (self.editor_focus.is_focused(window) || view.expanded_scope().is_some() && !view.input.focus.is_focused(window))
+            && (self.editor_focus.is_focused(window) || view.range_focus().is_some_and(|focus| focus.is_focused(window))
+                || view.expanded_scope().is_some() && !view.input.focus.is_focused(window))
         {
             let scope = view.expanded_scope().unwrap_or(0);
             if view.detail_at(scope).is_some() || view.layout_at(scope) != Layout::Table || view.model_at(scope).is_none() {
