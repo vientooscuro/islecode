@@ -25,6 +25,12 @@
 				"label": "Islands Light",
 				"uiTheme": "vs",
 				"path": "./themes/islands-light-color-theme.json"
+			},
+			{
+				"id": "IsleCode Glass",
+				"label": "IsleCode Glass",
+				"uiTheme": "vs-dark",
+				"path": "./themes/islecode-glass-color-theme.json"
 			}
 		],
 		"iconThemes": [
