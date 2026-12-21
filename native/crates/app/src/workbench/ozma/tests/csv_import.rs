@@ -363,3 +363,44 @@ fn typed_csv_invalid_or_oversized_structured_values_never_become_ignored_columns
         assert!(!model.dirty());
     }
 }
+
+fn json_import(kind: Value, input: &str) -> Result<Vec<Value>, String> {
+    let mut page = page();
+    field(&mut page, "meta", kind, json!({}));
+    let file = format!("Subject;meta\nFirst;true\nSecond;\"{}\"", input.replace('"', "\"\""));
+    let model = Model::parse(&page).unwrap();
+    model.csv_template().prepare_csv(file.as_bytes(), &Value::Null).map(|batch| batch.drafts.operations())
+}
+
+#[test]
+fn typed_csv_json_numbers_reject_rounding_before_deserialization() {
+    for raw in [
+        "[9007199254740993,9.0000000000000001]",
+        r#"{"nested":[{"x":9.0000000000000001}]}"#,
+        r#"{"note":"\"123\"","x":-9007199254740992}"#,
+        "[9.007199254740992e15]",
+        "1e-500",
+    ] {
+        assert!(json_import(json!({"type":"json"}), raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn typed_csv_json_numbers_reject_unsafe_array_items() {
+    let kind = json!({"type":"array","subtype":{"type":"json"}});
+    for raw in ["true,9.0000000000000001", r#"{"id":9007199254740992},false"#] {
+        assert!(json_import(kind.clone(), raw).is_err(), "{raw}");
+    }
+}
+
+#[test]
+fn typed_csv_json_numbers_ignore_escaped_strings_and_keep_safe_boundaries() {
+    let data = json!({
+        "9007199254740993":["пример \"9.0000000000000001\" and \\9007199254740993", -9007199254740991i64, 9007199254740991i64, 0.125]
+    });
+    let ops = json_import(json!({"type":"json"}), &data.to_string()).unwrap();
+    assert_eq!(ops[1]["fields"]["meta"], data);
+    let raw = r#""quoted \"9007199254740993\"",{"value":1.25e-1}"#;
+    let ops = json_import(json!({"type":"array","subtype":{"type":"json"}}), raw).unwrap();
+    assert_eq!(ops[1]["fields"]["meta"], json!(["quoted \"9007199254740993\"", {"value":0.125}]));
+}

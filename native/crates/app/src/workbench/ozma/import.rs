@@ -153,6 +153,30 @@ fn valid_uuid(input: &str) -> bool {
     })
 }
 
+// A Value has already lost the original number spelling. Let serde_json
+// delimit each token, including escaped strings, before checking the JS wire.
+fn check_json_numbers(mut input: &str) -> Result<(), &'static str> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    while let Some(start) = input.find(|c: char| c == '"' || c == '-' || c.is_ascii_digit()) {
+        let rest = &input[start..];
+        let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
+        if !matches!(stream.next(), Some(Ok(_))) {
+            return Err("Invalid JSON token.");
+        }
+        let (token, tail) = rest.split_at(stream.byte_offset());
+        input = tail;
+        if token.starts_with('"') {
+            continue;
+        }
+        let wire = exact_number(token).ok_or("Imprecise JSON number.")?;
+        let number = token.parse::<serde_json::Number>().ok().and_then(|n| n.as_f64()).ok_or("Invalid JSON number.")?;
+        if number.abs() > MAX_SAFE_INTEGER || number.to_string() != wire {
+            return Err("JSON number cannot be transferred exactly.");
+        }
+    }
+    Ok(())
+}
+
 fn count_values(raw: &Value, depth: usize) -> Result<usize, String> {
     if depth > 32 {
         return Err("A JSON value is nested more than 32 levels deep.".into());
@@ -179,7 +203,13 @@ fn value(kind: &Value, input: &str) -> Result<Value, String> {
         }
         Some("uuid") => valid_uuid(input).then(|| Value::from(input)).ok_or_else(|| "Invalid UUID.".into()),
         Some("interval") => interval(input).map(Value::from).ok_or_else(|| "Invalid duration.".into()),
-        Some("json") if input.len() > MAX_JSON_BYTES => Err("JSON values are limited to 64 KiB.".into()),
+        Some("json") => {
+            if input.len() > MAX_JSON_BYTES {
+                return Err("JSON values are limited to 64 KiB.".into());
+            }
+            check_json_numbers(input)?;
+            model::parse_value(kind, input)
+        }
         Some("array") => {
             let mut values = Vec::new();
             for item in input.split(',') {
