@@ -206,7 +206,9 @@ impl Model {
             }
             _ => None,
         };
+        let fitted_width = self.fitted_width(row, col, &display);
         let cell = &mut self.rows[row][col];
+        cell.fitted_width = fitted_width;
         cell.amount = amount;
         cell.card_text = card_text;
         cell.rich = rich;

@@ -154,6 +154,7 @@ impl Model {
             cells.push(Cell {
                 attrs: Value::Null,
                 origin: None,
+                fitted_width: 0,
                 required: writable && !nullable && server_default.is_none(),
                 media: None,
                 rich: None,

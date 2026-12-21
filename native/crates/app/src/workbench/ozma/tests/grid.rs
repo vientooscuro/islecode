@@ -86,3 +86,39 @@ fn hidden_table_controls_do_not_queue_background_requests() {
     assert!(markup::Markup::pending(&model).is_empty());
     assert!(model.label_batches("crm").is_empty());
 }
+
+#[gpui::test]
+fn fitted_columns_follow_translated_buttons_and_edits_but_respect_manual_width(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    page["userStrings"] = json!({"crm":{"Go":"Открыть запись"}});
+    page["result"]["attributes"]["column_fit_content"] = true.into();
+    page["result"]["columnAttributes"][0] = json!({"column_width":70});
+    page["result"]["columnAttributes"][2] = json!({"column_width":50,"control":"buttons"});
+    page["result"]["rows"][0]["values"][2]["value"] = json!([
+        {"caption":{"schema":"crm","message":"Go"},"icon":"arrow_forward","ref":{"name":"card"}},
+        {"visible":false,"caption":"A very long hidden caption that should never affect the layout"}
+    ]);
+    let _pending = load(&wb, cx, page);
+    let buttons = cx.debug_bounds("ozma-column-2").unwrap().size.width;
+    assert!(buttons > px(146.) && buttons < px(245.), "{buttons:?}");
+    let first = cx.debug_bounds("ozma-column-0").unwrap().size.width;
+    click(cx, "ozma-value-0-0");
+    cx.simulate_input("Длинное название карточки");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width > first + px(90.));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let saved = cx.debug_bounds("ozma-column-0").unwrap().size.width;
+    assert!(saved > first + px(90.));
+    let grab = cx.debug_bounds("ozma-resize-0").unwrap().center();
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    for delta in [10., 40.] {
+        cx.simulate_mouse_move(grab - point(px(delta), px(0.)), MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(grab - point(px(40.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width < saved - px(25.));
+}

@@ -55,7 +55,91 @@ fn tone(name: &str) -> Option<gpui::Rgba> {
     }))
 }
 
+pub(super) fn enabled_link(link: &Value) -> bool {
+    (link.is_object() || link.is_string())
+        && link["visible"] != false
+        && link["disabled"] != true
+        && link["soft_disabled"] != true
+        && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"))
+}
+
+// Buttons in a table are field data. The panel and fitted width use the same displayed items.
+pub(super) fn table_buttons(value: &Value) -> impl Iterator<Item = (usize, &Value)> {
+    let buttons = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
+    buttons.iter().enumerate().filter(|(_, button)| {
+        button.is_object() && button["visible"] != false && !matches!(button["display"].as_str(), Some("selection_panel" | "selectionPanel" | "mobile"))
+    })
+}
+
+pub(super) fn button_icon(button: &Value) -> Option<&str> {
+    let name = button["icon"].as_str().filter(|name| !name.is_empty())?;
+    Some(match name {
+        "arrow_forward" | "arrow_forward_ios" | "east" => "arrow-right",
+        "arrow_back" | "west" => "arrow-left",
+        "open_in_new" | "north_east" => "arrow-up-right",
+        "delete" | "delete_forever" => "trash",
+        "done" | "check_circle" => "check",
+        "visibility" => "eye",
+        "add_circle" => "add",
+        _ if name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') => name,
+        _ => "circle-outline",
+    })
+}
+
+impl Model {
+    pub(super) fn button_caption<'a>(&'a self, button: &'a Value) -> &'a str {
+        self.user_label(button.get("caption").unwrap_or(&button["name"]))
+            .or_else(|| button_icon(button).map(|_| ""))
+            .or_else(|| label(&button["action"]["name"]))
+            .or_else(|| label(&button["ref"]["name"]))
+            .unwrap_or("Open")
+    }
+}
+
 impl Workbench {
+    fn ozma_table_buttons(&self, model: &Model, row: usize, value: &Value, id: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        let scope = model.scope;
+        let mut bar = div().flex().min_w_0().flex_wrap().items_center().gap(px(8.));
+        for (index, button) in table_buttons(value) {
+            let key = format!("{id}-{index}");
+            let caption = model.button_caption(button);
+            let icon = button_icon(button);
+            if !enabled || !enabled_link(button) {
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .max_w_full()
+                        .truncate()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_color(p.muted)
+                        .when_some(icon, |d, i| d.child(self.icon(i, 16., 14., p.muted)))
+                        .child(caption.to_owned()),
+                );
+                continue;
+            }
+            if button["buttons"].is_array() {
+                bar = bar.child(self.ozma_table_buttons(model, row, &button["buttons"], &key, enabled, cx));
+                continue;
+            }
+            let primary = button["variant"] == "primary";
+            let link = button.clone();
+            let button = self.ozma_button_control(key, caption.to_owned(), primary, cx, move |wb, window, cx| {
+                cx.stop_propagation();
+                wb.ozma_link_at(scope, link.clone(), Some(row), window, cx)
+            })
+            .max_w_full()
+            .truncate()
+            .when(caption.is_empty(), |d| d.aria_label(model.user_label(&button["tooltip"]).unwrap_or("Open").to_owned()))
+            .when_some(icon, |d, i| d.flex().flex_row_reverse().items_center().gap(px(6.)).child(self.icon(i, 16., 14., if primary { p.on_accent } else { p.link })));
+            bar = bar.child(button);
+        }
+        bar.into_any_element()
+    }
+
     pub(super) fn ozma_links(&self, scope: usize, value: &Value, row: Option<usize>, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut bar = div().flex().flex_wrap().items_center().gap(px(5.));
         let links = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
@@ -110,6 +194,9 @@ impl Workbench {
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
+        if !form && !model.deleted(row) && control == "buttons" {
+            return self.ozma_table_buttons(model, row, value, &id, enabled, cx);
+        }
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));

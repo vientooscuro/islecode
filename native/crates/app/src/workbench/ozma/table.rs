@@ -1,6 +1,7 @@
 //! Table.vue and styles/editorial_table_list.scss. Project the loaded page only on change.
 //! Variable-height rows are virtualized. The header and footer share the horizontal scroll.
 mod columns;
+mod fit;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, Window, div, list, prelude::*, px};
 
@@ -28,6 +29,7 @@ pub(super) struct Grid {
     action_count: usize,
     pub columns: columns::Columns,
     cols: Vec<usize>,
+    fitted: Vec<u16>,
     order: Option<(usize, bool)>,
     totals: Vec<Option<Total>>,
 }
@@ -91,6 +93,7 @@ impl Default for Grid {
             can_delete_selected: false,
             rows: Vec::new(),
             cols: Vec::new(),
+            fitted: Vec::new(),
             totals: Vec::new(),
             order: None,
             list: ListState::new(0, ListAlignment::Top, px(96.)),
@@ -178,6 +181,9 @@ impl Grid {
             }
         }
         Total::add(&mut self.totals, model, self.rows.iter().copied());
+        self.fitted.clear();
+        self.fitted.resize(model.columns.len(), 0);
+        self.fit_page(model, 0);
         for (state, count) in [(&self.list, self.rows.len()), (&self.forms, model.rows.len())] {
             if state.item_count() != count {
                 state.reset(count);
@@ -196,6 +202,9 @@ impl Grid {
         self.fields.resize_with(end, std::cell::OnceCell::new);
         self.action_count = self.action_count.max(model.row_actions[start..].iter().map(Vec::len).max().unwrap_or_default());
         Total::add(&mut self.totals, model, start..end);
+        if self.fit_page(model, start) {
+            self.list.remeasure();
+        }
         self.forms.splice(start..start, end - start);
         if let Some(order) = self.order {
             self.rows.reserve(end - start);
@@ -311,14 +320,15 @@ fn width(view: &View, model: &Model, col: usize) -> f32 {
     }
     let name = model.column_info[col]["name"].as_str().unwrap_or("");
     let custom = view.design.cards().then(|| model.attrs["editorial_column_widths"][name].as_f64()).flatten();
-    custom
+    let initial = custom
         .or_else(|| {
             let width = model.column_attr(col, "column_width")?;
             width.as_f64().or_else(|| width.as_str()?.trim().parse().ok())
         })
         .filter(|v| v.is_finite() && *v > 0.)
         .unwrap_or(200.)
-        .clamp(50., 4096.) as f32
+        .clamp(50., 4096.) as f32;
+    initial.max(view.fitted_width(model, col))
 }
 
 fn right(model: &Model, col: usize) -> bool {
