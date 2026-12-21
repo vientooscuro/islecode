@@ -117,13 +117,20 @@ impl Workbench {
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
-        let empty = value.is_null() || cell.display.is_empty();
+        // values.ts::valueIsNull checks the raw value. A pun can be empty even for false.
+        let empty = value.is_null() || if form { value.as_str() == Some("") } else { cell.display.is_empty() };
+        let bool_text = match value.as_bool() {
+            Some(true) => "Yes",
+            Some(false) => "No",
+            None => "",
+        };
         let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
+        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { &cell.display };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
             .role(if editable { Role::Button } else { Role::Group })
-            .aria_label(format!("{}: {}", model.columns[col], if empty { placeholder } else { &cell.display }))
+            .aria_label(format!("{}: {}", model.columns[col], value_label))
             .flex()
             .w_full()
             .min_w_0()
@@ -292,13 +299,7 @@ impl Workbench {
                             .child(self.icon("check", 14., 13., color)),
                     );
                 } else {
-                    content = content.child(text.child(if value.is_null() {
-                        ""
-                    } else if value == true {
-                        "Yes"
-                    } else {
-                        "No"
-                    }));
+                    content = content.child(text.child(bool_text));
                 }
             }
             "bool" => {
@@ -315,13 +316,7 @@ impl Workbench {
                     .when(value.is_null(), |el| el.child(self.icon("dash", 14., 10., p.muted)));
                 content = content.child(check);
                 if form {
-                    content = content.child(text.child(if value.is_null() {
-                        "Not Set"
-                    } else if value == true {
-                        "Yes"
-                    } else {
-                        "No"
-                    }));
+                    content = content.child(text.child(if value.is_null() { "Not Set" } else { bool_text }));
                 }
             }
             _ if empty => {

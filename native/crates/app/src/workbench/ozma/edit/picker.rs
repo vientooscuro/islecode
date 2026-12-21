@@ -172,13 +172,18 @@ impl Picker {
             .collect();
         // "Not Set" is a separate clear action in MultiSelect.vue. A missing
         // current ID must not turn Enter into an implicit clear or replacement.
-        let active = if query.is_empty() && !self.multiple {
-            self.filtered.iter().position(|&i| self.selected.contains(&self.choices[i].value)).unwrap_or(0)
+        self.active = if query.is_empty() && !self.multiple {
+            let active = self.filtered.iter().position(|&i| self.selected.contains(&self.choices[i].value)).unwrap_or(0);
+            self.filtered.get(active).is_some_and(|&i| !self.choices[i].value.is_null()).then_some(active)
         } else {
-            self.filtered.iter().position(|&i| !self.choices[i].value.is_null()).unwrap_or(0)
+            self.edge_choice(false)
         };
-        self.active = self.filtered.get(active).is_some_and(|&i| !self.choices[i].value.is_null()).then_some(active);
-        self.scroll.scroll_to_item(active, ScrollStrategy::Nearest);
+        self.scroll.scroll_to_item(self.active.unwrap_or(0), ScrollStrategy::Nearest);
+    }
+
+    fn edge_choice(&self, last: bool) -> Option<usize> {
+        let selectable = |&i: &usize| !self.choices[i].value.is_null();
+        if last { self.filtered.iter().rposition(selectable) } else { self.filtered.iter().position(selectable) }
     }
 }
 
@@ -377,17 +382,17 @@ impl Workbench {
         match key.key.as_str() {
             "up" | "down" => {
                 let Some(end) = picker.filtered.len().checked_sub(1) else { return true };
-                let active = picker.active.unwrap_or(0);
-                let next = if key.key == "up" {
-                    active.checked_sub(1).unwrap_or(end)
-                } else if active >= end {
-                    0
-                } else {
-                    active + 1
+                let up = key.key == "up";
+                let next = match picker.active {
+                    None => picker.edge_choice(up),
+                    Some(active) if up => Some(active.checked_sub(1).unwrap_or(end)),
+                    Some(active) => Some(if active >= end { 0 } else { active + 1 }),
                 };
-                picker.active = Some(next);
-                picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                cx.notify();
+                if let Some(next) = next {
+                    picker.active = Some(next);
+                    picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                    cx.notify();
+                }
             }
             "enter" if picker.multiple && (key.modifiers.control || key.modifiers.platform) => self.ozma_apply_array(window, cx),
             "enter" => self.ozma_accept_option(window, cx),

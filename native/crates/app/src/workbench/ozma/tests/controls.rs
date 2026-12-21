@@ -324,3 +324,39 @@ fn typing_a_new_day_preserves_instant_precision_with_the_new_dates_offset() {
         assert_eq!(model.value(0, 0), explicit);
     }
 }
+
+#[gpui::test]
+fn arrows_from_an_empty_choice_start_on_a_real_option(cx: &mut gpui::TestAppContext) {
+    for (kind, first, last) in [("bool", json!(true), json!(false)), ("enum", json!("A"), json!("C"))] {
+        let (wb, cx) = fixture(cx);
+        let mut page = form(kind, Value::Null, true);
+        if kind == "enum" {
+            page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"]["values"] = json!(["A","B","C"]);
+        }
+        let mut request = open(&wb, cx, page);
+        for (keys, expected) in [("down enter", first), ("up enter", last)] {
+            click(cx, "ozma-value-0-0");
+            cx.simulate_keystrokes(keys);
+            wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), &expected, "{kind} {keys}"));
+            click(cx, "ozma-clear-0-0");
+        }
+        assert!(request.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn an_empty_pun_cannot_replace_false_with_a_placeholder(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = form("bool", json!(false), true);
+    page["result"]["rows"][0]["values"][0]["pun"] = "".into();
+    page["result"]["columnAttributes"][0]["placeholder"] = json!({"schema":"crm","message":"pick"});
+    page["userStrings"] = json!({"crm":{"pick":"Choose an Answer"}});
+    let mut request = open(&wb, cx, page);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Score: No") && !tree.contains("Choose an Answer"));
+    click(cx, "ozma-clear-0-0");
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Score: Choose an Answer"));
+    assert!(request.try_recv().unwrap().is_none());
+}
