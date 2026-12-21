@@ -18,7 +18,7 @@ async function fixture(t, host = 'https://example.test/api') {
 	const secret = randomUUID(), topic = id();
 	const snapshot = (rev = 0, cursor = id()) => ({ schema: 1, topics: { [topic]: rev }, cursor });
 	const state = {
-		sockets, tickets, reads, events, secret, topic, snapshot,
+		sockets, tickets, reads, events, secret, topic, snapshot, row,
 		realtime: snapshot(), attrs: attributes, denied: false, permissions: 0,
 	};
 	global.WebSocket = class Socket {
@@ -38,6 +38,7 @@ async function fixture(t, host = 'https://example.test/api') {
 			tickets.push({ url, options, ticket });
 			return Response.json({ ticket });
 		}
+		if (url.endsWith('/transaction/')) return Response.json({ results: [] });
 		if (url.endsWith('/info')) {
 			state.permissions++;
 			if (state.denied) return new Response(null, { status: 403 });
@@ -47,9 +48,10 @@ async function fixture(t, host = 'https://example.test/api') {
 		const body = JSON.parse(options.body);
 		reads.push(body);
 		const { offset, limit } = body.chunk;
-		const info = { columns: [{ name: 'name' }] };
+		const info = { columns: [{ name: 'name', ...state.column }] };
 		if (state.entity) info.mainEntity = { entity: item };
-		const rows = Array.from({ length: limit }, (_, i) => row(offset + i));
+		const length = state.count == null ? limit : Math.min(limit, state.count - offset);
+		const rows = Array.from({ length }, (_, i) => state.row(offset + i));
 		return Response.json({ info, realtime: state.realtime, result: { ...projection, attributes: state.attrs, rows } });
 	};
 	const db = await connect({ host }, secret);
@@ -58,6 +60,9 @@ async function fixture(t, host = 'https://example.test/api') {
 		session, item, args: {}, language: 'en',
 		operation: { type: 'load', offset: 0, limit: 10, pageMode: 'pages', scope: 0, ...operation },
 	});
+	state.save = session => db.userView({ session, operation: {
+		type: 'save', operations: [{ type: 'update', entity: item, id: 12, fields: { name: 'saved' } }],
+	} });
 	state.watch = (tokens, session = 'one') => db.watch(session, tokens, event => events.push({ session, ...event }));
 	state.changes = () => events.flatMap(e => e.pages || []);
 	return state;
@@ -422,4 +427,434 @@ test('realtime retains authorized paging after an empty patch retries a temporar
 	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
 	assert.equal(adjacent.view.result.rows[0].mainId, 10);
 	assert.equal(f.reads.length, 1);
+});
+
+function trackLargeWrites(t) {
+	const stringify = JSON.stringify;
+	let largeWrites = 0;
+	JSON.stringify = (...args) => {
+		const json = stringify(...args);
+		if (json?.length >= 120000) largeWrites++;
+		return json;
+	};
+	t.after(() => { JSON.stringify = stringify; });
+	return () => largeWrites;
+}
+
+test('realtime counts shared rows once while two large cursors await native acceptance', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	f.row = n => row(n, String(n).padEnd(120000, 'x'));
+	const first = f.realtime;
+	const { page, ws } = await subscribed(f);
+	f.realtime = f.snapshot();
+	const other = await f.load({}, 'two');
+	f.watch([other.pageToken], 'two');
+	const largeWrites = trackLargeWrites(t);
+	const patch = { ...projection, length: 51, moves: [], rows: [] };
+	const idle = f.snapshot(1);
+	ws.receive({ cursor: first.cursor, realtime: idle, patch });
+	assert.equal(f.changes().at(-1).kind, 'patch');
+	const same = await f.load({ realtime: page.pageToken });
+	assert.equal(same.unchanged, true);
+	f.watch([same.pageToken]);
+	const changed = f.snapshot(2);
+	ws.receive({ cursor: idle.cursor, realtime: changed, patch: {
+		...patch, moves: [[1, 0], [40, 0]], rows: [{ index: 0, row: row(0, 'edited') }],
+	} });
+	assert.equal(f.changes().at(-1).kind, 'patch');
+	const next = await f.load({ realtime: same.pageToken });
+	assert.deepEqual(next.rowPatch, { base: same.pageToken, length: 10, indices: [0], moves: [[1, 0]] });
+	f.watch([next.pageToken]);
+	assert.deepEqual(new Set(ws.subscription().cursors), new Set([changed.cursor, f.realtime.cursor]));
+	assert.equal(largeWrites(), 0);
+	assert.equal(f.reads.length, 2);
+	assert.equal(f.permissions, 4);
+	// Newly allocated data still counts against the 16 MiB per-page limit.
+	ws.receive({ cursor: changed.cursor, realtime: f.snapshot(3), patch: {
+		...patch, rows: [{ index: 20, row: row(20, 'x'.repeat(3000000)) }],
+	} });
+	assert.deepEqual(f.changes().at(-1), { token: next.pageToken, kind: 'reload' });
+	f.watch([next.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, [f.realtime.cursor]);
+});
+
+test('realtime refreshes hidden rows on a permissions retry without rebuilding the current page', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	const realtime = f.snapshot(1);
+	ws.receive({ cursor: f.realtime.cursor, realtime, patch: {
+		...projection, length: 51, moves: [[11, 40]], rows: [{ index: 12, row: row(12, 'arrival') }],
+	} });
+	f.unavailable = true;
+	await assert.rejects(f.load({ realtime: page.pageToken }), /503/);
+	assert.deepEqual(ws.subscription().cursors, [f.realtime.cursor]);
+	f.unavailable = false;
+	const next = await f.load({ realtime: page.pageToken });
+	assert.deepEqual(next, { unchanged: true, base: page.pageToken, pageToken: next.pageToken });
+	f.watch([next.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, [realtime.cursor]);
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(adjacent.view.result.rows.slice(1, 3), [row(40), row(12, 'arrival')]);
+	assert.equal(f.permissions, 4);
+	assert.equal(f.reads.length, 1);
+	f.watch([adjacent.pageToken]);
+	f.realtime = f.snapshot(2);
+	f.row = n => row(n, 'fresh');
+	const outside = await f.load({ offset: 60, cursor: adjacent.cursor });
+	assert.equal(outside.view.result.rows[0].values[0].value, 'fresh');
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime keeps more, dynamic attributes and changed permissions visible on otherwise hidden changes', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	let { page, ws } = await subscribed(f);
+	let cursor = f.realtime.cursor;
+	async function refresh(revision, changes) {
+		const realtime = f.snapshot(revision);
+		ws.receive({ cursor, realtime, patch: { ...projection, length: 51, moves: [], rows: [], ...changes } });
+		page = await f.load({ realtime: page.pageToken });
+		f.watch([page.pageToken]);
+		cursor = realtime.cursor;
+	}
+	f.access = { select: true, update: false };
+	await refresh(1, { rows: [{ index: 12, row: row(12, 'changed') }] });
+	assert.equal(page.view.result.rows.length, 10);
+	assert.equal(page.view.permissions['crm.items'].access.update, false);
+	await refresh(2, { length: 10 });
+	assert.equal(page.more, false);
+	assert.equal(page.unchanged, undefined);
+	await refresh(3, { length: 11, rows: [{ index: 10, row: row(10) }] });
+	assert.equal(page.more, true);
+	await refresh(4, { length: 11, attributes: { ...attributes, caption: 'Changed' } });
+	assert.equal(page.view.result.attributes.caption, 'Changed');
+	assert.equal(f.reads.length, 1);
+});
+
+test('realtime updates the infinite lookahead and keeps the boundary across a hidden patch', async t => {
+	const f = await fixture(t);
+	f.attrs = { type: 'table' };
+	f.column = { attributeTypes: { text: { mapping: { default: 'x'.repeat(120000) } } } };
+	const options = { pageMode: 'infinite', prefix: 5000 };
+	const { page, ws } = await subscribed(f, options);
+	const largeWrites = trackLargeWrites(t);
+	const realtime = f.snapshot(1);
+	const changed = row(5000, 'lookahead');
+	ws.receive({ cursor: f.realtime.cursor, realtime, patch: {
+		...projection, attributes: f.attrs, length: 5001, moves: [], rows: [{ index: 5000, row: changed }],
+	} });
+	const next = await f.load({ ...options, realtime: page.pageToken });
+	assert.equal(next.unchanged, true);
+	assert.equal(largeWrites(), 0);
+	f.watch([next.pageToken]);
+	f.realtime = realtime;
+	f.row = n => n === 5000 ? changed : row(n);
+	const append = await f.load({ pageMode: 'infinite', append: true, offset: 5000, boundary: page.boundary });
+	assert.equal(append.append, true);
+	assert.deepEqual(append.view.result.rows[0], changed);
+	assert.deepEqual(f.reads.map(read => read.chunk.limit), [5001, 19]);
+});
+
+test('realtime drops an in-flight hidden patch if its session closes during the permissions check', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch: {
+		...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'stale') }],
+	} });
+	const request = global.fetch;
+	global.fetch = (url, options) => {
+		if (url.endsWith('/info')) f.watch([]);
+		return request(url, options);
+	};
+	const closed = await f.load({ realtime: page.pageToken });
+	global.fetch = request;
+	assert.equal(closed.reload, true);
+	assert.equal(closed.view, undefined);
+	assert.equal(closed.pageToken, undefined);
+	f.realtime = f.snapshot(2);
+	const fresh = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(fresh.view.result.rows[2], row(12));
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime cannot restore a hidden row after denial or a write in another session', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	const patch = { ...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'obsolete') }] };
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch });
+	f.denied = true;
+	const denied = await f.load({ realtime: page.pageToken });
+	assert.equal(denied.reload, true);
+	assert.equal(denied.view, undefined);
+	f.denied = false;
+	f.realtime = f.snapshot(2);
+	const fresh = await f.load({ realtime: page.pageToken });
+	assert.equal(f.reads.length, 2);
+	f.watch([fresh.pageToken]);
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(3), patch });
+	const next = await f.load({ realtime: fresh.pageToken });
+	assert.equal(next.unchanged, true);
+	f.watch([next.pageToken]);
+	await f.save('two');
+	f.row = n => row(n, 'saved');
+	f.realtime = f.snapshot(4);
+	const adjacent = await f.load({ offset: 10, cursor: fresh.cursor });
+	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'saved'));
+	assert.equal(f.reads.length, 3);
+});
+
+test('realtime verifies a buffered turn when a status overtakes a patch waiting for permissions', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch: {
+		...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'pending') }],
+	} });
+	f.unavailable = true;
+	await assert.rejects(f.load({ realtime: page.pageToken }), /503/);
+	f.unavailable = false;
+	f.realtime = f.snapshot(2);
+	f.row = n => row(n, 'current');
+	ws.receive({ schema: 1, topics: f.realtime.topics });
+	const next = await f.load({ realtime: page.pageToken });
+	assert.equal(next.unchanged, true);
+	f.watch([next.pageToken]);
+	assert.deepEqual(f.changes(), [{ token: page.pageToken, kind: 'patch' }]);
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime checks only its own topics and rechecks unknown revisions during a buffered turn', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	const other = id();
+	f.realtime = { schema: 1, topics: { [other]: 0 }, cursor: id() };
+	const sibling = await f.load({}, 'two');
+	f.watch([sibling.pageToken], 'two');
+	ws.receive({ schema: 1, topics: { [f.topic]: 0, [other]: 1 } });
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.equal(f.reads.length, 2);
+	f.watch([adjacent.pageToken]);
+	const request = global.fetch;
+	global.fetch = (url, options) => {
+		if (url.endsWith('/info')) {
+			global.fetch = request;
+			ws.receive({ schema: 1, topics: { [f.topic]: -1, [other]: 1 } });
+		}
+		return request(url, options);
+	};
+	f.realtime = f.snapshot(2);
+	f.row = n => row(n, 'current');
+	const following = await f.load({ offset: 20, cursor: adjacent.cursor });
+	assert.deepEqual(following.view.result.rows[0], row(20, 'current'));
+	assert.equal(f.reads.length, 3);
+	assert.deepEqual(f.changes(), []);
+});
+
+for (const hidden of [false, true]) {
+	test('realtime retains a complete short automatic window after ' + (hidden ? 'a hidden change' : 'an empty patch'), async t => {
+		const f = await fixture(t);
+		f.count = 40;
+		f.entity = true;
+		f.attrs = { type: 'table', lazy_load: { pagination: { per_page: 20 } } };
+		const { page, ws } = await subscribed(f, { pageMode: 'auto', autoPage: true, limit: 50 });
+		assert.equal(page.pageSize, 20);
+		ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch: {
+			...projection, attributes: f.attrs, length: 40, moves: [], rows: hidden ? [{ index: 21, row: row(21, 'new') }] : [],
+		} });
+		const next = await f.load({ limit: 20, realtime: page.pageToken });
+		assert.equal(next.unchanged, true);
+		f.watch([next.pageToken]);
+		const adjacent = await f.load({ limit: 20, offset: 20, cursor: page.cursor });
+		assert.deepEqual(f.reads.map(read => read.chunk.limit), [51]);
+		assert.deepEqual(adjacent.view.result.rows[1], hidden ? row(21, 'new') : row(21));
+		assert.equal(adjacent.more, false);
+	});
+}
+
+test('realtime releases a staged window on eviction without dropping active sibling cursors', async t => {
+	const f = await fixture(t);
+	const large = 'x'.repeat(6 * 1024 * 1024);
+	f.row = n => row(n, n === 40 ? large : 'buffered');
+	const staged = await f.load();
+	const siblings = [];
+	for (const session of ['two', 'three']) {
+		f.realtime = f.snapshot();
+		siblings.push(f.realtime.cursor);
+		const sibling = await f.load({}, session);
+		f.watch([sibling.pageToken], session);
+	}
+	await tick();
+	const [ws] = f.sockets;
+	ws.open();
+	ws.receive({ schema: 1, topics: { [f.topic]: 0 } });
+	f.watch([staged.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, siblings);
+	f.row = n => row(n, 'current');
+	f.realtime = f.snapshot(1);
+	const adjacent = await f.load({ offset: 10, cursor: staged.cursor });
+	assert.deepEqual(adjacent.view.result.rows[0], row(10, 'current'));
+	assert.equal(f.reads.length, 4);
+	f.watch([adjacent.pageToken]);
+	f.watch([]);
+	assert.deepEqual(ws.subscription().cursors, siblings);
+});
+
+for (const infinite of [false, true]) {
+	test('realtime discards an oversized first window and rereads the ' + (infinite ? 'entire prefix' : 'adjacent page'), async t => {
+		const f = await fixture(t);
+		const pageMode = infinite ? 'infinite' : 'pages';
+		if (infinite) f.attrs = { type: 'table' };
+		f.row = n => row(n, n === 10 ? 'x'.repeat(8 * 1024 * 1024) : 'buffered');
+		const { page, ws } = await subscribed(f, { pageMode });
+		assert.deepEqual(ws.subscription(), [f.topic]);
+		f.row = n => row(n, 'current');
+		f.realtime = f.snapshot(1);
+		const next = await f.load({ pageMode, offset: 10, ...(infinite ? { append: true, boundary: page.boundary } : { cursor: page.cursor }) });
+		assert.deepEqual(f.reads.map(read => read.chunk), [
+			{ offset: 0, limit: infinite ? 11 : 51 },
+			{ offset: 0, limit: infinite ? 21 : 51 },
+		]);
+		assert.deepEqual(next.view.result.rows[0], row(infinite ? 0 : 10, 'current'));
+	});
+}
+
+test('realtime rechecks a window evicted during an adjacent permissions request', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	f.row = n => row(n, n === 40 ? 'x'.repeat(6 * 1024 * 1024) : 'buffered');
+	const { page } = await subscribed(f);
+	const request = global.fetch;
+	global.fetch = async (url, options) => {
+		if (url.endsWith('/info')) {
+			global.fetch = request;
+			for (const session of ['two', 'three']) {
+				f.realtime = f.snapshot();
+				await f.load({}, session);
+			}
+			f.row = n => row(n, 'current');
+			f.realtime = f.snapshot(1);
+		}
+		return request(url, options);
+	};
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(adjacent.view.result.rows[0], row(10, 'current'));
+	assert.equal(f.reads.length, 4);
+});
+
+for (const returning of [false, true]) {
+	test('realtime waits for status coverage of a ' + (returning ? 'resubscribed' : 'new') + ' topic on an existing socket', async t => {
+		const f = await fixture(t);
+		const { ws } = await subscribed(f);
+		const other = id();
+		f.realtime = { schema: 1, topics: { [other]: 0 }, cursor: id() };
+		let page = await f.load({}, 'two');
+		f.watch([page.pageToken], 'two');
+		if (returning) {
+			ws.receive({ schema: 1, topics: { [f.topic]: 0, [other]: 0 } });
+			f.watch([], 'two');
+			f.realtime.cursor = id();
+			page = await f.load({}, 'two');
+			f.watch([page.pageToken], 'two');
+		}
+		f.row = n => row(n, 'current');
+		f.realtime = { schema: 1, topics: { [other]: 1 }, cursor: id() };
+		const adjacent = await f.load({ offset: 10, cursor: page.cursor }, 'two');
+		assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
+		assert.equal(f.reads.length, returning ? 4 : 3);
+	});
+}
+
+test('realtime accepts complete status coverage across shards without requiring unrelated topics', async t => {
+	const f = await fixture(t);
+	const { page } = await subscribed(f);
+	const topics = Object.fromEntries(Array.from({ length: 1800 }, () => [id(), 0]));
+	f.realtime = { schema: 1, topics, cursor: id() };
+	const other = await f.load({}, 'two');
+	f.watch([other.pageToken], 'two');
+	await tick();
+	const ws = f.sockets[1];
+	ws.open();
+	ws.receive({ schema: 1, topics });
+	await f.load({ offset: 10, cursor: page.cursor });
+	await f.load({ offset: 10, cursor: other.cursor }, 'two');
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime cannot restore a window evicted while the turn awaits authorization', async t => {
+	const f = await fixture(t);
+	f.row = n => row(n, n === 40 ? 'x'.repeat(6 * 1024 * 1024) : 'buffered');
+	const { page, ws } = await subscribed(f);
+	const second = id(), third = id();
+	const sibling = { schema: 1, topics: { [second]: 0 }, cursor: id() };
+	f.realtime = sibling;
+	f.watch([(await f.load({}, 'two')).pageToken], 'two');
+	f.row = n => row(n, n === 40 ? 'x'.repeat(3 * 1024 * 1024) : 'buffered');
+	f.realtime = { schema: 1, topics: { [third]: 0 }, cursor: id() };
+	f.watch([(await f.load({}, 'three')).pageToken], 'three');
+	ws.receive({ schema: 1, topics: { [f.topic]: 0, [second]: 0, [third]: 0 } });
+
+	f.row = n => row(n, 'current');
+	f.realtime = f.snapshot(1);
+	const turn = f.load({ offset: 10, cursor: page.cursor });
+	// The three baselines occupy 30 MiB. The pending 3 MiB update evicts the first.
+	ws.receive({ cursor: sibling.cursor, realtime: { schema: 1, topics: { [second]: 1 }, cursor: id() }, patch: {
+		...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'x'.repeat(1536 * 1024)) }],
+	} });
+	const adjacent = await turn;
+	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'current'));
+	assert.equal(f.reads.length, 4);
+});
+
+test('realtime keeps a shared topic revision after the reporting shard drops its subscription', async t => {
+	const f = await fixture(t);
+	const fixed = Object.fromEntries(Array.from({ length: 1799 }, () => [id(), 0]));
+	f.realtime = { schema: 1, topics: fixed, cursor: id() };
+	f.watch([(await f.load()).pageToken]);
+	await tick();
+	const [first] = f.sockets;
+	first.open();
+	const extra = id();
+	for (const [revision, delayed] of [[1, false], [-1, false], [1, true], [-1, true]]) {
+		f.row = row;
+		f.realtime = f.snapshot();
+		f.watch([(await f.load({}, 'a')).pageToken], 'a');
+		const topics = { [f.topic]: 0, [extra]: 0 };
+		f.realtime = { schema: 1, topics, cursor: id() };
+		let page = await f.load({}, 'b');
+		f.watch([page.pageToken], 'b');
+		await tick();
+		const second = f.sockets.at(-1);
+		second.open();
+		second.receive({ schema: 1, topics });
+		const reads = f.reads.length;
+		let offset = 10;
+		if (revision === -1) {
+			// The last subscriber left between runs. The old high revision is gone.
+			page = await f.load({ offset, cursor: page.cursor }, 'b');
+			assert.equal(f.reads.length, reads);
+			f.watch([page.pageToken], 'b');
+			offset += 10;
+		}
+		if (delayed) f.watch([], 'a');
+		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: revision } });
+		if (!delayed) f.watch([], 'a');
+		first.receive({ schema: 1, topics: fixed });
+		second.receive({ schema: 1, topics });
+
+		f.row = n => row(n, 'fresh');
+		f.realtime = { schema: 1, topics: { ...topics, [f.topic]: 1 }, cursor: id() };
+		const adjacent = await f.load({ offset, cursor: page.cursor }, 'b');
+		assert.deepEqual(adjacent.view.result.rows[2], row(offset + 2, 'fresh'));
+		assert.equal(f.reads.length, reads + 1);
+		f.watch([], 'b');
+		// A late frame for a topic with no remaining subscribers must be forgotten.
+		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: 2 } });
+	}
 });
