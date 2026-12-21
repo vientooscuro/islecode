@@ -1035,7 +1035,7 @@ impl Workbench {
             self.attach_agent_clipboard_image(image.bytes.clone(), cx);
             return Some(Outcome::done());
         }
-        let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
+        let mut pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
         if matches!(id, InputId::Ozma(_, true))
             && command == "editor.action.clipboardPasteAction"
             && self.ozma_paste_note(&pasted, clipboard.as_ref(), cx)
@@ -1045,16 +1045,24 @@ impl Workbench {
             view.row_end = None;
             return Some(Outcome::done());
         }
+        if command == "editor.action.clipboardPasteAction" {
+            if lldb_paste || matches!(id, InputId::Find | InputId::Replace) || id.is_message() {
+                pasted = super::find_widget::textarea_value(&pasted);
+            } else {
+                pasted.retain(|c| !matches!(c, '\r' | '\n'));
+            }
+            // No usable text. Preserve the selection and redo history.
+            if pasted.is_empty() {
+                return Some(Outcome::done());
+            }
+        }
         Some(self.edit_input_box(id, window, cx, |input| match command {
             "undo" => input.undo(false),
             "redo" => input.undo(true),
             "editor.action.selectAll" => input.select_all(),
             "editor.action.clipboardCutAction" => input.insert(None, ""),
-            "editor.action.clipboardPasteAction" if lldb_paste => input.insert_separate(None, &super::find_widget::textarea_value(&pasted)),
-            // The find widget's textareas and the SCM input editor keep the line breaks of what is pasted, a
-            // single-line input drops them.
-            "editor.action.clipboardPasteAction" if matches!(id, InputId::Find | InputId::Replace) || id.is_message() => input.insert(None, &super::find_widget::textarea_value(&pasted)),
-            "editor.action.clipboardPasteAction" => input.insert(None, &pasted.replace(['\r', '\n'], "")),
+            "editor.action.clipboardPasteAction" if lldb_paste => input.insert_separate(None, &pasted),
+            "editor.action.clipboardPasteAction" => input.insert(None, &pasted),
             _ => {}
         }))
     }

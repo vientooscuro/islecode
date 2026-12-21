@@ -228,3 +228,25 @@ fn a_projected_null_keeps_the_form_note_toolbar_and_declared_height(cx: &mut gpu
     assert_eq!(bounds(cx, "ozma-value-0-0").size.height, px(250.));
     assert!(cx.debug_bounds("ozma-note-0-0-bold").is_some());
 }
+
+#[gpui::test]
+fn nontext_paste_preserves_a_plain_field_selection_and_redo(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut pending = open(&wb, cx, project(7, "First", Value::Null));
+    click(cx, "ozma-value-0-0");
+    wb.update_in(cx, |wb, window, cx| {
+        wb.edit_ozma_input(|i| i.select_all(), cx);
+        wb.edit_ozma_input(|i| i.insert(None, "Second"), cx);
+        assert!(wb.input_text_command("undo", window, cx).is_some());
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image));
+        assert!(wb.input_text_command("editor.action.clipboardPasteAction", window, cx).is_some());
+        assert_eq!(wb.ozma.as_ref().unwrap().input.input.selected_text(), "First");
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("\r\n".into()));
+        assert!(wb.input_text_command("editor.action.clipboardPasteAction", window, cx).is_some());
+        assert_eq!(wb.ozma.as_ref().unwrap().input.input.selected_text(), "First");
+        assert!(wb.input_text_command("redo", window, cx).is_some());
+        assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "Second");
+    });
+    assert!(pending.try_recv().unwrap().is_none());
+}
