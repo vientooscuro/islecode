@@ -808,12 +808,17 @@ impl Workbench {
             .h_full()
             .child(self.ozma_table_line(view, model, &projection, None, false, window, cx));
         if grid.rows.is_empty() {
-            table = table.child(
-                div()
-                    .p(px(20.))
-                    .text_color(p.muted)
-                    .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
-            );
+            table = if scope == 0 && view.design.native() {
+                // Pin the message to the visible pane, as for the row tools.
+                table.child(self.ozma_empty(view, true).relative().left(px(-projection.scroll)).w(px(projection.viewport)))
+            } else {
+                table.child(
+                    div()
+                        .p(px(20.))
+                        .text_color(p.muted)
+                        .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
+                )
+            };
         } else {
             let projection = projection.clone();
             let rows = list(

@@ -4,6 +4,7 @@ mod arguments;
 mod board;
 mod buttons;
 mod cache;
+mod chrome;
 mod edit;
 mod export;
 mod form;
