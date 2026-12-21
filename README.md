@@ -5,7 +5,9 @@
 <p align="center">
   <a href="#islecode"><b>IsleCode</b></a>
   &nbsp;·&nbsp;
-  <a href="#download">Download RSCode</a>
+  <a href="https://islecode.dev/#download">Download IsleCode</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/vientooscuro/islecode/releases/latest">Latest release</a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -24,7 +26,7 @@ This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). 
 
 ## IsleCode
 
-This fork of RSCode starts with the IsleCode Glass theme, Islands layout, Islands Icons and IntelliJ IDEA shortcuts. Choose "IsleCode Glass Light" in **Preferences: Color Theme** or enable `window.autoDetectColorScheme` to follow the system. [Explore IsleCode](https://islecode.dev/) or browse the [screenshot gallery](https://islecode.dev/gallery.html). The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
+This fork of RSCode starts with the IsleCode Glass theme, Islands layout, Islands Icons and IntelliJ IDEA shortcuts. Choose "IsleCode Glass Light" in **Preferences: Color Theme** or enable `window.autoDetectColorScheme` to follow the system. [Browse the screenshot gallery](https://islecode.dev/gallery.html), [choose a package](#download) or [build from source](#build). The [benchmark](#benchmark) covers upstream RSCode.
 
 IsleCode has its own name, profile, extension folder and credential service on macOS, Linux and Windows. The editor, Git, databases and native agent chats work independently of Xcode. Configure the Codex or Claude Code CLI to use a provider. The Xcode project navigator, SDK tools, simulators and live previews require macOS and Xcode. Windows uses regular chat sessions and leaves agent-managed worktrees and automated tools disabled.
 
@@ -177,6 +179,19 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ## Download
 
+**[Download IsleCode](https://islecode.dev/#download)** · [Latest release and SHA-256 checksums](https://github.com/vientooscuro/islecode/releases/latest)
+
+Each package comes in x64 (Intel or AMD) and ARM64 (including Apple silicon) versions.
+
+| System | IsleCode packages |
+| --- | --- |
+| macOS | DMG or ZIP |
+| Windows | Portable ZIP. Extract the entire archive and run `islecode.exe`. |
+| Linux | Debian package (`.deb`) or `.tar.gz` archive |
+
+<details>
+<summary>Upstream RSCode downloads and installation commands</summary>
+
 **[Download the latest upstream RSCode release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
 
 > [!WARNING]
@@ -184,7 +199,7 @@ Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls 
 
 ### Install from the terminal
 
-The [interactive installer](site/install.py) detects your operating system and CPU (x64 or ARM64). It requires curl and Python 3.10+.
+The [interactive RSCode installer](site/install.py) detects your operating system and CPU (x64 or ARM64). It requires curl and Python 3.10+.
 
 **macOS and Linux**
 
@@ -268,7 +283,9 @@ Linux webviews require X11. The preview has no built-in updater. See [Flatpak an
 
 The upstream RSCode macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
 
-The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
+The RSCode release workflow signs the Windows installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
+
+</details>
 
 </details>
 

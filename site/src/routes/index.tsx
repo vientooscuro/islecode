@@ -169,13 +169,18 @@ function Page() {
             AI features, Microsoft services, telemetry and remote connections.
           </p>
           <p>
-            The downloads and benchmarks on this page are for upstream RSCode. This fork defaults to
-            the Islands layout and IntelliJ IDEA shortcuts. Explore the native agents and database tools in{" "}
+            The downloads and benchmarks above are for upstream RSCode. IsleCode adds native agent
+            chats and database tools. It opens with the Glass theme, Islands layout and IntelliJ IDEA
+            shortcuts.{" "}
+            <a href="https://islecode.dev/#download" className="underline underline-offset-3">
+              Download IsleCode
+            </a>{" "}
+            or read the{" "}
             <a
-              href="https://islecode.dev/"
+              href="https://github.com/vientooscuro/islecode/releases/latest"
               className="underline underline-offset-3"
             >
-              IsleCode
+              release notes
             </a>
             .
           </p>
