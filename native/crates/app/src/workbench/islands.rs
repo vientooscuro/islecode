@@ -608,7 +608,8 @@ impl Workbench {
                 .children((0..entries.len()).map(|index| self.project_chip(index, foreground, cx)))
         } else {
             let name = self.workspace().map(|workspace| workspace.label()).filter(|name| !name.is_empty());
-            self.title_widget("islands-project", "Open Recent", cx).min_w_0().pl(px(6.)).pr(px(4.))
+            // Keep the badge, gap, chevron and padding when a long branch squeezes the project name.
+            self.title_widget("islands-project", "Open Recent", cx).min_w(px(52.)).pl(px(6.)).pr(px(4.))
                 .map(|widget| match name {
                     Some(name) => widget.child(project_badge(&name, true)).child(div().ml(px(6.)).min_w_0().max_w(px(240.)).truncate().child(name)),
                     None => widget.child(div().min_w_0().truncate().child(crate::product::name_long().to_string())),
@@ -627,14 +628,14 @@ impl Workbench {
             let title = branch_name(command["title"].as_str().unwrap_or_default()).to_owned();
             let tooltip = command["tooltip"].as_str().unwrap_or(&title).to_owned();
             let (id, arguments) = (command["id"].as_str().unwrap_or_default().to_owned(), command["arguments"].as_array().cloned().unwrap_or_default());
+            // The group is sized to its content. A percentage of it can truncate even a short branch on a wide screen.
             self.title_widget("islands-branch", "Branch", cx)
                 .min_w_0()
-                .max_w(gpui::relative(0.35))
                 .overflow_hidden()
                 .aria_description(title.clone())
                 .px(px(6.))
                 .child(self.icon("git-branch", 16., 16., foreground))
-                .child(div().ml(px(6.)).max_w(px(240.)).truncate().child(title))
+                .child(div().debug_selector(|| "islands-branch-label".into()).ml(px(6.)).min_w_0().truncate().child(title))
                 .child(chevron())
                 .child(self.hover_target("islands-branch", HoverContent::Text(tooltip), HoverOptions::instant()))
                 // Git empties the command while an operation runs.
@@ -645,7 +646,8 @@ impl Workbench {
                     }))
                 })
         });
-        self.action_bar("islands-title", false, div().h_full().min_w_0().flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground).child(projects).child(add).children(branch), cx)
+        let group = div().h_full().min_w_0().overflow_hidden().flex().items_center().gap(px(4.)).text_size(px(13.)).text_color(foreground);
+        self.action_bar("islands-title", false, group.child(projects).child(add).children(branch), cx)
     }
 
     /// A 30px button of the title bar's left, which keeps the press from dragging the window.

@@ -161,16 +161,35 @@ fn the_title_bar_has_the_project_search_and_manage_in_place_of_the_command_cente
 #[gpui::test]
 fn the_branch_of_the_active_repository_shows_beside_the_project(cx: &mut TestAppContext) {
     let folder = Folder::new("branch");
-    let (workbench, cx) = window(&folder, "islands", cx);
+    std::fs::write(folder.0.join("User/settings.json"), r#"{"window.menuBarVisibility":"hidden"}"#).unwrap();
+    let (workbench, cx) = xcode_project(&folder, cx);
+    cx.simulate_resize(gpui::size(px(1800.), px(900.)));
     workbench.update_in(cx, |workbench, window, cx| {
         let root = json!({ "scheme": "file", "path": folder.0.join("OzmaBot") });
         workbench.handle_scm_request("$registerSourceControl", &[json!(0), Value::Null, json!("git"), json!("Git"), root], window, cx);
-        workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": [{ "id": "git.checkout", "title": "$(git-branch) master*", "tooltip": "Checkout Branch/Tag..." }] })], window, cx);
-        cx.notify();
+        let report = json!({ "id": 1, "scheme": "RouteKit", "action": "Build", "completed": 8, "total": 12 });
+        drop(workbench.execute_command("_setContext", vec![json!(super::super::build_progress::KEY), report], window, cx));
     });
+    let branch_label = |cx: &mut VisualTestContext| shown(cx, "islands-branch-label").unwrap().size.width;
+    for name in ["route-preview", "feature/route-navigation-with-offline-waypoints-for-the-current-trip"] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let checkout = json!({ "id": "git.checkout", "title": format!("$(git-branch) {name}*"), "tooltip": "Checkout Branch/Tag..." });
+            workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "statusBarCommands": [checkout] })], window, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let text = cx.update(|window, _| px(super::super::panel::text_width(name, 13., window)));
+        assert!(branch_label(cx) + px(1.) >= text, "{name} fits beside the project");
+        assert!(shown(cx, "build-progress-caption").is_some());
+    }
+    let full_width = branch_label(cx);
+    cx.simulate_resize(gpui::size(px(720.), px(600.)));
     cx.run_until_parked();
-    let (project, branch) = (shown(cx, "islands-project").unwrap(), shown(cx, "islands-branch").expect("the branch shows"));
-    assert!(project.right() < branch.left());
+    assert!(branch_label(cx) < full_width);
+    let [project, add, branch, build, scheme] = ["islands-project", "islands-project-add", "islands-branch", "build-progress", "xcode-scheme"]
+        .map(|id| shown(cx, id).unwrap());
+    assert!(project.right() < add.left() && add.right() < branch.left());
+    assert!(branch.right() <= build.left() && build.right() <= scheme.left());
 }
 
 #[gpui::test]
