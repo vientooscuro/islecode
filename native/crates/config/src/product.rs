@@ -82,7 +82,12 @@ mod tests {
         for darwin in [false, true] {
             let mut product = json!({ "updateUrl": "old", "downloadUrl": "old", "releaseNotesUrl": "old" });
             merge(&mut product, &for_platform(darwin));
-            for key in ["updateUrl", "downloadUrl", "releaseNotesUrl"] {
+            if darwin {
+                assert_eq!(product["updateUrl"], "https://github.com/vientooscuro/islecode/releases");
+            } else {
+                assert!(product["updateUrl"].is_null());
+            }
+            for key in ["downloadUrl", "releaseNotesUrl"] {
                 assert!(product[key].is_null(), "{key}");
             }
             assert!(product["extensionStores"].as_array().is_some_and(|stores| !stores.is_empty()));
