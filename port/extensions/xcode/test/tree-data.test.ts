@@ -17,7 +17,7 @@ function tree(overrides: any = {}) {
 		containers: () => [{ kind: 'project', path: PROJECT, name: 'GroupsApp' }],
 		loadProject: async (path: string) => ({ project: load(overrides.text ?? text, path) }),
 		readDir: async (dir: string) => (reads.push(dir), dirs[dir] ?? []),
-		readText: async () => '',
+		readText: overrides.readText ?? (async () => ''),
 	});
 	return { instance, reads };
 }
@@ -93,6 +93,59 @@ test('targets show their product type and packages their location', async () => 
 	expect(products.map(instance.describe).map((d: any) => [d.label, d.description])).toEqual([['Helpers', 'GroupsApp']]);
 });
 
+const resolved = 'xcshareddata/swiftpm/Package.resolved';
+const pins = JSON.stringify({ version: 3, pins: [
+	{ identity: 'kit', location: 'https://example.org/Kit.git', state: { version: '1.2.0' } },
+	{ identity: 'abseil', location: 'https://example.org/abseil.git', state: { version: '2.3.4' } },
+] });
+const remoteText = text.replace('isa = XCLocalSwiftPackageReference;', 'isa = XCRemoteSwiftPackageReference; repositoryURL = "https://example.org/Kit.git";')
+	.replace('productName = Helpers;', 'package = B20AFDCC4590E520281EAAC5; productName = Helpers;');
+
+test('Package Dependencies merges resolved versions with editable products and read-only transitive packages', async () => {
+	const { instance } = tree({ text: remoteText, readText: async (file: string) => file === `${PROJECT}/project.xcworkspace/${resolved}` ? pins : '' });
+	const owner = (await instance.children())[0];
+	const packages = await instance.children((await instance.children(owner)).at(-1));
+	expect(packages.map(instance.describe).map((d: any) => [d.label, d.description, d.context])).toEqual([
+		['abseil', '2.3.4', 'packageOther'], ['Kit', '1.2.0', 'package'],
+	]);
+	expect(labels((await instance.children(packages[1])).map(instance.describe))).toEqual(['Helpers']);
+});
+
+test('a single-project workspace shows pins even without PBX references and falls back after lockfile deletion', async () => {
+	let shared = pins;
+	const containers = [{ kind: 'workspace', path: '/w/Main.xcworkspace', name: 'Main' }];
+	const instance = createTree({
+		containers: () => containers,
+		loadProject: async () => ({ project: load(text.replace('packageReferences =', 'ignored =').replaceAll('packageProductDependencies =', 'ignored ='), PROJECT) }),
+		readText: async (file: string) => file.endsWith('contents.xcworkspacedata') ? '<Workspace><FileRef location="group:GroupsApp.xcodeproj"/></Workspace>' :
+			file === `/w/Main.xcworkspace/${resolved}` ? shared : JSON.stringify({ version: 2, pins: [] }),
+	});
+	async function lastGroup() {
+		const [workspace] = await instance.children();
+		const [project] = await instance.children(workspace);
+		return (await instance.children(project)).at(-1);
+	}
+	expect(labels((await instance.children(await lastGroup())).map(instance.describe))).toEqual(['abseil', 'Kit']);
+	shared = '';
+	instance.invalidate();
+	expect((await lastGroup()).type).toBe('targets');
+});
+
+test('a shared workspace lists resolved packages once and only annotates each project\'s own dependencies', async () => {
+	const instance = createTree({
+		containers: () => [{ kind: 'workspace', path: '/w/Main.xcworkspace', name: 'Main' }],
+		loadProject: async (path: string) => ({ project: load(path === PROJECT ? remoteText : text, path) }),
+		readText: async (file: string) => file === `/w/Main.xcworkspace/${resolved}` ? pins :
+			'<Workspace><FileRef location="group:GroupsApp.xcodeproj"/><FileRef location="group:Other.xcodeproj"/></Workspace>',
+	});
+	const [app, other, group] = await instance.children((await instance.children())[0]);
+	expect(instance.describe(group).label).toBe('Package Dependencies');
+	expect(labels((await instance.children(group)).map(instance.describe))).toEqual(['abseil', 'Kit']);
+	const packages = async (project: any) => (await instance.children((await instance.children(project)).at(-1))).map(instance.describe);
+	expect(await packages(app)).toMatchObject([{ label: 'Kit', description: '1.2.0' }]);
+	expect(labels(await packages(other))).toEqual(['Helpers']);
+});
+
 test('files open on click, groups do not; both carry their path', async () => {
 	const { instance } = tree();
 	const project = await instance.children((await instance.children(undefined))[0]);
@@ -155,7 +208,8 @@ test('a workspace lists its projects, and a project it lists is not shown twice'
 		containers: () => containers,
 		loadProject: async (path: string) => ({ project: load(text, path) }),
 		readDir: async () => [],
-		readText: async () => {
+		readText: async (file: string) => {
+			if (file.endsWith('/Package.resolved')) return '';
 			reads++;
 			return '<Workspace><FileRef location = "group:GroupsApp.xcodeproj"/><FileRef location = "group:GroupsApp.xcodeproj"/><FileRef location = "group:Pods/Pods.xcodeproj"/></Workspace>';
 		},

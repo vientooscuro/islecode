@@ -1,4 +1,6 @@
 import { beforeEach, expect, mock, test } from 'bun:test';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 import { state, reset, vscode } from './vscode-mock';
@@ -14,7 +16,7 @@ test('registers the view, watches project files and answers from the fixture on 
 	const { register } = require('../tree');
 	const disposables = register(env());
 	expect(disposables.length).toBeGreaterThan(3);
-	expect(state.watchers).toEqual(['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata']);
+	expect(state.watchers).toEqual(['**/*.xcodeproj/project.pbxproj', '**/*.xcworkspace/contents.xcworkspacedata', '**/*.xcworkspace/xcshareddata/swiftpm/Package.resolved']);
 	const { treeDataProvider } = state.treeViews.get('rscode.xcode.project');
 	const [root] = await treeDataProvider.getChildren();
 	const item = treeDataProvider.getTreeItem(root);
@@ -185,5 +187,57 @@ test('the bundle uses its dedicated editor command and keeps its file icon and r
 		expect(row.command.command).toBe(command);
 		expect(row.resourceUri.fsPath).toBe(path);
 		expect(row.command.arguments[0].fsPath).toBe(path);
+	}
+});
+
+test('expanding a local package opens its manifest and nested Swift sources alongside linked products', async () => {
+	const disposables = require('../tree').register(env());
+	try {
+		const { treeDataProvider: tree } = state.treeViews.get('rscode.xcode.project');
+		const [root] = await tree.getChildren();
+		const group = (await tree.getChildren(root)).at(-1);
+		const [pkg] = await tree.getChildren(group);
+		const entries = await tree.getChildren(pkg);
+		const item = (element: any) => tree.getTreeItem(element);
+		expect(entries.map((entry: any) => item(entry).label)).toEqual(['Sources', 'Package.swift', 'Helpers']);
+		const [sources, manifest, product] = entries;
+		expect(item(product).contextValue).toBe('product');
+		expect(item(manifest).command.arguments[0].fsPath).toBe(resolve(FIXTURE, '../Packages/Helpers/Package.swift'));
+		const [module] = await tree.getChildren(sources);
+		const [swift] = await tree.getChildren(module);
+		expect(tree.getParent(swift)).toBe(module);
+		expect(item(swift).contextValue).toBe('packageFile');
+		expect(item(swift).command.command).toBe('vscode.open');
+		expect(item(swift).command.arguments[0].fsPath).toBe(resolve(FIXTURE, '../Packages/Helpers/Sources/Helpers/Helpers.swift'));
+	} finally {
+		for (const disposable of disposables) disposable.dispose();
+	}
+});
+
+test('a transitive pin expands on demand, hides checkout metadata and opens only matching sources', async () => {
+	const root = await mkdtemp(resolve(tmpdir(), 'spm-tree-'));
+	const source = resolve(root, 'SourcePackages');
+	const checkout = resolve(source, 'checkouts/Kit');
+	const disposables = require('../tree').register(env());
+	try {
+		state.config['sweetpad.build.derivedDataPath'] = root;
+		const { treeDataProvider: tree } = state.treeViews.get('rscode.xcode.project');
+		const pkg = { id: 'pin:kit', identity: 'kit', name: 'Kit', kind: 'resolved', location: 'https://example.org/Kit', revision: 'abcdef123', version: '1.0', products: [] };
+		const [row] = await tree.getChildren({ type: 'packages', owner: '/w/App.xcworkspace', packages: [pkg] });
+		expect(tree.getTreeItem(row).collapsibleState).toBe(1);
+		expect((await tree.getChildren(row))[0].type).toBe('message');
+		await mkdir(resolve(checkout, '.git'), { recursive: true });
+		await symlink(root, resolve(checkout, 'external'));
+		await writeFile(resolve(checkout, 'Kit.swift'), '');
+		const dependency = { packageRef: { identity: 'kit' }, subpath: 'Kit', state: { checkoutState: { revision: pkg.revision } } };
+		await writeFile(resolve(source, 'workspace-state.json'), JSON.stringify({ object: { dependencies: [dependency] } }));
+		const entries = await tree.getChildren(row);
+		expect(entries).toHaveLength(1);
+		expect(tree.getTreeItem(entries[0]).command.arguments[0].fsPath).toBe(resolve(checkout, 'Kit.swift'));
+		state.trusted = false;
+		expect((await tree.getChildren(row))[0].type).toBe('message');
+	} finally {
+		for (const disposable of disposables) disposable.dispose();
+		await rm(root, { recursive: true, force: true });
 	}
 });
