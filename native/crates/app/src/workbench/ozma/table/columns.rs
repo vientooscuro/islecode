@@ -1,6 +1,6 @@
 //! Table.vue's column chooser and resize handles. Keep local overrides across page changes
 //! only while the same query and projection are active. Never reveal a metadata-hidden field.
-use super::super::Ticket;
+use super::super::{Design, Ticket, chrome::label};
 use super::{Grid, Model, View, Workbench};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,21 @@ impl Grid {
         self.refresh(model);
     }
 
+    fn fit_columns(&mut self, model: &Model, design: Design, only: Option<usize>) {
+        // Sample the sorted, filtered projection only when requested. Keep both ends and
+        // the current screen without remeasuring overlapping ranges on short pages.
+        let n = self.rows.len();
+        let (head, tail) = if n <= 128 { (n, n) } else { (32, n - 32) };
+        let top = self.list.logical_scroll_top().item_ix.min(tail.saturating_sub(64)).max(head);
+        let rows = self.rows[..head].iter().chain(&self.rows[top..(top + 64).min(tail)]).chain(&self.rows[tail..]).copied();
+        for &col in &self.cols {
+            if only.is_none_or(|target| target == col) {
+                self.columns.widths.insert(col, model.content_width(col, rows.clone(), design));
+            }
+        }
+        self.list.remeasure();
+    }
+
     fn toggle(&mut self, model: &Model, col: usize) {
         if required(model, col) || !model.column_visible(col) {
             return;
@@ -85,6 +100,7 @@ impl Render for Resize {
 impl Workbench {
     pub(super) fn ozma_resize_column(&self, view: &View, scope: usize, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
+        let design = view.design;
         div()
             .id(("ozma-resize", col))
             .debug_selector(move || format!("ozma-resize-{col}"))
@@ -94,6 +110,9 @@ impl Workbench {
             .h_full()
             .w(px(6.))
             .cursor_col_resize()
+            .tooltip(self.title_tooltip(label(
+                "Drag to resize. Double-click to reset. Shift+double-click to fit this column using up to 128 rows.",
+            )))
             .hover(|d| d.bg(p.selected).border_r_2().border_color(p.accent))
             .on_mouse_down(
                 MouseButton::Left,
@@ -101,10 +120,14 @@ impl Workbench {
                     cx.stop_propagation();
                     if event.click_count == 2
                         && let Some(view) = wb.ozma.as_mut()
-                        && let Some((_, grid)) = view.grid_data(scope)
+                        && let Some((model, grid)) = view.grid_data(scope)
                     {
-                        grid.columns.widths.remove(&col);
-                        grid.list.remeasure();
+                        if event.modifiers.shift {
+                            grid.fit_columns(model, design, Some(col));
+                        } else {
+                            grid.columns.widths.remove(&col);
+                            grid.list.remeasure();
+                        }
                         cx.notify();
                     }
                 }),
@@ -203,6 +226,17 @@ impl Workbench {
             panel = panel.child(option);
         }
         panel
+            .child(
+                self.ozma_button_control("ozma-columns-fit", label("Fit Columns to Content"), false, cx, |wb, _, cx| {
+                    if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle())
+                        && let Some(model) = &view.model
+                    {
+                        view.grid.fit_columns(model, view.design, None);
+                        cx.notify();
+                    }
+                })
+                .tooltip(self.title_tooltip(label("Fits visible columns using up to 128 rows from the start, current view and end of the table."))),
+            )
             .child(self.ozma_button("ozma-columns-reset", "Reset Columns", false, cx, |wb, _, cx| {
                 if let Some(v) = wb.ozma.as_mut().filter(|v| v.idle())
                     && let Some(m) = &v.model
