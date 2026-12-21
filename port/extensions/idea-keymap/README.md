@@ -10,7 +10,8 @@ The keys are those of IntelliJ IDEA Community: the keymap macOS for macOS, Windo
 - Override Methods, Implement Methods and Generate open Source Action. Each Extract and Introduce action opens the extractions the language offers.
 - Next Method and Previous Method go to the next and previous folding range.
 - Toggle Case turns the selection to upper case.
-- Run and Debug restart the session while one runs.
+- On macOS, Ctrl+R runs without debugging and Ctrl+D starts debugging. Windows and Linux use Shift+F10 and Shift+F9 respectively. Repeating the active mode restarts the focused session. Changing modes starts the selected configuration in the requested mode.
+- While paused, F7 steps into a call, F8 steps over it and F9 continues execution. F7 takes precedence over Next Difference. On macOS, Option+Cmd+R also continues execution.
 - On macOS, Option with a letter types a character, so the keys IDEA puts there (Cyclic Expand Word, Recent Changes, Quick Definition on Option+Space) do nothing in a text.
 - Where an action is not available, its key does nothing instead of what VS Code does with it. The Command Palette keeps its keys.
 

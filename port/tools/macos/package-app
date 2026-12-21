@@ -19,6 +19,7 @@ import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeF
 import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 import { documentTypes } from './document-types.ts';
+import { buildProcessMetrics } from './process-metrics.ts';
 import { archs, machOFiles, thin } from './thin.ts';
 
 const root = process.cwd();
@@ -67,7 +68,7 @@ async function prepare() {
 
 	// Compile before thinning and signing so the helper goes through the same checks as every bundled executable.
 	const metrics = join(app, 'extensions/xcode/metrics/process-metrics');
-	await Bun.$`xcrun --sdk macosx clang -std=c11 -arch ${machOArch} -mmacosx-version-min=13.0 -O2 -framework IOKit -framework CoreFoundation ${metrics + '.c'} -o ${metrics}`;
+	await buildProcessMetrics(metrics + '.c', metrics, machOArch);
 	rmSync(metrics + '.c');
 	const progress = join(app, 'extensions/xcode/progress/build-progress');
 	await Bun.$`xcrun --sdk macosx clang -std=c11 -arch ${machOArch} -mmacosx-version-min=13.0 -O2 ${progress + '.c'} -o ${progress}`;

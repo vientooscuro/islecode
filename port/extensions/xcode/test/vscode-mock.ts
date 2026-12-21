@@ -7,6 +7,7 @@ export const state = {
 	contextKeys: new Map<string, unknown>(),
 	registered: new Map<string, (...args: any[]) => any>(),
 	debugProviders: [] as { type: string; provider: any; kind: number }[],
+	adapterFactories: new Map<string, any>(),
 	controllers: [] as any[],
 	sweetpad: undefined as any,
 	found: [] as { fsPath: string }[],
@@ -32,6 +33,7 @@ export function reset() {
 	state.contextKeys.clear();
 	state.registered.clear();
 	state.debugProviders.length = 0;
+	state.adapterFactories.clear();
 	state.controllers.length = 0;
 	state.sweetpad = undefined;
 	state.found = [];
@@ -57,6 +59,7 @@ class Items {
 class Position { constructor(readonly line: number, readonly character: number) {} }
 
 export const vscode = {
+	env: {} as { remoteName?: string },
 	QuickPickItemKind: { Separator: -1 },
 	commands: {
 		registerCommand: (id: string, handler: any) => (state.registered.set(id, handler), { dispose() {} }),
@@ -88,7 +91,12 @@ export const vscode = {
 	Diagnostic: class { constructor(readonly range: any, readonly message: string, readonly severity: number) {} },
 	DiagnosticSeverity: { Error: 0, Warning: 1 },
 	extensions: { getExtension: (id: string) => (id === 'sweetpad.sweetpad' ? state.sweetpad : undefined) },
-	debug: { registerDebugConfigurationProvider: (type: string, provider: any, kind: number) => (state.debugProviders.push({ type, provider, kind }), { dispose() {} }) },
+	DebugAdapterInlineImplementation: class { constructor(readonly implementation: any) {} },
+	tasks: { taskExecutions: [] as any[], onDidStartTask: (_listener: (event: any) => void) => ({ dispose() {} }) },
+	debug: {
+		registerDebugConfigurationProvider: (type: string, provider: any, kind: number) => (state.debugProviders.push({ type, provider, kind }), { dispose() {} }),
+		registerDebugAdapterDescriptorFactory: (type: string, factory: any) => (state.adapterFactories.set(type, factory), { dispose() { state.adapterFactories.delete(type); } }),
+	},
 	tests: {
 		createTestController: (id: string, label: string) => {
 			const events: any[] = [];

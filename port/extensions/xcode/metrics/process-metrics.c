@@ -1,4 +1,4 @@
-// One already launched local process. No task port or debugger stop is needed to read these counters.
+// Resolve local processes and sample one at a time without a task port or debugger stop.
 #define _DARWIN_C_SOURCE 1
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -161,31 +161,48 @@ static int monitor(pid_t pid, mach_port_t host, pid_t parent, char *network_pid,
 	return 0;
 }
 
-// Pin a Mac selection before a hidden panel can delay sampling. Match files, not path spellings.
+// The adapter's program can be a script. Resolve the running binary, and when
+// an executable is known, match files so symlinks work too.
 static int identify(pid_t pid, const char *expected) {
 	char program[PROC_PIDPATHINFO_MAXSIZE];
 	struct proc_bsdshortinfo owner;
 	struct stat actual, wanted;
 	Usage before = {0}, after = {0};
-	if (*expected != '/' || read_usage(pid, &before) != 0 || !before.ri_proc_start_abstime ||
+	if (read_usage(pid, &before) != 0 || !before.ri_proc_start_abstime || before.ri_proc_exit_abstime ||
 		proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &owner, sizeof(owner)) != sizeof(owner) ||
 		owner.pbsi_uid != geteuid() || owner.pbsi_ruid != getuid() ||
-		proc_pidpath(pid, program, sizeof(program)) <= 0 ||
+		proc_pidpath(pid, program, sizeof(program)) <= 0 || program[0] != '/') return 2;
+	if (expected && (*expected != '/' ||
 		stat(program, &actual) != 0 || stat(expected, &wanted) != 0 ||
-		actual.st_dev != wanted.st_dev || actual.st_ino != wanted.st_ino ||
-		read_usage(pid, &after) != 0 || after.ri_proc_exit_abstime ||
+		actual.st_dev != wanted.st_dev || actual.st_ino != wanted.st_ino)) return 2;
+	if (read_usage(pid, &after) != 0 || after.ri_proc_exit_abstime ||
 		before.ri_proc_start_abstime != after.ri_proc_start_abstime) return 2;
-	printf("%" PRIu64 "\n", after.ri_proc_start_abstime);
+	// A path may contain tabs or line breaks. Only NUL terminates a record.
+	if (expected) printf("%" PRIu64 "\n", after.ri_proc_start_abstime);
+	else printf("%d %" PRIu64 " %s%c", pid, after.ri_proc_start_abstime, program, 0);
+	return 0;
+}
+
+static int list_processes(void) {
+	pid_t pids[8192];
+	const int bytes = proc_listpids(PROC_UID_ONLY, geteuid(), pids, sizeof(pids));
+	if (bytes <= 0 || (size_t)bytes > sizeof(pids)) return 2;
+	const pid_t self = getpid();
+	for (size_t i = 0; i < (size_t)bytes / sizeof(*pids); ++i) {
+		if (pids[i] > 1 && pids[i] != self) identify(pids[i], NULL);
+	}
 	return 0;
 }
 
 int main(int argc, char **argv) {
-	const int identity = argc == 4 && strcmp(argv[2], "--identify") == 0;
-	if ((!identity && argc != 2 && !(argc == 3 && strcmp(argv[2], "--network") == 0)) || argv[1][0] < '1' || argv[1][0] > '9') return 1;
+	if (argc == 2 && strcmp(argv[1], "--list") == 0) return list_processes();
+	if (argc < 2 || argv[1][0] < '1' || argv[1][0] > '9') return 1;
 	char *end;
 	long pid = strtol(argv[1], &end, 10);
 	if (*end || pid <= 1 || pid > INT_MAX) return 1;
-	if (identity) return identify((pid_t)pid, argv[3]);
+	if (argc == 4 && strcmp(argv[2], "--identify") == 0) return identify((pid_t)pid, argv[3]);
+	if (argc == 3 && strcmp(argv[2], "--describe") == 0) return identify((pid_t)pid, NULL);
+	if (argc != 2 && !(argc == 3 && strcmp(argv[2], "--network") == 0)) return 1;
 	signal(SIGTERM, stop);
 	signal(SIGPIPE, stop);
 	signal(SIGCHLD, SIG_DFL);

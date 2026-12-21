@@ -2,7 +2,7 @@
 const vscode = require('vscode');
 const ui = require('./ui');
 const diagnostics = require('./lib/diagnostics');
-const { isGeneric } = require('./lib/selection');
+const { isGeneric, isMac, normalizeDestination, sameDestination } = require('./lib/selection');
 const { prepareSimulatorApp } = require('./lib/debug');
 const exec = require('./lib/exec');
 const { selectedScheme, withScheme } = require('./lib/run-scheme');
@@ -181,6 +181,49 @@ async function run(env, delegate) {
 	}
 }
 
+// A launch.json override is local to this run. The native consoles keep the session alive until the app exits.
+async function runConfiguration(env, folder, config, { signal, onLaunch } = {}) {
+	const current = require('./lib/picker').stillCurrent(env, signal);
+	if (!current()) return;
+	if (vscode.env?.remoteName || (folder && folder.uri?.scheme !== 'file') || !env.root || !env.container) throw new Error('Choose a local Xcode workspace or project.');
+	const environment = diagnostics.checkLaunchEnvironment(config.launchEnvironment);
+	const destination = normalizeDestination(config.destination);
+	if (config.destination !== undefined && (!destination || isGeneric(destination))) throw new Error('Choose a valid run destination in launch.json.');
+	const overrides = { scheme: config.scheme, configuration: config.configuration, destination };
+	const selection = await ui.withProgress(env, 'Xcode: Choose Run Destination', async progress => {
+		const pending = signal ? ui.buildSignal(env, progress, signal) : progress;
+		const chosen = await ui.resolveSelection(env, { ask: true, overrides, signal: pending, requireExactScheme: true });
+		pending.throwIfAborted();
+		return chosen;
+	});
+	if (!selection || selection.missing.length || !current()) return;
+	if ((config.scheme !== undefined && selection.scheme !== config.scheme)
+		|| (config.configuration !== undefined && selection.configuration !== config.configuration)
+		|| (destination && !sameDestination(selection.destination, destination))) {
+		throw new Error('The scheme, configuration or destination from launch.json is unavailable.');
+	}
+	const start = () => {
+		if (!current()) throw new DOMException('Run cancelled.', 'AbortError');
+		onLaunch?.();
+	};
+	if (selection.destination.type === 'iOSSimulator') return launchSimulatorApp(env, { selection, environment, signal, onLaunch: start });
+	if (environment) throw new Error('This launch configuration sets launchEnvironment, which applies to an iOS simulator only. Choose an iOS simulator.');
+	if (isMac(selection.destination)) return require('./mac').run(env, { selection, signal, onLaunch: start });
+	// SweetPad launches its current selection, so it must match the requested device and scheme.
+	return ui.withProgress(env, 'Xcode: Run on Device', async progress => {
+		const pending = signal ? ui.buildSignal(env, progress, signal) : progress;
+		const matches = () => {
+			if (pending.aborted || !current()) return false;
+			const active = ui.currentSelection(env);
+			if (active.scheme !== selection.scheme || active.configuration !== selection.configuration || !sameDestination(active.destination, selection.destination)) {
+				throw new Error('Select the scheme, configuration and device from launch.json in SweetPad before running.');
+			}
+			return true;
+		};
+		if (matches()) return require('./commands').runDevice(env, selection.scheme, matches, pending, start);
+	});
+}
+
 /**
  * Another extension's simulator launch (api.js launchSimulatorApp): Run's own console path, with the scheme's
  * diagnostics, plus `environment` for the app and `args` after the scheme's. Resolves { code } when the app exits, or
@@ -233,4 +276,4 @@ async function launchSimulatorApp(env, { selection, environment, args = [], sign
 	}
 }
 
-module.exports = { run, launchSimulatorApp };
+module.exports = { run, runConfiguration, launchSimulatorApp };

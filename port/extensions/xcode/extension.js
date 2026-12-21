@@ -137,6 +137,13 @@ function registerProject(env) {
 	};
 	context.subscriptions.push(
 		vscode.debug.registerDebugConfigurationProvider(DEBUG_TYPE, provider, vscode.DebugConfigurationProviderTriggerKind.Dynamic),
+		vscode.debug.registerDebugAdapterDescriptorFactory(DEBUG_TYPE, {
+			createDebugAdapterDescriptor(session) {
+				if (session.configuration.noDebug !== true || session.configuration.request !== 'launch') return;
+				const { RunAdapter } = require('./run-adapter');
+				return new vscode.DebugAdapterInlineImplementation(new RunAdapter(env, session));
+			},
+		}),
 		require('./ui').watchDestination(env),
 		...require('./testing').register(env),
 		...require('./reports').register(env),

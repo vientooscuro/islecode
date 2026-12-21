@@ -1,20 +1,57 @@
 'use strict';
-// The caller owns the lldb-dap session and passes its local PID. One sampler lives until the PID exits.
+// Each local PID is pinned to its launch, even if the first sample is delayed.
 const { execFile, spawn } = require('node:child_process');
 const path = require('node:path');
+const exec = require('node:util').promisify(execFile);
 const { LineSplitter } = require('./exec');
 
-const HELPER = path.join(__dirname, '..', 'metrics', 'process-metrics');
+// The checkout keeps build products out of port/extensions. A package carries
+// its own signed helper alongside the extension.
+const root = path.resolve(__dirname, '../../..');
+const HELPER = path.basename(root) === 'port'
+	? path.join(root, '../out-exthost/process-metrics')
+	: path.join(__dirname, '../metrics/process-metrics');
 const NO_NETWORK = { networkInBps: null, networkOutBps: null };
+const validPid = pid => Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
 
 async function identify({ pid, program }, signal, helperPath = HELPER) {
-	if (process.platform !== 'darwin' || !Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff
+	if (process.platform !== 'darwin' || !validPid(pid)
 		|| !path.isAbsolute(program) || program.includes('\0') || !path.isAbsolute(helperPath) || signal?.aborted) return;
 	return new Promise(resolve => {
 		execFile(helperPath, [String(pid), '--identify', program], {
 			signal, timeout: 3000, maxBuffer: 64, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
 		}, (error, data) => resolve(!error && /^[1-9]\d{0,19}\n$/.test(data) ? data.trim() : undefined));
 	});
+}
+
+async function processes(pid, signal, helperPath) {
+	if (process.platform !== 'darwin' || signal?.aborted || !path.isAbsolute(helperPath)) return [];
+	const args = pid ? [String(pid), '--describe'] : ['--list'];
+	let data;
+	try {
+		({ stdout: data } = await exec(helperPath, args, {
+			signal, timeout: 3000, maxBuffer: pid ? 8192 : 4 * 1024 * 1024, env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+		}));
+	} catch {
+		if (pid || signal?.aborted) return [];
+		throw new Error('Could not list running processes.');
+	}
+	if (signal?.aborted || !data.endsWith('\0')) return [];
+	const targets = [];
+	for (const record of data.split('\0')) {
+		const match = /^([1-9]\d{0,9}) ([1-9]\d{0,19}) (\/[^\0]+)$/.exec(record);
+		if (!match || !validPid(+match[1]) || (pid && +match[1] !== pid)) continue;
+		targets.push({ pid: +match[1], started: match[2], program: match[3], platform: 'macOS' });
+	}
+	return targets;
+}
+
+async function describe(pid, signal, helperPath = HELPER) {
+	if (validPid(pid)) return (await processes(pid, signal, helperPath))[0];
+}
+
+function listProcesses(signal, helperPath = HELPER) {
+	return processes(undefined, signal, helperPath);
 }
 
 function counters(line) {
@@ -69,13 +106,13 @@ function sample(previous, current, network = NO_NETWORK) {
 function energySearch(action) {
 	let query;
 	if (action === 'findTimers') {
-		query = /\b(?:Timer|NSTimer|CADisplayLink|DispatchSourceTimer|makeTimerSource|CFRunLoopTimerCreate(?:WithHandler)?|dispatch_source_set_timer|DISPATCH_SOURCE_TYPE_TIMER|timer_create|setitimer)\b/;
+		query = /\b(?:Timer|NSTimer|CADisplayLink|DispatchSourceTimer|makeTimerSource|CFRunLoopTimerCreate(?:WithHandler)?|dispatch_source_set_timer|DISPATCH_SOURCE_TYPE_TIMER|timer_create|setitimer|interval|interval_at|call_later|call_at|setTimeout|setInterval|scheduleAtFixedRate|scheduleWithFixedDelay|fixedRateTimer|NewTicker|NewTimer|AfterFunc|PeriodicTimer)\b/;
 	} else if (action === 'findPolling') {
-		query = /\b(?:sleep|usleep|nanosleep|sleepForTimeInterval|sleepUntilDate|poll|ppoll|pselect|mach_wait_until|dispatch_semaphore_wait|dispatch_group_wait|pthread_cond_timedwait)\s*[(:]|\.wait\s*\(\s*timeout\s*:/;
+		query = /\b(?:sleep|sleep_for|sleep_until|usleep|nanosleep|sleepForTimeInterval|sleepUntilDate|poll|ppoll|pselect|mach_wait_until|dispatch_semaphore_wait|dispatch_group_wait|pthread_cond_timedwait|parkNanos|park_timeout|recv_timeout|wait_timeout|wait_for|delay|Sleep|Delay)\s*[(:]|\.wait\s*\(\s*timeout\s*[:=]/;
 	} else return;
 	return {
 		query: query.source, isRegex: true, isCaseSensitive: true, matchWholeWord: false, triggerSearch: true,
-		filesToInclude: '**/*.{swift,m,mm,h,c,cc,cpp,hpp}', filesToExclude: '', showIncludesExcludes: true,
+		filesToInclude: '**/*.{swift,m,mm,h,c,cc,cpp,cxx,hpp,hxx,rs,kt,kts,java,py,pyw,go,cs,dart,js,jsx,ts,tsx,mjs,cjs,rb,php}', filesToExclude: '', showIncludesExcludes: true,
 		onlyOpenEditors: false, useExcludeSettingsAndIgnoreFiles: true,
 	};
 }
@@ -168,7 +205,7 @@ function startMetrics({ pid, target, remote = false, helperPath = HELPER, networ
 		}
 	};
 	try {
-		if (process.platform !== 'darwin' || remote || !Number.isInteger(pid) || pid <= 1 || pid > 0x7fffffff || !path.isAbsolute(helperPath)) {
+		if (process.platform !== 'darwin' || remote || !validPid(pid) || !path.isAbsolute(helperPath)) {
 			throw new Error('Process metrics require a local macOS process.');
 		}
 		const args = network ? [String(pid), '--network'] : [String(pid)];
@@ -186,4 +223,4 @@ function startMetrics({ pid, target, remote = false, helperPath = HELPER, networ
 	return { dispose };
 }
 
-module.exports = { startMetrics, identify, counters, sample, NetworkRates, energySearch };
+module.exports = { startMetrics, identify, describe, listProcesses, validPid, counters, sample, NetworkRates, energySearch };

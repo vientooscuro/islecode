@@ -1,7 +1,7 @@
 'use strict';
 const vscode = require('vscode');
 const processSessions = require('./lib/metric-sessions');
-const { chooseDebugRoute, prepareSimulatorSession, deviceSessionConfig, sweetpadBuildArgs } = require('./lib/debug');
+const { chooseDebugRoute, dynamicConfigurations, prepareSimulatorSession, deviceSessionConfig, sweetpadBuildArgs } = require('./lib/debug');
 const { aliasSourceMap } = require('./lib/paths');
 const devices = require('./lib/devices');
 const diagnostics = require('./lib/diagnostics');
@@ -67,6 +67,7 @@ async function followOutput(env, app) {
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
 function simulatorSessions(env) {
 	if (!env.simulators) {
+		processSessions.connect(env);
 		const sessions = new Set();
 		env.simulators = sessions;
 		env.context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory('lldb-dap', {
@@ -95,11 +96,11 @@ function simulatorSessions(env) {
 				}
 			}),
 			vscode.debug.onDidTerminateDebugSession(session => {
-				env.metrics?.ended(session.id);
 				// A failed attach can terminate before onDidStartDebugSession.
 				const pending = simulatorAttach(env, session);
 				for (const app of sessions) {
 					if ((app.sessionId && app.sessionId === session.id) || app === pending) {
+						env.metrics?.ended(session.id);
 						release(sessions, app);
 					}
 				}
@@ -213,6 +214,11 @@ async function resolveDevice(env, folder, chosen, signal) {
 async function resolve(env, folder, config, token) {
 	if (!(await ui.requireTrust()) || token?.isCancellationRequested) {
 		return undefined;
+	}
+	// The debugger picker can supply just { noDebug: true }. Keep launch tasks on the Run session.
+	if (config.noDebug === true) {
+		if (config.request !== undefined && config.request !== 'launch') return;
+		return { ...dynamicConfigurations()[0], ...config };
 	}
 	const cancelled = new AbortController();
 	const listener = token?.onCancellationRequested(() => cancelled.abort());

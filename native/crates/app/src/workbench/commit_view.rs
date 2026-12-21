@@ -108,7 +108,7 @@ pub(super) fn keybindings() -> Vec<Keybinding> {
         ("space", TOGGLE, "commitTreeFocus"),
         ("f4", JUMP, "commitTreeFocus"),
         ("delete", DELETE, "commitTreeFocus"),
-        ("f7", NEXT_CHANGE, "commitFocus"),
+        ("f7", NEXT_CHANGE, "commitFocus && (config.rscode.keymap != 'idea' || debugState != 'stopped')"),
         ("shift-f7", PREVIOUS_CHANGE, "commitFocus"),
         ("escape", CLOSE, "commitWindowFocus && !commitDiffFocus && !inQuickInput"),
     ];

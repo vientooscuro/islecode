@@ -13,7 +13,14 @@ export interface Rule {
 	keepDefault?: boolean;
 	/** Only the first of the action's keys. */
 	firstKey?: boolean;
+	/** Show this shortcut in menus while keeping the action's other keys. */
+	primaryKey?: string;
 }
+
+/** Product shortcuts without an IDEA action. */
+export const extraBindings = [
+	{ command: 'islecode.toolWindow.agents', mac: 'cmd+8', win: 'alt+8', linux: 'alt+8' },
+];
 
 /** No condition of its own. */
 const ANYWHERE = '';
@@ -35,6 +42,8 @@ const DIFF = 'textCompareEditorActive';
 const ISLANDS = "config.rscode.design == 'islands'";
 const STRUCTURE = "focusedView == 'outline'";
 const PALETTE = '!inQuickOpen';
+const LAUNCH = `debuggersAvailable && debugState != 'initializing' && ${PALETTE}`;
+const RESTART = `inDebugMode && debugState != 'initializing' && ${PALETTE}`;
 const AT_LEFT = "sideBarFocus && config.workbench.sideBar.location != 'right' || auxiliaryBarFocus && config.workbench.sideBar.location == 'right'";
 const AT_RIGHT = "auxiliaryBarFocus && config.workbench.sideBar.location != 'right' || sideBarFocus && config.workbench.sideBar.location == 'right'";
 /**
@@ -289,13 +298,14 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'workbench.action.debug.start', when: `debuggersAvailable && debugState == 'inactive' && ${EDITOR}` },
 		{ command: 'testing.debugAtCursor', when: `${EDITOR} && testing.activeEditorHasTests` },
 	],
+	// Restart preserves noDebug. Changing modes needs a fresh launch.
 	Run: [
-		{ command: 'workbench.action.debug.run', when: `debuggersAvailable && debugState != 'initializing' && ${PALETTE}` },
-		{ command: 'workbench.action.debug.restart', when: `inDebugMode && ${PALETTE}` },
+		{ command: 'workbench.action.debug.run', when: LAUNCH },
+		{ command: 'workbench.action.debug.restart', args: { noDebug: true }, when: `${RESTART} && focusedSessionIsNoDebug` },
 	],
 	Debug: [
-		{ command: 'workbench.action.debug.start', when: `debuggersAvailable && debugState == 'inactive' && ${PALETTE}` },
-		{ command: 'workbench.action.debug.restart', when: `inDebugMode && ${PALETTE}` },
+		{ command: 'workbench.action.debug.start', when: LAUNCH },
+		{ command: 'workbench.action.debug.restart', args: { noDebug: false }, when: `${RESTART} && !focusedSessionIsNoDebug` },
 	],
 	RerunTests: { command: 'testing.reRunLastRun', when: 'testing.hasAnyResults' },
 	Rerun: { command: 'workbench.action.debug.restart', when: 'inDebugMode && inDebugRepl' },
@@ -315,7 +325,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	SmartStepInto: { command: 'workbench.action.debug.stepInto', when: STOPPED },
 	StepInto: { command: 'workbench.action.debug.stepInto', when: STOPPED },
 	StepOut: { command: 'workbench.action.debug.stepOut', when: STOPPED },
-	Resume: { command: 'workbench.action.debug.continue' },
+	Resume: { command: 'workbench.action.debug.continue', primaryKey: 'f9' },
 	ForceRunToCursor: { command: 'editor.debug.action.runToCursor', when: `debuggersAvailable && ${STOPPED} && ${EDITOR}` },
 	RunToCursor: { command: 'editor.debug.action.runToCursor', when: `debuggersAvailable && ${STOPPED} && ${EDITOR}` },
 	ShowExecutionPoint: { command: 'workbench.action.debug.callStackTop', when: STOPPED },
@@ -336,7 +346,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	NextEditorTab: { command: 'workbench.action.nextEditorInGroup', when: ANYWHERE },
 	PreviousEditorTab: { command: 'workbench.action.previousEditorInGroup', when: ANYWHERE },
 	'Diff.NextChange': { command: 'workbench.action.compareEditor.nextChange', when: DIFF },
-	NextDiff: { command: 'workbench.action.compareEditor.nextChange', when: DIFF },
+	NextDiff: { command: 'workbench.action.compareEditor.nextChange', when: `${DIFF} && debugState != 'stopped'` },
 	'Diff.PrevChange': { command: 'workbench.action.compareEditor.previousChange', when: DIFF },
 	PreviousDiff: { command: 'workbench.action.compareEditor.previousChange', when: DIFF },
 	'Diff.FocusOppositePane': { command: 'workbench.action.compareEditor.focusOtherSide', when: `${DIFF} && editorTextFocus`, keepDefault: true },

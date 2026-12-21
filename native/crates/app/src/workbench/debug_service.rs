@@ -1840,7 +1840,13 @@ fn evaluation_result(name: String, result: Result<Value, String>) -> Variable {
 
 /// The start flow of debugService.ts `startDebugging` and `createSession`; `Err` rejects the start.
 async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, name_or_config: Value, options: Value, tasks: DebugTasks) -> Result<bool, String> {
-    let activation = on_workbench(this, cx, |workbench, _, _| workbench.host.activate_by_event("onDebug"))?;
+    let (activation, switch_from) = on_workbench(this, cx, |workbench, _, _| {
+        let switch_from = workbench.debug.focused_session().filter(|session| {
+            options["startedByUser"] == true && options["parentSessionID"].is_null()
+                && options["noDebug"].as_bool().is_some_and(|run| run != session.no_debug() || session.parent.is_some())
+        }).map(|_| workbench.debug.focus.clone());
+        (workbench.host.activate_by_event("onDebug"), switch_from)
+    })?;
     let _ = activation.await;
     // debugService.ts `startDebugging`: `saveBeforeStart` defaults to `!options.parentSession`; the host passes `suppressSaveBeforeStart`.
     if options["suppressSaveBeforeStart"].as_bool().map_or(options["parentSessionID"].is_null(), |suppress| !suppress) {
@@ -1853,7 +1859,7 @@ async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
     let config = match &name_or_config {
         Value::String(name) => {
             if let Some(compound) = launch.as_ref().and_then(|launch| launch.compound(name)).cloned() {
-                return start_compound(this, cx, folder, launch.expect("a compound comes from a launch"), compound, options).await;
+                return start_compound(this, cx, folder, launch.expect("a compound comes from a launch"), compound, options, switch_from).await;
             }
             match launch.as_ref().and_then(|launch| launch.configuration(name)) {
                 Some(config) => Some(config),
@@ -1865,7 +1871,7 @@ async fn start_debugging_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindow
         _ => None,
     };
     let launch_inputs = launch.map(|launch| launch.inputs).unwrap_or_default();
-    create_session(this, cx, folder, config, options, launch_inputs, tasks).await
+    create_session(this, cx, folder, config, options, launch_inputs, tasks, switch_from).await
 }
 
 /// debugUtils.ts `saveAllBeforeDebugStart`: unless `debug.saveBeforeStart` (for the active editor's language) is
@@ -1893,7 +1899,7 @@ async fn save_all_before_debug_start(this: &WeakEntity<Workbench>, cx: &mut Asyn
 }
 
 /// A compound: each named configuration of the same launch.json, a success only when all start.
-async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, launch: Launch, compound: Value, options: Value) -> Result<bool, String> {
+async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, launch: Launch, compound: Value, options: Value, mut switch_from: Option<DebugFocus>) -> Result<bool, String> {
     let Some(names) = compound["configurations"].as_array() else {
         return Err(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#compoundMustHaveConfigurations"), "Compound must have \"configurations\" attribute set in order to start multiple configurations.").into_owned());
     };
@@ -1908,14 +1914,18 @@ async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
             continue;
         }
         let Some(config) = launch.configuration(name) else { return Err(crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#noConfigurationNameInWorkspace", "Could not find launch configuration '{0}' in the workspace.", &[name])) };
-        all &= Box::pin(create_session(this, cx, folder.clone(), Some(config), options.clone(), launch.inputs.clone(), DebugTasks::PreLaunch)).await?;
+        if Box::pin(create_session(this, cx, folder.clone(), Some(config), options.clone(), launch.inputs.clone(), DebugTasks::PreLaunch, switch_from.clone())).await? {
+            switch_from = None;
+        } else {
+            all = false;
+        }
     }
     Ok(all)
 }
 
 /// debugService.ts `createSession`: the type (guessed from the active editor without one), the providers'
 /// resolution, variables, then a new session; its errors are shown and answer false.
-async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, config: Option<Value>, options: Value, inputs: Vec<Value>, tasks: DebugTasks) -> Result<bool, String> {
+async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, config: Option<Value>, options: Value, inputs: Vec<Value>, tasks: DebugTasks, switch_from: Option<DebugFocus>) -> Result<bool, String> {
     let mut config = config.unwrap_or_else(|| json!({}));
     if options["noDebug"] == true {
         config["noDebug"] = json!(true);
@@ -1934,7 +1944,7 @@ async fn create_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let folder_uri = folder.as_deref().map(exthost::scan::file_uri);
     let resolved = resolve_by_providers(this, cx, folder_uri.clone(), debug_type.clone().unwrap_or_default(), config, None).await?;
     let Some(resolved) = resolved.filter(|resolved| resolved["type"].is_string()) else { return Ok(false) };
-    match finish_session(this, cx, folder, folder_uri, resolved, unresolved, options, inputs, tasks).await {
+    match finish_session(this, cx, folder_uri, resolved, unresolved, options, inputs, tasks, switch_from).await {
         Ok(started) => Ok(started),
         Err(message) => {
             on_workbench(this, cx, |workbench, _, cx| {
@@ -2174,7 +2184,7 @@ async fn resolve_with_substituted_variables(this: &WeakEntity<Workbench>, cx: &m
 }
 /// The rest of `createSession` after the providers: variables, `resolveDebugConfigurationWithSubstitutedVariables`,
 /// the debugger check, then `doCreateSession` and `launchOrAttachToSession`.
-async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, folder_uri: Option<Value>, config: Value, unresolved: Value, options: Value, inputs: Vec<Value>, tasks: DebugTasks) -> Result<bool, String> {
+async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder_uri: Option<Value>, config: Value, unresolved: Value, options: Value, inputs: Vec<Value>, tasks: DebugTasks, switch_from: Option<DebugFocus>) -> Result<bool, String> {
     let debug_type = config["type"].as_str().unwrap_or_default().to_owned();
     let registered = on_workbench(this, cx, |workbench, _, _| workbench.debug.adapter_types.contains(&debug_type))?;
     let Some(mut config) = substitute_variables(this, cx, &folder_uri, config, &inputs).await? else { return Ok(false) };
@@ -2218,7 +2228,6 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
         cx.notify();
         id
     })?;
-    let _ = folder;
     match launch_or_attach(this, cx, &session_id).await {
         Ok(()) => {
             on_workbench(this, cx, |workbench, window, cx| {
@@ -2234,7 +2243,8 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
                 let Some(session) = workbench.debug.session(&session_id) else { return };
                 let dto = workbench.debug.session_dto(session);
                 workbench.host.send("ExtHostDebugService", "$acceptDebugSessionStarted", vec![dto]);
-                if workbench.debug.focus.session.is_none() {
+                // The next Run or Debug should restart this session unless the user changed focus during launch.
+                if workbench.debug.focus.session.is_none() || switch_from.as_ref() == Some(&workbench.debug.focus) {
                     let focus = workbench.debug.focus_target(Some(&session_id), None);
                     workbench.set_debug_focus(focus, Reveal::No, window, cx);
                 }

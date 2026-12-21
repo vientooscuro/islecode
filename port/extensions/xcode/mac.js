@@ -36,32 +36,28 @@ async function prepare(env, selection, cwd, signal, debug) {
 	return launch;
 }
 
-async function perform(env, title, job) {
+async function run(env, { selection: selected, signal: session, onLaunch } = {}) {
 	if (vscode.env?.remoteName || !env.root || !env.container) throw new Error('Choose a local Xcode workspace or project.');
-	await ui.withProgress(env, title, async signal => {
-		const selection = await ui.resolveSelection(env, { ask: true, signal });
+	await ui.withProgress(env, 'Xcode: Run on Mac', async progress => {
+		const signal = session ? ui.buildSignal(env, progress, session) : progress;
+		const selection = selected ?? await ui.resolveSelection(env, { ask: true, signal });
 		signal.throwIfAborted();
 		if (!selection) return;
 		if (!isMac(selection.destination)) throw new Error('The destination changed. Choose a Mac and try again.');
-		await job(selection, signal);
-	});
-}
-
-async function run(env) {
-	return perform(env, 'Xcode: Run on Mac', async (selection, signal) => {
 		const signals = env.runSignals ??= new Set();
-		signals.add(signal);
+		signals.add(progress);
 		try {
 			const launch = await prepare(env, selection, env.root, signal);
 			signal.throwIfAborted();
 			const { log } = ui.runner(env, signal);
 			// Own the executable so Stop only terminates this run. Never log arguments or environment.
+			onLaunch?.();
 			const result = await exec.run(launch.program, launch.args, {
 				cwd: launch.cwd, env: { ...process.env, ...launch.env }, signal, onStdout: log, onStderr: log,
 			});
 			if (!result.aborted && result.code !== 0) throw new Error('The Mac application exited with an error. See the Xcode output.');
 		} finally {
-			signals.delete(signal);
+			signals.delete(progress);
 		}
 	});
 }

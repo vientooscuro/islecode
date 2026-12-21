@@ -5,7 +5,7 @@ const sweetpad = require('./lib/sweetpad');
 const { DEBUG_TYPE } = require('./lib/debug');
 const ui = require('./ui');
 
-async function delegate(key, { trusted = true, destination, scheme, current } = {}) {
+async function delegate(key, { trusted = true, destination, scheme, current, beforeExecute } = {}) {
 	if (trusted && !(await ui.requireTrust())) {
 		return;
 	}
@@ -23,6 +23,7 @@ async function delegate(key, { trusted = true, destination, scheme, current } = 
 		}
 		return;
 	}
+	beforeExecute?.();
 	if (scheme) {
 		await vscode.commands.executeCommand(id, { scheme });
 		return true;
@@ -35,6 +36,44 @@ async function delegate(key, { trusted = true, destination, scheme, current } = 
 		return true;
 	}
 	return vscode.commands.executeCommand(id);
+}
+
+// SweetPad resolves the destination after dispatch. Stop can arrive before it registers the task.
+async function runDevice(env, scheme, current, signal, onLaunch) {
+	if (env.deviceRunPending) throw new Error('Another device launch is in progress.');
+	env.deviceRunPending = true;
+	let execution, listener, failure;
+	const cancel = () => execution?.terminate();
+	function beforeExecute() {
+		// SweetPad would terminate any previous task with this lock, including an unrelated build.
+		if (vscode.tasks.taskExecutions.some(item => item.task.definition.lockId === 'sweetpad.build')) {
+			throw new Error('Another SweetPad build is running. Stop it or wait for it to finish.');
+		}
+		listener = vscode.tasks.onDidStartTask(event => {
+			const { task } = event.execution;
+			if (execution || task.name !== 'Launch' || task.source !== 'sweetpad' || task.definition.lockId !== 'sweetpad.build' || task.definition.metadata?.scheme !== scheme) return;
+			execution = event.execution;
+			try {
+				if (signal.aborted || !current()) return cancel();
+				onLaunch?.();
+			} catch (error) {
+				failure = error;
+				cancel();
+			}
+		});
+		signal.addEventListener('abort', cancel, { once: true });
+	}
+	try {
+		await delegate('run', { scheme, current, beforeExecute });
+	} catch (error) {
+		signal.throwIfAborted();
+		throw failure ?? error;
+	} finally {
+		env.deviceRunPending = false;
+		listener?.dispose();
+		signal.removeEventListener('abort', cancel);
+	}
+	if (failure) throw failure;
 }
 
 async function run(env) {
@@ -141,4 +180,4 @@ async function profileInstruments(env) {
 	return require('./device-commands').profile(env);
 }
 
-module.exports = { run, build, stop, clean, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };
+module.exports = { run, runDevice, build, stop, clean, debug, test, chooseScheme, chooseDestination, applyScheme, applyDestination, openInXcode, openSimulator, pairDevice, profileInstruments };

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-const { startMetrics, identify, counters, sample, NetworkRates, energySearch } = require('../lib/process-metrics');
+import { once } from 'node:events';
+const { startMetrics, identify, describe, listProcesses, counters, sample, NetworkRates, energySearch } = require('../lib/process-metrics');
 
 test('rates use the elapsed time and count 100% for each fully occupied logical CPU', () => {
 	const first = counters('1000000 20000 100 1000 250 4 200 0 3 1000 90 20 0 40');
@@ -49,7 +50,7 @@ test('energy searches find timer and polling candidates in workspace sources onl
 	const polling = energySearch('findPolling');
 	for (const search of [timers, polling]) {
 		expect(search).toMatchObject({ isRegex: true, triggerSearch: true, onlyOpenEditors: false, useExcludeSettingsAndIgnoreFiles: true });
-		expect(search.filesToInclude).toContain('swift');
+		for (const ext of ['swift', 'cpp', 'rs', 'kt', 'java', 'py']) expect(search.filesToInclude).toContain(ext);
 		expect(search).not.toHaveProperty('replace');
 	}
 	const timer = new RegExp(timers.query);
@@ -64,6 +65,12 @@ test('energy searches find timer and polling candidates in workspace sources onl
 	}
 	expect(poll.test('func asleep() { return }')).toBe(false);
 	expect(timer.test('let myTimer = nil')).toBe(false);
+	for (const call of ['tokio::time::interval(period)', 'worker.scheduleAtFixedRate(task, 1, 1, SECONDS)', 'fixedRateTimer()', 'loop.call_later(1, job)']) {
+		expect(timer.test(call)).toBe(true);
+	}
+	for (const call of ['std::this_thread::sleep_for(1s)', 'std::thread::sleep(d)', 'delay(500)', 'Thread.sleep(30)', 'event.wait(timeout=2)']) {
+		expect(poll.test(call)).toBe(true);
+	}
 	expect(energySearch('arbitrary')).toBeUndefined();
 });
 
@@ -105,6 +112,26 @@ test('a missing helper reports one error and never starts network collection', a
 });
 
 const helperPath = process.env.RSCODE_TEST_METRICS_HELPER;
+test.skipIf(!helperPath || process.platform !== 'darwin')('a local CLI selection and a DAP PID resolve to the same live executable and launch', async () => {
+	const child = spawn('/bin/sleep', ['30'], { stdio: 'ignore', argv0: 'not the executable' });
+	const closed = once(child, 'close');
+	try {
+		const target = await describe(child.pid, undefined, helperPath);
+		expect(target).toEqual({
+			pid: child.pid, program: expect.stringMatching(/\/sleep$/), platform: 'macOS', started: expect.stringMatching(/^[1-9]\d+$/),
+		});
+		expect(await identify({ pid: child.pid, program: '/bin/sleep' }, undefined, helperPath)).toBe(target.started);
+		const all = await listProcesses(undefined, helperPath);
+		expect(all.find((item: any) => item.pid === child.pid)).toEqual(target);
+		expect(await describe(child.pid, AbortSignal.abort(), helperPath)).toBeUndefined();
+		expect(await describe(String(child.pid), undefined, helperPath)).toBeUndefined();
+	} finally {
+		child.kill();
+		await closed;
+	}
+	expect(await describe(child.pid, undefined, helperPath)).toBeUndefined();
+});
+
 test.skipIf(!helperPath || process.platform !== 'darwin')('a Mac PID must match the selected executable before the view is first opened', async () => {
 	const processInfo = { pid: process.pid, program: process.execPath };
 	const started = await identify(processInfo, undefined, helperPath);

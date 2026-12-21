@@ -1,0 +1,84 @@
+{
+	"name": "process-metrics",
+	"displayName": "Process Metrics",
+	"description": "Monitor CPU, memory, energy, disk and network usage for local programs in Run and Debug.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "LicenseRef-IsleCode-1.0",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Debuggers"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onDebug",
+		"onCommand:rscode.debug.monitorProcess"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false
+		},
+		"virtualWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "rscode.debug.monitorProcess",
+				"title": "Monitor Running Process…",
+				"category": "Debug",
+				"icon": "$(pulse)"
+			},
+			{
+				"command": "rscode.debug.stopMonitoring",
+				"title": "Stop Monitoring Running Processes",
+				"category": "Debug",
+				"icon": "$(debug-stop)"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "rscode.debug.monitorProcess",
+					"when": "isMac && isWorkspaceTrusted && !remoteName"
+				},
+				{
+					"command": "rscode.debug.stopMonitoring",
+					"when": "rscode.debug.monitoringProcess"
+				}
+			],
+			"debug/toolBar": [
+				{
+					"command": "rscode.debug.monitorProcess",
+					"group": "navigation@56",
+					"when": "isMac && isWorkspaceTrusted && !remoteName && inDebugMode && !rscode.xcode.processDebug"
+				}
+			],
+			"view/title": [
+				{
+					"command": "rscode.debug.monitorProcess",
+					"group": "navigation@1",
+					"when": "view == rscode.xcode.process && isMac && isWorkspaceTrusted && !remoteName"
+				},
+				{
+					"command": "rscode.debug.stopMonitoring",
+					"group": "navigation@2",
+					"when": "view == rscode.xcode.process && rscode.debug.monitoringProcess"
+				}
+			]
+		},
+		"views": {
+			"debug": [
+				{
+					"id": "rscode.xcode.process",
+					"name": "Process",
+					"type": "webview",
+					"when": "rscode.xcode.processDebug"
+				}
+			]
+		}
+	}
+}
