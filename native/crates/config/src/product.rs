@@ -1,6 +1,6 @@
-//! The port's product values: port/product.json and, on macOS, port/product.darwin.json over it, whose null stands for
-//! a key the product does not have. Every crate reads the names from here, the app through `app/src/product.rs` with
-//! upstream's product.json below; port/tools/lib/product.ts merges the same files for the packagers.
+//! The port's product values come from port/product.json, with port/product.darwin.json over it on macOS.
+//! A null disables an inherited key. The app reads this overlay in app/src/product.rs and the packagers and the
+//! extension host merge the same files in port/tools/lib/product.ts.
 
 use std::sync::LazyLock;
 
@@ -46,52 +46,46 @@ pub fn url_protocol() -> &'static str {
 }
 
 pub fn bundle_identifier() -> &'static str {
-    text("darwinBundleIdentifier")
+    text(match std::env::consts::OS {
+        "macos" => "darwinBundleIdentifier",
+        "windows" => "win32AppUserModelId",
+        _ => "linuxDesktopName",
+    })
 }
 
-/// The service name of the app's items in the system's credential store. The macOS app keeps its own, so it never
-/// changes the items of an RSCode beside it; elsewhere the name stays the one existing installs wrote.
+/// Keep extension secrets and proxy credentials separate from other editors on every OS.
 pub fn credential_service(kind: &str) -> String {
-    let owner = if cfg!(target_os = "macos") { name_long() } else { "Code - OSS" };
-    format!("{owner} {kind}")
+    format!("{} {kind}", name_long())
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use serde_json::json;
 
-    use super::for_platform;
-
-    const IDENTITY: [&str; 7] = ["nameShort", "nameLong", "applicationName", "dataFolderName", "sharedDataFolderName", "darwinBundleIdentifier", "urlProtocol"];
+    use super::*;
 
     #[test]
-    fn macos_has_an_identity_of_its_own_and_the_other_platforms_keep_theirs() {
-        let (base, darwin) = (for_platform(false), for_platform(true));
-        for key in IDENTITY {
-            assert!(darwin[key].as_str().is_some_and(|value| !value.is_empty()), "{key}");
-            assert_ne!(darwin[key], base[key], "{key} would be shared with an RSCode on the same Mac");
+    fn the_binary_and_its_system_services_keep_a_separate_identity() {
+        for darwin in [false, true] {
+            let product = for_platform(darwin);
+            let names = ["nameShort", "nameLong", "applicationName", "urlProtocol", "dataFolderName", "sharedDataFolderName"].map(|key| product[key].as_str().unwrap());
+            assert_eq!(names, ["IsleCode", "IsleCode", "islecode", "islecode", ".islecode", ".islecode-shared"]);
         }
-        let names = ["nameShort", "nameLong", "applicationName", "dataFolderName", "darwinBundleIdentifier", "urlProtocol"].map(|key| base[key].as_str().unwrap());
-        assert_eq!(names, ["RSCode", "RSCode", "rscode", ".rscode", "com.rokartur.rscode", "rscode"]);
+        assert_eq!(bundle_identifier(), "com.vientooscuro.islecode");
+        assert_eq!(credential_service("Secret Storage"), "IsleCode Secret Storage");
+        assert_eq!(credential_service("Proxy Credentials"), "IsleCode Proxy Credentials");
     }
 
-    /// updateService.darwin.ts and update.contribution.ts: a product without the URLs has no checks and no notes.
+    /// abstractUpdateService.ts and update.contribution.ts: the checkout must also discard inherited URLs.
     #[test]
-    fn macos_has_no_update_feed_and_offers_no_rscode_download() {
-        let (base, darwin) = (for_platform(false), for_platform(true));
-        for key in ["updateUrl", "downloadUrl", "releaseNotesUrl"] {
-            assert!(base[key].is_string() && darwin[key].is_null(), "{key}");
+    fn no_build_inherits_a_feed_download_or_release_notes() {
+        for darwin in [false, true] {
+            let mut product = json!({ "updateUrl": "old", "downloadUrl": "old", "releaseNotesUrl": "old" });
+            merge(&mut product, &for_platform(darwin));
+            for key in ["updateUrl", "downloadUrl", "releaseNotesUrl"] {
+                assert!(product[key].is_null(), "{key}");
+            }
+            assert!(product["extensionStores"].as_array().is_some_and(|stores| !stores.is_empty()));
         }
-    }
-
-    #[test]
-    fn every_other_value_is_the_same_on_all_platforms() {
-        let (mut base, mut darwin) = (for_platform(false), for_platform(true));
-        for product in [&mut base, &mut darwin] {
-            let product = product.as_object_mut().unwrap();
-            product.retain(|key, _| !IDENTITY.contains(&key.as_str()) && !["updateUrl", "downloadUrl", "releaseNotesUrl"].contains(&key.as_str()));
-        }
-        assert_eq!(base, darwin);
-        assert!(matches!(&base["extensionStores"], Value::Array(stores) if !stores.is_empty()));
     }
 }

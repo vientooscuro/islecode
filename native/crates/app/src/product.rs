@@ -117,6 +117,10 @@ pub fn name_short() -> &'static str {
     get("nameShort").as_str().expect("port/product.json has nameShort")
 }
 
+pub fn application_name() -> &'static str {
+    get("applicationName").as_str().expect("product.json has applicationName")
+}
+
 /// The folder in the home folder that holds the user data.
 pub fn data_folder_name() -> &'static str {
     get("dataFolderName").as_str().expect("port/product.json has dataFolderName")
@@ -134,7 +138,7 @@ mod tests {
         let overlay = config::product::for_platform(cfg!(target_os = "macos"));
         assert_eq!(super::name_long(), overlay["nameLong"]);
         assert_eq!(super::name_short(), overlay["nameShort"]);
-        for key in ["urlProtocol", "darwinBundleIdentifier", "dataFolderName", "applicationName", "updateUrl", "releaseNotesUrl"] {
+        for key in ["urlProtocol", "darwinBundleIdentifier", "dataFolderName", "sharedDataFolderName", "applicationName", "updateUrl", "downloadUrl", "releaseNotesUrl"] {
             assert_eq!(super::get(key), &overlay[key], "{key}");
         }
         assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.151")));

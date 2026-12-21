@@ -163,11 +163,12 @@ fn writable_bundle(name: &str) -> PathBuf {
     bundle
 }
 
-/// The macOS product has no feed: an RSCode release must never replace the app.
+/// abstractUpdateService.ts: no platform of this fork inherits an update feed.
 #[test]
 fn only_a_product_with_an_update_url_checks() {
     assert_eq!(update_url(&config::product::for_platform(true)), Err(DisablementReason::MissingConfiguration));
-    assert_eq!(update_url(&config::product::for_platform(false)), Ok("https://github.com/rokartur/rscode/releases"));
+    assert_eq!(update_url(&config::product::for_platform(false)), Err(DisablementReason::MissingConfiguration));
+    assert_eq!(update_url(&json!({ "updateUrl": "https://example.org/releases" })), Ok("https://example.org/releases"));
     assert_eq!(update_url(&json!({ "updateUrl": "" })), Err(DisablementReason::MissingConfiguration));
 }
 
@@ -325,6 +326,8 @@ fn an_update_found_on_linux_waits_and_download_opens_the_download_page(cx: &mut 
     let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
     let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str());
     let (url, _) = serve(Box::leak(Box::new([reply])));
+    // updateService.linux.ts: without a download page the feed asset itself opens.
+    let archive = format!("{url}/latest/download/RSCode-darwin-arm64.zip");
     let (service, _) = service_with(Ok(config(url, &bundle)), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
@@ -333,8 +336,7 @@ fn an_update_found_on_linux_waits_and_download_opens_the_download_page(cx: &mut 
     cx.run_until_parked();
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "available for download");
     service.update(cx, |service, cx| service.download_update(true, cx));
-    // port/product.json `downloadUrl`: the feed's archive would not upgrade a .deb, .rpm or AppImage install.
-    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/rokartur/rscode/releases/latest"));
+    assert_eq!(cx.opened_url().as_deref(), Some(archive.as_str()));
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "idle");
 }
 
@@ -366,7 +368,7 @@ fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppCo
         std::thread::sleep(Duration::from_millis(50));
     }
     let State::Ready { app, .. } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("not ready") };
-    assert_eq!(app, bundle.with_file_name("staging").join("RSCodeSetup-bbbb.exe"));
+    assert_eq!(app, bundle.with_file_name("staging").join(format!("{}Setup-bbbb.exe", crate::product::name_short())));
     assert_eq!(std::fs::read_to_string(&app).unwrap(), setup);
     assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{platform}.json"), "/latest/download/RSCodeUserSetup.exe".to_owned()]);
 }

@@ -26,7 +26,7 @@ pub fn running_bundle() -> Option<PathBuf> {
 
 /// Squirrel.Mac's `<bundle id>.ShipIt` cache folder: the download (`update`, removed at startup) and the helper's log.
 pub fn shipit_dir() -> PathBuf {
-    let id = crate::product::get("darwinBundleIdentifier").as_str().expect("product.json has darwinBundleIdentifier");
+    let id = crate::product::get("darwinBundleIdentifier").as_str().unwrap_or_else(config::product::bundle_identifier);
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(format!("Library/Caches/{id}.ShipIt"))
 }
 

@@ -1,12 +1,3 @@
 {
-	"nameShort": "IsleCode",
-	"nameLong": "IsleCode",
-	"applicationName": "islecode",
-	"dataFolderName": ".islecode",
-	"sharedDataFolderName": ".islecode-shared",
-	"darwinBundleIdentifier": "com.vientooscuro.islecode",
-	"urlProtocol": "islecode",
-	"updateUrl": null,
-	"downloadUrl": null,
-	"releaseNotesUrl": null
+	"darwinBundleIdentifier": "com.vientooscuro.islecode"
 }
