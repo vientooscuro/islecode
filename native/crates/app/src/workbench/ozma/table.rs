@@ -273,33 +273,7 @@ impl Grid {
         self.timeline.remeasure_labels(model, &rows);
         let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
         if sort_changed || !filter.is_empty() {
-            let mut anchor = self.list.logical_scroll_top();
-            let top = self.rows.get(anchor.item_ix).copied();
-            let removed = self.rows.iter().enumerate().filter_map(|(pos, row)| rows.contains(row).then_some(pos)).collect::<Vec<_>>();
-            for &pos in removed.iter().rev() {
-                self.rows.remove(pos);
-                self.list.splice(pos..pos + 1, 0);
-            }
-            for &row in &rows {
-                if !filter.is_empty() && !model.is_new(row) && !self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(&filter)) {
-                    self.selected.shift_remove(&row);
-                    continue;
-                }
-                let pos = self.rows.partition_point(|&other| {
-                    self.order.map_or(std::cmp::Ordering::Equal, |order| compare(model, order, other, row)).then(other.cmp(&row)).is_lt()
-                });
-                self.rows.insert(pos, row);
-                self.list.splice(pos..pos, 1);
-            }
-            if let Some(pos) = top.and_then(|row| self.rows.iter().position(|&r| row == r)) {
-                anchor.item_ix = pos;
-                self.list.scroll_to(anchor);
-            }
-            self.epoch += 1;
-            if !filter.is_empty() {
-                self.update_selection(model);
-                self.refresh_totals(model);
-            }
+            self.merge_label_rows(model, rows, &filter, resized);
         } else if !resized {
             // A stable order lets us find just the changed slots, without a row scan.
             remeasure_rows(&self.list, rows.into_iter().filter_map(|row| {
@@ -311,6 +285,58 @@ impl Grid {
             }));
         }
         if resized { self.list.remeasure(); }
+    }
+
+    // A single ID can label thousands of rows. Sort only the changed subset,
+    // merge once, and invalidate a selection only when its coordinates moved.
+    fn merge_label_rows(&mut self, model: &Model, rows: BTreeSet<usize>, filter: &str, resized: bool) {
+        let mut eligible = rows.iter().copied().filter(|&row| {
+            filter.is_empty() || model.is_new(row)
+                || self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(filter))
+        }).collect::<Vec<_>>();
+        let changed = rows.into_iter().collect::<std::collections::HashSet<_>>();
+        if !filter.is_empty() {
+            self.selected.retain(|row| !changed.contains(row) || eligible.binary_search(row).is_ok());
+        }
+        let by_order = |a: usize, b: usize| {
+            self.order.map_or(std::cmp::Ordering::Equal, |order| compare(model, order, a, b)).then(a.cmp(&b))
+        };
+        if self.order.is_some() {
+            eligible.sort_unstable_by(|&a, &b| by_order(a, b));
+        }
+        let mut kept = self.rows.iter().copied().filter(|r| !changed.contains(r)).peekable();
+        let mut next = Vec::with_capacity(self.rows.len().max(eligible.len()));
+        // Reuse the allocation for positions needing a new height measurement.
+        for row in &mut eligible {
+            while let Some(other) = kept.next_if(|&other| by_order(other, *row).is_lt()) {
+                next.push(other);
+            }
+            let pos = next.len();
+            next.push(*row);
+            *row = pos;
+        }
+        next.extend(kept);
+
+        if self.rows != next {
+            let mut anchor = self.list.logical_scroll_top();
+            let top = self.rows.get(anchor.item_ix).copied();
+            let start = self.rows.iter().zip(&next).take_while(|(a, b)| a == b).count();
+            let tail = self.rows[start..].iter().rev().zip(next[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+            let end = next.len() - tail;
+            self.list.splice(start..self.rows.len() - tail, end - start);
+            self.rows = next;
+            eligible.retain(|&pos| pos < start || pos >= end);
+            if let Some(pos) = top.and_then(|row| self.rows.iter().position(|&r| row == r)) {
+                anchor.item_ix = pos;
+                self.list.scroll_to(anchor);
+            }
+            self.epoch += 1;
+            if !filter.is_empty() {
+                self.update_selection(model);
+                self.refresh_totals(model);
+            }
+        }
+        if !resized { remeasure_rows(&self.list, eligible.into_iter()); }
     }
 
     // Splice retains measured heights and moves the viewport anchor with the same row,
@@ -960,4 +986,30 @@ impl Workbench {
             .child(table)
             .into_any_element()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn label_fix_mass_sort_keeps_the_anchor_and_only_changes_the_epoch_for_actual_moves() {
+    let mut page = super::model::records::tests::writable();
+    page["info"]["columns"][2]["valueType"] = serde_json::json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"teams"}}});
+    page["result"]["rows"] = Value::Array((0..6000).map(|index| {
+        let id = if index < 3000 { 1 } else { 2 };
+        serde_json::json!({"values":[{},{},{"value":[id],"attributes":{"options_view":{"ref":{"name":"teams"},"args":{"team":id}}}}]})
+    }).collect());
+    let mut model = Model::parse(&page).unwrap();
+    let mut grid = Grid::default();
+    grid.reset(&model);
+    grid.sort(&model, 2);
+    grid.list.scroll_to(gpui::ListOffset { item_ix: 3200, offset_in_item: px(3.) });
+    let before = grid.epoch;
+    let first = model.first_labels("crm").unwrap().apply(&mut model, &serde_json::json!({"options":[{"id":1,"label":"10"}]}));
+    grid.labels_changed(&model, first);
+    assert_eq!(grid.epoch, before);
+    assert_eq!(grid.list.logical_scroll_top().item_ix, 3200);
+    let second = model.next_labels(&[]).unwrap().apply(&mut model, &serde_json::json!({"options":[{"id":2,"label":"0"}]}));
+    grid.labels_changed(&model, second);
+    assert_eq!(grid.epoch, before + 1);
+    assert_eq!(grid.rows, (3000..6000).chain(0..3000).collect::<Vec<_>>());
+    assert_eq!(grid.list.logical_scroll_top(), gpui::ListOffset { item_ix: 200, offset_in_item: px(3.) });
 }
