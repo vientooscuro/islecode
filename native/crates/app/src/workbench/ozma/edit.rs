@@ -281,8 +281,9 @@ impl Workbench {
             row,
             col,
         };
+        let form = view.layout_at(scope) == Layout::Form || view.detail_at(scope).is_some();
         match cell.kind["type"].as_str() {
-            Some("bool") if !cell.nullable && row.is_some() => {
+            Some("bool") if !form && !cell.nullable && row.is_some() => {
                 let next = model.value(row.unwrap(), col) != true;
                 self.ozma_apply(&target, next.into(), None, cx);
             }
