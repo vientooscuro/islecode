@@ -174,7 +174,14 @@ impl View {
                 }
                 return;
             }
-            Page::Main(page) => page,
+            Page::Main(mut page) => {
+                // An appended page joins the existing model. Reuse both successful and
+                // failed previews until an explicit retry or full reload.
+                if page.request.movement == PageMove::Append && let Some(model) = self.model_at(page.request.scope) {
+                    page.markup.retain(|item| !item.resolved(model));
+                }
+                page
+            }
         };
         if page.author {
             self.phase = Phase::Labels(page);

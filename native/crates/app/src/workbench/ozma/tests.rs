@@ -912,10 +912,10 @@ fn named_frame_in_a_new_record_loads_on_demand_and_can_retry(cx: &mut gpui::Test
     cx.run_until_parked();
     wb.update(cx, |wb, _| {
         let view = wb.ozma.as_ref().unwrap();
-        assert!(view.idle() && view.status.contains("Unavailable"));
+        assert!(view.idle() && !view.status.contains("Unavailable"));
         assert!(view.dirty());
     });
-    click(cx, "ozma-frame-open-0-0");
+    click(cx, "ozma-frame-retry-0-0");
     assert_eq!(retry.try_recv().unwrap().unwrap().unwrap()["target"], request);
 }
 

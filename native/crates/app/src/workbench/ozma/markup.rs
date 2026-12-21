@@ -8,24 +8,26 @@ use std::sync::Arc;
 
 // Row indices move when drafts are removed. The server identifies markup by
 // schema and name, so previews and activations use that same identity.
-pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Cached>>;
+pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Resolved>>;
+type Resolved = Result<Cached, &'static str>;
 
 pub(super) struct Cached {
     source: Arc<str>,
-    blocks: Option<Arc<Preview>>,
+    pub(super) blocks: Option<Arc<Preview>>,
 }
 
 impl Cached {
-    pub(super) fn read(response: &Value) -> Result<Self, String> {
-        if let Some(message) = response["error"].as_str() {
-            return Err(message.into());
+    pub(super) fn read(response: &Value) -> Resolved {
+        // Keep backend diagnostics out of both the form and the shared reference cache.
+        if !response["error"].is_null() {
+            return Err("Could not load markup");
         }
         let source = response["view"]["result"]["rows"][0]["values"][0]["value"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .ok_or("No HTML was returned for this control.")?;
+            .ok_or("Markup not found")?;
         if source.len() > super::frame::MAX_MARKUP {
-            return Err("Embedded markup exceeds 1 MiB.".into());
+            return Err("Embedded markup exceeds 1 MiB");
         }
         Ok(Self {
             source: source.into(),
@@ -40,16 +42,23 @@ pub(super) struct Markup {
     cells: Vec<(usize, usize)>,
 }
 
+fn preview_allowed(model: &Model, row: usize, col: usize) -> bool {
+    model.attr(row, col, "visible") != false && model.attr(row, col, "soft_disabled") != true
+}
+
 impl Markup {
     pub fn pending(model: &Model) -> Vec<Self> {
         // Limit eager previews, not the number of controls the user can activate.
         let mut out: Vec<Self> = vec![];
         for (row, cells) in model.rows.iter().enumerate() {
             for col in 0..cells.len() {
-                if model.control(row, col) != "iframe" || model.attr(row, col, "visible") == false || model.attr(row, col, "soft_disabled") == true {
+                if model.control(row, col) != "iframe" || !preview_allowed(model, row, col) {
                     continue;
                 }
                 let Some((schema, name)) = reference(model, row, col) else { continue };
+                if model.frame_markup.get(schema).is_some_and(|entries| entries.contains_key(name)) {
+                    continue;
+                }
                 if let Some(group) = out.iter_mut().find(|g| g.schema == schema && g.name == name) {
                     group.cells.push((row, col));
                 } else if out.len() < 6 {
@@ -73,21 +82,27 @@ impl Markup {
         })
     }
 
+    pub fn resolved(&self, model: &Model) -> bool {
+        model.frame_markup.get(&self.schema).is_some_and(|entries| entries.contains_key(&self.name))
+    }
+
+    pub fn matches(&self, model: &Model, row: usize, col: usize) -> bool {
+        reference(model, row, col) == Some((&self.schema, &self.name))
+    }
+
     pub fn request(&self) -> Value {
         json!({"type":"load","offset":0,"limit":1,"target":{"schema":"funapp","name":"iframe_markup_by_name","args":{"schema":self.schema,"name":self.name}}})
     }
 
     pub fn apply(self, model: &mut Model, response: &Value) {
-        if let Ok(doc) = Cached::read(response) {
-            self.store(model, doc);
-        }
+        self.store(model, Cached::read(response));
     }
 
-    pub fn store(self, model: &mut Model, doc: Cached) {
+    pub fn store(self, model: &mut Model, result: Resolved) {
         for (row, col) in self.cells {
-            model.rows[row][col].rich = doc.blocks.clone();
+            model.rows[row][col].rich = result.as_ref().ok().and_then(|doc| doc.blocks.clone());
         }
-        model.frame_markup.entry(self.schema).or_default().insert(self.name, doc);
+        model.frame_markup.entry(self.schema).or_default().insert(self.name, result);
     }
 }
 
@@ -99,6 +114,14 @@ pub(super) fn reference(model: &Model, row: usize, col: usize) -> Option<(&str, 
     Some(("user", model.attr(row, col, "iframe_markup_name").as_str()?))
 }
 
+pub(super) fn cached(model: &Model, row: usize, col: usize) -> Option<&Resolved> {
+    let (schema, name) = reference(model, row, col)?;
+    if !preview_allowed(model, row, col) {
+        return None;
+    }
+    model.frame_markup.get(schema)?.get(name)
+}
+
 pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
     if reference(model, row, col).is_some() || model.attr(row, col, "iframe_srcdoc").is_string() {
         return None;
@@ -107,8 +130,8 @@ pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
 }
 
 pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
-    if let Some((schema, name)) = reference(model, row, col) {
-        Some(&model.frame_markup.get(schema)?.get(name)?.source)
+    if reference(model, row, col).is_some() {
+        Some(&cached(model, row, col)?.as_ref().ok()?.source)
     } else {
         model.attr(row, col, "iframe_srcdoc").as_str().filter(|v| !v.is_empty())
     }
@@ -118,8 +141,8 @@ pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Previ
     if model.attr(row, col, "visible") == false {
         return None;
     }
-    if let Some((schema, name)) = reference(model, row, col) {
-        return model.frame_markup.get(schema)?.get(name)?.blocks.clone();
+    if reference(model, row, col).is_some() {
+        return cached(model, row, col)?.as_ref().ok()?.blocks.clone();
     }
     parse(model.attr(row, col, "iframe_srcdoc").as_str()?).map(Preview::plain).map(Arc::new)
 }

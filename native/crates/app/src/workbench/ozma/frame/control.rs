@@ -6,12 +6,19 @@ use gpui::{AnyElement, Context, Role, Window, div, prelude::*, px};
 use serde_json::Value;
 
 pub(in crate::workbench::ozma) struct Fetch {
-    owner: gpui::AnyWindowHandle,
+    // A preview retry has no permission to activate a browser or share the field.
+    activate_in: Option<gpui::AnyWindowHandle>,
     address: Address,
     markup: markup::Markup,
 }
 
 impl View {
+    fn fetch_markup(&mut self, address: Address, markup: markup::Markup, activate_in: Option<gpui::AnyWindowHandle>) {
+        let request = markup.request();
+        self.phase = Phase::Markup(Fetch { activate_in, address, markup });
+        self.send(request);
+    }
+
     pub(super) fn remeasure_frame(&self, scope: usize) {
         if self.model_at(scope).is_some() {
             self.grid_at(scope).forms.remeasure();
@@ -58,7 +65,9 @@ impl Workbench {
         }
         let p = self.ozma_palette();
         let id = model.ui_id(format!("ozma-frame-open-{row}-{col}"));
-        let inline = markup::reference(model, row, col).is_some() || markup::document(model, row, col).is_some();
+        let cached = markup::cached(model, row, col);
+        let named = cached.is_some() || markup::reference(model, row, col).is_some();
+        let inline = named || markup::document(model, row, col).is_some();
         let url = markup::page_url(model, row, col);
         let mut body = div()
             .id(model.ui_id(format!("ozma-embedded-{row}-{col}")))
@@ -74,10 +83,40 @@ impl Workbench {
                     .border_1()
                     .border_color(p.card_border)
             });
-        if form && let Some(preview) = &model.rows[row][col].rich {
+        let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));
+        if let Some(Err(message)) = cached {
+            let message = *message;
+            bar = bar
+                .child(self.icon("warning", 16., 14., self.color("editorWarning.foreground")))
+                .child(
+                    div()
+                        .id("ozma-frame-error")
+                        .role(Role::Status)
+                        .aria_label(message)
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .text_color(p.text)
+                        .when(!form, |d| d.truncate())
+                        .child(message),
+                );
+            if enabled {
+                let address = Address { scope, row, col };
+                let retry = self.ozma_button_control(model.ui_id(format!("ozma-frame-retry-{row}-{col}")), "Retry", false, cx, move |wb, w, cx| {
+                    wb.retry_ozma_markup(address, w, cx);
+                });
+                bar = bar.child(retry.aria_description(message).focus_visible(move |d| d.border_1().border_color(p.focus)));
+            }
+            return body.child(bar).into_any_element();
+        }
+        // A sibling may have retried the same reference since this cell was formatted.
+        let preview = if named { cached.and_then(|entry| entry.as_ref().ok()?.blocks.as_ref()) } else { model.rows[row][col].rich.as_ref() };
+        if form && let Some(preview) = preview {
+            let selector = model.ui_id(format!("ozma-frame-preview-{row}-{col}"));
             body = body.child(
                 div()
                     .id("ozma-embedded-preview")
+                    .debug_selector(move || selector.clone())
                     .px(px(10.))
                     .py(px(8.))
                     .max_h(px(200.))
@@ -85,7 +124,6 @@ impl Workbench {
                     .child(self.markdown_blocks(&id, &preview.blocks, p.markdown_style(enabled), "plaintext", cx)),
             );
         }
-        let mut bar = div().w_full().flex().items_center().gap(px(6.)).when(form, |d| d.bg(p.header).px(px(7.)).py(px(3.)));
         let page = url.and_then(|url| bridge::page_url(url).ok());
         let external = page.as_ref().is_some_and(|url| !bridge::interactive_url(url));
         let origin = page.map(|url| url.origin().ascii_serialization());
@@ -120,9 +158,25 @@ impl Workbench {
         body.child(bar).into_any_element()
     }
 
+    fn retry_ozma_markup(&mut self, address: Address, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ozma_frame_available(window, cx) {
+            return;
+        }
+        let Address { scope, row, col } = address;
+        let Some(view) = self.ozma.as_mut().filter(|v| v.allows_actions_at(scope)) else { return };
+        let Some(model) = address.model(view) else { return };
+        if matches!(markup::cached(model, row, col), Some(Err(_)))
+            && let Some(markup) = markup::Markup::for_field(model, row, col)
+        {
+            window.focus(&view.focus, cx);
+            view.fetch_markup(address, markup, None);
+            cx.notify();
+        }
+    }
+
     pub(in crate::workbench::ozma) fn ozma_markup_received(&mut self, data: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let view = self.ozma.as_mut().unwrap();
-        let Phase::Markup(Fetch { owner, address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
+        let Phase::Markup(Fetch { activate_in, address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
             unreachable!("only a markup reply can reach this path");
         };
         let ticket = view.ticket();
@@ -139,16 +193,13 @@ impl Workbench {
                     return view.disconnect();
                 }
                 view.phase = Phase::Idle;
-                let doc = match result {
-                    Ok(doc) => doc,
-                    Err(message) => return wb.ozma_error(message, cx),
-                };
-                if address.model(view).is_none() {
+                if !address.model(view).is_some_and(|m| markup.matches(m, address.row, address.col)) {
                     return;
                 }
-                markup.store(view.model_at_mut(address.scope).unwrap(), doc);
+                let activate = result.is_ok() && activate_in == Some(window.window_handle());
+                markup.store(view.model_at_mut(address.scope).unwrap(), result);
                 view.remeasure_frame(address.scope);
-                if window.window_handle() == owner {
+                if activate {
                     wb.activate_ozma_frame(address, window, cx);
                 }
             }));
@@ -175,10 +226,7 @@ impl Workbench {
             return self.ozma_open_frame(scope, row, col, Source::Markup(document.to_owned()), window, cx);
         }
         if let Some(markup) = markup::Markup::for_field(model, row, col) {
-            let view = self.ozma.as_mut().unwrap();
-            let request = markup.request();
-            view.phase = Phase::Markup(Fetch { owner: window.window_handle(), address, markup });
-            view.send(request);
+            self.ozma.as_mut().unwrap().fetch_markup(address, markup, Some(window.window_handle()));
             cx.notify();
             return;
         }
