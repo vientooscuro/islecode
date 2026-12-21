@@ -1,0 +1,245 @@
+//! Explicit, bounded snapshots. Decoding and metadata removal run off the UI thread.
+use super::*;
+use agent_runtime::ImageAttachment;
+use std::io::{Cursor, Read};
+
+const SOURCE_LIMIT: usize = 12 * 1024 * 1024;
+const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
+const BAD_IMAGE: &str = "Choose a PNG or JPEG up to 12 MiB and 24 megapixels.";
+
+pub(super) fn decode(bytes: Vec<u8>) -> Result<ImageAttachment, &'static str> {
+    if bytes.len() > SOURCE_LIMIT {
+        return Err(BAD_IMAGE);
+    }
+    let format = image::guess_format(&bytes).map_err(|_| BAD_IMAGE)?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err(BAD_IMAGE);
+    }
+    let (w, h) = image::ImageReader::with_format(Cursor::new(&bytes), format)
+        .into_dimensions()
+        .map_err(|_| BAD_IMAGE)?;
+    if w == 0 || h == 0 || w.max(h) > 16384 || w.saturating_mul(h) > 24_000_000 {
+        return Err(BAD_IMAGE);
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(192 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|_| BAD_IMAGE)?;
+    let scaled = if w.max(h) > 2048 { decoded.thumbnail(2048, 2048) } else { decoded };
+    let mut output = Cursor::new(Vec::new());
+    if format == image::ImageFormat::Png {
+        scaled.write_to(&mut output, format).map_err(|_| BAD_IMAGE)?;
+        if output.position() <= IMAGE_LIMIT as u64 {
+            return Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, output.into_inner())));
+        }
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .encode_image(&scaled.to_rgb8())
+        .map_err(|_| BAD_IMAGE)?;
+    if jpeg.len() > IMAGE_LIMIT {
+        return Err("Choose a smaller image.");
+    }
+    Ok(Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Jpeg, jpeg)))
+}
+
+fn read_image(root: &Path, path: &Path) -> Result<ImageAttachment, &'static str> {
+    let error = "Select a regular image in a trusted workspace folder without links or private paths.";
+    let relative = path.strip_prefix(root).map_err(|_| error)?;
+    let file = super::super::agent_tree::checked_file(root, relative).ok().flatten().ok_or(error)?;
+    if file.metadata().map_err(|_| error)?.len() > SOURCE_LIMIT as u64 {
+        return Err(BAD_IMAGE);
+    }
+    let mut bytes = Vec::new();
+    file.take(SOURCE_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|_| error)?;
+    decode(bytes)
+}
+
+impl Workbench {
+    pub(super) fn pick_agent_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_pick(
+            "Attach Image",
+            vec![
+                ("Workspace Image...".into(), "PNG or JPEG".into(), false),
+                ("Image From Clipboard".into(), "PNG or JPEG".into(), true),
+            ],
+            window,
+            cx,
+            |wb, clipboard, _, cx| {
+                if clipboard {
+                    if let Some(bytes) = cx.read_from_clipboard().and_then(|item| {
+                        item.into_entries().find_map(|entry| match entry {
+                            gpui::ClipboardEntry::Image(image) => Some(image.bytes),
+                            _ => None,
+                        })
+                    }) {
+                        wb.attach_agent_clipboard_image(bytes, cx);
+                    } else {
+                        wb.agent_chat.active_mut().notice = Some("Copy an image to the clipboard first.".into());
+                    }
+                    return;
+                }
+                let origin = wb.agent_chat.active().generation.clone();
+                let dialog = wb.show_open_dialog(
+                    crate::file_dialog::FileDialog {
+                        title: Some("Attach Workspace Image".into()),
+                        filters: vec![("Images".into(), vec!["png".into(), "jpg".into(), "jpeg".into()])],
+                        files: true,
+                        default_path: wb.workspace_folders().into_iter().next(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                cx.spawn(async move |wb, cx| {
+                    let Some(path) = dialog.await.ok().and_then(|paths| paths.into_iter().next()) else {
+                        return;
+                    };
+                    let _ = wb.update(cx, |wb, cx| {
+                        if !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation) {
+                            return;
+                        }
+                        let Some(root) = wb.agent_file_root(&path) else {
+                            wb.agent_chat.active_mut().notice = Some("Choose an image in a trusted workspace folder.".into());
+                            cx.notify();
+                            return;
+                        };
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        wb.collect_agent_image(format!("Image · {name}"), vec![root.clone()], move || read_image(&root, &path), cx);
+                    });
+                })
+                .detach();
+            },
+        );
+    }
+
+    pub(in crate::workbench) fn attach_agent_clipboard_image(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        self.collect_agent_image("Clipboard Image".into(), self.workspace_folders(), move || decode(bytes), cx);
+    }
+
+    fn collect_agent_image(
+        &mut self,
+        label: String,
+        roots: Vec<PathBuf>,
+        read: impl FnOnce() -> Result<ImageAttachment, &'static str> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let trusted = self.workspace_trust.is_trusted() && roots.iter().all(|r| self.agent_root_trusted(r));
+        let session = self.agent_chat.active_mut();
+        if !session.available() {
+            return;
+        }
+        if !trusted || session.attachments.iter().filter(|a| a.image.is_some()).count() >= 4 {
+            session.notice = Some(
+                if trusted {
+                    "Attach at most four images per message."
+                } else {
+                    "Trust the workspace before attaching images."
+                }
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let origin = session.generation.clone();
+        session.loading = true;
+        let task = cx.background_spawn(async move { read() });
+        cx.spawn(async move |wb, cx| {
+            let result = task.await;
+            let _ = wb.update(cx, |wb, cx| {
+                let trusted = wb.workspace_trust.is_trusted() && roots.iter().all(|r| wb.agent_root_trusted(r));
+                let Some(session) = wb.agent_chat.chats.iter_mut().find(|s| Arc::ptr_eq(&s.generation, &origin)) else {
+                    return;
+                };
+                session.loading = false;
+                match result {
+                    Ok(image) if trusted => {
+                        let text = format!(
+                            "[{} · {} bytes · image attached to this message only]",
+                            image.format.mime_type(),
+                            image.bytes.len()
+                        );
+                        let count = session.attachments.len();
+                        session.attach(label, text, roots);
+                        if let Some(item) = session.attachments.get_mut(count) {
+                            item.image = Some(image);
+                        }
+                    }
+                    Ok(_) => session.notice = Some("Workspace trust changed. Image discarded.".into()),
+                    Err(error) => session.notice = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn dictate_agent_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = self.agent_chat.active().generation.clone();
+        self.focus_agent_chat(window, cx);
+        cx.on_next_frame(window, move |wb, window, cx| {
+            if !Self::owns_window_focus(window, cx)
+                || !wb.agent_chat.input_focus.is_focused(window)
+                || !Arc::ptr_eq(&origin, &wb.agent_chat.active().generation)
+            {
+                return;
+            }
+            let started = objc2::MainThreadMarker::new()
+                .and_then(|mtm| objc2_app_kit::NSApplication::sharedApplication(mtm).mainMenu())
+                .is_some_and(|menu| start_dictation(&menu));
+            wb.agent_chat.active_mut().notice = Some(
+                if started {
+                    "Dictate your message, then review it before sending."
+                } else {
+                    "Use the Dictation shortcut set in System Settings > Keyboard > Dictation. Review the text before sending."
+                }
+                .into(),
+            );
+            cx.notify();
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_dictation(menu: &objc2_app_kit::NSMenu) -> bool {
+    for i in 0..menu.numberOfItems() {
+        let Some(item) = menu.itemAtIndex(i) else { continue };
+        if item.isHidden() || !item.isEnabled() {
+            continue;
+        }
+        // AppKit adds and localizes this item. Dispatch it only if the system supplied it.
+        if item
+            .action()
+            .is_some_and(|action| matches!(action.name().to_bytes(), b"startDictation:" | b"_startDictation:" | b"startDictationFromMenu:"))
+        {
+            menu.performActionForItemAtIndex(i);
+            return true;
+        }
+        if let Some(sub) = item.submenu()
+            && start_dictation(&sub)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn image_snapshot_validates_and_scales_pixels() {
+        assert!(decode(b"ordinary text".to_vec()).is_err());
+        let source = image::DynamicImage::new_rgb8(2200, 100);
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg] {
+            let mut bytes = Cursor::new(Vec::new());
+            source.write_to(&mut bytes, format).unwrap();
+            let attachment = decode(bytes.into_inner()).unwrap();
+            let decoded = image::load_from_memory(&attachment.bytes).unwrap();
+            assert_eq!(decoded.width(), 2048);
+            assert!(decoded.height() > 0);
+        }
+    }
+}

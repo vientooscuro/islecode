@@ -406,9 +406,17 @@ impl Workbench {
     fn agent_detail(&self, title: String, text: SharedString, cx: &mut Context<Self>) -> Div {
         self.text_selection.begin(DETAIL);
         let content = gpui::StyledText::new(text.clone());
-        let selection = self.selectable_text(DETAIL, content.layout(), text, "");
+        let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
+        let preview = self
+            .agent_chat
+            .active()
+            .attachments
+            .iter()
+            .find(|item| item.label == title && item.text.as_ptr() == text.as_ptr())
+            .and_then(|item| item.image.clone());
         let body = div()
             .id("agents-detail-body")
+            .children(preview.map(|image| gpui::img(image).w_full().h(px(220.))))
             .px_3()
             .py_1()
             .text_size(px(12.))
@@ -488,7 +496,7 @@ impl Workbench {
         if !session.attachments.is_empty() {
             let mut files = div().flex().items_center().gap_1();
             for (index, item) in session.attachments.iter().enumerate() {
-                let label = format!("{} · {} B", item.label, item.text.len());
+                let label = format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len()));
                 files = files.child(
                     div()
                         .flex()
@@ -504,6 +512,10 @@ impl Workbench {
                                 .text_size(px(11.))
                                 .truncate()
                                 .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(item.image.iter().map(|image| gpui::img(image.clone()).size(px(22.)).flex_none()))
                                 .child(label)
                                 .on_click(cx.listener(move |wb, _, _, cx| {
                                     let s = wb.agent_chat.active_mut();
@@ -573,7 +585,16 @@ impl Workbench {
             .child(self.agent_icon("agents-context", "attach", "Add Context", cx, |wb, window, cx| {
                 wb.pick_agent_context(window, cx)
             }))
-            .child(input);
+            .child(self.agent_icon("agents-image", "file-media", "Attach Image", cx, |wb, window, cx| {
+                wb.pick_agent_image(window, cx)
+            }));
+        #[cfg(target_os = "macos")]
+        {
+            controls = controls.child(self.agent_icon("agents-dictate", "mic", "Start Dictation", cx, |wb, window, cx| {
+                wb.dictate_agent_prompt(window, cx)
+            }));
+        }
+        controls = controls.child(input);
         if !session.loading && !session.reviewing() {
             let foreground = self.foreground_or("button.foreground");
             let background = self.color("button.background");
