@@ -436,3 +436,158 @@ fn a_failed_redirect_chain_does_not_spend_the_next_cached_visits_budget(cx: &mut
         assert!(pending.try_recv().unwrap().is_none());
     }
 }
+
+fn redirect_form() -> Value {
+    let mut view = project(7, "Parent", Value::Null);
+    view["info"]["arguments"] = json!([
+        {"name":"mode","argType":{"type":"string"},"defaultValue":"full"},
+        {"name":"q","argType":{"type":"string"},"optional":true}
+    ]);
+    view["result"]["attributes"] = json!({
+        "type":"form","show_argument_editor":true,"confirm_argument_changes":true,
+        "form_mode_argument":"mode","form_modes":[{"value":"full","caption":"Full"},{"value":"brief","caption":"Brief"}]
+    });
+    view
+}
+
+#[gpui::test]
+fn applying_filters_or_a_form_mode_follows_the_link_without_an_intermediate_history_entry(cx: &mut gpui::TestAppContext) {
+    for mode in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut input = open(&wb, cx, redirect_form());
+        if mode {
+            click(cx, "ozma-form-mode-brief");
+            assert_eq!(sent(&mut input)["args"], json!({"mode":"brief"}));
+        } else {
+            click(cx, "ozma-filters");
+            click(cx, "ozma-argument-q");
+            cx.simulate_input("test");
+            click(cx, "ozma-arguments-apply");
+            assert_eq!(sent(&mut input)["args"], json!({"q":"test"}));
+        }
+        let mut next = load(&wb, cx, redirect(json!({"ref":{"name":"report"},"args":{"id":18}})));
+        assert_eq!(sent(&mut next)["target"], json!({"schema":"crm","name":"report","args":{"id":18}}));
+        let mut back = load(&wb, cx, project(18, "Report", Value::Null));
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert_eq!(view.history.len(), usize::from(!mode));
+            assert_eq!(view.route.args, json!({"id":18}));
+            assert!(view.filters.is_none());
+        });
+        if !mode {
+            click(cx, "ozma-back");
+            let previous = sent(&mut back);
+            assert!(previous["target"].is_null());
+            assert_eq!(previous["args"], json!({}));
+        }
+    }
+}
+
+#[gpui::test]
+fn nested_goto_replaces_a_clean_parent_only_after_the_destination_loads(cx: &mut gpui::TestAppContext) {
+    for fails in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let mut first = open(&wb, cx, project(7, "Parent", json!({"ref":{"schema":"team","name":"lookup"}})));
+        assert_eq!(sent(&mut first)["scope"], 1);
+        let mut next = load(&wb, cx, redirect(json!({"ref":{"name":"report"},"args":{"id":18}})));
+        let request = sent(&mut next);
+        assert_eq!(request["scope"], 0);
+        assert_eq!(request["target"], json!({"schema":"team","name":"report","args":{"id":18}}));
+        if fails {
+            let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Offline"})) else { panic!() };
+            assert!(retry.try_recv().unwrap().is_none());
+            wb.read_with(cx, |wb, _| {
+                let view = wb.ozma.as_ref().unwrap();
+                assert!(view.route.target.is_none() && view.history.is_empty());
+                assert_eq!(view.model_at(0).unwrap().value(0, 0), "Parent");
+            });
+            click(cx, "ozma-related-0-2-load");
+            assert_eq!(sent(&mut retry)["target"]["name"], "lookup");
+        } else {
+            let mut loaded = load(&wb, cx, project(18, "Report", Value::Null));
+            assert!(loaded.try_recv().unwrap().is_none());
+            wb.read_with(cx, |wb, _| {
+                let view = wb.ozma.as_ref().unwrap();
+                assert_eq!(view.home_schema(), "team");
+                assert!(view.history.is_empty() && view.model_at(1).is_none());
+                assert_eq!(view.model_at(0).unwrap().value(0, 0), "Report");
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn nested_goto_does_not_discard_a_parent_draft_or_follow_a_disabled_placement(cx: &mut gpui::TestAppContext) {
+    for disabled in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut parent = project(17, "Parent", json!({"ref":{"name":"lookup"}}));
+        parent["result"]["columnAttributes"][2]["soft_disabled"] = json!(disabled);
+        let mut first = open(&wb, cx, parent);
+        assert_eq!(sent(&mut first)["scope"], 1);
+        if !disabled {
+            let mut mode = load(&wb, cx, redirect_form());
+            type_in(cx, "ozma-value-0-0", "Unsaved");
+            click(cx, "ozma-child-1-form-mode-brief");
+            assert_eq!(sent(&mut mode)["args"]["mode"], "brief");
+        }
+        let mut pending = load(&wb, cx, redirect(json!({"ref":{"name":"report"}})));
+        assert!(pending.try_recv().unwrap().is_none());
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(view.route.target.is_none());
+            assert_eq!(view.dirty(), !disabled);
+            assert_eq!(view.model_at(0).unwrap().value(0, 0), if disabled { "Parent" } else { "Unsaved" });
+            if disabled {
+                assert!(view.model_at(1).is_none());
+            } else {
+                assert_eq!(view.args_at(1), &json!({}));
+                assert!(!view.status.is_empty());
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn nested_goto_cannot_restart_the_same_child_chain_forever(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let parent = project(7, "Parent", json!({"ref":{"name":"lookup"}}));
+    let mut first = open(&wb, cx, parent.clone());
+    assert_eq!(sent(&mut first)["scope"], 1);
+    for id in 1..=4 {
+        let mut next = load(&wb, cx, redirect(json!({"ref":{"name":"container"},"args":{"id":id}})));
+        if id <= 3 {
+            assert_eq!(sent(&mut next)["target"]["args"]["id"], id);
+            let mut child = load(&wb, cx, parent.clone());
+            assert_eq!(sent(&mut child)["target"]["name"], "lookup");
+        } else {
+            assert!(next.try_recv().unwrap().is_none());
+            wb.read_with(cx, |wb, _| {
+                let view = wb.ozma.as_ref().unwrap();
+                assert_eq!(view.route.args["id"], 3);
+                assert_eq!(view.model_at(0).unwrap().value(0, 0), "Parent");
+                assert!(view.history.is_empty());
+            });
+            assert!(cx.debug_bounds("ozma-related-0-2-load").is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn an_interrupted_nested_goto_retries_the_original_child(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut first = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"lookup"}})));
+    let child = sent(&mut first);
+    let mut next = load(&wb, cx, redirect(json!({"ref":{"name":"report"}})));
+    assert_eq!(sent(&mut next)["target"]["name"], "report");
+    invalidate(&wb, cx, "schema");
+    let data = json!({"session":"related","generation":1,"view":project(9, "Expired", Value::Null)});
+    let Outcome::Pending(mut retry) = reply(&wb, cx, data) else { panic!() };
+    assert!(retry.try_recv().unwrap().is_none());
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Parent");
+        assert!(view.route.target.is_none());
+    });
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut retry)["target"], child["target"]);
+}

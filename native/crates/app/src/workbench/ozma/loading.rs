@@ -45,8 +45,8 @@ impl Phase {
     // parsing executor. Other reads (a picker or an iframe) stage no page.
     pub(super) fn page_scope(&self) -> Option<usize> {
         match self {
-            Phase::Loading(request) => Some(request.scope),
-            Phase::Labels(page) => Some(page.request.scope),
+            Phase::Loading(request) => Some(request.placement_scope()),
+            Phase::Labels(page) => Some(page.request.placement_scope()),
             Phase::Preparing(scope) => *scope,
             _ => None,
         }
@@ -60,14 +60,18 @@ impl View {
         let mut phase = std::mem::replace(&mut self.phase, Phase::Preparing(scope));
         let pending = self.wait_for_request();
         let home = match &phase {
-            Phase::Loading(request) => self.home_at(request.scope).to_owned(),
+            Phase::Loading(request) => request.home(self).to_owned(),
             _ => String::new(),
         };
         let baseline = self.live.inflight.as_ref().filter(|r| !r.schema()).map(|r| {
             let query = self.query_at(r.scope);
             (r.token.clone(), query.loaded, query.page_size.max(query.loaded))
         });
-        let allow_arguments = scope.is_some_and(|scope| self.allows_arguments(scope));
+        let allow_arguments = match &phase {
+            Phase::Loading(request) => request.redirects.pending.as_ref()
+                .map_or_else(|| self.allows_arguments(request.scope), |next| !next.route.metadata_only()),
+            _ => false,
+        };
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
@@ -213,6 +217,25 @@ impl View {
         pending
     }
 
+    fn page_error(&mut self, request: PageRequest, error: String, cx: &mut Context<Workbench>) {
+        if self.live.inflight.is_some() {
+            self.live.failed();
+            return;
+        }
+        let request = request.origin();
+        if request.movement.changes_arguments() {
+            self.argument_failure(&request, error);
+            return;
+        }
+        self.cache.stale |= self.model.is_some();
+        self.finish_page(request.scope, Some(request.movement));
+        if request.scope == 0 {
+            self.status.push_str(&format!(" Load failed: {error}"));
+        } else {
+            self.accept_related(request, Err(error), None, cx);
+        }
+    }
+
     fn accept_page(&mut self, page: Page, highlight: bool, cx: &mut Context<Workbench>) {
         self.phase = Phase::Idle;
         let request = match &page {
@@ -225,7 +248,7 @@ impl View {
             self.live.inflight = None;
             return;
         }
-        let page = match page {
+        let mut page = match page {
             Page::Unchanged(scope, token) => {
                 self.live.inflight = None;
                 if let Some(model) = self.model_at_mut(scope) {
@@ -273,28 +296,15 @@ impl View {
                 self.require_reload(request.scope, message, cx);
                 return;
             }
-            Page::Error(request, error) => {
-                if self.live.inflight.is_some() {
-                    self.live.failed();
-                    return;
-                }
-                if request.movement.changes_arguments() {
-                    self.argument_failure(&request, error);
-                    return;
-                }
-                self.cache.stale |= self.model.is_some();
-                self.finish_page(request.scope, Some(request.movement));
-                if request.scope == 0 {
-                    self.status.push_str(&format!(" Load failed: {error}"));
-                } else {
-                    self.accept_related(*request, Err(error), None, cx);
-                }
-                return;
-            }
+            Page::Error(request, error) => return self.page_error(*request, error, cx),
             Page::Main(mut page) => {
-                if page.request.scope == 0 && page.request.movement == PageMove::Reload && self.live.inflight.is_none()
-                    && self.redirect_page(&page.model, page.request.redirects)
+                if self.live.inflight.is_none() && !matches!(page.request.movement, PageMove::Append | PageMove::Prefix)
+                    && page.model.attrs["type"].get("link").is_some()
                 {
+                    match self.redirect_target(&page.request, &page.model) {
+                        Ok(route) => self.redirect_page(*page.request, route),
+                        Err(message) => self.page_error(*page.request, message.into(), cx),
+                    }
                     return;
                 }
                 // Appends and sparse patches join the existing model and keep
@@ -316,6 +326,13 @@ impl View {
             self.phase = Phase::Labels(page);
             self.send(request);
             return;
+        }
+        if let Some(pending) = page.request.redirects.pending.take() {
+            let original = pending.origin;
+            if original.scope == 0 && original.movement.filters() {
+                self.accept_arguments(original.args, original.movement);
+            }
+            self.result_route(pending.route, true);
         }
         self.inspector = None;
         self.finish_page(page.request.scope, None);
@@ -406,5 +423,6 @@ impl View {
             self.status.push_str(" Some fields are read-only because permissions could not be loaded.");
         }
         self.load_visible(0);
+        self.inherit_redirects(request.redirects.depth);
     }
 }

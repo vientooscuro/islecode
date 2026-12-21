@@ -1,7 +1,7 @@
 //! UserView.vue::redirectOnInsert and links.ts::linkHandler. A returned link is data,
 //! never a click. Only a named UserView can be followed without a user gesture.
 use super::{Action, AfterSave, Confirmation, Model, Outcome, Phase, Route, View, Workbench, model, navigation, widgets};
-use super::pages::PageMove;
+use super::pages::{PageMove, PageRequest, PendingRoute, Redirects};
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -287,22 +287,38 @@ impl View {
         Step::request(self.load())
     }
 
-    pub(super) fn redirect_page(&mut self, model: &Model, redirects: u8) -> bool {
-        let Some(link) = model.attrs["type"].get("link") else { return false };
-        self.finish_page(0, None);
-        if redirects >= MAX_REDIRECTS {
-            self.note("Too many UserView redirects.");
-        } else if !self.dirty() && model.attrs["disabled"] != true && model.attrs["soft_disabled"] != true
-            && link["target"] != "blank" && let Some(route) = query(link, self.home_schema(), None)
-        {
-            self.result_route(route, true);
-            let request = self.start_read(0, self.route.query.clone(), PageMove::Reload, self.route.args.clone(), redirects + 1);
-            self.send(request);
-            return true;
-        } else {
-            self.note("Unsupported automatic UserView link.");
+    // NestedUserView.vue forwards goto to the containing root. A child may
+    // load independently while that root has unsaved edits.
+    pub(super) fn redirect_target(&self, request: &PageRequest, model: &Model) -> Result<Route, &'static str> {
+        if request.redirects.depth >= MAX_REDIRECTS {
+            return Err("Too many UserView redirects.");
         }
-        true
+        if self.dirty() || self.input.view.marked.is_some() {
+            return Err("Save or discard changes before following the UserView link.");
+        }
+        let link = &model.attrs["type"]["link"];
+        if model.attrs["disabled"] == true || model.attrs["soft_disabled"] == true || link["target"] == "blank"
+            || request.scope != 0 && !self.placement_available(model)
+        {
+            return Err("Unsupported automatic UserView link.");
+        }
+        let route = query(link, request.home(self), None).ok_or("Unsupported automatic UserView link.")?;
+        if request.scope != 0 && route.target == self.route.target {
+            return Err("The link would reopen the parent UserView.");
+        }
+        Ok(route)
+    }
+
+    pub(super) fn redirect_page(&mut self, request: PageRequest, route: Route) {
+        self.finish_page(request.scope, None);
+        let args = route.args.clone();
+        let query = route.query.clone();
+        let redirects = Redirects {
+            depth: request.redirects.depth + 1,
+            pending: Some(Box::new(PendingRoute { origin: request.origin(), route })),
+        };
+        let op = self.start_read(0, query, PageMove::Reload, args, redirects);
+        self.send(op);
     }
 }
 

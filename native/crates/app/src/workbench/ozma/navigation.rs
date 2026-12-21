@@ -4,14 +4,14 @@ use crate::settings_editor::validation::js_string_to_number;
 use crate::workbench::opener::{OpenOptions, Target};
 use crate::menus::MenuAction;
 use gpui::{Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, StatefulInteractiveElement, Window};
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct Route {
     pub target: Option<Value>,
     pub args: Value,
-    pub initial_args: Option<Rc<Value>>,
+    pub initial_args: Option<Arc<Value>>,
     pub defaults: Value,
     // target.new asks the worker for metadata. Only the initial visit
     // should also create a local draft from those defaults.
@@ -197,7 +197,7 @@ impl View {
     // UserView.vue::watchState retains the first successful query across changes
     // to the same source. The previous read stays in history, without its live token.
     pub(super) fn accept_arguments(&mut self, args: Value, movement: PageMove) {
-        let initial = self.route.initial_args.clone().unwrap_or_else(|| Rc::new(self.route.args.clone()));
+        let initial = self.route.initial_args.clone().unwrap_or_else(|| Arc::new(self.route.args.clone()));
         // As in query.ts::replaceHistory, keep Back anchored at the start of a
         // typing session. Intermediate reads need neither a grid nor a child snapshot.
         let mut typing = matches!(movement, PageMove::AutoFilters { .. });
