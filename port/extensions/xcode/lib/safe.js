@@ -14,7 +14,16 @@ function projectPath(raw, base) {
 
 /** A path handed to a command (an Explorer Uri, a tree element): absolute already, or refused. */
 function absolutePath(raw) {
-	return bad(raw) || !raw.startsWith('/') ? undefined : posix.normalize(raw);
+	if (bad(raw) || !path.isAbsolute(raw)) return;
+	// A local Windows Uri.fsPath includes its drive. isAbsolute also accepts a path rooted on the current drive.
+	if (path.sep === '\\' && !/^[A-Za-z]:[\\/]/.test(raw)) return;
+	return path.normalize(raw);
+}
+
+/** Compare two absolute filesystem paths. On different drives relative() returns an absolute path. */
+function containsPath(folder, file) {
+	const relative = path.relative(folder, file);
+	return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
 /**
@@ -36,11 +45,11 @@ const MAX_LINKS = 32;
 /** The real path of `file`, whose end may not exist yet. A dangling symlink counts as what it names: a write through it lands there. */
 async function real(file, links = 0) {
 	const parts = [];
-	for (let current = file; ; current = posix.dirname(current)) {
+	for (let current = file; ; current = path.dirname(current)) {
 		try {
-			return posix.join(await fs.realpath(current), ...parts.reverse());
+			return path.join(await fs.realpath(current), ...parts.reverse());
 		} catch (error) {
-			if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
+			if ((error.code !== 'ENOENT' && error.code !== 'ENOTDIR') || path.dirname(current) === current) {
 				throw error;
 			}
 		}
@@ -49,12 +58,9 @@ async function real(file, links = 0) {
 			if (links === MAX_LINKS) {
 				throw new Error(`Too many symbolic links: ${file}`);
 			}
-			return real(posix.join(posix.resolve(posix.dirname(current), target), ...parts.reverse()), links + 1);
+			return real(path.join(path.resolve(path.dirname(current), target), ...parts.reverse()), links + 1);
 		}
-		if (current === '/') {
-			return file;
-		}
-		parts.push(posix.basename(current));
+		parts.push(path.basename(current));
 	}
 }
 
@@ -68,13 +74,15 @@ async function insideWorkspace(file, folders) {
 	if (target === undefined) {
 		return false;
 	}
-	for (const folder of folders) {
-		const root = await real(posix.normalize(folder));
-		if (target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`)) {
+	for (const folder of folders ?? []) {
+		const base = absolutePath(folder);
+		if (!base) continue;
+		const root = await fs.realpath(base).catch(() => undefined);
+		if (root && containsPath(root, target)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-module.exports = { projectPath, absolutePath, cliArgs, insideWorkspace };
+module.exports = { projectPath, absolutePath, cliArgs, containsPath, insideWorkspace };

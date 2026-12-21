@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { readFileSync } from 'node:fs';
 
 const { projectPath, absolutePath, cliArgs, insideWorkspace } = require('../lib/safe');
@@ -24,11 +24,12 @@ test('projectPath refuses NUL, empty and non-strings', () => {
 });
 
 test('absolutePath accepts only absolute paths without NUL', () => {
-	expect(absolutePath('/w/a')).toBe('/w/a');
-	expect(absolutePath('/w/../x')).toBe('/x');
+	const root = parse(import.meta.dir).root;
+	expect(absolutePath(join(root, 'w', 'a'))).toBe(join(root, 'w', 'a'));
+	expect(absolutePath(root + 'w/../x')).toBe(join(root, 'x'));
 	expect(absolutePath('-a')).toBeUndefined();
 	expect(absolutePath('rel/x')).toBeUndefined();
-	expect(absolutePath('/w/\0')).toBeUndefined();
+	expect(absolutePath(root + 'w/\0')).toBeUndefined();
 });
 
 test('cliArgs puts options as --flag=value before -- and the names after it', () => {
@@ -73,13 +74,17 @@ test('insideWorkspace resolves symlinks before it decides', async () => {
 	writeFileSync(join(outside, 'secret.swift'), '');
 	writeFileSync(join(ws, 'ok.swift'), '');
 	symlinkSync(outside, join(ws, 'link'));
-	expect(await insideWorkspace(join(ws, 'ok.swift'), [ws])).toBe(true);
-	expect(await insideWorkspace(join(ws, 'new.swift'), [ws])).toBe(true);
-	expect(await insideWorkspace(join(ws, 'link', 'secret.swift'), [ws])).toBe(false);
-	expect(await insideWorkspace(join(ws, '..', 'outside', 'secret.swift'), [ws])).toBe(false);
-	expect(await insideWorkspace(`${ws}-sibling/x`, [ws])).toBe(false);
-	expect(await insideWorkspace('/etc/hosts', [ws])).toBe(false);
-	expect(await insideWorkspace(join(ws, 'ok.swift'), [])).toBe(false);
+	try {
+		expect(await insideWorkspace(join(ws, 'ok.swift'), [ws])).toBe(true);
+		expect(await insideWorkspace(join(ws, 'new.swift'), [ws])).toBe(true);
+		expect(await insideWorkspace(join(ws, 'link', 'secret.swift'), [ws])).toBe(false);
+		expect(await insideWorkspace(join(ws, '..', 'outside', 'secret.swift'), [ws])).toBe(false);
+		expect(await insideWorkspace(`${ws}-sibling/x`, [ws])).toBe(false);
+		expect(await insideWorkspace(base, [ws])).toBe(false);
+		expect(await insideWorkspace(join(ws, 'ok.swift'), [])).toBe(false);
+	} finally {
+		rmSync(base, { recursive: true, force: true });
+	}
 });
 
 test('a symlink out of the workspace is outside, also when what it names does not exist yet', async () => {

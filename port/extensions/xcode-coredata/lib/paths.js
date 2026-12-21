@@ -3,40 +3,7 @@
 // Explorer is data from an untrusted workspace until this says otherwise.
 const fs = require('node:fs/promises');
 const path = require('node:path');
-
-const posix = path.posix;
-
-async function real(file) {
-	const parts = [];
-	for (let current = file; ; current = posix.dirname(current)) {
-		try {
-			return posix.join(await fs.realpath(current), ...parts.reverse());
-		} catch (error) {
-			if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') {
-				throw error;
-			}
-		}
-		if (current === '/') {
-			return file;
-		}
-		parts.push(posix.basename(current));
-	}
-}
-
-/** Is `file` (absolute) in one of `folders`? A file that does not exist yet counts by its nearest existing parent. */
-async function insideWorkspace(file, folders) {
-	if (typeof file !== 'string' || !file.startsWith('/') || file.includes('\0')) {
-		return false;
-	}
-	const target = await real(posix.normalize(file));
-	for (const folder of folders) {
-		const root = await real(posix.normalize(folder));
-		if (target === root || target.startsWith(root.endsWith('/') ? root : `${root}/`)) {
-			return true;
-		}
-	}
-	return false;
-}
+const { absolutePath, containsPath, insideWorkspace } = require('../../xcode/lib/safe');
 
 /**
  * The check right before a write, create, rename or delete of `file`: absolute, normalized with no `..`, under a workspace
@@ -47,16 +14,17 @@ async function checkWritePath(file, folders) {
 	const refuse = () => {
 		throw new Error('The file is outside the workspace or goes through a symbolic link, so it was not written.');
 	};
-	if (typeof file !== 'string' || !file.startsWith('/') || file.includes('\0') || file.split('/').includes('..') || posix.normalize(file) !== file.replace(/\/+$/, '')) {
+	const checked = absolutePath(file);
+	if (!checked || checked !== file || file.endsWith(path.sep)) {
 		refuse();
 	}
-	const folder = (folders ?? []).map(item => posix.normalize(item).replace(/\/+$/, '')).find(item => item !== '' && (file === item || file.startsWith(`${item}/`)));
+	const folder = (folders ?? []).map(absolutePath).find(item => item && item !== path.parse(item).root && containsPath(item, file));
 	if (folder === undefined) {
 		refuse();
 	}
 	let current = folder;
-	for (const segment of file.slice(folder.length).split('/').filter(Boolean)) {
-		current = posix.join(current, segment);
+	for (const segment of path.relative(folder, file).split(path.sep).filter(Boolean)) {
+		current = path.join(current, segment);
 		let stat;
 		try {
 			stat = await fs.lstat(current);
