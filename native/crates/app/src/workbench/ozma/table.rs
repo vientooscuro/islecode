@@ -378,6 +378,8 @@ struct Projection {
     width: f32,
     viewport: f32,
     scroll: f32,
+    first: usize,
+    heights: Vec<gpui::Pixels>,
 }
 
 impl Projection {
@@ -410,7 +412,23 @@ impl Projection {
             }
         }
         let width = fixed + offset + tools + grid.action_count as f32 * 160.;
-        Self { columns, selection, links, fixed, tools, width, viewport, scroll }
+        // The list mutably borrows its state while rendering a row. Read the previous
+        // viewport's measurements here so clipping a column cannot shrink existing rows.
+        // Editing, resizing or replacing the page already invalidates the list measurements.
+        let mut heights = Vec::new();
+        let mut first = 0;
+        if columns.iter().any(|column| !column.visible) {
+            first = grid.list.logical_scroll_top().item_ix;
+            let bottom = grid.list.viewport_bounds().bottom();
+            for index in first..grid.rows.len() {
+                let Some(bounds) = grid.list.bounds_for_item(index) else { break };
+                if bounds.top() >= bottom {
+                    break;
+                }
+                heights.push(bounds.size.height);
+            }
+        }
+        Self { columns, selection, links, fixed, tools, width, viewport, scroll, first, heights }
     }
 }
 
@@ -538,9 +556,10 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_line(&self, view: &View, model: &Model, projection: &Projection, row: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn ozma_table_line(&self, view: &View, model: &Model, projection: &Projection, index: Option<usize>, footer: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let grid = view.grid_at(model.scope);
+        let row = index.map(|i| grid.rows[i]);
         let selected = row.is_some_and(|r| grid.selected.contains(&r));
         let deleted = row.is_some_and(|r| model.deleted(r));
         let mut bg = if row.is_none() {
@@ -567,14 +586,21 @@ impl Workbench {
                 height = height.max(h.clamp(26., 640.) as f32);
             }
         }
+        if let Some(measured) = index.and_then(|i| i.checked_sub(projection.first)).and_then(|i| projection.heights.get(i)) {
+            height = height.max(f32::from(*measured));
+        }
+        let hoverable = row.is_some() && !selected && !deleted && bg == p.surface;
+        // Keep sticky columns opaque even when the theme supplies a translucent hover.
+        let hover = bg.blend(p.hover);
+        let sticky_surface = || div().bg(bg).when(hoverable, |d| d.group_hover("ozma-row", |d| d.bg(hover)));
         let mut line = div()
+            .when(!hoverable, |d| d.bg(bg))
             .flex()
             .flex_row_reverse()
             .flex_none()
             .relative()
             .w_full()
             .items_stretch()
-            .bg(bg)
             .border_b_1()
             .border_color(p.border)
             .when(row.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(p.muted).text_size(px(12.)))
@@ -582,15 +608,14 @@ impl Workbench {
                 el.text_color(p.muted).bg(crate::theme::color_mix(self.color("errorForeground"), 0.08, p.surface))
             });
         let mut scrolling = div().flex().flex_1().min_w_0().items_stretch();
-        let mut fixed = div()
+        let mut fixed = sticky_surface()
             .flex()
             .flex_none()
             .relative()
             .left(px(-projection.scroll))
             .w(px(projection.fixed))
             .items_stretch()
-            .block_mouse_except_scroll()
-            .bg(bg);
+            .block_mouse_except_scroll();
         if projection.selection {
             fixed = if footer {
                 fixed.child(div().w(px(TECHNICAL)).flex_none())
@@ -656,7 +681,7 @@ impl Workbench {
         }
         if projection.tools > 0. {
             let sticky = projection.viewport > projection.fixed + projection.tools;
-            let tools = div()
+            let tools = sticky_surface()
                 .flex()
                 .items_center()
                 .justify_end()
@@ -666,14 +691,23 @@ impl Workbench {
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .bg(bg)
                 .when(!view.design.cards(), |d| d.border_l_1().border_color(p.border))
                 .when(sticky, |el| el.left(px(projection.viewport - projection.scroll - projection.tools)))
                 .when(!sticky, |el| el.right_0())
                 .when_some(row, |el, r| el.child(self.ozma_row_tools_at(model.scope, r, cx)));
             line = line.child(tools);
         }
-        line.min_h(px(height))
+        let line = line.min_h(px(height));
+        let Some(row) = row else { return line.into_any_element() };
+        let selector = model.ui_id(format!("ozma-table-row-{row}"));
+        div()
+            .id(("ozma-table-row", row))
+            .group("ozma-row")
+            .debug_selector(move || selector.clone())
+            .role(Role::Row)
+            .when(hoverable, |d| d.hover(|d| d.bg(hover)))
+            .child(line)
+            .into_any_element()
     }
 
     pub(super) fn ozma_table(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -702,18 +736,10 @@ impl Workbench {
                 self.ozma_processor(cx, move |wb, index: usize, window, cx| {
                     let Some(view) = wb.ozma.as_ref() else { return div().into_any_element() };
                     let Some(model) = view.model_at(scope) else { return div().into_any_element() };
-                    let grid = view.grid_at(scope);
-                    let Some(&r) = grid.rows.get(index) else { return div().into_any_element() };
-                    let selector = model.ui_id(format!("ozma-table-row-{r}"));
-                    let line = wb.ozma_table_line(view, model, &projection, Some(r), false, window, cx);
-                    div()
-                        .id(("ozma-table-row", r))
-                        .group("ozma-row")
-                        .debug_selector(move || selector.clone())
-                        .role(Role::Row)
-                        .hover(|el| el.bg(p.hover))
-                        .child(line)
-                        .into_any_element()
+                    if index >= view.grid_at(scope).rows.len() {
+                        return div().into_any_element();
+                    }
+                    wb.ozma_table_line(view, model, &projection, Some(index), false, window, cx)
                 }),
             )
             .size_full();

@@ -341,6 +341,66 @@ fn disabled_row_actions_are_suppressed_even_with_an_enabled_sibling() {
     assert!(model.row_actions.iter().all(Vec::is_empty));
 }
 
+#[gpui::test]
+fn horizontal_scroll_keeps_the_height_of_a_clipped_multiline_cell(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    page["result"]["columnAttributes"][0] = json!({"column_width":175,"text_type":"multiline"});
+    page["result"]["columnAttributes"][2] = json!({"column_width":2300});
+    let second = page["result"]["rows"][0].clone();
+    page["result"]["rows"].as_array_mut().unwrap().push(second);
+    page["result"]["rows"][0]["values"][0]["value"] = "One\nTwo\nThree\nFour\nFive\nSix\nSeven\nEight\nNine\nTen".into();
+    let _pending = load(&wb, cx, page);
+    let height = cx.debug_bounds("ozma-table-row-0").unwrap().size.height;
+    let top = cx.debug_bounds("ozma-table-row-1").unwrap().top();
+    assert!(height >= px(160.));
+    for x in [-390., -610., 0.] {
+        wb.update(cx, |wb, cx| {
+            wb.ozma.as_ref().unwrap().grid.scroll.set_offset(gpui::point(px(x), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("ozma-table-row-0").unwrap().size.height, height);
+        assert_eq!(cx.debug_bounds("ozma-table-row-1").unwrap().top(), top);
+    }
+}
+
+#[gpui::test]
+fn hover_reaches_the_visible_row_and_sticky_selection_strip(cx: &mut gpui::TestAppContext) {
+    // Islands paints rounded cards into child scenes. Disable only scroll tiles so the
+    // clipped card and its parent use the same window coordinates.
+    fn color_at(scene: &gpui::Scene, point: gpui::Point<gpui::ScaledPixels>) -> Option<gpui::Background> {
+        scene.layers.frames.iter().rev()
+            .filter_map(|layer| layer.content.scene())
+            .find_map(|child| color_at(child, point))
+            .or_else(|| {
+                scene.quads.iter()
+                    .filter(|q| q.bounds.contains(&point) && q.content_mask.bounds.contains(&point) && !q.background.is_transparent())
+                    .max_by_key(|q| q.order)
+                    .map(|q| q.background)
+            })
+    }
+
+    let (wb, cx) = fixture(cx);
+    cx.update(|window, _| window.set_scroll_layers(false));
+    let mut page = table();
+    page["permissions"] = json!({});
+    let _pending = load(&wb, cx, page);
+    let (scale, colors) = wb.update_in(cx, |wb, w, _| (w.scale_factor(), wb.ozma_palette()));
+    let data = cx.debug_bounds("ozma-value-0-2").unwrap().center();
+    let check = cx.debug_bounds("ozma-check-0").unwrap();
+    let strip = gpui::point(check.left() + px(4.), data.y);
+    let painted = |cx: &mut VisualTestContext| {
+        cx.read_rendered_frame(|scene, _| {
+            [data, strip].map(|position| color_at(scene, position.map(|v| gpui::ScaledPixels(f32::from(v) * scale))).unwrap())
+        })
+    };
+    assert_eq!(painted(cx), [gpui::Background::from(colors.surface); 2]);
+    cx.simulate_mouse_move(data, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(painted(cx), [gpui::Background::from(colors.surface.blend(colors.hover)); 2]);
+}
+
 #[test]
 fn string_array_display_uses_js_separators_without_flattening_tags() {
     let mut page = table();
