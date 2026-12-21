@@ -181,6 +181,66 @@ fn build_progress_hover_follows_live_counts_and_leaves_with_the_button(cx: &mut 
 }
 
 #[gpui::test]
+fn build_progress_links_the_running_debugger_build_to_its_cancel_action(cx: &mut TestAppContext) {
+    let folder = Folder::new("build-progress-debug");
+    let (wb, cx) = super::super::islands::tests::window(&folder, "islands", cx);
+    cx.simulate_resize(size(px(1500.), px(900.)));
+    set(&wb, "workbench.reduceMotion", json!("on"), cx);
+    let start = |id: u64, source: &str, title: &str, cx: &mut VisualTestContext| {
+        wb.update_in(cx, |wb, window, cx| {
+            let options = json!({
+                "location": 15, "title": title, "cancellable": true,
+                "source": {"label": "Compiler", "id": source},
+            });
+            drop(wb.start_progress(&[json!(id), options], window, cx));
+        });
+        cx.run_until_parked();
+    };
+    start(1, "example.language", "Building Index", cx);
+    start(2, "islecode.isle-cpp-debug", "Locating LLDB", cx);
+    assert!(shown(cx, BUTTON).is_none());
+
+    start(3, "islecode.isle-rust-debug", "Building Rust (LLDB)", cx);
+    let key = wb.read_with(cx, |wb, _| {
+        let build = wb.current_build().unwrap();
+        assert_eq!(build.name, "Rust");
+        assert_eq!(build.amount(), (None, None));
+        wb.notifications.model.items[0].key
+    });
+    start(4, "islecode.isle-jvm-debug", "Building Java and Kotlin (JVM)", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        drop(wb.report_progress(&[json!(4), json!({"increment": 30})], window, cx));
+        drop(wb.report_progress(&[json!(4), json!({"increment": 10})], window, cx));
+        let build = wb.current_build().unwrap();
+        assert_eq!(build.name, "JVM");
+        assert_eq!(build.amount(), (Some(0.4), Some("40%".into())));
+        drop(wb.end_progress(&[json!(4)], window, cx));
+        assert_eq!(wb.current_build().unwrap().name, "Rust");
+    });
+    cx.run_until_parked();
+    click(BUTTON, cx);
+    wb.update_in(cx, |wb, window, cx| {
+        assert!(wb.notifications.center_visible);
+        assert_eq!(wb.notifications.focused, Some(key));
+        wb.run_notification_action(key, 0, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(shown(cx, BUTTON).is_none());
+
+    // A new host may reuse a handle before the old toast's delay expires.
+    start(5, "islecode.isle-cpp-debug", "Building C++ (LLDB)", cx);
+    wb.update_in(cx, |wb, window, cx| {
+        assert_eq!(wb.current_build().unwrap().name, "C++");
+        wb.stop_extension_host(window, cx);
+        assert!(wb.current_build().is_none());
+    });
+    start(4, "islecode.isle-csharp-debug", "Building C# (NetCoreDbg)", cx);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.current_build().unwrap().name, "C#"));
+}
+
+#[gpui::test]
 fn build_progress_classic_keeps_the_command_center_or_plain_title(cx: &mut TestAppContext) {
     let folder = Folder::new("build-progress-classic");
     let (wb, cx) = super::super::islands::tests::window(&folder, "classic", cx);

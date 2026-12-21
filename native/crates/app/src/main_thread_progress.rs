@@ -45,6 +45,22 @@ pub struct ProgressTask {
 }
 
 impl ProgressTask {
+    // port/debug-plugins/extension.js launches these builds without a task or PTY.
+    // Other progress, including an unrelated extension building an index, stays local.
+    fn debugger_build(&self) -> Option<(&'static str, u64)> {
+        if self.delayed || !self.title.as_deref()?.starts_with("Building ") {
+            return None;
+        }
+        let name = match self.source_id.as_deref()? {
+            "islecode.isle-rust-debug" => "Rust",
+            "islecode.isle-cpp-debug" => "C++",
+            "islecode.isle-csharp-debug" => "C#",
+            "islecode.isle-jvm-debug" => "JVM",
+            _ => return None,
+        };
+        Some((name, self.notification?.0))
+    }
+
     /// `updateNotification`'s `titleAndMessage`.
     fn title_and_message(&self) -> Option<String> {
         match (&self.title, &self.step_message) {
@@ -55,6 +71,26 @@ impl ProgressTask {
 }
 
 impl Workbench {
+    pub(crate) fn debugger_build_progress(&self) -> Option<(&'static str, u64, Option<f64>)> {
+        let ui = &self.notifications;
+        ui.progress.values().filter(|task| !task.ended).filter_map(|task| {
+            let (name, key) = task.debugger_build()?;
+            let percent = ui.model.item(key)?.progress.as_ref().and_then(|progress| progress.worked);
+            Some((name, key, percent))
+        }).max_by_key(|&(_, key, _)| key)
+    }
+
+    pub(crate) fn dispose_debugger_builds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let builds: Vec<_> = self.notifications.progress.iter().filter_map(|(&handle, task)| {
+            task.debugger_build().map(|(_, key)| (handle, key))
+        }).collect();
+        for (handle, key) in builds {
+            self.notifications.progress.remove(&handle);
+            self.release_progress_activity(handle, cx);
+            self.close_notification(key, window, cx);
+        }
+    }
+
     /// `$startProgress(handle, options, extensionId)`.
     pub(crate) fn start_progress(&mut self, args: &[Value], window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         // An extension can send fewer arguments than the method takes, so a missing one reads as null rather than
@@ -133,8 +169,11 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(entry_until.saturating_duration_since(cx.background_executor().now())).await;
             let _ = workbench.update(cx, |workbench, cx| {
-                workbench.notifications.progress.remove(&handle);
-                cx.notify();
+                // A restarted host can already be using the same progress handle.
+                if workbench.notifications.progress.get(&handle).is_some_and(|task| task.ended && task.notification.map(|(key, _)| key) == notification) {
+                    workbench.notifications.progress.remove(&handle);
+                    cx.notify();
+                }
             });
         })
         .detach();

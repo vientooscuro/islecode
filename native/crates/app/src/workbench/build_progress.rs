@@ -22,6 +22,7 @@ pub(super) const MIN_WIDTH: f32 = RING + PAD * 2.;
 enum Destination {
     Report(u64),
     Terminal(u32),
+    Notification(u64),
 }
 
 impl Destination {
@@ -29,6 +30,7 @@ impl Destination {
         match self {
             Self::Report(_) => "Open Build Report",
             Self::Terminal(_) => "Show Terminal",
+            Self::Notification(_) => "Show Build Notification",
         }
     }
 }
@@ -138,6 +140,17 @@ impl Workbench {
         {
             return Some(report);
         }
+        if let Some((name, key, percent)) = self.debugger_build_progress() {
+            return Some(Build {
+                destination: Destination::Notification(key),
+                name,
+                action: "Building",
+                phase: "",
+                counts: None,
+                percent,
+                module: false,
+            });
+        }
         let task = self.tasks.build_progress()?;
         Some(Build {
             destination: Destination::Terminal(task.terminal),
@@ -198,6 +211,12 @@ impl Workbench {
                         cx,
                     )),
                     Destination::Terminal(terminal) => wb.reveal_build_task(terminal, window, cx),
+                    Destination::Notification(key) => {
+                        if wb.current_build().is_some_and(|active| active.destination == destination) {
+                            drop(wb.execute_command("notifications.showList", Vec::new(), window, cx));
+                            wb.notifications.focused = Some(key);
+                        }
+                    }
                 }),
             )
             .flex()
