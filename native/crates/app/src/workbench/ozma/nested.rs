@@ -859,7 +859,7 @@ impl View {
                 }
             }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
-            grid.replace_cells(&patch.indices, widths);
+            grid.replace_cells(&model, &patch.indices, widths);
             grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
         }
         if let Some(timeline) = timeline {

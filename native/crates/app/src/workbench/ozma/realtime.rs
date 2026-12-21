@@ -168,6 +168,14 @@ impl View {
             })
     }
 
+    fn can_start_refresh(&self, window: &Window, cx: &gpui::App) -> bool {
+        // Starting a read changes the ticket used by a resize. GPUI redraws on
+        // mouse-up, which resumes queued updates. Schema invalidation takes priority.
+        self.idle() && self.reply.is_some() && !self.protected(window)
+            && (!cx.has_active_drag() || self.live.pending.values().any(|change| *change == Change::Schema)
+                || !self.models().any(|m| self.grid_at(m.scope).resizing()))
+    }
+
     pub(super) fn current_refresh(&self, window: &Window) -> bool {
         self.live.inflight.as_ref().is_some_and(|r| {
             self.model_at(r.scope).and_then(|model| model.page_token.as_ref()) == Some(&r.token)
@@ -257,7 +265,7 @@ impl Workbench {
 
     // Resume on reveal, focus changes or draft completion. No polling hidden tabs.
     pub(super) fn resume_live(&self, view: &View, window: &Window, cx: &mut Context<Self>) {
-        if view.live.waiting() && self.ozma.selected(view.tab) && view.idle() && !view.protected(window) {
+        if view.live.waiting() && self.ozma.selected(view.tab) && view.can_start_refresh(window, cx) {
             let tab = view.tab;
             cx.defer_in(window, move |wb, window, cx| wb.schedule_refresh(tab, window, cx));
         }
@@ -268,7 +276,7 @@ impl Workbench {
             return;
         }
         let Some(view) = self.ozma.get_mut(tab).filter(|v| v.live.inflight.is_none() && !v.live.pending.is_empty()
-            && v.idle() && v.reply.is_some() && !v.protected(window)) else { return };
+            && v.can_start_refresh(window, cx)) else { return };
         let Some((_, change, _)) = view.next_refresh() else { return };
         let interval = Duration::from_millis(match (view.live.failures, change) {
             (0, Change::Patch) => 16,
@@ -289,7 +297,7 @@ impl Workbench {
                 let visible = wb.refresh_visible(tab, window, cx);
                 let Some(view) = wb.ozma.get_mut(tab) else { return };
                 view.live.scheduled = None;
-                if visible && view.live.waiting() && view.idle() && view.reply.is_some() && !view.protected(window) {
+                if visible && view.live.waiting() && view.can_start_refresh(window, cx) {
                     view.begin_refresh();
                 }
             });

@@ -332,7 +332,7 @@ impl Workbench {
             }
             _ => return false,
         }
-        Projection::new(view, model).reveal(grid, pos);
+        Projection::new(view, model, self.ozma_flexible_table(view), cx.has_active_drag()).reveal(grid, pos);
         let range = self.ozma.as_mut().unwrap().range.as_mut().unwrap();
         range.cursor = pos;
         if !mods.shift {

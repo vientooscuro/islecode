@@ -1,9 +1,9 @@
 //! Table.vue's column chooser and resize handles. Keep local overrides across page changes
 //! only while the same query and projection are active. Never reveal a metadata-hidden field.
 use super::super::{Design, Ticket, chrome::label};
-use super::{Grid, Model, View, Workbench, fit::MANUAL_MAX};
+use super::{Grid, Model, Projection, View, Workbench, fit::MANUAL_MAX};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{collections::{BTreeMap, BTreeSet, HashSet}, rc::Rc};
 
 #[derive(Clone)]
 enum Width {
@@ -126,6 +126,7 @@ struct Resize {
     scope: usize,
     ticket: Ticket,
     col: usize,
+    layout: Rc<Projection>,
 }
 
 impl Render for Resize {
@@ -135,10 +136,19 @@ impl Render for Resize {
 }
 
 impl Workbench {
-    pub(super) fn ozma_resize_column(&self, view: &View, scope: usize, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ozma_resize_column(&self, view: &View, scope: usize, col: usize, w: f32, layout: &Rc<Projection>, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let design = view.design;
         let ticket = view.ticket();
+        // The first DragMoveEvent arrives one mouse move after the gesture starts.
+        // Freeze the geometry now, before a live update can replace the ticket.
+        let begin = self.ozma_listener(cx, |wb, drag: &Resize, _, _| {
+            if let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&drag.ticket))
+                && let Some((_, grid)) = view.grid_data(drag.scope)
+            {
+                grid.resizing = Rc::downgrade(&drag.layout);
+            }
+        });
         div()
             .id(("ozma-resize", col))
             .debug_selector(move || format!("ozma-resize-{col}"))
@@ -176,8 +186,12 @@ impl Workbench {
                     scope,
                     ticket,
                     col,
+                    layout: layout.clone(),
                 },
-                |r, _, _, cx| cx.new(|_| r.clone()),
+                move |r, _, window, cx| {
+                    begin(r, window, cx);
+                    cx.new(|_| r.clone())
+                },
             )
             .on_drag_move::<Resize>(self.ozma_listener(cx, move |wb, event: &DragMoveEvent<Resize>, _, cx| {
                 let drag = event.drag(cx);

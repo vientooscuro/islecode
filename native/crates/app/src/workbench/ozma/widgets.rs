@@ -95,9 +95,9 @@ impl Model {
 }
 
 impl Workbench {
-    pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let widget = self.ozma_value(view, model, row, col, form, disabled, window, cx);
-        self.ozma_inspectable_widget(view, model, row, col, form, disabled, widget, cx)
+    pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, width: Option<f32>, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let widget = self.ozma_value(view, model, row, col, width.is_none(), disabled, window, cx);
+        self.ozma_inspectable_widget(view, model, row, col, width, disabled, widget, cx)
     }
 
     fn ozma_value(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {

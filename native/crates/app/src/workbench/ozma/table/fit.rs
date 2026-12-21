@@ -6,6 +6,7 @@ use crate::contextkey::truthy;
 
 const MAX_WIDTH: u16 = 4096;
 pub(super) const MANUAL_MAX: u16 = 600;
+pub(super) const LABEL_SAMPLE: usize = 16;
 
 fn text_width(s: &str) -> u16 {
     // Count Unicode scalars and stop once a wider label can no longer change the column.
@@ -184,6 +185,48 @@ impl Model {
 }
 
 impl Grid {
+    // Only short, readable labels can borrow slack. Sample at page boundaries so scrolling
+    // and moving the pointer never scan cells or continually move separators under the user.
+    pub(super) fn sample_labels(&mut self, model: &Model) {
+        self.label_widths.clear();
+        if self.cols.len() > 32 || self.rows.is_empty() || super::super::Layout::from_attrs(&model.attrs) != super::super::Layout::Table {
+            return;
+        }
+        for (position, &col) in self.cols.iter().enumerate() {
+            let name = model.column_info[col]["name"].as_str().unwrap_or_default();
+            if model.fixed(col) || model.column_attr(col, "column_fit_content").is_some_and(|v| v.is_boolean())
+                || model.attrs["editorial_column_widths"][name].is_number()
+            {
+                continue;
+            }
+            let min = super::declared_width(model, col, true);
+            if min >= 320. {
+                continue;
+            }
+            let padding = if min <= 80. { (min - 32.).min(24.) } else { 32. };
+            let mut wanted = 0;
+            for &row in self.rows.iter().take(LABEL_SAMPLE) {
+                let cell = &model.rows[row][col];
+                if !cell.select_allowed || cell.display.len() > 256 || cell.kind["type"] == "array" || cell.rich.is_some()
+                    || cell.display.contains(['\n', '\r'])
+                {
+                    continue;
+                }
+                // Compact cells leave space for short codes and small numbers beside the action.
+                if f32::from(text_width(&cell.display)) <= min - padding || !model.public_field(row, col) {
+                    continue;
+                }
+                wanted = wanted.max(model.cell_width(row, col, Design::IsleCode).min(320));
+                if wanted == 320 {
+                    break;
+                }
+            }
+            if f32::from(wanted) > min {
+                self.label_widths.push((position, wanted));
+            }
+        }
+    }
+
     pub(super) fn fit_page(&mut self, model: &Model, start: usize) -> bool {
         let mut widened = false;
         for &col in &self.cols {

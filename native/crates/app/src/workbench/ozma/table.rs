@@ -4,7 +4,7 @@ mod columns;
 mod fit;
 pub(super) mod range;
 use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, ListAlignment, ListState, Role, ScrollHandle, TextAlign, Window, div, list, prelude::*, px};
 
 use indexmap::IndexSet;
 use serde_json::Value;
@@ -51,6 +51,8 @@ pub(super) struct Grid {
     pub columns: columns::Columns,
     cols: Vec<usize>,
     fitted: Vec<u16>,
+    label_widths: Vec<(usize, u16)>,
+    resizing: std::rc::Weak<Projection>,
     order: Option<(usize, bool)>,
     totals: Vec<Option<Total>>,
 }
@@ -144,6 +146,8 @@ impl Default for Grid {
             rows: Vec::new(),
             cols: Vec::new(),
             fitted: Vec::new(),
+            label_widths: Vec::new(),
+            resizing: Default::default(),
             totals: Vec::new(),
             order: None,
             list: ListState::new(0, ListAlignment::Top, px(96.)),
@@ -166,6 +170,10 @@ impl Default for Grid {
 }
 
 impl Grid {
+    pub(super) fn resizing(&self) -> bool {
+        self.resizing.strong_count() > 0
+    }
+
     pub(super) fn visible_columns(&self) -> &[usize] {
         &self.cols
     }
@@ -249,6 +257,7 @@ impl Grid {
         self.fitted.clear();
         self.fitted.resize(model.columns.len(), 0);
         self.fit_page(model, 0);
+        self.sample_labels(model);
         for (state, count) in [(&self.list, self.rows.len()), (&self.forms, model.rows.len())] {
             if state.item_count() != count {
                 state.reset(count);
@@ -294,7 +303,11 @@ impl Grid {
         self.timeline.remeasure_labels(model, &rows);
         let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
         if sort_changed || !filter.is_empty() {
+            let before = self.epoch;
             self.merge_label_rows(model, std::mem::take(&mut rows), &filter, resized);
+            if self.epoch != before {
+                self.sample_labels(model);
+            }
         }
         resized |= self.widen_fitted_labels(model, &changes.cells);
         if resized {
@@ -375,9 +388,7 @@ impl Grid {
         self.fields.resize_with(end, std::cell::OnceCell::new);
         self.action_count = self.action_count.max(model.row_actions[start..].iter().map(Vec::len).max().unwrap_or_default());
         Total::add(&mut self.totals, model, start..end);
-        if self.fit_page(model, start) {
-            self.list.remeasure();
-        }
+        let resized = self.fit_page(model, start);
         self.forms.splice(start..start, end - start);
         if let Some(order) = self.order {
             self.rows.reserve(end - start);
@@ -389,6 +400,12 @@ impl Grid {
         } else {
             self.rows.extend(start..end);
             self.list.splice(start..start, end - start);
+        }
+        if start < fit::LABEL_SAMPLE || self.order.is_some() {
+            self.sample_labels(model);
+        }
+        if resized {
+            self.list.remeasure();
         }
     }
 
@@ -430,9 +447,14 @@ impl Grid {
         changes
     }
 
-    pub fn replace_cells(&mut self, indices: &[usize], widths: Vec<(usize, u16)>) {
+    pub fn replace_cells(&mut self, model: &Model, indices: &[usize], widths: Vec<(usize, u16)>) {
         self.epoch += 1;
         self.failed = None;
+        // The visible rows are laid out on every paint. A hint for single-line text
+        // must not invalidate all offscreen heights, especially when the table is full.
+        if indices.iter().any(|&row| row < fit::LABEL_SAMPLE) {
+            self.sample_labels(model);
+        }
         let mut resized = false;
         for (col, width) in widths {
             self.fitted[col] = width;
@@ -521,16 +543,15 @@ impl Grid {
     ) -> Option<usize> {
         self.columns = saved.columns;
         let compatible = self.columns.reconcile(model);
-        self.scroll = ScrollHandle::new();
-        self.order = None;
-        if compatible {
-            self.order = saved.order;
-            self.scroll.set_offset(saved.horizontal);
-        }
         if !compatible {
+            self.scroll = ScrollHandle::new();
+            self.order = None;
             self.replace(None, model, query, false, events);
             return None;
         }
+        // A live reorder keeps the viewport size already measured for this table.
+        self.order = saved.order;
+        self.scroll.set_offset(saved.horizontal);
         let mut remap = model.map_rows(&saved.rows);
         // Only an unchanged wire row has a reverse edge. A replacement at the same
         // position cannot supply an anonymous identity, even when its values match.
@@ -566,21 +587,23 @@ impl Model {
     }
 }
 
-pub(super) fn width(view: &View, model: &Model, col: usize) -> f32 {
-    if let Some(w) = view.grid_at(model.scope).columns.width(col) {
-        return w;
-    }
+fn declared_width(model: &Model, col: usize, cards: bool) -> f32 {
     let name = model.column_info[col]["name"].as_str().unwrap_or("");
-    let custom = view.design.cards().then(|| model.attrs["editorial_column_widths"][name].as_f64()).flatten();
-    let initial = custom
+    let custom = cards.then(|| model.attrs["editorial_column_widths"][name].as_f64()).flatten();
+    custom
         .or_else(|| {
             let width = model.column_attr(col, "column_width")?;
             width.as_f64().or_else(|| width.as_str()?.trim().parse().ok())
         })
         .filter(|v| v.is_finite() && *v > 0.)
         .unwrap_or(200.)
-        .clamp(50., 4096.) as f32;
-    initial.max(view.fitted_width(model, col))
+        .clamp(50., 4096.) as f32
+}
+
+fn width(view: &View, model: &Model, col: usize) -> f32 {
+    view.grid_at(model.scope).columns.width(col).unwrap_or_else(|| {
+        declared_width(model, col, view.design.cards()).max(view.fitted_width(model, col))
+    })
 }
 
 impl Model {
@@ -629,7 +652,7 @@ struct Projection {
 }
 
 impl Projection {
-    fn new(view: &View, model: &Model) -> Self {
+    fn new(view: &View, model: &Model, islands: bool, dragging: bool) -> Self {
         let grid = view.grid_at(model.scope);
         let mut scroll = f32::from(grid.scroll.offset().x);
         let viewport = f32::from(grid.scroll.bounds().size.width);
@@ -658,7 +681,26 @@ impl Projection {
                 offset += width;
             }
         }
-        let width = fixed + offset + tools + super::buttons::row_width(grid.action_count);
+        let mut width = fixed + offset + tools + super::buttons::row_width(grid.action_count);
+        let frozen = if dragging { grid.resizing.upgrade() } else { None };
+        if islands && (width < viewport || frozen.is_some()) {
+            for &(position, wanted) in &grid.label_widths {
+                let column = &mut columns[position];
+                if grid.columns.width(column.index).is_some() {
+                    continue;
+                }
+                let extra = if let Some(layout) = &frozen {
+                    layout.columns.get(position).filter(|c| c.index == column.index).map_or(0., |c| c.width - column.width)
+                } else {
+                    (f32::from(wanted) - column.width).min(viewport - width).floor()
+                };
+                // Leaving compact mode needs room for the full padding and hover button.
+                if extra > 0. && (column.width > 80. || column.width + extra >= 108.) {
+                    column.width += extra;
+                    width += extra;
+                }
+            }
+        }
         // A narrower table can invalidate the previous offset. GPUI clamps it in
         // prepaint, after projection, so match that position for sticky cells and hit tests now.
         let end = (viewport - width).min(0.);
@@ -749,7 +791,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, column: &Column, footer: bool, highlight: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_cell(&self, view: &View, model: &Model, row: Option<usize>, projection: &Rc<Projection>, column: &Column, footer: bool, highlight: Option<bool>, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let col = column.index;
         let w = column.width;
@@ -792,7 +834,7 @@ impl Workbench {
                 .when(view.grid_at(model.scope).changed.contains(&(row, col)), |el| el.bg(p.selected).border_b_2().border_color(p.link))
                 .when(cell.dirty, |el| el.border_b_2().border_color(p.accent))
                 .when(highlight.is_some(), |el| el.relative().bg(p.selected))
-                .child(self.ozma_widget(view, model, row, col, false, false, window, cx))
+                .child(self.ozma_widget(view, model, row, col, Some(w), false, window, cx))
                 .when(highlight == Some(true), |el| el.child(div().absolute().inset_0().border_2().border_color(p.focus).rounded(px(3.))))
                 .into_any_element();
         }
@@ -820,7 +862,7 @@ impl Workbench {
                 }
             }))
             .child(div().min_w_0().when(lines == 1, |el| el.truncate()).when(lines > 1, |el| el.line_clamp(lines.min(14) as usize)).child(caption))
-            .child(self.ozma_resize_column(view, scope, col, w, cx))
+            .child(self.ozma_resize_column(view, scope, col, w, projection, cx))
             .when_some(view.grid_at(scope).order.filter(|(i, _)| *i == col), |el, (_, desc)| {
                 el.child(self.icon(if desc { "arrow-down" } else { "arrow-up" }, 14., 13., p.link))
             })
@@ -932,7 +974,7 @@ impl Workbench {
                 continue;
             }
             let highlight = range.and_then(|range| range.highlight(index?, visual));
-            let cell = self.ozma_table_cell(view, model, row, column, footer, highlight, window, cx);
+            let cell = self.ozma_table_cell(view, model, row, projection, column, footer, highlight, window, cx);
             if column.pinned {
                 fixed = fixed.child(cell);
             } else {
@@ -986,11 +1028,17 @@ impl Workbench {
             .into_any_element()
     }
 
+    fn ozma_flexible_table(&self, view: &View) -> bool {
+        view.design.native() && !self.theme.kind.is_high_contrast() && self.islands_design()
+    }
+
     pub(super) fn ozma_table(&self, view: &View, model: &Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let scope = model.scope;
         let grid = view.grid_at(scope);
-        let projection = Rc::new(Projection::new(view, model));
+        let islands = self.ozma_flexible_table(view);
+        let projection = Rc::new(Projection::new(view, model, islands, cx.has_active_drag()));
+        let previous = projection.viewport;
         let mut table = div()
             .flex()
             .flex_col()
@@ -1041,6 +1089,16 @@ impl Workbench {
             .bg(p.surface)
             .overflow_x_scroll()
             .track_scroll(&grid.scroll)
+            .when(islands && !grid.label_widths.is_empty(), |d| {
+                d.child(gpui::canvas(
+                    move |bounds, window, cx| {
+                        if (f32::from(bounds.size.width) - previous).abs() > 0.5 {
+                            crate::workbench::part_view::redraw_after_frame(window, cx);
+                        }
+                    },
+                    |_, _, _, _| (),
+                ).absolute().inset_0())
+            })
             .map(|d| self.ozma_range_events(d, view, scope, projection, cx))
             .child(table);
         if !empty {

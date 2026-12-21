@@ -67,13 +67,14 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_inspectable_widget(
-        &self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, widget: AnyElement, cx: &mut Context<Self>,
+        &self, view: &View, model: &Model, row: usize, col: usize, width: Option<f32>, disabled: bool, widget: AnyElement, cx: &mut Context<Self>,
     ) -> AnyElement {
         const BUTTON: f32 = 20.;
         const GAP: f32 = 3.;
         let scope = model.scope;
         let cell = &model.rows[row][col];
         let native = view.design.native();
+        let form = width.is_none();
         if disabled || !view.idle_except_inspector() || !view.allows_actions_at(scope) || !form && model.table_disabled(row, col) || !model.inspectable(row, col) {
             // Keep the value column stable when an empty field gains text or the editor takes focus.
             if native && form && !model.is_new(row) && cell.media.is_none()
@@ -86,7 +87,6 @@ impl Workbench {
         let p = self.ozma_palette();
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
         let always = self.theme.kind.is_high_contrast() || long;
-        let width = (!form).then(|| super::table::width(view, model, col));
         // Preserve four digits and a 5px selection gutter by taking up to 4px from the compact action.
         let compact = width.filter(|&w| super::table::compact_cell(view, w));
         let narrow = compact.is_some();

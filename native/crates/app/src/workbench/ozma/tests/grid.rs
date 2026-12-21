@@ -557,7 +557,15 @@ fn manual_fit_uses_visible_task_columns_and_keeps_the_projection(cx: &mut gpui::
     let widths = |cx: &mut VisualTestContext| {
         ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width)
     };
+    let initial = widths(cx);
+    assert_eq!(initial[..2], [px(150.), px(500.)]);
+    assert!(initial[2] > px(115.));
+    cx.simulate_resize(gpui::size(px(744.), px(800.)));
+    cx.run_until_parked();
     assert_eq!(widths(cx), [px(150.), px(500.), px(75.)]);
+    cx.simulate_resize(gpui::size(px(1260.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(widths(cx), initial);
     click(cx, "ozma-column-0");
     click(cx, "ozma-check-0");
     click(cx, "ozma-columns");
@@ -580,7 +588,7 @@ fn manual_fit_uses_visible_task_columns_and_keeps_the_projection(cx: &mut gpui::
     click(cx, "ozma-visible-1");
     assert_eq!(widths(cx), [project, px(500.), status]);
     click(cx, "ozma-columns-reset");
-    assert_eq!(widths(cx), [px(150.), px(500.), px(75.)]);
+    assert_eq!(widths(cx), initial);
     assert!(pending.try_recv().unwrap().is_none());
 }
 
@@ -822,4 +830,71 @@ fn denied_cells_are_excluded_from_numeric_totals_and_sort_as_captions(cx: &mut g
             assert_eq!(grid.rows, order);
         });
     }
+}
+
+#[gpui::test]
+fn islands_shares_spare_space_with_clipped_labels_and_keeps_drag_targets(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, size};
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(size(px(1260.), px(800.)));
+    let mut page = table();
+    page["result"]["columnAttributes"] = json!([
+        {"caption":"Project","column_width":150,"fixed":true},
+        {"caption":"Action","column_width":75,"text_align":"center"},
+        {"caption":"Owner","column_width":500}
+    ]);
+    page["info"]["columns"][2]["valueType"] = json!({"type":"string"});
+    page["result"]["rows"][0]["values"][1]["value"] = "Обсудить изменения".into();
+    let mut pending = load(&wb, cx, page);
+    let widths = |cx: &mut VisualTestContext| {
+        ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width)
+    };
+    let [project, action, owner] = widths(cx);
+    assert_eq!([project, owner], [px(150.), px(500.)]);
+    assert!(action >= px(185.) && action <= px(320.), "{action:?}");
+    let value = cx.debug_bounds("ozma-value-0-1").unwrap();
+    assert!(value.size.width >= px(140.), "{value:?}");
+    let first = cx.debug_bounds("ozma-column-1").unwrap();
+    let second = cx.debug_bounds("ozma-column-2").unwrap();
+    assert!(value.left() >= first.left() && value.right() <= second.left());
+    let select = point(second.left() + px(4.), cx.debug_bounds("ozma-table-row-0").unwrap().center().y);
+    cx.simulate_click(select, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-c escape");
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Other\n");
+    for design in [Design::Classic, Design::OzmaCrm, Design::IsleCode] {
+        wb.update(cx, |wb, cx| { wb.ozma.as_mut().unwrap().design = design; cx.notify(); });
+        cx.run_until_parked();
+        assert_eq!(widths(cx)[1], if design.native() { action } else { px(75.) });
+    }
+    cx.simulate_resize(size(px(744.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(widths(cx), [px(150.), px(75.), px(500.)]);
+    cx.simulate_resize(size(px(1060.), px(800.)));
+    cx.run_until_parked();
+    let before = widths(cx);
+    let handle = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-resize-2").unwrap().center();
+    let grab = handle(cx);
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    for delta in [10., 45., 64.] {
+        let pos = grab + point(px(delta), px(0.));
+        cx.simulate_mouse_move(pos, Some(MouseButton::Left), Modifiers::none());
+        cx.run_until_parked();
+        if delta > 10. {
+            assert_eq!(widths(cx)[1], before[1]);
+            assert!((f32::from(handle(cx).x - pos.x)).abs() < 1.1);
+        }
+    }
+    cx.simulate_mouse_up(grab + point(px(64.), px(0.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(widths(cx)[2], before[2] + px(64.));
+    cx.simulate_resize(size(px(744.), px(800.)));
+    cx.run_until_parked();
+    assert_eq!(widths(cx), [px(150.), px(75.), px(564.)]);
+    cx.simulate_resize(size(px(1260.), px(800.)));
+    wb.update(cx, |wb, cx| { wb.ozma.as_mut().unwrap().design = Design::Classic; cx.notify(); });
+    cx.run_until_parked();
+    assert_eq!(widths(cx), [px(150.), px(75.), px(564.)]);
+    assert!(pending.try_recv().unwrap().is_none());
 }

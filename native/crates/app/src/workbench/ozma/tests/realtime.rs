@@ -1807,3 +1807,70 @@ fn a_hidden_value_does_not_flash_on_an_unrelated_live_change() {
     page["result"]["rows"][0]["values"][0]["pun"] = "New alias".into();
     assert!(after.changed_cells(&Model::parse(&page).unwrap(), None).contains(&(0, 0)));
 }
+
+#[gpui::test]
+fn islands_refits_public_labels_after_a_sparse_update(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let page = |text: &str| {
+        let mut page = table(&[(7, text)]);
+        page["result"]["columnAttributes"][0] = json!({"column_width":75});
+        page
+    };
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page("Short"),"pageToken":FIRST}));
+    let width = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-0").unwrap().size.width;
+    assert_eq!(width(cx), gpui::px(75.));
+    for (base, next, text) in [(FIRST, SECOND, "New project milestone"), (SECOND, THIRD, "Short")] {
+        event(&wb, cx, base, "patch");
+        advance(cx, 400);
+        assert_eq!(sent(&mut pending)["realtime"], base);
+        pending = reply(&wb, cx, json!({
+            "session":"one","view":page(text),"pageToken":next,"more":false,"pageSize":50,
+            "rowPatch":{"base":base,"length":1,"moves":[],"indices":[0]}
+        }));
+        if next == SECOND {
+            assert!(width(cx) >= gpui::px(180.), "{:?}", width(cx));
+        } else {
+            assert_eq!(width(cx), gpui::px(75.));
+        }
+    }
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn islands_queues_a_live_patch_while_a_column_separator_is_moving(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let page = |label: &str| {
+        let mut page = table(&[(7, label)]);
+        page["result"]["columnAttributes"][0] = json!({"column_width":75});
+        page
+    };
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page("New project milestone"),"pageToken":FIRST}));
+    let left = |cx: &mut VisualTestContext| cx.debug_bounds("ozma-column-0").unwrap().size.width;
+    let initial = left(cx);
+    assert!(initial > px(150.));
+    let grab = cx.debug_bounds("ozma-resize-2").unwrap().center();
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    // The gesture is active one event before GPUI delivers the first DragMoveEvent.
+    cx.simulate_mouse_move(grab + point(px(10.), px(0.)), Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert!(pending.try_recv().unwrap().is_none());
+    let finish = grab + point(px(60.), px(0.));
+    cx.simulate_mouse_move(finish, Some(MouseButton::Left), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(left(cx), initial);
+    cx.simulate_mouse_up(finish, MouseButton::Left, Modifiers::none());
+    advance(cx, 400);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    let mut next = reply(&wb, cx, json!({
+        "session":"one","view":page("Short"),"pageToken":SECOND,"more":false,"pageSize":50,
+        "rowPatch":{"base":FIRST,"length":1,"moves":[],"indices":[0]}
+    }));
+    assert_eq!(left(cx), px(75.));
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(260.));
+    assert!(next.try_recv().unwrap().is_none());
+}

@@ -137,11 +137,11 @@ fn post_create_popup_closes_or_navigates_without_reinserting(cx: &mut gpui::Test
 #[gpui::test]
 fn choices_do_not_reset_the_redirect_limit_or_run_an_untrusted_branch(cx: &mut gpui::TestAppContext) {
     for link in [
-        json!({"question":{"title":"Question"},"yes":{"command":"unsafe"}}),
-        json!({"popup":{"title":"  ","buttons":[{"label":"Run","link":{"ref":{"name":"unsafe"}}}]}}),
-        json!({"enabled":false,"question":{},"yes":{"ref":{"name":"unsafe"}}}),
-        json!({"question":{},"yes":{"toast":"One","next":{"toast":"Two","next":{"toast":"Three","next":{"ref":{"name":"unsafe"}}}}}}),
-        json!({"question":{},"yes":{"ref":{"name":"unsafe"},"enabled":false}}),
+        json!({"question":{"title":"Question"},"yes":{"command":"blocked_target"}}),
+        json!({"popup":{"title":"  ","buttons":[{"label":"Run","link":{"ref":{"name":"blocked_target"}}}]}}),
+        json!({"enabled":false,"question":{},"yes":{"ref":{"name":"blocked_target"}}}),
+        json!({"question":{},"yes":{"toast":"One","next":{"toast":"Two","next":{"toast":"Three","next":{"ref":{"name":"blocked_target"}}}}}}),
+        json!({"question":{},"yes":{"ref":{"name":"blocked_target"},"enabled":false}}),
     ] {
         let (wb, cx) = fixture(cx);
         let request = match action_result(&wb, cx, link) {

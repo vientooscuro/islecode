@@ -294,7 +294,7 @@ impl Workbench {
                 }
                 container = container.child(label);
             }
-            let control = self.ozma_widget(view, model, row, col, true, field.disabled, window, cx);
+            let control = self.ozma_widget(view, model, row, col, None, field.disabled, window, cx);
             // Wrap the control below its caption when a split or nested section leaves too little room for the value and its actions.
             let slot = div().min_w_0().when(inline, |d| d.flex_1()).when(native && inline, |d| d.flex_basis(px(168.)));
             container = container.child(slot.child(control));

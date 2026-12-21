@@ -183,7 +183,7 @@ fn action_fallbacks_do_not_interpret_status_or_external_content_as_navigation(cx
         json!({"name":"status","toast":"Complete"}),
         json!({"name":"status","message":"Complete"}),
         json!({"ref":{"name":"hidden"},"disabled":true}),
-        json!({"type":"query","query":{"args":{"source":{"type":"anonymous","ref":{"name":"unsafe"}},"args":{}}}}),
+        json!({"type":"query","query":{"args":{"source":{"type":"anonymous","ref":{"name":"blocked_target"}},"args":{}}}}),
     ] {
         let (wb, cx) = fixture(cx);
         let mut pending = open(&wb, cx, project(7, "Parent", Value::Null));
