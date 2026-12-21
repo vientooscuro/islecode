@@ -1,8 +1,8 @@
 //! OzmaCRM buttons.ts, BaseUserView.ts and UserViewCommon.vue. A button borrows its
 //! metadata. Draw only the current level and resolve the payload on an explicit click.
-use super::{Model, Ticket, View, Workbench, model};
-use serde_json::Value;
+use super::{Model, Phase, Ticket, View, Workbench, model};
 use indexmap::IndexSet;
+use serde_json::{Value, json};
 
 mod menu;
 mod render;
@@ -24,6 +24,25 @@ pub(super) struct ButtonTicket {
 }
 
 impl Workbench {
+    // UserView.vue::editViewQuery identifies the source by schema and name. The
+    // extension owns the catalog and any anonymous draft behind the root route.
+    pub(super) fn ozma_edit_source(&mut self, ticket: ButtonTicket, scope: usize, cx: &mut gpui::Context<Self>) {
+        let Some(view) = self.ozma_button_view(ticket) else { return };
+        if !view.scope_available(scope) || !view.model_at(scope).is_some_and(|m| view.offers_source(m)) {
+            return;
+        }
+        let mut message = json!({"type":"editSource","args":view.args_at(scope)});
+        if let Some(target) = view.target_at(scope) {
+            message["target"] = json!({"schema":view.home_at(scope),"name":target["name"]});
+        }
+        if let Some(view) = self.ozma.as_mut() {
+            view.phase = Phase::OpeningSource { ticket, scope };
+            view.status.clear();
+            view.send(message);
+            cx.notify();
+        }
+    }
+
     pub(super) fn ozma_button_view(&self, ticket: ButtonTicket) -> Option<&View> {
         if self.ozma.draining() || !self.workspace_trust.is_trusted() || !self.ozma.selected(ticket.view.tab) {
             return None;
@@ -338,7 +357,17 @@ pub(super) fn append_row_buttons(actions: &mut Vec<RowButton>, col: Option<usize
 
 impl View {
     pub(super) fn has_view_commands(&self, model: &Model, selection: bool) -> bool {
-        model.scope == 0 && !self.catalog.is_empty() || self.allow_csv(model) || !selection && self.offers_import(model)
+        model.scope == 0 && (!self.catalog.is_empty() || self.offers_source(model)) || self.allow_csv(model) || !selection && self.offers_import(model)
+    }
+
+    pub(super) fn offers_source(&self, model: &Model) -> bool {
+        self.source_editor && self.parent.is_none() && model.attrs["disabled"] != true && model.attrs["soft_disabled"] != true
+            && self.allows_actions_at(model.scope)
+    }
+
+    pub(super) fn source_allowed(&self) -> bool {
+        matches!(self.phase, Phase::OpeningSource { ticket, scope }
+            if ticket == self.button_ticket() && self.scope_available(scope) && !self.uncertain)
     }
 
     pub(super) fn button_ticket(&self) -> ButtonTicket {

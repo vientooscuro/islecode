@@ -438,6 +438,12 @@ impl Workbench {
             return toolbar.into_any_element();
         }
         if view.detail.is_some() {
+            if view.offers_source(model) {
+                let ticket = view.button_ticket();
+                toolbar = toolbar.child(self.ozma_icon_button("ozma-edit-source", "code", "Edit UserView Source", cx, move |wb, _, cx| {
+                    wb.ozma_edit_source(ticket, 0, cx);
+                }));
+            }
             if !view.catalog.is_empty() {
                 toolbar = toolbar.child(self.ozma_button("ozma-run", "Run Action…", false, cx, |wb, w, cx| wb.ozma_picker(w, cx)));
             }
@@ -795,6 +801,7 @@ impl Workbench {
             Phase::Markup(_) => "Loading embedded control…",
             Phase::Confirming => "Waiting for confirmation…",
             Phase::OpeningTab => "Opening tab…",
+            Phase::OpeningSource { .. } => "Opening UserView source…",
             Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",
             Phase::Running => "Running action…",

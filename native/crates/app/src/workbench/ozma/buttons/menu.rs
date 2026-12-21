@@ -166,6 +166,15 @@ impl Menu {
                         }));
                         items.push(MenuAction::Command { id, title: "Run Action…".into(), enabled: true, checked: false, alt: None });
                     }
+                    if !self.in_tab && self.scope == 0 && view.offers_source(model) {
+                        if !items.is_empty() && view.catalog.is_empty() {
+                            items.push(MenuAction::Separator);
+                        }
+                        let ticket = self.ticket;
+                        let id = "ozma.editSource".to_owned();
+                        self.runs.insert(id.clone(), Rc::new(move |wb, _, cx| wb.ozma_edit_source(ticket, 0, cx)));
+                        items.push(MenuAction::Command { id, title: "Edit UserView Source".into(), enabled: true, checked: false, alt: None });
+                    }
                 } else {
                     panel.creation.iter().for_each(add);
                 }

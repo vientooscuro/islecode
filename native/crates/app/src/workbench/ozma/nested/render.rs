@@ -145,6 +145,12 @@ impl Workbench {
                 if form && !disabled && child.detail.is_none() {
                     header = self.ozma_argument_buttons(header, view, m, cx);
                 }
+                if form && !disabled && view.offers_source(m) {
+                    let ticket = view.button_ticket();
+                    header = header.child(self.ozma_icon_button(m.ui_id("ozma-edit-source"), "code", "Edit UserView Source", cx, move |wb, _, cx| {
+                        wb.ozma_edit_source(ticket, scope, cx);
+                    }));
+                }
                 if m.rows.len() == 1 && view.layout_at(scope) == Layout::Form && !m.deleted(0) && !m.is_new(0) && label(&m.row_attrs[0]["title"]).is_none() {
                     header = header.child(self.ozma_row_tools_at(scope, 0, cx));
                 }

@@ -68,6 +68,7 @@ enum Phase {
     Idle,
     Confirming,
     OpeningTab,
+    OpeningSource { ticket: buttons::ButtonTicket, scope: usize },
     Saving {
         action: Option<AfterSave>,
         operations: Vec<Value>,
@@ -140,6 +141,7 @@ pub(super) struct View {
     session: String,
     pub(super) title: String,
     catalog: Vec<(String, String)>,
+    source_editor: bool,
     model: Option<Model>,
     phase: Phase,
     reply: Option<Reply>,
@@ -191,6 +193,7 @@ impl View {
             session,
             title,
             catalog: Vec::new(),
+            source_editor: false,
             model: None,
             phase: Phase::Idle,
             reply: None,
@@ -441,7 +444,7 @@ impl View {
                 self.model = None;
                 return Outcome::Ready(Ok(self.load()));
             }
-            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab => return Outcome::done(),
+            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab | Phase::OpeningSource { .. } => return Outcome::done(),
         }
         self.wait_for_request()
     }
@@ -482,6 +485,7 @@ impl Workbench {
                 );
                 view.live.routing_key = realtime::token(&data["routingKey"]).filter(|key| key != session);
                 view.design = wb.ozma_design();
+                view.source_editor = data["editSource"] == true;
                 view.catalog = data["actions"]
                     .as_array()
                     .into_iter()
@@ -512,6 +516,11 @@ impl Workbench {
             let Some(tab) = wb.ozma.session(session) else { return Outcome::done() };
             // A dialog or a file write can outlive a tab. The probe cannot consume
             // the pending request or be mistaken for a completed transaction.
+            if data["checkSource"] == true {
+                let allowed = wb.workspace_trust.is_trusted() && !wb.ozma.draining() && wb.ozma.selected(tab)
+                    && wb.ozma.get(tab).is_some_and(View::source_allowed);
+                return Outcome::Ready(Ok(Value::Bool(allowed)));
+            }
             if data["checkFile"] == true {
                 let allowed = !wb.ozma.draining() && wb.ozma.get(tab).is_some_and(View::file_allowed);
                 return Outcome::Ready(Ok(Value::Bool(allowed)));
@@ -580,7 +589,7 @@ impl Workbench {
             cx.notify();
         }
         match view.phase {
-            Phase::OpeningTab => {
+            Phase::OpeningTab | Phase::OpeningSource { .. } => {
                 if data["resume"] != true {
                     return Outcome::done();
                 }

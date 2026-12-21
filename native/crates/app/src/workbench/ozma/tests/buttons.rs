@@ -324,3 +324,50 @@ fn more_offers_creation_while_rows_are_selected_in_parent_and_child_tables(cx: &
         assert_eq!(op["target"], json!({"schema":"crm","name":"task_form","args":{},"new":true}));
     }
 }
+
+fn source_available(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> bool {
+    matches!(reply(wb, cx, json!({"session":"related","checkSource":true})), Outcome::Ready(Ok(Value::Bool(true))))
+}
+
+#[gpui::test]
+fn edit_source_round_trip_keeps_the_applied_arguments_and_pending_edits(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Original", Value::Null);
+    page["info"]["mainEntity"]["forInsert"] = false.into();
+    reply(&wb, cx, json!({"session":"related","open":true,"editSource":true,"schema":"crm","args":{"customer":7}}));
+    let mut request = load(&wb, cx, page);
+    type_in(cx, "ozma-value-0-0", "Pending");
+    click(cx, "ozma-actions");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut request), json!({"type":"editSource","args":{"customer":7}}));
+    assert!(source_available(&wb, cx));
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({"session":"related","resume":true,"error":"Not available"})) else { panic!() };
+    assert!(!source_available(&wb, cx));
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.idle() && view.dirty());
+        assert_eq!(view.status, "Not available");
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Pending");
+    });
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut next)["operations"][0]["fields"]["title"], "Pending");
+}
+
+#[gpui::test]
+fn edit_source_resolves_the_named_child_without_forwarding_creation_defaults(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = project(7, "Company", json!({
+        "ref":{"schema":"sales","name":"tasks"},"args":{"owner":7},"default_values":{"name":"ignored"}
+    }));
+    parent["result"]["columnAttributes"][2]["read_only"] = true.into();
+    reply(&wb, cx, json!({"session":"related","open":true,"editSource":true,"schema":"crm","args":{"id":91}}));
+    let mut first = load(&wb, cx, parent);
+    assert_eq!(sent(&mut first)["target"]["name"], "tasks");
+    let mut request = load(&wb, cx, project(2, "Task", Value::Null));
+    click(cx, "ozma-child-1-edit-source");
+    assert_eq!(sent(&mut request), json!({"type":"editSource","args":{"owner":7},"target":{"schema":"sales","name":"tasks"}}));
+    assert!(source_available(&wb, cx));
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"access","generation":15}}));
+    assert!(!source_available(&wb, cx));
+}
