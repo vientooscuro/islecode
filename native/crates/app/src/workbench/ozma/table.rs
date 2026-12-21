@@ -1,7 +1,7 @@
 //! Table.vue and styles/editorial_table_list.scss. Project the loaded page only on change.
 //! Variable-height rows are virtualized. The header and footer share the horizontal scroll.
 mod columns;
-use super::{Model, View, Workbench, model::label};
+use super::{Model, PageQuery, View, Workbench, model::label};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, Window, div, list, prelude::*, px};
 
 use std::collections::BTreeSet;
@@ -11,6 +11,8 @@ const SELECT: f32 = 44.;
 pub(super) struct Grid {
     pub timeline: super::special::Timeline,
     pub selected: BTreeSet<usize>,
+    pub selection_captions: Vec<String>,
+    pub can_delete_selected: bool,
     pub rows: Vec<usize>,
     pub list: ListState,
     pub forms: ListState,
@@ -19,6 +21,10 @@ pub(super) struct Grid {
     pub collapsed: BTreeSet<(usize, usize, usize)>,
     pub scroll: ScrollHandle,
     pub filter: String,
+    pub local_filter: bool,
+    pub pending_search: bool,
+    pub sizes_open: bool,
+    action_count: usize,
     pub columns: columns::Columns,
     cols: Vec<usize>,
     order: Option<(usize, bool)>,
@@ -30,6 +36,8 @@ impl Default for Grid {
         Self {
             timeline: Default::default(),
             selected: BTreeSet::new(),
+            selection_captions: Vec::new(),
+            can_delete_selected: false,
             rows: Vec::new(),
             cols: Vec::new(),
             totals: Vec::new(),
@@ -40,6 +48,10 @@ impl Default for Grid {
             detail_scroll: ScrollHandle::new(),
             scroll: ScrollHandle::new(),
             filter: String::new(),
+            local_filter: false,
+            pending_search: false,
+            sizes_open: false,
+            action_count: 0,
             columns: Default::default(),
             collapsed: BTreeSet::new(),
         }
@@ -48,10 +60,40 @@ impl Default for Grid {
 
 impl Grid {
     pub fn reset(&mut self, model: &Model) {
+        self.replace(None, model, &PageQuery::default(), false, None);
+    }
+
+    pub fn replace(&mut self, old: Option<&Model>, model: &Model, query: &PageQuery, same_page: bool, events: Option<super::special::Events>) {
         let mut columns = std::mem::take(&mut self.columns);
-        columns.reconcile(model);
-        *self = Self { columns, ..Default::default() };
-        self.project(model);
+        let compatible = columns.reconcile(model);
+        let mut next = Self { columns, filter: query.search.clone(), ..Default::default() };
+        if compatible {
+            next.order = self.order;
+            next.scroll = self.scroll.clone();
+            if same_page && let Some(old) = old {
+                next.selected = model.restored_selection(old, &self.selected);
+            }
+        }
+        next.project(model);
+        if compatible && same_page {
+            next.list.scroll_to(self.list.logical_scroll_top());
+            next.forms.scroll_to(self.forms.logical_scroll_top());
+        }
+        if let Some(events) = events && !model.dirty() {
+            next.timeline.install(events);
+        }
+        *self = next;
+    }
+
+    fn update_selection(&mut self, model: &Model) {
+        self.selection_captions = model.selection_captions(&self.selected);
+        self.can_delete_selected = !self.selected.is_empty() && self.selected.iter().all(|&r| model.can_delete(r));
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.selection_captions.clear();
+        self.can_delete_selected = false;
     }
 
     pub fn refresh(&mut self, model: &Model) {
@@ -59,7 +101,9 @@ impl Grid {
             self.fields = (0..model.rows.len()).map(|_| std::cell::OnceCell::new()).collect();
             self.collapsed.clear();
         }
-        let filter = self.filter.to_lowercase();
+        self.timeline.invalidate();
+        self.action_count = model.row_actions.iter().map(Vec::len).max().unwrap_or_default();
+        let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
         self.rows = (0..model.rows.len())
             .filter(|&row| {
                 filter.is_empty()
@@ -79,7 +123,12 @@ impl Grid {
                 if desc { cmp.reverse() } else { cmp }
             });
         }
-        self.selected.retain(|r| self.rows.contains(r) && !model.deleted(*r));
+        if filter.is_empty() {
+            self.selected.retain(|&r| r < model.rows.len() && !model.deleted(r));
+        } else if !self.selected.is_empty() {
+            self.selected = self.rows.iter().copied().filter(|r| self.selected.contains(r) && !model.deleted(*r)).collect();
+        }
+        self.update_selection(model);
         self.totals = (0..model.columns.len())
             .map(|col| {
                 let attrs = &model.column_attrs[col];
@@ -180,6 +229,7 @@ impl Workbench {
                             grid.selected = rows;
                         }
                     }
+                    grid.update_selection(model);
                     cx.notify();
                 }
             }))
@@ -365,7 +415,7 @@ impl Workbench {
         let width = if model.attrs["disable_selection_column"] == true { 0. } else { SELECT }
             + grid.cols.iter().map(|&i| width(view, model, i)).sum::<f32>()
             + 68.
-            + model.row_actions.iter().map(|group| group.len()).max().unwrap_or_default() as f32 * 160.;
+            + grid.action_count as f32 * 160.;
         let mut table = div()
             .flex()
             .flex_col()

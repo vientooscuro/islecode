@@ -19,13 +19,16 @@ impl Columns {
         self.widths.get(&col).copied()
     }
 
-    pub(super) fn reconcile(&mut self, model: &Model) {
+    pub(super) fn reconcile(&mut self, model: &Model) -> bool {
         self.open = false;
-        if self.names != model.columns {
-            self.names = model.columns.clone();
-            self.hidden.clear();
-            self.widths.clear();
+        let names = model.column_info.iter().map(|col| col["name"].as_str().unwrap_or_default());
+        if self.names.iter().map(String::as_str).eq(names.clone()) {
+            return true;
         }
+        self.names = names.map(str::to_owned).collect();
+        self.hidden.clear();
+        self.widths.clear();
+        false
     }
 }
 

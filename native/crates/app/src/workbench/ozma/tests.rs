@@ -832,13 +832,18 @@ fn board_drag_commits_the_source_record_with_the_new_lane_and_rank(cx: &mut gpui
     let (wb, cx) = fixture(cx);
     let invoke = |cx: &mut gpui::VisualTestContext, data| wb.update_in(cx, |wb, window, cx| wb.execute_command("_isle.ozma.userView", vec![data], window, cx));
     invoke(cx, json!({"session":"board","open":true,"title":"Deals"}));
-    let Outcome::Pending(mut expand) = invoke(cx, json!({"session":"board","view":board::tests::data(),"more":true})) else {
+    let Outcome::Pending(mut reload) = invoke(cx, json!({"session":"board","view":board::tests::data(),"pageSize":5000,"more":true})) else {
         panic!()
     };
     cx.run_until_parked();
-    let request = expand.try_recv().unwrap().unwrap().unwrap();
-    assert_eq!(request, json!({"type":"load","limit":250,"offset":0}));
-    let Outcome::Pending(mut save) = invoke(cx, json!({"session":"board","view":board::tests::data()})) else {
+    assert!(reload.try_recv().unwrap().is_none());
+    drag_board_card(cx, "ozma-board-card-0", "ozma-board-column-2");
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-reload");
+    let request = reload.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(request["limit"], 5000);
+    assert_eq!(request["offset"], 0);
+    let Outcome::Pending(mut save) = invoke(cx, json!({"session":"board","view":board::tests::data(),"pageSize":5000})) else {
         panic!()
     };
     cx.run_until_parked();

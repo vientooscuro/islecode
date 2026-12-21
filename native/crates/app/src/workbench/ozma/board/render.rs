@@ -86,7 +86,8 @@ impl Colors {
 
 impl Board {
     fn can_rank(&self, view: &View, scope: usize) -> bool {
-        self.order.is_none() || (!view.more_at(scope) && view.offset_at(scope) == 0)
+        let query = view.query_at(scope);
+        self.order.is_none() || (!query.more && query.offset == 0 && query.search.is_empty())
     }
 }
 

@@ -23,7 +23,7 @@ struct FieldEdit {
 }
 
 impl View {
-    fn commit_field(&mut self, target: &FieldEdit, value: Value, label: Option<String>) -> Result<(), String> {
+    fn commit_field(&mut self, target: &FieldEdit, value: Value, label: Option<String>, cx: &mut Context<Workbench>) -> Result<(), String> {
         if !self.matches(&target.ticket) {
             return Ok(());
         }
@@ -60,7 +60,7 @@ impl View {
             model.set_label(row, col, text);
         }
         let incomplete = target.row.is_none() && model.incomplete(row);
-        self.changed_at(scope, [(row, Some(col))]);
+        self.changed_at(scope, [(row, Some(col))], cx);
         if incomplete {
             self.set_detail(scope, Some(row));
             self.status = "Complete the required fields before saving.".into();
@@ -68,7 +68,7 @@ impl View {
         Ok(())
     }
 
-    fn remove_rows(&mut self, scope: usize, rows: &[usize]) -> Result<(), String> {
+    fn remove_rows(&mut self, scope: usize, rows: &[usize], cx: &mut Context<Workbench>) -> Result<(), String> {
         if !self.can_edit_at(scope) || self.dirty_children(scope, rows) {
             return Err("Save or discard the related changes before removing this record.".into());
         }
@@ -89,10 +89,10 @@ impl View {
         self.nested.reset_creation(scope);
         self.frames.remove_rows(scope, &rows, rows.get(existing.len()).copied());
         if let Some((_, grid)) = self.grid_data(scope) {
-            grid.selected.clear();
+            grid.clear_selection();
         }
         self.set_detail(scope, None);
-        self.changed_at(scope, existing.into_iter().map(|r| (r, None)));
+        self.changed_at(scope, existing.into_iter().map(|r| (r, None)), cx);
         Ok(())
     }
 }
@@ -109,7 +109,7 @@ impl Workbench {
         if self.workspace_trust.is_trusted()
             && let Some(view) = &mut self.ozma
         {
-            if let Err(message) = view.commit_field(target, value, label) {
+            if let Err(message) = view.commit_field(target, value, label, cx) {
                 view.status = message;
             }
             cx.notify();
@@ -131,7 +131,7 @@ impl Workbench {
             };
             let cells = changes.iter().map(|(r, c, _)| (*r, Some(*c))).collect::<Vec<_>>();
             match model.patch(changes) {
-                Ok(()) => view.changed_at(scope, cells),
+                Ok(()) => view.changed_at(scope, cells, cx),
                 Err(message) => view.status = message,
             }
             cx.notify();
@@ -164,7 +164,7 @@ impl Workbench {
         match result {
             Ok(row) => {
                 view.set_detail(scope, Some(row));
-                view.changed_at(scope, []);
+                view.changed_at(scope, [], cx);
             }
             Err(message) => view.status = message,
         }
@@ -177,7 +177,7 @@ impl Workbench {
             && let Some(model) = view.model_at_mut(scope)
         {
             model.restore(row);
-            view.changed_at(scope, [(row, None)]);
+            view.changed_at(scope, [(row, None)], cx);
             cx.notify();
         }
     }
@@ -199,7 +199,7 @@ impl Workbench {
         }
         let ids = rows.iter().filter_map(|&r| model.main_id(r)).collect::<std::collections::BTreeSet<_>>();
         if ids.is_empty() {
-            if let Err(message) = view.remove_rows(scope, &rows) {
+            if let Err(message) = view.remove_rows(scope, &rows, cx) {
                 view.status = message;
             }
             cx.notify();
@@ -235,7 +235,7 @@ impl Workbench {
                 if wb.workspace_trust.is_trusted()
                     && let Some(view) = wb.ozma.as_mut().filter(|v| v.matches(&ticket))
                 {
-                    if let Err(message) = view.remove_rows(scope, &rows) {
+                    if let Err(message) = view.remove_rows(scope, &rows, cx) {
                         view.status = message;
                     }
                     cx.notify();
@@ -258,7 +258,7 @@ impl Workbench {
             return;
         }
         if let Some(view) = self.ozma.as_mut().filter(|v| v.text_edit.is_some()) {
-            if !view.apply_input(false) {
+            if !view.apply_input(false, cx) {
                 window.focus(&view.input.focus, cx);
                 cx.notify();
                 return;

@@ -5,49 +5,79 @@ use crate::workbench::ozma::navigation;
 
 const MAX_SOURCES: usize = 8;
 const MAX_IDS: usize = 250;
+const MAX_IDS_PER_SOURCE: usize = 5000;
+
+type Position = (usize, usize);
+
+struct Source {
+    source: Value,
+    batches: BTreeMap<i64, usize>,
+    current: usize,
+}
+
+impl Source {
+    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, values: &[Value]) {
+        let mut last = None;
+        for id in values.iter().filter_map(Value::as_i64) {
+            let index = if let Some(&batch) = self.batches.get(&id) {
+                batch
+            } else {
+                if self.batches.len() == MAX_IDS_PER_SOURCE {
+                    continue;
+                }
+                if self.batches.len().is_multiple_of(MAX_IDS) {
+                    self.current = batches.len();
+                    batches.push(Batch {
+                        source: self.source.clone(),
+                        ids: BTreeMap::new(),
+                        finish: Vec::new(),
+                        board: false,
+                    });
+                }
+                self.batches.insert(id, self.current);
+                self.current
+            };
+            let positions = batches[index].ids.entry(id).or_default();
+            if positions.last() != Some(&position) {
+                positions.push(position);
+            }
+            last = Some(index.max(last.unwrap_or(0)));
+        }
+        if let Some(last) = last {
+            batches[last].finish.push(position);
+        }
+    }
+}
 
 pub(in crate::workbench::ozma) struct Batch {
     source: Value,
-    ids: BTreeSet<i64>,
-    cells: Vec<(usize, usize)>,
+    ids: BTreeMap<i64, Vec<Position>>,
+    // Process batches in request order. A long array is formatted once, after its last batch.
+    finish: Vec<Position>,
     board: bool,
 }
 
 impl Batch {
     pub fn request(&self) -> Value {
-        json!({"type":"options","source":self.source,"ids":self.ids,"offset":0,"limit":self.ids.len()})
+        json!({"type":"options","source":self.source,"ids":self.ids.keys().collect::<Vec<_>>(),"offset":0,"limit":self.ids.len()})
     }
 
     pub fn apply(&self, model: &mut Model, reply: &Value) {
-        let Some(options) = reply["options"].as_array() else { return };
-        let labels: BTreeMap<_, _> = options
-            .iter()
-            .take(MAX_IDS)
-            .filter_map(|item| {
-                let id = item["id"].as_i64()?;
-                if !self.ids.contains(&id) {
-                    return None;
-                }
-                Some((id, item["label"].as_str()?))
-            })
-            .collect();
+        for item in reply["options"].as_array().into_iter().flatten().take(MAX_IDS) {
+            let (Some(id), Some(label)) = (item["id"].as_i64(), item["label"].as_str()) else { continue };
+            let Some(positions) = self.ids.get(&id) else { continue };
+            if self.board {
+                model.board_labels.insert(id, label.to_owned());
+            }
+            for &position in positions {
+                model.names.entry(position).or_default().insert(id, label.to_owned());
+            }
+        }
         if self.board {
-            model.board_labels.extend(labels.iter().map(|(&id, &name)| (id, name.to_owned())));
             model.board.take();
         }
-        for &(row, col) in &self.cells {
-            let relevant = model
-                .value(row, col)
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|item| {
-                    let id = item.as_i64()?;
-                    Some((id, labels.get(&id)?.to_string()))
-                })
-                .collect::<BTreeMap<_, _>>();
-            if !relevant.is_empty() {
-                model.names.entry((row, col)).or_default().extend(relevant);
+        for &(row, col) in &self.finish {
+            if model.names.contains_key(&(row, col)) {
                 model.format_cell(row, col);
             }
         }
@@ -98,16 +128,17 @@ impl Model {
             && main["name"].is_string()
             && let Some(lanes) = self.attrs["board_columns"].as_array()
         {
-            let ids: BTreeSet<_> = lanes.iter().filter_map(Value::as_i64).take(MAX_IDS).collect();
+            let ids: BTreeMap<_, _> = lanes.iter().filter_map(Value::as_i64).take(MAX_IDS).map(|id| (id, Vec::new())).collect();
             if !ids.is_empty() {
                 batches.push(Batch {
                     source: json!({"entity":self.main,"field":main["name"]}),
                     ids,
-                    cells: vec![],
+                    finish: Vec::new(),
                     board: true,
                 });
             }
         }
+        let mut sources: Vec<Source> = Vec::new();
         for (row, cells) in self.rows.iter().enumerate() {
             for (col, cell) in cells.iter().enumerate() {
                 if cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference" || self.attr(row, col, "visible") == false || !self.control(row, col).is_empty() {
@@ -117,27 +148,15 @@ impl Model {
                     continue;
                 };
                 let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
-                let mut ids = values.iter().filter_map(Value::as_i64).take(MAX_SOURCES * MAX_IDS).peekable();
-                while ids.peek().is_some() {
-                    let group = if let Some(batch) = batches.iter_mut().find(|b| !b.board && b.source == source && b.ids.len() < MAX_IDS) {
-                        batch
-                    } else if batches.len() < MAX_SOURCES {
-                        batches.push(Batch {
-                            source: source.clone(),
-                            ids: BTreeSet::new(),
-                            cells: vec![],
-                            board: false,
-                        });
-                        batches.last_mut().unwrap()
-                    } else {
-                        break;
-                    };
-                    group.cells.push((row, col));
-                    while group.ids.len() < MAX_IDS {
-                        let Some(id) = ids.next() else { break };
-                        group.ids.insert(id);
-                    }
-                }
+                let group = if let Some(index) = sources.iter().position(|g| g.source == source) {
+                    &mut sources[index]
+                } else if sources.len() < MAX_SOURCES {
+                    sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
+                    sources.last_mut().unwrap()
+                } else {
+                    continue;
+                };
+                group.add(&mut batches, (row, col), values);
             }
         }
         batches
@@ -147,6 +166,38 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn userview_revision_array_labels_share_batches_across_rows_without_losing_board_groups() {
+        let mut page = records::tests::writable();
+        page["result"]["attributes"] = json!({"type":"board","board_columns":[9]});
+        page["result"]["columnAttributes"][1]["board_group"] = true.into();
+        page["info"]["columns"][1]["mainField"]["field"]["fieldType"] = json!({"type":"reference","entity":{"schema":"crm","name":"lanes"}});
+        page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+        page["result"]["rows"] = Value::Array((1..=2001).map(|id| json!({"values":[{},{"value":9},{"value":[1,id]}]})).collect());
+        let mut model = Model::parse(&page).unwrap();
+        let batches = model.label_batches("crm");
+        let mut seen = BTreeSet::new();
+        for batch in &batches {
+            let request = batch.request();
+            let ids = request["ids"].as_array().unwrap();
+            assert!(!ids.is_empty() && ids.len() <= 250);
+            if request["source"]["field"] == "stage" {
+                batch.apply(&mut model, &json!({"options":[{"id":9,"label":"Review"}]}));
+            } else {
+                assert_eq!(request["source"]["entity"]["name"], "people");
+                let options = ids.iter().map(|id| {
+                    assert!(seen.insert(id.as_i64().unwrap()), "requested a duplicate ID within one source");
+                    json!({"id":id,"label":format!("Person {id}")})
+                }).collect::<Vec<_>>();
+                batch.apply(&mut model, &json!({"options":options}));
+            }
+        }
+        assert_eq!(seen.len(), 2001);
+        assert_eq!(batches.len(), 10);
+        assert_eq!(model.board_labels[&9], "Review");
+        assert_eq!(model.rows[2000][2].display, "Person 1, Person 2001");
+    }
+
     #[test]
     fn array_names_stay_in_scope_even_when_labels_contain_commas() {
         let mut p = records::tests::writable();

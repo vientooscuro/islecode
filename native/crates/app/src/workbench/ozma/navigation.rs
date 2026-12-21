@@ -1,5 +1,5 @@
 //! Only named UserViews and explicit HTTP(S) navigation. A CRM value cannot run an editor command.
-use super::{Layout, View, Workbench, model};
+use super::{Layout, PageQuery, View, Workbench, model};
 use crate::settings_editor::validation::js_string_to_number;
 use crate::workbench::opener::{OpenOptions, Target};
 use gpui::{Context, Window};
@@ -11,12 +11,11 @@ pub(super) struct Route {
     pub args: Value,
     pub defaults: Value,
     pub create: bool,
-    pub large_board: bool,
+    pub query: PageQuery,
 }
 
 pub(super) struct Location {
     route: Route,
-    offset: usize,
     layout: Layout,
     record: Option<i64>,
 }
@@ -79,10 +78,6 @@ pub(super) fn target(link: &Value, home: &str, id: Option<i64>) -> Option<Value>
 }
 
 impl View {
-    pub(super) fn page_size(&self) -> usize {
-        if self.route.large_board { 250 } else { super::PAGE }
-    }
-
     pub(super) fn home_schema(&self) -> &str {
         self.route.target.as_ref().and_then(|target| target["schema"].as_str()).unwrap_or(&self.schema)
     }
@@ -91,7 +86,6 @@ impl View {
         let Some(place) = self.history.pop() else { return false };
         self.grid.columns = Default::default();
         self.route = place.route;
-        self.offset = place.offset;
         self.return_to = Some((place.layout, place.record));
         true
     }
@@ -115,13 +109,16 @@ impl View {
                 target: Some(target),
                 ..Route::default()
             };
-            self.offset = 0;
         } else {
             self.restore_location();
         }
     }
 
     fn navigate(&mut self) {
+        self.frames.clear();
+        self.search = Default::default();
+        self.grid.filter.clone_from(&self.route.query.search);
+        self.reset_input();
         self.nested = Default::default();
         self.model = None;
         self.grid.columns = Default::default();
@@ -129,7 +126,7 @@ impl View {
         self.detail = None;
         self.status.clear();
         self.revision += 1;
-        let request = self.load(self.offset);
+        let request = self.load();
         self.send(request);
     }
 }
@@ -206,7 +203,7 @@ impl Workbench {
         };
         let route = Route {
             create: target["new"] == true,
-            large_board: false,
+            query: PageQuery::default(),
             defaults: link.get("default_values").unwrap_or(&link["defaultValues"]).clone(),
             args: target["args"].clone(),
             target: Some(target),
@@ -214,11 +211,9 @@ impl Workbench {
         let record = view.detail.and_then(|r| view.model.as_ref()?.main_id(r));
         view.history.push(Location {
             route: std::mem::replace(&mut view.route, route),
-            offset: view.offset,
             layout: view.layout,
             record,
         });
-        view.offset = 0;
         view.return_to = None;
         view.navigate();
         cx.notify();
@@ -258,7 +253,7 @@ impl Workbench {
                     if view.route.create {
                         view.restore_location();
                     }
-                    let request = view.load(view.offset);
+                    let request = view.load();
                     view.send(request);
                     cx.notify();
                 }

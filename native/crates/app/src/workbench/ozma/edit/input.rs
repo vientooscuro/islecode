@@ -9,7 +9,7 @@ use crate::{
         ozma::model,
     },
 };
-use gpui::{AnyElement, Context, Keystroke, Role, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Keystroke, Role, Window, div, prelude::*, px};
 
 pub(in crate::workbench::ozma) struct TextEdit {
     target: FieldEdit,
@@ -115,7 +115,12 @@ impl View {
         self.remeasure_note();
         self.text_edit = None;
         self.input.view = InputView::default();
-        self.input.input = InputBox::new(self.grid.filter.clone());
+        if self.search.scope != 0 && self.model_at(self.search.scope).is_none() {
+            self.search.scope = 0;
+        }
+        self.input.input = InputBox::default();
+        let filter = self.grid_at(self.search.scope).filter.clone();
+        self.input.input.set_value(filter);
     }
 
     pub(super) fn begin_input(
@@ -176,7 +181,10 @@ impl View {
         cx.notify();
     }
 
-    pub(in crate::workbench::ozma) fn apply_input(&mut self, null: bool) -> bool {
+    pub(in crate::workbench::ozma) fn apply_input(&mut self, null: bool, cx: &mut Context<Workbench>) -> bool {
+        if self.input.view.marked.is_some() {
+            return false;
+        }
         self.remeasure_note();
         let Some(edit) = self.text_edit.take() else { return true };
         let target = &edit.target;
@@ -206,9 +214,9 @@ impl View {
             self.model_at_mut(target.scope)
                 .unwrap()
                 .edit(row, target.col, text.as_deref())
-                .map(|()| self.changed_at(target.scope, [(row, Some(target.col))]))
+                .map(|()| self.changed_at(target.scope, [(row, Some(target.col))], cx))
         } else {
-            model::parse_value(&cell.kind, text).and_then(|v| self.commit_field(target, v, None))
+            model::parse_value(&cell.kind, text).and_then(|v| self.commit_field(target, v, None, cx))
         };
         match result {
             Ok(()) => {
@@ -237,6 +245,13 @@ impl Workbench {
         }
     }
 
+    pub(in crate::workbench) fn commit_ozma_search_composition(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.ozma.as_mut().filter(|v| v.text_edit.is_none() && v.picker.is_none() && v.selection.is_none()) {
+            view.search_changed(cx);
+            cx.notify();
+        }
+    }
+
     pub(in crate::workbench) fn edit_ozma_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
         if let Some(view) = &mut self.ozma {
             let failed_query = view.picker.as_ref().filter(|p| p.error.is_some()).map(|_| view.input.input.value.clone());
@@ -261,12 +276,8 @@ impl Workbench {
                 }
             } else if let Some(selection) = &mut view.selection {
                 selection.filter(&view.input.input.value);
-            } else if view.text_edit.is_none()
-                && view.grid.filter != view.input.input.value
-                && let Some(model) = &view.model
-            {
-                view.grid.filter.clone_from(&view.input.input.value);
-                view.grid.refresh(model);
+            } else if view.text_edit.is_none() {
+                view.search_changed(cx);
             }
             cx.notify();
         }
@@ -286,7 +297,7 @@ impl Workbench {
         let trusted = self.workspace_trust.is_trusted();
         let Some(view) = &mut self.ozma else { return };
         if let Some(set_null) = apply {
-            if !trusted || !view.apply_input(set_null) {
+            if !trusted || !view.apply_input(set_null, cx) {
                 window.focus(&view.input.focus, cx);
                 cx.notify();
                 return;
@@ -338,9 +349,14 @@ impl Workbench {
             && self.editor_focus.is_focused(window)
             && let Some(view) = self
                 .ozma
-                .as_ref()
+                .as_mut()
                 .filter(|v| v.idle() && v.detail.is_none() && v.layout == Layout::Table && v.model.is_some())
         {
+            if view.search.scope != 0 {
+                view.search = Default::default();
+                view.reset_input();
+                view.resume_search(cx);
+            }
             window.focus(&view.input.focus, cx);
             cx.notify();
             return true;
@@ -351,11 +367,22 @@ impl Workbench {
         match key.key.as_str() {
             "escape" if view.expanded_note() => self.ozma_toggle_note_size(window, cx),
             "escape" if view.text_edit.is_some() => self.ozma_finish_input(None, window, cx),
-            "escape" if !view.grid.filter.is_empty() => self.edit_ozma_input(|input| input.set_value(String::new()), cx),
+            "escape" if !view.input.input.value.is_empty() => {
+                self.edit_ozma_input(|input| input.set_value(String::new()), cx);
+                if self.workspace_trust.is_trusted() && let Some(view) = &mut self.ozma {
+                    view.submit_search();
+                }
+            }
             "enter" if view.text_edit.as_ref().is_some_and(|e| e.multiline) && !(key.modifiers.platform || key.modifiers.control) => return false,
             "enter" if view.composing_comment() => self.ozma_send_comment(window, cx),
             "enter" if view.text_edit.is_some() => self.ozma_finish_input(Some(false), window, cx),
-            "escape" | "enter" => window.focus(&self.editor_focus, cx),
+            "enter" if self.workspace_trust.is_trusted() => {
+                if let Some(view) = &mut self.ozma {
+                    view.submit_search();
+                    cx.notify();
+                }
+            }
+            "escape" => window.focus(&self.editor_focus, cx),
             _ => return false,
         }
         true
@@ -377,10 +404,64 @@ impl Workbench {
         Some(self.ozma_note_editor(view, scope, view.note_at(scope, row, col)?, window, cx))
     }
 
+    // The workbench owns a single IME target. Inactive tables keep their own draft and
+    // become the input target on click without creating competing GPUI input handlers.
+    pub(in crate::workbench::ozma) fn ozma_search(&self, view: &View, model: &model::Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let scope = model.scope;
+        let active = view.text_edit.is_none() && view.picker.is_none() && view.selection.is_none();
+        if active && view.search.scope == scope {
+            return self.ozma_input_field(view, window, cx);
+        }
+        let p = self.ozma_palette();
+        let draft = &view.grid_at(scope).filter;
+        let id = model.ui_id(if active { "ozma-input" } else { "ozma-search-placeholder" });
+        let selector = id.clone();
+        div()
+            .id(id)
+            .debug_selector(move || selector.clone())
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .max_w(px(475.))
+            .h(px(32.))
+            .gap(px(7.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(p.surface)
+            .border_1()
+            .border_color(p.control)
+            .text_color(if draft.is_empty() { p.muted } else { p.text })
+            .child(self.icon("search", 16., 14., p.muted))
+            .child(div().min_w_0().truncate().child(if draft.is_empty() {
+                view.search_placeholder(scope).to_owned()
+            } else {
+                draft.clone()
+            }))
+            .on_click(cx.listener(move |wb, _: &ClickEvent, window, cx| {
+                if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.model_at(scope).is_some() && v.input.view.marked.is_none()) {
+                    view.search = Default::default();
+                    view.search.scope = scope;
+                    view.reset_input();
+                    view.resume_search(cx);
+                    window.focus(&view.input.focus, cx);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
     pub(in crate::workbench::ozma) fn ozma_input_field(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let edit = view.text_edit.as_ref();
         let p = self.ozma_palette();
         let focused = view.input.focus.is_focused(window);
+        let search = edit.is_none() && view.picker.is_none() && view.selection.is_none();
+        let id = if search && let Some(model) = view.model_at(view.search.scope) {
+            model.ui_id("ozma-input")
+        } else {
+            "ozma-input".to_owned()
+        };
+        let selector = id.clone();
         let look = InputLook {
             password: false,
             placeholder: edit.is_none().then(|| {
@@ -388,6 +469,8 @@ impl Workbench {
                     "Search, Paste an ID or QR Code".into()
                 } else if view.picker.is_some() {
                     "Search Options".into()
+                } else if search {
+                    view.search_placeholder(view.search.scope).into()
                 } else {
                     "Search This Page".into()
                 }
@@ -405,8 +488,8 @@ impl Workbench {
             (p.input, None)
         };
         div()
-            .id("ozma-input")
-            .debug_selector(|| "ozma-input".into())
+            .id(id)
+            .debug_selector(move || selector.clone())
             .flex()
             .items_center()
             .min_w_0()
@@ -432,7 +515,7 @@ impl Workbench {
             .when(colors.is_some(), |d| d.font_family("Menlo").text_size(px(13.)))
             .when(rich.is_some(), |d| d.text_size(px(14.)))
             .child(self.styled_input_text(view.input_id(), look, colors, rich, foreground, cx))
-            .when(edit.is_none() && !focused && view.grid.filter.is_empty(), |d| {
+            .when(search && view.search.scope == 0 && !focused && view.grid.filter.is_empty(), |d| {
                 d.child(div().rounded(px(4.)).px(px(6.)).text_color(p.muted).bg(p.header).child("/"))
             })
             .into_any_element()

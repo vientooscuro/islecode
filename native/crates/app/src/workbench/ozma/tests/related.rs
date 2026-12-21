@@ -44,6 +44,352 @@ fn type_in(cx: &mut VisualTestContext, selector: &'static str, value: &str) {
     cx.run_until_parked();
 }
 
+fn table_page(wb: &Entity<Workbench>, cx: &mut VisualTestContext, ids: &[i64], size: usize, more: bool) -> Request {
+    let mut page = project(1, "Account", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","lazy_load":{"pagination":{"per_page":10}}});
+    page["result"]["rows"] = Value::Array(ids.iter().map(|id| {
+        json!({"mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},"values":[{"value":"Account"},{"value":"new"},{}]})
+    }).collect());
+    let Outcome::Pending(rx) = reply(wb, cx, json!({"session":"related","view":page,"pageSize":size,"more":more})) else {
+        panic!("missing table request")
+    };
+    rx
+}
+
+#[gpui::test]
+fn userview_pages_keep_search_size_and_only_unambiguous_selection(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let Outcome::Ready(Ok(first)) = reply(&wb, cx, json!({"session":"related","open":true,"args":{"state":"open"}})) else { panic!() };
+    assert_eq!(first["limit"], 50);
+    assert_eq!(first["autoPage"], true);
+    assert_eq!(first["args"], json!({"state":"open"}));
+    let mut next = table_page(&wb, cx, &[1, 2], 10, true);
+    click(cx, "ozma-next");
+    assert_eq!(sent(&mut next)["offset"], 10);
+    let mut resize = table_page(&wb, cx, &[11, 12], 10, true);
+    click(cx, "ozma-page-size");
+    click(cx, "ozma-page-size-5");
+    let op = sent(&mut resize);
+    assert_eq!(op["offset"], 0);
+    assert_eq!(op["limit"], 5);
+    let mut search = table_page(&wb, cx, &[1, 2], 5, true);
+    click(cx, "ozma-input");
+    cx.simulate_input("need");
+    cx.run_until_parked();
+    assert!(search.try_recv().unwrap().is_none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(sent(&mut search)["search"], "need");
+    cx.simulate_input("le");
+    cx.simulate_keystrokes("enter");
+    let mut latest = table_page(&wb, cx, &[99], 5, false);
+    let op = sent(&mut latest);
+    assert_eq!(op["search"], "needle");
+    assert_eq!(op["args"], first["args"]);
+    assert_eq!(op["offset"], 0);
+    let mut next = table_page(&wb, cx, &[3, 4], 5, true);
+    assert!(cx.debug_bounds("ozma-table-row-0").is_some());
+    click(cx, "ozma-next");
+    let op = sent(&mut next);
+    assert_eq!(op["search"], "needle");
+    assert_eq!(op["offset"], 5);
+    assert_eq!(op["limit"], 5);
+    let mut refresh = table_page(&wb, cx, &[15, 16], 5, false);
+    click(cx, "ozma-check-1");
+    click(cx, "ozma-reload");
+    let op = sent(&mut refresh);
+    assert_eq!(op["offset"], 5);
+    assert_eq!(op["search"], "needle");
+    let mut repeat = table_page(&wb, cx, &[16, 15], 5, false);
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.selected, std::collections::BTreeSet::from([0])));
+    click(cx, "ozma-reload");
+    sent(&mut repeat);
+    let mut clear = table_page(&wb, cx, &[16, 16], 5, false);
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().grid.selected.is_empty()));
+    click(cx, "ozma-input");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let op = sent(&mut clear);
+    assert_eq!(op["offset"], 0);
+    assert!(op.get("search").is_none());
+    let mut idle = table_page(&wb, cx, &[1], 5, true);
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn userview_pages_keep_dirty_search_local_until_save_then_retry_only_the_read(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut save = table_page(&wb, cx, &[7, 8], 10, false);
+    type_in(cx, "ozma-value-0-0", "Changed");
+    type_in(cx, "ozma-input", "changed");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(save.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.rows, [0]));
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["id"], 7);
+    let Outcome::Ready(Ok(load)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":7}]})) else { panic!() };
+    assert_eq!(load["search"], "changed");
+    assert_eq!(load["offset"], 0);
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+    assert!(cx.debug_bounds("ozma-save").is_none());
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry), load);
+}
+
+#[gpui::test]
+fn userview_pages_route_nested_search_and_ime_to_the_child(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(9, "Parent", json!({"ref":{"name":"tasks"},"args":{"state":"open"}})));
+    let initial = sent(&mut child);
+    assert_eq!(initial["limit"], 20);
+    assert_eq!(initial["autoPage"], true);
+    let mut search = table_page(&wb, cx, &[8], 10, true);
+    click(cx, "ozma-child-1-input");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "あ", Some(1..1), w, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(search.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| wb.replace_text_in_range(None, "愛", w, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let op = sent(&mut search);
+    assert_eq!(op["target"], initial["target"]);
+    assert_eq!(op["args"], json!({"state":"open"}));
+    assert_eq!(op["search"], "愛");
+    let mut more = table_page(&wb, cx, &[8], 10, true);
+    click(cx, "ozma-child-1-next");
+    let op = sent(&mut more);
+    assert_eq!(op["offset"], 10);
+    assert_eq!(op["search"], "愛");
+    let _pending = table_page(&wb, cx, &[18], 10, false);
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().main_id(0), Some(9));
+        assert_eq!(view.model_at(1).unwrap().main_id(0), Some(18));
+    });
+}
+
+#[gpui::test]
+fn userview_revision_unmark_commits_one_search_without_another_replacement(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut search = table_page(&wb, cx, &[7], 10, false);
+    click(cx, "ozma-input");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "京都", Some(2..2), w, cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(search.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| wb.unmark_text(w, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(sent(&mut search)["search"], "京都");
+    let mut idle = table_page(&wb, cx, &[7], 10, false);
+    wb.update_in(cx, |wb, w, cx| wb.unmark_text(w, cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn userview_revision_save_waits_for_committed_search_and_keeps_retry_available(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut save = table_page(&wb, cx, &[7], 10, false);
+    type_in(cx, "ozma-value-0-0", "Changed");
+    click(cx, "ozma-input");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "京", Some(1..1), w, cx));
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.input.input.value, "京");
+        assert_eq!(view.grid.filter, "");
+        assert_eq!(wb.save_ozma(cx).try_recv(), Ok(Some(false)));
+        wb.ozma_submit(None, cx);
+    });
+    assert!(save.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| wb.replace_text_in_range(None, "京都", w, cx));
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["id"], 7);
+    let Outcome::Ready(Ok(load)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":7}]})) else { panic!() };
+    assert_eq!(load["search"], "京都");
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry), load);
+}
+
+#[test]
+fn userview_revision_entry_id_alone_cannot_select_a_different_main_record() {
+    let model = |ids: &[i64]| {
+        let mut page = model::records::tests::writable();
+        page["result"]["columnAttributes"][2] = json!({"entry_id":true});
+        page["result"]["rows"] = Value::Array(ids.iter().map(|&id| json!({"mainId":id,"values":[{},{},{"value":42}]})).collect());
+        Model::parse(&page).unwrap()
+    };
+    let old = model(&[7]);
+    let checked = std::collections::BTreeSet::from([0]);
+    assert!(model(&[8]).restored_selection(&old, &checked).is_empty());
+    assert!(model(&[7, 7]).restored_selection(&old, &checked).is_empty());
+    assert!(old.restored_selection(&model(&[7, 7]), &checked).is_empty());
+    assert_eq!(old.restored_selection(&old, &checked), checked);
+}
+
+fn sibling_tables(wb: &Entity<Workbench>, cx: &mut VisualTestContext) -> Request {
+    let mut page = project(7, "Parent", json!({"ref":{"name":"first"}}));
+    page["info"]["columns"].as_array_mut().unwrap().push(json!({"name":"second"}));
+    page["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"control":"user_view","caption":false}));
+    page["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":{"ref":{"name":"second"}}}));
+    let mut first = open(wb, cx, page);
+    assert_eq!(sent(&mut first)["target"]["name"], "first");
+    let mut second = table_page(wb, cx, &[8], 10, false);
+    assert_eq!(sent(&mut second)["target"]["name"], "second");
+    table_page(wb, cx, &[9], 10, false)
+}
+
+#[gpui::test]
+fn userview_pending_search_survives_a_sibling_refresh(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut refresh = sibling_tables(&wb, cx);
+    click(cx, "ozma-child-1-input");
+    cx.simulate_input("north");
+    click(cx, "ozma-child-2-reload");
+    let op = sent(&mut refresh);
+    assert_eq!(op["target"]["name"], "second");
+    assert!(op.get("search").is_none());
+    let mut pending = table_page(&wb, cx, &[9], 10, false);
+    click(cx, "ozma-child-1-input");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let op = sent(&mut pending);
+    assert_eq!(op["target"]["name"], "first");
+    assert_eq!(op["search"], "north");
+}
+
+#[gpui::test]
+fn userview_revision_returning_to_a_child_resumes_its_pending_search(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut pending = sibling_tables(&wb, cx);
+    click(cx, "ozma-child-1-input");
+    cx.simulate_input("north");
+    click(cx, "ozma-child-2-input");
+    cx.simulate_input("south");
+    click(cx, "ozma-child-1-input");
+    assert!(pending.try_recv().unwrap().is_none());
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    let search = sent(&mut pending);
+    assert_eq!(search["target"]["name"], "first");
+    assert_eq!(search["search"], "north");
+    let mut next = table_page(&wb, cx, &[8], 10, false);
+    click(cx, "ozma-child-2-input");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let search = sent(&mut next);
+    assert_eq!(search["target"]["name"], "second");
+    assert_eq!(search["search"], "south");
+}
+
+#[gpui::test]
+fn userview_revision_refresh_reconciles_changed_server_layout_and_page_mode(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut search = table_page(&wb, cx, &[7], 10, false);
+    type_in(cx, "ozma-input", "account");
+    assert_eq!(sent(&mut search)["search"], "account");
+    let mut refresh = table_page(&wb, cx, &[7], 10, false);
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut refresh)["search"], "account");
+    let board = |cx: &mut VisualTestContext, size| {
+        let Outcome::Pending(rx) = reply(&wb, cx, json!({"session":"related","view":board::tests::data(),"pageSize":size})) else { panic!() };
+        rx
+    };
+    let mut reset = board(cx, 10);
+    let new_page = sent(&mut reset);
+    assert!(new_page.get("search").is_none());
+    assert_eq!(new_page["offset"], 0);
+    let mut same = board(cx, 5000);
+    wb.update(cx, |wb, _| {
+        let v = wb.ozma.as_mut().unwrap();
+        assert_eq!(v.layout, Layout::Board);
+        assert_eq!(v.query_at(0).page_size, 5000);
+        assert!(!v.query_at(0).paginated());
+        v.layout = Layout::Form;
+    });
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut same)["limit"], 5000);
+    let mut changed = board(cx, 5000);
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().layout, Layout::Form));
+    click(cx, "ozma-reload");
+    sent(&mut changed);
+    let mut idle = table_page(&wb, cx, &[8], 5000, false);
+    if let Some(reset) = idle.try_recv().unwrap() {
+        assert_eq!(reset.unwrap()["offset"], 0);
+        idle = table_page(&wb, cx, &[8], 10, false);
+    }
+    assert!(idle.try_recv().unwrap().is_none());
+    assert!(cx.debug_bounds("ozma-page-size").is_some());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.layout, Layout::Table);
+        assert_eq!(view.query_at(0).page_size, 10);
+    });
+}
+
+#[gpui::test]
+fn userview_revision_large_dirty_table_does_not_rescan_or_drop_selection_while_typing(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut page = model::records::tests::writable();
+    page["result"]["attributes"] = json!({"type":"board"});
+    page["result"]["columnAttributes"][1]["board_group"] = true.into();
+    page["result"]["rows"] = Value::Array((1..=501).map(|id| {
+        json!({"mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},"values":[{"value":"Account"},{"value":"new"},{}]})
+    }).collect());
+    let Outcome::Pending(mut idle) = reply(&wb, cx, json!({"session":"related","view":page,"pageSize":5000})) else { panic!() };
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_mut().unwrap().layout = Layout::Table;
+        wb.ozma_patch(0, vec![(0, 0, json!("Changed"))], cx);
+    });
+    click(cx, "ozma-check-all");
+    click(cx, "ozma-input");
+    cx.simulate_input("missing");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(idle.try_recv().unwrap().is_none());
+    wb.update(cx, |wb, _| {
+        let grid = &wb.ozma.as_ref().unwrap().grid;
+        assert_eq!(grid.rows.len(), 501);
+        assert_eq!(grid.selected.len(), 501);
+    });
+    wb.update(cx, |wb, cx| wb.ozma_patch(0, vec![(0, 0, json!("Account"))], cx));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-save").is_none());
+    assert_eq!(sent(&mut idle)["search"], "missing");
+}
+
+#[gpui::test]
+fn userview_pending_search_resumes_after_undoing_the_last_delete(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut pending = table_page(&wb, cx, &[7], 10, false);
+    click(cx, "ozma-delete-0");
+    cx.simulate_keystrokes("enter");
+    type_in(cx, "ozma-input", "account");
+    assert!(pending.try_recv().unwrap().is_none());
+    click(cx, "ozma-restore-0");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(sent(&mut pending)["search"], "account");
+}
+
 fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
     if theme == "Default High Contrast" {
         let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -1036,16 +1382,21 @@ fn visual_child_note_undo_redo_and_save_all_target_only_the_child(cx: &mut gpui:
 #[gpui::test]
 fn retry_after_a_failed_child_page_cannot_replace_later_edits(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
-    let mut request = open(&wb, cx, project(9, "Parent", json!({"name":"child"})));
+    cx.simulate_accessibility_activation();
+    let mut request = open(&wb, cx, project(9, "Parent", json!({"ref":{"name":"child_tasks"}})));
     sent(&mut request);
-    let Outcome::Pending(mut more) = reply(&wb, cx, json!({"session":"related","view":project(22,"A",Value::Null),"more":true})) else {
+    let mut page = project(22, "A", Value::Null);
+    page["result"]["attributes"]["title"] = "Old Caption".into();
+    let Outcome::Pending(mut more) = reply(&wb, cx, json!({"session":"related","view":page,"more":true})) else {
         panic!()
     };
     click(cx, "ozma-child-1-next");
-    assert_eq!(sent(&mut more)["target"]["name"], "child");
+    assert_eq!(sent(&mut more)["target"]["name"], "child_tasks");
     let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Page unavailable"})) else {
         panic!()
     };
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("child_tasks") && !tree.contains("Old Caption"));
     assert!(cx.debug_bounds("ozma-related-0-2-load").is_some());
     type_in(cx, "ozma-child-1-value-0-0", "Updated");
     assert!(cx.debug_bounds("ozma-related-0-2-load").is_none());

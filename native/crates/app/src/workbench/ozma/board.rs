@@ -103,7 +103,7 @@ fn next_rank(before: Option<f64>, after: Option<f64>) -> Result<f64, &'static st
 }
 
 impl Board {
-    fn get(model: &Model) -> Result<&Self, &'static str> {
+    pub(super) fn get(model: &Model) -> Result<&Self, &'static str> {
         model.board.get_or_init(|| Self::project(model)).as_ref().map_err(|e| *e)
     }
 

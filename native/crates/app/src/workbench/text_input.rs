@@ -203,9 +203,11 @@ impl EntityInputHandler for Workbench {
         self.marked_text.clone()
     }
 
-    fn unmark_text(&mut self, window: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            self.input_view_mut(id).marked = None;
+            if self.input_view_mut(id).marked.take().is_some() && id == super::input_box_view::InputId::Ozma(false) {
+                self.commit_ozma_search_composition(cx);
+            }
             return;
         }
         self.marked_text = None;

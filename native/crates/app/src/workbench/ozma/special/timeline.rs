@@ -92,10 +92,16 @@ fn ordered_rows(model: &Model, cols: Columns) -> Vec<(usize, DateTime<Local>)> {
     rows
 }
 
-struct Events {
-    revision: u64,
+pub(in crate::workbench::ozma) struct Events {
     columns: Columns,
     order: Vec<(usize, DateTime<Local>)>,
+}
+
+impl Events {
+    pub(in crate::workbench::ozma) fn build(model: &Model) -> Result<Self, &'static str> {
+        let columns = Columns::find(model)?;
+        Ok(Self { columns, order: ordered_rows(model, columns) })
+    }
 }
 
 pub(in crate::workbench::ozma) struct Timeline {
@@ -113,18 +119,26 @@ impl Default for Timeline {
 }
 
 impl Timeline {
-    fn prepare(&self, model: &Model, revision: u64) -> Result<Columns, &'static str> {
-        if let Some(events) = self.events.borrow().as_ref().filter(|e| e.revision == revision) {
-            return Ok(events.columns);
-        }
-        let columns = Columns::find(model)?;
-        let order = ordered_rows(model, columns);
-        if self.list.item_count() != order.len() {
-            self.list.reset(order.len());
+    pub(in crate::workbench::ozma) fn invalidate(&mut self) {
+        *self.events.get_mut() = None;
+    }
+
+    pub(in crate::workbench::ozma) fn install(&self, events: Events) {
+        if self.list.item_count() != events.order.len() {
+            self.list.reset(events.order.len());
         } else {
             self.list.remeasure();
         }
-        self.events.replace(Some(Events { revision, columns, order }));
+        self.events.replace(Some(events));
+    }
+
+    fn prepare(&self, model: &Model) -> Result<Columns, &'static str> {
+        if let Some(events) = self.events.borrow().as_ref() {
+            return Ok(events.columns);
+        }
+        let events = Events::build(model)?;
+        let columns = events.columns;
+        self.install(events);
         Ok(columns)
     }
 }
@@ -162,7 +176,7 @@ impl Workbench {
             .flex_1()
             .p(px(16.));
         let scope = model.scope;
-        let cols = match view.grid_at(scope).timeline.prepare(model, view.revision) {
+        let cols = match view.grid_at(scope).timeline.prepare(model) {
             Ok(cols) => cols,
             Err(message) => return body.child(message).into_any_element(),
         };
@@ -249,7 +263,7 @@ impl Workbench {
         let Some(model) = view.model_at(scope) else { return div().into_any_element() };
         let p = self.ozma_palette();
         let cache = view.grid_at(scope).timeline.events.borrow();
-        let Some(events) = cache.as_ref().filter(|events| events.revision == view.revision) else {
+        let Some(events) = cache.as_ref() else {
             return div().into_any_element();
         };
         let Some(&(row, date)) = events.order.get(index) else { return div().into_any_element() };

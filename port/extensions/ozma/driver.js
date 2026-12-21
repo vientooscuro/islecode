@@ -48,9 +48,23 @@ function refPath(ref) {
 	return segment(ref?.schema) + '/' + segment(ref?.name);
 }
 
-function chunkFor({ offset, limit }) {
-	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 250) throw Error('Invalid page.');
+function chunkFor({ offset, limit }, maximum = 250) {
+	if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > maximum) throw Error('Invalid page.');
 	return { offset, limit: limit + 1 };
+}
+
+// UserView.vue::reload and Table.vue::TableLazyLoad. Menus and chip lists still mount every item.
+function initialPageSize(attributes, fallback) {
+	switch (attributes?.type) {
+		case 'board':
+		case 'timeline': return 5000;
+		case 'menu':
+		case 'multi_select': return 250;
+		default: {
+			const size = attributes?.lazy_load?.pagination?.per_page;
+			return Number.isInteger(size) && size > 0 ? Math.min(size, 500) : fallback;
+		}
+	}
 }
 
 function object(value) {
@@ -467,9 +481,12 @@ async function connect({ host, user, database }, password = '') {
 	async function userView({ item, text, args, operation, language }) {
 		switch (operation.type) {
 			case 'load': {
-				const { target, limit } = operation;
+				const { target, limit, offset, search = '' } = operation;
+				const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
+				if (!object(parameters) || typeof search !== 'string') throw Error('Invalid UserView parameters.');
 				const draft = target == null && text;
 				const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
+				let pageSize = limit;
 				let view;
 				if (target?.new === true) {
 					// Creation forms use constant metadata, even if the entries query needs an id.
@@ -479,12 +496,20 @@ async function connect({ host, user, database }, password = '') {
 						...(meta.constArgumentAttributes && { argumentAttributes: meta.constArgumentAttributes }),
 					} };
 				} else {
-					view = await request('/views/' + path + '/entries', {
-						...(draft ? { query: text } : {}), args: target == null ? args : target.args ?? {}, chunk: chunkFor(operation)
-					});
+					const read = limit => {
+						const chunk = chunkFor({ offset, limit }, 5000);
+						if (search.trim()) chunk.search = search.trim();
+						return request('/views/' + path + '/entries', { ...(draft ? { query: text } : {}), args: parameters, chunk });
+					};
+					view = await read(limit);
+					if (operation.autoPage === true && offset === 0) {
+						pageSize = initialPageSize(view.result.attributes, limit);
+						// Only the final page needs permissions and translations. The extra row proves truncation.
+						if (pageSize > limit && view.result.rows.length > limit) view = await read(pageSize);
+					}
 				}
-				const more = view.result.rows.length > limit;
-				if (more) view.result.rows.length = limit;
+				const more = view.result.rows.length > pageSize;
+				if (more) view.result.rows.length = pageSize;
 				const entities = new Map();
 				const main = view.info.mainEntity?.entity;
 				if (main) entities.set(permissionKey(main), main);
@@ -526,9 +551,9 @@ async function connect({ host, user, database }, password = '') {
 				}
 				await Promise.all([
 					...Array.from({ length: Math.min(4, queue.length) }, loadPermissions),
-					localizeView(view, language, translations, target == null ? args : target.args),
+					localizeView(view, language, translations, parameters),
 				]);
-				return { view, more, restricted };
+				return { view, more, restricted, pageSize };
 			}
 			case 'author': {
 				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });

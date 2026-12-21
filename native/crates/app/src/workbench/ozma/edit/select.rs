@@ -219,13 +219,13 @@ impl View {
         self.send(json!({"type":"load","target":target,"offset":offset,"limit":PAGE}));
     }
 
-    pub(in crate::workbench::ozma) fn resolve_selection(&mut self, id: i64, reply: &Value) -> Outcome {
+    pub(in crate::workbench::ozma) fn resolve_selection(&mut self, id: i64, reply: &Value, cx: &mut Context<Workbench>) -> Outcome {
         self.phase = Phase::Idle;
         if let Some(mut selection) = self.selection.take() {
             let option = reply["options"].as_array().into_iter().flatten().find(|item| item["id"] == id);
             if let Some(item) = option {
                 self.reset_input();
-                if let Err(msg) = self.commit_field(&selection.field, id.into(), item["label"].as_str().map(str::to_owned)) {
+                if let Err(msg) = self.commit_field(&selection.field, id.into(), item["label"].as_str().map(str::to_owned), cx) {
                     self.status = msg;
                 }
             } else if selection.creating() {
@@ -250,7 +250,7 @@ impl Workbench {
             && view.selection.is_none()
             && view.picker.is_none()
             && view.calendar.is_none()
-            && view.apply_input(false)
+            && view.apply_input(false, cx)
         {
             self.ozma_submit(None, cx);
             cx.notify();

@@ -140,6 +140,53 @@ test('publishes only the selected JavaScript field and verifies its identity', a
 	}
 });
 
+test('native UserView paging adapts before fetching permissions and preserves search and explicit arguments', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const calls = [];
+	let attributes, total;
+	await fixture(async (url, options) => {
+		if (options.method === 'GET') {
+			calls.push('permissions');
+			return Response.json({ access: {}, columnFields: {}, isFrozen: false, isAbstract: false });
+		}
+		const body = JSON.parse(options.body);
+		calls.push(body);
+		const rows = Array.from({ length: Math.min(total, body.chunk.limit) }, (_, id) => ({ mainId: id }));
+		return Response.json({ info: { mainEntity: { entity: item } }, result: { attributes, rows } });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const load = operation => db.userView({ item, args: { old: true }, text: 'select 1',
+			operation: { type: 'load', offset: 0, limit: 50, args: {}, autoPage: true, ...operation } });
+		for (const [type, per_page, count, size, limits] of [
+			['table', 10, 11, 10, [51]],
+			['form', 100, 50, 100, [51]],
+			['table', 100, 100, 100, [51, 101]],
+			['form', 800, 501, 500, [51, 501]],
+			['board', undefined, 5001, 5000, [51, 5001]],
+			['timeline', undefined, 51, 5000, [51, 5001]],
+			['menu', undefined, 251, 250, [51, 251]],
+			['multi_select', undefined, 4, 250, [51]],
+		]) {
+			total = count;
+			attributes = { type, ...(per_page && { lazy_load: { pagination: { per_page } } }) };
+			const { view, more, pageSize } = await load({ search: 'a% b' });
+			assert.deepEqual(calls.splice(0), [...limits.map(limit => ({
+				query: 'select 1', args: {}, chunk: { offset: 0, limit, search: 'a% b' },
+			})), 'permissions']);
+			assert.deepEqual([pageSize, more, view.result.rows.length], [size, total > size, Math.min(total, size)]);
+		}
+		attributes = { type: 'table', lazy_load: { pagination: { per_page: 30 } } };
+		total = 40;
+		const target = { ...item, args: { old: true } };
+		const page = await load({ target, limit: 20, args: { state: 'open' } });
+		assert.equal(page.pageSize, 30);
+		assert.deepEqual(calls.splice(0), [21, 31].map(limit => ({ args: { state: 'open' }, chunk: { offset: 0, limit } })).concat('permissions'));
+		const next = await load({ target, autoPage: false, limit: 5, offset: 5, search: '' });
+		assert.equal(next.view.result.rows.length, 5);
+		assert.deepEqual(calls, [{ args: {}, chunk: { offset: 5, limit: 6 } }, 'permissions']);
+	});
+});
+
 test('native draft loads a bounded page and fails closed on missing permissions', async () => {
 	const item = { schema: 'crm', name: 'contacts' };
 	const entity = { schema: 'crm', name: 'deals' };
@@ -401,6 +448,8 @@ test('native UserString projection uses the form mode default for omitted and nu
 		mode.argType = { type: 'string' };
 		assert.deepEqual(structuredClone((await load({ mode: null })).view.userStrings), { crm: { Tasks: 'Tarefas' } });
 		assert.equal((await load({ mode: 'edit' })).view.userStrings, undefined);
+		const reset = await db.userView({ item, args: { mode: 'edit' }, language: 'pt', operation: { type: 'load', offset: 0, limit: 1, args: {} } });
+		assert.deepEqual(structuredClone(reset.view.userStrings), { crm: { Tasks: 'Tarefas' } });
 		result.attributes.type = 'table';
 		assert.equal((await load({})).view.userStrings, undefined);
 		result.attributes.type = 'form';

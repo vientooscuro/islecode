@@ -233,7 +233,7 @@ impl Workbench {
         if !model.patch_embedded(row, col, raw)? {
             return Ok(());
         }
-        view.changed_at(scope, [(row, Some(col))]);
+        view.changed_at(scope, [(row, Some(col))], cx);
         cx.notify();
         Ok(())
     }

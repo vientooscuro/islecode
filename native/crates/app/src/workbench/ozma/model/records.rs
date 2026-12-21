@@ -16,7 +16,48 @@ impl Record {
     }
 }
 
+#[derive(Hash, PartialEq, Eq)]
+enum RowId<'a> {
+    Main(i64),
+    Entry(Option<i64>, &'a Value),
+}
+
 impl Model {
+    fn row_id(&self, row: usize, column: Option<usize>) -> Option<RowId<'_>> {
+        if row >= self.original_rows {
+            return None;
+        }
+        if let Some(col) = column {
+            let value = self.value(row, col);
+            return (value.is_number() || value.as_str().is_some_and(|v| !v.is_empty())).then_some(RowId::Entry(self.main_id(row), value));
+        }
+        self.records.get(row)?.as_ref()?;
+        self.main_id(row).map(RowId::Main)
+    }
+
+    // A join can project the same record more than once. An ambiguous match in either
+    // window must never transfer a selection (and the actions it enables) to another row.
+    pub(in crate::workbench::ozma) fn restored_selection(&self, old: &Self, selected: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let entry = |m: &Self| m.column_attrs.iter().position(|a| a["entry_id"] == true);
+        let column = entry(self);
+        if selected.is_empty() || self.main != old.main || column != entry(old) {
+            return BTreeSet::new();
+        }
+        let mut wanted = std::collections::HashMap::new();
+        for row in 0..old.original_rows {
+            if let Some(id) = old.row_id(row, column) {
+                wanted.entry(id).and_modify(|unique| *unique = false).or_insert(selected.contains(&row));
+            }
+        }
+        let mut matches = std::collections::HashMap::new();
+        for row in 0..self.original_rows {
+            if let Some(id) = self.row_id(row, column) && wanted.get(&id) == Some(&true) {
+                matches.entry(id).and_modify(|unique| *unique = None).or_insert(Some(row));
+            }
+        }
+        matches.into_values().flatten().collect()
+    }
+
     pub(super) fn record_for(&self, row: &Value) -> Option<Record> {
         if !row["mainSubEntity"].is_null() && row["mainSubEntity"] != self.main {
             return None;
@@ -131,6 +172,21 @@ impl Model {
 
     pub fn deleted(&self, row: usize) -> bool {
         self.records.get(row).and_then(Option::as_ref).is_some_and(|record| self.removed.contains(record))
+    }
+
+    // Selection panels depend on the presence of IDs. Materialize the payload only on click.
+    pub(in crate::workbench::ozma) fn selection_captions(&self, rows: &BTreeSet<usize>) -> Vec<String> {
+        let panel = self.attrs.get("buttons").unwrap_or(&self.attrs["panel_buttons"]);
+        if panel.is_null() || rows.is_empty() {
+            return Vec::new();
+        }
+        let has_ids = self.column_attrs.iter().any(|a| a["entry_id"] == true) || (self.main.is_object() && rows.iter().any(|&r| self.main_id(r).is_some()));
+        if !has_ids {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        buttons(panel, Some(&[]), &mut actions);
+        actions.into_iter().map(|a| a.caption).collect()
     }
 
     pub fn selection(&self, rows: &[usize]) -> Vec<Action> {

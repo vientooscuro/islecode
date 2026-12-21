@@ -6,7 +6,7 @@ use super::{View, Workbench, model::Model, variant};
 use gpui::{AnyElement, ClickEvent, Context, Role, div, prelude::*, px};
 use serde_json::{Value, json};
 
-pub(super) use timeline::{Timeline, needs_author, timeline_defaults};
+pub(super) use timeline::{Events, Timeline, needs_author, timeline_defaults};
 
 fn reference_column(model: &Model) -> Option<usize> {
     let col = model.column_attrs.iter().position(|attrs| attrs["select"] == true).unwrap_or(0);

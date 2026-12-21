@@ -10,6 +10,7 @@ mod media;
 mod model;
 mod navigation;
 mod nested;
+mod pages;
 mod palette;
 mod pictures;
 mod preview;
@@ -19,6 +20,7 @@ mod transaction;
 mod widgets;
 use edit::Calendar;
 use navigation::Route;
+use pages::{PageQuery, PageRequest, Search};
 use palette::{Design, variant};
 use table::Grid;
 use transaction::Confirmation;
@@ -41,10 +43,9 @@ const PAGE: usize = 50;
 type Reply = oneshot::Sender<Result<Value, Value>>;
 
 enum Phase {
-    Loading(usize),
+    Loading(Box<PageRequest>),
     Selecting,
     Resolve(i64),
-    Related(usize),
     Markup(frame::Fetch),
     Labels(Box<loading::Labels>),
     Preparing,
@@ -120,8 +121,7 @@ pub(super) struct View {
     phase: Phase,
     reply: Option<Reply>,
     save_result: Option<oneshot::Sender<bool>>,
-    offset: usize,
-    more: bool,
+    search: Search,
     status: String,
     revision: u64,
 }
@@ -165,8 +165,7 @@ impl View {
             phase: Phase::Idle,
             reply: None,
             save_result: None,
-            offset: 0,
-            more: false,
+            search: Search::default(),
             status: String::new(),
             revision: 0,
         }
@@ -195,23 +194,14 @@ impl View {
         self.idle() && self.revision == ticket.revision && self.session == ticket.session
     }
 
-    fn changed(&mut self) {
+    fn changed(&mut self, cx: &mut Context<Workbench>) {
         self.revision += 1;
         self.calendar = None;
         self.status.clear();
         if let Some(model) = &self.model {
             self.grid.refresh(model);
         }
-    }
-
-    fn load(&mut self, offset: usize) -> Value {
-        self.frames.clear();
-        self.phase = Phase::Loading(offset);
-        let mut operation = json!({"type":"load","offset":offset,"limit":self.page_size()});
-        if let Some(target) = &self.route.target {
-            operation["target"] = target.clone();
-        }
-        operation
+        self.resume_search(cx);
     }
 
     fn run(&mut self, action: Action) -> Value {
@@ -235,6 +225,7 @@ impl View {
     pub(super) fn disconnect(&mut self) {
         let created = self.resolving_creation();
         self.frames.clear();
+        self.search = Search::default();
         self.phase = Phase::Closed;
         if self.selection.take().is_some() {
             self.reset_input();
@@ -252,7 +243,7 @@ impl View {
     }
 
     fn submit(&mut self, action: Option<Action>) {
-        if !self.idle() {
+        if !self.idle() || self.input.view.marked.is_some() {
             return;
         }
         self.status.clear();
@@ -285,7 +276,7 @@ impl View {
         }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
-            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) | Phase::Markup(_) | Phase::Preparing => {
+            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Labels(_) | Phase::Markup(_) | Phase::Preparing => {
                 unreachable!("handled separately")
             }
             Phase::Saving { action, operations, created } => {
@@ -320,17 +311,20 @@ impl View {
                             } else {
                                 self.restore_location();
                             }
+                        } else {
+                            self.route.query.filter(&self.grid.filter);
+                            self.remember_related();
                         }
                         self.frames.clear();
-                        self.nested = Default::default();
+                        self.nested.clear_pages();
                         self.model = None;
                         self.detail = None;
                         let request = if state == Confirmation::Committed {
                             self.status = "Transaction committed.".into();
-                            if let Some(action) = action { self.run(action) } else { self.load(self.offset) }
+                            if let Some(action) = action { self.run(action) } else { self.load() }
                         } else {
                             self.status = "A trigger cancelled an insert. Other changes may have been committed. Reloaded without running the action.".into();
-                            self.load(self.offset)
+                            self.load()
                         };
                         return Outcome::Ready(Ok(request));
                     }
@@ -359,9 +353,14 @@ impl View {
                     self.status.push(' ');
                 }
                 self.status.push_str(&message);
-                self.nested = Default::default();
+                if self.model.is_some() {
+                    self.route.query.filter(&self.grid.filter);
+                    self.remember_related();
+                }
+                self.frames.clear();
+                self.nested.clear_pages();
                 self.model = None;
-                return Outcome::Ready(Ok(self.load(self.offset)));
+                return Outcome::Ready(Ok(self.load()));
             }
             Phase::Idle | Phase::Closed | Phase::Confirming => return Outcome::done(),
         }
@@ -394,7 +393,7 @@ impl Workbench {
                     data["title"].as_str().unwrap_or(PATH).to_owned(),
                     data["schema"].as_str().unwrap_or_default().to_owned(),
                     Route {
-                        args: data["args"].clone(),
+                        args: data.get("args").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
                         ..Route::default()
                     },
                     cx,
@@ -406,7 +405,7 @@ impl Workbench {
                     .flatten()
                     .filter_map(|a| Some((a["schema"].as_str()?.to_owned(), a["name"].as_str()?.to_owned())))
                     .collect();
-                let request = view.load(0);
+                let request = view.load();
                 wb.ozma = Some(view);
                 let path = Path::new(PATH);
                 wb.leave_locked_group(SCHEME, path);
@@ -443,9 +442,9 @@ impl Workbench {
                 return wb.ozma_options_received(&data, window, cx);
             }
             match view.phase {
-                Phase::Selecting | Phase::Loading(_) | Phase::Related(_) | Phase::Labels(_) => view.prepare(data, cx),
+                Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, cx),
                 Phase::Resolve(id) => {
-                    let result = view.resolve_selection(id, &data);
+                    let result = view.resolve_selection(id, &data, cx);
                     if view.selection.is_none() && (view.focus.contains_focused(window, cx) || view.input.focus.is_focused(window)) {
                         window.focus(&wb.editor_focus, cx);
                     }
@@ -493,7 +492,7 @@ impl Workbench {
             && view.selection.is_none()
             && view.picker.is_none()
             && view.calendar.is_none()
-            && view.apply_input(false)
+            && view.apply_input(false, cx)
         {
             if view.dirty() {
                 view.save_result = Some(tx);
@@ -534,11 +533,11 @@ impl Workbench {
             view.detail = None;
             if view.route.create && view.idle() && view.restore_location() {
                 view.model = None;
-                let request = view.load(view.offset);
+                let request = view.load();
                 view.send(request);
             }
-            view.grid.selected.clear();
-            view.changed();
+            view.grid.clear_selection();
+            view.changed(cx);
             cx.notify();
         }
     }
