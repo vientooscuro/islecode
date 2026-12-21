@@ -187,6 +187,274 @@ test('native UserView paging adapts before fetching permissions and preserves se
 	});
 });
 
+async function nativeRows(perPage, count, run) {
+	const item = { schema: 'crm', name: 'contacts' };
+	const attributes = { type: 'table', ...(perPage && { lazy_load: { pagination: { per_page: perPage } } }) };
+	const rows = Array.from({ length: count }, (_, id) => ({ mainId: id, values: [{ value: id }] }));
+	const state = { reads: [], permissions: 0, denied: false, rows, field: 'title' };
+	await fixture(async (url, options) => {
+		if (options.method === 'GET') {
+			state.permissions++;
+			if (state.denied) return new Response('', { status: 403 });
+			return Response.json({ access: { select: true }, columnFields: {}, isFrozen: false, isAbstract: false });
+		}
+		if (url.endsWith('/run')) return Response.json({ result: true });
+		if (url.endsWith('/transaction/')) return Response.json({ results: [{ type: 'update', id: 1 }] });
+		const { chunk } = JSON.parse(options.body);
+		state.reads.push(chunk);
+		return Response.json({
+			info: { columns: [{ name: state.field }], mainEntity: { entity: item } },
+			result: { attributes, rows: rows.slice(chunk.offset, chunk.offset + chunk.limit) },
+		});
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const load = (op, context = {}) => db.userView({
+			item, session: 'one', language: 'en', ...context,
+			operation: { type: 'load', scope: 0, offset: 0, limit: perPage || 50, pageMode: perPage ? 'pages' : 'infinite', args: {}, ...op },
+		});
+		const first = () => load({ autoPage: true, pageMode: 'auto', limit: 50 });
+		try { await run({ db, load, first, state }); } finally { db.close(); }
+	});
+}
+
+test('native window uses one read for adjacent pages, rechecks permissions and rotates its cursor', async () => {
+	await nativeRows(10, 67, async ({ first, load, state }) => {
+		let page = await first();
+		assert.equal(typeof page.cursor, 'string');
+		assert.deepEqual(state.reads, [{ offset: 0, limit: 51 }]);
+		const initial = page.cursor;
+		for (const offset of [10, 20, 10, 0, 10, 20, 30, 40]) {
+			const cursor = page.cursor;
+			page = await load({ cursor, offset });
+			assert.notEqual(page.cursor, cursor);
+			assert.deepEqual(page.view.result.rows.map(r => r.mainId), Array.from({ length: 10 }, (_, i) => offset + i));
+		}
+		assert.equal(state.reads.length, 1);
+		assert.equal(state.permissions, 9);
+		for (const offset of [50, 60, 50, 40]) {
+			page = await load({ cursor: page.cursor, offset });
+			assert.equal(page.view.result.rows[0].mainId, offset);
+			assert.equal(page.more, offset < 60);
+		}
+		state.rows[10].mainId = 500;
+		const replay = await load({ cursor: initial, offset: 10 });
+		assert.equal(replay.view.result.rows[0].mainId, 500);
+		state.rows[10].mainId = 501;
+		assert.equal((await load({ offset: 10 })).view.result.rows[0].mainId, 501);
+	});
+	await nativeRows(30, 67, async ({ first, load }) => {
+		let page = await first();
+		for (const offset of [30, 60, 30, 0]) {
+			page = await load({ cursor: page.cursor, offset });
+			assert.deepEqual(page.view.result.rows.map(r => r.mainId), Array.from({ length: Math.min(30, 67 - offset) }, (_, i) => offset + i));
+		}
+	});
+});
+
+test('native window isolates query identity and cannot serve cached rows after a write or permission failure', async () => {
+	await nativeRows(10, 40, async ({ db, first, load, state }) => {
+		for (const [op, context] of [
+			[{ args: { department: 3 } }], [{ scope: 1 }], [{ limit: 5 }], [{ search: 'notes' }],
+			[{ pageMode: 'infinite' }], [{ target: { schema: 'crm', name: 'notes' } }],
+			[{}, { session: 'two' }], [{}, { language: 'fr' }], [{}, { text: 'select 1' }],
+		]) {
+			const { cursor } = await first();
+			assert.equal(typeof cursor, 'string');
+			const n = state.reads.length;
+			await load({ cursor, offset: 10, ...op }, context);
+			assert.ok(state.reads.length > n);
+		}
+		for (const operation of [
+			{ type: 'action', schema: 'crm', name: 'apply', args: {} },
+			{ type: 'save', operations: [{ type: 'update', entity: { schema: 'crm', name: 'contacts' }, id: 1, fields: { title: 'New' } }] },
+		]) {
+			const { cursor } = await first();
+			await db.userView({ operation });
+			const n = state.reads.length;
+			await load({ cursor, offset: 10 });
+			assert.ok(state.reads.length > n);
+		}
+		const { cursor } = await first();
+		state.denied = true;
+		const denied = await load({ cursor, offset: 10 });
+		assert.equal(denied.reload, true);
+		assert.equal(denied.view, undefined);
+		assert.equal(denied.cursor, undefined);
+		state.denied = false;
+		const n = state.reads.length;
+		await load({ cursor, offset: 10 });
+		assert.ok(state.reads.length > n);
+	});
+});
+
+test('native window appends a verified overlap including legal duplicate rows and replaces a moved boundary', async () => {
+	await nativeRows(null, 67, async ({ first, load, state }) => {
+		state.rows[50] = structuredClone(state.rows[49]);
+		const initial = await first();
+		assert.equal(typeof initial.boundary, 'string');
+		const tail = await load({ append: true, offset: 50, boundary: initial.boundary });
+		assert.equal(tail.append, true);
+		assert.equal(tail.offset, 50);
+		assert.equal(tail.more, false);
+		assert.deepEqual([...initial.view.result.rows, ...tail.view.result.rows], state.rows);
+		assert.equal(state.reads.length, 2);
+		assert.ok(state.reads[1].offset > 0 && state.reads[1].offset < 50);
+		assert.equal(state.reads[1].offset + state.reads[1].limit, 101);
+
+		const { boundary } = await first();
+		state.rows[50].values[0].value = 'Changed beyond the last visible row';
+		const replacement = await load({ append: true, offset: 50, boundary });
+		assert.equal(replacement.append, false);
+		assert.equal(replacement.offset, 0);
+		assert.deepEqual(replacement.view.result.rows, state.rows);
+		assert.deepEqual(state.reads.at(-1), { offset: 0, limit: 101 });
+
+		const changed = await first();
+		state.field = 'other';
+		const invalid = await load({ append: true, offset: 50, boundary: changed.boundary });
+		assert.equal(invalid.reload, true);
+		assert.equal(invalid.view, undefined);
+	});
+});
+
+test('native window continues beyond 5000 without repeatedly loading the prefix', async () => {
+	await nativeRows(null, 5001, async ({ load, state }) => {
+		let page = await load({ autoPage: true, pageMode: 'auto', limit: 500 });
+		let count = page.view.result.rows.length;
+		while (page.more && count <= 5000) {
+			assert.equal(typeof page.boundary, 'string');
+			page = await load({ append: true, limit: 500, offset: count, boundary: page.boundary });
+			assert.equal(page.append, true);
+			assert.equal(page.view.result.rows[0].mainId, count);
+			count += page.view.result.rows.length;
+		}
+		assert.equal(count, 5001);
+		assert.equal(state.reads.filter(c => c.offset === 0).length, 1);
+	});
+});
+
+test('native continuation hides revoked data but leaves transient failures retryable and translations optional', async () => {
+	const item = { schema: 'crm', name: 'contacts' };
+	const secret = require('node:crypto').randomUUID();
+	let denied = 'token';
+	await fixture(async url => {
+		if (url.endsWith('/token')) return denied === 'token' ? new Response(null, { status: 401 }) : Response.json({ access_token: secret });
+		if (url.includes('/translations_by_language/')) return new Response(null, { status: 403 });
+		if (denied) return new Response(null, { status: denied });
+		const attributes = { title: { schema: 'crm', message: 'Title' }, lazy_load: { pagination: { per_page: 10 } } };
+		return Response.json({ info: { columns: [] }, result: { attributes, rows: Array.from({ length: 11 }, (_, mainId) => ({ mainId })) } });
+	}, async () => {
+		const db = await connect({ host: 'sample', user: 'test', database: 'https://example.org/token' }, secret);
+		const load = search => db.userView({ item, session: 'one', operation: { type: 'load', scope: 0, offset: 0, limit: 10, pageMode: 'pages', search } });
+		for (const [status, search] of [['token', ''], [403, ''], [401, 'north']]) {
+			denied = status;
+			const result = await load(search);
+			assert.equal(result.reload, true);
+			assert.equal(result.view, undefined);
+		}
+		denied = 500;
+		await assert.rejects(load('north'), /500/);
+		denied = null;
+		const ok = await load('');
+		assert.equal(ok.view.result.attributes.title, 'Title');
+		assert.equal(typeof ok.cursor, 'string');
+		db.close();
+	});
+});
+
+test('native continuation shares filtered pages only with the same search and a fresh cursor', async () => {
+	await nativeRows(10, 67, async ({ load, state }) => {
+		const first = await load({ search: 'north' });
+		assert.equal(typeof first.cursor, 'string');
+		const next = await load({ search: 'north', cursor: first.cursor, offset: 10 });
+		assert.equal(next.view.result.rows[0].mainId, 10);
+		assert.deepEqual(state.reads, [{ offset: 0, limit: 51, search: 'north' }]);
+		await load({ search: 'south', cursor: next.cursor, offset: 20 });
+		await load({ search: 'south', offset: 20 });
+		assert.deepEqual(state.reads.map(c => c.search), ['north', 'south', 'south']);
+	});
+});
+
+test('native continuation refuses to cross a reordered page edge in either direction', async () => {
+	await nativeRows(10, 67, async ({ load, state }) => {
+		for (const [from, offset] of [[40, 50], [50, 40]]) {
+			const { cursor } = await load({ offset: from });
+			[state.rows[49], state.rows[50]] = [state.rows[50], state.rows[49]];
+			const result = await load({ cursor, offset });
+			assert.equal(result.reload, true);
+			assert.equal(result.view, undefined);
+			assert.ok(result.error);
+		}
+	});
+});
+
+test('native continuation survives twelve sibling loads without sharing the parent boundary', async () => {
+	await nativeRows(null, 67, async ({ first, load, state }) => {
+		const initial = await first();
+		const op = { append: true, offset: 50, boundary: initial.boundary };
+		assert.equal((await load(op, { session: 'two' })).view, undefined);
+		for (let scope = 1; scope <= 12; scope++) await load({ scope, limit: 20, autoPage: true, pageMode: 'auto' });
+		const next = await load(op);
+		assert.ok(next.view);
+		assert.deepEqual(next.append ? [...initial.view.result.rows, ...next.view.result.rows] : next.view.result.rows, state.rows);
+	});
+});
+
+test('native continuation checks a new collision beyond the overlap without dropping a joined row', async () => {
+	await nativeRows(null, 67, async ({ first, load, state }) => {
+		const { boundary } = await first();
+		[state.rows[41], state.rows[51]] = [state.rows[51], state.rows[41]];
+		const result = await load({ append: true, offset: 50, boundary });
+		assert.equal(result.append, false);
+		assert.deepEqual(result.view.result.rows, state.rows);
+	});
+});
+
+test('native continuation refreshes a complete prefix with one new read and keeps the original increment', async () => {
+	await nativeRows(null, 102, async ({ first, load, state }) => {
+		const { boundary } = await first();
+		await load({ append: true, boundary, offset: 50 });
+		state.rows[0].values[0].value = 'Changed';
+		const fresh = await load({ prefix: 100 });
+		assert.equal(state.reads.length, 3);
+		assert.deepEqual(state.reads[2], { offset: 0, limit: 101 });
+		assert.equal(fresh.pageSize, 50);
+		assert.deepEqual(fresh.view.result.rows, state.rows.slice(0, 100));
+		const last = await load({ append: true, boundary: fresh.boundary, offset: 100 });
+		assert.deepEqual(last.view.result.rows, state.rows.slice(100));
+	});
+});
+
+test('native edge verifies the lookahead before it becomes the first row of the next append', async () => {
+	await nativeRows(null, 120, async ({ first, load, state }) => {
+		const { boundary } = await first();
+		[state.rows[41], state.rows[100]] = [state.rows[100], state.rows[41]];
+		const next = await load({ append: true, offset: 50, boundary });
+		assert.equal(next.append, false);
+		const last = await load({ append: true, offset: 100, boundary: next.boundary });
+		assert.deepEqual([...next.view.result.rows, ...last.view.result.rows], state.rows);
+	});
+});
+
+test('native edge verifies filtered infinite pages in root and nested tables without an append boundary', async () => {
+	await nativeRows(null, 120, async ({ load, state }) => {
+		for (const [scope, limit] of [[0, 50], [1, 20]]) {
+			const op = { scope, limit, search: 'north' };
+			const first = await load(op);
+			assert.equal(typeof first.cursor, 'string');
+			assert.equal(first.boundary, undefined);
+			const next = await load({ ...op, offset: limit, cursor: first.cursor });
+			assert.equal(next.view.result.rows[0].mainId, limit);
+			assert.equal(next.boundary, undefined);
+			assert.deepEqual(state.reads.at(-1), { offset: 0, limit: limit * 2 + 1, search: 'north' });
+			[state.rows[limit - 1], state.rows[limit]] = [state.rows[limit], state.rows[limit - 1]];
+			const back = await load({ ...op, cursor: next.cursor });
+			assert.equal(back.reload, true);
+			assert.equal(back.view, undefined);
+		}
+	});
+});
+
 test('native draft loads a bounded page and fails closed on missing permissions', async () => {
 	const item = { schema: 'crm', name: 'contacts' };
 	const entity = { schema: 'crm', name: 'deals' };

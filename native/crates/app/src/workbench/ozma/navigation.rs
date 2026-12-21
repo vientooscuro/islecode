@@ -17,7 +17,8 @@ pub(super) struct Route {
 pub(super) struct Location {
     route: Route,
     layout: Layout,
-    record: Option<i64>,
+    grid: Option<Box<super::table::SavedGrid>>,
+    related: super::nested::Nested,
 }
 
 pub(super) fn with_id(link: &Value, id: Option<impl Into<Value>>) -> Value {
@@ -82,11 +83,24 @@ impl View {
         self.route.target.as_ref().and_then(|target| target["schema"].as_str()).unwrap_or(&self.schema)
     }
 
+    pub(super) fn remember_reload(&mut self) {
+        if self.route.query.search == self.grid.filter.trim() {
+            let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
+            self.return_to = Some((self.layout, grid));
+            self.remember_related();
+        } else {
+            self.return_to = None;
+            self.nested = Default::default();
+            self.route.query.filter(&self.grid.filter);
+        }
+    }
+
     pub(super) fn restore_location(&mut self) -> bool {
         let Some(place) = self.history.pop() else { return false };
         self.grid.columns = Default::default();
         self.route = place.route;
-        self.return_to = Some((place.layout, place.record));
+        self.nested = place.related;
+        self.return_to = Some((place.layout, place.grid));
         true
     }
 
@@ -119,7 +133,9 @@ impl View {
         self.search = Default::default();
         self.grid.filter.clone_from(&self.route.query.search);
         self.reset_input();
-        self.nested = Default::default();
+        if self.return_to.is_none() {
+            self.nested = Default::default();
+        }
         self.model = None;
         self.grid.columns = Default::default();
         self.calendar = None;
@@ -208,11 +224,15 @@ impl Workbench {
             args: target["args"].clone(),
             target: Some(target),
         };
-        let record = view.detail.and_then(|r| view.model.as_ref()?.main_id(r));
+        let grid = view.model.as_ref().map(|m| view.grid.remember(m, view.detail));
+        view.remember_related();
+        let mut related = std::mem::take(&mut view.nested);
+        related.clear_pages();
         view.history.push(Location {
             route: std::mem::replace(&mut view.route, route),
             layout: view.layout,
-            record,
+            grid,
+            related,
         });
         view.return_to = None;
         view.navigate();

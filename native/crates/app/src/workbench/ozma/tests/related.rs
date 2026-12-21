@@ -390,6 +390,357 @@ fn userview_pending_search_resumes_after_undoing_the_last_delete(cx: &mut gpui::
     assert_eq!(sent(&mut pending)["search"], "account");
 }
 
+#[gpui::test]
+fn userview_window_failed_search_ignores_a_pending_space_but_allows_explicit_retry(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut search = table_page(&wb, cx, &[1], 10, false);
+    type_in(cx, "ozma-input", "north");
+    assert_eq!(sent(&mut search)["search"], "north");
+    cx.simulate_input(" ");
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(retry.try_recv().unwrap().is_none());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut retry)["search"], "north");
+}
+
+#[gpui::test]
+fn userview_window_only_next_and_previous_send_the_last_cursor(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut page = project(1, "Account", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","lazy_load":{"pagination":{"per_page":10}}});
+    let show = |cx: &mut VisualTestContext, cursor: &str| {
+        let Outcome::Pending(rx) = reply(&wb, cx, json!({"session":"related","view":page,"pageSize":10,"more":true,"cursor":cursor})) else { panic!() };
+        rx
+    };
+    let mut first = show(cx, "one");
+    click(cx, "ozma-next");
+    let next = sent(&mut first);
+    assert_eq!(next["pageMode"], "pages");
+    assert_eq!(next["scope"], 0);
+    assert_eq!(next["cursor"], "one");
+    assert_eq!(next["offset"], 10);
+    let mut second = show(cx, "two");
+    click(cx, "ozma-prev");
+    let prev = sent(&mut second);
+    assert_eq!(prev["cursor"], "two");
+    assert_eq!(prev["offset"], 0);
+    let mut fresh = show(cx, "three");
+    click(cx, "ozma-reload");
+    assert!(sent(&mut fresh).get("cursor").is_none());
+    let mut search = show(cx, "four");
+    type_in(cx, "ozma-input", "account");
+    assert!(sent(&mut search).get("cursor").is_none());
+}
+
+fn infinite_rows(ids: impl IntoIterator<Item = i64>, size: usize, boundary: Option<&str>, offset: Option<usize>) -> Value {
+    let mut view = model::records::tests::writable();
+    view["result"]["rows"] = Value::Array(ids.into_iter().map(|id| {
+        json!({"mainId":id,"domainId":1,"entityIds":{"1":{"id":id}},"values":[{"value":format!("Entry {id:04}")},{"value":"new"},{}]})
+    }).collect());
+    let mut data = json!({"session":"related","view":view,"pageSize":size,"more":boundary.is_some(),"boundary":boundary});
+    if let Some(offset) = offset {
+        data["append"] = (offset != 0).into();
+        data["offset"] = offset.into();
+    }
+    data
+}
+
+#[gpui::test]
+fn userview_window_scroll_appends_once_preserving_position_selection_and_joined_bindings(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let Outcome::Pending(mut more) = reply(&wb, cx, infinite_rows(1..=50, 50, Some("tail"), None)) else { panic!() };
+    click(cx, "ozma-check-0");
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.list.scroll_to_reveal_item(49);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let position = wb.update(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.list.viewport_bounds().center());
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-80.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    let op = sent(&mut more);
+    assert_eq!(op["append"], true);
+    assert_eq!(op["boundary"], "tail");
+    assert_eq!(op["pageMode"], "infinite");
+    assert_eq!(op["offset"], 50);
+    assert_eq!(op["limit"], 50);
+    let top = wb.update(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top().item_ix);
+    assert!(top > 0);
+    let Outcome::Pending(mut idle) = reply(&wb, cx, infinite_rows(50..=66, 50, None, Some(50))) else { panic!() };
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.grid.rows.len(), 67);
+        assert_eq!(view.grid.list.logical_scroll_top().item_ix, top);
+        assert!(view.grid.selected.contains(&0));
+        assert_eq!(view.model_at(0).unwrap().main_id(66), Some(66));
+        wb.ozma_patch(0, vec![(50, 0, json!("Edited"))], cx);
+        assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(49, 0), "Edited");
+        wb.discard_ozma(cx);
+        assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(50, 0), "Entry 0050");
+    });
+    assert!(idle.try_recv().unwrap().is_none());
+    assert!(cx.debug_bounds("ozma-load-more").is_none());
+}
+
+#[gpui::test]
+fn userview_window_nested_retry_replaces_the_prefix_without_losing_sort_or_parent_draft(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"tasks"}})));
+    sent(&mut child);
+    let Outcome::Pending(mut more) = reply(&wb, cx, infinite_rows([8, 9], 20, Some("short"), None)) else { panic!() };
+    type_in(cx, "ozma-value-0-0", "Pending parent");
+    click(cx, "ozma-child-1-column-0");
+    click(cx, "ozma-child-1-check-0");
+    click(cx, "ozma-child-1-load-more");
+    let op = sent(&mut more);
+    assert_eq!(op["scope"], 1);
+    assert_eq!(op["append"], true);
+    assert_eq!(op["offset"], 2);
+    assert_eq!(op["limit"], 20);
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","error":"Unavailable"})) else { panic!() };
+    assert!(retry.try_recv().unwrap().is_none());
+    click(cx, "ozma-related-0-2-load");
+    let again = sent(&mut retry);
+    assert_eq!(again["type"], "load");
+    assert_eq!(again["append"], true);
+    let Outcome::Pending(mut idle) = reply(&wb, cx, infinite_rows([10, 8, 9], 20, Some("next"), Some(0))) else { panic!() };
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Pending parent");
+        assert_eq!(view.grid_at(1).rows, [1, 2, 0]);
+        assert_eq!(view.grid_at(1).selected, std::collections::BTreeSet::from([1]));
+        wb.ozma_patch(1, vec![(0, 0, json!("Pending child"))], cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-child-1-load-more").is_none());
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn userview_window_search_supersedes_append_and_schema_changes_require_a_clean_reload(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let Outcome::Pending(mut more) = reply(&wb, cx, infinite_rows([1], 50, Some("tail"), None)) else { panic!() };
+    click(cx, "ozma-load-more");
+    assert_eq!(sent(&mut more)["offset"], 1);
+    type_in(cx, "ozma-input", "north");
+    let Outcome::Pending(mut search) = reply(&wb, cx, infinite_rows([2], 50, None, Some(1))) else { panic!() };
+    let op = sent(&mut search);
+    assert_eq!(op["search"], "north");
+    assert_eq!(op["offset"], 0);
+    assert!(op.get("append").is_none() && op.get("boundary").is_none());
+    let Outcome::Pending(mut clear) = reply(&wb, cx, infinite_rows([3], 50, None, None)) else { panic!() };
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(sent(&mut clear).get("search").is_none());
+    let Outcome::Pending(mut append) = reply(&wb, cx, infinite_rows([4], 50, Some("new"), None)) else { panic!() };
+    click(cx, "ozma-load-more");
+    sent(&mut append);
+    let Outcome::Pending(mut retry) = reply(&wb, cx, json!({"session":"related","reload":true,"error":"Schema changed"})) else { panic!() };
+    assert!(cx.debug_bounds("ozma-load-more").is_none());
+    click(cx, "ozma-retry");
+    let op = sent(&mut retry);
+    assert_eq!(op["offset"], 0);
+    assert_eq!(op["autoPage"], true);
+    assert!(op.get("boundary").is_none());
+}
+
+fn continuation(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Request {
+    let Outcome::Pending(rx) = reply(wb, cx, data) else { panic!("expected a request channel") };
+    rx
+}
+
+#[gpui::test]
+fn userview_continuation_revocation_beats_a_queued_search_clear(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut search = table_page(&wb, cx, &[7], 10, false);
+    type_in(cx, "ozma-input", "north");
+    sent(&mut search);
+    let mut page = project(7, "Account", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","lazy_load":{"pagination":{"per_page":10}}});
+    let mut turn = continuation(&wb, cx, json!({"session":"related","view":page,"pageSize":10,"more":true,"cursor":"filtered"}));
+    click(cx, "ozma-next");
+    let op = sent(&mut turn);
+    click(cx, "ozma-input");
+    cx.simulate_keystrokes("escape");
+    let mut retry = continuation(&wb, cx, json!({"session":"related","reload":true,"error":"Access denied"}));
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().model.is_none()));
+    assert!(retry.try_recv().unwrap().is_none());
+    assert_eq!(op["cursor"], "filtered");
+    assert_eq!(op["search"], "north");
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry)["autoPage"], true);
+}
+
+fn assert_prefix(op: &Value, depth: usize, step: usize) {
+    assert_eq!(op["prefix"], depth);
+    assert_eq!(op["limit"], step);
+    assert_eq!(op["offset"], 0);
+    assert!(op.get("cursor").is_none() && op.get("boundary").is_none() && op.get("append").is_none());
+}
+
+#[gpui::test]
+fn userview_continuation_refresh_and_save_keep_depth_selection_and_scroll_until_search(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut more = continuation(&wb, cx, infinite_rows(1..=50, 50, Some("tail"), None));
+    click(cx, "ozma-load-more");
+    sent(&mut more);
+    let mut refresh = continuation(&wb, cx, infinite_rows(51..=67, 50, None, Some(50)));
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.list.scroll_to_reveal_item(66);
+        cx.notify();
+    });
+    click(cx, "ozma-check-66");
+    click(cx, "ozma-reload");
+    assert_prefix(&sent(&mut refresh), 67, 50);
+    let mut data = infinite_rows(1..=67, 50, None, None);
+    let mut save = continuation(&wb, cx, data.clone());
+    let check = |wb: &Workbench| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.grid.rows.len(), 67);
+        assert!(view.grid.selected.contains(&66));
+        assert!(view.grid.list.logical_scroll_top().item_ix > 0);
+    };
+    wb.update(cx, |wb, cx| {
+        check(wb);
+        wb.ozma_patch(0, vec![(66, 0, json!("Changed"))], cx);
+    });
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut save)["operations"][0]["id"], 67);
+    let Outcome::Ready(Ok(op)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"update","id":67}]})) else { panic!() };
+    assert_prefix(&op, 67, 50);
+    data["view"]["result"]["rows"][66]["values"][0]["value"] = json!("Changed");
+    let mut search = continuation(&wb, cx, data);
+    wb.update(cx, |wb, _| check(wb));
+    type_in(cx, "ozma-input", "north");
+    assert!(sent(&mut search).get("prefix").is_none());
+}
+
+#[gpui::test]
+fn userview_continuation_back_reopens_only_an_unambiguous_joined_detail(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true,"schema":"crm"}));
+    let joined = |start: usize, end: usize| {
+        let ids = (start..end).map(|i| if i == 0 || i == 66 { 7 } else { i as i64 + 100 });
+        let mut data = infinite_rows(ids, 50, (end == 50).then_some("tail"), (start > 0).then_some(start));
+        data["view"]["result"]["columnAttributes"][2] = json!({"entry_id":true});
+        for i in start..end {
+            data["view"]["result"]["rows"][i - start]["values"][2]["value"] = json!(i);
+        }
+        data
+    };
+    let mut more = continuation(&wb, cx, joined(0, 50));
+    click(cx, "ozma-load-more");
+    sent(&mut more);
+    let mut link = continuation(&wb, cx, joined(50, 67));
+    for ambiguous in [false, true] {
+        wb.update_in(cx, |wb, w, cx| {
+            wb.ozma.as_mut().unwrap().set_detail(0, Some(66));
+            wb.ozma_link(json!({"ref":{"name":"account"}}), None, w, cx);
+        });
+        sent(&mut link);
+        let mut back = table_page(&wb, cx, &[9], 10, false);
+        click(cx, "ozma-back");
+        let op = sent(&mut back);
+        let mut data = joined(0, 67);
+        if ambiguous {
+            data["view"]["result"]["rows"][0]["values"][2]["value"] = json!(66);
+        }
+        link = continuation(&wb, cx, data);
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, (!ambiguous).then_some(66)));
+        assert_prefix(&op, 67, 50);
+    }
+}
+
+#[gpui::test]
+fn userview_continuation_reloads_the_nested_prefix_under_the_same_parent(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let parent = project(100, "Parent", json!({"ref":{"name":"tasks"}}));
+    let mut child = open(&wb, cx, parent.clone());
+    sent(&mut child);
+    let mut more = continuation(&wb, cx, infinite_rows(1..=20, 20, Some("tail"), None));
+    click(cx, "ozma-child-1-load-more");
+    sent(&mut more);
+    let mut refresh = continuation(&wb, cx, infinite_rows(21..=27, 20, None, Some(20)));
+    click(cx, "ozma-child-1-check-0");
+    click(cx, "ozma-reload");
+    assert!(sent(&mut refresh).get("prefix").is_none());
+    let mut child = load(&wb, cx, parent);
+    assert_prefix(&sent(&mut child), 27, 20);
+    let _idle = continuation(&wb, cx, infinite_rows(1..=27, 20, None, None));
+    wb.update(cx, |wb, _| {
+        let grid = wb.ozma.as_ref().unwrap().grid_at(1);
+        assert_eq!(grid.rows.len(), 27);
+        assert!(grid.selected.contains(&0));
+    });
+}
+
+#[gpui::test]
+fn userview_edge_filtered_infinite_turn_forwards_the_cursor(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let mut search = continuation(&wb, cx, infinite_rows([7], 50, None, None));
+    type_in(cx, "ozma-input", "north");
+    sent(&mut search);
+    let mut data = infinite_rows(1..=50, 50, None, None);
+    data["more"] = true.into();
+    data["cursor"] = json!("north-page");
+    let mut turn = continuation(&wb, cx, data);
+    assert!(cx.debug_bounds("ozma-load-more").is_none());
+    click(cx, "ozma-next");
+    let op = sent(&mut turn);
+    assert_eq!(op["cursor"], "north-page");
+    assert_eq!(op["search"], "north");
+    assert_eq!(op["offset"], 50);
+    assert!(op.get("boundary").is_none());
+}
+
+#[gpui::test]
+fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true,"schema":"crm"}));
+    let linked = |id: i64| {
+        let mut data = infinite_rows([7], 50, None, None);
+        let view = &mut data["view"];
+        view["result"]["rows"][0]["entityIds"]["1"]["id"] = json!(id);
+        view["info"]["domains"]["1"]["caption"]["ref"]["entity"]["name"] = json!("contacts");
+        let permission = view["permissions"]["crm.deals"].clone();
+        view["permissions"]["crm.contacts"] = permission;
+        data
+    };
+    let mut link = continuation(&wb, cx, linked(101));
+    for id in [101, 202] {
+        wb.update_in(cx, |wb, w, cx| {
+            let view = wb.ozma.as_mut().unwrap();
+            assert!(view.model_at(0).unwrap().rows[0][0].editable);
+            view.set_detail(0, Some(0));
+            wb.ozma_link(json!({"ref":{"name":"account"}}), None, w, cx);
+        });
+        sent(&mut link);
+        let mut back = table_page(&wb, cx, &[9], 10, false);
+        click(cx, "ozma-back");
+        sent(&mut back);
+        link = continuation(&wb, cx, linked(id));
+        wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().detail, (id == 101).then_some(0)));
+    }
+}
+
 fn preview_theme(wb: &mut Workbench, theme: &str, cx: &mut gpui::Context<Workbench>) {
     if theme == "Default High Contrast" {
         let defaults = exthost::scan::scan_extension(&wb.app_root.join("extensions/theme-defaults"), true).unwrap();

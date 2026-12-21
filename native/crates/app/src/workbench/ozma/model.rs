@@ -464,6 +464,55 @@ impl Model {
         Ok(model)
     }
 
+    pub(super) fn accepts_more(&self, page: &Self) -> bool {
+        self.scope == page.scope
+            && self.original_rows == self.rows.len()
+            && !self.dirty()
+            && self.main == page.main
+            && self.attrs == page.attrs
+            && self.form_mode == page.form_mode
+            && self.column_info == page.column_info
+            && self.column_attrs == page.column_attrs
+            && self.delete_allowed == page.delete_allowed
+            && self.can_insert() == page.can_insert()
+            && self.parents.iter().all(|(key, parents)| page.parents.get(key) == Some(parents))
+    }
+
+    // The driver verified the raw overlap. Preserve repeated rows and merge the field aliases
+    // so an edit through either side of a join reaches every occurrence of the same record.
+    pub(super) fn append(&mut self, page: Self) {
+        let start = self.rows.len();
+        self.original_rows += page.original_rows;
+        self.rows.extend(page.rows);
+        self.row_attrs.extend(page.row_attrs);
+        self.row_actions.extend(page.row_actions);
+        self.records.extend(page.records);
+        self.main_ids.extend(page.main_ids);
+        self.selections.extend(page.selections);
+        self.parents.extend(page.parents);
+        self.board.take();
+        self.board_labels.extend(page.board_labels);
+        self.names.extend(page.names.into_iter().map(|((r, c), names)| ((r + start, c), names)));
+        for (field, cells) in page.aliases {
+            self.aliases.entry(field).or_default().extend(cells.into_iter().map(|(r, c)| (r + start, c)));
+        }
+        self.changes.extend(page.changes);
+        self.labels.extend(page.labels);
+        self.removed.extend(page.removed);
+        for (schema, entries) in page.frame_markup {
+            self.frame_markup.entry(schema).or_default().extend(entries);
+        }
+        if let Value::Object(groups) = page.user_strings {
+            for (schema, messages) in groups {
+                if let Value::Object(messages) = messages {
+                    for (key, value) in messages {
+                        self.user_strings[&schema][&key] = value;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {
         [&self.rows[row][col].attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs]
             .into_iter()

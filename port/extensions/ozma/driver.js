@@ -1,5 +1,8 @@
 'use strict';
 
+const { createHash, randomUUID } = require('node:crypto');
+const { isDeepStrictEqual: equal } = require('node:util');
+
 // OzmaDBSchema/src/System.cs has different name and source fields for each object.
 const metadata = new Map([
 	['Entity', ['entities', 'name']],
@@ -65,6 +68,66 @@ function initialPageSize(attributes, fallback) {
 			return Number.isInteger(size) && size > 0 ? Math.min(size, 500) : fallback;
 		}
 	}
+}
+
+function pageMode(attributes) {
+	if (['board', 'timeline', 'menu', 'multi_select'].includes(attributes?.type)) return 'eager';
+	const size = attributes?.lazy_load?.pagination?.per_page;
+	return Number.isInteger(size) && size > 0 ? 'pages' : 'infinite';
+}
+
+function pageWidth(scope, size) {
+	return Math.ceil((scope === 0 ? 50 : 20) / size) * size;
+}
+
+function schemaOf({ info, result: { attributes, columnAttributes, argumentAttributes } }) {
+	return { info, attributes, columnAttributes, argumentAttributes };
+}
+
+function sliceView(view, start, count) {
+	return { ...view, result: { ...view.result, rows: view.result.rows.slice(start, start + count) } };
+}
+
+function signature(value) {
+	return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+// A row moving across the join can leave the last few rows unchanged. Track a bounded
+// set of recent unique identities as an extra signal to reread, never to drop rows.
+function identityOf(view) {
+	const col = view.result.columnAttributes?.findIndex(a => a?.entry_id === true) ?? -1;
+	return row => {
+		const main = Number.isSafeInteger(row.mainId) ? row.mainId : null;
+		if (col < 0) return main;
+		const entry = row.values?.[col]?.value;
+		if (Number.isSafeInteger(entry) || (typeof entry === 'string' && entry.length > 0 && entry.length <= 256)) {
+			return JSON.stringify([main, entry]);
+		}
+		return null;
+	};
+}
+
+function movedRow(previous, view) {
+	const identity = identityOf(view);
+	const edge = new Set(previous.tail.map(identity));
+	// The first row was verified with the previous tail. Include the new lookahead
+	// here because it will be the first row of the next batch.
+	for (let i = 1; i < view.result.rows.length; i++) {
+		const key = identity(view.result.rows[i]);
+		if (!edge.has(key) && previous.ids.get(key) === true) return true;
+	}
+	return false;
+}
+
+function recentIds(view, count, ids = new Map()) {
+	const identity = identityOf(view);
+	for (let i = Math.max(0, count - 1024); i < count; i++) {
+		const key = identity(view.result.rows[i]);
+		if (key === null) continue;
+		ids.set(key, !ids.has(key));
+		if (ids.size > 1024) ids.delete(ids.keys().next().value);
+	}
+	return ids;
 }
 
 function object(value) {
@@ -218,6 +281,7 @@ function rowMutation(op) {
 }
 
 class InconclusiveResponse extends Error {}
+class AccessDenied extends Error {}
 
 function diagnostics(result) {
 	const rows = [...result.errors, ...(result.warnings ?? [])]
@@ -233,6 +297,36 @@ async function connect({ host, user, database }, password = '') {
 	const controller = new AbortController();
 	let token = user ? null : password;
 	let expires = 0;
+
+	// Heavy windows may be evicted by sibling views. A receipt has no data or rights:
+	// it only permits a new, fully authorized prefix read for the same placement.
+	const windows = new Map();
+	const receipts = new Map();
+	const depths = new Map();
+	let generation = 0;
+	function remember(map, slot, value, max) {
+		map.delete(slot);
+		if (map.size >= max) {
+			// A wide root form can open many panels before its first scroll.
+			let evict = map.keys().next().value;
+			if (map === receipts) {
+				for (const [key, receipt] of map) {
+					if (receipt.scope !== 0) { evict = key; break; }
+				}
+			}
+			map.delete(evict);
+		}
+		map.set(slot, value);
+	}
+	function invalidate(written = false) {
+		windows.clear();
+		if (written) receipts.clear();
+		generation++;
+	}
+	async function writing(run) {
+		invalidate(true);
+		try { return await run(); } finally { invalidate(true); }
+	}
 
 	async function post(url, body, auth, method = 'POST') {
 		const headers = {};
@@ -251,21 +345,28 @@ async function connect({ host, user, database }, password = '') {
 			const hint = response.status === 403 ? ' Check permissions.' :
 				response.status === 401 ? ' Check credentials.' :
 				response.status === 404 ? ' Check server support for this API.' : '';
-			const Failure = response.status === 408 || response.status >= 500 ? InconclusiveResponse : Error;
+			const Failure = response.status === 401 || response.status === 403 ? AccessDenied :
+				response.status === 408 || response.status >= 500 ? InconclusiveResponse : Error;
 			throw new Failure(`${target} HTTP ${response.status}.${hint}`);
 		}
 		try { return await response.json(); } catch { throw new InconclusiveResponse('Expected an Ozma JSON response.'); }
 	}
 
-	async function request(path, data, method) {
+	async function authorize() {
 		if (user && Date.now() >= expires) {
 			const result = await post(tokenUrl, new URLSearchParams({
 				grant_type: 'client_credentials', client_id: user, client_secret: password,
 			}));
 			if (!result.access_token) throw new Error('OAuth did not return an access token.');
+			invalidate();
+			dictionary = undefined;
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
 		}
+	}
+
+	async function request(path, data, method) {
+		await authorize();
 		// A lost reply can follow a committed insert. OAuth failures above happen before the write.
 		return post(base + path, data, token, method).catch(error => {
 			if (path === '/transaction/' && error instanceof InconclusiveResponse) return { uncertain: true };
@@ -477,84 +578,210 @@ async function connect({ host, user, database }, password = '') {
 		return dictionary.pending;
 	}
 
-	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
-	async function userView({ item, text, args, operation, language }) {
-		switch (operation.type) {
-			case 'load': {
-				const { target, limit, offset, search = '' } = operation;
-				const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
-				if (!object(parameters) || typeof search !== 'string') throw Error('Invalid UserView parameters.');
-				const draft = target == null && text;
-				const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
-				let pageSize = limit;
-				let view;
-				if (target?.new === true) {
-					// Creation forms use constant metadata, even if the entries query needs an id.
-					const meta = await request('/views/' + path + '/info', undefined, 'GET');
-					view = { info: meta.info, result: {
-						attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: [],
-						...(meta.constArgumentAttributes && { argumentAttributes: meta.constArgumentAttributes }),
-					} };
-				} else {
-					const read = limit => {
-						const chunk = chunkFor({ offset, limit }, 5000);
-						if (search.trim()) chunk.search = search.trim();
-						return request('/views/' + path + '/entries', { ...(draft ? { query: text } : {}), args: parameters, chunk });
-					};
-					view = await read(limit);
-					if (operation.autoPage === true && offset === 0) {
-						pageSize = initialPageSize(view.result.attributes, limit);
-						// Only the final page needs permissions and translations. The extra row proves truncation.
-						if (pageSize > limit && view.result.rows.length > limit) view = await read(pageSize);
-					}
+	async function prepareView(view, language, parameters, entities, requirePermissions) {
+		const main = view.info.mainEntity?.entity;
+		if (main) entities.set(permissionKey(main), main);
+		const columnIndices = new Map((view.info.columns ?? []).map((column, index) => [column.name, index]));
+		for (const row of view.result.rows) {
+			if (row.domainId == null) continue;
+			for (const [name, binding] of Object.entries(view.info.domains?.[row.domainId] || {})) {
+				const target = row.entityIds?.[binding.idColumn];
+				if (!target) continue;
+				const entity = target.subEntity || binding.ref?.entity;
+				if (!entity) continue;
+				// Selectable joined IDs have no writable field, but need the actual entity's ancestors.
+				if (!binding.field) {
+					const col = columnIndices.get(name);
+					const selectable = row.values?.[col]?.attributes?.selectable ?? view.result.columnAttributes?.[col]?.selectable
+						?? row.attributes?.selectable ?? view.result.attributes?.selectable;
+					if (selectable !== true) continue;
 				}
-				const more = view.result.rows.length > pageSize;
-				if (more) view.result.rows.length = pageSize;
-				const entities = new Map();
-				const main = view.info.mainEntity?.entity;
-				if (main) entities.set(permissionKey(main), main);
-				const columnIndices = new Map((view.info.columns ?? []).map((column, index) => [column.name, index]));
-				for (const row of view.result.rows) {
-					if (row.domainId == null) continue;
-					for (const [name, binding] of Object.entries(view.info.domains?.[row.domainId] || {})) {
-						const target = row.entityIds?.[binding.idColumn];
-						if (!target) continue;
-						const entity = target.subEntity || binding.ref?.entity;
-						if (!entity) continue;
-						// Selectable joined IDs have no writable field, but need the actual entity's ancestors.
-						if (!binding.field) {
-							const col = columnIndices.get(name);
-							const selectable = row.values?.[col]?.attributes?.selectable ?? view.result.columnAttributes?.[col]?.selectable
-								?? row.attributes?.selectable ?? view.result.attributes?.selectable;
-							if (selectable !== true) continue;
-						}
-						entities.set(permissionKey(entity), entity);
-					}
-				}
-				// Domain metadata alone can advertise full access even for a restricted role.
-				view.permissions = {};
-				let restricted = false;
-				const queue = [...entities];
-				async function loadPermissions() {
-					while (queue.length) {
-						const [key, entity] = queue.pop();
-						try {
-							const { access, isFrozen, isAbstract, columnFields, parents } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
-							if (!object(access) || !object(columnFields) || typeof isFrozen !== 'boolean' || typeof isAbstract !== 'boolean') {
-								restricted = true;
-								continue;
-							}
-							view.permissions[key] = { access, isFrozen, isAbstract, columnFields };
-							if (Array.isArray(parents) && parents.length) view.permissions[key].parents = parents;
-						} catch { restricted = true; }
-					}
-				}
-				await Promise.all([
-					...Array.from({ length: Math.min(4, queue.length) }, loadPermissions),
-					localizeView(view, language, translations, parameters),
-				]);
-				return { view, more, restricted, pageSize };
+				entities.set(permissionKey(entity), entity);
 			}
+		}
+		// Domain metadata alone can advertise full access even for a restricted role.
+		view.permissions = {};
+		let restricted = false, transient;
+		const queue = [...entities];
+		async function loadPermissions() {
+			while (queue.length) {
+				const [key, entity] = queue.pop();
+				try {
+					const { access, isFrozen, isAbstract, columnFields, parents } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
+					if (!object(access) || !object(columnFields) || typeof isFrozen !== 'boolean' || typeof isAbstract !== 'boolean') {
+						restricted = true;
+						continue;
+					}
+					view.permissions[key] = { access, isFrozen, isAbstract, columnFields };
+					if (Array.isArray(parents) && parents.length) view.permissions[key].parents = parents;
+				} catch (error) {
+					if (error instanceof InconclusiveResponse) transient = error;
+					else restricted = true;
+				}
+			}
+		}
+		await Promise.all([
+			...Array.from({ length: Math.min(4, queue.length) }, loadPermissions),
+			localizeView(view, language, translations, parameters),
+		]);
+		if (requirePermissions && transient && !restricted) throw transient;
+		return restricted || !!transient;
+	}
+
+	// Crossing a window verifies the whole previously displayed side of the join.
+	// A newly consistent pair alone cannot prove that the old page still matches.
+	async function readWindow(read, previous, start, width) {
+		if (!previous) return read(start, width);
+		const { raw, start: from } = previous;
+		if (start === from) return raw;
+		const offset = Math.min(start, from);
+		const pair = await read(offset, width * 2);
+		if (!equal(schemaOf(raw), schemaOf(pair)) || !equal(raw.result.rows, pair.result.rows.slice(from - offset, from - offset + width + 1))) return null;
+		return sliceView(pair, start - offset, width + 1);
+	}
+
+	async function loadView({ session, item, text, args, operation, language }) {
+		const { target, limit, offset, search = '', scope, pageMode: mode, append, prefix } = operation;
+		const scoped = typeof session === 'string' && session && Number.isSafeInteger(scope) && scope >= 0;
+		const slot = scoped && JSON.stringify([session, scope]);
+		const previous = slot && windows.get(slot);
+		const receipt = slot && receipts.get(slot);
+		if (slot) {
+			windows.delete(slot);
+			receipts.delete(slot);
+		}
+		const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
+		if (!object(parameters) || typeof search !== 'string') throw Error('Invalid UserView parameters.');
+		const draft = target == null && text;
+		const path = draft ? 'anonymous' : 'by_name/' + refPath(target ?? item);
+		const native = scoped && target?.new !== true;
+		const filter = search.trim();
+		const usesCursor = mode => mode === 'pages' || (mode === 'infinite' && filter.length > 0);
+		const identity = (mode, size) => signature([item, text, target, parameters, language, search, mode, size]);
+		const reload = (error = 'The view or its permissions changed. Reload the view.') => ({ reload: true, error });
+		const read = (offset, size) => {
+			const chunk = { offset, limit: size + 1 };
+			if (filter) chunk.search = filter;
+			return request('/views/' + path + '/entries', { ...(draft ? { query: text } : {}), args: parameters, chunk });
+		};
+		const auto = operation.autoPage === true && offset === 0;
+		if (target?.new !== true) chunkFor(operation, 5000);
+		const infinite = native && !filter && mode === 'infinite' && !auto;
+		if (prefix != null && (!infinite || append || offset || !Number.isSafeInteger(prefix) || prefix < limit || prefix > (depths.get(session) ?? 5000))) {
+			throw Error('Invalid UserView prefix.');
+		}
+		const matches = infinite && receipt && receipt.key === operation.boundary && receipt.loaded === offset && receipt.identity === identity(mode, limit);
+		if (append && !matches) return reload();
+		let epoch = generation;
+		try {
+			await authorize();
+			epoch = generation;
+			const valid = native && !auto && previous && previous.epoch === epoch && previous.identity === identity(mode, limit);
+			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
+			const witnessed = append && valid && previous.key === receipt.key;
+			const entities = new Map(witnessed ? previous.entities : []);
+			let pageSize = limit;
+			let view, window, delta = false;
+			if (target?.new === true) {
+				// Creation forms use constant metadata, even if the entries query needs an id.
+				const meta = await request('/views/' + path + '/info', undefined, 'GET');
+				view = { info: meta.info, result: {
+					attributes: meta.constAttributes, columnAttributes: meta.constColumnAttributes, rows: [],
+					...(meta.constArgumentAttributes && { argumentAttributes: meta.constArgumentAttributes }),
+				} };
+			} else if (append) {
+				// Compare complete raw values positionally. Duplicate joined rows are legal.
+				if (witnessed) {
+					const overlap = previous.tail.length - 1;
+					view = await read(offset - overlap, limit + overlap);
+					if (receipt.schema !== signature(schemaOf(view))) return reload();
+					delta = equal(previous.tail, view.result.rows.slice(0, overlap + 1));
+					if (delta) {
+						view = sliceView(view, overlap, limit + 1);
+						if (movedRow(previous, view)) delta = false;
+					}
+				}
+				if (!delta) {
+					// A moved edge or explicit retry needs a single authoritative prefix.
+					view = await read(0, offset + limit);
+					if (receipt.schema !== signature(schemaOf(view))) return reload();
+				}
+			} else if (native && usesCursor(mode) && !auto && limit <= 500) {
+				const width = pageWidth(scope, limit);
+				const start = offset % limit ? offset : offset - offset % width;
+				const raw = await readWindow(read, adjacent ? previous : null, start, width);
+				if (!raw) return reload('The order or structure of the view changed. Reload before paging.');
+				window = { start, raw };
+				view = sliceView(raw, offset - start, limit + 1);
+			} else {
+				view = await read(offset, prefix ?? limit);
+				if (auto) {
+					pageSize = initialPageSize(view.result.attributes, limit);
+					const pages = native && mode === 'auto' && usesCursor(pageMode(view.result.attributes));
+					const width = pages ? pageWidth(scope, pageSize) : pageSize;
+					// Only the final page needs permissions and translations. The extra row proves truncation.
+					if (width > limit && view.result.rows.length > limit) view = await read(0, width);
+					if (pages) {
+						window = { start: 0, raw: view };
+						view = sliceView(view, 0, pageSize + 1);
+					}
+				}
+			}
+			const resolved = pageMode(view.result.attributes);
+			const count = append && !delta ? offset + limit : prefix ?? pageSize;
+			const more = view.result.rows.length > count;
+			if (native && !filter && resolved === 'infinite' && (mode === 'infinite' || mode === 'auto') && (append || !offset) && more) {
+				window = {
+					schema: signature(schemaOf(view)),
+					ids: recentIds(view, count, delta ? previous.ids : undefined),
+					tail: structuredClone(view.result.rows.slice(Math.max(0, count - 8), count + 1)),
+				};
+			} else if (window?.raw && usesCursor(resolved) && (offset || more) && offset % pageSize === 0) {
+				const bound = pageWidth(scope, pageSize) + 1;
+				if (window.raw.result.rows.length > bound) window.raw.result.rows.length = bound;
+				// Localizing attributes mutates info, column metadata and rows.
+				view = structuredClone(view);
+			} else {
+				window = null;
+			}
+			if (more) view.result.rows.length = count;
+			const restricted = await prepareView(view, language, parameters, entities, append || adjacent || prefix);
+			const changed = (witnessed || adjacent) && Object.entries(previous.permissions).some(([key, permission]) =>
+				(append || Object.hasOwn(view.permissions, key)) && !equal(view.permissions[key], permission));
+			const denied = restricted || Object.values(view.permissions).some(p => p.access.select === false);
+			if (denied || changed) invalidate();
+			if ((append || adjacent || prefix) && (changed || denied || epoch !== generation)) return reload();
+			const result = { view, more, restricted, pageSize };
+			if (append) Object.assign(result, { append: delta, offset: delta ? offset : 0 });
+			const loaded = (delta ? offset : 0) + view.result.rows.length;
+			if (native && resolved === 'infinite' && loaded > (depths.get(session) ?? 5000)) remember(depths, session, loaded, 64);
+			if (window && epoch === generation && !denied) {
+				const key = randomUUID();
+				const query = identity(resolved, pageSize);
+				remember(windows, slot, { ...window, key, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
+				if (!window.raw) remember(receipts, slot, { scope, key, identity: query, loaded, schema: window.schema }, 128);
+				result[window.raw ? 'cursor' : 'boundary'] = key;
+			}
+			return result;
+		} catch (error) {
+			if (scoped && error instanceof AccessDenied) {
+				invalidate();
+				if (user) expires = 0;
+				return reload(error.message);
+			}
+			if (append && epoch === generation && !receipts.has(slot)) {
+				// A failed read drops the witness. Only an explicit retry can reread the prefix.
+				remember(receipts, slot, receipt, 128);
+			}
+			throw error;
+		}
+	}
+
+	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
+	async function userView(message) {
+		const { operation } = message;
+		switch (operation.type) {
+			case 'load': return loadView(message);
 			case 'author': {
 				const { rows } = await entries({ query: 'select $$user as username', limit: 1 });
 				return { username: typeof rows[0]?.[0] === 'string' ? rows[0][0] : null };
@@ -565,17 +792,21 @@ async function connect({ host, user, database }, password = '') {
 				if (!Array.isArray(operations) || !operations.length || !operations.every(rowMutation)) {
 					throw Error('Invalid UserView transaction.');
 				}
-				const result = await request('/transaction/', { operations });
+				const result = await writing(() => request('/transaction/', { operations }));
 				return Array.isArray(result?.results) ? { results: result.results } : { uncertain: true };
 			}
 			case 'action': {
-				return { action: await request('/actions/' + refPath(operation) + '/run', operation.args) };
+				return { action: await writing(() => request('/actions/' + refPath(operation) + '/run', operation.args)) };
 			}
 			default: throw Error('Unknown UserView operation.');
 		}
 	}
 
-	return { catalog, source, preview, query, publish, userView, close: () => controller.abort() };
+	return {
+		catalog, source, preview, query, userView,
+		publish: (...args) => writing(() => publish(...args)),
+		close: () => { invalidate(true); depths.clear(); controller.abort(); },
+	};
 }
 
 module.exports = { connect };

@@ -1,6 +1,6 @@
 //! Build the page (including Markdown, image headers and barcode matrices) off the UI thread.
 //! A UserView owns a single reply channel. Keep the reply while a page is being prepared.
-use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench};
+use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove};
 use gpui::Context;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -17,6 +17,7 @@ pub(super) struct Labels {
 enum Page {
     Main(Box<Labels>),
     Restart(Box<PageRequest>),
+    Reload(Box<PageRequest>, String),
     Error(Box<PageRequest>, String),
     Selection(Result<Model, String>, bool),
 }
@@ -58,12 +59,24 @@ impl View {
                 }
                 return page.prepared();
             }
-            if let Phase::Loading(request) = &mut phase
-                && data["error"].is_null()
-                && !request.query.resolve(request.scope, &mut data)
-            {
-                let Phase::Loading(request) = phase else { unreachable!() };
-                return Page::Restart(request);
+            if let Phase::Loading(request) = &mut phase {
+                if data["reload"] == true {
+                    let Phase::Loading(request) = phase else { unreachable!() };
+                    return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
+                }
+                if data["error"].is_null() {
+                    match request.resolve(&mut data) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            let Phase::Loading(request) = phase else { unreachable!() };
+                            return Page::Restart(request);
+                        }
+                        Err(message) => {
+                            let Phase::Loading(request) = phase else { unreachable!() };
+                            return Page::Reload(request, message.into());
+                        }
+                    }
+                }
             }
             let args = match &phase {
                 Phase::Loading(pending) => &pending.args,
@@ -89,6 +102,7 @@ impl View {
                         })
                         .prepared()
                     }
+                    Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message),
                     Err(message) => Page::Error(request, message),
                 },
                 Phase::Selecting => Page::Selection(model, more),
@@ -118,7 +132,8 @@ impl View {
         let request = match &page {
             Page::Main(page) => Some(&page.request),
             Page::Restart(request) | Page::Error(request, _) => Some(request),
-            Page::Selection(..) => None,
+            // Revocation supersedes even a search queued while this request was in flight.
+            Page::Reload(..) | Page::Selection(..) => None,
         };
         if request.is_some_and(|pending| self.obsolete_page(pending)) {
             return;
@@ -142,8 +157,12 @@ impl View {
                 self.send(op);
                 return;
             }
+            Page::Reload(request, message) => {
+                self.require_reload(request.scope, message, cx);
+                return;
+            }
             Page::Error(request, error) => {
-                self.finish_page(request.scope, true);
+                self.finish_page(request.scope, Some(request.movement));
                 if request.scope == 0 {
                     self.status.push_str(&format!(" Load failed: {error}"));
                 } else {
@@ -163,37 +182,46 @@ impl View {
             self.send(request);
             return;
         }
-        self.finish_page(page.request.scope, false);
+        self.finish_page(page.request.scope, None);
+        if matches!(page.request.movement, PageMove::Append | PageMove::Prefix) {
+            self.accept_more(*page.request, page.model, cx);
+            return;
+        }
         if page.model.scope != 0 {
             self.accept_related(*page.request, Ok(page.model), page.events, cx);
             return;
         }
         self.revision += 1;
         let Labels { request, mut model, restricted, events, .. } = *page;
-        let same_page = self.model.is_some() && self.route.query.same_page(&request.query);
+        let compatible = self.route.query.same_page(&request.query);
+        let same_page = self.model.is_some() && compatible;
+        let returning = self.return_to.take().filter(|_| compatible);
         if same_page && !self.uncertain {
             self.remember_related();
-        } else if self.model.is_some() {
+        } else if self.model.is_some() || !compatible {
             self.nested = Default::default();
         }
         self.frames.clear();
         self.nested.clear_pages();
+        self.nested.remap_saved(0, &model);
         if self.model.is_none() || !self.route.query.same_source(&request.query) {
             self.layout = Layout::from_attrs(&model.attrs);
         }
         self.detail = None;
         self.calendar = None;
         self.uncertain = false;
+        self.hidden_until_reload = false;
         self.picker = None;
-        self.grid.replace(self.model.as_ref(), &model, &request.query, same_page, events);
+        if let Some((layout, Some(saved))) = returning {
+            self.layout = layout;
+            self.detail = self.grid.restore(&model, &request.query, events, *saved);
+        } else {
+            self.grid.replace(self.model.as_ref(), &model, &request.query, same_page, events);
+        }
         self.route.query = request.query;
         if self.search.scope != 0 || self.input.input.value.trim() != self.grid.filter {
             self.search.scope = 0;
             self.reset_input();
-        }
-        if let Some((layout, id)) = self.return_to.take() {
-            self.layout = layout;
-            self.detail = id.and_then(|id| (0..model.rows.len()).position(|r| model.main_id(r) == Some(id)));
         }
         if self.route.create {
             match model.insert(&self.route.defaults, vec![]) {
@@ -205,6 +233,7 @@ impl View {
             }
         }
         self.model = Some(model);
+        self.watch_scroll(0, cx);
         if restricted {
             self.status.push_str(" Some fields are read-only because permissions could not be loaded.");
         }

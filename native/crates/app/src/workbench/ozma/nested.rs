@@ -1,10 +1,10 @@
 //! FormControl.vue::user_view. Each placement owns a real page, grid and query defaults.
 //! The parent owns input, connection and transaction. Zero is always the root scope.
 mod render;
-use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation};
+use super::{Grid, Layout, Model, PageQuery, PageRequest, View, Workbench, navigation, pages::PageMove};
 use gpui::Context;
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 // The open form loads all its visible panels. Limit only their recursive fan-out.
 const RECURSIVE_LOADS: usize = 6;
@@ -16,15 +16,16 @@ pub(super) struct Nested {
     placements: BTreeMap<(usize, usize, usize), usize>,
     entries: BTreeMap<usize, Child>,
     saved: BTreeMap<(usize, usize, usize), SavedPage>,
+    parent_rows: BTreeMap<usize, super::model::records::SavedRows>,
     queue: VecDeque<usize>,
     serial: usize,
     recursive_loads: usize,
 }
 
-// Carry only query state across a parent reload, never a child's data or failed request.
+// Carry query and presentation state across a clean read, never a child's data or failed request.
 struct SavedPage {
     scope: usize,
-    parent_id: Option<i64>,
+    restore: Option<Box<super::table::SavedGrid>>,
     target: Value,
     defaults: Value,
     query: PageQuery,
@@ -39,7 +40,8 @@ struct Child {
     read_only: bool,
     soft_disabled: bool,
     query: PageQuery,
-    retry: Option<PageQuery>,
+    retry: Option<(PageQuery, PageMove)>,
+    restore: Option<Box<super::table::SavedGrid>>,
     grid: Grid,
     detail: Option<usize>,
     model: Option<Model>,
@@ -56,7 +58,19 @@ impl Nested {
     pub fn clear_pages(&mut self) {
         let saved = std::mem::take(&mut self.saved);
         let serial = saved.values().map(|s| s.scope).max().unwrap_or_default();
-        *self = Self { saved, serial, ..Default::default() };
+        let parent_rows = std::mem::take(&mut self.parent_rows);
+        *self = Self { saved, parent_rows, serial, ..Default::default() };
+    }
+
+    pub fn remap_saved(&mut self, scope: usize, model: &Model) {
+        let Some(rows) = self.parent_rows.remove(&scope) else { return };
+        let remap = model.map_rows(&rows);
+        let keys = self.saved.range((scope, 0, 0)..=(scope, usize::MAX, usize::MAX)).map(|(&key, _)| key).collect::<Vec<_>>();
+        let moved = keys.into_iter().filter_map(|key| {
+            let saved = self.saved.remove(&key)?;
+            Some(((scope, *remap.get(&key.1)?, key.2), saved))
+        }).collect::<Vec<_>>();
+        self.saved.extend(moved);
     }
 
     fn can_auto_load(&self, parent: usize) -> bool {
@@ -206,6 +220,10 @@ impl View {
         self.nested.entries.get(&scope).map_or(&self.route.query, |c| &c.query)
     }
 
+    pub(super) fn query_at_mut(&mut self, scope: usize) -> &mut PageQuery {
+        if scope == 0 { &mut self.route.query } else { &mut self.nested.entries.get_mut(&scope).unwrap().query }
+    }
+
     pub(super) fn page_dirty(&self, scope: usize) -> bool {
         if scope == 0 { self.dirty() } else { self.nested.dirty_below(scope) }
     }
@@ -215,21 +233,25 @@ impl View {
     }
 
     pub(super) fn remember_related(&mut self) {
-        self.nested.saved = self.nested.entries.iter().filter_map(|(&scope, child)| {
-            let model = self.model_at(child.parent)?;
+        let mut parents = BTreeMap::<usize, BTreeSet<usize>>::new();
+        self.nested.saved = self.nested.entries.iter().map(|(&scope, child)| {
+            parents.entry(child.parent).or_default().insert(child.row);
             let mut query = child.query.clone();
-            if child.model.is_some() {
+            let restore = child.model.as_ref().and_then(|model| {
+                let unchanged = query.search == child.grid.filter.trim();
                 query.filter(&child.grid.filter);
-            }
+                unchanged.then(|| child.grid.remember(model, child.detail))
+            });
             let slot = (child.parent, child.row, child.col);
-            Some((slot, SavedPage {
+            (slot, SavedPage {
                 scope,
-                parent_id: model.main_id(child.row),
+                restore,
                 target: child.target.clone(),
                 defaults: child.defaults.clone(),
                 query,
-            }))
+            })
         }).collect();
+        self.nested.parent_rows = parents.into_iter().filter_map(|(scope, rows)| Some((scope, self.model_at(scope)?.save_rows(&rows)))).collect();
     }
 
     pub(super) fn detail_at(&self, scope: usize) -> Option<usize> {
@@ -423,7 +445,6 @@ impl View {
         let soft_disabled = disabled || !self.allows_actions_at(parent);
         let read_only = soft_disabled || !self.can_edit_at(parent) || model.attrs["read_only"] == true || model.attr(row, col, "read_only") == true;
         let slot = (parent, row, col);
-        let parent_id = model.main_id(row);
         if let Some(&s) = self.nested.placements.get(&slot) {
             let entry = &self.nested.entries[&s];
             if self.nested.dirty_below(s) {
@@ -442,12 +463,12 @@ impl View {
         if !manual && parent != 0 {
             self.nested.recursive_loads += 1;
         }
-        let saved = self.nested.saved.remove(&slot).filter(|s| s.parent_id == parent_id && s.target == target && s.defaults == defaults);
-        let (scope, query) = if let Some(saved) = saved {
-            (saved.scope, saved.query)
+        let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
+        let (scope, query, restore) = if let Some(saved) = saved {
+            (saved.scope, saved.query, saved.restore)
         } else {
             self.nested.serial += 1;
-            (self.nested.serial, PageQuery::initial(PAGE))
+            (self.nested.serial, PageQuery::initial(PAGE), None)
         };
         self.nested.placements.insert(slot, scope);
         self.nested.entries.insert(
@@ -462,6 +483,7 @@ impl View {
                 soft_disabled,
                 query,
                 retry: None,
+                restore,
                 grid: Grid::default(),
                 detail: None,
                 model: None,
@@ -511,18 +533,145 @@ impl View {
                 continue;
             }
             let Some(entry) = self.nested.entries.get(&scope) else { continue };
-            let mut query = entry.retry.as_ref().unwrap_or(&entry.query).clone();
+            let (mut query, movement) = entry.retry.clone().unwrap_or_else(|| (entry.query.clone(), PageMove::Reload));
             if entry.model.is_some() {
                 query.filter(&entry.grid.filter);
+                let movement = if query.can_append() { movement } else { PageMove::Reload };
+                self.request_page(scope, query, movement);
+            } else {
+                let request = self.start_page(scope, query);
+                self.send(request);
             }
-            let request = self.start_page(scope, query);
-            self.send(request);
             break;
         }
     }
 
+    fn remove_branch(&mut self, scope: usize) {
+        for &child in self.nested.entries.keys() {
+            if self.nested.contains(scope, child) {
+                self.frames.remove_scope(child);
+            }
+        }
+        self.nested.prune(scope);
+    }
+
+    pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.finish_page(scope, Some(PageMove::Reload));
+        if self.page_dirty(scope) || self.uncertain {
+            // A denied reconciliation must neither expose the old rows nor make the
+            // outstanding changes eligible for another transaction.
+            self.frames.clear();
+            self.hidden_until_reload = true;
+            self.uncertain = true;
+            self.status = message;
+            return;
+        }
+        if scope == 0 {
+            self.frames.clear();
+            self.nested = Nested::default();
+            self.grid = Grid::default();
+            self.route.query = PageQuery::first(0);
+            self.return_to = None;
+            self.model = None;
+            self.detail = None;
+            self.status = message;
+        } else {
+            self.remove_branch(scope);
+            let Some(entry) = self.nested.entries.get_mut(&scope) else { return };
+            entry.grid = Grid::default();
+            entry.query = PageQuery::first(scope);
+            entry.restore = None;
+            entry.model = None;
+            entry.retry = None;
+            entry.detail = None;
+            entry.error = Some(message);
+        }
+        if self.model_at(self.search.scope).is_none() {
+            self.search = Default::default();
+            self.reset_input();
+        }
+        self.finish_related(scope, cx);
+    }
+
+    // On a moved boundary, retain a subform only when both its row and its link still
+    // identify the same placement. Clear the old keys first, since rows can swap places.
+    fn rebase_children(&mut self, model: &Model, remap: &BTreeMap<usize, usize>) {
+        let scope = model.scope;
+        let moves = self.nested.entries.iter().filter(|(_, child)| child.parent == scope).map(|(&id, child)| {
+            let row = remap.get(&child.row).copied().filter(|&r| {
+                let col = child.col;
+                let disabled = model.attr(r, col, "soft_disabled") == true || !self.allows_actions_at(scope);
+                let read_only = disabled || !self.can_edit_at(scope) || model.attrs["read_only"] == true || model.attr(r, col, "read_only") == true;
+                child.read_only == read_only && child.soft_disabled == disabled && model.attr(r, col, "visible") != false
+                    && self.nested_target(model, r, col).is_some_and(|target| child.matches(&target, model.value(r, col)))
+            });
+            (id, row)
+        }).collect::<Vec<_>>();
+        self.nested.placements.retain(|(parent, _, _), _| *parent != scope);
+        self.nested.saved.retain(|(parent, _, _), _| *parent != scope);
+        for (id, row) in moves {
+            if let Some(row) = row {
+                let child = self.nested.entries.get_mut(&id).unwrap();
+                child.row = row;
+                self.nested.placements.insert((scope, row, child.col), id);
+            } else {
+                self.remove_branch(id);
+                self.nested.entries.remove(&id);
+            }
+        }
+    }
+
+    pub(super) fn accept_more(&mut self, request: PageRequest, mut page: Model, cx: &mut Context<Workbench>) {
+        let PageRequest { scope, query, movement, .. } = request;
+        let Some(old) = self.model_at(scope) else { return };
+        if self.page_dirty(scope) || !old.accepts_more(&page) || old.rows.len() != self.query_at(scope).loaded {
+            self.require_reload(scope, "The view changed. Reload the view.".into(), cx);
+            return;
+        }
+        for other in self.models().filter(|m| m.dirty() && m.scope != scope) {
+            page.inherit(other);
+        }
+        let remap = if movement == PageMove::Prefix {
+            let mut wanted = self.grid_at(scope).anchor_rows();
+            wanted.extend(self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row));
+            let remap = page.restored_rows(old, &wanted);
+            self.frames.remove_scope(scope);
+            self.rebase_children(&page, &remap);
+            Some(remap)
+        } else {
+            None
+        };
+        let (current, grid, committed) = if scope == 0 {
+            (&mut self.model, &mut self.grid, &mut self.route.query)
+        } else {
+            let entry = self.nested.entries.get_mut(&scope).unwrap();
+            entry.retry = None;
+            entry.error = None;
+            (&mut entry.model, &mut entry.grid, &mut entry.query)
+        };
+        if let Some(remap) = remap {
+            grid.rebase(&page, &query, &remap);
+            *current = Some(page);
+        } else {
+            let model = current.as_mut().unwrap();
+            let start = model.rows.len();
+            model.append(page);
+            grid.append(model, start);
+        }
+        *committed = query;
+        if self.model_at(self.search.scope).is_none() {
+            self.search = Default::default();
+            self.reset_input();
+        }
+        self.watch_scroll(scope, cx);
+        if movement == PageMove::Prefix {
+            self.queue_visible(scope, 0);
+        }
+        self.finish_related(scope, cx);
+    }
+
     pub(super) fn accept_related(&mut self, request: PageRequest, page: Result<Model, String>, events: Option<super::special::Events>, cx: &mut Context<Workbench>) {
-        let PageRequest { scope, query, .. } = request;
+        let PageRequest { scope, query, movement, .. } = request;
         let result = page.and_then(|mut model| {
             model.scope = scope;
             let entry = &self.nested.entries[&scope];
@@ -538,35 +687,49 @@ impl View {
             }
             Ok(model)
         });
-        if result.is_ok() {
+        if let Ok(model) = &result {
             if self.model_at(scope).is_some() {
                 self.frames.remove_scope(scope);
             }
             self.nested.prune(scope);
+            self.nested.remap_saved(scope, model);
         }
         let entry = self.nested.entries.get_mut(&scope).unwrap();
         match result {
             Err(e) => {
                 entry.error = Some(e);
-                entry.retry = Some(query);
+                entry.retry = Some(if movement == PageMove::Append {
+                    (entry.query.clone(), PageMove::Append)
+                } else {
+                    (query, PageMove::Reload)
+                });
             }
             Ok(model) => {
                 let same_page = entry.query.same_page(&query);
-                entry.grid.replace(entry.model.as_ref(), &model, &query, same_page, events);
+                entry.detail = if let Some(saved) = entry.restore.take().filter(|_| same_page) {
+                    entry.grid.restore(&model, &query, events, *saved)
+                } else {
+                    entry.grid.replace(entry.model.as_ref(), &model, &query, same_page, events);
+                    None
+                };
                 entry.model = Some(model);
                 entry.query = query;
                 entry.retry = None;
                 entry.error = None;
-                entry.detail = None;
                 if self.search.scope != 0 && (self.model_at(self.search.scope).is_none() || self.layout_at(self.search.scope) != Layout::Table) {
                     self.search.scope = 0;
                     self.reset_input();
                 } else if self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
                     self.reset_input();
                 }
-                self.queue_visible(scope, 0);
+                self.watch_scroll(scope, cx);
+                self.queue_visible(scope, self.detail_at(scope).unwrap_or(0));
             }
         }
+        self.finish_related(scope, cx);
+    }
+
+    fn finish_related(&mut self, scope: usize, cx: &mut Context<Workbench>) {
         self.revision += 1;
         self.remeasure_ancestors(scope);
         self.next_related();

@@ -5,7 +5,7 @@ use super::{Grid, Model, View, Workbench};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::workbench::ozma) struct Columns {
     pub open: bool,
     pub layouts: bool,

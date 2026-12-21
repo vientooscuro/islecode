@@ -98,7 +98,7 @@ pub(super) struct View {
     layout: Layout,
     route: Route,
     history: Vec<navigation::Location>,
-    return_to: Option<(Layout, Option<i64>)>,
+    return_to: Option<(Layout, Option<Box<table::SavedGrid>>)>,
     nested: nested::Nested,
     frames: frame::Frames,
     pictures: std::rc::Rc<pictures::Pictures>,
@@ -112,6 +112,7 @@ pub(super) struct View {
     anchor: gpui::Point<gpui::Pixels>,
     selection: Option<edit::Selection>,
     uncertain: bool,
+    hidden_until_reload: bool,
     detail: Option<usize>,
     schema: String,
     session: String,
@@ -157,6 +158,7 @@ impl View {
             anchor: Default::default(),
             selection: None,
             uncertain: false,
+            hidden_until_reload: false,
             detail: None,
             session,
             title,
@@ -312,8 +314,7 @@ impl View {
                                 self.restore_location();
                             }
                         } else {
-                            self.route.query.filter(&self.grid.filter);
-                            self.remember_related();
+                            self.remember_reload();
                         }
                         self.frames.clear();
                         self.nested.clear_pages();
@@ -354,8 +355,7 @@ impl View {
                 }
                 self.status.push_str(&message);
                 if self.model.is_some() {
-                    self.route.query.filter(&self.grid.filter);
-                    self.remember_related();
+                    self.remember_reload();
                 }
                 self.frames.clear();
                 self.nested.clear_pages();

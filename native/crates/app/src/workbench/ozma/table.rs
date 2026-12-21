@@ -1,10 +1,10 @@
 //! Table.vue and styles/editorial_table_list.scss. Project the loaded page only on change.
 //! Variable-height rows are virtualized. The header and footer share the horizontal scroll.
 mod columns;
-use super::{Model, PageQuery, View, Workbench, model::label};
+use super::{Model, PageQuery, View, Workbench, model::label, pages::PageMove};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, ListAlignment, ListState, Role, ScrollHandle, Window, div, list, prelude::*, px};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SELECT: f32 = 44.;
 
@@ -23,12 +23,63 @@ pub(super) struct Grid {
     pub filter: String,
     pub local_filter: bool,
     pub pending_search: bool,
+    pub failed: Option<PageMove>,
     pub sizes_open: bool,
     action_count: usize,
     pub columns: columns::Columns,
     cols: Vec<usize>,
     order: Option<(usize, bool)>,
-    totals: Vec<Option<String>>,
+    totals: Vec<Option<Total>>,
+}
+
+struct Position {
+    list: gpui::ListOffset,
+    top: Option<usize>,
+    forms: gpui::ListOffset,
+    selected: BTreeSet<usize>,
+    collapsed: BTreeSet<(usize, usize, usize)>,
+}
+
+pub(super) struct SavedGrid {
+    rows: super::model::records::SavedRows,
+    position: Position,
+    detail: Option<super::model::records::SavedDetail>,
+    columns: columns::Columns,
+    order: Option<(usize, bool)>,
+    horizontal: gpui::Point<gpui::Pixels>,
+}
+
+enum Total {
+    Sum(f64),
+    Count(usize),
+}
+
+impl Total {
+    fn label(&self) -> String {
+        match self {
+            Self::Sum(v) => format!("Σ {}", (v * 1000000.).round() / 1000000.),
+            Self::Count(n) => n.to_string(),
+        }
+    }
+
+    fn add(totals: &mut [Option<Self>], model: &Model, rows: impl Iterator<Item = usize> + Clone) {
+        for (col, slot) in totals.iter_mut().enumerate() {
+            let Some(total) = slot else { continue };
+            let values = rows.clone().filter(|&r| !model.deleted(r)).map(|r| model.value(r, col));
+            match total {
+                Self::Sum(sum) => *sum += values.filter_map(|v| v.as_f64()).sum::<f64>(),
+                Self::Count(count) => *count += values.filter(|v| !v.is_null()).count(),
+            }
+        }
+    }
+}
+
+fn compare(model: &Model, (col, desc): (usize, bool), a: usize, b: usize) -> std::cmp::Ordering {
+    let cmp = match (model.value(a, col).as_f64(), model.value(b, col).as_f64()) {
+        (Some(x), Some(y)) if model.rows[a][col].kind["type"] != "reference" => x.total_cmp(&y),
+        _ => model.rows[a][col].display.cmp(&model.rows[b][col].display),
+    };
+    if desc { cmp.reverse() } else { cmp }
 }
 
 impl Default for Grid {
@@ -50,6 +101,7 @@ impl Default for Grid {
             filter: String::new(),
             local_filter: false,
             pending_search: false,
+            failed: None,
             sizes_open: false,
             action_count: 0,
             columns: Default::default(),
@@ -70,14 +122,11 @@ impl Grid {
         if compatible {
             next.order = self.order;
             next.scroll = self.scroll.clone();
-            if same_page && let Some(old) = old {
-                next.selected = model.restored_selection(old, &self.selected);
-            }
         }
         next.project(model);
-        if compatible && same_page {
-            next.list.scroll_to(self.list.logical_scroll_top());
-            next.forms.scroll_to(self.forms.logical_scroll_top());
+        if compatible && same_page && let Some(old) = old {
+            let remap = model.restored_rows(old, &self.anchor_rows());
+            next.apply_position(model, self.position(), &remap);
         }
         if let Some(events) = events && !model.dirty() {
             next.timeline.install(events);
@@ -114,14 +163,8 @@ impl Grid {
                         .any(|&col| model.attr(row, col, "visible") != false && model.rows[row][col].display.to_lowercase().contains(&filter))
             })
             .collect();
-        if let Some((col, desc)) = self.order {
-            self.rows.sort_by(|&a, &b| {
-                let cmp = match (model.value(a, col).as_f64(), model.value(b, col).as_f64()) {
-                    (Some(x), Some(y)) if model.rows[a][col].kind["type"] != "reference" => x.total_cmp(&y),
-                    _ => model.rows[a][col].display.cmp(&model.rows[b][col].display),
-                };
-                if desc { cmp.reverse() } else { cmp }
-            });
+        if let Some(order) = self.order {
+            self.rows.sort_by(|&a, &b| compare(model, order, a, b));
         }
         if filter.is_empty() {
             self.selected.retain(|&r| r < model.rows.len() && !model.deleted(r));
@@ -129,20 +172,16 @@ impl Grid {
             self.selected = self.rows.iter().copied().filter(|r| self.selected.contains(r) && !model.deleted(*r)).collect();
         }
         self.update_selection(model);
-        self.totals = (0..model.columns.len())
-            .map(|col| {
-                let attrs = &model.column_attrs[col];
-                let rows = self.rows.iter().copied().filter(|&r| !model.deleted(r));
-                if attrs["footer_sum"] == true {
-                    let total = rows.filter_map(|r| model.value(r, col).as_f64()).sum::<f64>();
-                    Some(format!("Σ {}", (total * 1000000.).round() / 1000000.))
-                } else if attrs["footer_count"] == true {
-                    Some(rows.filter(|&r| !model.value(r, col).is_null()).count().to_string())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        self.totals = model.column_attrs.iter().map(|attrs| {
+            if attrs["footer_sum"] == true {
+                Some(Total::Sum(0.))
+            } else if attrs["footer_count"] == true {
+                Some(Total::Count(0))
+            } else {
+                None
+            }
+        }).collect();
+        Total::add(&mut self.totals, model, self.rows.iter().copied());
         for (state, count) in [(&self.list, self.rows.len()), (&self.forms, model.rows.len())] {
             if state.item_count() != count {
                 state.reset(count);
@@ -150,6 +189,108 @@ impl Grid {
                 state.remeasure();
             }
         }
+    }
+
+    // Splice retains measured heights and moves the viewport anchor with the same row,
+    // including when a sorted insertion lands before it.
+    pub fn append(&mut self, model: &Model, start: usize) {
+        let end = model.rows.len();
+        self.failed = None;
+        self.timeline.invalidate();
+        self.fields.resize_with(end, std::cell::OnceCell::new);
+        self.action_count = self.action_count.max(model.row_actions[start..].iter().map(Vec::len).max().unwrap_or_default());
+        Total::add(&mut self.totals, model, start..end);
+        self.forms.splice(start..start, end - start);
+        if let Some(order) = self.order {
+            self.rows.reserve(end - start);
+            for row in start..end {
+                let at = self.rows.partition_point(|&other| !compare(model, order, other, row).is_gt());
+                self.rows.insert(at, row);
+                self.list.splice(at..at, 1);
+            }
+        } else {
+            self.rows.extend(start..end);
+            self.list.splice(start..start, end - start);
+        }
+    }
+
+    pub fn anchor_rows(&self) -> BTreeSet<usize> {
+        let mut rows = self.selected.clone();
+        rows.extend(self.collapsed.iter().map(|&(row, _, _)| row));
+        let forms = self.forms.logical_scroll_top();
+        if forms.item_ix > 0 || forms.offset_in_item > px(0.) {
+            rows.insert(forms.item_ix);
+        }
+        let list = self.list.logical_scroll_top();
+        if (list.item_ix > 0 || list.offset_in_item > px(0.)) && let Some(row) = self.rows.get(list.item_ix) {
+            rows.insert(*row);
+        }
+        rows
+    }
+
+    fn position(&self) -> Position {
+        let list = self.list.logical_scroll_top();
+        Position {
+            top: self.rows.get(list.item_ix).copied(),
+            list,
+            forms: self.forms.logical_scroll_top(),
+            selected: self.selected.clone(),
+            collapsed: self.collapsed.clone(),
+        }
+    }
+
+    fn apply_position(&mut self, model: &Model, position: Position, remap: &BTreeMap<usize, usize>) {
+        let Position { mut list, top, mut forms, selected, collapsed } = position;
+        self.selected = selected.iter().filter_map(|r| remap.get(r).copied().filter(|&row| !model.deleted(row))).collect();
+        self.update_selection(model);
+        self.collapsed = collapsed.into_iter().filter_map(|(r, b, i)| Some((*remap.get(&r)?, b, i))).collect();
+        if let Some(row) = top.and_then(|r| remap.get(&r)).and_then(|top| self.rows.iter().position(|r| r == top)) {
+            list.item_ix = row;
+        }
+        if let Some(row) = remap.get(&forms.item_ix) {
+            forms.item_ix = *row;
+        }
+        self.list.scroll_to(list);
+        self.forms.scroll_to(forms);
+    }
+
+    pub fn rebase(&mut self, model: &Model, query: &PageQuery, remap: &BTreeMap<usize, usize>) {
+        let position = self.position();
+        self.replace(None, model, query, false, None);
+        self.apply_position(model, position, remap);
+    }
+
+    // Back and Save replace the model before the response arrives. Keep only the
+    // column preferences, anchors and unique identities needed for a fresh read.
+    pub fn remember(&self, model: &Model, detail: Option<usize>) -> Box<SavedGrid> {
+        let mut wanted = self.anchor_rows();
+        wanted.extend(detail);
+        Box::new(SavedGrid {
+            rows: model.save_rows(&wanted),
+            position: self.position(),
+            detail: detail.map(|row| model.save_detail(row)),
+            columns: self.columns.clone(),
+            order: self.order,
+            horizontal: self.scroll.offset(),
+        })
+    }
+
+    pub fn restore(&mut self, model: &Model, query: &PageQuery, events: Option<super::special::Events>, saved: SavedGrid) -> Option<usize> {
+        self.columns = saved.columns;
+        let compatible = self.columns.reconcile(model);
+        self.scroll = ScrollHandle::new();
+        self.order = None;
+        if compatible {
+            self.order = saved.order;
+            self.scroll.set_offset(saved.horizontal);
+        }
+        self.replace(None, model, query, false, events);
+        if !compatible {
+            return None;
+        }
+        let remap = model.map_rows(&saved.rows);
+        self.apply_position(model, saved.position, &remap);
+        model.map_detail(saved.detail?, &remap)
     }
 
     fn sort(&mut self, model: &Model, col: usize) {
@@ -262,7 +403,7 @@ impl Workbench {
             .when(right(model, col), |el| el.justify_end().text_right())
             .when(model.column_attrs[col]["text_align"] == "center", |el| el.justify_center().text_center());
         if footer {
-            return base.child(view.grid_at(model.scope).totals[col].clone().unwrap_or_default()).into_any_element();
+            return base.child(view.grid_at(model.scope).totals[col].as_ref().map(Total::label).unwrap_or_default()).into_any_element();
         }
         if let Some(row) = row {
             if model.attr(row, col, "visible") == false {

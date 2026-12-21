@@ -155,7 +155,7 @@ impl Workbench {
                     if child.query.paginated() {
                         header = header.child(self.ozma_size_button(view, m, cx));
                     }
-                    if view.layout_at(scope) == Layout::Table || child.query.paginated() {
+                    if view.layout_at(scope) == Layout::Table || child.query.paginated() || child.query.can_append() {
                         header = header.child(self.ozma_icon_button(m.ui_id("ozma-reload"), "refresh", "Refresh", cx, move |wb, _, cx| {
                             wb.ozma_page(scope, offset, None, cx)
                         }));
@@ -165,7 +165,13 @@ impl Workbench {
                             wb.ozma_page(scope, offset.saturating_sub(size), None, cx)
                         }));
                     }
-                    if child.query.more {
+                    if child.query.can_append() {
+                        if child.error.is_none() && !child.grid.pending_search && child.grid.filter.trim() == child.query.search {
+                            header = header.child(self.ozma_button(m.ui_id("ozma-load-more"), "Load More", false, cx, move |wb, _, cx| {
+                                wb.ozma_load_more(scope, cx)
+                            }));
+                        }
+                    } else if child.query.more {
                         header = header.child(self.ozma_icon_button(m.ui_id("ozma-next"), "chevron-right", "Next Page", cx, move |wb, _, cx| {
                             wb.ozma_page(scope, offset + size, None, cx)
                         }));

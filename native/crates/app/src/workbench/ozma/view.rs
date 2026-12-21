@@ -626,6 +626,13 @@ impl Workbench {
         let Some(view) = &self.ozma else {
             return div().p(px(16.)).child("Reopen this UserView from Databases.").into_any_element();
         };
+        if view.hidden_until_reload {
+            let mut body = div().flex().flex_col().p(px(16.)).gap(px(8.)).child(view.status.clone());
+            if view.can_reconcile() && let Some(model) = &view.model {
+                body = body.child(self.ozma_toolbar(view, model, cx));
+            }
+            return body.into_any_element();
+        }
         if !self.editor_groups.drawing_inactive {
             self.place_ozma_frames(view, window, cx);
         }
@@ -899,7 +906,12 @@ impl Workbench {
                 if offset > 0 {
                     footer = footer.child(self.ozma_button("ozma-prev", "Previous", false, cx, move |wb, _, cx| wb.ozma_page(0, offset.saturating_sub(size), None, cx)));
                 }
-                if query.more {
+                if query.can_append() {
+                    if !view.grid.pending_search && view.grid.filter.trim() == query.search {
+                        let label = if view.grid.failed.is_some() { "Retry" } else { "Load More" };
+                        footer = footer.child(self.ozma_button("ozma-load-more", label, false, cx, |wb, _, cx| wb.ozma_load_more(0, cx)));
+                    }
+                } else if query.more {
                     footer = footer.child(self.ozma_button("ozma-next", "Next", false, cx, move |wb, _, cx| wb.ozma_page(0, offset + size, None, cx)));
                 }
             }

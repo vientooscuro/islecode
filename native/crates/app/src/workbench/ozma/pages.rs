@@ -22,6 +22,7 @@ pub(super) struct PageQuery {
     pub offset: usize,
     pub loaded: usize,
     pub more: bool,
+    continuation: Option<String>,
 }
 
 impl Default for PageQuery {
@@ -44,6 +45,7 @@ impl PageQuery {
             offset: 0,
             loaded: 0,
             more: false,
+            continuation: None,
         }
     }
 
@@ -59,11 +61,25 @@ impl PageQuery {
         self.mode == Mode::Pages
     }
 
+    fn uses_cursor(&self) -> bool {
+        self.paginated() || (self.mode == Mode::Infinite && !self.search.is_empty())
+    }
+
+    pub fn can_append(&self) -> bool {
+        self.mode == Mode::Infinite && self.more && self.loaded > 0 && self.offset == 0 && self.search.is_empty() && self.continuation.is_some()
+    }
+
+    fn prefix(&self) -> Option<usize> {
+        (self.mode == Mode::Infinite && self.offset == 0 && self.search.is_empty() && self.loaded > self.page_size).then_some(self.loaded)
+    }
+
     pub fn filter(&mut self, draft: &str) {
         let search = draft.trim();
         if self.search != search {
             self.search = search.to_owned();
             self.offset = 0;
+            self.loaded = 0;
+            self.continuation = None;
         }
     }
 
@@ -91,9 +107,17 @@ impl PageQuery {
         if changed && data["view"]["result"]["rows"].is_array() && (self.offset != 0 || !self.search.is_empty() || (more && self.page_size < size)) {
             return false;
         }
+        let prefix = self.prefix().filter(|_| !changed);
         self.source_layout = layout;
         self.mode = mode;
         self.more = more;
+        self.continuation = if self.uses_cursor() {
+            data["cursor"].as_str()
+        } else if mode == Mode::Infinite {
+            data["boundary"].as_str()
+        } else {
+            None
+        }.filter(|s| !s.is_empty()).map(str::to_owned);
         let max = if mode == Mode::Eager { 5000 } else { 500 };
         if changed {
             self.page_size = size;
@@ -104,19 +128,64 @@ impl PageQuery {
             self.page_size = if self.more { size.min(self.page_size) } else { size };
         }
         if let Some(rows) = data.pointer_mut("/view/result/rows").and_then(Value::as_array_mut) {
-            self.more |= rows.len() > self.page_size;
-            rows.truncate(self.page_size);
+            let count = prefix.unwrap_or(self.page_size);
+            self.more |= rows.len() > count;
+            rows.truncate(count);
             self.loaded = rows.len();
         }
         true
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PageMove {
+    Reload,
+    Turn,
+    Append,
+    Prefix,
+}
+
 pub(super) struct PageRequest {
+    pub movement: PageMove,
     pub scope: usize,
     pub query: PageQuery,
     pub args: Value,
     previous_search: Option<String>,
+}
+
+impl PageRequest {
+    pub fn resolve(&mut self, data: &mut Value) -> Result<bool, &'static str> {
+        if self.movement != PageMove::Append {
+            return Ok(self.query.resolve(self.scope, data));
+        }
+        let query = &mut self.query;
+        let invalid = "The next portion of this view no longer matches. Reload the view.";
+        let delta = data["append"].as_bool().ok_or(invalid)?;
+        let offset = if delta { query.loaded } else { 0 };
+        let result = &data["view"]["result"];
+        let attributes = &result["attributes"];
+        let count = result["rows"].as_array().ok_or(invalid)?.len();
+        if !query.can_append()
+            || data["restricted"] == true
+            || data["offset"].as_u64() != Some(offset as u64)
+            || data["pageSize"].as_u64().is_some_and(|size| size != query.page_size as u64)
+            || Layout::from_attrs(attributes) != query.source_layout
+            || declared_size(attributes).is_some()
+            || count > (query.loaded - offset) + query.page_size
+        {
+            return Err(invalid);
+        }
+        query.more = data["more"].as_bool().ok_or(invalid)?;
+        query.continuation = data["boundary"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+        if query.more && (count == 0 || query.continuation.is_none()) {
+            return Err(invalid);
+        }
+        query.loaded = offset + count;
+        if !delta {
+            self.movement = PageMove::Prefix;
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Default)]
@@ -134,10 +203,32 @@ impl View {
     }
 
     pub(super) fn start_page(&mut self, scope: usize, query: PageQuery) -> Value {
+        self.start_move(scope, query, PageMove::Reload)
+    }
+
+    fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
         self.search.timer = None;
         self.search.queued = false;
         let args = self.args_at(scope).clone();
-        let mut op = json!({"type":"load","offset":query.offset,"limit":query.page_size,"args":args});
+        let mode = match query.mode {
+            Mode::Initial => "auto",
+            Mode::Pages => "pages",
+            Mode::Infinite => "infinite",
+            Mode::Eager => "eager",
+        };
+        let mut op = json!({"type":"load","offset":query.offset,"limit":query.page_size,"args":args,"scope":scope,"pageMode":mode});
+        if movement == PageMove::Append {
+            op["append"] = true.into();
+            op["boundary"] = json!(query.continuation);
+            op["offset"] = query.loaded.into();
+        } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
+            op["prefix"] = depth.into();
+        } else if self.query_at(scope).uses_cursor() {
+            let cursor = self.query_at_mut(scope).continuation.take();
+            if movement == PageMove::Turn && let Some(cursor) = cursor {
+                op["cursor"] = cursor.into();
+            }
+        }
         if let Some(target) = self.target_at(scope) {
             op["target"] = target.clone();
         }
@@ -148,18 +239,18 @@ impl View {
             op["search"] = query.search.clone().into();
         }
         let previous_search = (query.mode == Mode::Initial && self.search.running == Some(scope)).then(|| self.grid_at(scope).filter.trim().to_owned());
-        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search }));
+        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement }));
         op
     }
 
-    fn request_page(&mut self, scope: usize, query: PageQuery) {
+    pub(super) fn request_page(&mut self, scope: usize, query: PageQuery, movement: PageMove) {
         self.status.clear();
         if let Some((_, grid)) = self.grid_data(scope) {
             grid.sizes_open = false;
             grid.pending_search = false;
             self.search.running = Some(scope);
         }
-        let op = self.start_page(scope, query);
+        let op = self.start_move(scope, query, movement);
         self.send(op);
     }
 
@@ -248,7 +339,7 @@ impl View {
         let mut query = self.query_at(scope).clone();
         query.filter(&self.grid_at(scope).filter);
         if query.search != self.query_at(scope).search {
-            self.request_page(scope, query);
+            self.request_page(scope, query, PageMove::Reload);
         }
     }
 
@@ -259,16 +350,24 @@ impl View {
             return false;
         }
         self.search.running = None;
+        if self.query_at(scope).can_append() && let Some((_, grid)) = self.grid_data(scope) {
+            // A superseded read has already consumed the driver's boundary.
+            grid.failed = Some(PageMove::Reload);
+        }
         if std::mem::take(&mut self.search.queued) {
             self.submit_search();
         }
         true
     }
 
-    pub(super) fn finish_page(&mut self, scope: usize, failed: bool) {
+    pub(super) fn finish_page(&mut self, scope: usize, failed: Option<PageMove>) {
         self.search.running = None;
         self.search.queued = false;
-        if failed && let Some((model, grid)) = self.grid_data(scope) {
+        if failed.is_some() && self.search.scope == scope {
+            self.search.timer = None;
+        }
+        if failed.is_some() && let Some((model, grid)) = self.grid_data(scope) {
+            grid.failed = failed;
             grid.pending_search = false;
             if grid.local_filter {
                 grid.local_filter = false;
@@ -276,9 +375,63 @@ impl View {
             }
         }
     }
+
+    pub(super) fn watch_scroll(&self, scope: usize, cx: &mut Context<Workbench>) {
+        let query = self.query_at(scope);
+        if !query.can_append() {
+            return;
+        }
+        let grid = self.grid_at(scope);
+        for (layout, state) in [(Layout::Table, &grid.list), (Layout::Form, &grid.forms)] {
+            let workbench = cx.weak_entity();
+            let source = std::rc::Rc::new((self.session.clone(), query.continuation.clone()));
+            state.set_scroll_handler(move |event, _, cx| {
+                if !event.is_scrolled {
+                    return;
+                }
+                // ListState is borrowed during the scroll callback. Also discard queued events
+                // from an old placement, even if its scope number has since been reused.
+                let workbench = workbench.clone();
+                let source = source.clone();
+                let visible = event.visible_range.len();
+                cx.defer(move |cx| {
+                    let _ = workbench.update(cx, |wb, cx| {
+                        let Some(v) = wb.ozma.as_ref().filter(|v| v.session == source.0 && v.model_at(scope).is_some()) else { return };
+                        if v.layout_at(scope) != layout || v.query_at(scope).continuation != source.1 || v.grid_at(scope).failed.is_some() {
+                            return;
+                        }
+                        let grid = v.grid_at(scope);
+                        let state = if layout == Layout::Table { &grid.list } else { &grid.forms };
+                        let top = state.logical_scroll_top();
+                        if (top.item_ix > 0 || top.offset_in_item > px(0.)) && top.item_ix + visible + 3 >= state.item_count() {
+                            wb.ozma_load_more(scope, cx);
+                        }
+                    });
+                });
+            });
+        }
+    }
 }
 
 impl Workbench {
+    pub(super) fn ozma_load_more(&mut self, scope: usize, cx: &mut Context<Self>) {
+        if !self.workspace_trust.is_trusted() || !self.editors.active().is_some_and(|e| e.document().scheme == super::SCHEME) {
+            return;
+        }
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.calendar.is_none() && v.input.view.marked.is_none()) else { return };
+        if view.model_at(scope).is_none() || view.detail_at(scope).is_some() || view.page_dirty(scope) {
+            return;
+        }
+        let query = view.query_at(scope);
+        let grid = view.grid_at(scope);
+        if !query.can_append() || grid.pending_search || grid.filter.trim() != query.search {
+            return;
+        }
+        let movement = if grid.failed.is_some_and(|m| m != PageMove::Append) { PageMove::Reload } else { PageMove::Append };
+        view.request_page(scope, query.clone(), movement);
+        cx.notify();
+    }
+
     pub(super) fn ozma_page(&mut self, scope: usize, offset: usize, size: Option<usize>, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
@@ -295,7 +448,13 @@ impl Workbench {
         if view.model_at(scope).is_some() {
             query.filter(&view.grid_at(scope).filter);
         }
-        view.request_page(scope, query);
+        let current = view.query_at(scope);
+        let movement = if size.is_none() && query.search == current.search && query.offset.abs_diff(current.offset) == current.page_size {
+            PageMove::Turn
+        } else {
+            PageMove::Reload
+        };
+        view.request_page(scope, query, movement);
         cx.notify();
     }
 

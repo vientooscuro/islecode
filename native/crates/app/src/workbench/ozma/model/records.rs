@@ -17,45 +17,100 @@ impl Record {
 }
 
 #[derive(Hash, PartialEq, Eq)]
-enum RowId<'a> {
+enum RowId {
     Main(i64),
-    Entry(Option<i64>, &'a Value),
+    Entry(Option<i64>, Value),
+}
+
+// Only identity metadata survives a clean reload. Preserve the source column as well
+// as the entity so a different projection cannot inherit a selection or detail.
+pub(in crate::workbench::ozma) struct SavedRows {
+    main: Value,
+    column: Option<(usize, Value)>,
+    ids: std::collections::HashMap<RowId, usize>,
+}
+
+pub(in crate::workbench::ozma) struct SavedDetail {
+    row: usize,
+    links: Vec<(usize, Field)>,
 }
 
 impl Model {
-    fn row_id(&self, row: usize, column: Option<usize>) -> Option<RowId<'_>> {
+    // A unique main row can still project a different writable join on return.
+    // Inspect the open detail only, independently of the selection and scroll anchors.
+    fn linked_fields(&self, row: usize) -> impl Iterator<Item = (usize, &Field)> {
+        let main = self.records.get(row).and_then(Option::as_ref);
+        self.rows.get(row).into_iter().flatten().enumerate().filter_map(move |(col, cell)| {
+            let field = cell.field.as_ref()?;
+            (cell.editable && Some(&field.0) != main).then_some((col, field))
+        })
+    }
+
+    pub(in crate::workbench::ozma) fn save_detail(&self, row: usize) -> SavedDetail {
+        let links = self.linked_fields(row).map(|(col, field)| (col, field.clone())).collect();
+        SavedDetail { row, links }
+    }
+
+    pub(in crate::workbench::ozma) fn map_detail(&self, saved: SavedDetail, remap: &BTreeMap<usize, usize>) -> Option<usize> {
+        let row = *remap.get(&saved.row)?;
+        let links = saved.links.iter().map(|(col, field)| (*col, field));
+        (!self.deleted(row) && self.linked_fields(row).eq(links)).then_some(row)
+    }
+
+    fn entry_column(&self) -> Option<(usize, Value)> {
+        let index = self.column_attrs.iter().position(|a| a["entry_id"] == true)?;
+        Some((index, self.column_info[index]["name"].clone()))
+    }
+
+    fn row_id(&self, row: usize, column: Option<usize>) -> Option<RowId> {
         if row >= self.original_rows {
             return None;
         }
         if let Some(col) = column {
             let value = self.value(row, col);
-            return (value.is_number() || value.as_str().is_some_and(|v| !v.is_empty())).then_some(RowId::Entry(self.main_id(row), value));
+            return (value.is_number() || value.as_str().is_some_and(|v| !v.is_empty())).then(|| RowId::Entry(self.main_id(row), value.clone()));
         }
         self.records.get(row)?.as_ref()?;
         self.main_id(row).map(RowId::Main)
     }
 
-    // A join can project the same record more than once. An ambiguous match in either
-    // window must never transfer a selection (and the actions it enables) to another row.
-    pub(in crate::workbench::ozma) fn restored_selection(&self, old: &Self, selected: &BTreeSet<usize>) -> BTreeSet<usize> {
-        let entry = |m: &Self| m.column_attrs.iter().position(|a| a["entry_id"] == true);
-        let column = entry(self);
-        if selected.is_empty() || self.main != old.main || column != entry(old) {
-            return BTreeSet::new();
-        }
-        let mut wanted = std::collections::HashMap::new();
-        for row in 0..old.original_rows {
-            if let Some(id) = old.row_id(row, column) {
-                wanted.entry(id).and_modify(|unique| *unique = false).or_insert(selected.contains(&row));
+    // A join can project a record more than once. Reject ambiguous keys in both
+    // responses, even if only one of the duplicate rows was selected.
+    pub(in crate::workbench::ozma) fn save_rows(&self, rows: &BTreeSet<usize>) -> SavedRows {
+        let column = self.entry_column();
+        let col = column.as_ref().map(|c| c.0);
+        let mut ids: std::collections::HashMap<_, _> = rows.iter().filter_map(|&r| Some((self.row_id(r, col)?, r))).collect();
+        if !ids.is_empty() {
+            for row in 0..self.original_rows {
+                if let Some(id) = self.row_id(row, col) && ids.get(&id).is_some_and(|&r| r != row) {
+                    ids.remove(&id);
+                }
             }
         }
-        let mut matches = std::collections::HashMap::new();
+        SavedRows { main: self.main.clone(), column, ids }
+    }
+
+    pub(in crate::workbench::ozma) fn map_rows(&self, saved: &SavedRows) -> BTreeMap<usize, usize> {
+        if saved.ids.is_empty() || self.main != saved.main || self.entry_column() != saved.column {
+            return BTreeMap::new();
+        }
+        let column = saved.column.as_ref().map(|c| c.0);
+        let mut matches = BTreeMap::new();
         for row in 0..self.original_rows {
-            if let Some(id) = self.row_id(row, column) && wanted.get(&id) == Some(&true) {
-                matches.entry(id).and_modify(|unique| *unique = None).or_insert(Some(row));
+            if let Some(id) = self.row_id(row, column) && let Some(&previous) = saved.ids.get(&id) {
+                matches.entry(previous).and_modify(|unique| *unique = None).or_insert(Some(row));
             }
         }
-        matches.into_values().flatten().collect()
+        matches.into_iter().filter_map(|(old, row)| Some((old, row?))).collect()
+    }
+
+    #[cfg(test)]
+    pub(in crate::workbench::ozma) fn restored_selection(&self, old: &Self, selected: &BTreeSet<usize>) -> BTreeSet<usize> {
+        self.restored_rows(old, selected).into_values().collect()
+    }
+
+    pub(in crate::workbench::ozma) fn restored_rows(&self, old: &Self, selected: &BTreeSet<usize>) -> BTreeMap<usize, usize> {
+        self.map_rows(&old.save_rows(selected))
     }
 
     pub(super) fn record_for(&self, row: &Value) -> Option<Record> {
