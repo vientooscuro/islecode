@@ -40,6 +40,30 @@ impl Model {
         self.attrs["soft_disabled"] == true || self.row_attrs[row]["soft_disabled"] == true
     }
 
+    fn board_row_title(&self, row: usize) -> Option<&str> {
+        let attrs = &self.row_attrs[row];
+        if self.board_row_disabled(row) || attrs["visible"] == false {
+            return None;
+        }
+        ["title", "label"].into_iter().find_map(|key| {
+            let value = &attrs[key];
+            if value["visible"] == false || value["disabled"] == true || value["soft_disabled"] == true {
+                return None;
+            }
+            // Only text and UserStrings are public labels. A reference or action object can carry internal names and IDs.
+            let text = value.is_string()
+                || value["strings"].is_object()
+                || (value["schema"].is_string() && value["message"].is_string())
+                || value["default"].is_string()
+                || value["en"].is_string()
+                || value[&exthost::language_packs::nls().language].is_string();
+            if !text || value.get("id").is_some() {
+                return None;
+            }
+            self.user_label(value).map(str::trim).filter(|s| !s.is_empty())
+        })
+    }
+
     // A lane supplies initial values, even for fields locked against subsequent edits.
     fn insert_board_card(&mut self, preselect: Value, position: Vec<(usize, Value)>) -> Result<usize, String> {
         let mut defaults = match preselect {
@@ -54,7 +78,7 @@ impl Model {
     }
 }
 
-const MIN_CARD_HEIGHT: f32 = 36.;
+const MIN_CARD_HEIGHT: f32 = 48.;
 
 type Patch = Vec<(usize, usize, Value)>;
 
