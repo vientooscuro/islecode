@@ -339,6 +339,20 @@ fn a_color_preview_cannot_replace_a_missing_theme_or_write_across_system_modes(c
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
     assert_eq!(theme_id(cx), "Dark 2026");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+    // Only an edit to the active setting supersedes the preview, even if the picker opened on a fallback.
+    cx.simulate_keystrokes(&open);
+    cx.simulate_input("dark modern");
+    cx.executor().advance_clock(super::PREVIEW_DELAY);
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "Dark Modern");
+    crate::workbench::islands::tests::set(&workbench, super::PREFERRED_LIGHT, json!("Light+"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
+    crate::workbench::islands::tests::set(&workbench, super::PREFERRED_DARK, json!("Dark+"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    assert_eq!(theme_id(cx), "Dark+");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written[super::PREFERRED_DARK], "Dark+");
 }
 
 /// Where the last frame drew: the bounds of every debug selector, then of every hitbox and icon sprite.

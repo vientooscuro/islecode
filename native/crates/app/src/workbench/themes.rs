@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui::{Context, Task, Window};
 use config::service::Settings;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use super::quick_access::show_failure;
@@ -93,12 +93,26 @@ pub(super) enum ThemeType {
     ProductIcon,
 }
 
+/// The effective setting can differ from the displayed theme during a preview or after a fallback.
+#[derive(PartialEq)]
+struct ColorThemeSetting {
+    key: &'static str,
+    value: Option<Value>,
+}
+
+impl ColorThemeSetting {
+    fn read(settings: &Settings, host: HostColorScheme) -> Self {
+        let key = color_theme_setting_id(settings, host);
+        Self { key, value: settings.get_value(Some(key), &Default::default()) }
+    }
+}
+
 /// What the open picker remembers: the theme to restore, the settings id of each item by handle (`""` for the
 /// None file icon theme), and the preview waiting for its delay.
 pub struct ColorThemePicker {
     theme_type: ThemeType,
-    /// The color setting shown on open and the window that owns its quick input.
-    color_target: Option<(&'static str, gpui::AnyWindowHandle)>,
+    /// The color setting at open and the window that owns its quick input.
+    color_target: Option<(ColorThemeSetting, gpui::AnyWindowHandle)>,
     current: String,
     picks: Vec<String>,
     completed: bool,
@@ -164,7 +178,7 @@ impl Workbench {
         input.placeholder = Some(placeholder.into_owned());
         input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect());
         let picks = themes.into_iter().map(|(id, _)| id).collect();
-        let color_target = (theme_type == ThemeType::Color).then(|| (color_theme_setting_id(&self.settings.lock().unwrap(), self.host_colors), window.window_handle()));
+        let color_target = (theme_type == ThemeType::Color).then(|| (ColorThemeSetting::read(&self.settings.lock().unwrap(), self.host_colors), window.window_handle()));
         let picker = ColorThemePicker { theme_type, color_target, current, picks, completed: false, preview: None };
         let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
         self.show_quick_input(id, window, cx);
@@ -256,7 +270,8 @@ impl Workbench {
     /// `InstalledThemesPicker.openQuickPick` with the picks of the `selectTheme` action.
     fn show_color_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = self.settings.lock().unwrap();
-        let target = color_theme_setting_id(&settings, self.host_colors);
+        let setting = ColorThemeSetting::read(&settings, self.host_colors);
+        let target = setting.key;
         // Pin the extension's defaults even after a user selects different preferred themes.
         let default = |key, fallback: &str| settings.registry.property(key).and_then(|p| p.default.as_str()).unwrap_or(fallback).to_owned();
         let light = default(PREFERRED_LIGHT, DEFAULT_LIGHT);
@@ -290,7 +305,7 @@ impl Workbench {
         if let Some(handle) = picks.iter().position(|id| *id == current) {
             input.set_active_items(&[handle as i64]);
         }
-        let picker = ColorThemePicker { theme_type: ThemeType::Color, color_target: Some((target, window.window_handle())), current, picks, completed: false, preview: None };
+        let picker = ColorThemePicker { theme_type: ThemeType::Color, color_target: Some((setting, window.window_handle())), current, picks, completed: false, preview: None };
         let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
@@ -380,13 +395,14 @@ impl Workbench {
     }
 
     /// Invalidate a stale selection before a queued accept or preview can run. The window may still be updating.
-    fn dismiss_stale_color_picker(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    fn dismiss_stale_color_picker(&mut self, setting: &ColorThemeSetting, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.quick_inputs.current().map(|input| input.id) else { return false };
         let Some(Owner::ColorThemes(picker)) = self.quick_inputs.owner_mut(id) else { return false };
-        let Some((original, window)) = picker.color_target else { return false };
-        if original == key || picker.completed {
+        let Some((original, window)) = &picker.color_target else { return false };
+        if original == setting || picker.completed {
             return false;
         }
+        let window = *window;
         picker.preview = None;
         picker.completed = true;
         let workbench = cx.entity();
@@ -398,18 +414,15 @@ impl Workbench {
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
     pub(crate) fn restore_color_theme(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings.lock().unwrap();
-        let key = color_theme_setting_id(&settings, self.host_colors);
-        let configured = settings.get_value(Some(key), &Default::default());
-        drop(settings);
-        let dismissed = self.dismiss_stale_color_picker(key, cx);
-        let configured = configured.as_ref().and_then(|id| id.as_str());
+        let setting = ColorThemeSetting::read(&self.settings.lock().unwrap(), self.host_colors);
+        let dismissed = self.dismiss_stale_color_picker(&setting, cx);
+        let configured = setting.value.as_ref().and_then(Value::as_str);
         if let Some(id) = configured {
             self.set_color_theme(id, SettingTarget::Preview, cx);
         }
         if dismissed && configured != Some(self.theme.settings_id.as_str()) {
-            // If the new scheme's theme is unavailable, use its startup fallback instead of the old preview.
-            let fallback = self.settings.lock().unwrap().registry.property(key).and_then(|property| property.default.as_str()).map(str::to_owned);
+            // If the new theme is unavailable, use its startup fallback instead of the old preview.
+            let fallback = self.settings.lock().unwrap().registry.property(setting.key).and_then(|property| property.default.as_str()).map(str::to_owned);
             if let Some(id) = fallback {
                 self.set_color_theme(&id, SettingTarget::Preview, cx);
             }
