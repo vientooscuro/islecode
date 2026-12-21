@@ -244,6 +244,7 @@ impl Workbench {
         let first_changed = tree.workspace.folders.first().map(uri) != workspace.folders.first().map(uri);
         tree.workspace = workspace.clone();
         tree.invalidate_rows();
+        self.cancel_agent_jobs();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
         // configuration.ts `onDidChangeWorkspaceFolders`: the added folders' settings migrate too.
@@ -341,6 +342,15 @@ impl Workbench {
         }
         let content = std::fs::read_to_string(source)?;
         std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let from = config::service::folder_config_dir(&home, source);
+        let to = config::service::folder_config_dir(&home, target);
+        for name in ["settings.json", "tasks.json", "launch.json", "mcp.json", "extensions.json"] {
+            let path = from.join(name);
+            if path.try_exists()? && !to.join(name).try_exists()? {
+                config::service::write_user_data_file(&to.join(name), &std::fs::read(path)?)?;
+            }
+        }
         if self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
             let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
@@ -393,8 +403,14 @@ impl Workbench {
         let target = user_data.join("User/workspaceStorage").join(&id);
         let switched = copy_storage(&self.workspace_storage.lock().unwrap(), &target);
         match switched {
-            Ok(storage) => *self.workspace_storage.lock().unwrap() = storage,
-            Err(error) => eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display()),
+            Ok(storage) => {
+                *self.workspace_storage.lock().unwrap() = storage;
+                self.restore_agent_sessions();
+            }
+            Err(error) => {
+                self.reset_agent_sessions();
+                eprintln!("[workspaces] copying the workspace storage to {}: {error}", target.display());
+            }
         }
 
         // explorerView.ts `setTreeInput`: a new input without view state, its first five roots expanded.
@@ -439,11 +455,13 @@ impl Workbench {
             }
             copied.insert(key.clone(), settings.configuration.workspace.get_value(Some(key)).unwrap_or(Value::Null));
         }
+        let path = config::service::folder_config_dir(settings.user_home(), file).join("settings.json");
         drop(settings);
-        let content = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
-        let options = config::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
-        let edits = config::json_edit::set_property(&content, &[config::json::Segment::Key("settings".into())], Some(&Value::Object(copied)), &options);
-        std::fs::write(file, config::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())
+        if copied.is_empty() || path.exists() {
+            return Ok(());
+        }
+        let content = serde_json::to_vec_pretty(&copied).map_err(|error| error.to_string())?;
+        config::service::write_user_data_file(&path, &content).map_err(|error| error.to_string())
     }
 
     /// NativeWorkspaceEditingService `isValidTargetWorkspacePath`: a workspace open in another window is not
@@ -634,11 +652,12 @@ fn is_own_untitled_workspace(user_data: &Path, file: &Path) -> bool {
     is_untitled_workspace(file) && file.starts_with(user_data.join("Workspaces"))
 }
 
-/// `storageService.switch(workspace, preserveData)`: every item of this window's workspace storage in the new one.
+/// `storageService.switch(workspace, preserveData)`. Agent conversations and provider IDs belong only to the original workspace.
 fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<storage::Storage> {
     std::fs::create_dir_all(folder)?;
     let mut target = storage::Storage::open(&folder.join("state.vscdb"));
     for (key, value) in from.items() {
+        if super::agent_chat::private_storage_key(key) { continue; }
         target.set(key, value.clone());
     }
     Ok(target)

@@ -200,6 +200,8 @@ pub struct FinishedCommand {
 pub struct Processed {
     pub text: String,
     pub shell_events: Vec<ShellEvent>,
+    /// Byte offset after the last command start in this chunk, including all OSC bytes before it.
+    pub execution_start: Option<usize>,
     /// The prompt input changed (`onDidChangeInput`).
     pub input_changed: bool,
     /// A DEC 2026 synchronized output hold ended during this chunk.
@@ -374,6 +376,7 @@ impl TerminalInstance {
             self.record(json!({ "type": "output", "data": text }));
         }
         let mut shell_events = Vec::new();
+        let mut execution_start = None;
         let mut fed = 0;
         let mut input_changed = false;
         let mut render_hold_released = false;
@@ -393,6 +396,9 @@ impl TerminalInstance {
             let command_start = self.shell_integration.command_start_point();
             input_changed |= self.prompt_sequence(&sequence.payload, cursor);
             for event in self.shell_integration.handle(&sequence.payload, cursor) {
+                if matches!(event, ShellEvent::CommandExecuted(_)) {
+                    execution_start = Some(sequence.end);
+                }
                 let event = match event {
                     ShellEvent::CommandExecuted(command) if command.command_line.is_empty() => match command_start {
                         Some((start, single_line_after_prompt)) => {
@@ -415,7 +421,7 @@ impl TerminalInstance {
         if input_changed && self.recording.is_some() {
             self.record(json!({ "type": "promptInputChange", "data": self.prompt_input.get_combined_string(false) }));
         }
-        Processed { text, shell_events, input_changed, render_hold_released }
+        Processed { text, shell_events, execution_start, input_changed, render_hold_released }
     }
 
     /// Keeps `commands` and `cwds` as the command and cwd detection capabilities do, then queues the event.

@@ -18,10 +18,9 @@ function tool(script: { lines: string[]; code: number }[]) {
 test('a build that finds the build database locked runs again until it is free', async () => {
 	const { state, run } = tool([{ lines: [LOCKED], code: 65 }, { lines: [LOCKED], code: 65 }, { lines: ['ok'], code: 0 }]);
 	const seen: string[] = [];
-	let waits = 0;
-	let retries = 0;
-	const result = await runWhenUnlocked(run, { onStdout: (line: string) => seen.push(line) }, { delayMs: 1, onWait: () => waits++, beforeRetry: async () => { retries++; } });
-	expect([result.code, state.attempts, waits, retries]).toEqual([0, 3, 1, 2]);
+	let waits = 0, blocked = 0, retries = 0;
+	const result = await runWhenUnlocked(run, { onStdout: (line: string) => seen.push(line) }, { delayMs: 1, onWait: () => waits++, onBlocked: () => blocked++, beforeRetry: async () => { retries++; } });
+	expect([result.code, state.attempts, waits, blocked, retries]).toEqual([0, 3, 1, 2, 2]);
 	expect(seen).toEqual([LOCKED, LOCKED, 'ok']);
 });
 

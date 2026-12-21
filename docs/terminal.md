@@ -63,6 +63,7 @@ The budget: one echoed key and the draw, over a full scrollback, under 16 ms at 
 
 The sequences are read before the parser, not by it. `app/src/terminal/shell_integration.rs::scan` finds every OSC sequence in a chunk, and `process` feeds the screen up to the end of each one before it handles it. So the cursor is where the shell printed the mark, and the text between C and D is the command's output.
 
+- `app/src/terminal.rs::Processed` records the byte offset after the last command start in the chunk. `app/src/workbench/task_service.rs::TaskService::shell_build_output` starts a build only for a recognized, trusted shell command. It reads the original output from that offset so that old prompt text stays out of the count and a progress escape can span packets.
 - The whole chunk still goes to the screen, sequences included. OSC 633, 133, 1337, 7, 99 and 52 are acted on from the scanner's result, never from a libghostty-vt callback.
 - A sequence can be cut by the end of a chunk. The scanner keeps its state between chunks, so one `ShellIntegration` belongs to one instance for its whole life.
 - A command line is trusted only when its E sequence carries the launch's nonce (`is_trusted`). Any program can print OSC 633. Rerun Command asks before it runs an untrusted line. Keep that check when a new feature runs a recorded command.

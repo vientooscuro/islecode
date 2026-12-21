@@ -48,6 +48,7 @@ pub enum InputId {
     SettingsListValue,
     DebugView,
     BreakpointWidget,
+    AgentChat,
     DebugConsole,
     TerminalFind,
     NotebookFind,
@@ -75,11 +76,11 @@ pub enum InputId {
 impl InputId {
     /// A commit message: a box of several lines that starts at its top.
     fn is_message(self) -> bool {
-        matches!(self, InputId::ScmInput | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
+        matches!(self, InputId::AgentChat | InputId::ScmInput | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description))
     }
 }
 
-const INPUTS: [InputId; 41] = [
+const INPUTS: [InputId; 42] = [
     InputId::QuickInput,
     InputId::Explorer,
     InputId::ExplorerFind,
@@ -100,6 +101,7 @@ const INPUTS: [InputId; 41] = [
     InputId::SettingsListValue,
     InputId::DebugView,
     InputId::BreakpointWidget,
+    InputId::AgentChat,
     InputId::DebugConsole,
     InputId::TerminalFind,
     InputId::NotebookFind,
@@ -594,6 +596,7 @@ impl Workbench {
             InputId::Git(field) => &self.git.field(field).view,
             InputId::DebugConsoleFilter => &self.debug_console.filter_view,
             InputId::VariableFilter => &self.debug_view.variables.filter_view,
+            InputId::AgentChat => &self.agent_chat.input_view,
             InputId::DebugConsole => &self.debug_console.input_view,
             InputId::TerminalFind => &self.terminal_view.find.view,
             InputId::NotebookFind => &self.notebook_views.find.find_view,
@@ -644,6 +647,7 @@ impl Workbench {
             InputId::Git(field) => &mut self.git.field_mut(field).view,
             InputId::DebugConsoleFilter => &mut self.debug_console.filter_view,
             InputId::VariableFilter => &mut self.debug_view.variables.filter_view,
+            InputId::AgentChat => &mut self.agent_chat.input_view,
             InputId::DebugConsole => &mut self.debug_console.input_view,
             InputId::TerminalFind => &mut self.terminal_view.find.view,
             InputId::NotebookFind => &mut self.notebook_views.find.find_view,
@@ -700,6 +704,7 @@ impl Workbench {
             InputId::Git(field) => &self.git.field(field).focus,
             InputId::DebugConsoleFilter => &self.debug_console.filter_focus,
             InputId::VariableFilter => &self.debug_view.variables.filter_focus,
+            InputId::AgentChat => &self.agent_chat.input_focus,
             InputId::DebugConsole => &self.debug_console.input_focus,
             InputId::TerminalFind => &self.terminal_view.find.focus,
             InputId::NotebookFind => &self.notebook_views.find.find_focus,
@@ -747,6 +752,7 @@ impl Workbench {
             InputId::Git(field) => Some(&self.git.field(field).input),
             InputId::DebugConsoleFilter => Some(&self.debug_console.filter),
             InputId::VariableFilter => Some(&self.debug_view.variables.filter),
+            InputId::AgentChat => Some(self.agent_chat.input()),
             InputId::DebugConsole => Some(&self.debug_console.input),
             InputId::TerminalFind => Some(&self.terminal_view.find.input),
             InputId::NotebookFind => Some(&self.notebook_views.find.find_input),
@@ -919,6 +925,11 @@ impl Workbench {
                 self.edit_debug_console_filter(edit, window, cx);
                 Outcome::done()
             }
+            InputId::AgentChat => {
+                self.agent_chat.edit_input(edit);
+                cx.notify();
+                Outcome::done()
+            }
             InputId::DebugConsole => {
                 self.edit_debug_console_input(edit, cx);
                 Outcome::done()
@@ -1020,6 +1031,10 @@ impl Workbench {
         }
         let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
         let clipboard = (command == "editor.action.clipboardPasteAction").then(|| cx.read_from_clipboard()).flatten();
+        if id == InputId::AgentChat && let Some([gpui::ClipboardEntry::Image(image)]) = clipboard.as_ref().map(|i| i.entries()) {
+            self.attach_agent_clipboard_image(image.bytes.clone(), cx);
+            return Some(Outcome::done());
+        }
         let pasted = clipboard.as_ref().and_then(|item| item.text()).unwrap_or_default();
         if matches!(id, InputId::Ozma(_, true))
             && command == "editor.action.clipboardPasteAction"
@@ -1055,6 +1070,15 @@ impl Workbench {
         if matches!(id, InputId::Find | InputId::Replace) && keystroke.key == "enter" && modifiers == (Modifiers { control: true, ..Modifiers::default() }) {
             cx.stop_propagation();
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
+            return;
+        }
+        if id == InputId::AgentChat && keystroke.key == "escape" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() && self.dismiss_agent_overlay(window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if id == InputId::AgentChat && keystroke.key == "enter" && modifiers == Modifiers::default() && self.input_view(id).marked.is_none() {
+            cx.stop_propagation();
+            self.send_agent_message(cx);
             return;
         }
         // scmInput.ts: the input is a code editor, where Enter and Shift+Enter type a line break; Ctrl/Cmd+Enter
@@ -1246,7 +1270,7 @@ impl Workbench {
     /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
     /// override sets it, else `on`. No other input wraps.
     pub(super) fn input_word_wrap(&self, id: InputId) -> WordWrap {
-        if matches!(id, InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
+        if matches!(id, InputId::AgentChat | InputId::Ozma(_, true) | InputId::CommitMessage | InputId::Git(GitField::Message | GitField::Description)) {
             return WordWrap::On;
         }
         if id != InputId::ScmInput {
@@ -1436,6 +1460,7 @@ impl Workbench {
                 InputId::Git(field) => ("git-window-text", field as usize).into(),
                 InputId::DebugConsoleFilter => "debug-console-filter-text".into(),
                 InputId::VariableFilter => "isle-variable-filter-text".into(),
+                InputId::AgentChat => "agent-chat-input-text".into(),
                 InputId::DebugConsole => "debug-console-input-text".into(),
                 InputId::TerminalFind => "terminal-find-text".into(),
                 InputId::NotebookFind => "notebook-find-text".into(),

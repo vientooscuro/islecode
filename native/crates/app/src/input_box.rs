@@ -158,6 +158,21 @@ impl InputBox {
         self.typing = false;
     }
 
+    /// The chat draft associates workspace context with steps that can be undone.
+    pub(crate) fn undo_depth(&self) -> usize {
+        match &self.history {
+            History::Local { undo, .. } => undo.len(),
+            History::External(_) => 0,
+        }
+    }
+
+    pub(crate) fn redo_value(&self) -> Option<&str> {
+        match &self.history {
+            History::Local { redo, .. } => redo.last().map(|(value, _)| value.as_str()),
+            History::External(_) => None,
+        }
+    }
+
     /// Cmd+Z and Shift+Cmd+Z in the input element.
     pub fn undo(&mut self, redo: bool) {
         let (from, to) = match &mut self.history {

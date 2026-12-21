@@ -500,7 +500,7 @@ impl Workbench {
 
     /// launch.ts `openConfigFile` of a folder's launch.json, created when missing.
     pub(super) fn open_folder_launch_json(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let file = match super::configuration::editable_folder_file(folder, "launch.json".as_ref()) {
+        let file = match self.editable_folder_file(folder, "launch.json".as_ref()) {
             Ok(file) => file,
             Err(error) => return Outcome::error(error.to_string()),
         };

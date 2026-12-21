@@ -349,7 +349,8 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
     });
     assert_eq!(status.as_deref(), Some("$(debug-alt-small) Launch lazy.js (folder)"));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_folder_launch_json(&folder, window, cx)));
-    let path = folder.join(".islecode/launch.json");
+    assert!(!folder.join(".islecode").exists());
+    let path = config::service::folder_config_dir(&dir.join("User"), &folder).join("launch.json");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone()), path);
     assert_eq!(std::fs::read_to_string(path).unwrap(), launch.to_string());
     assert_eq!(std::fs::read_to_string(folder.join(".vscode/launch.json")).unwrap(), launch.to_string());

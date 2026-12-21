@@ -724,6 +724,7 @@ impl Workbench {
         self.set_tree_views(&running, cx);
         crate::extension_point_messages::report(&running);
         self.host.set_running_extensions(&running);
+        self.agent_chat.extensions_changed(&running);
         self.extensions = running;
         // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
         let previous_theme = self.theme.settings_id.clone();

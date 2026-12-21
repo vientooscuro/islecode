@@ -208,10 +208,18 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
         cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
-    workbench.update(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().set("memento/sample", "kept".into()));
+    workbench.update(cx, |workbench, _| {
+        workbench.agent_chat.input_mut().insert(None, "draft in A");
+        let mut storage = workbench.workspace_storage.lock().unwrap();
+        storage.set("memento/sample", "kept".into());
+        storage.set("islecode.agents.v1", "source session".into());
+        storage.set("islecode.agents.turns.example", "source transcript".into());
+    });
     cx.run_until_parked();
     _ = messages.try_iter().count();
 
+    let key = "workbench.sideBar.location";
+    settings.lock().unwrap().update_value(key, Some(&json!("right")), config::service::Target::Workspace, None, &[]).unwrap();
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![file_folder_to_add(dir.join("b"), None)], None, window, cx));
     assert_eq!(added, Ok(()));
     // The folder change restarts the file watcher, whose thread reports to the test scheduler.
@@ -231,6 +239,8 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     let id = exthost::session::workspace_id(&Workspace::open(untitled.clone()));
     let stored = storage::Storage::open(&user_data.join("User/workspaceStorage").join(&id).join("state.vscdb"));
     assert_eq!(stored.get("memento/sample"), Some("kept"), "the workspace storage moved with its data");
+    assert!(stored.get("islecode.agents.v1").is_none() && stored.get("islecode.agents.turns.example").is_none());
+    workbench.read_with(cx, |workbench, _| assert!(workbench.agent_chat.input().value.is_empty()));
 
     let target = dir.join("saved.code-workspace");
     workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
@@ -238,6 +248,8 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().file.clone()), Some(target.clone()));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "saved (Workspace)");
     assert!(!untitled.exists(), "entering the saved workspace deletes the untitled one");
+    assert!(!std::fs::read_to_string(&target).unwrap().contains(key));
+    assert_eq!(settings.lock().unwrap().configuration.workspace.get_value(Some(key)), Some(json!("right")));
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
@@ -611,7 +623,7 @@ fn recommendation_pickers_list_file_folders_only(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
         cx.run_until_parked();
     }
-    let extensions_file = dir.join("other/.islecode/extensions.json");
+    let extensions_file = config::service::folder_config_dir(&dir.join("User"), &dir.join("other")).join("extensions.json");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &extensions_file).is_some()), "the picked folder's extensions.json");
     workbench.update_in(cx, |workbench, window, cx| workbench.toggle_workspace_recommendation("pub.new", window, cx));
     cx.run_until_parked();
@@ -633,11 +645,14 @@ fn accepting_a_recommendation_toggle_pick_writes_the_checked_folder(cx: &mut Tes
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
         cx.run_until_parked();
     }
-    let recommended = |folder: &str| crate::extension_recommendations::read_folder_config(&dir.join(folder)).recommendations.unwrap_or_default();
+    let recommended = |folder: &str| crate::extension_recommendations::read_folder_config(&dir.join("User"), &dir.join(folder)).recommendations.unwrap_or_default();
+    assert!(!dir.join("other/.islecode").exists());
     assert_eq!(recommended("other"), ["pub.other", "pub.new"]);
     assert_eq!(crate::extension_recommendations::read_json(&dir.join("other/.vscode/extensions.json")).unwrap()["recommendations"], json!(["pub.other"]));
     assert_eq!(recommended("folder"), ["pub.folder"]);
-    let workspace = crate::extension_recommendations::read_workspace_file_config(&dir.join("w.code-workspace")).and_then(|config| config.recommendations);
+    let file = dir.join("w.code-workspace");
+    assert!(crate::extension_recommendations::read_workspace_file_config(&file).is_none());
+    let workspace = crate::extension_recommendations::workspace_config(&dir.join("User"), &file).recommendations;
     assert_eq!(workspace, Some(vec!["pub.new".to_owned()]));
     std::fs::remove_dir_all(dir).unwrap();
 }

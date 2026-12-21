@@ -422,7 +422,7 @@ function createController(env) {
 			if (!current()) return;
 			// xcodebuild refuses to write over the result bundle of the attempt before.
 			const clear = () => fs.promises.rm(resultBundlePath, { recursive: true, force: true });
-			const finished = await ui.waitForBuilds(env, options => current() ? exec.run(ui.tool('xcodebuild'), args, options) : { aborted: true }, {
+			const finished = await ui.waitForBuilds(env, options => ui.runBuild(env, args, options, current), {
 				cwd: env.root,
 				...(Object.keys(environment).length > 0 ? { env: { ...process.env, ...environment } } : {}),
 				signal,

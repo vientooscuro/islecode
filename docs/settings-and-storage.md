@@ -30,7 +30,11 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 
 A key outside the accepted scopes is dropped at parse time, not at read time. An untrusted window also drops restricted and unregistered keys from the workspace and folder layers (`config/src/service.rs::update_workspace_trust`).
 
-Folder configuration is read in order from `.vscode`, `.vsrustium`, `.rscode` and `.islecode`. Later values win per key (`config/src/service.rs::FOLDER_CONFIG_DIRS`). Only `.islecode` receives folder writes (`config/src/service.rs::folder_config_dir`). Removing an override reveals the inherited value. User profiles and explicit workspace files keep their own targets.
+Folder configuration is read in order from `.vscode`, `.vsrustium`, `.rscode`, `.islecode` and the private directory under the application's user data (`config/src/service.rs::folder_config_dirs`). Later values win per key. Removing an override reveals the inherited value.
+
+IsleCode stores overrides in `User/projectSettings/<id>/.islecode/` (`config/src/service.rs::folder_config_dir`). The ID is the hexadecimal MD5 digest of the absolute path's native encoded bytes. Each folder keeps the same ID when opened alone or in a multi-root workspace. Workspace-wide settings use the path of the `.code-workspace` file and override the values in that file. Moving a project to another path gives it a separate ID. Profiles continue to share project settings.
+
+Settings commands leave project files unchanged. Configuring an inherited task, launch file or snippet opens a private copy. Explicit edits to files and changes to workspace membership still affect the selected files.
 
 **Invariant:** the merged models are cached per folder and language, and the `config.*` context keys as one map (`config/src/configuration.rs::context_keys`, read on every key through `app/src/workbench/keyboard.rs::key_context`). Code that assigns a layer field of `Configuration` calls `config/src/configuration.rs::layers_changed` after it. Without the call, reads return the old value.
 
@@ -56,7 +60,7 @@ A write returns a `config/src/model.rs::Change`, the keys and language overrides
 
 **Trap:** a write from the host (source 3) refreshes the file stamps (`config/src/service.rs::reload_after_write`), so the reload the watcher starts (`config/src/service.rs::reload_changed_files`) finds no file changed and `configuration_changed` does not run for it. The request is served on the session thread and is not forwarded to the workbench. The views see the new value on their next frame; derived state does not follow.
 
-**Invariant:** a `settings.json` or `tasks.json` under the user home is written through `config/src/service.rs::write_user_data_file` (a temporary file renamed over the target, as `FileUserDataProvider`; a symbolic link is written in place). `mcp.json` and the folder and workspace files are written in place (`config/src/service.rs::write_settings_file`). A policy value blocks the write with upstream's error (`config/src/service.rs::validate`).
+**Invariant:** a `settings.json` or `tasks.json` under the user home is written through `config/src/service.rs::write_user_data_file` (a temporary file renamed over the target, as `FileUserDataProvider`; a symbolic link is written in place). The configuration service writes `mcp.json` and `launch.json` in place (`config/src/service.rs::write_settings_file`). A policy value blocks the write with upstream's error (`config/src/service.rs::validate`).
 
 Settings that upstream renamed are moved by `app/src/workbench/configuration_migration.rs`, a port of each registered migration of the kept features.
 

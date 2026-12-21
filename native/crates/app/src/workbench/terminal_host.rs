@@ -240,7 +240,7 @@ impl Workbench {
 
     /// `$show`: the terminal becomes active. One of the editor area shows in its editor (`revealActiveEditor`);
     /// another shows in the view, which a hidden one joins as its own group.
-    fn show_extension_terminal(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_extension_terminal(&mut self, id: u32, preserve_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal_view.editor_instances.contains(&id) {
             self.reveal_terminal_editor(id, preserve_focus, window, cx);
             return;

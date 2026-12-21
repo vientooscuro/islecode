@@ -25,10 +25,10 @@ pub(super) struct SettingsWatcher {
 }
 
 /// Keep JSONC comments and array entries when configuring an inherited file for the first time.
-pub(super) fn editable_folder_file(folder: &Path, name: &Path) -> std::io::Result<PathBuf> {
-    let dir = config::service::folder_config_dir(folder);
+fn editable_folder_file(user_home: &Path, folder: &Path, name: &Path) -> std::io::Result<PathBuf> {
+    let dir = config::service::folder_config_dir(user_home, folder);
     let target = dir.join(name);
-    for source in config::service::FOLDER_CONFIG_DIRS.iter().rev().map(|dir| folder.join(dir).join(name)) {
+    for source in config::service::folder_config_dirs(user_home, folder).rev().map(|dir| dir.join(name)) {
         if source.try_exists()? {
             if source != target {
                 let content = std::fs::read(source)?;
@@ -42,6 +42,11 @@ pub(super) fn editable_folder_file(folder: &Path, name: &Path) -> std::io::Resul
 }
 
 impl Workbench {
+    pub(super) fn editable_folder_file(&self, folder: &Path, name: &Path) -> std::io::Result<PathBuf> {
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        editable_folder_file(&home, folder, name)
+    }
+
     /// `FileUserDataProvider.watch` and the workspace watcher of configuration.ts: the folders of the settings, tasks,
     /// launch and mcp files are watched and a change reloads the files that changed. Started from main.rs only: the
     /// watcher's thread wakes the window from outside the test scheduler.
@@ -68,14 +73,15 @@ impl Workbench {
         .detach();
     }
 
-    /// Watches the folder of each settings file, or the folder above it while it is missing (a folder's `.vscode`), so
-    /// its creation is seen; runs again when a profile switch or a folder change moves the files.
+    /// Follow the nearest existing ancestor until the private settings directory exists.
     pub(super) fn sync_settings_watches(&mut self) {
         let files = self.settings.lock().unwrap().watched_files();
         let mut folders = BTreeSet::new();
         for file in &files {
             let folder = file.parent().expect("a settings file has a folder");
-            folders.insert(if folder.exists() { folder } else { folder.parent().unwrap_or(folder) }.to_path_buf());
+            if let Some(existing) = folder.ancestors().find(|dir| dir.is_dir()) {
+                folders.insert(existing.to_path_buf());
+            }
         }
         let state = &mut self.settings_watcher;
         let Some(watcher) = state.watcher.as_mut() else { return };

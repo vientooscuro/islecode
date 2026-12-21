@@ -8,6 +8,7 @@ license-file.workspace = true
 workspace = true
 
 [dependencies]
+md5 = { package = "md-5", version = "0.11" }
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true

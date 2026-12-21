@@ -23,7 +23,23 @@ exports.create = env => ({
 	beginSweetPadBuild({ action, scheme, configuration, destination, cancel }) {
 		if (!env.container || !env.reports || !require('vscode').workspace.isTrusted) return;
 		const label = typeof destination?.type === 'string' ? require('./lib/xcodebuild').destinationLabel(destination) : undefined;
-		return env.reports.start({ action, scheme, configuration, destination: label, container: env.container, cancel });
+		const container = env.container;
+		const session = env.reports.start({ action, scheme, configuration, destination: label, container, cancel });
+		if (!session?.progress) return session;
+		return {
+			...session,
+			async withBuildProgress(command, readEnvironment, execute) {
+				const options = { env: {}, readEnvironment, onBuildProgress: session.progress };
+				try {
+					return await require('./lib/build-service').withProgress(command, options, ready => {
+						if (!require('vscode').workspace.isTrusted || env.container?.path !== container.path) throw new Error('The Xcode project changed.');
+						return execute(ready.env);
+					});
+				} finally {
+					session.buildEnded();
+				}
+			},
+		};
 	},
 	/** Share the toolbar display name with the status item without exposing the device ID. */
 	observeDestination(listener) {

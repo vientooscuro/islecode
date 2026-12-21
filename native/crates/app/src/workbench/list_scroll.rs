@@ -36,6 +36,7 @@ const SCROLL_STEP: f32 = 10.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ListId {
+    AgentChat,
     Explorer,
     /// The Outline view's tree, a notebook's outline included.
     Outline,
@@ -162,6 +163,7 @@ impl Workbench {
             ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
             ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
+            ListId::AgentChat => ListScroller::List(self.agent_chat.list.clone()),
             ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
             ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
@@ -282,7 +284,7 @@ impl Workbench {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
             // The pages and the multi diff list lay their content out to their width and scroll it only down.
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
+            ListId::AgentChat | ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
             // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
             ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,

@@ -151,6 +151,52 @@ fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> 
     (workbench, cx)
 }
 
+#[gpui::test]
+fn build_progress_follows_only_trusted_shell_commands_and_returns_to_the_previous_terminal(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(2, cx);
+    workbench.update_in(cx, |wb, window, cx| {
+        let ids = wb.terminal_view.group_instances();
+        let first = ids[0][0];
+        let second = ids[1][0];
+        for id in [first, second] {
+            wb.terminal_view.instance_mut(id).unwrap().shell_integration.nonce = "sample".into();
+        }
+        let command = |line: &str, nonce: &str| format!("\x1b]633;B\x07\x1b]633;E;{line};{nonce}\x07\x1b]633;C\x07");
+        let done = b"\x1b]633;D;0\x07";
+        for (line, nonce) in [("cargo build", "other"), ("echo cargo build", "sample")] {
+            wb.terminal_data(first, command(line, nonce).as_bytes(), window, cx);
+            wb.terminal_data(first, b"\r[3/7] Compiling files", window, cx);
+            assert!(wb.tasks.build_progress().is_none());
+            wb.terminal_data(first, done, window, cx);
+        }
+        wb.terminal_data(first, command("cargo build --package local", "sample").as_bytes(), window, cx);
+        wb.terminal_data(first, b"\r    Building [===>    ] 4/", window, cx);
+        wb.terminal_data(first, b"10: local", window, cx);
+        let build = wb.tasks.build_progress().unwrap();
+        assert_eq!((build.label, build.counts, build.terminal), ("Cargo", Some((4, 10)), first));
+        let start = format!("[9/10] old output\r{}\x1b]9;4;1;16\x07", command("cmake --build out", "sample"));
+        wb.terminal_data(second, start.as_bytes(), window, cx);
+        assert_eq!(wb.tasks.build_progress().unwrap().percent, Some(16));
+        wb.terminal_data(second, b"\x1b]0;an unfinished title", window, cx);
+        wb.terminal_data(second, b"\x07[ 54%] Building CXX object main.cc.o", window, cx);
+        let build = wb.tasks.build_progress().unwrap();
+        assert_eq!((build.terminal, build.percent), (second, Some(54)));
+        wb.terminal_data(first, b"\rBuilding [======> ] 8/10: local", window, cx);
+        assert_eq!(wb.tasks.build_progress().unwrap().terminal, second);
+        wb.terminal_data(second, done, window, cx);
+        assert_eq!(wb.tasks.build_progress().unwrap().counts, Some((8, 10)));
+        wb.reveal_build_task(first, window, cx);
+        assert_eq!(wb.terminal_view.active_instance_id(), Some(first));
+        wb.dispose_terminal(first, super::EXIT_REASON_USER, window, cx);
+        assert!(wb.tasks.build_progress().is_none());
+        // A shell can end an execution without having sent a prompt start.
+        wb.terminal_data(second, b"\x1b]633;E;gradle build;sample\x07\x1b]633;C\x07", window, cx);
+        assert_eq!(wb.tasks.build_progress().unwrap().label, "Gradle");
+        wb.terminal_data(second, done, window, cx);
+        assert!(wb.tasks.build_progress().is_none());
+    });
+}
+
 /// terminalNotificationHandler.ts _sendOsc99Response: a child can query even when it never reads.
 #[cfg(unix)]
 #[gpui::test]

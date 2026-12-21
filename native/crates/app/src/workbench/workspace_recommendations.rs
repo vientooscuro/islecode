@@ -35,8 +35,8 @@ impl Workbench {
             let workspace = workbench.settings.lock().unwrap().workspace.clone();
             let Some(workspace) = workspace else { return Outcome::done() };
             match (&workspace.file, workspace.folders.first()) {
-                (Some(file), _) => workbench.open_workspace_file_recommendations(file.clone(), window, cx),
-                (None, Some(folder)) => folder.local_path().map_or_else(Outcome::done, |folder| workbench.open_extensions_file(folder, window, cx)),
+                (Some(file), _) => workbench.open_extensions_file(&RecommendationTarget::Workspace(file.clone()), window, cx),
+                (None, Some(folder)) => folder.local_path().map_or_else(Outcome::done, |folder| workbench.open_extensions_file(&RecommendationTarget::Folder(folder.to_path_buf()), window, cx)),
                 (None, None) => Outcome::done(),
             }
         });
@@ -48,7 +48,7 @@ impl Workbench {
             let folders: Vec<_> = workspace.folders.iter().filter_map(|folder| Some((folder, folder.local_path()?))).collect();
             match folders.as_slice() {
                 [] => Outcome::done(),
-                [(_, folder)] => workbench.open_extensions_file(folder, window, cx),
+                [(_, folder)] => workbench.open_extensions_file(&RecommendationTarget::Folder(folder.to_path_buf()), window, cx),
                 // `PICK_WORKSPACE_FOLDER_COMMAND_ID`.
                 folders => {
                     let items = folders
@@ -92,7 +92,7 @@ impl Workbench {
                 let Some(Owner::ExtensionsFolder(folders)) = self.quick_inputs.owner(id) else { return };
                 let folder = folders[handle as usize].clone();
                 self.hide_quick_input_by_id(id, window, cx);
-                let outcome = self.open_extensions_file(&folder, window, cx);
+                let outcome = self.open_extensions_file(&RecommendationTarget::Folder(folder), window, cx);
                 super::quick_access::show_failure(localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#configureWorkspaceFolderRecommendedExtensions"), "Configure Recommended Extensions (Workspace Folder)").into(), outcome, window, cx);
             }
             Event::Hide => self.quick_inputs.remove(id),
@@ -180,11 +180,12 @@ impl Workbench {
 
     /// `openExtensionsFile`: the folder's extensions.json, created from the template when missing, with the cursor
     /// after the last recommendation.
-    fn open_extensions_file(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let path = config::service::folder_config_dir(folder).join("extensions.json");
+    fn open_extensions_file(&mut self, target: &RecommendationTarget, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let path = target.path(&home);
         let created = !path.exists();
         if created {
-            let inherited = recommendations::read_folder_config(folder);
+            let inherited = target.config(&home);
             let mut content = EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long());
             for (key, ids) in [("recommendations", inherited.recommendations), ("unwantedRecommendations", inherited.unwanted_recommendations)] {
                 if let Some(ids) = ids {
@@ -200,47 +201,29 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// `openWorkspaceConfigurationFile`: adds `extensions.recommendations` to the workspace file when missing.
-    fn open_workspace_file_recommendations(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(error) => return Outcome::error(error.to_string()),
-        };
-        let has_recommendations = recommendations::read_workspace_file_config(&file).is_some_and(|config| config.recommendations.is_some());
-        if !has_recommendations {
-            let options = FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
-            let edits = set_property(&text, &[Segment::Key("extensions".into())], Some(&json!({ "recommendations": [] })), &options);
-            if let Err(error) = std::fs::write(&file, apply_edits(&text, &edits)) {
-                return Outcome::error(error.to_string());
-            }
-        }
-        self.open_at_recommendations(file, &[Segment::Key("extensions".into()), Segment::Key("recommendations".into())], false, window, cx);
-        Outcome::done()
-    }
-
     /// workspaceExtensionsConfig.ts `toggleRecommendation`: removes the extension from the folders and workspace file
     /// recommending it, else adds it to the picked ones (`pickWorkspaceOrFolders` asks only when there is a choice).
     pub(super) fn toggle_workspace_recommendation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = id.to_lowercase();
         let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
         let recommends = |config: &recommendations::ExtensionsConfig| config.recommendations.iter().flatten().any(|recommended| recommended.eq_ignore_ascii_case(&id));
-        let workspace_recommended = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).is_some_and(|config| recommends(&config));
+        let workspace_recommended = workspace.file.as_deref().map(|file| recommendations::workspace_config(&home, file)).is_some_and(|config| recommends(&config));
         // A folder of another scheme has its extensions.json behind its file system provider: left out.
         let local_folders: Vec<_> = workspace.folders.iter().filter_map(|folder| Some((folder, folder.local_path()?))).collect();
-        let recommended_folders: Vec<_> = local_folders.iter().copied().filter(|(_, path)| recommends(&recommendations::read_folder_config(path))).collect();
+        let recommended_folders: Vec<_> = local_folders.iter().copied().filter(|(_, path)| recommends(&recommendations::read_folder_config(&home, path))).collect();
         let add = !workspace_recommended && recommended_folders.is_empty();
         let (folders, workspace_file, placeholder) = match add {
             true => (local_folders, workspace.file.clone(), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for add"), "Add extension recommendation to")),
             false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#select for remove"), "Remove extension recommendation from")),
         };
-        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|(_, path)| (config::service::folder_config_dir(path).join("extensions.json"), &[][..])).collect();
-        targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
+        let mut targets: Vec<_> = folders.iter().map(|(_, path)| RecommendationTarget::Folder(path.to_path_buf())).collect();
+        targets.extend(workspace_file.map(RecommendationTarget::Workspace));
         if targets.is_empty() {
             return;
         }
         if targets.len() == 1 {
-            let (file, prefix) = &targets[0];
-            return self.notify_recommendation_write(write_recommendation(file, prefix, &id, add), cx);
+            return self.notify_recommendation_write(write_recommendation(&home, &targets[0], &id, add), cx);
         }
         let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some(localize_key(Some("vs/workbench/services/extensionRecommendations/common/workspaceExtensionsConfig#workspace folder"), "Workspace Folder").into()), ..Item::default() })).collect();
         if targets.len() > folders.len() {
@@ -255,7 +238,7 @@ impl Workbench {
         cx.spawn(async move |workbench, cx| {
             let Some(picked) = picked.await.ok().and_then(Result::ok) else { return };
             let handles: Vec<usize> = picked.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|handle| handle as usize).collect();
-            let written = handles.iter().try_for_each(|&handle| write_recommendation(&targets[handle].0, targets[handle].1, &id, add));
+            let written = handles.iter().try_for_each(|&handle| write_recommendation(&home, &targets[handle], &id, add));
             drop(workbench.update(cx, |workbench, cx| workbench.notify_recommendation_write(written, cx)));
         })
         .detach();
@@ -296,28 +279,44 @@ fn replace_ids(text: &str, key: &str, ids: &[String]) -> String {
     apply_edits(text, &set_property(text, &[Segment::Key(key.into())], Some(&json!(ids)), &options))
 }
 
-/// `addOrRemoveWorkspaceFolderRecommendation` and `addOrRemoveWorkspaceRecommendation` (`prefix` `extensions`):
-/// adding appends to `recommendations` and drops it from `unwantedRecommendations`; JSONEditingService creates a
-/// missing file.
-fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> std::io::Result<()> {
+enum RecommendationTarget {
+    Folder(PathBuf),
+    Workspace(PathBuf),
+}
+
+impl RecommendationTarget {
+    fn path(&self, home: &Path) -> PathBuf {
+        let key = match self {
+            Self::Folder(folder) | Self::Workspace(folder) => folder,
+        };
+        config::service::folder_config_dir(home, key).join("extensions.json")
+    }
+
+    fn config(&self, home: &Path) -> recommendations::ExtensionsConfig {
+        match self {
+            Self::Folder(folder) => recommendations::read_folder_config(home, folder),
+            Self::Workspace(file) => recommendations::workspace_config(home, file),
+        }
+    }
+}
+
+fn write_recommendation(home: &Path, target: &RecommendationTarget, id: &str, add: bool) -> std::io::Result<()> {
+    let file = &target.path(home);
     let mut text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => "{}".into(),
         Err(error) => return Err(error),
     };
     let mut value = recommendations::read_json(file).unwrap_or_default();
-    if prefix.is_empty() {
-        let folder = file.parent().and_then(Path::parent).expect("folder config");
-        let inherited = recommendations::read_folder_config(folder);
-        for (key, ids) in [("recommendations", inherited.recommendations), ("unwantedRecommendations", inherited.unwanted_recommendations)] {
-            if let Some(ids) = ids.filter(|_| value.get(key).is_none()) {
-                text = replace_ids(&text, key, &ids);
-                value[key] = json!(ids);
-            }
+    let inherited = target.config(home);
+    for (key, ids) in [("recommendations", inherited.recommendations), ("unwantedRecommendations", inherited.unwanted_recommendations)] {
+        if let Some(ids) = ids.filter(|_| value.get(key).is_none()) {
+            text = replace_ids(&text, key, &ids);
+            value[key] = json!(ids);
         }
     }
-    let config = prefix.iter().fold(&value, |value, key| &value[*key]);
-    let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
+    let config = &value;
+    let path = |key: &str, index: usize| vec![Segment::Key(key.into()), Segment::Index(index)];
     let index_in = |key: &str| config[key].as_array().and_then(|ids| ids.iter().position(|entry| entry.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))));
     let mut writes = Vec::new();
     if add {

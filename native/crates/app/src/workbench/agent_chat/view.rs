@@ -1,0 +1,712 @@
+use super::super::{list_scroll::ListId, markdown_view::MarkdownStyle};
+use super::*;
+use gpui::{AnyElement, Div, FontWeight, MouseButton, Role, Stateful, list};
+
+const DETAIL: &str = "isle-agent-detail";
+const MAX_INLINE: usize = 16 * 1024;
+
+impl Workbench {
+    fn agent_icon(
+        &self,
+        id: &'static str,
+        icon: &str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static,
+    ) -> Stateful<Div> {
+        let hover = self.color("toolbar.hoverBackground");
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .flex_none()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |button| button.bg(hover))
+            .child(self.icon(icon, 22., 14., self.foreground_or("foreground")))
+            .on_click(cx.listener(move |wb, _, window, cx| {
+                action(wb, window, cx);
+                cx.notify();
+            }))
+    }
+
+    fn agent_header(&self, cx: &mut Context<Self>) -> Div {
+        let chat = &self.agent_chat;
+        let session = chat.active();
+        let muted = self.foreground_or("descriptionForeground");
+        let accent = self.foreground_or("textLink.foreground");
+        let mut top = div().flex().flex_none().flex_wrap().items_center().gap_1().px_2().py_1();
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .rounded(px(6.))
+            .bg(self.color("toolbar.hoverBackground"))
+            .p(px(2.));
+        for (id, provider) in [("agents-codex", Provider::Codex), ("agents-claude", Provider::Claude)] {
+            let selected = session.provider == provider;
+            let name = provider_name(provider);
+            tabs = tabs.child(
+                self.debug_chip(id, name, selected, cx, move |wb, window, cx| {
+                    wb.agent_chat.select(provider);
+                    wb.selected_agent_changed(window, cx);
+                })
+                .role(Role::Tab)
+                .aria_label(name)
+                .when(selected, |tab| tab.text_color(accent)),
+            );
+        }
+        let model = session.model.as_deref().unwrap_or("Default");
+        let hover = self.color("toolbar.hoverBackground");
+        top = top.child(tabs).child(
+            div()
+                .id("agents-model")
+                .debug_selector(|| "agents-model".into())
+                .role(Role::Button)
+                .aria_label(format!("Select Model · {model}"))
+                .flex()
+                .min_w_0()
+                .items_center()
+                .cursor_pointer()
+                .px_1()
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .max_w(px(155.))
+                .text_color(muted)
+                .hover(move |v| v.bg(hover))
+                .child(div().truncate().child(model.to_owned()))
+                .child(self.icon("chevron-down", 14., 12., muted))
+                .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_model(window, cx))),
+        );
+        let current = chat.chats.iter().filter(|s| s.job.is_some() || s.unread).count();
+        let mut history = div()
+            .id("agents-history")
+            .debug_selector(|| "agents-history".into())
+            .role(Role::Button)
+            .aria_label("Switch Chat")
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap_1()
+            .cursor_pointer()
+            .rounded(px(5.))
+            .text_size(px(12.))
+            .hover(move |v| v.bg(hover))
+            .on_click(cx.listener(|wb, _, window, cx| wb.pick_agent_session(window, cx)))
+            .child(self.icon("history", 22., 14., muted))
+            .child(div().flex_1().min_w_0().truncate().child(session.label()));
+        if current > 0 {
+            history = history.child(
+                div()
+                    .flex_none()
+                    .rounded(px(8.))
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(self.foreground_or("badge.foreground"))
+                    .bg(self.color("badge.background"))
+                    .child(current.to_string()),
+            );
+        }
+        top = top
+            .child(history)
+            .child(self.agent_icon("agents-new", "add", "New Chat", cx, |wb, window, cx| wb.new_agent_chat(window, cx)))
+            .child(self.agent_icon("agents-task", "git-branch", "New Worktree Task", cx, |wb, window, cx| {
+                wb.new_agent_task(window, cx)
+            }))
+            .child(self.agent_icon("agents-manage", "ellipsis", "Manage Chat", cx, |wb, window, cx| {
+                wb.manage_agent_chat(window, cx)
+            }));
+        let mut header = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .border_b_1()
+            .border_color(self.color("panel.border"))
+            .child(top);
+        if let Some(link) = &session.shared {
+            let name = link.root.file_name().unwrap_or_default().to_string_lossy();
+            header = header.child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(format!("Shared · {} · {name}", provider_name(session.provider))),
+            );
+        }
+        if let Some(root) = &session.root {
+            let name = root.file_name().unwrap_or_default().to_string_lossy();
+            let branch = session.tree.as_ref().map(|t| &t.base[..8]).unwrap_or(&session.key[..8]);
+            let mut task = div()
+                .flex()
+                .flex_wrap()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .pb_1()
+                .text_size(px(12.))
+                .child(
+                    div()
+                        .id("agent-worktree")
+                        .role(Role::Button)
+                        .aria_label("Worktree Details")
+                        .cursor_pointer()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .text_color(muted)
+                        .child(self.icon("git-branch", 18., 13., muted))
+                        .child(div().truncate().child(format!("{name} · {branch}")))
+                        .on_click(cx.listener(|wb, _, window, cx| wb.agent_tree_info(window, cx))),
+                );
+            if session.available() {
+                task = task
+                    .child(self.debug_chip("agents-review", "Review Changes", true, cx, |wb, window, cx| wb.review_agent_task(window, cx)))
+                    .child(self.debug_chip("agents-build", "Build", false, cx, |wb, window, cx| wb.choose_agent_check(false, window, cx)))
+                    .child(self.debug_chip("agents-test", "Test", false, cx, |wb, window, cx| wb.choose_agent_check(true, window, cx)));
+            }
+            if let Some(report) = &session.report {
+                task = task.child(
+                    div()
+                        .id("agents-report")
+                        .role(Role::Button)
+                        .aria_label("Show Last Check Output")
+                        .text_color(accent)
+                        .child(report.label.clone())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|wb, _, _, cx| {
+                            wb.show_agent_report();
+                            cx.notify();
+                        })),
+                );
+            }
+            header = header.child(task);
+        }
+        header
+    }
+
+    fn agent_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.agent_chat.active();
+        let Some(turn) = session.turns.get(index) else {
+            return div().into_any_element();
+        };
+        #[cfg(test)]
+        self.agent_chat.drawn.set(self.agent_chat.drawn.get() + 1);
+        let muted = self.foreground_or("descriptionForeground");
+        let accent = self.foreground_or("textLink.foreground");
+        let hover = self.color("toolbar.hoverBackground");
+        let name = provider_name(session.provider);
+        let question = turn.question.clone();
+        let mut prompt = div().rounded(px(7.)).px_2().py_1().bg(self.color("input.background"));
+        if question.len() > 1024 || question.lines().take(7).count() > 6 {
+            let summary = question.lines().take(3).collect::<Vec<_>>().join("\n");
+            prompt = prompt
+                .child(format!("{}…", &summary[..summary.floor_char_boundary(512.min(summary.len()))]))
+                .child(
+                    div()
+                        .id(("agent-question", index))
+                        .text_color(accent)
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .child("Show Full Message")
+                        .on_click(cx.listener(move |wb, _, _, cx| {
+                            wb.agent_chat.active_mut().detail = Some(Attachment {
+                                label: "Your Message".into(),
+                                text: question.clone(),
+                            });
+                            cx.notify();
+                        })),
+                );
+        } else {
+            prompt = prompt.child(question);
+        }
+        let mut heading = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(muted)
+            .child(div().text_color(accent).font_weight(FontWeight::SEMIBOLD).child(name));
+        if let Some(model) = &turn.model {
+            heading = heading.child(div().min_w_0().truncate().child(model.clone()));
+        }
+        if let Some((input, output)) = turn.usage {
+            heading = heading.child(div().truncate().child(format!("{input} in · {output} out")));
+        }
+        if !turn.actions.is_empty() {
+            heading = heading.child(
+                div()
+                    .id(("agent-steps", index))
+                    .cursor_pointer()
+                    .text_color(accent)
+                    .child(format!("{} steps", turn.actions.len()))
+                    .on_click(cx.listener(move |wb, _, _, cx| {
+                        let session = wb.agent_chat.active_mut();
+                        if let Some(turn) = session.turns.get(index) {
+                            session.detail = Some(Attachment {
+                                label: "Agent Steps".into(),
+                                text: turn.actions.join("\n").into(),
+                            });
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        heading = heading.child(div().flex_1());
+        if turn.replacement.is_some() {
+            heading = heading.child(
+                div()
+                    .id(("preview-agent", index))
+                    .role(Role::Button)
+                    .aria_label("Preview in Selection")
+                    .cursor_pointer()
+                    .text_color(accent)
+                    .child("Preview in Selection")
+                    .on_click(cx.listener(move |wb, _, window, cx| wb.preview_agent_replacement(index, window, cx))),
+            );
+        }
+        let answer = turn.finished.clone().unwrap_or_else(|| SharedString::from(turn.answer.clone()));
+        if !answer.is_empty() {
+            let text = answer.clone();
+            heading = heading.child(
+                div()
+                    .id(("open-agent-answer", index))
+                    .debug_selector(move || format!("agents-answer-{index}"))
+                    .cursor_pointer()
+                    .role(Role::Button)
+                    .aria_label("Show Full Answer")
+                    .hover(move |v| v.bg(hover))
+                    .child(self.icon("screen-full", 20., 13., muted))
+                    .on_click(cx.listener(move |wb, _, _, cx| {
+                        wb.agent_chat.active_mut().detail = Some(Attachment {
+                            label: format!("{name} · Answer"),
+                            text: text.clone(),
+                        });
+                        cx.notify();
+                    })),
+            );
+            let copy = answer.clone();
+            heading = heading.child(
+                div()
+                    .id(("copy-answer", index))
+                    .role(Role::Button)
+                    .aria_label("Copy Answer")
+                    .cursor_pointer()
+                    .hover(move |v| v.bg(hover))
+                    .child(self.icon("copy", 20., 13., muted))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.to_string())))),
+            );
+        }
+        let mut row = div().w_full().min_w_0().px_3().py_2().flex().flex_col().gap_1().child(prompt).child(heading);
+        if turn.complete && answer.len() <= MAX_INLINE {
+            let blocks = turn.markdown.get_or_init(|| {
+                crate::markdown::parse_labeling_images(&crate::markdown::MarkdownString {
+                    value: &answer,
+                    is_trusted: &serde_json::Value::Null,
+                    support_theme_icons: false,
+                    support_html: false,
+                })
+            });
+            let style = MarkdownStyle {
+                font_size: 13.,
+                line_height: 19.,
+                foreground: self.foreground_or("foreground"),
+                link_foreground: accent,
+                code_foreground: None,
+                code_background: Some(self.color("textCodeBlock.background")),
+                // The virtual list can measure rows out of order. Full answers
+                // have their own selectable surface outside this list.
+                selectable: false,
+                code_font: None,
+                action_handler: Some(|wb, target, window, cx| {
+                    if target.starts_with("https://") || target.starts_with("http://") {
+                        use super::super::opener::{OpenOptions, Target};
+                        drop(wb.open_link(Target::Text(target.to_owned()), OpenOptions::default(), window, cx));
+                    }
+                }),
+            };
+            row = row.child(self.markdown_blocks(&format!("agent-{}-{index}", session.key), blocks, style, "", cx));
+        } else if answer.len() > MAX_INLINE {
+            let limit = answer.floor_char_boundary(MAX_INLINE);
+            let preview = if turn.finished.is_some() {
+                format!("{}…\nOpen Full Answer to read the rest.", &answer[..limit])
+            } else {
+                super::attachments::tail(&answer, MAX_INLINE)
+            };
+            row = row.child(div().child(preview));
+        } else if !answer.is_empty() {
+            row = row.child(div().child(answer));
+        }
+        if !turn.complete && turn.finished.is_some() {
+            row = row.child(div().text_color(muted).text_size(px(11.)).child("Incomplete · Excluded From Follow-Ups"));
+        }
+        row.into_any_element()
+    }
+
+    fn agent_conversation(&self, cx: &mut Context<Self>) -> Div {
+        let chat = &self.agent_chat;
+        let session = chat.active();
+        if session.turns.is_empty() {
+            let name = provider_name(session.provider);
+            let message = if session.root.is_some() {
+                "Ask for changes in the worktree. You approve file operations here."
+            } else if session.shared.is_some() {
+                "This shared chat is saved in the provider’s project history."
+            } else if chat.save {
+                "This project saves submitted messages locally and resumes CLI sessions."
+            } else {
+                "Ask with the context you choose. History stays in this window."
+            };
+            let mut shortcuts =
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(self.debug_chip("agents-selection", "Add Selection", false, cx, |wb, window, cx| {
+                        wb.attach_agent_selection(window, cx)
+                    }));
+            if session.root.is_none() {
+                shortcuts = shortcuts.child(self.debug_chip("agents-start-task", "New Worktree Task", false, cx, |wb, window, cx| {
+                    wb.new_agent_task(window, cx)
+                }));
+            }
+            let command = actions::sidebar(session.provider);
+            if self.extension_action_available(command) {
+                shortcuts = shortcuts.child(self.debug_chip("agents-extension", "Open Extension", false, cx, move |wb, window, cx| {
+                    if wb.extension_action_available(command) {
+                        wb.execute_command(command, Vec::new(), window, cx);
+                    }
+                }));
+            }
+            let body = div()
+                .id("agents-intro")
+                .flex()
+                .flex_col()
+                .p_3()
+                .gap_1()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{name} · {}", if session.root.is_some() { "Worktree" } else { "Chat" })),
+                )
+                .child(div().text_size(px(12.)).text_color(self.foreground_or("descriptionForeground")).child(message))
+                .child(shortcuts);
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(self.scrollable("agents-intro-scroll", None, body, cx).flex_1());
+        }
+        let rows = list(
+            chat.list.clone(),
+            cx.processor(|wb: &mut Workbench, index: usize, _, cx| wb.agent_row(index, cx)),
+        )
+        .size_full();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(rows)
+            .child(self.list_scroll_layer(ListId::AgentChat, cx))
+    }
+
+    fn agent_detail(&self, title: String, text: SharedString, cx: &mut Context<Self>) -> Div {
+        self.text_selection.begin(DETAIL);
+        let content = gpui::StyledText::new(text.clone());
+        let selection = self.selectable_text(DETAIL, content.layout(), text.clone(), "");
+        let preview = self
+            .agent_chat
+            .active()
+            .attachments
+            .iter()
+            .find(|item| item.label == title && item.text.as_ptr() == text.as_ptr())
+            .and_then(|item| item.image.clone());
+        let body = div()
+            .id("agents-detail-body")
+            .children(preview.map(|image| gpui::img(image).w_full().h(px(220.))))
+            .px_3()
+            .py_1()
+            .text_size(px(12.))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| window.blur(cx))
+            .child(div().relative().child(selection).child(content));
+        let body = self.text_selection_root(DETAIL, body, cx);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .text_color(self.foreground_or("textLink.foreground"))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(self.scrollable(DETAIL, None, body, cx).flex_1())
+    }
+
+    fn agent_permission(&self, permission: &Approval, cx: &mut Context<Self>) -> Div {
+        let session = self.agent_chat.active();
+        let id = permission.id;
+        let key = session.key.clone();
+        let mut button = |button_id, label, allow, remember| {
+            let key = key.clone();
+            self.debug_chip(button_id, label, false, cx, move |wb, _, cx| {
+                wb.answer_agent_permission(&key, id, allow, remember, cx)
+            })
+            .role(Role::Button)
+            .aria_label(label)
+        };
+        let mut buttons = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .flex_none()
+            .gap_1()
+            .p_2()
+            .child(button("agents-deny", "Deny", false, false))
+            .child(button("agents-allow", "Allow Once", true, false));
+        if permission.read_only {
+            buttons = buttons.child(button("agents-allow-reads", "Allow Reads This Turn", true, true));
+        }
+        buttons = buttons.child(self.debug_chip("agents-stop", "Stop", false, cx, |wb, _, cx| wb.stop_active_agent(cx)));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(self.agent_detail(format!("Approval Required · {}", permission.title), permission.detail.clone(), cx))
+            .child(buttons)
+    }
+
+    fn agent_composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let chat = &self.agent_chat;
+        let session = chat.active();
+        let busy = session.job.is_some();
+        let focused = chat.input_focus.is_focused(window);
+        let muted = self.foreground_or("descriptionForeground");
+        let mut footer = div().flex().flex_col().flex_none().gap_1().px_2().py_1();
+        if let Some(message) = &session.notice {
+            footer = footer.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(div().flex_1().child(message.clone()))
+                    .child(self.agent_icon("agents-dismiss", "close", "Dismiss", cx, |wb, _, _| wb.agent_chat.active_mut().notice = None)),
+            );
+        }
+        if !session.attachments.is_empty() {
+            let mut files = div().flex().items_center().gap_1();
+            for (index, item) in session.attachments.iter().enumerate() {
+                let label = format!("{} · {} B", item.label, item.image.as_ref().map_or(item.text.len(), |image| image.bytes.len()));
+                files = files.child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .rounded(px(5.))
+                        .px_1()
+                        .bg(self.color("toolbar.hoverBackground"))
+                        .child(
+                            div()
+                                .id(("agents-attachment", index))
+                                .min_w_0()
+                                .text_size(px(11.))
+                                .truncate()
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .children(item.image.iter().map(|image| gpui::img(image.clone()).size(px(22.)).flex_none()))
+                                .child(label)
+                                .on_click(cx.listener(move |wb, _, _, cx| {
+                                    let s = wb.agent_chat.active_mut();
+                                    if let Some(item) = s.attachments.get(index) {
+                                        s.detail = Some(Attachment {
+                                            label: item.label.clone(),
+                                            text: item.text.clone(),
+                                        });
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("agents-remove", index))
+                                .role(Role::Button)
+                                .aria_label("Remove Attachment")
+                                .cursor_pointer()
+                                .child(self.icon("close", 17., 12., muted))
+                                .on_click(cx.listener(move |wb, _, _, cx| {
+                                    let items = &mut wb.agent_chat.active_mut().attachments;
+                                    if index < items.len() {
+                                        items.remove(index);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            footer = footer.child(files);
+        }
+        let input = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(48.))
+            .bg(self.color("input.background"))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(self.color(if focused { "focusBorder" } else { "input.border" }))
+            .px_2()
+            .py_1()
+            .on_mouse_down(MouseButton::Left, cx.listener(|wb, _, window, cx| wb.focus_agent_chat(window, cx)))
+            .child(
+                self.input_text(
+                    InputId::AgentChat,
+                    InputLook {
+                        password: false,
+                        focused,
+                        placeholder: Some(
+                            if session.root.is_some() {
+                                "Describe a change · Shift+Enter for a new line"
+                            } else {
+                                "Ask a question · Shift+Enter for a new line"
+                            }
+                            .into(),
+                        ),
+                    },
+                    cx,
+                ),
+            );
+        let mut controls = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(self.agent_icon("agents-context", "attach", "Add Context", cx, |wb, window, cx| {
+                wb.pick_agent_context(window, cx)
+            }))
+            .child(self.agent_icon("agents-image", "file-media", "Attach Image", cx, |wb, window, cx| {
+                wb.pick_agent_image(window, cx)
+            }));
+        #[cfg(target_os = "macos")]
+        {
+            controls = controls.child(self.agent_icon("agents-dictate", "mic", "Start Dictation", cx, |wb, window, cx| {
+                wb.dictate_agent_prompt(window, cx)
+            }));
+        }
+        controls = controls.child(input);
+        if !session.loading && !session.reviewing() {
+            let foreground = self.foreground_or("button.foreground");
+            let background = self.color("button.background");
+            let hover = self.color("button.hoverBackground");
+            let label = if busy { "Stop" } else { "Send" };
+            controls = controls.child(
+                div()
+                    .id("agents-submit")
+                    .debug_selector(|| "agents-submit".into())
+                    .cursor_pointer()
+                    .flex_none()
+                    .rounded(px(6.))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+                    .on_click(cx.listener(move |wb, _, window, cx| {
+                        if busy {
+                            wb.stop_active_agent(cx);
+                        } else if wb.agent_chat.active().available() {
+                            wb.send_agent_message(cx);
+                            wb.focus_agent_chat(window, cx);
+                        }
+                    }))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .text_color(foreground)
+                    .bg(background)
+                    .hover(move |v| v.bg(hover)),
+            );
+        }
+        if session.loading || busy || session.reviewing() {
+            let status = if session.reviewing() {
+                "Review in progress"
+            } else if session.loading {
+                "Loading…"
+            } else if session.stopped() {
+                "Stopping…"
+            } else {
+                &session.job.as_ref().unwrap().label
+            };
+            footer = footer.child(div().text_color(muted).text_size(px(12.)).truncate().child(status.to_owned()));
+        }
+        footer.child(controls)
+    }
+
+    pub(super) fn agent_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.agent_chat.active().pending_history {
+            let entity = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |wb, cx| {
+                    wb.load_agent_history();
+                    cx.notify();
+                });
+            });
+        }
+        let session = self.agent_chat.active();
+        let current = session
+            .job
+            .as_ref()
+            .and_then(|job| job.permission.as_ref())
+            .map(|p| p.id)
+            .or_else(|| session.detail.as_ref().map(|_| 0))
+            .map(|id| (session.key.clone(), id));
+        if self.agent_chat.detail_page != current {
+            self.text_selection.collapse_in(DETAIL);
+            self.scrollable_handle(DETAIL).set_offset(gpui::point(px(0.), px(0.)));
+            self.agent_chat.detail_page = current;
+        }
+        let session = self.agent_chat.active();
+        let panel = div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .child(self.agent_header(cx));
+        if let Some(request) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
+            return panel.child(self.agent_permission(request, cx));
+        }
+        if let Some(detail) = &session.detail {
+            let text = detail.text.clone();
+            return panel.child(self.agent_detail(detail.label.clone(), text.clone(), cx)).child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .p_2()
+                    .gap_2()
+                    .child(self.debug_chip("agents-back", "Back to Chat", true, cx, |wb, window, cx| {
+                        wb.dismiss_agent_overlay(window, cx);
+                    }))
+                    .child(self.debug_chip("agents-copy-detail", "Copy", false, cx, move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()))
+                    })),
+            );
+        }
+        panel.child(self.agent_conversation(cx)).child(self.agent_composer(window, cx))
+    }
+}

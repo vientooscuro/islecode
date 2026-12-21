@@ -280,6 +280,10 @@ pub(crate) fn run_to_end_cancellable(
 }
 
 /// Ends a running command and its children. They get time to remove their lock files first.
+pub(crate) fn stop_process_group(child: &mut Child) {
+    stop(child, &mut []);
+}
+
 fn stop(child: &mut Child, pipes: &mut [&mut PipeReader]) {
     #[cfg(unix)]
     {

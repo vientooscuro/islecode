@@ -1,0 +1,867 @@
+//! One chat turn on a worker thread. The prompt goes only to stdin, never to argv or a shell.
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+mod media;
+pub(super) use media::ImageAttachment;
+mod capabilities;
+pub(super) use capabilities::provider_status;
+#[cfg(unix)]
+mod tools;
+#[cfg(unix)]
+pub(super) use tools::read_attachment;
+
+pub(super) struct Request {
+    pub provider: Provider,
+    pub cli: Cli,
+    pub images: Vec<ImageAttachment>,
+    pub autonomous: bool,
+    pub prompt: String,
+    pub model: Option<String>,
+    pub resume: Option<String>,
+    pub resume_origin: Option<Origin>,
+    pub persist: bool,
+    pub shared_root: Option<PathBuf>,
+    pub worktree: Option<PathBuf>,
+    pub session_key: String,
+    pub replay: Option<String>,
+}
+
+pub(super) enum Event {
+    CliOrigin(Origin),
+    NewScratch(String),
+    SharedId(String),
+    Text(String),
+    Status(String),
+    Step(String),
+    Approval {
+        read_only: bool,
+        title: String,
+        detail: String,
+        reply: mpsc::Sender<bool>,
+    },
+    Usage {
+        input: u64,
+        output: u64,
+    },
+    Model(String),
+}
+
+#[derive(Copy, Clone, Eq, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) enum Provider {
+    Codex,
+    Claude,
+}
+
+const MAX_LINE: usize = 2 * 1024 * 1024;
+const MAX_REPLY: usize = 512 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(600);
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Cli {
+    // Only the running extension registry supplies this directory. Never
+    // accept a binary path from settings, a request or workspace storage.
+    pub extension: Option<PathBuf>,
+    pub profile: Option<PathBuf>,
+    pub prefer_extension: bool,
+    pub approved_location: bool,
+}
+
+// Only an origin label may be restored. The executable is always resolved afresh
+// for the request and never taken from the transcript.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum Origin {
+    Standalone(usize),
+    Extension(String),
+}
+
+impl Cli {
+    fn gallery_install(&self, provider: Provider) -> bool {
+        let Some(folder) = self.extension.as_deref() else { return false };
+        let Some(parent) = folder.parent() else { return false };
+        let Some(name) = folder.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let default = parent.join("extensions.json");
+        let profile = self.profile.as_ref().unwrap_or(&default);
+        let check = |path: &PathBuf, shared: bool| -> Option<bool> {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path).ok()?.take(8 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+            let entries = serde_json::from_slice::<Vec<Value>>(&bytes).ok()?;
+            let entry = entries.iter().find(|entry| {
+                entry["identifier"]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(provider.extension_id()))
+                    && entry["relativeLocation"] == name
+            })?;
+            let receipt = &entry["metadata"];
+            Some(
+                (!shared || receipt["isApplicationScoped"] == true || receipt["isBuiltin"] == true)
+                    && receipt["source"] == "gallery"
+                    && ["id", "publisherId"]
+                        .iter()
+                        .all(|key| receipt[*key].as_str().is_some_and(|value| !value.is_empty())),
+            )
+        };
+        check(profile, false)
+            .or_else(|| (profile != &default).then(|| check(&default, true)).flatten())
+            .unwrap_or(false)
+    }
+}
+
+impl Request {
+    fn prepare_shared(&mut self) -> Result<(), String> {
+        if let Some(root) = &self.shared_root {
+            if !root.is_absolute() || !root.is_dir() || self.worktree.is_some() || self.autonomous {
+                return Err("Shared chats require a local project without worktree tools.".into());
+            }
+            self.persist = true;
+            self.replay = None;
+        }
+        Ok(())
+    }
+
+    fn bind_origin(&mut self, origin: &Origin) -> Result<(), String> {
+        if self.shared_root.is_none() && self.resume.is_some() && self.resume_origin.as_ref() != Some(origin) {
+            self.resume = None;
+            self.prompt = self.replay.take().ok_or("Cannot reconnect without local context.")?;
+        }
+        Ok(())
+    }
+}
+
+impl Provider {
+    pub(super) fn extension_id(self) -> &'static str {
+        match self {
+            Self::Codex => "openai.chatgpt",
+            Self::Claude => "anthropic.claude-code",
+        }
+    }
+
+    fn bundled(self, cli: &Cli) -> Option<(PathBuf, Origin)> {
+        let dir = cli.extension.as_ref()?;
+        let relative = match self {
+            Self::Codex if cfg!(all(target_os = "macos", target_arch = "aarch64")) => "bin/macos-aarch64/codex",
+            Self::Codex if cfg!(all(target_os = "macos", target_arch = "x86_64")) => "bin/macos-x86_64/codex",
+            Self::Claude if cfg!(target_os = "macos") => "resources/native-binary/claude",
+            _ => return None,
+        };
+        if !dir.is_absolute() || !dir.file_name()?.to_str()?.starts_with(&format!("{}-", self.extension_id())) {
+            return None;
+        }
+        let file = dir.join(relative);
+        if file.canonicalize().ok()? != file || !file.is_file() {
+            return None;
+        }
+        if !(cli.prefer_extension && cli.approved_location) && !cli.gallery_install(self) {
+            return None;
+        }
+        Some((file, Origin::Extension(dir.file_name()?.to_str()?.to_owned())))
+    }
+
+    fn executable(self, cli: &Cli) -> Result<(PathBuf, Origin), String> {
+        if cli.prefer_extension {
+            return self
+                .bundled(cli)
+                .ok_or_else(|| "Extension CLI unavailable. Enable the extension or reselect its CLI in Manage Chat.".into());
+        }
+        let name = match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        };
+        // GUI launches on macOS often lack Homebrew and the user's local bin directory on PATH.
+        let mut dirs = Vec::new();
+        if let Some(home) = crate::home_dir().filter(|dir| dir.is_absolute()) {
+            dirs.push(home.join(".local/bin"));
+            #[cfg(windows)]
+            dirs.push(home.join("AppData/Local/Microsoft/WinGet/Links"));
+        }
+        #[cfg(unix)]
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(PathBuf::from));
+        dirs.iter()
+            .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+            .enumerate()
+            .find_map(|(slot, path)| path.canonicalize().ok().filter(|p| p.is_file()).map(|file| (file, Origin::Standalone(slot))))
+            .or_else(|| self.bundled(cli))
+            .ok_or_else(|| format!("{self:?} CLI not found. Install {name} in ~/.local/bin or choose Use Extension CLI in Manage Chat."))
+    }
+}
+
+fn cli_command(binary: &std::path::Path) -> Command {
+    let mut command = Command::new(binary);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    exthost::hide_console(&mut command);
+    command
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(session_key: &str) -> Result<Self, String> {
+        Self::create(session_key).map_err(|e| e.to_string())
+    }
+
+    fn for_request(request: &mut Request, emit: &mut impl FnMut(Event)) -> Result<Self, String> {
+        match Self::create(&request.session_key) {
+            Ok(scratch) => return Ok(scratch),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e.to_string()),
+        }
+        // A stale directory or a concurrent request owns this key. Never inspect its contents.
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+        let key = format!("{:032x}", u128::from_ne_bytes(nonce));
+        let scratch = Self::new(&key)?;
+        // Shared sessions are identified by the project cwd. A fresh staging directory is invisible to the chat.
+        if request.shared_root.is_some() {
+            return Ok(scratch);
+        }
+        if request.resume.take().is_some() {
+            request.prompt = request.replay.take().ok_or("Cannot restart this chat without local context.")?;
+        }
+        request.session_key = key.clone();
+        emit(Event::NewScratch(key));
+        Ok(scratch)
+    }
+
+    fn create(session_key: &str) -> std::io::Result<Self> {
+        if session_key.len() != 32 || !session_key.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid local session key."));
+        }
+        // Recreate the same empty cwd for Claude resume. Never reuse or delete an existing directory.
+        let path = std::env::temp_dir().join(format!("islecode-chat-{session_key}"));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("response.json"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
+struct Running(Child, bool);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.1 {
+            crate::git_command::stop_process_group(&mut self.0);
+        }
+    }
+}
+
+pub(super) fn models(provider: Provider, cli: Cli) -> Result<Vec<String>, String> {
+    if provider == Provider::Claude {
+        return Ok(["sonnet", "opus", "haiku"].map(str::to_string).into());
+    }
+    // The CLI's bundled catalog avoids contacting the account or starting an app-server with user connectors.
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+    let scratch = Scratch::new(&format!("{:032x}", u128::from_ne_bytes(nonce)))?;
+    let mut child = Running(
+        cli_command(&provider.executable(&cli)?.0)
+            .current_dir(&scratch.0)
+            .args(["debug", "models", "--bundled"])
+            .stdin(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?,
+        false,
+    );
+    let output = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = tx.send(output.take(8 * 1024 * 1024).read_to_end(&mut bytes).map(|_| bytes));
+        })
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let bytes = rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| "Model catalog unavailable.")?
+        .map_err(|e| e.to_string())?;
+    while Instant::now() < deadline {
+        if let Some(status) = child.0.try_wait().map_err(|e| e.to_string())? {
+            child.1 = true;
+            if !status.success() {
+                break;
+            }
+            let catalog: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid model catalog.")?;
+            let mut models = Vec::new();
+            for model in catalog["models"].as_array().into_iter().flatten() {
+                if model["visibility"] == "list"
+                    && let Some(slug) = model["slug"].as_str().filter(|s| valid_model(s))
+                    && !models.iter().any(|m| m == slug)
+                {
+                    models.push(slug.to_owned());
+                }
+            }
+            if !models.is_empty() {
+                return Ok(models);
+            }
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    Err("Model catalog unavailable. Use the CLI default or enter a model.".into())
+}
+
+pub(super) fn valid_model(model: &str) -> bool {
+    model.len() <= 128 && model.starts_with(|c: char| c.is_ascii_alphanumeric()) && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/[]".contains(&b))
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    id.len() == 36
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() })
+}
+
+struct Launch<'a> {
+    media: media::Media,
+    request: &'a Request,
+    scratch: &'a Scratch,
+    binary: PathBuf,
+    modified: std::time::SystemTime,
+    started: Instant,
+}
+
+fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Command, String> {
+    let request = launch.request;
+    let scratch = launch.scratch;
+    if launch.binary.metadata().and_then(|m| m.modified()).ok() != Some(launch.modified) {
+        return Err("The CLI changed during this request. Reconnect to continue.".into());
+    }
+    let mut cmd = cli_command(&launch.binary);
+    cmd.current_dir(request.shared_root.as_ref().unwrap_or(&scratch.0));
+    let schema = scratch.0.join("response.json");
+    match request.provider {
+        Provider::Codex => {
+            cmd.args([
+                "exec",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "--json",
+                "-c",
+                "web_search=\"disabled\"",
+            ]);
+            for feature in [
+                "hooks",
+                "shell_tool",
+                "apps",
+                "plugins",
+                "browser_use",
+                "image_generation",
+                "view_image",
+                "unified_exec",
+            ] {
+                cmd.args(["--disable", feature]);
+            }
+            if !request.persist {
+                cmd.arg("--ephemeral");
+            }
+            if request.worktree.is_some() {
+                cmd.arg("--output-schema").arg(&schema);
+            }
+            if let Some(model) = &request.model {
+                cmd.args(["--model", model]);
+            }
+            // Imported threads may have allowed delegation in the native client.
+            if request.shared_root.is_some() {
+                cmd.args(["--disable", "multi_agent", "--disable", "multi_agent_v2"]);
+            }
+            if let Some(id) = resume {
+                cmd.args(["resume", id]);
+            } else {
+                cmd.arg("--no-subagents");
+            }
+            if images {
+                launch.media.codex_args(&mut cmd);
+            }
+            cmd.arg("-");
+        }
+        Provider::Claude => {
+            cmd.args([
+                "-p",
+                "--safe-mode",
+                "--restricted",
+                "--tools",
+                "",
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+                "--permission-mode",
+                "dontAsk",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+            ]);
+            if images {
+                cmd.args(["--input-format", "stream-json"]);
+            }
+            if !request.persist {
+                cmd.arg("--no-session-persistence");
+            }
+            if let Some(id) = resume {
+                cmd.args(["--resume", id]);
+            }
+            if let Some(model) = &request.model {
+                cmd.args(["--model", model]);
+            }
+            if request.worktree.is_some() {
+                cmd.args(["--json-schema", response_schema(request.autonomous).as_ref()]);
+            }
+        }
+    }
+    Ok(cmd)
+}
+
+fn response_schema(autonomous: bool) -> std::borrow::Cow<'static, str> {
+    if autonomous {
+        std::borrow::Cow::Owned(SCHEMA.replace("\"create\",", "\"create\",\"shell\","))
+    } else {
+        std::borrow::Cow::Borrowed(SCHEMA)
+    }
+}
+
+const SCHEMA: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["list","read","search","edit","create","answer"]},"path":{"type":"string"},"text":{"type":"string"},"replacement":{"type":"string"}},"required":["action","path","text","replacement"],"additionalProperties":false}"#;
+
+struct Turn {
+    reply: String,
+    session: Option<String>,
+    input: u64,
+    output: u64,
+}
+
+fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &AtomicBool, emit: &mut impl FnMut(Event)) -> Result<Turn, String> {
+    if prompt.len() > 1024 * 1024 {
+        return Err("Prompt exceeds 1 MiB. Start a new chat or shorten the selection.".into());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    let request = launch.request;
+    let provider = request.provider;
+    let images = launch.media.include(request);
+    let prompt = if images && provider == Provider::Claude {
+        media::claude_stdin(&prompt, &request.images)
+    } else {
+        prompt
+    };
+    let mut child = Running(
+        command(launch, resume, images)?
+            .spawn()
+            .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
+        false,
+    );
+    emit(Event::Status("Waiting for response…".into()));
+    if cancel.load(Ordering::Acquire) {
+        return Err("Stopped".into());
+    }
+    let mut input = child.0.stdin.take().unwrap();
+    let output = child.0.stdout.take().unwrap();
+    // Neither pipe may block cancellation, including when a CLI stalls before consuming stdin.
+    let (tx, rx) = mpsc::sync_channel(8);
+    let errors = tx.clone();
+    thread::Builder::new()
+        .spawn(move || {
+            if input.write_all(prompt.as_bytes()).is_err() {
+                let _ = errors.send(Err("Could not deliver the prompt. Check the installed CLI version."));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    thread::Builder::new()
+        .spawn(move || {
+            let mut reader = BufReader::new(output);
+            loop {
+                let mut line = String::new();
+                match reader.by_ref().take(MAX_LINE as u64 + 1).read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) if line.len() <= MAX_LINE => {
+                        if tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = tx.send(Err("Invalid or oversized CLI event"));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    let structured = request.worktree.is_some();
+    let mut turn = Turn {
+        reply: String::new(),
+        session: None,
+        input: 0,
+        output: 0,
+    };
+    let mut completed = false;
+    let mut bytes = 0;
+    let tick = Duration::from_millis(50);
+    let failed = || format!("{provider:?} request failed. Check the CLI version and sign-in status.");
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Stopped".into());
+        }
+        if launch.started.elapsed() > TIMEOUT {
+            return Err(format!("{provider:?} request timed out."));
+        }
+        match rx.recv_timeout(tick) {
+            Ok(line) => {
+                let line = line?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let event: Value = serde_json::from_str(&line).map_err(|_| format!("Unexpected {provider:?} CLI output."))?;
+                let kind = event["type"].as_str().unwrap_or_default();
+                let init = request.shared_root.is_some()
+                    && provider == Provider::Claude
+                    && kind == "system"
+                    && event["subtype"] == "init"
+                    && event["session_id"].is_string();
+                if init || (provider == Provider::Codex && kind == "thread.started") || (provider == Provider::Claude && kind == "result") {
+                    let id = event[if provider == Provider::Codex { "thread_id" } else { "session_id" }]
+                        .as_str()
+                        .filter(|id| valid_id(id))
+                        .ok_or_else(failed)?;
+                    if resume.is_some_and(|old| old != id) || turn.session.as_deref().is_some_and(|old| old != id) {
+                        return Err("The provider resumed a different chat.".into());
+                    }
+                    if request.shared_root.is_some() && turn.session.is_none() {
+                        emit(Event::SharedId(id.into()));
+                    }
+                    turn.session = Some(id.into());
+                }
+                if provider == Provider::Claude
+                    && kind == "system"
+                    && event["subtype"] == "init"
+                    && let Some(model) = event["model"].as_str()
+                {
+                    emit(Event::Model(model.to_owned()));
+                }
+                if (provider == Provider::Codex && kind == "turn.completed") || (provider == Provider::Claude && kind == "result" && event["is_error"] == false)
+                {
+                    completed = true;
+                    turn.input = event["usage"]["input_tokens"].as_u64().unwrap_or_default();
+                    turn.output = event["usage"]["output_tokens"].as_u64().unwrap_or_default();
+                    if structured && provider == Provider::Claude {
+                        turn.reply = event["structured_output"].to_string();
+                        if turn.reply.len() > MAX_REPLY {
+                            return Err("Oversized tool response.".into());
+                        }
+                    }
+                }
+                if let Some(text) = delta(provider, &event, bytes > 0).map_err(|_| failed())?.filter(|s| !s.is_empty()) {
+                    bytes += text.len();
+                    if bytes > MAX_REPLY {
+                        return Err("Reply exceeds 512 KiB.".into());
+                    }
+                    if !structured {
+                        if bytes == text.len() {
+                            emit(Event::Status("Receiving response…".into()));
+                        }
+                        emit(Event::Text(text.to_owned()));
+                    } else if provider == Provider::Codex {
+                        turn.reply = text.to_owned();
+                    }
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => match child.0.try_wait().map_err(|e| e.to_string())? {
+                Some(status) => {
+                    child.1 = true;
+                    return if status.success()
+                        && completed
+                        && (!request.persist || turn.session.is_some())
+                        && (if structured { !turn.reply.is_empty() } else { bytes > 0 })
+                    {
+                        Ok(turn)
+                    } else {
+                        Err(failed())
+                    };
+                }
+                None => thread::sleep(tick),
+            },
+        }
+    }
+}
+
+fn delta(provider: Provider, event: &Value, emitted: bool) -> Result<Option<&str>, ()> {
+    match (provider, event["type"].as_str().unwrap_or_default()) {
+        (Provider::Codex, "turn.failed") => Err(()),
+        (Provider::Codex, "item.completed") if event["item"]["type"] == "agent_message" => Ok(event["item"]["text"].as_str()),
+        (Provider::Claude, "stream_event") if event["event"]["delta"]["type"] == "text_delta" => Ok(event["event"]["delta"]["text"].as_str()),
+        (Provider::Claude, "result") if event["is_error"] == true => Err(()),
+        // Claude repeats the full response after streaming, but some models only supply this final result.
+        (Provider::Claude, "result") if !emitted => Ok(event["result"].as_str()),
+        _ => Ok(None),
+    }
+}
+
+pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl FnMut(Event)) -> Result<Option<String>, String> {
+    request.prepare_shared()?;
+    if request.resume.as_ref().is_some_and(|id| !request.persist || !valid_id(id)) {
+        return Err("Invalid provider session ID.".into());
+    }
+    if let Some(model) = &request.model {
+        if !valid_model(model) {
+            return Err("Invalid model name.".into());
+        }
+        emit(Event::Model(model.clone()));
+    }
+    let (binary, origin) = request.provider.executable(&request.cli)?;
+    request.bind_origin(&origin)?;
+    emit(Event::CliOrigin(origin));
+    let modified = binary.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    let scratch = Scratch::for_request(&mut request, &mut emit)?;
+    let launch = Launch {
+        media: media::Media::prepare(request.provider, &scratch, &request.images)?,
+        request: &request,
+        scratch: &scratch,
+        binary,
+        modified,
+        started: Instant::now(),
+    };
+    if let Some(root) = &request.worktree {
+        #[cfg(unix)]
+        return tools::run(&launch, root, &cancel, &mut emit);
+        #[cfg(not(unix))]
+        {
+            let _ = root;
+            return Err("Worktree tools require Unix file descriptors.".into());
+        }
+    }
+    let result = turn(&launch, request.prompt.clone(), request.resume.as_deref(), &cancel, &mut emit)?;
+    emit(Event::Usage {
+        input: result.input,
+        output: result.output,
+    });
+    Ok(result.session.filter(|_| request.persist))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stale_scratch_replays_local_context_without_reusing_the_directory() {
+        let key = format!("{:032x}", getrandom::u64().unwrap());
+        let stale = Scratch::new(&key).unwrap();
+        let marker = stale.0.join("response.json");
+        std::fs::write(&marker, "untouched").unwrap();
+        let mut request = Request {
+            cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
+            resume_origin: None,
+            provider: Provider::Claude,
+            prompt: "latest".into(),
+            resume: Some("12345678-1234-1234-1234-123456789abc".into()),
+            persist: true,
+            session_key: key,
+            model: None,
+            shared_root: None,
+            worktree: None,
+            replay: Some("local context".into()),
+        };
+        let mut rotated = None;
+        let scratch = Scratch::for_request(&mut request, &mut |event| {
+            if let Event::NewScratch(key) = event {
+                rotated = Some(key)
+            }
+        })
+        .unwrap();
+        assert_ne!(scratch.0, stale.0);
+        assert_eq!(rotated.as_ref(), Some(&request.session_key));
+        assert_eq!(request.prompt, "local context");
+        assert!(request.resume.is_none());
+        assert_eq!(std::fs::read_to_string(marker).unwrap(), "untouched");
+        request.session_key = "../invalid".into();
+        assert!(Scratch::for_request(&mut request, &mut |_| panic!("invalid keys cannot rotate")).is_err());
+    }
+
+    #[test]
+    fn gallery_source_requires_the_profile_receipt_for_this_installation() {
+        let scratch = Scratch::new(&format!("{:032x}", getrandom::u64().unwrap())).unwrap();
+        let profile = scratch.0.join("extensions.json");
+        let cli = Cli {
+            extension: Some(scratch.0.join("openai.chatgpt-test")),
+            ..Default::default()
+        };
+        let mut entry = json!({"identifier":{"id":"openai.chatgpt"}, "relativeLocation":"openai.chatgpt-test",
+            "metadata":{"source":"vsix", "id":"test", "publisherId":"test"}});
+        let check = |entry: &Value| {
+            std::fs::write(&profile, json!([entry]).to_string()).unwrap();
+            cli.gallery_install(Provider::Codex)
+        };
+        assert!(!check(&entry));
+        entry["metadata"]["source"] = json!("gallery");
+        assert!(check(&entry));
+        assert!(!cli.gallery_install(Provider::Claude));
+        entry["relativeLocation"] = json!("openai.chatgpt-old");
+        assert!(!check(&entry));
+        std::fs::remove_file(profile).unwrap();
+    }
+
+    #[test]
+    fn shared_resume_keeps_the_project_and_id_across_cli_and_scratch_changes() {
+        let key = format!("{:032x}", getrandom::u64().unwrap());
+        let project = Scratch::new(&key).unwrap();
+        let id = "12345678-1234-1234-1234-123456789abc";
+        for provider in [Provider::Codex, Provider::Claude] {
+            let mut request = Request {
+                provider,
+                cli: Default::default(),
+                images: Vec::new(),
+                autonomous: false,
+                prompt: "latest".into(),
+                resume: Some(id.into()),
+                resume_origin: Some(Origin::Standalone(0)),
+                persist: false,
+                session_key: key.clone(),
+                model: None,
+                shared_root: Some(project.0.clone()),
+                worktree: None,
+                replay: Some("old messages".into()),
+            };
+            request.prepare_shared().unwrap();
+            request.bind_origin(&Origin::Extension("extension".into())).unwrap();
+            let stage = Scratch::for_request(&mut request, &mut |_| panic!("must not reset chat")).unwrap();
+            assert_ne!(stage.0, project.0);
+            assert_eq!(request.prompt, "latest");
+            assert!(request.persist && request.replay.is_none());
+            assert_eq!(request.resume.as_deref(), Some(id));
+            let binary = std::env::current_exe().unwrap();
+            let launch = Launch {
+                media: Default::default(),
+                request: &request,
+                scratch: &stage,
+                modified: binary.metadata().unwrap().modified().unwrap(),
+                binary,
+                started: Instant::now(),
+            };
+            let cmd = command(&launch, request.resume.as_deref(), false).unwrap();
+            assert_eq!(cmd.get_current_dir(), Some(project.0.as_path()));
+            assert!(cmd.get_args().any(|arg| arg == id));
+            assert!(!cmd.get_args().any(|arg| arg == "--ephemeral" || arg == "--no-session-persistence"));
+            request.worktree = Some(project.0.clone());
+            assert!(request.prepare_shared().is_err());
+        }
+    }
+
+    #[test]
+    fn provider_resume_stays_on_its_original_cli() {
+        let mut request = Request {
+            cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
+            provider: Provider::Codex,
+            prompt: "latest".into(),
+            resume: Some("12345678-1234-1234-1234-123456789abc".into()),
+            resume_origin: Some(Origin::Standalone(0)),
+            persist: true,
+            session_key: "unused".into(),
+            model: None,
+            shared_root: None,
+            worktree: None,
+            replay: Some("local transcript".into()),
+        };
+        request.bind_origin(&Origin::Standalone(0)).unwrap();
+        assert!(request.resume.is_some());
+        request.bind_origin(&Origin::Extension("openai.chatgpt-test".into())).unwrap();
+        assert!(request.resume.is_none());
+        assert_eq!(request.prompt, "local transcript");
+    }
+
+    #[test]
+    fn resume_never_accepts_names_or_implicit_sessions() {
+        assert!(valid_id("12345678-1234-1234-1234-123456789abc"));
+        for name in ["--last", "latest", "12345678-1234-1234-1234-123456789abz"] {
+            assert!(!valid_id(name));
+        }
+        assert!(!valid_model("--config"));
+        assert!(valid_model("sonnet[1m]"));
+    }
+
+    #[test]
+    fn codex_only_emits_completed_agent_messages() {
+        let mut event = json!({"type":"item.started","item":{"type":"agent_message","text":"answer"}});
+        assert_eq!(delta(Provider::Codex, &event, false), Ok(None));
+        event["type"] = json!("item.completed");
+        assert_eq!(delta(Provider::Codex, &event, false), Ok(Some("answer")));
+        event["item"]["type"] = json!("reasoning");
+        assert_eq!(delta(Provider::Codex, &event, false), Ok(None));
+        assert!(delta(Provider::Codex, &json!({"type":"turn.failed"}), true).is_err());
+    }
+
+    #[test]
+    fn claude_result_falls_back_without_repeating_streamed_text() {
+        let event = json!({"type":"stream_event","event":{"delta":{"type":"text_delta","text":"hello"}}});
+        assert_eq!(delta(Provider::Claude, &event, false), Ok(Some("hello")));
+        let result = json!({"type":"result","result":"hello"});
+        assert_eq!(delta(Provider::Claude, &result, true), Ok(None));
+        assert_eq!(delta(Provider::Claude, &result, false), Ok(Some("hello")));
+        assert!(delta(Provider::Claude, &json!({"type":"result","is_error":true,"result":"error"}), false).is_err());
+    }
+}
+
+/// Cancel as soon as the real child has spawned, before delivering a prompt.
+#[cfg(all(test, unix))]
+#[test]
+#[ignore = "requires both installed agent CLIs"]
+fn live_cancellation_stops_both_provider_processes() {
+    for provider in [Provider::Codex, Provider::Claude] {
+        let key = exthost::main_thread_storage::generate_uuid().replace('-', "");
+        let request = Request {
+            cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
+            resume_origin: None,
+            provider,
+            session_key: key.clone(),
+            model: None,
+            prompt: "unused".into(),
+            persist: false,
+            resume: None,
+            replay: None,
+            shared_root: None,
+            worktree: None,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let result = run(request, cancel.clone(), |event| {
+            if matches!(event, Event::Status(_)) {
+                cancel.store(true, Ordering::Release);
+            }
+        });
+        assert!(cancel.load(Ordering::Acquire));
+        assert_eq!(result.unwrap_err(), "Stopped");
+        assert!(Scratch::new(&key).is_ok(), "cleanup after {provider:?} cancellation");
+    }
+}

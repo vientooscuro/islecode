@@ -262,7 +262,10 @@ fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
         cx.run_until_parked();
     };
 
-    open(dir.join("b/.vscode/settings.json"), cx);
+    let private = config::service::folder_config_dir(&dir.join("User"), &dir.join("b"));
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("settings.json"), "{}").unwrap();
+    open(private.join("settings.json"), cx);
     let folder_action = cx.debug_bounds("_workbench.action.openFolderSettings").expect("the folder settings get Open Settings (UI)");
     cx.simulate_click(folder_action.center(), gpui::Modifiers::default());
     workbench.read_with(cx, |workbench, _| {

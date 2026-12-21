@@ -134,16 +134,19 @@ async function archiveCommand(env) {
 	}
 	const archivePath = archive.archivePathFor({ home: os.homedir(), scheme: chosen.scheme, date: new Date() });
 	await fs.promises.mkdir(path.dirname(archivePath), { recursive: true });
+	const configuration = settings().get('configuration') || undefined;
 	const args = archive.archiveArgs({
 		container: env.container,
 		scheme: chosen.scheme,
-		configuration: settings().get('configuration') || undefined,
+		configuration,
 		destination: chosen.destination,
 		archivePath,
 		derivedDataPath: ui.derivedDataPath(env),
 		extra: allowsProvisioning() ? ['-allowProvisioningUpdates'] : [],
 	});
-	const result = await stream(env, `Archiving ${chosen.scheme}`, args);
+	const destination = archive.genericDestination(chosen.destination).replace('generic/platform=', '').replace(',variant=', ' · ');
+	const report = { action: 'archive', container: env.container, scheme: chosen.scheme, configuration, destination };
+	const result = await stream(env, `Archiving ${chosen.scheme}`, args, { report });
 	if (result.aborted) {
 		return;
 	}

@@ -159,6 +159,8 @@ pub enum HoverContent {
     Markdown(Value),
     /// languageStatus.ts `_combinedEntryTooltip`: one row per status of the current view model.
     LanguageStatus,
+    /// A title bar build can change or finish under a stationary pointer.
+    BuildProgress,
     /// updateTooltip.ts, pointing at the title bar's update entry.
     Update,
     /// settingsEditorSettingIndicators.ts' policy indicator: the text, then the "View policy settings" action in the
@@ -720,13 +722,45 @@ impl Workbench {
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(&action_title(command, title), command, &self.key_context(window)),
             HoverContent::Composite { title, container } => self.composite_title(title, container, window),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
+            HoverContent::BuildProgress => self.build_progress_hover_text().unwrap_or_default(),
             HoverContent::Update => crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/updateTitleBarEntry#updateIndicator.update"), "Update").into_owned(),
             HoverContent::TreeItem { .. } => crate::nls::localize_key(Some("vs/platform/hover/browser/updatableHoverWidget#iconLabel.loading"), "Loading...").into_owned(),
             HoverContent::ScmHistoryItem(index) => self.scm_graph.view_models.get(*index).map(|view_model| self.hover_text(&super::scm_graph_view::history_item_hover(&view_model.history_item), window)).unwrap_or_default(),
         }
     }
 
-    pub(super) fn hover_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn refresh_build_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tracks = self.hovers.target.as_ref().is_some_and(|target| target.content == HoverContent::BuildProgress);
+        let shows = self.hovers.shown.as_ref().is_some_and(|hover| hover.target.content == HoverContent::BuildProgress);
+        if !tracks && !shows {
+            return;
+        }
+        if let Some(text) = self.build_progress_hover_text() {
+            if let Some(hover) = self.hovers.shown.as_mut().filter(|_| shows) {
+                hover.text = text;
+            }
+            return;
+        }
+
+        // Removing the button removes its mouse-out handler, even before the delay expires.
+        if tracks {
+            self.hovers.target = None;
+            self.hovers.pending = None;
+            self.hovers.dismissed = false;
+        }
+        if shows {
+            self.hovers.shown = None;
+            self.hovers.hiding = None;
+            self.hovers.locked = false;
+            self.hovers.mouse_in_hover = false;
+            if self.workbench_hover_focus.is_focused(window) {
+                window.blur(cx);
+            }
+        }
+    }
+
+    pub(super) fn hover_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.refresh_build_hover(window, cx);
         let hover = self.hovers.shown.as_ref()?;
         let preview = matches!(hover.target.content, HoverContent::Preview(_));
         let markdown = match &hover.target.content {

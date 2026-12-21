@@ -1,0 +1,854 @@
+//! Native agent sessions belong to one project tab. A worker has only the submitted
+//! request, cancellation token and event channel. The workbench owns all approvals.
+use super::{
+    Workbench,
+    agent_runtime::{self, Cli, Event, Provider, Request},
+    agent_tree::Tree,
+    input_box_view::{InputId, InputLook, InputView},
+    panel::PanelView,
+    part_view::CachedPart,
+};
+use crate::{commands::Outcome, input_box::InputBox};
+use futures::{StreamExt, channel::mpsc, future::AbortHandle};
+use gpui::{Context, FocusHandle, ListAlignment, ListState, SharedString, Window, div, prelude::*, px};
+use std::{
+    cell::OnceCell,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+mod actions;
+pub(crate) use actions::COMMANDS;
+mod attachments;
+mod history;
+mod import;
+mod media;
+mod provider_log;
+mod teamwork;
+pub(super) use history::private_storage_key;
+mod selection;
+mod tasks;
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub(super) const PANEL: &str = "islecode.panel.agents";
+const LIMIT: usize = 64 * 1024;
+const MAX_TURNS: usize = 64;
+const MAX_CHATS: usize = 32;
+const MAX_RUNNING: usize = 4;
+
+fn provider_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Codex => "Codex",
+        Provider::Claude => "Claude Code",
+    }
+}
+
+#[derive(Default)]
+struct Turn {
+    question: SharedString,
+    answer: String,
+    finished: Option<SharedString>,
+    complete: bool,
+    replacement: Option<std::ops::Range<usize>>,
+    markdown: OnceCell<Vec<crate::markdown::Block>>,
+    model: Option<String>,
+    usage: Option<(u64, u64)>,
+    actions: Vec<String>,
+}
+
+impl Turn {
+    fn finish(&mut self, complete: bool) {
+        self.complete = complete;
+        if complete {
+            self.replacement = selection::replacement_range(&self.answer);
+        }
+        self.finished = Some(std::mem::take(&mut self.answer).into());
+    }
+}
+
+struct Approval {
+    title: String,
+    detail: SharedString,
+    read_only: bool,
+    reply: std::sync::mpsc::Sender<bool>,
+    id: u64,
+}
+
+#[derive(Clone)]
+struct ExtensionLaunch {
+    path: PathBuf,
+    claimed: Arc<AtomicBool>,
+}
+
+impl ExtensionLaunch {
+    fn new(path: PathBuf) -> Self {
+        Self { path, claimed: Arc::default() }
+    }
+
+    // Only the worker choosing the bundled CLI and the registry removing it
+    // can claim this installation, once each. The second must stop the launch.
+    fn claim(&self) -> bool {
+        !self.claimed.swap(true, Ordering::AcqRel)
+    }
+}
+
+struct Job {
+    label: String,
+    cancel: Arc<AtomicBool>,
+    check_abort: Option<AbortHandle>,
+    permission: Option<Approval>,
+    allow_reads: bool,
+    extension: Option<ExtensionLaunch>,
+    peer: Option<ExtensionLaunch>,
+}
+impl Job {
+    fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            cancel: Arc::default(),
+            check_abort: None,
+            permission: None,
+            allow_reads: false,
+            extension: None,
+            peer: None,
+        }
+    }
+    fn stop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(abort) = self.check_abort.take() {
+            abort.abort();
+        }
+        if let Some(approval) = self.permission.take() {
+            let _ = approval.reply.send(false);
+        }
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct ContextItem {
+    image: Option<agent_runtime::ImageAttachment>,
+    label: String,
+    text: SharedString,
+    roots: Vec<PathBuf>,
+}
+
+struct Attachment {
+    label: String,
+    text: SharedString,
+}
+
+pub(super) struct ReviewGuard {
+    pub(super) tree: Tree,
+    hold: std::rc::Rc<()>,
+}
+
+struct Session {
+    key: String,
+    provider: Provider,
+    title: Option<String>,
+    model: Option<String>,
+    prefer_extension: bool,
+    approved_extension: Option<PathBuf>,
+    shared: Option<import::Shared>,
+    remote: Option<String>,
+    origin: Option<agent_runtime::Origin>,
+    // Store only the original workspace path. The task path and base must come
+    // from the verified worktree registration, never from a serialized path.
+    root: Option<PathBuf>,
+    tree: Option<Tree>,
+    turns: Vec<Turn>,
+    input: InputBox,
+    attachments: Vec<ContextItem>,
+    retry: Option<(String, Vec<ContextItem>)>,
+    draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
+    job: Option<Job>,
+    notice: Option<String>,
+    unread: bool,
+    report: Option<tasks::Report>,
+    detail: Option<Attachment>,
+    loading: bool,
+    pending_history: bool,
+    generation: Arc<()>,
+    review: std::rc::Weak<()>,
+    scratch: Option<String>,
+    context_roots: Vec<PathBuf>,
+}
+
+fn new_key() -> String {
+    exthost::main_thread_storage::generate_uuid().replace('-', "")
+}
+
+impl Session {
+    fn new(provider: Provider) -> Self {
+        Self {
+            key: new_key(),
+            provider,
+            title: None,
+            model: None,
+            prefer_extension: false,
+            approved_extension: None,
+            shared: None,
+            remote: None,
+            origin: None,
+            root: None,
+            tree: None,
+            turns: Vec::new(),
+            input: Default::default(),
+            attachments: Vec::new(),
+            retry: None,
+            draft_roots: Default::default(),
+            job: None,
+            notice: None,
+            unread: false,
+            report: None,
+            detail: None,
+            loading: false,
+            pending_history: false,
+            generation: Arc::new(()),
+            review: Default::default(),
+            scratch: None,
+            context_roots: Vec::new(),
+        }
+    }
+    fn label(&self) -> String {
+        self.title.clone().unwrap_or_else(|| {
+            self.turns
+                .first()
+                .and_then(|turn| turn.question.lines().find(|s| !s.trim().is_empty()))
+                .map(|s| s.trim().chars().take(60).collect())
+                .unwrap_or_else(|| if self.root.is_some() { "Worktree Task".into() } else { "New Chat".into() })
+        })
+    }
+    fn stopped(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.cancel.load(Ordering::Acquire))
+    }
+    fn reviewing(&self) -> bool {
+        self.review.strong_count() > 0
+    }
+    fn available(&self) -> bool {
+        self.job.is_none() && !self.loading && !self.reviewing()
+    }
+    fn inline_roots(&self) -> &[PathBuf] {
+        self.draft_roots.range(..=self.input.undo_depth()).next_back().map_or(&[], |(_, roots)| roots)
+    }
+    fn insert_selection(&mut self, text: &str, mut roots: Vec<PathBuf>) {
+        if self.input.selected_range().len() != self.input.len() {
+            roots.extend_from_slice(self.inline_roots());
+        }
+        self.input.insert_separate(None, text);
+        let depth = self.input.undo_depth();
+        self.draft_roots.retain(|step, _| *step < depth);
+        roots.sort_unstable();
+        roots.dedup();
+        self.draft_roots.insert(depth, roots);
+    }
+    fn submit_context(&mut self) {
+        self.context_roots.extend(self.root.iter().cloned());
+        if let Some((_, mut roots)) = std::mem::take(&mut self.draft_roots)
+            .into_iter()
+            .rev()
+            .find(|(step, _)| *step <= self.input.undo_depth())
+        {
+            self.context_roots.append(&mut roots);
+        }
+        self.context_roots.extend(self.attachments.iter().flat_map(|item| item.roots.iter().cloned()));
+        let items = std::mem::take(&mut self.attachments);
+        self.retry = items.iter().any(|item| item.image.is_some()).then(|| (self.input.value.clone(), items));
+        self.context_roots.sort_unstable();
+        self.context_roots.dedup();
+    }
+    fn question(&self) -> Result<String, String> {
+        if self.input.value.trim().is_empty() {
+            return Err("Type a message before sending.".into());
+        }
+        let mut text = self.input.value.trim_end().to_owned();
+        for attachment in &self.attachments {
+            text.push_str("\n\n");
+            text.push_str(&attachment.label);
+            text.push_str("\n");
+            text.push_str(&attachment.text);
+        }
+        if text.len() > LIMIT {
+            return Err("Shorten the message or remove context to fit 64 KiB.".into());
+        }
+        Ok(text)
+    }
+    fn prompt(&self, question: &str) -> String {
+        if self.shared.is_some() || self.remote.is_some() {
+            return question.to_owned();
+        }
+        self.replay(question)
+    }
+    fn replay(&self, question: &str) -> String {
+        // The opt-out path has no provider-side session. Replay only whole,
+        // successful turns and never a partially received or cancelled answer.
+        let mut history = Vec::new();
+        let mut remaining = LIMIT.saturating_sub(question.len() + 80);
+        for turn in self.turns.iter().rev().filter(|t| t.complete) {
+            let Some(answer) = turn.finished.as_ref() else { continue };
+            let size = turn.question.len() + answer.len() + 24;
+            if size > remaining {
+                break;
+            }
+            history.push((&turn.question, answer));
+            remaining -= size;
+        }
+        if history.is_empty() {
+            return question.to_owned();
+        }
+        let mut prompt = String::from("Continue this conversation. Respond to the final user message.\n");
+        for (question, answer) in history.into_iter().rev() {
+            prompt.push_str(&format!("\nUser: {question}\nAssistant: {answer}\n"));
+        }
+        prompt.push_str("\nUser: ");
+        prompt.push_str(question);
+        prompt
+    }
+    fn finish(&mut self, result: Result<Option<String>, String>) {
+        let stopped = self.stopped();
+        self.job = None;
+        let result = if stopped { Err("Stopped".into()) } else { result };
+        if let Some(turn) = self.turns.last_mut() {
+            turn.finish(result.is_ok());
+        }
+        match result {
+            Ok(remote) => {
+                self.retry = None;
+                self.remote = remote;
+                self.notice = None;
+            }
+            Err(error) => {
+                if self.shared.is_none() {
+                    self.remote = None;
+                }
+                self.notice = Some(error);
+            }
+        }
+    }
+}
+
+pub(super) struct AgentChat {
+    pub(super) input_view: InputView,
+    pub(super) input_focus: FocusHandle,
+    pub(super) list: ListState,
+    // Most recently selected first. Workers always address their session by key.
+    chats: Vec<Session>,
+    save: bool,
+    storage_ready: bool,
+    imports: import::Imports,
+    detail_page: Option<(String, u64)>,
+    models: [Option<(Cli, Vec<String>)>; 2],
+    #[cfg(test)]
+    drawn: std::cell::Cell<usize>,
+}
+impl AgentChat {
+    pub(super) fn new(cx: &mut gpui::App) -> Self {
+        Self {
+            input_focus: cx.focus_handle(),
+            input_view: Default::default(),
+            list: ListState::new(0, ListAlignment::Bottom, px(60.)),
+            chats: vec![Session::new(Provider::Codex)],
+            save: false,
+            storage_ready: true,
+            imports: Default::default(),
+            detail_page: None,
+            models: Default::default(),
+            #[cfg(test)]
+            drawn: Default::default(),
+        }
+    }
+    fn active(&self) -> &Session {
+        &self.chats[0]
+    }
+    fn active_mut(&mut self) -> &mut Session {
+        &mut self.chats[0]
+    }
+    pub(super) fn input(&self) -> &InputBox {
+        &self.active().input
+    }
+    pub(super) fn edit_input(&mut self, edit: impl FnOnce(&mut InputBox)) {
+        let s = self.active_mut();
+        if s.draft_roots.is_empty() {
+            edit(&mut s.input);
+            return;
+        }
+        let depth = s.input.undo_depth();
+        let selected = s.input.selected_range();
+        let replace_all = selected.start == 0 && selected.end > 0 && selected.end == s.input.len();
+        let redo = s.input.redo_value().map(str::to_owned);
+        edit(&mut s.input);
+        let after = s.input.undo_depth();
+        if after > depth && redo.as_ref() != Some(&s.input.value) {
+            // A new edit drops the redo branch. Clearing the draft releases the
+            // folder requirement, undoing that deletion restores it with the text.
+            s.draft_roots.retain(|step, _| *step <= depth);
+            if replace_all || s.input.value.is_empty() {
+                s.draft_roots.insert(after, Vec::new());
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn input_mut(&mut self) -> &mut InputBox {
+        &mut self.active_mut().input
+    }
+    fn find(&self, key: &str) -> Option<&Session> {
+        self.chats.iter().find(|s| s.key == key)
+    }
+    fn find_mut(&mut self, key: &str) -> Option<&mut Session> {
+        self.chats.iter_mut().find(|s| s.key == key)
+    }
+    fn running(&self) -> usize {
+        self.chats.iter().filter(|s| s.job.is_some()).count()
+    }
+    fn reset_view(&mut self) {
+        self.input_view = InputView::default();
+        self.active_mut().unread = false;
+        self.list.reset(self.active().turns.len());
+        self.list.scroll_to_end();
+    }
+    fn select_key(&mut self, key: &str) {
+        if self.input_view.marked.is_some() {
+            return;
+        }
+        if let Some(index) = self.chats.iter().position(|s| s.key == key) {
+            self.chats[..=index].rotate_right(1);
+            self.reset_view();
+        }
+    }
+    fn add(&mut self, provider: Provider) -> bool {
+        if self.input_view.marked.is_some() {
+            return false;
+        }
+        if self.chats.len() >= MAX_CHATS {
+            self.active_mut().notice = Some("Close a chat before opening another.".into());
+            return false;
+        }
+        let mut session = Session::new(provider);
+        if let Some(last) = self.chats.iter().find(|s| s.provider == provider) {
+            session.model = last.model.clone();
+            session.prefer_extension = last.prefer_extension;
+            session.approved_extension = last.approved_extension.clone();
+        }
+        self.chats.insert(0, session);
+        self.reset_view();
+        true
+    }
+    pub(super) fn extensions_changed(&mut self, running: &[exthost::scan::ScannedExtension]) {
+        for s in &mut self.chats {
+            let present = |provider: Provider, path: &Path| {
+                running
+                    .iter()
+                    .any(|ext| ext.id.eq_ignore_ascii_case(provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
+            };
+            if s.approved_extension.as_deref().is_some_and(|path| !present(s.provider, path)) {
+                s.approved_extension = None;
+            }
+            if let Some(job) = &mut s.job
+                && let Some(launch) = job.extension.take_if(|x| !present(s.provider, &x.path))
+                && !launch.claim()
+            {
+                job.stop();
+            }
+            if let Some(job) = &mut s.job
+                && let Some(launch) = job.peer.take_if(|x| !present(s.provider.other(), &x.path))
+                && !launch.claim()
+            {
+                job.stop();
+            }
+        }
+        self.models = Default::default();
+    }
+    fn select(&mut self, provider: Provider) {
+        if let Some(key) = self.chats.iter().find(|s| s.provider == provider).map(|s| s.key.clone()) {
+            self.select_key(&key);
+        } else {
+            self.add(provider);
+        }
+    }
+}
+
+enum Message {
+    Event(Event),
+    Done(Result<Option<String>, String>),
+}
+
+impl Workbench {
+    pub(super) fn register_agent_chat(&mut self) {
+        self.register_panel_view(PanelView {
+            id: PANEL,
+            view_id: "islecode.agents",
+            title: "Agents",
+            open: |wb, window, cx| wb.open_agent_chat(window, cx),
+            render: |wb, window, cx| wb.agent_panel(window, cx).into_any_element(),
+            actions: |_, _, _| div().into_any_element(),
+            visible: |_| true,
+            badge: |wb| wb.agent_badge(),
+        });
+        self.register_agent_actions();
+    }
+
+    fn open_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_agent_history();
+        if !self.panel_view_visible(PANEL) {
+            self.sync_agent_history(cx);
+        }
+        self.open_panel_view(PANEL, cx);
+        self.watch_shared_chat(cx);
+        self.agent_chat.active_mut().unread = false;
+        self.focus_agent_chat(window, cx);
+    }
+
+    pub(super) fn dismiss_agent_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let session = self.agent_chat.active_mut();
+        if let Some(permission) = session.job.as_ref().and_then(|j| j.permission.as_ref()) {
+            let (key, id) = (session.key.clone(), permission.id);
+            self.answer_agent_permission(&key, id, false, false, cx);
+            return true;
+        }
+        if session.detail.take().is_none() {
+            return false;
+        }
+        self.focus_agent_chat(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn focus_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.agent_chat.input_focus, cx);
+        self.blink_caret(InputId::AgentChat, window, cx);
+    }
+
+    pub(super) fn cancel_agent_jobs(&mut self) {
+        self.agent_chat.imports = Default::default();
+        for session in &mut self.agent_chat.chats {
+            if let Some(job) = &mut session.job {
+                job.stop();
+            }
+            session.detail = None;
+            session.review = Default::default();
+        }
+    }
+
+    pub(super) fn agent_review_current(&self, guard: &ReviewGuard) -> bool {
+        let s = self.agent_chat.active();
+        s.review.ptr_eq(&std::rc::Rc::downgrade(&guard.hold)) && s.tree.as_ref() == Some(&guard.tree) && self.agent_can_run(s)
+    }
+
+    pub(super) fn agent_root_trusted(&self, root: &Path) -> bool {
+        self.workspace_trust.is_trusted()
+            && self
+                .workspace()
+                .is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path() == Some(root)))
+            && self.workspace_trust.file_trust_info(root).0
+    }
+
+    fn agent_cli(&self, cx: &gpui::App) -> Cli {
+        let session = self.agent_chat.active();
+        self.provider_cli(session.provider, Some(session), cx)
+    }
+    fn provider_cli(&self, provider: Provider, session: Option<&Session>, cx: &gpui::App) -> Cli {
+        let extension = cx.try_global::<crate::AppState>().and_then(|app| {
+            self.extensions
+                .iter()
+                .find(|ext| {
+                    ext.id.eq_ignore_ascii_case(provider.extension_id())
+                        && ext.location.parent() == Some(app.user_extensions_folder.as_path())
+                        && ext.description["isUnderDevelopment"] != true
+                })
+                .map(|ext| ext.location.clone())
+        });
+        Cli {
+            approved_location: extension.is_some() && session.is_some_and(|s| s.approved_extension == extension),
+            profile: self.extensions_viewlet.user.as_ref().map(|user| user.extensions_file.clone()),
+            extension,
+            prefer_extension: session.is_some_and(|s| s.prefer_extension),
+        }
+    }
+
+    fn agent_can_run(&self, session: &Session) -> bool {
+        session
+            .root
+            .iter()
+            .chain(&session.context_roots)
+            .chain(session.inline_roots())
+            .chain(session.attachments.iter().flat_map(|item| &item.roots))
+            .all(|root| self.agent_root_trusted(root))
+    }
+
+    pub(super) fn send_agent_message(&mut self, cx: &mut Context<Self>) {
+        self.submit_agent_request(false, false, cx);
+    }
+
+    fn submit_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
+        self.load_agent_history();
+        let chat = &self.agent_chat;
+        let session = chat.active();
+        if !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || session.input.value.trim().is_empty() {
+            return;
+        }
+        let error = if session.shared.is_some() && !self.agent_sync_enabled() {
+            Some("Enable Provider History Sync to continue this shared chat.")
+        } else if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
+            Some("Choose a trusted worktree task first.")
+        } else if chat.running() >= MAX_RUNNING {
+            Some("Wait for an active job or stop one first.")
+        } else if !self.agent_can_run(session) {
+            Some("This chat contains context from an unavailable or untrusted folder. Restore trust or start a new chat.")
+        } else if !self.workspace_trust.is_trusted() && !session.attachments.is_empty() {
+            Some("Remove attachments or trust the workspace before sending.")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            self.agent_chat.active_mut().notice = Some(error.into());
+            cx.notify();
+            return;
+        }
+        let question = match session.question() {
+            Ok(s) => s,
+            Err(e) => {
+                self.agent_chat.active_mut().notice = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let key = session.key.clone();
+        let mut job = Job::new("Starting");
+        let cli = self.agent_cli(cx);
+        let extension = cli.extension.clone().map(ExtensionLaunch::new);
+        job.extension = extension.clone();
+        let worker = job.cancel.clone();
+        let cancel = worker.clone();
+        let team = collaborate.then(|| {
+            let other = session.provider.other();
+            let other_cli = self.provider_cli(other, chat.chats.iter().find(|s| s.provider == other), cx);
+            job.peer = other_cli.extension.clone().map(ExtensionLaunch::new);
+            teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
+        });
+        let shared = session.shared.clone();
+        let mut request = Request {
+            shared_root: shared.as_ref().map(|link| link.root.clone()),
+            cli,
+            autonomous,
+            images: session.attachments.iter().filter_map(|a| a.image.clone()).collect(),
+            resume_origin: session.origin.clone(),
+            provider: session.provider,
+            prompt: session.prompt(&question),
+            resume: session.remote.clone(),
+            model: session.model.clone(),
+            worktree: None,
+            persist: chat.save || shared.is_some(),
+            session_key: session.scratch.clone().unwrap_or_else(|| key.clone()),
+            replay: session.remote.as_ref().filter(|_| shared.is_none()).map(|_| session.replay(&question)),
+        };
+        let root = session.root.clone();
+        let tree_key = key.clone();
+        let (tx, mut rx) = mpsc::unbounded();
+        let started = std::thread::Builder::new().name("agent-chat".into()).spawn(move || {
+            let result = (|| {
+                if let Some(root) = root {
+                    let tree = Tree::recover(&root, &tree_key)?;
+                    request.worktree = Some(tree.path);
+                }
+                if cancel.load(Ordering::Acquire) {
+                    return Err("Stopped".into());
+                }
+                let claimed = if let Some(team) = team {
+                    team.exchange(&mut request, &cancel, extension.as_ref(), |event| {
+                        let _ = tx.unbounded_send(Message::Event(event));
+                    })?
+                } else {
+                    false
+                };
+                if let Some(link) = shared {
+                    link.check(request.resume.as_deref())?;
+                }
+                agent_runtime::run(request, cancel.clone(), |event| {
+                    if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_)))
+                        && !claimed
+                        && !extension.as_ref().is_some_and(ExtensionLaunch::claim)
+                    {
+                        cancel.store(true, Ordering::Release);
+                    }
+                    let _ = tx.unbounded_send(Message::Event(event));
+                })
+            })();
+            let _ = tx.unbounded_send(Message::Done(result));
+        });
+        if let Err(error) = started {
+            self.agent_chat.active_mut().notice = Some(error.to_string());
+            cx.notify();
+            return;
+        }
+        let session = self.agent_chat.active_mut();
+        session.job = Some(job);
+        session.report = None;
+        session.submit_context();
+        session.notice = None;
+        session.detail = None;
+        session.input = InputBox::default();
+        let mut bytes = session
+            .turns
+            .iter()
+            .map(|t| t.question.len() + t.finished.as_ref().map_or(0, |s| s.len()))
+            .sum::<usize>();
+        while session.turns.len() >= MAX_TURNS || bytes > 1024 * 1024 {
+            let removed = session.turns.remove(0);
+            bytes -= removed.question.len() + removed.finished.as_ref().map_or(0, |s| s.len());
+        }
+        session.turns.push(Turn {
+            question: question.into(),
+            model: session.model.clone(),
+            ..Default::default()
+        });
+        self.agent_chat.reset_view();
+        self.store_agent_sessions();
+        cx.notify();
+        cx.spawn(async move |wb, cx| {
+            loop {
+                let message = rx.next().await.unwrap_or_else(|| Message::Done(Err("Agent worker stopped.".into())));
+                let done = matches!(message, Message::Done(_));
+                if wb.update(cx, |wb, cx| wb.agent_message(&key, &worker, message, cx)).is_err() || done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn agent_message(&mut self, key: &str, worker: &Arc<AtomicBool>, message: Message, cx: &mut Context<Self>) {
+        let Some(session) = self.agent_chat.find(key) else {
+            return;
+        };
+        let visible = self.agent_chat.active().key == key && self.panel_view_visible(PANEL);
+        let permitted = self.agent_can_run(session);
+        let Some(session) = self.agent_chat.find_mut(key) else {
+            return;
+        };
+        let Some(job) = session.job.as_mut() else {
+            return;
+        };
+        if !Arc::ptr_eq(worker, &job.cancel) {
+            return;
+        }
+        if !permitted {
+            job.stop();
+        }
+        let Some(turn) = session.turns.last_mut() else {
+            return;
+        };
+        match message {
+            Message::Done(result) => {
+                session.finish(result);
+                session.unread = !visible;
+                self.watch_shared_chat(cx);
+                self.store_agent_turns(key);
+                self.store_agent_sessions();
+            }
+            Message::Event(event) => {
+                if job.cancel.load(Ordering::Acquire) && !matches!(event, Event::SharedId(_)) {
+                    return;
+                }
+                match event {
+                    Event::SharedId(id) => session.remote = Some(id),
+                    Event::Text(text) => turn.answer.push_str(&text),
+                    Event::CliOrigin(origin) => {
+                        job.peer = None;
+                        if matches!(origin, agent_runtime::Origin::Standalone(_)) {
+                            job.extension = None;
+                        }
+                        if session.shared.is_none() && session.origin.as_ref() != Some(&origin) {
+                            session.remote = None;
+                        }
+                        session.origin = Some(origin);
+                    }
+                    Event::NewScratch(id) => {
+                        session.scratch = Some(id);
+                        if session.shared.is_none() {
+                            session.remote = None;
+                        }
+                    }
+                    Event::Model(model) => turn.model = Some(model),
+                    Event::Status(label) => job.label = label,
+                    Event::Step(label) => turn.actions.push(label),
+                    Event::Usage { input, output } => turn.usage = Some((input, output)),
+                    Event::Approval {
+                        title,
+                        detail,
+                        read_only,
+                        reply,
+                    } => {
+                        if !permitted || session.root.is_none() {
+                            let _ = reply.send(false);
+                            return;
+                        }
+                        if read_only && job.allow_reads {
+                            turn.actions.push(title);
+                            let _ = reply.send(true);
+                            return;
+                        }
+                        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                        job.permission = Some(Approval {
+                            title,
+                            detail: detail.into(),
+                            read_only,
+                            reply,
+                            id: NEXT.fetch_add(1, Ordering::Relaxed),
+                        });
+                        session.detail = None;
+                        cx.notify();
+                        return;
+                    }
+                }
+                if !visible {
+                    return;
+                }
+                let count = session.turns.len();
+                self.agent_chat.list.remeasure_items(count - 1..count);
+                let container = self.movable_view("islecode.agents").map(|view| self.view_container(&view)).unwrap_or(PANEL);
+                self.notify_parts(&[CachedPart::Grid(self.container_location(container))], cx);
+                return;
+            }
+        }
+        if self.agent_chat.active().key == key {
+            let count = self.agent_chat.active().turns.len();
+            self.agent_chat.list.remeasure_items(count - 1..count);
+        }
+        cx.notify();
+    }
+
+    fn answer_agent_permission(&mut self, key: &str, id: u64, allow: bool, remember: bool, cx: &mut Context<Self>) {
+        let valid = self
+            .agent_chat
+            .find(key)
+            .is_some_and(|s| self.agent_can_run(s) && s.root.is_some() && !s.stopped());
+        let Some(session) = self.agent_chat.find_mut(key) else {
+            return;
+        };
+        let Some(job) = session.job.as_mut() else {
+            return;
+        };
+        if !job.permission.as_ref().is_some_and(|p| p.id == id) {
+            return;
+        }
+        let request = job.permission.take().unwrap();
+        let granted = valid && allow && (!remember || request.read_only);
+        if granted && remember {
+            job.allow_reads = true;
+        }
+        if let Some(turn) = session.turns.last_mut() {
+            turn.actions.push(if granted { request.title } else { format!("Denied · {}", request.title) });
+        }
+        let _ = request.reply.send(granted);
+        cx.notify();
+    }
+}

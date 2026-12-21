@@ -12,6 +12,7 @@ use futures::future::join_all;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 use serde_json::{Value, json};
 
+use self::build_progress::BuildProgress;
 use super::Workbench;
 use super::problems_view::MARKERS_VIEW_ID;
 use crate::commands::Outcome;
@@ -20,6 +21,8 @@ use crate::tasks::definitions::{TaskDefinition, definitions};
 use crate::tasks::problem_collector::{CollectorEvent, MarkerChange, Markers, ProblemCollector};
 use crate::tasks::problem_matcher::{Registry, SEVERITY_ERROR, SEVERITY_INFO, SEVERITY_WARNING};
 use crate::terminal::{ShellLaunchConfig, TerminalStatus, format_message_for_terminal};
+
+mod build_progress;
 
 /// taskTerminalStatus.ts `TASK_TERMINAL_STATUS_ID`; its statuses' severities as `Severity` counts them.
 const TASK_STATUS: &str = "task_terminal_status";
@@ -82,6 +85,8 @@ pub struct TaskService {
     /// Tasks the host referred to by id (`$executeTask` with a DTO), for `$getTaskExecution`.
     known: HashMap<String, Task>,
     pub(super) active: Vec<ActiveTask>,
+    /// Direct commands in ordinary terminals, in launch order. No command text is retained.
+    shell_builds: Vec<(u32, BuildProgress)>,
     /// The last task a user ran, for `reRunTask`.
     pub(super) last: Option<Task>,
     /// `registerSupportedExecutions`: the `customExecutionSupported`, `shellExecutionSupported` and
@@ -107,6 +112,13 @@ impl TaskService {
     /// mainThreadTask.ts `dispose`: the next host numbers its providers from 0 again.
     pub(super) fn dispose_host_providers(&mut self) {
         self.providers.clear();
+        // Only CustomExecution loses its output and exit producer with the host.
+        // A local PTY keeps running even when an extension provided the task.
+        for active in &mut self.active {
+            if active.task.execution.as_ref().is_some_and(is_custom_execution) {
+                active.build = None;
+            }
+        }
     }
 }
 
@@ -157,17 +169,28 @@ pub(super) struct ActiveTask {
     /// `getMapKey`: the id and the instance number, the count of runs of the task when it started.
     key: String,
     terminal: u32,
-    /// `startId` of a custom execution (`reserveCustomExecution`).
+    /// `startId` of a reserved custom execution or a concurrent instance of the same task.
     start_id: Option<String>,
     /// `processStartedSignaled`: the host heard `$onDidStartTaskProcess`.
     process_started: bool,
     collector: Option<ProblemCollector>,
+    build: Option<BuildProgress>,
     /// Who waits for the task's end (`run` and the tasks depending on it), with its exit code.
     waiters: Vec<oneshot::Sender<Option<i32>>>,
     /// `_busyTasks`: a run is going, from its start (a background task from `BackgroundProcessingBegins` to `Ends`).
     busy: bool,
     /// The `Active` event fired: a background task's matcher began once.
     started: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct TaskBuildProgress<'a> {
+    pub(super) label: &'a str,
+    pub(super) terminal: u32,
+    pub(super) phase: &'static str,
+    pub(super) counts: Option<(u32, u32)>,
+    pub(super) percent: Option<u32>,
+    pub(super) module: bool,
 }
 
 /// What the debug task runner waits for (debugTaskRunner.ts `taskDonePromise`).
@@ -184,6 +207,56 @@ type Fetched = oneshot::Receiver<Vec<Task>>;
 impl TaskService {
     pub fn new(contributions: &[(&str, &Value)]) -> Self {
         TaskService { definitions: definitions(contributions), matchers: Registry::new(contributions), ..Default::default() }
+    }
+
+    pub(super) fn build_progress(&self) -> Option<TaskBuildProgress<'_>> {
+        self.active.iter().rev().find_map(|active| active.build.as_ref().map(|build| build.snapshot(&active.task.label, active.terminal)))
+            .or_else(|| self.last_shell_build())
+    }
+
+    fn last_shell_build(&self) -> Option<TaskBuildProgress<'static>> {
+        self.shell_builds.last().map(|(id, build)| build.shell_snapshot(*id))
+    }
+
+    pub(super) fn clear_shell_build(&mut self, id: u32) -> bool {
+        let visible = self.shell_builds.last().is_some_and(|(terminal, _)| *terminal == id);
+        self.shell_builds.retain(|(terminal, _)| *terminal != id);
+        visible
+    }
+
+    /// OSC 633 E with the launch nonce identifies the command. Never infer
+    /// a build from terminal output or from a command read back off the screen.
+    pub(super) fn shell_build_output(&mut self, instance: &crate::terminal::TerminalInstance, output: &crate::terminal::Processed) -> bool {
+        use crate::terminal::shell_integration::ShellEvent;
+        if output.execution_start.is_none() && self.shell_builds.is_empty() {
+            return false;
+        }
+        let id = instance.id;
+        // D without a preceding B ends execution without a CommandFinished event.
+        if !instance.shell_integration.executing() {
+            return self.clear_shell_build(id);
+        }
+        let before = self.last_shell_build();
+        if let Some(start) = output.execution_start {
+            self.clear_shell_build(id);
+            let launch = &instance.launch;
+            if !launch.is_feature_terminal && !launch.extension_pty && !launch.hide_from_user && !instance.shell_integration.nonce.is_empty()
+                && let Some(command) = output.shell_events.iter().rev().find_map(|event| match event {
+                    ShellEvent::CommandExecuted(command) => Some(command),
+                    _ => None,
+                })
+                && command.is_trusted
+                && let Some(mut build) = BuildProgress::for_shell(&command.command_line)
+            {
+                build.feed(&output.text[start..]);
+                self.shell_builds.push((id, build));
+            }
+        } else if let Some((_, build)) = self.shell_builds.iter_mut().rev().find(|(terminal, _)| *terminal == id) {
+            // ExecutionData elides complete OSC sequences. The original stream
+            // retains both halves of an escape that straddles two packets.
+            build.feed(&output.text);
+        }
+        before != self.last_shell_build()
     }
 
     fn definition(&self, task_type: &str) -> Option<&TaskDefinition> {
@@ -320,8 +393,13 @@ impl Workbench {
                 let id = arg(0).as_str().unwrap_or_default().to_owned();
                 let Some(index) = self.tasks.active.iter().position(|active| active.task.id == id) else { return Outcome::error("Task to mark as complete not found") };
                 let code = arg(1).as_i64().map(|code| code as i32);
+                // Completion can precede the terminal exit that would normally redraw the title.
+                let build = self.tasks.active[index].build.is_some();
                 self.task_process_ended(index, code);
                 self.task_ended(index, code, window, cx);
+                if build {
+                    self.notify_parts(&[super::part_view::CachedPart::TitleBar], cx);
+                }
                 Outcome::done()
             }
             "$terminateTask" => {
@@ -508,7 +586,11 @@ impl Workbench {
         if let Some(workspace_file) = workspace_file {
             let workspace_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).workspace.value;
             if let (Some(config), Some(folder)) = (workspace_config, folders.first()) {
-                tasks.extend(self.parse_configured_tasks(&config, folder, workspace_file));
+                let mut shared = self.parse_configured_tasks(&config, folder, workspace_file);
+                for task in &mut shared {
+                    task.workspace_file_task = true;
+                }
+                tasks.extend(shared);
             }
         }
         let user_folder = folders.first().cloned().or_else(std::env::home_dir);
@@ -551,7 +633,7 @@ impl Workbench {
         let (reply, receiver) = oneshot::channel();
         // `CustomExecutionAccepted` (`reserveCustomExecution`): the host keeps a custom execution's callback from
         // the moment the run is accepted, before its dependencies, until `$OnDidEndTask` with the start id.
-        let custom = task.execution.as_ref().is_some_and(|execution| execution["customExecution"] == "customExecution");
+        let custom = task.execution.as_ref().is_some_and(is_custom_execution);
         let start_id = custom.then(exthost::main_thread_storage::generate_uuid);
         if let Some(start_id) = &start_id {
             self.host.send("ExtHostTask", "$onWillStartTask", vec![json!(task.id), json!(start_id)]);
@@ -629,7 +711,7 @@ impl Workbench {
             let _ = reply.send(Some(0));
             return;
         };
-        let custom = execution["customExecution"] == "customExecution";
+        let custom = is_custom_execution(&execution);
         // `resolveVariablesFromSet`: the command, args and options of a shell or process task.
         let execution = match custom {
             true => execution,
@@ -702,8 +784,18 @@ impl Workbench {
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
         let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
-        self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
-        let pid = self.terminal_view.instance(terminal).and_then(|instance| instance.pid);
+        // extHostTask.ts keys active starts by startId, defaulting to execution.id
+        // only when omitted. Concurrent runs share execution.id but end independently.
+        let start_id = start_id.or_else(|| (!instances.is_empty()).then(exthost::main_thread_storage::generate_uuid));
+        let mut start = vec![execution_dto.clone(), json!(terminal), resolved_definition];
+        if let Some(id) = &start_id {
+            start.push(json!(id));
+        }
+        self.host.send("ExtHostTask", "$onDidStartTask", start);
+        let instance = self.terminal_view.instance(terminal);
+        // A failed spawn has no PTY to deliver Exit. A custom execution normally has no PID.
+        let build = instance.filter(|instance| instance.spawn_error.is_none()).and_then(|_| BuildProgress::for_task(&task, &execution));
+        let pid = instance.and_then(|instance| instance.pid);
         if let Some(pid) = pid {
             self.host.send("ExtHostTask", "$onDidStartTaskProcess", vec![json!({ "id": task.id, "processId": pid })]);
         }
@@ -717,7 +809,7 @@ impl Workbench {
         }
         let has_collector = collector.is_some();
         let busy = !task.is_background;
-        self.tasks.active.push(ActiveTask { task, key, terminal, start_id, process_started: pid.is_some(), collector, waiters: vec![reply], busy, started: busy });
+        self.tasks.active.push(ActiveTask { task, key, terminal, start_id, process_started: pid.is_some(), collector, build, waiters: vec![reply], busy, started: busy });
         // `addTerminal`, then `ProcessStarted`.
         if let Some(instance) = self.terminal_view.instance_mut(terminal) {
             instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
@@ -867,10 +959,15 @@ impl Workbench {
         self.tasks.active.iter().any(|active| active.terminal == terminal)
     }
 
-    /// Task terminal output for its problem collector.
+    /// Task terminal output for build progress and problem matchers. The terminal pump
+    /// already redraws the workbench once per turn of task output.
     pub(super) fn task_output(&mut self, terminal: u32, text: &str, cx: &mut Context<Self>) {
         let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) else { return };
-        let Some(mut collector) = self.tasks.active[index].collector.take() else { return };
+        let active = &mut self.tasks.active[index];
+        if let Some(build) = &mut active.build {
+            build.feed(text);
+        }
+        let Some(mut collector) = active.collector.take() else { return };
         let mut changes = Vec::new();
         let events = collector.process_output(text, &WorkbenchMarkers(self), &mut changes);
         for event in events {
@@ -976,6 +1073,16 @@ impl Workbench {
         self.host.send("ExtHostTask", "$onDidEndTaskProcess", vec![event]);
     }
 
+    pub(super) fn reveal_build_task(&mut self, terminal: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tasks.active.iter().any(|active| active.terminal == terminal && active.build.is_some()) {
+            self.show_task_terminal_silently(terminal, cx);
+        } else if self.tasks.last_shell_build().is_some_and(|build| build.terminal == terminal)
+            && self.terminal_view.instance(terminal).is_some_and(|instance| !instance.launch.hide_from_user && instance.shell_integration.executing())
+        {
+            self.show_extension_terminal(terminal, true, window, cx);
+        }
+    }
+
     /// `setActiveInstance` and `showPanel(false)`: the panel shows the terminal without focus.
     fn show_task_terminal_silently(&mut self, terminal: u32, cx: &mut Context<Self>) {
         if self.terminal_view.instance(terminal).is_none() {
@@ -1014,7 +1121,11 @@ impl Workbench {
             self.show_task_terminal_silently(active.terminal, cx);
         }
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
-        self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
+        let mut end = vec![execution];
+        if let Some(id) = active.start_id {
+            end.push(Value::String(id));
+        }
+        self.host.send("ExtHostTask", "$OnDidEndTask", end);
         for waiter in active.waiters {
             let _ = waiter.send(code);
         }
@@ -1141,9 +1252,13 @@ fn merge_tasks(configured: Vec<Task>, provided: Vec<Task>) -> Vec<Task> {
     result
 }
 
+fn is_custom_execution(execution: &Value) -> bool {
+    execution["customExecution"] == "customExecution"
+}
+
 /// `_buildShellCommandLine` for a POSIX shell: the command line, or the command and its arguments quoted where
 /// they hold spaces.
-fn shell_command_line(execution: &Value) -> String {
+pub(super) fn shell_command_line(execution: &Value) -> String {
     if let Some(command_line) = execution["commandLine"].as_str() {
         return command_line.to_owned();
     }
@@ -1157,6 +1272,124 @@ fn shell_command_line(execution: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_progress_keeps_local_builds_when_the_extension_host_stops() {
+        let mut tasks = TaskService::default();
+        for (terminal, execution) in [
+            (1, json!({ "process": "swift", "args": ["build"] })),
+            (2, json!({ "commandLine": "ninja" })),
+            (3, json!({ "customExecution": "customExecution" })),
+        ] {
+            let task = Task { group: Some(json!({ "_id": "build" })), execution: Some(execution.clone()), ..Task::default() };
+            let build = BuildProgress::for_task(&task, &execution);
+            tasks.active.push(ActiveTask { task, key: terminal.to_string(), terminal, start_id: None, process_started: true, collector: None, build, waiters: Vec::new(), busy: true, started: true });
+        }
+        assert_eq!(tasks.build_progress().unwrap().terminal, 3);
+        tasks.dispose_host_providers();
+        assert_eq!(tasks.build_progress().unwrap().terminal, 2);
+        assert_eq!(tasks.active.iter().map(|active| active.build.is_some()).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[gpui::test]
+    fn build_progress_distinguishes_a_failed_spawn_from_a_custom_execution_without_a_pid(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut task = Task {
+                id: "build".into(), name: "Build".into(), label: "Build".into(),
+                group: Some(json!({ "_id": "build" })),
+                execution: Some(json!({ "customExecution": "customExecution" })),
+                presentation: json!({ "reveal": REVEAL_NEVER }),
+                ..Task::default()
+            };
+            workbench.launch_task(task.clone(), None, oneshot::channel().0, window, cx);
+            let terminal = workbench.tasks.build_progress().unwrap().terminal;
+            assert!(workbench.terminal_view.instance(terminal).unwrap().pid.is_none());
+            workbench.terminal_process_exited(terminal, Some(0), window, cx);
+
+            task.execution = Some(json!({ "process": app_root.join("package.json/missing-build-tool") }));
+            workbench.launch_task(task, None, oneshot::channel().0, window, cx);
+            assert!(workbench.terminal_view.instance(terminal).unwrap().spawn_error.is_some());
+            assert!(workbench.tasks.build_progress().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn build_progress_tracks_tasks_without_matchers_until_exit_and_reuse(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            let task = |id: &str| Task {
+                id: id.into(), name: id.into(), label: id.into(),
+                execution: Some(json!({ "customExecution": "customExecution" })),
+                presentation: json!({ "reveal": REVEAL_NEVER }),
+                ..Task::default()
+            };
+            let swift = Task { definition: json!({ "type": "swift", "args": ["build"] }), ..task("swift: Build All") };
+            workbench.launch_task(swift.clone(), None, oneshot::channel().0, window, cx);
+            let start = host.try_iter().find(|message| message.method == "$onDidStartTask").unwrap();
+            assert_eq!(start.args.len(), 3, "the host defaults an omitted start ID to the execution ID");
+            let first = workbench.tasks.build_progress().unwrap();
+            assert_eq!((first.label, first.phase, first.counts, first.percent), ("swift: Build All", "Building", None, None));
+            let terminal = first.terminal;
+            workbench.terminal_data(terminal, b"[3/12] Compiling App", window, cx);
+
+            let second = Task { group: Some(json!({ "_id": "build" })), ..task("Native") };
+            workbench.launch_task(second, Some("reserved-run".into()), oneshot::channel().0, window, cx);
+            let start = host.try_iter().find(|message| message.method == "$onDidStartTask").unwrap();
+            assert_eq!(start.args[3], "reserved-run");
+            let other = workbench.tasks.build_progress().unwrap().terminal;
+            assert_ne!(terminal, other);
+            workbench.terminal_data(other, b"[ 46%] Linking library", window, cx);
+            assert_eq!(workbench.tasks.build_progress().unwrap().percent, Some(46));
+            workbench.reveal_build_task(other, window, cx);
+            assert_eq!(workbench.terminal_view.active_instance_id(), Some(other));
+
+            workbench.terminal_process_exited(other, Some(1), window, cx);
+            let end = host.try_iter().find(|message| message.method == "$OnDidEndTask").unwrap();
+            assert_eq!(end.args[1], "reserved-run");
+            assert_eq!(end.args[0]["id"], "Native");
+            let remaining = workbench.tasks.build_progress().unwrap();
+            assert_eq!((remaining.terminal, remaining.counts), (terminal, Some((3, 12))));
+            workbench.launch_task(task("Other"), None, oneshot::channel().0, window, cx);
+            assert_eq!(workbench.tasks.active.last().unwrap().terminal, other);
+            workbench.terminal_data(other, b"[2/8] Some text", window, cx);
+            workbench.reveal_build_task(terminal, window, cx);
+            workbench.reveal_build_task(other, window, cx);
+            assert_eq!(workbench.terminal_view.active_instance_id(), Some(terminal), "the old build click must ignore a reused terminal");
+            assert_eq!(workbench.tasks.build_progress().unwrap().counts, Some((3, 12)));
+
+            workbench.terminal_process_exited(terminal, None, window, cx);
+            let end = host.try_iter().find(|message| message.method == "$OnDidEndTask").unwrap();
+            assert_eq!(end.args.len(), 1);
+            assert_eq!(end.args[0]["id"], swift.id);
+            assert!(workbench.tasks.build_progress().is_none());
+            workbench.launch_task(swift.clone(), None, oneshot::channel().0, window, cx);
+            let fresh = workbench.tasks.build_progress().unwrap();
+            assert_eq!((fresh.terminal, fresh.counts), (terminal, None));
+
+            let parallel = Task { run_options: json!({ "instanceLimit": 2 }), ..swift };
+            workbench.launch_task(parallel, None, oneshot::channel().0, window, cx);
+            let sibling = workbench.tasks.build_progress().unwrap().terminal;
+            assert_ne!(sibling, terminal);
+            let starts: Vec<_> = host.try_iter().filter(|message| message.method == "$onDidStartTask").collect();
+            assert_eq!(starts[0].args.len(), 3);
+            let id = starts[1].args[3].as_str().unwrap();
+            assert_ne!(starts[0].args[0]["id"], id);
+            workbench.terminal_process_exited(terminal, Some(0), window, cx);
+            assert_eq!(workbench.tasks.build_progress().unwrap().terminal, sibling);
+            workbench.terminal_process_exited(sibling, Some(0), window, cx);
+            assert!(workbench.tasks.build_progress().is_none());
+            let ends: Vec<_> = host.try_iter().filter(|message| message.method == "$OnDidEndTask").collect();
+            assert_eq!(ends[0].args.len(), 1);
+            assert_eq!(ends[1].args[1], id);
+        });
+    }
 
     #[test]
     fn wait_on_exit_follows_get_wait_on_exit_value() {
@@ -1394,7 +1627,7 @@ mod tests {
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, process_started: true, collector: None, waiters: Vec::new(), busy: true, started: true };
+        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, process_started: true, collector: None, build: None, waiters: Vec::new(), busy: true, started: true };
         workbench.update(cx, |workbench, _| {
             workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
             workbench.tasks.active.extend([running("build", "a"), running("watch", "b")]);
@@ -1451,7 +1684,7 @@ mod tests {
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, process_started: true, collector: None, waiters: Vec::new(), busy: true, started: true };
+        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, process_started: true, collector: None, build: None, waiters: Vec::new(), busy: true, started: true };
         workbench.update(cx, |workbench, _| {
             workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
             workbench.tasks.active.extend([running("build", "Folder"), running("watch", "folder")]);
@@ -1490,7 +1723,7 @@ mod tests {
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        let running = ActiveTask { task: Task { id: "watch".into(), label: "watch".into(), workspace_folder: Some(dir.join("b")), ..Task::default() }, key: "watch".into(), terminal: 99, start_id: None, process_started: true, collector: None, waiters: Vec::new(), busy: true, started: true };
+        let running = ActiveTask { task: Task { id: "watch".into(), label: "watch".into(), workspace_folder: Some(dir.join("b")), ..Task::default() }, key: "watch".into(), terminal: 99, start_id: None, process_started: true, collector: None, build: None, waiters: Vec::new(), busy: true, started: true };
         workbench.update(cx, |workbench, _| {
             workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
             workbench.tasks.active.push(running);
@@ -1525,7 +1758,7 @@ mod tests {
             workbench.start_tasks();
             let after = workbench.key_context(window);
             assert_eq!(after.get("taskCommandsRegistered"), Some(&Value::Bool(true)));
-            workbench.tasks.active.push(ActiveTask { task: Task { id: "build".into(), label: "build".into(), ..Task::default() }, key: "build".into(), terminal: 1, start_id: None, process_started: true, collector: None, waiters: Vec::new(), busy: true, started: true });
+            workbench.tasks.active.push(ActiveTask { task: Task { id: "build".into(), label: "build".into(), ..Task::default() }, key: "build".into(), terminal: 1, start_id: None, process_started: true, collector: None, build: None, waiters: Vec::new(), busy: true, started: true });
             assert_eq!(workbench.key_context(window).get("taskRunning"), Some(&Value::Bool(true)));
             assert_eq!(
                 resolver.resolve(&after, &[], chord),
@@ -1572,10 +1805,19 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx)
         });
-        let labels: Vec<String> = workbench.update(cx, |workbench, _| {
-            workbench.configured_tasks().into_iter().map(|task| task.label).collect()
+        let file = dir.join("test.code-workspace");
+        let original = std::fs::read(&file).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let tasks = workbench.configured_tasks();
+            assert_eq!(tasks.iter().map(|task| task.label.as_str()).collect::<Vec<_>>(), ["folder-a-task", "workspace-task"]);
+            workbench.set_default_task("build", tasks[1].clone(), tasks, window, cx);
+            let updated = workbench.configured_tasks();
+            assert_eq!(updated.len(), 2);
+            assert_eq!(updated[1].group.as_ref().unwrap()["isDefault"], true);
         });
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!config::service::folder_config_dir(&dir.join("User"), &folder_a).join("tasks.json").exists());
+        assert!(config::service::folder_config_dir(&dir.join("User"), &file).join("tasks.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(labels, vec!["folder-a-task", "workspace-task"]);
     }
 }

@@ -65,7 +65,7 @@ function requirementLabel(requirement) {
 
 function packageName(object) {
 	if (object.repositoryURL) {
-		return object.repositoryURL.replace(/\/+$/, '').split(/[/:]/).pop().replace(/\.git$/, '');
+		return object.repositoryURL.replace(/\/+$/, '').split(/[/:]/).pop().replace(/\.git$/i, '');
 	}
 	return posix.basename(object.relativePath ?? '');
 }
@@ -296,4 +296,4 @@ function load(text, xcodeprojPath) {
 	return new Project(text, xcodeprojPath);
 }
 
-module.exports = { load, productTypeLabel, requirementLabel, Project };
+module.exports = { load, packageName, productTypeLabel, requirementLabel, Project };
