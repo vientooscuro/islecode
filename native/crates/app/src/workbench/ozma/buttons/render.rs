@@ -50,7 +50,8 @@ impl Workbench {
                 controls = controls.child(self.ozma_projected_button(model, button, model.ui_id(id), true, cx));
             }
         }
-        if keys.len() > shown || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation())
+        if keys.len() > shown || !panel.more.is_empty()
+            || selection && (!panel.desktop.is_empty() || !panel.selection_groups.is_empty() || model.has_creation())
             || view.has_view_commands(model, selection)
         {
             let face = self.ozma_icon_face(model.ui_id("ozma-actions"), "ellipsis", "More Actions")

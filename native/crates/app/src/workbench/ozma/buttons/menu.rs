@@ -18,6 +18,7 @@ struct Menu {
     ticket: ButtonTicket,
     scope: usize,
     can_run: bool,
+    selecting: bool,
     in_tab: bool,
     limit: usize,
     runs: HashMap<String, ItemRun>,
@@ -48,6 +49,9 @@ fn bounded(mut items: Vec<MenuAction>, limit: usize) -> Vec<MenuAction> {
 
 impl Menu {
     fn item(&mut self, model: &Model, key: Key, button: Button<'_>, path: &mut Vec<usize>) -> Option<MenuAction> {
+        if !button.visible(self.selecting) {
+            return None;
+        }
         let title = model.button_title(button).to_owned();
         if button.kind == Kind::Group && button.enabled() {
             let mut actions = Vec::new();
@@ -58,7 +62,7 @@ impl Menu {
             }
             return (!actions.is_empty()).then(|| MenuAction::Submenu { title, actions: bounded(actions, self.limit), checked: false });
         }
-        if !button.available() || self.in_tab && button.kind != Kind::Query {
+        if !button.available_for(self.selecting) || self.in_tab && button.kind != Kind::Query {
             return None;
         }
         let enabled = button.enabled() && (button.kind != Kind::Action || self.can_run);
@@ -83,7 +87,7 @@ impl Menu {
         let panel = if view.can_edit_at(model.scope) { &model.panel } else { &super::Panel::default() };
         match dropdown {
             Dropdown::Group(key) => {
-                if let Some(group) = key.get(model).filter(|b| b.enabled()) {
+                if let Some(group) = key.get(model).filter(|b| b.enabled() && b.visible(self.selecting)) {
                     for child in group.children() {
                         path.push(child.index);
                         items.extend(self.item(model, key, child, &mut path));
@@ -107,7 +111,7 @@ impl Menu {
                 };
                 if let Dropdown::More { selection, shown } = dropdown {
                     if selection {
-                        panel.selection.iter().skip(shown).chain(&panel.desktop).chain(&panel.more).for_each(add);
+                        panel.selection.iter().skip(shown).chain(&panel.desktop).chain(&panel.selection_groups).chain(&panel.more).for_each(add);
                         if let Some(key) = panel.create_link {
                             if let Some(button) = key.get(model)
                                 && let Some(mut item) = self.item(model, key, button, &mut path)
@@ -192,6 +196,7 @@ impl Workbench {
             ticket,
             scope,
             can_run: view.can_edit_at(scope) && view.parent.is_none(),
+            selecting: view.button_selection(scope),
             in_tab,
             limit: (((f32::from(window.viewport_size().height) * 0.6 - 12.) / 24.) as usize).max(2),
             runs: HashMap::new(),

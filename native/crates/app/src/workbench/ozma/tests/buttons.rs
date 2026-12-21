@@ -381,3 +381,133 @@ fn edit_source_resolves_the_named_child_without_forwarding_creation_defaults(cx:
     reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"access","generation":15}}));
     assert!(!source_available(&wb, cx));
 }
+
+#[gpui::test]
+fn review_selection_only_descendants_hide_empty_groups_and_filter_mixed_menus(cx: &mut gpui::TestAppContext) {
+    for mixed in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        let mut tools = json!({"caption":"Tools","display":"desktop","buttons":[
+            {"caption":"Publish","display":"selection_panel","question":{},"yes":{"action":{"schema":"crm","name":"publish"}}},
+            {"caption":"Batch","display":"selectionPanel","buttons":[{"caption":"Report","ref":{"name":"report"}}]}
+        ]});
+        if mixed {
+            tools["buttons"].as_array_mut().unwrap().push(json!({"caption":"Preview","ref":{"name":"preview"}}));
+        }
+        page["result"]["attributes"] = json!({"type":"table","buttons":[tools]});
+        let mut pending = open(&wb, cx, page);
+        if mixed {
+            click(cx, "ozma-panel-0");
+            wb.read_with(cx, |wb, _| {
+                let actions = &wb.context_menu.as_ref().unwrap().levels[0].actions;
+                assert!(matches!(actions.as_slice(), [MenuAction::Command { title, .. }] if title == "Preview"));
+            });
+        } else {
+            assert!(cx.debug_bounds("ozma-panel-0").is_none(), "the only commands require a selection");
+        }
+        assert!(pending.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn review_selection_rechecks_every_menu_level_without_injecting_ids_into_question_answers(cx: &mut gpui::TestAppContext) {
+    for intermediate in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        let mut question = json!({"caption":"Publish","question":{},"yes":{"action":{"schema":"crm","name":"publish"}}});
+        if intermediate {
+            question = json!({"caption":"Batch","buttons":[question]});
+        }
+        question["display"] = json!("selection_panel");
+        page["result"]["attributes"] = json!({"type":"table","buttons":[
+            {"caption":"Tools","display":"desktop","buttons":[question]}
+        ]});
+        let mut pending = open(&wb, cx, page);
+        click(cx, "ozma-check-0");
+        click(cx, "ozma-actions");
+        let run = wb.read_with(cx, |wb, _| {
+            let menu = wb.context_menu.as_ref().unwrap();
+            let mut item = &menu.levels[0].actions[0];
+            while let MenuAction::Submenu { actions, .. } = item {
+                item = &actions[0];
+            }
+            let MenuAction::Command { id, title, enabled: true, .. } = item else { panic!("expected Publish") };
+            assert_eq!(title, "Publish");
+            menu.item_runs[id].clone()
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        wb.update_in(cx, |wb, window, cx| {
+            // The selection can change without invalidating the menu's model revision.
+            wb.ozma.as_mut().unwrap().grid.selected.clear();
+            run(wb, window, cx);
+            assert!(wb.ozma.as_ref().unwrap().idle(), "stale menu opened a question");
+            wb.ozma.as_mut().unwrap().grid.selected.insert(0);
+            run(wb, window, cx);
+        });
+        click(cx, "ozma-choice-0");
+        assert!(pending.try_recv().unwrap().is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(sent(&mut pending), json!({"type":"action","schema":"crm","name":"publish","args":{}}));
+    }
+}
+
+#[gpui::test]
+fn review_named_popup_is_never_a_query_even_for_open_in_new_tab(cx: &mut gpui::TestAppContext) {
+    for modified in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        page["result"]["attributes"]["buttons"] = json!([{
+            "caption":"Choose","display":"desktop","type":"popup","schema":"crm","name":"label_only",
+            "popup":{"title":"Choose","buttons":[{"label":"Report","link":{"ref":{"name":"report"}}}]}
+        }]);
+        let mut pending = open(&wb, cx, page);
+        let center = cx.debug_bounds("ozma-panel-0").unwrap().center();
+        if modified {
+            cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            wb.read_with(cx, |wb, _| assert!(wb.context_menu.as_ref().is_none_or(|m| !m.item_runs.contains_key("ozma.openInNewTab"))));
+            let modifiers = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+            cx.simulate_click(center, modifiers);
+            cx.run_until_parked();
+        } else {
+            click(cx, "ozma-panel-0");
+        }
+        assert!(pending.try_recv().unwrap().is_none(), "the popup caption became a destination");
+        click(cx, "ozma-choice-0");
+        assert_eq!(sent(&mut pending)["target"]["name"], "report");
+    }
+}
+
+#[gpui::test]
+fn review_named_toast_continues_to_a_query_while_an_explicit_ref_keeps_priority(cx: &mut gpui::TestAppContext) {
+    for (mut button, status) in [
+        (json!({"type":"toast","schema":"crm","name":"label_only","message":"Ready","next":{"ref":{"name":"report"}}}), "Ready"),
+        (json!({"schema":"crm","name":"label_only","toast":"Ready","next":{"ref":{"name":"report"}}}), "Ready"),
+        (json!({"ref":{"name":"report"},"toast":"Ignored"}), ""),
+        (json!({"type":"query","schema":"crm","name":"report"}), ""),
+    ] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        button["display"] = json!("desktop");
+        button["caption"] = json!("Report");
+        page["result"]["attributes"]["buttons"] = json!([button]);
+        let mut pending = open(&wb, cx, page);
+        click(cx, "ozma-panel-0");
+        assert_eq!(sent(&mut pending)["target"]["name"], "report");
+        wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().status, status));
+    }
+}
+
+#[test]
+fn review_mixed_popup_cannot_fall_through_to_an_action_or_external_link() {
+    let mut page = project(7, "Task", Value::Null);
+    page["result"]["attributes"]["buttons"] = json!([
+        {"type":"popup","schema":"crm","name":"label_only","popup":{"title":"Choose"},"action":{"schema":"crm","name":"publish"}},
+        {"type":"popup","schema":"crm","name":"label_only","popup":{"title":"Choose"},"href":"https://example.org"},
+        {"type":"question","schema":"crm","name":"label_only","question":{},"yes":{"ref":{"name":"report"}},"ref":{"name":"ignored"}}
+    ]);
+    let model = Model::parse(&page).unwrap();
+    assert!(model.attr_buttons().next().is_none());
+}
