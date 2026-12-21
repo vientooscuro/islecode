@@ -48,7 +48,7 @@ test('the portable built-in manifests expose only supported commands, menus and 
 test('portable packages keep shared editor files without installing macOS tools', () => {
 	const source = join(import.meta.dir, '../../extensions');
 	const mac = shippedBuiltins(source, 'darwin-arm64').map(dir => basename(dir));
-	const tools = ['app-state', 'ios-environment', 'metal-sandbox', 'render-compare', 'sim-camera', 'target-conditions', 'xcode', 'xcode-previews'];
+	const tools = ['app-state', 'ios-environment', 'metal-sandbox', 'process-metrics', 'render-compare', 'sim-camera', 'target-conditions', 'xcode', 'xcode-previews'];
 	expect(mac).toEqual(expect.arrayContaining(tools));
 	for (const target of ['linux-x64', 'win32-arm64']) {
 		const extensions = shippedBuiltins(source, target);

@@ -26,7 +26,9 @@ pub const REMOVED_BUILTINS: [&str; 5] = ["copilot", "github-authentication", "mi
 const TEST_BUILTINS: [&str; 4] = ["vscode-api-tests", "vscode-colorize-tests", "vscode-colorize-perf-tests", "vscode-test-resolver"];
 
 /// Built-ins that depend on Xcode, Simulator or macOS frameworks. The packager reads the same list.
-const MACOS_BUILTINS: [&str; 8] = ["app-state", "ios-environment", "metal-sandbox", "render-compare", "sim-camera", "target-conditions", "xcode", "xcode-previews"];
+const MACOS_BUILTINS: [&str; 9] = [
+    "app-state", "ios-environment", "metal-sandbox", "process-metrics", "render-compare", "sim-camera", "target-conditions", "xcode", "xcode-previews",
+];
 
 /// Commands, activation events and settings of the portable built-ins that require macOS.
 /// Keep them out of both the packaged manifests and implicitActivationEvents.ts.
