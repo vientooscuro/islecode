@@ -9,12 +9,13 @@ use std::collections::HashMap;
 struct Entry<'a> {
     name: &'a str,
     size: u8,
+    icon: Option<&'a str>,
     item: Item<'a>,
 }
 
 enum Item<'a> {
     Group(Vec<Entry<'a>>),
-    Link { raw: &'a Value, icon: Option<&'a str>, badge: Option<&'a Value> },
+    Link { raw: &'a Value, badge: Option<&'a Value> },
 }
 
 fn has_target(value: &Value) -> bool {
@@ -39,13 +40,17 @@ fn menu_entry<'a>(model: &'a Model, raw: &'a Value) -> Option<Entry<'a>> {
     } else if has_target(raw) {
         Item::Link {
             raw,
-            icon: raw["icon"].as_str(),
             badge: raw.get("badge").filter(|badge| badge.get("value").is_some()),
         }
     } else {
         return None;
     };
-    Some(Entry { name, size, item })
+    Some(Entry {
+        name,
+        size,
+        icon: raw["icon"].as_str(),
+        item,
+    })
 }
 
 fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
@@ -75,6 +80,7 @@ fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
                     result.push(Entry {
                         name,
                         size: 12,
+                        icon: model.attr(row, 0, "icon").as_str(),
                         item: Item::Group(Vec::new()),
                     });
                     result.len() - 1
@@ -86,7 +92,8 @@ fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
                     content.push(Entry {
                         name: &cells[1].display,
                         size: 12,
-                        item: Item::Link { raw, icon: None, badge: None },
+                        icon: raw["icon"].as_str().or_else(|| model.attr(row, 1, "icon").as_str()),
+                        item: Item::Link { raw, badge: None },
                     });
                 }
             }
@@ -98,11 +105,17 @@ fn entries(model: &Model) -> Result<Vec<Entry<'_>>, &'static str> {
 }
 
 // Material names are metadata. Only registered Codicons may reach the icon asset resolver.
-fn menu_icon(icon: Option<&str>, editorial: bool) -> &str {
-    match icon {
+fn menu_icon(icon: Option<&str>) -> Option<&str> {
+    Some(match icon {
         Some("people" | "groups" | "group") => "organization",
         Some("person" | "account_circle" | "contacts") => "person",
-        Some("calendar_today" | "date_range" | "event") => "calendar",
+        Some("calendar_today" | "calendar_month" | "date_range" | "event" | "event_note") => "calendar",
+        Some("account_tree" | "view_kanban" | "view_column") => "project",
+        Some("library_books" | "menu_book" | "school") => "book",
+        Some("folder_open" | "folder_shared") => "folder",
+        Some("format_list_bulleted" | "view_list") => "list-unordered",
+        Some("favorite") => "heart",
+        Some("schedule" | "access_time") => "clockface",
         Some("analytics" | "bar_chart" | "insights") => "graph",
         Some("assignment" | "task" | "task_alt") => "checklist",
         Some("edit" | "create") => "edit",
@@ -113,9 +126,8 @@ fn menu_icon(icon: Option<&str>, editorial: bool) -> &str {
         Some("mail" | "email") => "mail",
         Some("open_in_new") => "link-external",
         Some(name) if crate::codicons::is_registered(name) => name,
-        _ if editorial => "table",
-        _ => "chevron-right",
-    }
+        _ => return None,
+    })
 }
 
 struct MenuStyle {
@@ -164,6 +176,8 @@ impl Workbench {
     fn ozma_menu_group(&self, entries: &[Entry<'_>], depth: usize, style: &MenuStyle, serial: &mut usize, cx: &mut Context<Self>) -> Div {
         let scope = style.scope;
         let grid = style.grid && depth == 0;
+        // Keep all twelve fractional columns on one line by placing horizontal gutters inside the slots.
+        let sections = style.native && !grid && entries.iter().any(|e| matches!(e.item, Item::Group(_)));
         let p = self.ozma_palette();
         let mut group = div()
             .flex()
@@ -172,7 +186,8 @@ impl Workbench {
             .flex_none()
             .w_full()
             .when(grid, |el| el.gap(px(14.)))
-            .when(style.editorial && depth > 0, |el| el.p(px(5.)).gap_y(px(2.)));
+            .when(sections, |el| el.gap_y(px(10.)))
+            .when(style.editorial && depth > 0 && !sections, |el| el.p(px(5.)).gap_y(px(2.)));
         for (index, entry) in entries.iter().enumerate() {
             let id = *serial;
             *serial += 1;
@@ -193,6 +208,7 @@ impl Workbench {
                         rgb([0x4b58c7, 0x00847f, 0xd58e1e, 0x9251c4][index % 4])
                     };
                     let mut section = div()
+                        .debug_selector(move || format!("ozma-menu-group-{id}"))
                         .w_full()
                         .min_w_0()
                         .flex()
@@ -229,7 +245,13 @@ impl Workbench {
                                     .border_b_1()
                                     .border_color(p.border)
                                     .bg(if style.native { p.header } else { color_mix(accent, 0.10, p.surface) })
-                                    .child(div().size(px(6.)).flex_none().rounded(px(2.)).bg(accent))
+                                    .child(match entry.icon.filter(|_| style.native) {
+                                        Some(icon) if !icon.is_ascii() => div().flex_none().child(icon.to_owned()),
+                                        icon => match menu_icon(icon) {
+                                            Some(name) => self.icon(name, 16., 15., accent),
+                                            None => div().size(px(6.)).flex_none().rounded(px(2.)).bg(accent),
+                                        },
+                                    })
                             })
                             .when(!style.editorial, |el| el.text_size(px((26.0 - depth as f32 * 3.).max(16.))).mb(px(20.)))
                             .child(div().truncate().child(entry.name.to_owned()));
@@ -237,7 +259,7 @@ impl Workbench {
                     }
                     section.child(self.ozma_menu_group(items, depth + 1, style, serial, cx)).into_any_element()
                 }
-                Item::Link { raw, icon, badge } => {
+                Item::Link { raw, badge } => {
                     let muted = self.color("descriptionForeground");
                     let target = (*raw).clone();
                     let mut button = div()
@@ -261,10 +283,11 @@ impl Workbench {
                                 .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")));
                             self.ozma_link_control(link, scope, None, move |_| Some(target.clone()), cx)
                         });
-                    button = if let Some(emoji) = icon.filter(|v| !v.is_ascii()) {
+                    button = if let Some(emoji) = entry.icon.filter(|v| !v.is_ascii()) {
                         button.child(div().w(px(20.)).text_center().child(emoji.to_owned()))
                     } else {
-                        button.child(self.icon(menu_icon(*icon, style.editorial), 20., 15., muted))
+                        let name = menu_icon(entry.icon).unwrap_or(if style.editorial { "table" } else { "chevron-right" });
+                        button.child(self.icon(name, 20., 15., muted))
                     };
                     button = button.child(div().flex_1().min_w_0().child(entry.name.to_owned()));
                     if let Some(badge) = badge {
@@ -296,7 +319,9 @@ impl Workbench {
                     .debug_selector(move || format!("ozma-menu-entry-{id}"))
                     .min_w_0()
                     .when(grid, |el| el.flex_grow(1.).flex_basis(px(286.)).max_w_full())
-                    .when(!grid, |el| el.w(relative(f32::from(entry.size) / 12.)).when(depth == 0, |el| el.px(px(5.)).mt(px(10.))))
+                    .when(!grid, |el| el.w(relative(f32::from(entry.size) / 12.)))
+                    .when(sections, |el| el.px(px(5.)))
+                    .when(!grid && depth == 0 && !sections, |el| el.px(px(5.)).mt(px(10.)))
                     .child(item),
             );
         }
@@ -330,7 +355,7 @@ mod tests {
         assert!(matches!(&items[0].item, Item::Link { raw, .. } if raw["name"]["message"] == "Orders" && raw["ref"]["name"] == "orders"));
         assert!(matches!(items[0].item, Item::Link {badge:Some(value),..} if value["value"]==0));
         assert!(matches!(&items[1].item, Item::Group(children) if children.len()==1));
-        assert_eq!(menu_icon(Some("../invalid"), false), "chevron-right");
+        assert_eq!(menu_icon(Some("../invalid")), None);
     }
 
     #[test]
@@ -338,7 +363,7 @@ mod tests {
         let source = json!({
             "info":{"columns":[{"name":"category"},{"name":"entry"}]},
             "result":{"rows":[
-                {"values":[{"value":"B"},{"value":"One","attributes":{"link":{"schema":"crm","name":"one"}}}]},
+                {"values":[{"value":"B"},{"value":"One","attributes":{"icon":"calendar_today","link":{"schema":"crm","name":"one"}}}]},
                 {"values":[{"value":"A"},{"value":"Two","attributes":{"link":{"schema":"crm","name":"two"}}}]},
                 {"values":[{"value":"B"},{"value":"Three","attributes":{"link":{"schema":"crm","name":"three"}}}]}
             ]}
@@ -346,6 +371,9 @@ mod tests {
         let model = Model::parse(&source).unwrap();
         let menu = entries(&model).unwrap();
         assert_eq!(menu.iter().map(|entry| entry.name).collect::<Vec<_>>(), vec!["B", "A"]);
-        assert!(matches!(&menu[0].item, Item::Group(children) if children.len()==2 && children[1].name=="Three"));
+        let Item::Group(children) = &menu[0].item else { panic!() };
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[1].name, "Three");
+        assert_eq!(menu_icon(children[0].icon), Some("calendar"));
     }
 }
