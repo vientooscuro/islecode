@@ -75,11 +75,13 @@ mod tests {
         assert_eq!(names, ["RSCode", "RSCode", "rscode", ".rscode", "com.rokartur.rscode", "rscode"]);
     }
 
-    /// updateService.darwin.ts and update.contribution.ts: a product without the URLs has no checks and no notes.
     #[test]
-    fn macos_has_no_update_feed_and_offers_no_rscode_download() {
+    fn macos_has_its_own_update_feed_and_offers_no_rscode_download() {
         let (base, darwin) = (for_platform(false), for_platform(true));
-        for key in ["updateUrl", "downloadUrl", "releaseNotesUrl"] {
+        let repository = darwin["applicationName"].as_str().unwrap();
+        assert_eq!(darwin["updateUrl"], format!("https://github.com/vientooscuro/{repository}/releases"));
+        assert_ne!(base["updateUrl"], darwin["updateUrl"]);
+        for key in ["downloadUrl", "releaseNotesUrl"] {
             assert!(base[key].is_string() && darwin[key].is_null(), "{key}");
         }
     }

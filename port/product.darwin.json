@@ -6,7 +6,7 @@
 	"sharedDataFolderName": ".islecode-shared",
 	"darwinBundleIdentifier": "com.vientooscuro.islecode",
 	"urlProtocol": "islecode",
-	"updateUrl": null,
+	"updateUrl": "https://github.com/vientooscuro/islecode/releases",
 	"downloadUrl": null,
 	"releaseNotesUrl": null
 }

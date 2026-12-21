@@ -163,10 +163,12 @@ fn writable_bundle(name: &str) -> PathBuf {
     bundle
 }
 
-/// The macOS product has no feed: an RSCode release must never replace the app.
 #[test]
 fn only_a_product_with_an_update_url_checks() {
-    assert_eq!(update_url(&config::product::for_platform(true)), Err(DisablementReason::MissingConfiguration));
+    let darwin = config::product::for_platform(true);
+    let url = update_url(&darwin).unwrap();
+    assert_ne!(url, "https://github.com/rokartur/rscode/releases");
+    assert_eq!(update_url(&json!({ "updateUrl": null })), Err(DisablementReason::MissingConfiguration));
     assert_eq!(update_url(&config::product::for_platform(false)), Ok("https://github.com/rokartur/rscode/releases"));
     assert_eq!(update_url(&json!({ "updateUrl": "" })), Err(DisablementReason::MissingConfiguration));
 }

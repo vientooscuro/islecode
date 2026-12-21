@@ -33,6 +33,9 @@ xcrun notarytool store-credentials vsrustium-notary --keychain "$keychain" --app
 unset APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD
 umask 022
 name=$(bun -e 'import { portProduct } from "./port/tools/lib/product.ts"; console.log(portProduct("darwin").nameShort)')
+if [[ ${GITHUB_REF_TYPE:-} == tag ]]; then
+  export TAG="${GITHUB_REF_NAME:?}"
+fi
 for arch in arm64 x64; do
   out="$PWD/release/$arch"
   ditto -x -k "inputs/unsigned-darwin-$arch/$name.app.zip" "$out"
