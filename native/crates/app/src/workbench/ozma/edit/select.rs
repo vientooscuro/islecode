@@ -170,6 +170,7 @@ impl View {
         child.model = Some(model);
         child.revision = self.revision + 1;
         child.reply = self.reply.take();
+        self.live.labels.hide();
         child.live = std::mem::take(&mut self.live);
         child.cache = std::mem::take(&mut self.cache);
         self.frames.clear();

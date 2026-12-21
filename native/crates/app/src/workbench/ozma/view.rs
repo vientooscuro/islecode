@@ -616,6 +616,7 @@ impl Workbench {
     }
 
     pub(super) fn ozma_content(&self, view: &View, model: &Model, layout: Layout, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.resume_labels(view, model, layout, window, cx);
         match layout {
             Layout::Table => self.ozma_table(view, model, window, cx),
             Layout::Form => self.ozma_form(view, model, window, cx),

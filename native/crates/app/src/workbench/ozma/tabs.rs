@@ -295,6 +295,7 @@ impl Workbench {
             && let Some(view) = self.ozma.get_mut(tab)
         {
             view.frames.hide();
+            view.live.labels.hide();
             view.inspector = None;
             view.range = None;
             view.pause_search(cx);

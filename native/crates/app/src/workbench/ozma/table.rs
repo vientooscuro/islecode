@@ -102,6 +102,20 @@ fn compare(model: &Model, (col, desc): (usize, bool), a: usize, b: usize) -> std
     if desc { cmp.reverse() } else { cmp }
 }
 
+// Mark a contiguous batch in one GPUI tree update. A sorted grid can also
+// supply non-contiguous positions, each of which keeps its own scroll anchor.
+fn remeasure_rows(list: &ListState, indices: impl Iterator<Item = usize>) {
+    let mut span = 0..0;
+    for i in indices {
+        if i != span.end {
+            if !span.is_empty() { list.remeasure_items(span); }
+            span = i..i;
+        }
+        span.end += 1;
+    }
+    if !span.is_empty() { list.remeasure_items(span); }
+}
+
 impl Default for Grid {
     fn default() -> Self {
         Self {
@@ -176,6 +190,18 @@ impl Grid {
         self.can_delete_selected = false;
     }
 
+    fn refresh_totals(&mut self, model: &Model) {
+        self.totals = (0..model.columns.len()).map(|_| None).collect();
+        for &col in &self.cols {
+            if crate::contextkey::truthy(model.column_attr(col, "footer_sum")) {
+                self.totals[col] = Some(Total::Sum(0.));
+            } else if crate::contextkey::truthy(model.column_attr(col, "footer_count")) {
+                self.totals[col] = Some(Total::Count(0));
+            }
+        }
+        Total::add(&mut self.totals, model, self.rows.iter().copied());
+    }
+
     pub fn refresh(&mut self, model: &Model) {
         self.epoch += 1;
         if self.fields.len() != model.rows.len() {
@@ -198,15 +224,7 @@ impl Grid {
             self.rows.sort_by(|&a, &b| compare(model, order, a, b));
         }
         self.update_selection(model);
-        self.totals = (0..model.columns.len()).map(|_| None).collect();
-        for &col in &self.cols {
-            if crate::contextkey::truthy(model.column_attr(col, "footer_sum")) {
-                self.totals[col] = Some(Total::Sum(0.));
-            } else if crate::contextkey::truthy(model.column_attr(col, "footer_count")) {
-                self.totals[col] = Some(Total::Count(0));
-            }
-        }
-        Total::add(&mut self.totals, model, self.rows.iter().copied());
+        self.refresh_totals(model);
         self.fitted.clear();
         self.fitted.resize(model.columns.len(), 0);
         self.fit_page(model, 0);
@@ -217,6 +235,82 @@ impl Grid {
                 state.remeasure();
             }
         }
+    }
+
+    // Directory reads change display strings only. Filter the affected source rows
+    // against the *current* predicate and merge them into the existing stable order.
+    pub(super) fn labels_changed(&mut self, model: &Model, changes: super::model::references::Updates) {
+        let mut rows = BTreeSet::new();
+        let mut widths: BTreeMap<usize, (u16, bool)> = BTreeMap::new();
+        let mut sort_changed = false;
+        for (row, col, before) in changes.cells {
+            rows.insert(row);
+            sort_changed |= self.order.is_some_and(|(sort, _)| sort == col);
+            if model.fits_content(col) && !model.deleted(row) {
+                let (largest, lost_maximum) = widths.entry(col).or_default();
+                *largest = (*largest).max(model.rows[row][col].fitted_width);
+                *lost_maximum |= before == self.fitted[col];
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut resized = false;
+        for (col, (width, lost_maximum)) in widths {
+            let old = self.fitted[col];
+            let width = if width < old && lost_maximum {
+                model.rows.iter().enumerate().filter(|(r, _)| !model.deleted(*r)).map(|(_, row)| row[col].fitted_width).max().unwrap_or(0)
+            } else { width.max(old) };
+            if old != width {
+                self.fitted[col] = width;
+                resized |= self.columns.width(col).is_none();
+            }
+        }
+        for &row in &rows {
+            if let Some(fields) = self.fields.get_mut(row) { fields.take(); }
+        }
+        remeasure_rows(&self.forms, rows.iter().copied());
+        self.timeline.remeasure_labels(model, &rows);
+        let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
+        if sort_changed || !filter.is_empty() {
+            let mut anchor = self.list.logical_scroll_top();
+            let top = self.rows.get(anchor.item_ix).copied();
+            let removed = self.rows.iter().enumerate().filter_map(|(pos, row)| rows.contains(row).then_some(pos)).collect::<Vec<_>>();
+            for &pos in removed.iter().rev() {
+                self.rows.remove(pos);
+                self.list.splice(pos..pos + 1, 0);
+            }
+            for &row in &rows {
+                if !filter.is_empty() && !model.is_new(row) && !self.cols.iter().any(|&col| model.rows[row][col].display.to_lowercase().contains(&filter)) {
+                    self.selected.shift_remove(&row);
+                    continue;
+                }
+                let pos = self.rows.partition_point(|&other| {
+                    self.order.map_or(std::cmp::Ordering::Equal, |order| compare(model, order, other, row)).then(other.cmp(&row)).is_lt()
+                });
+                self.rows.insert(pos, row);
+                self.list.splice(pos..pos, 1);
+            }
+            if let Some(pos) = top.and_then(|row| self.rows.iter().position(|&r| row == r)) {
+                anchor.item_ix = pos;
+                self.list.scroll_to(anchor);
+            }
+            self.epoch += 1;
+            if !filter.is_empty() {
+                self.update_selection(model);
+                self.refresh_totals(model);
+            }
+        } else if !resized {
+            // A stable order lets us find just the changed slots, without a row scan.
+            remeasure_rows(&self.list, rows.into_iter().filter_map(|row| {
+                if let Some(order) = self.order {
+                    self.rows.binary_search_by(|&other| compare(model, order, other, row).then(other.cmp(&row))).ok()
+                } else {
+                    Some(row)
+                }
+            }));
+        }
+        if resized { self.list.remeasure(); }
     }
 
     // Splice retains measured heights and moves the viewport anchor with the same row,

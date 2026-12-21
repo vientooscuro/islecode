@@ -71,6 +71,21 @@ pub(super) struct Viewport {
 }
 
 impl Scroll {
+    pub(in crate::workbench::ozma) fn label_rows(&self, model: &Model) -> Vec<usize> {
+        let (Some(state), Some(Ok(board))) = (self.0.get(), model.board.get()) else { return Vec::new() };
+        let viewport = state.borrow();
+        if !viewport.generation.as_ref().is_some_and(|g| Arc::ptr_eq(g, &board.generation)) { return Vec::new() }
+        let first = ((-f32::from(viewport.horizontal.offset().x) - viewport.padding) / viewport.stride) as usize;
+        let count = 1 + (f32::from(viewport.horizontal.bounds().size.width) / viewport.stride).ceil() as usize;
+        let mut rows = Vec::new();
+        for (lane, (_, list)) in board.lanes.iter().zip(&viewport.lanes).skip(first).take(count.min(16)) {
+            if let Some(list) = list {
+                rows.extend(lane.cards.iter().skip(list.logical_scroll_top().item_ix).take(16).map(|card| card.row));
+            }
+        }
+        rows
+    }
+
     pub(in crate::workbench::ozma) fn remember(&self, model: &Model) -> Option<Box<Position>> {
         self.0.get()?.borrow().position(model)
     }

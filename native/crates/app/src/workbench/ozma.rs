@@ -11,6 +11,7 @@ mod form;
 mod frame;
 mod import;
 mod inspect;
+mod labels;
 mod loading;
 mod markup;
 mod media;

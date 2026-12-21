@@ -35,6 +35,7 @@ impl Refresh {
 
 #[derive(Default)]
 pub(super) struct Live {
+    pub labels: super::labels::Read,
     pub routing_key: Option<String>,
     watched: Vec<String>,
     retained: Vec<String>,

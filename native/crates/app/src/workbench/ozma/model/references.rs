@@ -1,8 +1,7 @@
 //! OzmaCRM state/entries.ts::fetchEntriesByDomainByIds and Board.vue::groupInfo.
 //! Resolve only IDs on the current page, in the same scope as the field's picker.
 use super::*;
-use crate::workbench::ozma::navigation;
-
+use crate::workbench::ozma::{cache, navigation};
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_IDS: usize = 250;
@@ -61,17 +60,24 @@ impl Batch {
             model.directory = Some(index);
             return changes;
         };
+        let mut source_bytes = if cache && group.known.is_empty() {
+            cache::response_bytes(&self.source).saturating_add(std::mem::size_of::<Source>())
+        } else {
+            0
+        };
         for id in self.ids {
             let Some(targets) = group.targets.remove(&id) else { continue };
             let name = lookup(id);
             let weight = name.map_or(0, str::len);
-            if cache && group.known.len() < SOURCE_CACHE && index.cached < MODEL_CACHE && weight <= CACHE_BYTES - index.bytes {
+            let cost = source_bytes.saturating_add(64).saturating_add(weight);
+            if cache && group.known.len() < SOURCE_CACHE && index.cached < MODEL_CACHE && cost <= CACHE_BYTES - index.bytes {
                 index.cached += 1;
-                index.bytes += weight;
+                index.bytes += cost;
+                source_bytes = 0;
                 group.known.insert(id, name.map(Into::into));
             }
             // Count the cached string, cell maps and expanded display text for Back.
-            model.cache_bytes = model.cache_bytes.saturating_add(weight.saturating_mul(1 + 2 * targets.len()));
+            model.cache_bytes = model.cache_bytes.saturating_add(weight.saturating_mul(1 + targets.len()));
             for target in targets {
                 let Some(slot) = index.pending.get_mut(&target) else { continue };
                 if !slot.ids.remove(&id) {
@@ -133,8 +139,18 @@ impl Position {
                 }
             }
             Self::Cell(row, col) => {
-                updates.cells.push((row, col, model.rows[row][col].fitted_width));
+                let before = &model.rows[row][col];
+                updates.cells.push((row, col, before.fitted_width));
+                let displayed = before.display.len();
+                let empty = before.card_text().trim().is_empty();
                 model.format_cell(row, col);
+                let after = &model.rows[row][col];
+                model.cache_bytes = model.cache_bytes.saturating_add(after.display.len().saturating_sub(displayed));
+                // Board card lines have fixed height. A line appears or disappears
+                // only when the resolved text crosses the empty-string boundary.
+                if empty != after.card_text().trim().is_empty() {
+                    model.board.take();
+                }
             }
         }
     }
@@ -244,7 +260,7 @@ impl Directory {
         .source
         .clone();
         let mut ids = BTreeSet::new();
-        for slot in visible.chain(self.pending.values().take(MAX_IDS)) {
+        for slot in visible.take(MAX_IDS).chain(self.pending.values().take(MAX_IDS)) {
             if !Arc::ptr_eq(&source, &slot.source) {
                 continue;
             }
@@ -403,7 +419,7 @@ impl Model {
         // Include the sparse indexes and eventual memoized IDs in the page cache budget.
         let mut bytes = index.pending.len() * 256;
         for (source, group) in &index.sources {
-            bytes = bytes.saturating_add(crate::workbench::ozma::cache::response_bytes(source));
+            bytes = bytes.saturating_add(cache::response_bytes(source));
             bytes = bytes.saturating_add(group.targets.len() * 160);
             bytes = bytes.saturating_add(group.targets.values().map(|v| v.len() * 96).sum());
         }
@@ -586,7 +602,7 @@ mod tests {
                 })
                 .collect(),
         );
-        let mut model = Model::parse(&page).unwrap();
+        let mut model = Model::parse_with_args(&page, &json!({})).unwrap();
         let argument = model.first_labels("crm").unwrap();
         assert!(argument.request()["source"]["view"].is_null());
         argument.apply(&mut model, &json!({"options":[{"id":7, "label":"Owner"}]}));

@@ -115,6 +115,8 @@ fn hidden_table_controls_do_not_queue_background_requests() {
     let mut model = Model::parse(&page).unwrap();
     assert!(markup::Markup::pending(&mut model).is_empty());
     assert!(model.first_labels("crm").is_none());
+    page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup_name":"preview"});
+    assert!(Model::parse(&page).unwrap().first_labels("crm").is_none());
 }
 
 #[gpui::test]
