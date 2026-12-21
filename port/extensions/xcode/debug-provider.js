@@ -148,7 +148,10 @@ async function prepareAttach(env, folder, chosen, signal, app, launchEnvironment
 	const output = await followOutput(env, app);
 	return prepareSimulatorSession({
 		output: output?.files,
-		onLaunch: started => output?.launched(started),
+		onLaunch(started) {
+			app.bundleId = started.bundleId;
+			output?.launched(started);
+		},
 		runner,
 		container: env.container,
 		selection: chosen,

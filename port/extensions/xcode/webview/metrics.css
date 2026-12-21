@@ -24,6 +24,8 @@ header, .process, .live, .instruments, .tabs .metric { display: flex; align-item
 header { justify-content: space-between; }
 .process { flex: 1; min-width: 0; gap: 7px; }
 .process .icon { color: var(--series); width: 20px; height: 20px; }
+.process .graph { display: grid; place-items: center; flex: none; margin-left: auto; min-height: 24px; padding: 2px 3px; }
+.process .graph .icon { color: var(--ink); }
 .process-name, .list .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .process-name { font-size: 1.18em; font-weight: 600; }
 select { width: min(100%, 25em); }

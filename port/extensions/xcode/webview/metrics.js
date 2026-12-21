@@ -130,7 +130,9 @@
 		ui.time = node('time');
 		ui.badge = icon(mac);
 		ui.platform = span('platform', '');
-		const process = node('div', 'process', ui.badge, ui.name, ui.pid, ui.platform, ui.select);
+		ui.graph = label(node('button', 'quiet graph', icon('M7 4a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 5l6 4M7 15l6-4')), 'Capture Memory Graph');
+		ui.graph.onclick = () => message('memoryGraph');
+		const process = node('div', 'process', ui.badge, ui.name, ui.pid, ui.platform, ui.select, ui.graph);
 		ui.retry = node('button', 'secondary retry', 'Retry');
 		ui.retry.onclick = () => message('retry');
 		const live = node('div', 'live', ui.status, ui.time, ui.retry);
@@ -192,6 +194,8 @@
 		const platform = platforms[session.platform] ?? '';
 		ui.platform.textContent = platform;
 		ui.platform.hidden = multiple || !platform;
+		ui.graph.hidden = !ui.summary && state.metric !== 'memory';
+		ui.graph.title = device() ? 'Show Frame Memory Graph or Open an Xcode Snapshot' : 'Capture Memory Graph';
 		ui.badge.firstChild.setAttribute('d', device() || session.platform === 'simulator' ? phone : mac);
 		ui.select.hidden = !multiple;
 		ui.name.hidden = ui.pid.hidden = multiple;

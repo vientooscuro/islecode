@@ -1,18 +1,15 @@
 'use strict';
-// macOS leaks(1) -referenceTree chooses one possible parent per allocation. It does not report edge strength.
 const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
-
-const MAX_FILE_BYTES = 256 * 1024 * 1024;
-const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-const MAX_NODES = 20000;
+const { StringDecoder } = require('node:string_decoder');
+const { References } = require('./apple-sections');
+const { GraphError } = require('./limits');
+const MAX_OUTPUT_BYTES = 192 * 1024 * 1024;
+const TREE_LIMIT = 20000;
 const MAX_DEPTH = 128;
 const MAX_LINE = 4096;
-const INVALID_FILE = 'Choose a local, regular .memgraph file up to 256 MiB without symbolic links.';
-const READ_ERROR = 'macOS could not read the selected memory graph.';
-class GraphError extends Error {}
+const READ_ERROR = 'macOS could not read the memory graph. Check the file or process permissions.';
 
+// Older leaks versions may expose only -referenceTree. It chooses one possible parent per allocation.
 // Keep only the destination, never a source symbol, stack, path, content description or the raw line.
 // The parenthesized size in the tree prefix describes the branch. Allocation sizes are in square brackets.
 function allocation(line, depth) {
@@ -82,20 +79,30 @@ class TreeReader {
 		this.parents.length = 0;
 	}
 
+	get full() { return this.nodes.length >= TREE_LIMIT; }
+
 	result() {
 		if (!this.allocations) throw new GraphError('The memory graph contains no supported reference tree.');
-		return { nodes: this.nodes, partial: this.partial || this.allocations !== this.total };
+		const edges = [];
+		this.nodes.forEach((node, to) => {
+			if (node.parent < 0) node.root = true;
+			else edges.push({ from: node.parent, to, label: '' });
+		});
+		return { source: 'tree', nodes: this.nodes, edges, partial: this.partial || this.allocations !== this.total };
 	}
 }
 
-function referenceTree(fd, signal, start) {
+function read({ fd, pid }, signal, start, tree, mode) {
 	signal.throwIfAborted();
 	return new Promise((resolve, reject) => {
-		// Pass the already validated file descriptor, so a path replacement cannot redirect the reader.
-		const child = start('/usr/bin/leaks', ['-noContent', '-nostacks', '-nosources', '-quiet', '-referenceTree', '/dev/fd/3'], {
-			cwd: '/', stdio: ['ignore', 'pipe', 'pipe', fd], env: { LANG: 'C', LC_ALL: 'C', PATH: '/usr/bin:/bin' },
+		// Use the validated descriptor, never a path that could be exchanged for another file or a PID.
+		const target = fd == null ? String(pid) : '/dev/fd/3';
+		const stdio = ['ignore', 'pipe', 'pipe'];
+		if (fd != null) stdio.push(fd);
+		const child = start('/usr/bin/leaks', ['-noContent', '-nostacks', '-nosources', '-quiet', mode, target], {
+			cwd: '/', stdio, env: { LANG: 'C', LC_ALL: 'C', PATH: '/usr/bin:/bin' },
 		});
-		const tree = new TreeReader();
+		const decoder = new StringDecoder('utf8');
 		let output = 0;
 		let diagnostics = 0;
 		let rest = '';
@@ -109,7 +116,7 @@ function referenceTree(fd, signal, start) {
 			child.kill('SIGKILL');
 		}
 		const cancel = () => stop(signal.reason);
-		const timer = setTimeout(() => stop(new GraphError('Reading the memory graph timed out.')), 20000);
+		const timer = setTimeout(() => stop(new GraphError('Reading the memory graph timed out.')), 45000);
 		signal.addEventListener('abort', cancel, { once: true });
 		const fail = () => stop(new GraphError(READ_ERROR));
 		child.once('error', fail);
@@ -121,11 +128,11 @@ function referenceTree(fd, signal, start) {
 			if (stopped) return;
 			output += chunk.length;
 			if (output > MAX_OUTPUT_BYTES) return stop();
-			const lines = (rest + chunk.toString('utf8')).split('\n');
+			const lines = (rest + decoder.write(chunk)).split('\n');
 			rest = lines.pop();
 			if (rest.length > MAX_LINE) return stop();
 			for (const line of lines) {
-				if (tree.nodes.length >= MAX_NODES) return stop();
+				if (tree.full) return stop();
 				tree.line(line);
 			}
 		});
@@ -133,10 +140,14 @@ function referenceTree(fd, signal, start) {
 			clearTimeout(timer);
 			signal.removeEventListener('abort', cancel);
 			if (failure) return reject(failure);
+			// Older tools may reject -debug before printing any sections.
+			if (!stopped && fd != null && mode === '-debug' && code > 1 && !tree.nodes.length) return resolve();
 			// Both 0 and 1 are successful tool runs. A leak count cannot be inferred from tree membership.
 			if (!stopped && code !== 0 && code !== 1) return reject(new GraphError(READ_ERROR));
 			try {
-				if (!stopped && rest && tree.nodes.length < MAX_NODES) tree.line(rest);
+				signal.throwIfAborted();
+				if (!stopped && rest && !tree.full) tree.line(rest + decoder.end());
+				if (stopped && !tree.nodes.length) throw new GraphError(READ_ERROR);
 				resolve(tree.result());
 			} catch (error) {
 				reject(error);
@@ -145,27 +156,14 @@ function referenceTree(fd, signal, start) {
 	});
 }
 
-async function readMemoryGraph(uri, signal, start = spawn) {
-	const file = uri?.fsPath;
-	if (uri?.scheme !== 'file' || uri.authority || typeof file !== 'string' || !path.isAbsolute(file) || path.extname(file).toLowerCase() !== '.memgraph') {
-		throw new GraphError(INVALID_FILE);
-	}
-	let handle;
-	try {
-		signal.throwIfAborted();
-		const before = await fs.promises.lstat(file);
-		if (!before.isFile() || !before.size || before.size > MAX_FILE_BYTES) throw new GraphError(INVALID_FILE);
-		handle = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-		const after = await handle.stat();
-		if (!after.isFile() || before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size) throw new GraphError(INVALID_FILE);
-		return await referenceTree(handle.fd, signal, start);
-	} catch (error) {
-		signal.throwIfAborted();
-		if (error instanceof GraphError) throw error;
-		throw new GraphError(handle ? READ_ERROR : INVALID_FILE);
-	} finally {
-		await handle?.close();
-	}
+async function readApple(target, signal, start = spawn) {
+	const { pid, fd } = target;
+	if (fd == null && !(Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff)) throw new GraphError(READ_ERROR);
+	const graph = await read(target, signal, start, new References(), '-debug');
+	if (graph) return graph;
+	// Do not inspect a live PID twice. Only an open snapshot is stable across both runs.
+	if (fd == null) throw new GraphError(READ_ERROR);
+	return read(target, signal, start, new TreeReader(), '-referenceTree');
 }
 
-module.exports = { readMemoryGraph, GraphError, MAX_FILE_BYTES, MAX_NODES };
+module.exports = { readApple, TREE_LIMIT };
