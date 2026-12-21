@@ -357,3 +357,36 @@ fn disconnect_cannot_revive_a_revoked_modal_caption(cx: &mut gpui::TestAppContex
     assert_eq!(sent(&mut pending), Value::Null);
     assert!(!cx.update(|window, _| window.debug_a11y_tree_json()).unwrap().contains("Previous caption"));
 }
+
+#[gpui::test]
+fn discarding_a_modal_draft_restores_only_a_current_parent(cx: &mut gpui::TestAppContext) {
+    for stale in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut parent = card("Projects");
+        parent["result"]["attributes"]["type"] = json!("table");
+        let link = json!({"ref":{"name":"entry"},"target":"modal","new":true,"default_values":{"title":"Draft"}});
+        let mut prior = open(&wb, cx, parent);
+        click(cx, "ozma-check-0");
+        wb.update_in(cx, |wb, window, cx| wb.ozma_link(link, None, window, cx));
+        assert_eq!(sent(&mut prior)["target"]["new"], true);
+        let mut page = model::records::tests::writable();
+        page["result"]["attributes"] = json!({"type":"form"});
+        let mut pending = load(&wb, cx, page);
+        at(&wb, cx, "Draft", true);
+        if stale {
+            wb.update(cx, |wb, cx| wb.ozma.as_mut().unwrap().invalidate(&json!({"generation":1,"reason":"write"}), cx));
+        }
+        cx.simulate_keystrokes("escape");
+        at(&wb, cx, "Draft", true);
+        click(cx, "ozma-discard");
+        if stale {
+            let read = sent(&mut pending);
+            assert_eq!(read["type"], "load");
+            assert!(read.get("target").is_none());
+        } else {
+            assert!(pending.try_recv().unwrap().is_none(), "a cancelled form does not invalidate its parent");
+            at(&wb, cx, "Projects", false);
+            wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().grid.selected.contains(&0)));
+        }
+    }
+}

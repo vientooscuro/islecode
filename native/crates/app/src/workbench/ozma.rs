@@ -691,6 +691,12 @@ impl Workbench {
             view.filters = None;
             view.reset_input();
             view.detail = None;
+            // Cancelling an unsubmitted creation can reuse the same parent and
+            // subscription as Back. A committed or uncertain write cannot.
+            if view.route.metadata_only() && view.can_go_back() {
+                self.ozma_back(cx);
+                return;
+            }
             if view.route.metadata_only() && view.idle() && view.leave_creation() {
                 view.model = None;
                 let request = view.load();
