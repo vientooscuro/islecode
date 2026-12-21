@@ -183,6 +183,33 @@ fn multiselect_checks_only_readable_duplicates_and_respects_the_insert_template(
 }
 
 #[gpui::test]
+fn narrow_multiselect_keeps_both_actions_beside_a_long_caption(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let (wb, cx) = fixture(cx);
+    cx.simulate_resize(size(px(375.), px(700.)));
+    let mut page = model::records::tests::writable();
+    let kind = json!({"type":"reference","entity":{"schema":"crm","name":"people"}});
+    page["info"]["columns"][0]["mainField"]["field"]["fieldType"] = kind.clone();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["fieldType"] = kind;
+    page["result"]["attributes"]["type"] = "multi_select".into();
+    page["result"]["columnAttributes"][0] = json!({"caption":"W".repeat(300),"select":true});
+    page["result"]["rows"] = json!([{"mainId":1,"values":[{"value":42,"pun":"Reviewer"},{"value":"new"},{}]}]);
+    let mut request = open(&wb, cx, page);
+    let panel = cx.debug_bounds("ozma-multiselect").unwrap();
+    let clear = cx.debug_bounds("ozma-clear-references").unwrap();
+    let add = cx.debug_bounds("ozma-add-reference").unwrap();
+    assert!(
+        panel.left() <= clear.left() && clear.right() <= add.left() && add.right() <= panel.right() && add.size.width > clear.size.width,
+        "{panel:?} {clear:?} {add:?}"
+    );
+    click(cx, "ozma-clear-references");
+    wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().0.contains("Deletion")));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-add-reference");
+    assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["type"], "options");
+}
+
+#[gpui::test]
 fn missing_current_reference_requires_a_deliberate_choice(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let mut request = open(&wb, cx, reference());

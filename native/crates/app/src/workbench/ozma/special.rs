@@ -169,7 +169,7 @@ impl Workbench {
                         .tooltip(self.title_tooltip(title.clone())).child(title))
                     .child(div().id("ozma-selection-count").flex_none().text_size(px(12.)).text_color(p.muted)
                         .tooltip(self.title_tooltip(label("Selected on This Page"))).child(count.to_string()))
-                    .child(actions.ml_auto()),
+                    .child(actions.flex_none().ml_auto()),
             );
         } else if add || clear && !empty {
             chips = chips.child(actions.when(!empty, |d| d.ml_auto()).when(empty && !native, |d| d.flex_1()));
