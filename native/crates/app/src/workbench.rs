@@ -1335,6 +1335,11 @@ impl Workbench {
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
+                if event.is_held && workbench.ozma_repeats_answer(&event.keystroke, window) {
+                    workbench.cancel_keybinding_repeat();
+                    cx.stop_propagation();
+                    return;
+                }
                 let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
                 workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
             });

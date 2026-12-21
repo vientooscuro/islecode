@@ -230,7 +230,11 @@ fn selection_keeps_desktop_groups_in_more_and_uses_ids_from_their_table(cx: &mut
         });
         cx.simulate_keystrokes("down right enter");
         cx.run_until_parked();
-        assert!(pending.try_recv().unwrap().is_none());
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+        cx.run_until_parked();
+        assert!(pending.try_recv().unwrap().is_none(), "enter in a menu must not also confirm the action");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let action = sent(&mut pending);
@@ -275,11 +279,17 @@ fn invalidation_cancels_an_open_menu_and_pending_button_confirmations(cx: &mut g
         if reason != "schema" {
             cx.simulate_keystrokes("down enter");
             cx.run_until_parked();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
             wb.read_with(cx, |wb, _| assert_eq!(wb.dialog_texts().unwrap().0, "crm.send"));
         }
         if reason == "write" {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+            cx.run_until_parked();
+            assert!(pending.try_recv().unwrap().is_none(), "Run must not also confirm Save");
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
             wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().1.contains("Save title?")));
         }
         reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":2}}));

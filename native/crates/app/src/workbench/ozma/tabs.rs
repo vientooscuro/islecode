@@ -263,6 +263,19 @@ impl View {
 }
 
 impl Workbench {
+    // A single press can move focus from a menu to a question, then to Run or Save.
+    // The next prompt needs a fresh activation, even if the first control lost key-up.
+    pub(in crate::workbench) fn ozma_repeats_answer(&self, key: &gpui::Keystroke, window: &Window) -> bool {
+        if !self.ozma.is_some() {
+            return false;
+        }
+        if !self.dialogs.is_empty() {
+            return self.dialog_activation(key, window);
+        }
+        matches!(key.key.as_str(), "enter" | "escape" | "space")
+            && (self.context_menu.is_some() || self.ozma.as_ref().is_some_and(|v| matches!(v.phase, Phase::Choosing(_))))
+    }
+
     pub(in crate::workbench) fn ozma_tab_name(&self, tab: TabId) -> String {
         if self.workspace_trust.is_trusted() && let Some(name) = self.ozma.name(tab) {
             return name;

@@ -222,6 +222,8 @@ pub(crate) struct X11ClientState {
     pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
     pub(crate) xim_handler: Option<XimHandler>,
     pub(super) modifiers: Modifiers,
+    detectable_repeat: bool,
+    pressed_keys: [bool; 256],
     pub(super) capslock: Capslock,
     // TODO: Can the other updates to `modifiers` be removed so that this is unnecessary?
     // capslock logic was done analog to modifiers
@@ -441,6 +443,17 @@ impl X11Connection {
         )?;
         anyhow::ensure!(xkb.supported, "X server does not support XKB");
 
+        // Ask for press-only key repeats. Pipeline this request with event selection
+        // so a press and its synthetic release cannot straddle two event batches.
+        let repeat = xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT;
+        let repeat_reply = xcb_connection.xkb_per_client_flags(
+            xkb::ID::USE_CORE_KBD.into(),
+            repeat,
+            repeat,
+            xkb::BoolCtrl::default(),
+            xkb::BoolCtrl::default(),
+            xkb::BoolCtrl::default(),
+        );
         let events = xkb::EventType::STATE_NOTIFY
             | xkb::EventType::MAP_NOTIFY
             | xkb::EventType::NEW_KEYBOARD_NOTIFY;
@@ -464,6 +477,10 @@ impl X11Connection {
             ),
         )?;
 
+        let detectable_repeat = repeat_reply
+            .ok()
+            .and_then(|cookie| cookie.reply().ok())
+            .is_some_and(|reply| reply.value & repeat == repeat);
         let xkb_context = new_xkb_context()?;
         let xkb_device_id = xkbc::x11::get_core_keyboard_device_id(&xcb_connection);
         let xkb_state = {
@@ -515,6 +532,8 @@ impl X11Connection {
                     ..environment.clone()
                 },
                 modifiers: Modifiers::default(),
+                detectable_repeat,
+                pressed_keys: [false; 256],
                 capslock: Capslock::default(),
                 last_modifiers_changed_event: Modifiers::default(),
                 last_capslock_changed_event: Capslock::default(),
@@ -668,6 +687,7 @@ impl X11Client {
     }
 
     pub(crate) fn process_x11_events(&self, xcb_connection: &XCBConnection) -> Result<(), EventHandlerError> {
+        let detectable_repeat = self.0.borrow().detectable_repeat;
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = FxHashSet::default();
@@ -685,7 +705,7 @@ impl X11Client {
                             Event::Expose(expose_event) => {
                                 windows_to_refresh.insert(expose_event.window);
                             }
-                            Event::KeyRelease(_) => {
+                            Event::KeyRelease(_) if !detectable_repeat => {
                                 if let Some(last_keymap_change_event) =
                                     last_keymap_change_event.take()
                                 {
@@ -695,9 +715,11 @@ impl X11Client {
                                     events.push(last_keymap_change_event);
                                 }
 
-                                last_key_release = Some(event);
+                                if let Some(previous) = last_key_release.replace(event) {
+                                    events.push(previous);
+                                }
                             }
-                            Event::KeyPress(key_press) => {
+                            Event::KeyPress(key_press) if !detectable_repeat => {
                                 if let Some(last_keymap_change_event) =
                                     last_keymap_change_event.take()
                                 {
@@ -1099,6 +1121,7 @@ impl X11Client {
                 // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.keyboard_focused_window = None;
+                state.pressed_keys.fill(false);
                 if let Some(compose_state) = state.compose_state.as_mut() {
                     compose_state.reset();
                 }
@@ -1173,6 +1196,8 @@ impl X11Client {
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;
                 state.pre_key_char_down.take();
+                // XKB or the fallback in process_x11_events removes synthetic releases.
+                let is_held = std::mem::replace(&mut state.pressed_keys[usize::from(event.detail)], true);
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
 
                 let keystroke = {
@@ -1226,13 +1251,14 @@ impl X11Client {
                 drop(state);
                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }));
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
+                state.pressed_keys[usize::from(event.detail)] = false;
 
                 let modifiers = modifiers_from_state(event.state);
                 state.modifiers = modifiers;

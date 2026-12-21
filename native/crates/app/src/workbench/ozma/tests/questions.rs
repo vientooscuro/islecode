@@ -35,7 +35,13 @@ fn both_question_answers_and_dismissal_continue_once_after_toast(cx: &mut gpui::
         }
         if key == "enter" {
             assert!(pending.try_recv().unwrap().is_none());
+            let keystroke = gpui::Keystroke::parse("enter").unwrap();
+            cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("shift").unwrap() });
+            cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+            cx.run_until_parked();
+            assert!(pending.try_recv().unwrap().is_none(), "a held answer must not run an action");
             wb.read_with(cx, |wb, _| assert_eq!(wb.dialog_texts().unwrap().0, "crm.approve"));
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             assert_eq!(sent(&mut pending), json!({"type":"action","schema":"crm","name":"approve","args":{"id":7}}));
@@ -73,8 +79,12 @@ fn popup_skips_hidden_invalid_and_disabled_choices_and_can_ask_again(cx: &mut gp
     }
     click(cx, "ozma-choice-0");
     assert!(pending.try_recv().unwrap().is_none());
-    cx.simulate_keystrokes("down enter");
+    cx.simulate_keystrokes("down space");
     cx.run_until_parked();
+    let keystroke = gpui::Keystroke::parse("space").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+    cx.run_until_parked();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
     assert!(pending.try_recv().unwrap().is_none());
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
@@ -166,6 +176,14 @@ fn explicit_cell_question_saves_only_after_the_next_action_is_confirmed(cx: &mut
     click(cx, "ozma-choice-0");
     assert!(pending.try_recv().unwrap().is_none());
     wb.read_with(cx, |wb, _| assert_eq!(wb.dialog_texts().unwrap().0, "crm.review"));
+    cx.simulate_keystrokes("right space space");
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.dialogs[0].inputs[0].input.value.ends_with("  ")));
+    assert!(cx.update(|window, cx| window.dispatch_event(gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    }), cx).propagate), "the JSON field must receive held spaces");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(sent(&mut pending)["operations"][0]["id"], 7);
@@ -248,4 +266,28 @@ fn explicit_popup_loses_authority_on_write_without_discarding_the_draft(cx: &mut
         assert!(view.dirty() && view.visible() && view.idle());
         assert!(wb.dialog_texts().is_none());
     });
+}
+
+#[gpui::test]
+fn holding_continue_does_not_answer_the_question_that_it_opens(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Task", Value::Null);
+    page["result"]["attributes"]["buttons"] = json!([{
+        "caption":"Review","display":"desktop","confirm":true,
+        "question":{"message":"Continue?"},"yes":{"ref":{"name":"accepted"}}
+    }]);
+    let mut pending = open(&wb, cx, page);
+    click(cx, "ozma-panel-0");
+    wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().is_some()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-choice-0").is_some());
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent { keystroke: keystroke.clone(), is_held: true, prefer_character_input: false });
+    cx.run_until_parked();
+    assert!(pending.try_recv().unwrap().is_none(), "a repeated Continue must not also accept the question");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut pending)["target"]["name"], "accepted");
 }
