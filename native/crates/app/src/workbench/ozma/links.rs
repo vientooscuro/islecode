@@ -12,17 +12,19 @@ const MAX_REDIRECTS: u8 = 3;
 pub(super) struct Source {
     home: String,
     strings: Value,
+    depth: u8,
 }
 
 impl Source {
     pub(super) fn at(view: &View, scope: usize) -> Self {
         Self {
             home: view.home_at(scope).to_owned(),
+            depth: 0,
             strings: view.model_at(scope).map_or(Value::Null, |m| m.user_strings.clone()),
         }
     }
 
-    fn label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
+    pub(super) fn label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
         model::user_label(&self.strings, value).filter(|s| !s.is_empty())
     }
 
@@ -61,6 +63,7 @@ pub(super) struct Prompt {
 pub(super) enum Step {
     Reply(Outcome),
     Confirm(Box<Prompt>),
+    Choose(Box<navigation::Choice>),
 }
 
 impl Step {
@@ -72,7 +75,11 @@ impl Step {
 // state/query.ts::attrObjectToQuery starts a fresh search and page. Never
 // propagate a cursor or search from the object returned by an action.
 fn query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
-    if !widgets::enabled_link(link) || link.get("type").is_some_and(|t| t != "query") {
+    enabled(link).then(|| named_query(link, home, id))?
+}
+
+fn named_query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
+    if link.get("type").is_some_and(|t| t != "query") {
         return None;
     }
     let (reference, args, new, defaults) = if let Some(query) = link.get("query") {
@@ -92,7 +99,7 @@ fn query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
             // A status, toast or action can also have a "name" caption.
             if !link.as_object()?.keys().all(|key| matches!(key.as_str(),
                 "schema" | "name" | "args" | "new" | "default_values" | "defaultValues" | "type" |
-                "replace" | "target" | "page" | "search" | "visible" | "disabled" | "soft_disabled"))
+                "replace" | "target" | "page" | "search" | "visible" | "enabled" | "disabled" | "soft_disabled"))
             {
                 return None;
             }
@@ -111,6 +118,59 @@ fn query(link: &Value, home: &str, id: Option<i64>) -> Option<Route> {
         named["args"] = args.clone();
     }
     Route::named(&named, home, id, defaults)
+}
+
+pub(super) fn enabled(link: &Value) -> bool {
+    widgets::enabled_link(link) && link["enabled"] != false
+}
+
+enum Destination<'a> {
+    Query(Route),
+    Action,
+    Toast(&'a str),
+    Question,
+    Popup,
+}
+
+impl Source {
+    // links.ts::attrToLink. Validate the shape separately from interactivity so a
+    // disabled option can still be shown without ever executing its continuation.
+    fn destination<'a>(&'a self, link: &'a Value, id: Option<i64>, depth: u8) -> Option<Destination<'a>> {
+        if depth > MAX_REDIRECTS || !link.is_object() {
+            return None;
+        }
+        if let Some(route) = named_query(link, &self.home, id) {
+            return Some(Destination::Query(route));
+        }
+        if ["ref", "query", "href", "qrcode", "document_template"].iter().any(|key| link.get(key).is_some()) {
+            return None;
+        }
+        let allows = |kind: &str| link.get("type").is_none_or(|t| t == kind);
+        if link.get("action").is_some() {
+            return (allows("action") && navigation::valid_ref(&link["action"])
+                && link.get("args").is_none_or(Value::is_object)).then_some(Destination::Action);
+        }
+        if allows("toast") && let Some(message) = self.label(if link["type"] == "toast" && link.get("toast").is_none() {
+            &link["message"]
+        } else {
+            &link["toast"]
+        }) {
+            return Some(Destination::Toast(message));
+        }
+        if allows("question") && link["question"].is_object()
+            && ["yes", "no"].iter().any(|key| self.destination(&link[*key], None, depth + 1).is_some())
+        {
+            return Some(Destination::Question);
+        }
+        if allows("popup") && link["popup"].is_object() && self.popup_text(&link["popup"]["title"]).is_some() {
+            return Some(Destination::Popup);
+        }
+        None
+    }
+
+    pub(super) fn accepts(&self, link: &Value) -> bool {
+        self.destination(link, None, self.depth).is_some()
+    }
 }
 
 impl View {
@@ -238,9 +298,9 @@ impl View {
             }
         } else if let Some(message) = source.label(&info["message"]) {
             self.note(message);
-        } else if let Some(text) = result.as_str().or_else(|| source.label(&result["message"])) {
+        } else if result["type"] != "toast" && let Some(text) = result.as_str().or_else(|| source.label(&result["message"])) {
             self.note(text);
-        } else if result.is_null() || ["ref", "query", "name", "href", "action", "document_template", "qrcode", "toast", "question", "popup"]
+        } else if result.is_null() || result["type"] == "toast" || ["ref", "query", "name", "href", "action", "document_template", "qrcode", "toast", "question", "popup"]
             .iter().any(|key| result.get(*key).is_some())
         {
             // Keep link arguments out of the status, including rejected links.
@@ -251,38 +311,40 @@ impl View {
         self.follow_result(source, result, None)
     }
 
-    fn follow_result(&mut self, source: Source, mut link: &Value, mut id: Option<i64>) -> Step {
-        for _ in 0..=MAX_REDIRECTS {
-            if !link.is_object() || !widgets::enabled_link(link) {
-                break;
-            }
-            if let Some(route) = query(link, &source.home, id) {
-                if link["target"] == "blank" {
-                    return Step::request(self.tab_request(&route, true));
+    pub(super) fn follow_result(&mut self, mut source: Source, mut link: &Value, mut id: Option<i64>) -> Step {
+        while enabled(link) {
+            let depth = source.depth;
+            source.depth += 1;
+            let Some(destination) = source.destination(link, id, depth) else { break };
+            match destination {
+                Destination::Query(route) => {
+                    if link["target"] == "blank" {
+                        return Step::request(self.tab_request(&route, true));
+                    }
+                    let replace = id.is_some() || link["target"] != "top" && link["replace"] == true;
+                    self.result_route(route, replace);
+                    break;
                 }
-                let replace = id.is_some() || link["target"] != "top" && link["replace"] == true;
-                self.result_route(route, replace);
-                break;
-            }
-            if link.get("href").is_some() || link.get("document_template").is_some() || link.get("query").is_some()
-                || link.get("ref").is_some() || link.get("type").is_some_and(|v| v != "action" && v != "toast")
-            {
-                break;
-            }
-            if link["action"].is_object() {
-                if let Some(prompt) = source.prompt(link, id) {
-                    return Step::Confirm(Box::new(prompt));
+                Destination::Action => {
+                    if let Some(prompt) = source.prompt(link, id) {
+                        return Step::Confirm(Box::new(prompt));
+                    }
+                    break;
                 }
-                break;
+                Destination::Toast(message) => {
+                    if let Some(title) = source.label(&link["title"]) {
+                        self.note(&format!("{title}: {message}"));
+                    } else {
+                        self.note(message);
+                    }
+                    link = &link["next"];
+                    id = None;
+                }
+                Destination::Question | Destination::Popup => {
+                    let question = matches!(destination, Destination::Question);
+                    return Step::Choose(Box::new(navigation::Choice::new(self, source, link, question)));
+                }
             }
-            let Some(message) = source.label(&link["toast"]) else { break };
-            if let Some(title) = source.label(&link["title"]) {
-                self.note(&format!("{title}: {message}"));
-            } else {
-                self.note(message);
-            }
-            link = &link["next"];
-            id = None;
         }
         Step::request(self.load())
     }
@@ -323,13 +385,35 @@ impl View {
 }
 
 impl Workbench {
-    pub(super) fn ozma_result_dialog(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let ticket = self.ozma.as_ref().expect("active reply").button_ticket();
-        if self.ozma_button_view(ticket).is_none() {
-            return Outcome::Ready(Ok(self.ozma.as_mut().unwrap().load()));
+    // The worker is waiting for one answer. A nested dialog reuses its sender
+    // until the user picks a destination or the original tab goes away.
+    pub(super) fn ozma_result_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let view = self.ozma.as_mut().expect("active reply");
+        match step {
+            Step::Reply(Outcome::Ready(Ok(request))) if view.reply.is_some() => {
+                view.send(request);
+                Outcome::done()
+            }
+            Step::Reply(reply) => reply,
+            Step::Choose(choice) => {
+                if self.ozma.selected(choice.tab()) {
+                    window.focus(&self.editor_focus, cx);
+                }
+                let view = self.ozma.as_mut().unwrap();
+                view.phase = Phase::Choosing(choice);
+                if view.reply.is_some() { Outcome::done() } else { view.wait_for_request() }
+            }
+            Step::Confirm(prompt) => {
+                let ticket = view.button_ticket();
+                if self.ozma_button_view(ticket).is_none() {
+                    let request = self.ozma.as_mut().unwrap().load();
+                    return self.ozma_result_step(Step::request(request), window, cx);
+                }
+                let view = self.ozma.as_mut().unwrap();
+                let pending = if view.reply.is_some() { Outcome::done() } else { view.wait_for_request() };
+                self.ozma_action_dialog(prompt.action, &prompt.confirm, Origin::Result(prompt.source), window, cx);
+                pending
+            }
         }
-        let pending = self.ozma.as_mut().unwrap().wait_for_request();
-        self.ozma_action_dialog(prompt.action, &prompt.confirm, Origin::Result(prompt.source), window, cx);
-        pending
     }
 }

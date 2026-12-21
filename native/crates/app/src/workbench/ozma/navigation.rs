@@ -7,6 +7,9 @@ use gpui::{Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, StatefulInt
 use std::{rc::Rc, sync::Arc};
 use serde_json::{Value, json};
 
+mod prompts;
+pub(super) use prompts::Choice;
+
 #[derive(Default)]
 pub(super) struct Route {
     pub target: Option<Value>,

@@ -611,3 +611,6 @@ fn empty_type_links_leave_related_table_rows_available(cx: &mut gpui::TestAppCon
         });
     }
 }
+
+#[path = "questions.rs"]
+mod questions;

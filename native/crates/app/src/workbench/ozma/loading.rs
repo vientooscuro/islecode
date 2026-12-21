@@ -57,7 +57,7 @@ impl View {
     pub(super) fn prepare(&mut self, mut data: Value, window: &gpui::Window, cx: &mut Context<Workbench>) -> Outcome {
         let ticket = self.ticket();
         let scope = self.phase.page_scope();
-        let mut phase = std::mem::replace(&mut self.phase, Phase::Preparing(scope));
+        let phase = std::mem::replace(&mut self.phase, Phase::Preparing(scope));
         let pending = self.wait_for_request();
         let home = match &phase {
             Phase::Loading(request) => request.home(self).to_owned(),
@@ -73,8 +73,15 @@ impl View {
             _ => false,
         };
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
+        // Phase also owns native dialog state. Only page inputs cross to the worker.
+        let (mut loading, labels) = match phase {
+            Phase::Loading(request) => (Some(request), None),
+            Phase::Labels(page) => (None, Some(page)),
+            Phase::Selecting => (None, None),
+            _ => unreachable!(),
+        };
         let parse = cx.background_executor().spawn(async move {
-            if let Phase::Labels(mut page) = phase {
+            if let Some(mut page) = labels {
                 page.model.cache_bytes = page.model.cache_bytes.saturating_add(super::cache::response_bytes(&data));
                 if page.author {
                     page.author = false;
@@ -87,14 +94,14 @@ impl View {
                 return page.prepared();
             }
             let mut patch = None;
-            if let Phase::Loading(request) = &mut phase {
+            if let Some(request) = &mut loading {
                 if data["reload"] == true {
-                    let Phase::Loading(request) = phase else { unreachable!() };
+                    let Some(request) = loading else { unreachable!() };
                     return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
                 }
                 if data["error"].is_null() {
                     if request.movement.changes_arguments() && (data["unchanged"] == true || !data["rowPatch"].is_null()) {
-                        let Phase::Loading(request) = phase else { unreachable!() };
+                        let Some(request) = loading else { unreachable!() };
                         return Page::Error(request, "The server returned an update for a different query.".into());
                     }
                     if data["unchanged"] == true {
@@ -124,18 +131,18 @@ impl View {
                             }
                         }
                         Ok(false) => {
-                            let Phase::Loading(request) = phase else { unreachable!() };
+                            let Some(request) = loading else { unreachable!() };
                             return Page::Restart(request);
                         }
                         Err(message) => {
-                            let Phase::Loading(request) = phase else { unreachable!() };
+                            let Some(request) = loading else { unreachable!() };
                             return Page::Reload(request, message.into());
                         }
                     }
                 }
             }
-            let args = match &phase {
-                Phase::Loading(pending) => &pending.args,
+            let args = match &loading {
+                Some(pending) => &pending.args,
                 _ => &selection_args,
             };
             let model = match data["error"].as_str() {
@@ -143,8 +150,8 @@ impl View {
                 None => Model::parse_with_args(&data["view"], args),
             };
             let more = data["more"] == true;
-            match phase {
-                Phase::Loading(request) => match model {
+            match loading {
+                Some(request) => match model {
                     Ok(mut model) => {
                         model.scope = request.scope;
                         if !allow_arguments {
@@ -174,8 +181,7 @@ impl View {
                     Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message),
                     Err(message) => Page::Error(request, message),
                 },
-                Phase::Selecting => Page::Selection(model, more),
-                _ => unreachable!(),
+                None => Page::Selection(model, more),
             }
         });
         cx.spawn_in(window, async move |wb, cx| {

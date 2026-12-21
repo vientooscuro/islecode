@@ -184,6 +184,15 @@ impl View {
         if matches!(self.phase, Phase::Labels(_)) {
             self.cache.discard_reply = true;
         }
+        // A choice owns the original reply. Leave that channel for Retry, never
+        // dispatch either branch (including the question's "no" branch) on invalidation.
+        if matches!(self.phase, Phase::Choosing(_)) {
+            self.phase = Phase::Idle;
+            if reason != "access" {
+                self.require_reload(0, "The view changed. Reload to continue. No operation will be repeated.".into(), cx);
+                return;
+            }
+        }
         if reason != "access" {
             return;
         }

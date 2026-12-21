@@ -845,6 +845,9 @@ impl Workbench {
                     .child(status.to_owned()),
             );
         }
+        if let Phase::Choosing(choice) = &view.phase {
+            return body.child(self.ozma_choice_panel(choice, cx)).into_any_element();
+        }
         let Some(model) = &view.model else {
             if view.show_controls() {
                 let offset = view.route.query.offset;

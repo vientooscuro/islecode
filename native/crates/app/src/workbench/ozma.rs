@@ -69,6 +69,7 @@ enum Phase {
     Preparing(Option<usize>),
     Idle,
     Confirming,
+    Choosing(Box<navigation::Choice>),
     OpeningTab { ticket: Ticket, reload: bool },
     Saving {
         action: Option<AfterSave>,
@@ -328,7 +329,7 @@ impl View {
     // transaction retains the draft. Once committed, never replay it if the action or reload fails.
     fn accept(&mut self, data: Value, cx: &mut Context<Workbench>) -> Step {
         let error = data["error"].as_str();
-        if matches!(self.phase, Phase::Confirming) {
+        if matches!(self.phase, Phase::Confirming | Phase::Choosing(_)) {
             return Step::Reply(Outcome::done());
         }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
@@ -410,7 +411,7 @@ impl View {
                 }
                 return self.after_action(source, data);
             }
-            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab { .. } => return Step::Reply(Outcome::done()),
+            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::Choosing(_) | Phase::OpeningTab { .. } => return Step::Reply(Outcome::done()),
         }
         Step::Reply(self.wait_for_request())
     }
@@ -578,12 +579,12 @@ impl Workbench {
                 }
                 result
             }
-            Phase::Preparing(_) | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
+            Phase::Preparing(_) | Phase::Confirming | Phase::Choosing(_) | Phase::Idle | Phase::Closed => Outcome::done(),
             Phase::Exporting { .. } if !data["exported"].is_boolean() => Outcome::done(),
-            Phase::Saving { .. } | Phase::Running(_) | Phase::Exporting { .. } => match view.accept(data, cx) {
-                Step::Reply(reply) => reply,
-                Step::Confirm(prompt) => self.ozma_result_dialog(*prompt, window, cx),
-            },
+            Phase::Saving { .. } | Phase::Running(_) | Phase::Exporting { .. } => {
+                let step = view.accept(data, cx);
+                self.ozma_result_step(step, window, cx)
+            }
         }
     }
 
