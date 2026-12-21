@@ -102,6 +102,31 @@ impl Workbench {
     fn ozma_value(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let cell = &model.rows[row][col];
+        let id = model.ui_id(format!("ozma-value-{row}-{col}"));
+        let selector = id.clone();
+        let preview = if form { super::model::preview } else { super::model::table_preview };
+        let pun = cell.current_pun();
+        let caption_text = |slot: gpui::Div, caption: std::borrow::Cow<'_, str>| {
+            slot.debug_selector(|| model.ui_id(format!("ozma-projected-{row}-{col}"))).child(caption.into_owned())
+        };
+        if !cell.select_allowed {
+            // Avoid type-specific controls, media and links that would expose the underlying value.
+            let caption = pun.map(preview).unwrap_or_else(|| crate::nls::localize_key(None, "Restricted Value"));
+            return div()
+                .id(id)
+                .debug_selector(move || selector.clone())
+                .role(Role::Group)
+                .aria_label(format!("{}: {}", model.field_caption(Some(row), col), caption))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .text_color(p.muted)
+                .when(form, |d| d.min_h(px(32.)).px(px(8.)).gap(px(4.)))
+                .child(caption_text(div().flex_1().min_w_0().truncate(), caption))
+                .when(form, |d| d.child(self.icon("lock", 16., 14., p.muted)))
+                .into_any_element();
+        }
         let value = model.value(row, col);
         let attr = |key: &str| model.attr(row, col, key);
         let control = model.control(row, col);
@@ -128,22 +153,24 @@ impl Workbench {
         let editable = writable && (enabled || view.text_edit.is_some());
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
-        let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         if !model.deleted(row) && control == "buttons" {
             return self.ozma_cell_buttons(model, row, col, &id, enabled, cx);
         }
         // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
         // editing, filtering and form details, even for very long code or JSON fields.
-        let display = if form {
-            super::model::preview(&cell.display)
+        let missing = value.is_null() || value.as_str() == Some("");
+        let projected = if missing {
+            pun
+        } else if kind == "bool" && !cell.display.is_empty() && (pun.is_some() || !matches!(cell.display.as_str(), "true" | "false")) {
+            Some(cell.display.as_str())
         } else {
-            super::model::table_preview(&cell.display)
+            None
         };
-        let selector = id.clone();
+        let display = preview(projected.unwrap_or(&cell.display));
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
         // values.ts::valueIsNull checks the raw value. A pun can be empty even for false.
-        let empty = value.is_null() || if form || native && kind == "bool" { value.as_str() == Some("") } else { cell.display.is_empty() };
+        let empty = if form || native && kind == "bool" { missing } else { value.is_null() || cell.display.is_empty() };
         let bool_text = match value.as_bool() {
             Some(true) => crate::nls::localize_key(None, "Yes"),
             Some(false) => crate::nls::localize_key(None, "No"),
@@ -154,7 +181,15 @@ impl Workbench {
         } else {
             ""
         };
-        let value_label = if empty { placeholder } else if (form || native) && kind == "bool" { bool_text.as_ref() } else { display.as_ref() };
+        let value_label = if projected.is_some() {
+            display.as_ref()
+        } else if empty {
+            placeholder
+        } else if (form || native) && kind == "bool" {
+            bool_text.as_ref()
+        } else {
+            display.as_ref()
+        };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
@@ -278,7 +313,9 @@ impl Workbench {
             self.ozma_link_control(icon, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx).size(px(18.))
         });
         if rich && let Some(preview) = &cell.rich {
-            let body = if show_editor && cell.display.is_empty() {
+            let body = if projected.is_some() {
+                caption_text(div(), display)
+            } else if show_editor && cell.display.is_empty() {
                 div().text_color(p.muted).child(model.user_label(attr("placeholder")).unwrap_or("Empty").to_owned())
             } else {
                 self.ozma_preview(&id, preview, &view.pictures, enabled, cx)
@@ -334,6 +371,9 @@ impl Workbench {
         }
         let tone = attr("status_tone").as_str().and_then(tone);
         match kind {
+            _ if projected.is_some() => {
+                content = content.child(caption_text(text, display));
+            }
             _ if form && empty && !placeholder.is_empty() || native && !form && value.is_null() => {
                 content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
             }
@@ -482,6 +522,9 @@ impl Workbench {
                             .iter()
                             .filter_map(|name| {
                                 let col = model.column_info.iter().position(|c| c["name"] == *name)?;
+                                if !model.rows[row][col].select_allowed {
+                                    return None;
+                                }
                                 model.value(row, col).as_str()?.trim().chars().next()
                             })
                             .take(3)

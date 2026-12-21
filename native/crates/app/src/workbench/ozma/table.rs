@@ -601,11 +601,11 @@ impl Workbench {
         let col = column.index;
         let w = column.width;
         let align = column.align;
-        // Leave the leading gutter for range selection. At the 50px minimum the value and its action still need 32 + 16px.
+        // Leave the leading gutter for range selection, even at the 50px minimum.
         let (left, right) = if !compact_cell(view, w) {
             (12., 12.)
         } else if view.design.native() {
-            ((w - 49.).min(6.), ((w - 60.) * 0.5).clamp(1., 6.))
+            ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
         } else {
             let pad = ((w - 48.) * 0.5).min(4.);
             (pad, pad)

@@ -86,9 +86,10 @@ impl Workbench {
         let p = self.ozma_palette();
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
         let always = self.theme.kind.is_high_contrast() || long;
-        // The narrowest columns reserve 32px for four digits beside a 16px action.
         let width = (!form).then(|| super::table::width(view, model, col));
-        let narrow = width.is_some_and(|w| super::table::compact_cell(view, w));
+        // Preserve four digits and a 5px selection gutter by taking up to 4px from the compact action.
+        let compact = width.filter(|&w| super::table::compact_cell(view, w));
+        let narrow = compact.is_some();
         let right_aligned = if native && !form {
             model.column_align(col) == gpui::TextAlign::Right
         } else {
@@ -107,7 +108,7 @@ impl Workbench {
             move |wb, window, cx| wb.ozma_show_value(scope, row, col, window, cx))
             .relative()
             .size(px(BUTTON))
-            .when(narrow, |el| el.w(px(16.)))
+            .when_some(compact, |el, w| el.w(px(if native { (w - 38.).clamp(12., 16.) } else { 16. })))
             .when(overlay, |el| {
                 el.absolute().bg(p.surface)
                     .when(right_aligned, |el| el.left(inset))

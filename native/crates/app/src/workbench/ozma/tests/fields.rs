@@ -119,27 +119,28 @@ fn range_edge_selects_and_drags_beside_narrow_links_and_wide_decimals(cx: &mut g
         &wb,
         cx,
         json!({
-            "info":{"columns":[{"name":"name","valueType":{"type":"string"}},{"name":"cost","valueType":{"type":"decimal"}}]},
-            "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"column_width":64,"link":{"ref":{"name":"entry"}}},{"column_width":200}],
-                "rows":[{"values":[{"value":"Ada"},{"value":12}]}]}
+            "info":{"columns":[{"name":"name","valueType":{"type":"string"}},{"name":"cost","valueType":{"type":"decimal"}},{"name":"code","valueType":{"type":"int"}}]},
+            "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"column_width":64,"link":{"ref":{"name":"entry"}}},{"column_width":200},{"column_width":50}],
+                "rows":[{"values":[{"value":"Ada"},{"value":12},{"value":1048}]}]}
         }),
     );
     let y = bounds(cx, "ozma-table-row-0").center().y;
     let left = point(bounds(cx, "ozma-column-0").left() + px(4.), y);
     let right = point(bounds(cx, "ozma-column-1").left() + px(4.), y);
-    for point in [right, left] {
+    let minimum = point(bounds(cx, "ozma-column-2").left() + px(4.), y);
+    for point in [right, left, minimum] {
         cx.simulate_click(point, Modifiers::none());
         cx.run_until_parked();
         assert!(cx.debug_bounds("ozma-inspector").is_none());
         assert!(request.try_recv().unwrap().is_none());
         wb.update_in(cx, |wb, w, _| assert_eq!(wb.ozma.as_ref().unwrap().focused_range_scope(w), Some(0)));
     }
-    cx.simulate_mouse_down(right, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(minimum, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(left, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(left, MouseButton::Left, Modifiers::none());
     cx.simulate_keystrokes("cmd-c");
     cx.run_until_parked();
-    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Ada\t12\n");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "Ada\t12\t1048\n");
 }
 
 #[gpui::test]
@@ -163,4 +164,67 @@ fn reference_actions_fit_beside_the_inspector_in_a_narrow_cell(cx: &mut gpui::Te
     }
     click(cx, "ozma-link-0-0");
     assert_eq!(sent(&mut request)["target"]["name"], "person");
+}
+
+#[gpui::test]
+fn projected_labels_survive_boolean_and_null_rendering_without_disclosing_denied_values(cx: &mut gpui::TestAppContext) {
+    for layout in ["table", "form"] {
+        let (wb, cx) = fixture(cx);
+        cx.simulate_accessibility_activation();
+        let mut request = open(
+            &wb,
+            cx,
+            json!({
+                "info":{"columns":[
+                    {"name":"Paid","valueType":{"type":"bool"},"access":{"select":false}},
+                    {"name":"State","valueType":{"type":"bool"},"access":{"select":false}},
+                    {"name":"Code","valueType":{"type":"string"},"access":{"select":false}},
+                    {"name":"Choice","valueType":{"type":"bool"}},
+                    {"name":"Next","valueType":{"type":"string"}}
+                ]},
+                "result":{"attributes":{"type":layout,"read_only":true,"block_sizes":[12]},
+                    "columnAttributes":[{},{"placeholder":"Skip"},{},{},{}],
+                    "rows":[{"values":[
+                        {"value":false,"pun":"Restricted"},{"value":null,"pun":"Withheld"},{"value":"DoNotDisplay"},
+                        {"value":true,"pun":"Approved"},{"value":null,"pun":"Pending"}
+                    ]}]}
+            }),
+        );
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        for (label, field) in [
+            ("Paid: Restricted", "ozma-projected-0-0"),
+            ("State: Withheld", "ozma-projected-0-1"),
+            ("Code: Restricted Value", "ozma-projected-0-2"),
+            ("Choice: Approved", "ozma-projected-0-3"),
+            ("Next: Pending", "ozma-projected-0-4"),
+        ] {
+            assert!(tree.contains(label), "{layout} missing {label}");
+            let text = bounds(cx, field);
+            assert!(text.size.width > px(16.) && text.size.height > px(0.), "{layout} {field} not visible");
+        }
+        assert!(!tree.contains("Paid: No") && !tree.contains("DoNotDisplay") && !tree.contains("State: Skip"));
+        for name in ["ozma-inspect-0-0", "ozma-inspect-0-1", "ozma-inspect-0-2"] {
+            assert!(cx.debug_bounds(name).is_none());
+        }
+        if layout == "table" {
+            click(cx, "ozma-value-0-0");
+            cx.simulate_keystrokes("shift-right shift-right cmd-c");
+            cx.run_until_parked();
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "\t\t\n");
+        }
+        assert!(request.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn a_projected_null_keeps_the_form_note_toolbar_and_declared_height(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = project(7, "", Value::Null);
+    page["result"]["columnAttributes"][0] = json!({"caption":"Note","text_type":"markdown","control_height":250});
+    page["result"]["rows"][0]["values"][0] = json!({"value":null,"pun":"Awaiting input"});
+    let _request = open(&wb, cx, page);
+    assert!(cx.update(|window, _| window.debug_a11y_tree_json()).unwrap().contains("Note: Awaiting input"));
+    assert_eq!(bounds(cx, "ozma-value-0-0").size.height, px(250.));
+    assert!(cx.debug_bounds("ozma-note-0-0-bold").is_some());
 }
