@@ -298,7 +298,11 @@ function createRealtime(base, ticket, invalidate, advance) {
 			revisionSchema = current.schema;
 		}
 		for (const key in current.topics) {
-			if (!slot.group.topics.has(key)) continue;
+			// A frame in flight can still advance a topic now owned by another shard.
+			if (!slot.group.topics.has(key) && !sockets.some(other => other.group.topics.has(key))) {
+				delete current.topics[key];
+				continue;
+			}
 			let known = revisions.get(key);
 			if (!known) revisions.set(key, known = { latest: 0, lostAt: 0 });
 			const revision = current.topics[key];

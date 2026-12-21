@@ -821,7 +821,7 @@ test('realtime keeps a shared topic revision after the reporting shard drops its
 	const [first] = f.sockets;
 	first.open();
 	const extra = id();
-	for (const revision of [1, -1]) {
+	for (const [revision, delayed] of [[1, false], [-1, false], [1, true], [-1, true]]) {
 		f.row = row;
 		f.realtime = f.snapshot();
 		f.watch([(await f.load({}, 'a')).pageToken], 'a');
@@ -842,8 +842,9 @@ test('realtime keeps a shared topic revision after the reporting shard drops its
 			f.watch([page.pageToken], 'b');
 			offset += 10;
 		}
+		if (delayed) f.watch([], 'a');
 		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: revision } });
-		f.watch([], 'a');
+		if (!delayed) f.watch([], 'a');
 		first.receive({ schema: 1, topics: fixed });
 		second.receive({ schema: 1, topics });
 
@@ -853,5 +854,7 @@ test('realtime keeps a shared topic revision after the reporting shard drops its
 		assert.deepEqual(adjacent.view.result.rows[2], row(offset + 2, 'fresh'));
 		assert.equal(f.reads.length, reads + 1);
 		f.watch([], 'b');
+		// A late frame for a topic with no remaining subscribers must be forgotten.
+		first.receive({ schema: 1, topics: { ...fixed, [f.topic]: 2 } });
 	}
 });
