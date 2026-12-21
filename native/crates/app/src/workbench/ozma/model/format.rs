@@ -287,11 +287,15 @@ impl Model {
     }
 
     pub fn enum_label(&self, col: usize, value: &Value) -> String {
+        self.enum_label_text(col, value).into_owned()
+    }
+
+    pub(super) fn enum_label_text<'a>(&'a self, col: usize, value: &'a Value) -> std::borrow::Cow<'a, str> {
         self.mapped(col, "text", value)
             .and_then(label)
             .or_else(|| value.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| display(value))
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_else(|| std::borrow::Cow::Owned(display(value)))
     }
 
     pub(super) fn calendar_format(&self, row: usize, col: usize, use_format: bool) -> CalendarFormat {

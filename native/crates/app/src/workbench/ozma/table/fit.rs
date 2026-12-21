@@ -63,6 +63,9 @@ impl Model {
         if self.control(row, col) == "buttons" {
             return self.button_width(row, col);
         }
+        if !text.is_empty() && cell.kind["type"] == "array" && self.value(row, col).is_array() {
+            return self.tag_width(row, col, MAX_WIDTH);
+        }
         if text.is_empty() || !single_line(text) {
             return 0;
         }
@@ -98,6 +101,9 @@ impl Model {
         let attr = |key| self.attr(row, col, key);
         let kind = cell.kind["type"].as_str().unwrap_or_default();
         let value = self.value(row, col);
+        if kind == "array" && value.is_array() && !cell.display.is_empty() {
+            return if cell.fitted_width > 0 { cell.fitted_width } else { self.tag_width(row, col, MANUAL_MAX) };
+        }
         let display = if value.is_null() || value.as_str() == Some("") {
             cell.current_pun().or_else(|| self.user_label(attr("placeholder"))).unwrap_or("–")
         } else if design.cards() {
@@ -120,15 +126,39 @@ impl Model {
         if kind == "reference" && cell.editable && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|v| !v.is_empty())) {
             width += 24;
         }
-        if kind == "array" {
-            let tags = value.as_array().map_or(0, |items| items.len().min(80) as u16);
-            width += tags * if link && cell.kind["subtype"]["type"] == "reference" { 44 } else { 16 };
-        } else if attr("avatar") == true || control == "avatar" || (design.cards() && self.attrs["editorial_avatar_column"] == self.column_info[col]["name"]) {
+        if attr("avatar") == true || control == "avatar" || (design.cards() && self.attrs["editorial_avatar_column"] == self.column_info[col]["name"]) {
             width += 32;
         } else if kind == "enum" || attr("status_dot") == true || attr("status_tone").is_string() || !attr("option_variant").is_null() {
             width += 28;
         } else if kind == "reference" && design == Design::OzmaCrm {
             width += 20;
+        }
+        width
+    }
+
+    // Table tags use per-item directory labels even when the whole array has a text mapping.
+    // Match ozma_value's 80-tag preview and stop as soon as the column is full.
+    fn tag_width(&self, row: usize, col: usize, limit: u16) -> u16 {
+        let cell = &self.rows[row][col];
+        let link = self.attr(row, col, "link");
+        let linked = enabled_link(link) && link["display"] != "mobile";
+        let array_link = linked && link.is_object() && cell.kind["subtype"]["type"] == "reference";
+        let tag_links = array_link && link.get("action").is_none() && link["new"] != true && link.get("args").is_none_or(|args| args.is_object());
+        let mut width = 24 + 24; // Cell padding and inspector.
+        if self.attr(row, col, "icon").as_str().is_some_and(|s| !s.is_empty()) {
+            width += 22;
+        }
+        if linked && !array_link && cell.editable {
+            width += 24;
+        }
+        for item in self.value(row, col).as_array().into_iter().flatten().take(80) {
+            width += label_width(&self.array_label_text(row, col, item)) + 16;
+            if tag_links && item.is_i64() {
+                width += 31;
+            }
+            if width >= limit {
+                return limit;
+            }
         }
         width
     }

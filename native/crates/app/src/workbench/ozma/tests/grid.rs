@@ -670,3 +670,69 @@ fn manual_fit_samples_the_viewport_and_both_ends_without_moving_the_list(cx: &mu
     assert!(action > px(177.) && action < px(285.), "{action:?}");
     wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().grid.list.logical_scroll_top(), offset));
 }
+
+fn reference_tag_column(name: &str) -> Value {
+    json!({
+        "name":name,"valueType":{"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}},
+        "cellAttributeTypes":{"text":{"mapping":{"default":"X"}}}
+    })
+}
+
+#[gpui::test]
+fn manual_fit_does_not_save_the_previous_page_during_label_lookup(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = table();
+    page["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":1}});
+    page["info"]["columns"][2] = reference_tag_column("computed");
+    page["result"]["rows"][0]["values"][2] = json!({"value":[]});
+    let mut first = page.clone();
+    first["result"]["rows"].as_array_mut().unwrap().push(page["result"]["rows"][0].clone());
+    let mut next = load(&wb, cx, first);
+    double_click_separator(cx, "ozma-resize-0", true);
+    assert!(cx.debug_bounds("ozma-column-0").unwrap().size.width < px(200.));
+    click(cx, "ozma-next");
+    assert_eq!(next.try_recv().unwrap().unwrap().unwrap()["offset"], 1);
+    page["result"]["rows"][0]["values"][2] = json!({"value":[7]});
+    let mut lookup = load(&wb, cx, page);
+    assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
+    wb.update(cx, |wb, _| assert!(matches!(wb.ozma.as_ref().unwrap().phase, Phase::Labels(_))));
+    double_click_separator(cx, "ozma-resize-2", true);
+    assert_eq!(cx.debug_bounds("ozma-column-2").unwrap().size.width, px(200.));
+    double_click_separator(cx, "ozma-resize-0", false);
+    assert_eq!(cx.debug_bounds("ozma-column-0").unwrap().size.width, px(200.));
+}
+
+#[gpui::test]
+fn manual_fit_and_cached_fit_use_resolved_tag_labels_despite_a_column_mapping(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut hidden = reference_tag_column("hidden");
+    hidden["access"] = json!({"select":false});
+    let mut lookup = load(&wb, cx, json!({
+        "info":{"columns":[reference_tag_column("cached"),reference_tag_column("manual"),hidden]},
+        "result":{"attributes":{"type":"table","column_width":64,"caption":"A"},
+            "columnAttributes":[{"column_fit_content":true},{},{"column_fit_content":true}],
+            "rows":[{"values":[{"value":[7]},{"value":[7]},{"value":[7],"pun":"Short"}]}]}
+    }));
+    assert_eq!(lookup.try_recv().unwrap().unwrap().unwrap()["ids"], json!([7]));
+    let label = "A long resolved directory label";
+    let Outcome::Pending(_pending) = wb.update_in(cx, |wb, window, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"grid","options":[{"id":7,"label":label}]})], window, cx)
+    }) else { panic!() };
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!(model.rows[0][0].display, "X");
+        assert_eq!(model.array_label(0, 0, &json!(7)), label);
+    });
+    let widths = |cx: &mut VisualTestContext| ["ozma-column-0", "ozma-column-1", "ozma-column-2"].map(|id| cx.debug_bounds(id).unwrap().size.width);
+    let [cached, default_width, denied] = widths(cx);
+    assert_eq!(default_width, px(64.));
+    assert!(denied < px(110.));
+    click(cx, "ozma-columns");
+    click(cx, "ozma-columns-fit");
+    let [refitted, manual, denied] = widths(cx);
+    for width in [cached, refitted, manual] {
+        assert!(width > px(240.) && width < px(390.), "{cached:?} {refitted:?} {manual:?}");
+    }
+    assert!(denied < px(110.));
+}

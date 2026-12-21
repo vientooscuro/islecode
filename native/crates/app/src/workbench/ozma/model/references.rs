@@ -142,12 +142,16 @@ impl Model {
     }
 
     pub fn array_label(&self, row: usize, col: usize, value: &Value) -> String {
+        self.array_label_text(row, col, value).into_owned()
+    }
+
+    pub(in crate::workbench::ozma) fn array_label_text<'a>(&'a self, row: usize, col: usize, value: &'a Value) -> std::borrow::Cow<'a, str> {
         if let Some(id) = value.as_i64()
             && let Some(label) = self.names.get(&(row, col)).and_then(|map| map.get(&id))
         {
-            return label.clone();
+            return std::borrow::Cow::Borrowed(label);
         }
-        self.enum_label(col, value)
+        self.enum_label_text(col, value)
     }
 
     pub fn remember_array(&mut self, row: usize, col: usize, names: impl Iterator<Item = (i64, String)>) {

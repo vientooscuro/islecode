@@ -101,6 +101,7 @@ impl Workbench {
     pub(super) fn ozma_resize_column(&self, view: &View, scope: usize, col: usize, w: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let design = view.design;
+        let ticket = view.ticket();
         div()
             .id(("ozma-resize", col))
             .debug_selector(move || format!("ozma-resize-{col}"))
@@ -119,7 +120,7 @@ impl Workbench {
                 self.ozma_listener(cx, move |wb, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if event.click_count == 2
-                        && let Some(view) = wb.ozma.as_mut()
+                        && let Some(view) = wb.ozma.as_mut().filter(|v| !event.modifiers.shift || v.matches(&ticket))
                         && let Some((model, grid)) = view.grid_data(scope)
                     {
                         if event.modifiers.shift {
@@ -136,7 +137,7 @@ impl Workbench {
             .on_drag(
                 Resize {
                     scope,
-                    ticket: view.ticket(),
+                    ticket,
                     col,
                 },
                 |r, _, _, cx| cx.new(|_| r.clone()),
