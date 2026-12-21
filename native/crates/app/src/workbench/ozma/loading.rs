@@ -285,6 +285,7 @@ impl View {
                 self.cache.stale |= self.model.is_some();
                 self.finish_page(request.scope, Some(request.movement));
                 if request.scope == 0 {
+                    self.remember_page_retry(*request);
                     self.status.push_str(&format!(" Load failed: {error}"));
                 } else {
                     self.accept_related(*request, Err(error), None, cx);

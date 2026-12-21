@@ -7,6 +7,10 @@ use gpui::{AnyElement, Context, Div, Stateful, Window, div, prelude::*, px};
 use serde_json::Value;
 
 impl Model {
+    pub(in crate::workbench::ozma) fn ozma_desktop_count(&self) -> usize {
+        self.panel.desktop.len().min(INLINE)
+    }
+
     pub(super) fn button_title<'a>(&'a self, button: Button<'a>) -> &'a str {
         let caption = self.button_caption(button.raw);
         if !caption.is_empty() {
@@ -31,41 +35,55 @@ fn bar() -> Div {
 
 impl Workbench {
     pub(in crate::workbench::ozma) fn ozma_panel_buttons(&self, view: &View, model: &Model, selection: bool, cx: &mut Context<Self>) -> Div {
+        self.ozma_panel_buttons_shown(view, model, selection, INLINE, cx)
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_panel_buttons_shown(&self, view: &View, model: &Model, selection: bool, shown: usize, cx: &mut Context<Self>) -> Div {
+        let shown = shown.min(INLINE);
         let scope = model.scope;
         let panel = if view.can_edit_at(scope) { &model.panel } else { &super::Panel::default() };
         let keys = if selection { &panel.selection } else { &panel.desktop };
-        let mut controls = bar();
-        for (index, key) in keys.iter().take(INLINE).enumerate() {
+        let mut controls = bar().when(scope == 0 && view.design.native(), |d| d.flex_none());
+        for (index, key) in keys.iter().take(shown).enumerate() {
             if let Some(button) = key.get(model) {
                 let id = if selection { format!("ozma-action-None-{index}") } else { format!("ozma-panel-{}", key.index) };
                 controls = controls.child(self.ozma_projected_button(model, button, model.ui_id(id), true, cx));
             }
         }
-        if keys.len() > INLINE || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation())
+        if keys.len() > shown || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation())
             || view.has_view_commands(model, selection)
         {
-            let face = self.ozma_icon_face(model.ui_id("ozma-actions"), "ellipsis", "More Actions");
-            controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::More { selection, shown: INLINE }, cx));
+            let face = self.ozma_icon_face(model.ui_id("ozma-actions"), "ellipsis", "More Actions")
+                .when(scope == 0 && view.design.native(), |d| d.tooltip(self.title_tooltip(super::super::chrome::label("More Actions"))));
+            controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::More { selection, shown }, cx));
         }
         controls
     }
 
     pub(in crate::workbench::ozma) fn ozma_row_actions(&self, view: &View, model: &Model, row: usize, cx: &mut Context<Self>) -> Div {
+        self.ozma_row_actions_shown(view, model, row, INLINE, cx)
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_row_actions_shown(&self, view: &View, model: &Model, row: usize, shown: usize, cx: &mut Context<Self>) -> Div {
+        let shown = shown.min(INLINE);
         let mut controls = bar();
         let scope = model.scope;
         if !view.can_edit_at(scope) || model.attrs["soft_disabled"] == true || model.row_attrs[row]["soft_disabled"] == true {
             return controls;
         }
         let count = model.row_actions[row].len();
-        for index in 0..count.min(INLINE) {
+        for index in 0..count.min(shown) {
             if let Some(button) = model.row_button(row, index) {
                 let id = model.ui_id(format!("ozma-action-Some({row})-{index}"));
                 controls = controls.child(self.ozma_projected_button(model, button, id, true, cx));
             }
         }
-        if count > INLINE {
-            let face = self.ozma_icon_face(model.ui_id(format!("ozma-row-actions-{row}")), "ellipsis", "More Row Actions");
-            controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::Row { row, shown: INLINE }, cx));
+        if count > shown {
+            let face = self.ozma_icon_face(model.ui_id(format!("ozma-row-actions-{row}")), "ellipsis", "More Row Actions")
+                .when(scope == 0 && view.design.native() && view.layout == super::super::Layout::Form, |d| {
+                    d.tooltip(self.title_tooltip(super::super::chrome::label("More Row Actions")))
+                });
+            controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::Row { row, shown }, cx));
         }
         controls
     }
@@ -90,16 +108,56 @@ impl Workbench {
     }
 
     pub(in crate::workbench::ozma) fn ozma_creation_button(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> AnyElement {
+        self.ozma_creation_control(view, model, false, cx)
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_new_face(&self, id: String, title: &'static str, icon: &'static str, primary: bool, compact: bool) -> Stateful<Div> {
+        let p = self.ozma_palette();
+        let title = super::super::chrome::label(title);
+        self.ozma_button_box(id.into(), title.clone().into(), primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.))
+            .h(px(28.))
+            .when(compact, |d| d.px_0().w(px(28.)))
+            .child(self.icon(icon, 16., 15., if primary { p.on_accent } else { p.text }))
+            .when(!compact, |d| d.child(div().max_w(px(150.)).truncate().child(title.clone())))
+            .tooltip(self.title_tooltip(title))
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_creation_control(&self, view: &View, model: &Model, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let scope = model.scope;
         let id = model.ui_id("ozma-create-link");
-        if let Some(button) = model.panel.create_link.and_then(|key| key.get(model)) {
-            let title = if view.create_in_tab(scope) && button.kind == Kind::Query { "New Record in New Tab" } else { "New Record" };
-            if !button.enabled() {
-                return div().text_color(self.ozma_palette().muted).child(title).into_any_element();
+        let native = scope == 0 && view.design.native();
+        let primary = !view.create_in_tab(scope);
+        let face = |title| {
+            if native {
+                self.ozma_new_face(id.clone(), title, "add", primary, compact)
+            } else {
+                self.ozma_button_face(id.clone(), title, true)
             }
-            return self.ozma_button_link(self.ozma_button_face(id, title, true), scope, button.key(), cx).into_any_element();
+        };
+        if let Some(button) = model.panel.create_link.and_then(|key| key.get(model)) {
+            let title = if view.create_in_tab(scope) && button.kind == Kind::Query {
+                "New Record in New Tab"
+            } else {
+                "New Record"
+            };
+            if !button.enabled() {
+                let muted = self.ozma_palette().muted;
+                return div()
+                    .text_color(muted)
+                    .when(compact, |d| d.child(self.icon("add", 28., 15., muted)))
+                    .when(!compact, |d| d.child(title))
+                    .into_any_element();
+            }
+            return self.ozma_button_link(face(title), scope, button.key(), cx).into_any_element();
         }
-        let face = self.ozma_button_face(id, "New Record", true).child(self.icon("chevron-down", 14., 12., self.ozma_palette().text));
+        let p = self.ozma_palette();
+        let face = face(if native { "New Record…" } else { "New Record" })
+            .when(compact, |d| d.w(px(44.)).gap(px(3.)))
+            .child(self.icon("chevron-down", 14., 12., if native && primary { p.on_accent } else { p.text }));
         self.ozma_dropdown(face, scope, Dropdown::Create, cx).into_any_element()
     }
 

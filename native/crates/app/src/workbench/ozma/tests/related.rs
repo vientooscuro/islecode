@@ -1,5 +1,7 @@
 #[path = "buttons.rs"]
 mod buttons;
+#[path = "chrome.rs"]
+mod chrome;
 #[path = "export.rs"]
 mod export;
 #[path = "expand.rs"]
