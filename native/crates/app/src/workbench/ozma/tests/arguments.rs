@@ -635,3 +635,198 @@ fn chosen_size_survives_filters_until_a_new_mode_requires_a_fresh_live_token(cx:
     assert_eq!(live["limit"], 50);
     assert_eq!(live["args"], op["args"]);
 }
+
+#[gpui::test]
+fn input_auto_apply_keeps_the_cursor_and_text_typed_while_waiting(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = query_page();
+    let mut first = open(&wb, cx, json!({}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("Ax");
+    cx.simulate_keystrokes("left");
+    advance(cx, 500);
+    assert_eq!(sent(&mut first)["args"], json!({"q":"Ax"}));
+    cx.simulate_input("B");
+    let mut next = reply(&wb, cx, json!({"view":view}));
+    wb.read_with(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.argument_input().is_some());
+        assert_eq!(v.input.input.value, "ABx");
+    });
+    advance(cx, 500);
+    assert_eq!(sent(&mut next)["args"], json!({"q":"ABx"}));
+    let mut last = reply(&wb, cx, json!({"view":view}));
+    cx.simulate_input("C");
+    advance(cx, 500);
+    assert_eq!(sent(&mut last)["args"], json!({"q":"ABCx"}));
+    let mut changed = view.clone();
+    changed["info"]["arguments"][0]["name"] = "different".into();
+    let mut idle = reply(&wb, cx, json!({"view":changed}));
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().argument_input().is_none()));
+    advance(cx, 600);
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn input_drafts_belong_to_their_parent_or_related_view(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = parent_form();
+    let mut child = query_page();
+    child["result"]["attributes"]["confirm_argument_changes"] = true.into();
+    parent["info"]["arguments"] = child["info"]["arguments"].clone();
+    parent["result"]["attributes"]["show_argument_editor"] = true.into();
+    parent["result"]["attributes"]["confirm_argument_changes"] = true.into();
+    let mut start = open(&wb, cx, json!({}), &parent);
+    sent(&mut start);
+    let mut child_apply = reply(&wb, cx, json!({"view":child}));
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("parent");
+    click(cx, "ozma-arguments-close");
+    click(cx, "ozma-child-1-filters");
+    click(cx, "ozma-child-1-argument-q");
+    cx.simulate_input("child");
+    click(cx, "ozma-child-1-arguments-close");
+    click(cx, "ozma-filters");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().argument_value(0, 0), Some(&json!("parent"))));
+    click(cx, "ozma-arguments-close");
+    click(cx, "ozma-child-1-filters");
+    click(cx, "ozma-child-1-arguments-apply");
+    assert_eq!(sent(&mut child_apply)["args"], json!({"q":"child"}));
+    let mut root_apply = reply(&wb, cx, json!({"view":child}));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-filters");
+    click(cx, "ozma-arguments-apply");
+    assert_eq!(sent(&mut root_apply)["args"], json!({"q":"parent"}));
+}
+
+#[gpui::test]
+fn input_manual_apply_uses_resumed_composition_without_sending_intermediate_text(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["result"]["attributes"]["confirm_argument_changes"] = true.into();
+    let mut request = open(&wb, cx, json!({}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("A");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "界", Some(1..1), w, cx));
+    advance(cx, 600);
+    assert!(request.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"open":true,"session":"second","schema":"crm"})], w, cx)
+    });
+    let Outcome::Pending(mut second) = wb.update_in(cx, |wb, w, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"second","view":view})], w, cx)
+    }) else {
+        panic!()
+    };
+    advance(cx, 600);
+    assert!(second.try_recv().unwrap().is_none());
+    click(cx, "tab-name-0");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().input.input.value, "A界"));
+    click(cx, "ozma-arguments-apply");
+    assert_eq!(sent(&mut request)["args"], json!({"q":"A界"}));
+}
+
+#[gpui::test]
+fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["result"]["attributes"] = json!({"type":"table"});
+    view["info"]["arguments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"scope","argType":{"type":"int"},"optional":true}));
+    view["result"]["argumentAttributes"] = json!({"scope":{"visible":false}});
+    let mut request = open(&wb, cx, json!({"q":"A","scope":8}), &view);
+    assert!(cx.debug_bounds("ozma-filters").is_none());
+    assert!(cx.debug_bounds("ozma-argument-chip-scope").is_none());
+    click(cx, "ozma-argument-chip-q");
+    assert_eq!(sent(&mut request)["args"], json!({"scope":8}));
+}
+
+#[gpui::test]
+fn input_clear_keeps_empty_defaults_distinct_from_null_and_serializes_durations(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["info"]["arguments"][0]["defaultValue"] = "".into();
+    view["info"]["arguments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"duration","argType":{"type":"interval"},"optional":true}));
+    let mut request = open(&wb, cx, json!({"q":"abc"}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-clear-q");
+    click(cx, "ozma-argument-duration");
+    cx.simulate_input("60000");
+    advance(cx, 500);
+    assert_eq!(sent(&mut request)["args"], json!({"q":null,"duration":"PT1M"}));
+    let mut reset = reply(&wb, cx, json!({"view":view}));
+    click(cx, "ozma-arguments-reset");
+    advance(cx, 500);
+    assert_eq!(sent(&mut reset)["args"], json!({"q":"abc"}));
+}
+
+#[gpui::test]
+fn input_manual_calendar_does_not_strand_a_pending_auto_apply(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["info"]["arguments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"day","argType":{"type":"date"},"optional":true}));
+    let mut request = open(&wb, cx, json!({}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("first");
+    click(cx, "ozma-argument-day");
+    advance(cx, 600);
+    assert!(request.try_recv().unwrap().is_none());
+    click(cx, "cal-manual");
+    click(cx, "ozma-arguments-close");
+    advance(cx, 500);
+    assert_eq!(sent(&mut request)["args"], json!({"q":"first"}));
+    let _idle = reply(&wb, cx, json!({"view":view}));
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().idle()));
+}
+
+#[gpui::test]
+fn input_close_flushes_only_committed_text_typed_during_an_auto_read(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = query_page();
+    let mut first = open(&wb, cx, json!({}), &view);
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("A");
+    advance(cx, 500);
+    assert_eq!(sent(&mut first)["args"], json!({"q":"A"}));
+    cx.simulate_input("B");
+    click(cx, "ozma-arguments-close");
+    let mut second = reply(&wb, cx, json!({"view":view}));
+    advance(cx, 500);
+    assert_eq!(sent(&mut second)["args"], json!({"q":"AB"}));
+    let _idle = reply(&wb, cx, json!({"view":view}));
+    wb.read_with(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.idle());
+        assert_eq!(v.history.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn input_auto_apply_waits_for_the_ime_to_commit(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, json!({}), &query_page());
+    click(cx, "ozma-filters");
+    click(cx, "ozma-argument-q");
+    cx.simulate_input("A");
+    wb.update_in(cx, |wb, w, cx| wb.replace_and_mark_text_in_range(None, "界", Some(1..1), w, cx));
+    advance(cx, 700);
+    assert!(request.try_recv().unwrap().is_none());
+    wb.update_in(cx, |wb, w, cx| wb.replace_text_in_range(None, "世界", w, cx));
+    advance(cx, 500);
+    assert_eq!(sent(&mut request)["args"], json!({"q":"A世界"}));
+}

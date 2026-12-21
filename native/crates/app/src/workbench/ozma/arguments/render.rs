@@ -23,7 +23,7 @@ impl Workbench {
                 );
             }
         }
-        if args.visible.iter().any(|&i| !view.design.cards() || args.fields[i].name != "id") {
+        if args.show_button && args.visible.iter().any(|&i| !view.design.cards() || args.fields[i].name != "id") {
             let p = self.ozma_palette();
             header = header.child(
                 self.ozma_button_control(model.ui_id("ozma-filters"), "Filters", false, cx, move |wb, window, cx| {
@@ -49,7 +49,9 @@ impl Workbench {
 
     pub(in crate::workbench::ozma) fn ozma_argument_chips(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Option<AnyElement> {
         let scope = model.scope;
-        let args = view.arguments_at(scope).filter(|a| !a.chips.is_empty())?;
+        let args = view
+            .arguments_at(scope)
+            .filter(|a| !a.chips.is_empty() && (a.show_button || view.design.cards()))?;
         let p = self.ozma_palette();
         let editable = !view.page_dirty(scope);
         let mut bar = div()

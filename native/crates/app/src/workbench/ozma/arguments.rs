@@ -9,6 +9,32 @@ use gpui::{Context, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
 
+// values.ts::serializeValue uses moment.duration(milliseconds).toISOString().
+// Milliseconds are elapsed time, so whole days stay in the hours component.
+fn interval(millis: i64) -> String {
+    use std::fmt::Write;
+    if millis == 0 {
+        return "P0D".into();
+    }
+    let mut out = String::from(if millis < 0 { "-PT" } else { "PT" });
+    let n = millis.unsigned_abs();
+    if n >= 3_600_000 {
+        write!(out, "{}H", n / 3_600_000).unwrap();
+    }
+    let minutes = n / 60_000 % 60;
+    if minutes > 0 {
+        write!(out, "{minutes}M").unwrap();
+    }
+    if n % 60_000 > 0 {
+        write!(out, "{}", n / 1000 % 60).unwrap();
+        if !n.is_multiple_of(1000) {
+            out.push_str(format!(".{:03}", n % 1000).trim_end_matches('0'));
+        }
+        out.push('S');
+    }
+    out
+}
+
 pub(super) struct Argument {
     pub name: String,
     caption: String,
@@ -102,6 +128,11 @@ impl Argument {
         if text.is_empty() {
             return Err("Enter a value.".into());
         }
+        if kind["type"] == "interval"
+            && let Ok(ms) = text.parse::<i64>()
+        {
+            return Ok(interval(ms).into());
+        }
         let mut value = model::parse_value(kind, text).or_else(|message| match kind["type"].as_str() {
             Some(ty @ ("date" | "datetime" | "localdatetime")) => self.calendar().parse(ty, text, self.value.as_ref().and_then(Value::as_str)),
             _ => Err(message),
@@ -138,7 +169,11 @@ impl Argument {
     }
 
     fn equal(&self, a: Option<&Value>, b: Option<&Value>) -> bool {
-        a == b || matches!((self.serialized(a), self.serialized(b)), (Ok(a), Ok(b)) if a == b)
+        // String defaults have already been deserialized. Parsing "" again
+        // would turn it into null and incorrectly omit an explicit Clear.
+        a == b
+            || (!matches!(self.kind()["type"].as_str(), Some("string" | "enum" | "uuid"))
+                && matches!((self.serialized(a), self.serialized(b)), (Ok(a), Ok(b)) if a == b))
     }
 }
 
@@ -146,6 +181,8 @@ pub(super) struct Arguments {
     pub fields: Vec<Argument>,
     pub visible: Vec<usize>,
     chips: Vec<usize>,
+    show_button: bool,
+    suspended: Option<Box<Suspended>>,
     confirm: bool,
     mode: Option<usize>,
     choices: Vec<(String, String)>,
@@ -157,7 +194,9 @@ impl Arguments {
         let attrs = &result["attributes"];
         let enabled = truthy(attrs.get("show_argument_editor")) || truthy(attrs.get("show_argument_button"));
         let mode_name = attrs["form_mode_argument"].as_str();
-        if !enabled && mode_name.is_none() {
+        // HeaderPanel.vue::tableFilterChips is independent of the editor button.
+        let table_chips = Layout::from_attrs(attrs) == Layout::Table && args.as_object().is_some_and(|a| !a.is_empty());
+        if !enabled && !table_chips && mode_name.is_none() {
             return None;
         }
         let mut fields = Vec::with_capacity(parameters.len());
@@ -208,15 +247,20 @@ impl Arguments {
         }
         let mut visible = vec![];
         let mut chips = vec![];
-        if enabled {
+        if enabled || table_chips {
             for (i, arg) in fields.iter_mut().enumerate() {
                 if mode == Some(i) || arg.attrs["visible"] == false {
                     continue;
                 }
-                arg.format();
-                visible.push(i);
-                if arg.info["optional"] == true && args.get(&arg.name).is_some() && !arg.display.is_empty() {
-                    chips.push(i);
+                let chip = arg.info["optional"] == true && args.get(&arg.name).is_some_and(|value| !value.is_null());
+                if enabled || chip {
+                    arg.format();
+                    if enabled || !arg.display.is_empty() {
+                        visible.push(i);
+                    }
+                    if chip && !arg.display.is_empty() {
+                        chips.push(i);
+                    }
                 }
             }
         }
@@ -227,6 +271,8 @@ impl Arguments {
             fields,
             visible,
             chips,
+            show_button: enabled,
+            suspended: None,
             confirm: truthy(attrs.get("confirm_argument_changes")),
             mode,
             choices,
@@ -234,16 +280,17 @@ impl Arguments {
     }
 
     pub fn compatible(&self, previous: &Self) -> bool {
+        self.same_fields(previous) && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.value == b.value)
+    }
+
+    fn same_fields(&self, previous: &Self) -> bool {
         self.mode == previous.mode
+            && self.show_button == previous.show_button
             && self.choices == previous.choices
             && self.confirm == previous.confirm
             && self.visible == previous.visible
             && self.fields.len() == previous.fields.len()
-            && self
-                .fields
-                .iter()
-                .zip(&previous.fields)
-                .all(|(a, b)| a.info == b.info && a.attrs == b.attrs && a.value == b.value)
+            && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.info == b.info && a.attrs == b.attrs)
     }
 
     pub(super) fn allows(&self, index: usize) -> bool {
@@ -263,6 +310,15 @@ impl Arguments {
     }
 }
 
+// A dismissed draft follows its model. Never move the GPUI input handler,
+// a timer or a selection to another placement.
+struct Suspended {
+    generation: u64,
+    draft: BTreeMap<usize, Value>,
+    error: Option<(usize, String)>,
+    retry: Option<String>,
+}
+
 pub(super) struct Editor {
     pub scope: usize,
     pub open: bool,
@@ -273,6 +329,8 @@ pub(super) struct Editor {
     retry: Option<String>,
     reset: bool,
     timer: Option<Task<()>>,
+    deferred: bool,
+    queued_text: Option<(usize, String)>,
     scroll: UniformListScrollHandle,
 }
 
@@ -288,6 +346,8 @@ impl Editor {
             retry: None,
             reset: false,
             timer: None,
+            deferred: false,
+            queued_text: None,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -304,7 +364,9 @@ impl View {
 
     // A dismissed auto-apply panel still owns the next read until its debounce expires.
     pub(super) fn filters_active(&self) -> bool {
-        self.filters.as_ref().is_some_and(|editor| editor.open || editor.timer.is_some())
+        self.filters
+            .as_ref()
+            .is_some_and(|editor| editor.open || editor.timer.is_some() || editor.deferred)
     }
 
     pub(super) fn drop_filters(&mut self) {
@@ -357,7 +419,29 @@ impl View {
         if let Some(editor) = self.filters.as_mut().filter(|editor| editor.scope == scope) {
             editor.open = true;
         } else {
-            self.filters = Some(Editor::new(scope));
+            let generation = self.cache.generation;
+            if let Some(previous) = self.filters.take().filter(|e| !e.draft.is_empty())
+                && let Some(args) = self.model_at_mut(previous.scope).and_then(|m| m.arguments.as_mut())
+            {
+                args.suspended = Some(Box::new(Suspended {
+                    generation,
+                    draft: previous.draft,
+                    error: previous.error,
+                    retry: previous.retry,
+                }));
+            }
+            let mut editor = Editor::new(scope);
+            if let Some(stored) = self
+                .model_at_mut(scope)
+                .and_then(|m| m.arguments.as_mut())
+                .and_then(|args| args.suspended.take())
+                .filter(|s| s.generation == generation)
+            {
+                editor.draft = stored.draft;
+                editor.error = stored.error;
+                editor.retry = stored.retry;
+            }
+            self.filters = Some(editor);
         }
         self.sync_argument_reset();
         true
@@ -418,14 +502,22 @@ impl View {
     pub(super) fn argument_text_changed(&mut self, cx: &mut Context<Workbench>) {
         let Some(editor) = self.filters.as_mut().filter(|e| e.open) else { return };
         if self.input.view.marked.is_some() {
+            editor.deferred |= editor.timer.is_some();
             editor.timer = None;
             return;
         }
         let scope = editor.scope;
         let Some(index) = editor.input else { return };
+        if !matches!(self.phase, super::Phase::Idle) {
+            // Only committed text can follow a pending auto-apply. The input box
+            // may return to search before the previous reply arrives.
+            editor.queued_text = Some((index, self.input.input.value.clone()));
+            return;
+        }
         let Some(arg) = self.argument_input() else { return };
         let editor = self.filters.as_ref().unwrap();
         if editor.value(arg, index).as_str() == Some(&self.input.input.value) {
+            self.resume_arguments(cx);
             return;
         }
         let name = arg.name.clone();
@@ -438,6 +530,7 @@ impl View {
         editor.error = None;
         editor.retry = None;
         editor.timer = None;
+        editor.deferred = false;
         let scope = editor.scope;
         if self.arguments_at(scope).is_none_or(|a| a.confirm) {
             return;
@@ -452,8 +545,17 @@ impl View {
         }
     }
 
+    pub(super) fn pause_argument_composition(&mut self) {
+        // Losing the tab clears the platform mark, but does not commit the
+        // candidate. An explicit Apply will synchronize the displayed buffer.
+        if let Some(editor) = &mut self.filters {
+            editor.timer = None;
+            editor.deferred = false;
+        }
+    }
+
     pub(super) fn resume_arguments(&mut self, cx: &mut Context<Workbench>) {
-        if self.filters.as_ref().is_some_and(|e| e.timer.is_some()) {
+        if self.filters.as_ref().is_some_and(|e| e.deferred && self.can_filter(e.scope)) {
             self.debounce_arguments(cx);
         }
     }
@@ -463,6 +565,7 @@ impl View {
         let generation = self.cache.generation;
         let Some(editor) = &mut self.filters else { return };
         let scope = editor.scope;
+        editor.deferred = false;
         let delay = cx.background_executor().timer(Duration::from_millis(500));
         editor.timer = Some(cx.spawn(async move |wb, cx| {
             delay.await;
@@ -470,11 +573,18 @@ impl View {
                 let _ = wait.await;
             }
             let _ = wb.update(cx, |wb, cx| {
-                if wb.workspace_trust.is_trusted()
-                    && !wb.ozma.draining()
-                    && wb.ozma.selected(ticket.tab)
-                    && let Some(view) = wb.ozma.as_mut().filter(|v| v.ticket() == ticket && v.cache.generation == generation)
-                {
+                let selected = wb.ozma.selected(ticket.tab) && !wb.ozma.draining();
+                let Some(view) = wb.ozma.get_mut(ticket.tab) else { return };
+                let current = view.ticket() == ticket && view.cache.generation == generation && wb.workspace_trust.is_trusted();
+                let ready = selected && view.can_filter(scope);
+                let Some(editor) = view.filters.as_mut().filter(|e| e.scope == scope) else {
+                    return;
+                };
+                // The task has finished even when a calendar, picker or another tab
+                // borrowed the input. Resume explicitly when the control returns.
+                editor.timer = None;
+                editor.deferred = current && !ready;
+                if current && ready {
                     view.submit_arguments(scope, true, cx);
                 }
             });
@@ -489,12 +599,16 @@ impl View {
         if !self.can_filter(scope) {
             return;
         }
+        if !auto && self.argument_input().is_some() {
+            self.argument_text_changed(cx);
+        }
         let Some(editor) = self.filters.as_ref().filter(|e| e.scope == scope) else {
             return;
         };
         let result = self.arguments_at(scope).unwrap().build(&editor.draft);
         let editor = self.filters.as_mut().unwrap();
         editor.timer = None;
+        editor.deferred = false;
         editor.retry = None;
         match result {
             Err((index, error)) => {
@@ -515,7 +629,9 @@ impl View {
                     PageMove::Filters
                 };
                 if self.args_at(scope) != &args || self.query_at(scope).offset != 0 || (scope == 0 && !self.route.query.search.is_empty()) {
-                    self.leave_argument_input();
+                    if !auto {
+                        self.leave_argument_input();
+                    }
                     self.change_arguments(scope, args, movement);
                 } else if !self.filters_open() {
                     self.resume_search(cx);
@@ -526,22 +642,42 @@ impl View {
         cx.notify();
     }
 
-    pub(super) fn check_filter_metadata(&mut self, page: &Model) {
-        if self.filters.as_ref().is_some_and(|e| e.scope == page.scope)
-            && !self
-                .arguments_at(page.scope)
-                .zip(page.arguments.as_deref())
-                .is_some_and(|(old, new)| old.compatible(new))
+    pub(super) fn check_filter_metadata(&mut self, page: &mut Model) {
+        if let Some((old, new)) = self.model_at_mut(page.scope).and_then(|m| m.arguments.as_mut()).zip(page.arguments.as_mut())
+            && old.compatible(new)
         {
+            new.suspended = old.suspended.take();
+        } else if self.filters.as_ref().is_some_and(|e| e.scope == page.scope) {
             self.drop_filters();
         }
     }
 
     pub(super) fn accept_filter_editor(&mut self, model: &Model, movement: PageMove) {
         let keep = movement.filters()
-            && self.filters.as_ref().is_some_and(|e| e.open && e.scope == model.scope)
-            && model.arguments.as_ref().is_some_and(|args| !args.visible.is_empty());
-        self.filters = keep.then(|| Editor::new(model.scope));
+            && self
+                .filters
+                .as_ref()
+                .is_some_and(|e| e.scope == model.scope && (e.open || e.queued_text.is_some()))
+            && model.arguments.as_ref().is_some_and(|args| args.show_button && !args.visible.is_empty());
+        if keep
+            && self
+                .arguments_at(model.scope)
+                .zip(model.arguments.as_deref())
+                .is_some_and(|(old, new)| old.same_fields(new))
+        {
+            // The pending query owns a snapshot. Preserve the live InputBox, caret and
+            // list position if this is still the same control after accepting it.
+            let editor = self.filters.as_mut().unwrap();
+            editor.draft.clear();
+            if let Some((index, text)) = editor.queued_text.take() {
+                editor.draft.insert(index, text.into());
+                editor.deferred = true;
+            }
+        } else {
+            let reopen = keep && self.filters_open();
+            self.drop_filters();
+            self.filters = reopen.then(|| Editor::new(model.scope));
+        }
     }
 
     pub(super) fn argument_failure(&mut self, request: &super::PageRequest, error: String) {
@@ -554,6 +690,9 @@ impl View {
         if request.movement.filters()
             && let Some(editor) = self.filters.as_mut().filter(|e| e.scope == request.scope)
         {
+            if let Some((index, text)) = editor.queued_text.take() {
+                editor.draft.insert(index, text.into());
+            }
             editor.retry = Some(error);
             editor.open = true;
         } else {
@@ -611,13 +750,16 @@ impl Workbench {
         let editor = view.filters.as_mut().unwrap();
         let scope = editor.scope;
         editor.open = false;
-        editor.typing_history = false;
+        if editor.queued_text.is_none() && editor.timer.is_none() {
+            editor.typing_history = false;
+        }
         editor.input = None;
         if cancel {
             view.filters = None;
         }
         view.reset_input();
         window.focus(&self.editor_focus, cx);
+        view.resume_arguments(cx);
         if view.filters.as_ref().is_none_or(|e| e.timer.is_none()) {
             view.resume_search(cx);
             view.load_visible(scope);

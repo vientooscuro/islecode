@@ -343,7 +343,9 @@ impl View {
     pub(super) fn pause_search(&mut self, cx: &mut Context<Workbench>) {
         let marked = self.input.view.marked.is_some();
         self.input.view.reset();
-        if marked && !self.filters_open() && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
+        if marked && self.argument_input().is_some() {
+            self.pause_argument_composition();
+        } else if marked && !self.filters_open() && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
             self.search_changed(cx);
         }
         self.search.timer = None;

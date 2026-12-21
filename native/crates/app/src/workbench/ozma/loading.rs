@@ -201,6 +201,7 @@ impl View {
                         }
                     } else {
                         view.accept_page(page, highlight, cx);
+                        view.resume_arguments(cx);
                     }
                     view.sync_live(&wb.host);
                     wb.schedule_refresh(ticket.tab, window, cx);
@@ -380,7 +381,9 @@ impl View {
         self.route.query = request.query;
         if self.text_edit.is_some() || self.search.scope != 0 || self.input.input.value.trim() != self.grid.filter {
             self.search.scope = 0;
-            self.reset_input();
+            if self.argument_input().is_none() {
+                self.reset_input();
+            }
         }
         if std::mem::take(&mut self.route.seed_draft) {
             match model.insert(&self.route.defaults, vec![]) {

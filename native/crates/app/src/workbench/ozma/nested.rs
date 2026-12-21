@@ -678,12 +678,12 @@ impl View {
     }
 
     pub(super) fn accept_live(
-        &mut self, request: PageRequest, page: Model, patch: Option<super::realtime::Patch>,
+        &mut self, request: PageRequest, mut page: Model, patch: Option<super::realtime::Patch>,
         events: Option<super::special::Events>, highlight: bool, cx: &mut Context<Workbench>,
     ) {
         let PageRequest { scope, query, .. } = request;
         if patch.is_none() {
-            self.check_filter_metadata(&page);
+            self.check_filter_metadata(&mut page);
         }
         let Some(old) = self.model_at(scope) else { return };
         if patch.as_ref().is_some_and(|delta| !delta.compatible(old, &page)) {
@@ -875,8 +875,10 @@ impl View {
                 entry.error = None;
                 if self.search.scope != 0 && (self.model_at(self.search.scope).is_none() || self.layout_at(self.search.scope) != Layout::Table) {
                     self.search.scope = 0;
-                    self.reset_input();
-                } else if self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
+                    if self.argument_input().is_none() {
+                        self.reset_input();
+                    }
+                } else if self.argument_input().is_none() && self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
                     self.reset_input();
                 }
                 self.sync_argument_reset();
@@ -890,7 +892,9 @@ impl View {
     fn finish_related(&mut self, scope: usize, cx: &mut Context<Workbench>) {
         self.revision += 1;
         self.remeasure_ancestors(scope);
-        self.next_related();
+        if !self.filters_active() {
+            self.next_related();
+        }
         // A sibling request borrows the same reply and invalidates the active search timer.
         if self.idle() {
             self.resume_search(cx);

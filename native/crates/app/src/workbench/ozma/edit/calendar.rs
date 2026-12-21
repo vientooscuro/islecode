@@ -226,7 +226,10 @@ impl Workbench {
                         view.calendar = None;
                         match &target {
                             Control::Field(edit) if view.matches(&edit.ticket) => view.begin_input(edit.clone(), &wb.languages, &wb.theme, window, cx),
-                            Control::Argument { scope, index, .. } => view.type_argument(*scope, *index, window, cx),
+                            Control::Argument { scope, index, .. } => {
+                                view.type_argument(*scope, *index, window, cx);
+                                view.resume_arguments(cx);
+                            }
                             _ => {}
                         }
                     }
