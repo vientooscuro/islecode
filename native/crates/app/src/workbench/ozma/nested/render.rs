@@ -285,8 +285,13 @@ impl Workbench {
             && let Some(r) = record.filter(|&r| r < m.rows.len())
             && height.is_none()
         {
-            // A single embedded form grows with the parent, including its editor and subforms.
-            return body.child(self.ozma_entry(view, m, r, px(560.), window, cx)).into_any_element();
+            // An anonymous row cannot restore its children. Keep the measured
+            // parent panel open until their reads finish, without moving the scroll.
+            let mut form = self.ozma_entry(view, m, r, px(560.), window, cx);
+            if view.nested.restoring_heights && let Some(h) = child.auto_height.get() && h.get() > px(0.) {
+                form = form.min_h(h.get());
+            }
+            return body.child(form).into_any_element();
         }
         let h = height.unwrap_or_else(|| match layout {
             Layout::Table => (view.design.row_height(true, view.compact) + m.rows.len().min(7) as f32 * view.design.row_height(false, view.compact) + 14.).max(105.),

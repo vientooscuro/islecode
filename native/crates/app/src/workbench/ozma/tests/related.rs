@@ -714,7 +714,7 @@ fn userview_edge_filtered_infinite_turn_forwards_the_cursor(cx: &mut gpui::TestA
     assert!(op.get("boundary").is_none());
 }
 
-fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, related: &Value, height: Option<u32>) -> gpui::Pixels {
+fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, related: &Value, height: Option<u32>, nested: Option<&Value>) -> gpui::Pixels {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     let mut parent = project(7, "Parent", json!({"ref":{"name":"tasks"}}));
     parent["result"]["attributes"]["type"] = json!("table");
@@ -730,6 +730,10 @@ fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, r
     click(cx, "ozma-open-0");
     assert_eq!(sent(&mut child)["target"]["name"], "tasks");
     let mut link = load(wb, cx, related.clone());
+    if let Some(nested) = nested {
+        assert_eq!(sent(&mut link)["target"]["name"], "events");
+        link = load(wb, cx, nested.clone());
+    }
     let initial = cx.debug_bounds("ozma-entry-0").unwrap();
     cx.simulate_event(ScrollEvent {
         position: initial.origin + point(px(15.), px(20.)),
@@ -757,22 +761,60 @@ fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, r
 fn detail_scroll_survives_the_frame_before_a_related_form_loads_on_back(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let related = project(8, "Child", Value::Null);
-    let top = restore_scrolled_detail(&wb, cx, &related, Some(1000));
+    let top = restore_scrolled_detail(&wb, cx, &related, Some(1000), None);
     let _idle = load(&wb, cx, related);
     assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
 }
 
-#[gpui::test]
-fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut gpui::TestAppContext) {
-    use gpui::{ScrollDelta, ScrollEvent, point, px};
-    let (wb, cx) = fixture(cx);
+fn tall_project() -> Value {
     let mut related = project(8, "Child", Value::Null);
     for i in 0..28 {
         related["info"]["columns"].as_array_mut().unwrap().push(json!({"name":format!("field_{i}"), "valueType":{"type":"string"}}));
         related["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"caption":format!("Field {i}")}));
         related["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({"value":format!("Row {i}")}));
     }
-    let top = restore_scrolled_detail(&wb, cx, &related, None);
+    related
+}
+
+fn check_anonymous_child(cx: &mut gpui::TestAppContext, fixed: bool) {
+    let (wb, cx) = fixture(cx);
+    let mut computed = json!({
+        "info":{"columns":[{"name":"panel","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form","block_sizes":[12]},"columnAttributes":[{"control":"user_view","caption":false}],
+            "rows":[{"values":[{"value":{"ref":{"name":"events"}}}]}]}
+    });
+    let content = if fixed {
+        computed["result"]["columnAttributes"][0]["control_height"] = json!(1000);
+        project(10, "Events", Value::Null)
+    } else {
+        tall_project()
+    };
+    let top = restore_scrolled_detail(&wb, cx, &computed, None, Some(&content));
+    let offset = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.offset());
+    let initial = offset(cx);
+    let mut nested = load(&wb, cx, computed);
+    assert_eq!(sent(&mut nested)["target"]["name"], "events");
+    let waiting = offset(cx);
+    let _idle = load(&wb, cx, content);
+    assert_eq!((waiting, cx.debug_bounds("ozma-entry-0").unwrap().top()), (initial, top));
+}
+
+#[gpui::test]
+fn detail_scroll_waits_for_a_fixed_panel_inside_an_anonymous_form(cx: &mut gpui::TestAppContext) {
+    check_anonymous_child(cx, true);
+}
+
+#[gpui::test]
+fn detail_scroll_waits_for_a_growing_panel_inside_an_anonymous_form(cx: &mut gpui::TestAppContext) {
+    check_anonymous_child(cx, false);
+}
+
+#[gpui::test]
+fn detail_scroll_for_auto_height_respects_a_new_scroll_and_a_new_record(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let (wb, cx) = fixture(cx);
+    let related = tall_project();
+    let top = restore_scrolled_detail(&wb, cx, &related, None, None);
     let viewport = wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().grid.detail_scroll.bounds());
     let before = cx.debug_bounds("ozma-entry-0").unwrap().top();
     cx.simulate_event(ScrollEvent {

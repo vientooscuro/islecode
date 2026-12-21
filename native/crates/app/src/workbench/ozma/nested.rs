@@ -23,6 +23,7 @@ pub(super) struct Nested {
     saved: BTreeMap<(usize, usize, usize), SavedPage>,
     parent_rows: BTreeMap<usize, super::model::records::SavedRows>,
     queue: VecDeque<usize>,
+    restoring_heights: bool,
     // Ancestors remain mounted in the model but only the top panel is laid out.
     pub(super) expanded: Vec<usize>,
     serial: usize,
@@ -500,6 +501,7 @@ impl View {
         let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
         let auto_height = saved.as_ref().filter(|s| !manual && s.restore.is_some() && s.auto_height > gpui::px(0.))
             .map(|s| OnceCell::from(Rc::new(Cell::new(s.auto_height)))).unwrap_or_default();
+        self.nested.restoring_heights |= auto_height.get().is_some();
         let (scope, query, restore) = if let Some(saved) = saved {
             (saved.scope, saved.query, saved.restore)
         } else {
@@ -580,8 +582,9 @@ impl View {
                 let request = self.start_page(scope, query);
                 self.send(request);
             }
-            break;
+            return;
         }
+        self.nested.restoring_heights = false;
     }
 
     fn remove_branch(&mut self, scope: usize) {
