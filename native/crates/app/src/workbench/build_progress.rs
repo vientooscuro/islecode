@@ -24,6 +24,15 @@ enum Destination {
     Terminal(u32),
 }
 
+impl Destination {
+    fn action(self) -> &'static str {
+        match self {
+            Self::Report(_) => "Open Build Report",
+            Self::Terminal(_) => "Show Terminal",
+        }
+    }
+}
+
 struct Build<'a> {
     destination: Destination,
     name: &'a str,
@@ -79,6 +88,15 @@ impl<'a> Build<'a> {
         }
     }
 
+    fn label(&self, status: &str, count: Option<&str>) -> String {
+        let mut label = format!("{} · {status}", self.name);
+        if let Some(count) = count {
+            label.push(' ');
+            label.push_str(count);
+        }
+        label
+    }
+
     // The build system can weight steps differently. Keep its percentage for
     // the arc even when the more informative step count is available.
     fn amount(&self) -> (Option<f32>, Option<String>) {
@@ -132,6 +150,14 @@ impl Workbench {
         })
     }
 
+    pub(super) fn build_progress_hover_text(&self) -> Option<String> {
+        let build = self.current_build()?;
+        let mut text = build.label(&build.status(), build.amount().1.as_deref());
+        text.push_str(" · ");
+        text.push_str(build.destination.action());
+        Some(text)
+    }
+
     pub(super) fn build_progress_title(
         &self,
         foreground: Rgba,
@@ -142,15 +168,7 @@ impl Workbench {
         let name = build.name.to_owned();
         let status = build.status();
         let (fraction, count) = build.amount();
-        let action = match destination {
-            Destination::Report(_) => "Open Build Report",
-            Destination::Terminal(_) => "Show Task Terminal",
-        };
-        let mut label = format!("{name} · {status}");
-        if let Some(count) = &count {
-            label.push(' ');
-            label.push_str(count);
-        }
+        let label = build.label(&status, count.as_deref());
         let accent = self.color("progressBar.background");
         let tint = |amount| color_mix(foreground, amount, gpui::transparent_black().into());
         let secondary = tint(0.78);
@@ -166,8 +184,8 @@ impl Workbench {
             .id(BUTTON)
             .debug_selector(|| BUTTON.into())
             .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_description(action)
+            .aria_label(label)
+            .aria_description(destination.action())
             .occlude()
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -188,11 +206,7 @@ impl Workbench {
             .rounded(px(8.))
             .hover(move |button| button.bg(hover))
             .child(ring)
-            .child(self.hover_target(
-                BUTTON,
-                HoverContent::Text(format!("{label}\n{action}")),
-                HoverOptions::action_item(),
-            ));
+            .child(self.hover_target(BUTTON, HoverContent::BuildProgress, HoverOptions::action_item()));
         let button = self.action_bar_item(BUTTON, BUTTON, button, cx);
         // Measure what's left after the actual project tabs, branch and run controls.
         // Only the ring needs reserved space, and blank title space remains draggable.

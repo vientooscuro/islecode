@@ -169,7 +169,7 @@ pub(super) struct ActiveTask {
     /// `getMapKey`: the id and the instance number, the count of runs of the task when it started.
     key: String,
     terminal: u32,
-    /// `startId` of a custom execution (`reserveCustomExecution`).
+    /// `startId` of a reserved custom execution or a concurrent instance of the same task.
     start_id: Option<String>,
     /// `processStartedSignaled`: the host heard `$onDidStartTaskProcess`.
     process_started: bool,
@@ -784,7 +784,14 @@ impl Workbench {
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
         let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
-        self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
+        // extHostTask.ts keys active starts by startId, defaulting to execution.id
+        // only when omitted. Concurrent runs share execution.id but end independently.
+        let start_id = start_id.or_else(|| (!instances.is_empty()).then(exthost::main_thread_storage::generate_uuid));
+        let mut start = vec![execution_dto.clone(), json!(terminal), resolved_definition];
+        if let Some(id) = &start_id {
+            start.push(json!(id));
+        }
+        self.host.send("ExtHostTask", "$onDidStartTask", start);
         let instance = self.terminal_view.instance(terminal);
         // A failed spawn has no PTY to deliver Exit. A custom execution normally has no PID.
         let build = instance.filter(|instance| instance.spawn_error.is_none()).and_then(|_| BuildProgress::for_task(&task, &execution));
@@ -1114,7 +1121,11 @@ impl Workbench {
             self.show_task_terminal_silently(active.terminal, cx);
         }
         self.task_status_end(active.terminal, code, active.task.is_background, max_severity);
-        self.host.send("ExtHostTask", "$OnDidEndTask", vec![execution, json!(active.start_id)]);
+        let mut end = vec![execution];
+        if let Some(id) = active.start_id {
+            end.push(Value::String(id));
+        }
+        self.host.send("ExtHostTask", "$OnDidEndTask", end);
         for waiter in active.waiters {
             let _ = waiter.send(code);
         }
@@ -1310,7 +1321,7 @@ mod tests {
     fn build_progress_tracks_tasks_without_matchers_until_exit_and_reuse(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let (sender, _host) = std::sync::mpsc::channel();
+        let (sender, host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         workbench.update_in(cx, |workbench, window, cx| {
             let task = |id: &str| Task {
@@ -1321,13 +1332,17 @@ mod tests {
             };
             let swift = Task { definition: json!({ "type": "swift", "args": ["build"] }), ..task("swift: Build All") };
             workbench.launch_task(swift.clone(), None, oneshot::channel().0, window, cx);
+            let start = host.try_iter().find(|message| message.method == "$onDidStartTask").unwrap();
+            assert_eq!(start.args.len(), 3, "the host defaults an omitted start ID to the execution ID");
             let first = workbench.tasks.build_progress().unwrap();
             assert_eq!((first.label, first.phase, first.counts, first.percent), ("swift: Build All", "Building", None, None));
             let terminal = first.terminal;
             workbench.terminal_data(terminal, b"[3/12] Compiling App", window, cx);
 
             let second = Task { group: Some(json!({ "_id": "build" })), ..task("Native") };
-            workbench.launch_task(second, None, oneshot::channel().0, window, cx);
+            workbench.launch_task(second, Some("reserved-run".into()), oneshot::channel().0, window, cx);
+            let start = host.try_iter().find(|message| message.method == "$onDidStartTask").unwrap();
+            assert_eq!(start.args[3], "reserved-run");
             let other = workbench.tasks.build_progress().unwrap().terminal;
             assert_ne!(terminal, other);
             workbench.terminal_data(other, b"[ 46%] Linking library", window, cx);
@@ -1336,6 +1351,9 @@ mod tests {
             assert_eq!(workbench.terminal_view.active_instance_id(), Some(other));
 
             workbench.terminal_process_exited(other, Some(1), window, cx);
+            let end = host.try_iter().find(|message| message.method == "$OnDidEndTask").unwrap();
+            assert_eq!(end.args[1], "reserved-run");
+            assert_eq!(end.args[0]["id"], "Native");
             let remaining = workbench.tasks.build_progress().unwrap();
             assert_eq!((remaining.terminal, remaining.counts), (terminal, Some((3, 12))));
             workbench.launch_task(task("Other"), None, oneshot::channel().0, window, cx);
@@ -1347,10 +1365,29 @@ mod tests {
             assert_eq!(workbench.tasks.build_progress().unwrap().counts, Some((3, 12)));
 
             workbench.terminal_process_exited(terminal, None, window, cx);
+            let end = host.try_iter().find(|message| message.method == "$OnDidEndTask").unwrap();
+            assert_eq!(end.args.len(), 1);
+            assert_eq!(end.args[0]["id"], swift.id);
             assert!(workbench.tasks.build_progress().is_none());
-            workbench.launch_task(swift, None, oneshot::channel().0, window, cx);
+            workbench.launch_task(swift.clone(), None, oneshot::channel().0, window, cx);
             let fresh = workbench.tasks.build_progress().unwrap();
             assert_eq!((fresh.terminal, fresh.counts), (terminal, None));
+
+            let parallel = Task { run_options: json!({ "instanceLimit": 2 }), ..swift };
+            workbench.launch_task(parallel, None, oneshot::channel().0, window, cx);
+            let sibling = workbench.tasks.build_progress().unwrap().terminal;
+            assert_ne!(sibling, terminal);
+            let starts: Vec<_> = host.try_iter().filter(|message| message.method == "$onDidStartTask").collect();
+            assert_eq!(starts[0].args.len(), 3);
+            let id = starts[1].args[3].as_str().unwrap();
+            assert_ne!(starts[0].args[0]["id"], id);
+            workbench.terminal_process_exited(terminal, Some(0), window, cx);
+            assert_eq!(workbench.tasks.build_progress().unwrap().terminal, sibling);
+            workbench.terminal_process_exited(sibling, Some(0), window, cx);
+            assert!(workbench.tasks.build_progress().is_none());
+            let ends: Vec<_> = host.try_iter().filter(|message| message.method == "$OnDidEndTask").collect();
+            assert_eq!(ends[0].args.len(), 1);
+            assert_eq!(ends[1].args[1], id);
         });
     }
 

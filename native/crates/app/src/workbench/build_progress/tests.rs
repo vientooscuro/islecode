@@ -143,6 +143,44 @@ fn build_progress_title_fits_and_opens_only_the_current_report(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn build_progress_hover_follows_live_counts_and_leaves_with_the_button(cx: &mut TestAppContext) {
+    let folder = Folder::new("build-progress-hover");
+    let (wb, cx) = xcode_project(&folder, cx);
+    cx.simulate_resize(size(px(1500.), px(900.)));
+    let publish = |value: Value, cx: &mut VisualTestContext| {
+        wb.update_in(cx, |wb, window, cx| {
+            drop(wb.execute_command("_setContext", vec![json!(KEY), value], window, cx));
+        });
+        cx.run_until_parked();
+    };
+    let tooltip = |cx: &mut VisualTestContext| {
+        wb.read_with(cx, |wb, _| wb.hovers.shown_text().map(str::to_owned))
+    };
+    set(&wb, "workbench.reduceMotion", json!("on"), cx);
+    publish(report(), cx);
+    let position = shown(cx, BUTTON).unwrap().center();
+    cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(1600));
+    cx.run_until_parked();
+    assert!(tooltip(cx).unwrap().contains("1 / 2182"));
+    let mut next = report();
+    next["phase"] = json!("Linking");
+    next["completed"] = json!(2179);
+    publish(next, cx);
+    assert!(tooltip(cx).unwrap().contains("Linking 2179 / 2182"));
+    wb.update_in(cx, |wb, window, cx| wb.show_last_hover(window, cx));
+    cx.run_until_parked();
+    let focused = |cx: &mut VisualTestContext| {
+        wb.update_in(cx, |wb, window, _| wb.workbench_hover_focus.is_focused(window))
+    };
+    assert!(focused(cx));
+    publish(Value::Null, cx);
+    assert!(tooltip(cx).is_none());
+    assert!(!focused(cx));
+}
+
+#[gpui::test]
 fn build_progress_classic_keeps_the_command_center_or_plain_title(cx: &mut TestAppContext) {
     let folder = Folder::new("build-progress-classic");
     let (wb, cx) = super::super::islands::tests::window(&folder, "classic", cx);
