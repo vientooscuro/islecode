@@ -14,7 +14,7 @@ const SYNC: &str = "islecode.agents.syncLocalHistory";
 
 const READING: &str = "Loading messages…";
 const BUSY: &str = "Waiting for the provider to finish this turn.";
-const PROJECT_ONLY: &str = "This chat used other folders. Only messages from this project are shown. Start a new chat to continue.";
+const UNVERIFIED: &str = "Some messages outside the project have no Claude session ID. Only verified messages are shown. Start a new chat to continue.";
 
 const RECENT: usize = 24;
 const MAX_FILES: usize = 4096;
@@ -54,7 +54,7 @@ impl Snapshot {
         match self.state {
             LogState::Indexed(_) => Some(READING),
             LogState::Busy => Some(BUSY),
-            LogState::ProjectOnly => Some(PROJECT_ONLY),
+            LogState::Unverified => Some(UNVERIFIED),
             LogState::Ready => None,
         }
     }
@@ -71,7 +71,7 @@ impl Snapshot {
         let state = match self.state {
             LogState::Indexed(_) => "Local",
             LogState::Ready => "Shared",
-            LogState::ProjectOnly => "Preview",
+            LogState::Unverified => "Preview",
             LogState::Busy => "In Progress",
         };
         (label, format!("{} · {state}", provider_name(self.provider)), Choice::Provider(self.clone()))
@@ -624,7 +624,7 @@ impl Session {
     }
 
     pub(super) fn project_preview(&self) -> bool {
-        self.shared.as_ref().and_then(|link| link.last.as_ref()).is_some_and(|log| log.state == LogState::ProjectOnly)
+        self.shared.as_ref().and_then(|link| link.last.as_ref()).is_some_and(|log| log.state == LogState::Unverified)
     }
 
     pub(super) fn share(&mut self, root: PathBuf) {
@@ -673,7 +673,7 @@ impl Session {
         }
         if let Some(message) = item.status() {
             self.notice = Some(message.into());
-        } else if matches!(self.notice.as_deref(), Some(READING | BUSY | PROJECT_ONLY)) {
+        } else if matches!(self.notice.as_deref(), Some(READING | BUSY | UNVERIFIED)) {
             self.notice = None;
         }
         shared.last = Some(item);

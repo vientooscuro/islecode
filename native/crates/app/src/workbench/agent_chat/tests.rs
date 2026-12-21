@@ -152,16 +152,17 @@ fn switch_chat_keeps_drafts_and_renders_only_visible_turns(cx: &mut gpui::TestAp
 
 #[gpui::test]
 fn provider_history_picker_updates_the_first_filtered_list(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::shown;
     let folder = Folder::new("agent-history-picker");
     let (wb, cx) = window(&folder, "islands", cx);
-    let (draft, picker) = wb.update_in(cx, |wb, window, cx| {
-        prepare_provider_history(wb, &folder);
+    let (draft, picker, id) = wb.update_in(cx, |wb, window, cx| {
+        let id = prepare_provider_history(wb, &folder);
         let draft = wb.agent_chat.active().key.clone();
         wb.agent_chat.input_mut().insert(None, "unsent");
         drop(wb.execute_command("islecode.agents.history", Vec::new(), window, cx));
         let picker = wb.quick_inputs.current_mut().unwrap();
         picker.set_value("orchid".into());
-        (draft, picker.id)
+        (draft, picker.id, id)
     });
     cx.run_until_parked();
     wb.read_with(cx, |wb, _| {
@@ -174,15 +175,28 @@ fn provider_history_picker_updates_the_first_filtered_list(cx: &mut gpui::TestAp
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
+    cx.simulate_input("next");
     wb.read_with(cx, |wb, _| {
         let session = wb.agent_chat.active();
         assert_eq!(session.provider, Provider::Claude);
+        assert_eq!(session.remote.as_deref(), Some(id));
+        let shared = session.shared.as_ref().unwrap();
+        assert_eq!(shared.root, wb.workspace_folders()[0]);
+        assert!(session.history_status().is_none() && session.available());
+        shared.check(session.remote.as_deref()).unwrap();
+        assert_eq!(session.turns.len(), 2);
+        assert_eq!(session.turns[0].question.as_str(), "orchid");
         assert_eq!(session.turns[0].finished.as_deref(), Some("purple"));
-        assert!(session.project_preview());
-        assert_eq!(session.turns.len(), 1);
+        assert_eq!(session.turns[1].question.as_str(), "sunflower");
+        assert_eq!(session.turns[1].finished.as_deref(), Some("yellow"));
+        assert_eq!(session.prompt(&session.question().unwrap()), "next");
         assert_eq!(wb.agent_chat.find(&draft).unwrap().input.value, "unsent");
         assert!(!wb.agent_chat.save);
     });
+    run(&wb, "workbench.action.toggleMaximizedPanel", cx);
+    for selector in ["agents-answer-0", "agents-answer-1", "agents-submit"] {
+        assert!(shown(cx, selector).is_some(), "{selector} shows");
+    }
 }
 
 #[gpui::test]
@@ -269,7 +283,7 @@ fn provider_history_picker_respects_project_opt_out_and_trust(cx: &mut gpui::Tes
     });
 }
 
-fn prepare_provider_history(wb: &mut Workbench, folder: &Folder) {
+fn prepare_provider_history(wb: &mut Workbench, folder: &Folder) -> &'static str {
     use serde_json::json;
     use std::fs;
 
@@ -295,13 +309,14 @@ fn prepare_provider_history(wb: &mut Workbench, folder: &Folder) {
         claude.join(format!("project/{id}.jsonl")),
         &[
             json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"orchid"}}),
-            json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"purple"}}),
-            json!({"sessionId":id,"cwd":root.join("elsewhere"),"type":"user","message":{"content":"outside"}}),
-            json!({"sessionId":id,"type":"progress","data":"x".repeat(1024 * 1024)}),
-            json!({"sessionId":id,"type":"assistant","message":{"content":"private"}}),
+            json!({"sessionId":id,"cwd":root.join("api"),"type":"progress","data":"x".repeat(1024 * 1024 + 1)}),
+            json!({"sessionId":id,"cwd":root.join("api"),"type":"assistant","message":{"content":"purple","stop_reason":"end_turn"}}),
+            json!({"sessionId":id,"cwd":home.join("User"),"type":"user","message":{"content":"sunflower"}}),
+            json!({"sessionId":id,"cwd":home.join("User"),"type":"assistant","message":{"content":"yellow","stop_reason":"end_turn"}}),
         ],
     );
     wb.agent_chat.imports.directories = Some((codex, claude));
+    id
 }
 
 #[gpui::test]

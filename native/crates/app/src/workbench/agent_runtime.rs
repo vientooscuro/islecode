@@ -769,7 +769,10 @@ mod tests {
             };
             let cmd = command(&launch, request.resume.as_deref(), false).unwrap();
             assert_eq!(cmd.get_current_dir(), Some(project.0.as_path()));
-            assert!(cmd.get_args().any(|arg| arg == id));
+            let mut args = cmd.get_args();
+            let flag = if provider == Provider::Claude { "--resume" } else { "resume" };
+            assert!(args.any(|arg| arg == flag));
+            assert_eq!(args.next(), Some(std::ffi::OsStr::new(id)));
             assert!(!cmd.get_args().any(|arg| arg == "--ephemeral" || arg == "--no-session-persistence"));
             request.worktree = Some(project.0.clone());
             assert!(request.prepare_shared().is_err());
