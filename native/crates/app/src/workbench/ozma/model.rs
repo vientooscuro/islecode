@@ -96,6 +96,7 @@ pub struct Model {
     names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
     template: Option<Vec<Cell>>,
     pub(super) csv_columns: Vec<usize>,
+    csv_writable: Vec<bool>,
     records: Vec<Option<Record>>,
     main_ids: Vec<Option<i64>>,
     selections: Vec<Option<Record>>,
@@ -367,6 +368,7 @@ impl Model {
             delete_allowed: false,
             template: None,
             csv_columns: Vec::new(),
+            csv_writable: Vec::new(),
             removed: BTreeSet::new(),
             defaults: BTreeMap::new(),
             board: OnceLock::new(),
@@ -514,6 +516,8 @@ impl Model {
             && self.column_attrs == page.column_attrs
             && self.delete_allowed == page.delete_allowed
             && self.can_insert() == page.can_insert()
+            && self.csv_columns == page.csv_columns
+            && self.csv_writable == page.csv_writable
             && self.parents.iter().all(|(key, parents)| page.parents.get(key) == Some(parents))
     }
 

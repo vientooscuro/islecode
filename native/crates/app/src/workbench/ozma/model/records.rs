@@ -161,6 +161,7 @@ impl Model {
             return;
         }
         let mut cells = Vec::with_capacity(self.columns.len());
+        self.csv_writable.reserve(self.columns.len());
         for (col, info) in self.column_info.iter().enumerate() {
             let attrs = &self.column_attrs[col];
             let main = &info["mainField"];
@@ -181,7 +182,9 @@ impl Model {
                 self.defaults.insert(name.to_owned(), value);
             }
             let select_allowed = self.select_allowed(col, kind, &Value::Null, None, restrictions);
-            if writable && select_allowed && self.csv_field(col, column) {
+            let csv_writable = writable && select_allowed && self.csv_write_allowed(col, column);
+            self.csv_writable.push(csv_writable);
+            if csv_writable && self.csv_field(col, column) {
                 self.csv_columns.push(col);
             }
             cells.push(Cell {
@@ -213,11 +216,20 @@ impl Model {
     // or expose edits to the live transaction before the entire file is approved.
     pub(in crate::workbench::ozma) fn csv_template(&self) -> Self {
         let mut template = self.template.clone();
+        let mut defaults = BTreeMap::new();
         for (col, cell) in template.iter_mut().flatten().enumerate() {
-            let attrs = &self.column_attrs[col];
-            if !cell.select_allowed || attrs["read_only"] == true || attrs["disabled"] == true || self.column_info[col]["access"]["insert"] == false {
+            if !self.csv_writable[col] {
                 cell.field = None;
                 cell.editable = false;
+                continue;
+            }
+            // A denied alias can have a different default for the same field.
+            // Collect only permitted projections before grouping by field name.
+            if let Some(field) = &cell.field
+                && let Some(raw) = self.column_attrs[col].get("default_value").or_else(|| self.attrs.get("default_value"))
+                && let Some(value) = default_value(&cell.kind, raw, cell.nullable)
+            {
+                defaults.insert(field.1.clone(), value);
             }
         }
         Self {
@@ -230,7 +242,8 @@ impl Model {
             column_attrs: self.column_attrs.clone(),
             template,
             csv_columns: self.csv_columns.clone(),
-            defaults: self.defaults.clone(),
+            csv_writable: self.csv_writable.clone(),
+            defaults,
             next_key: self.next_key,
             ..Self::default()
         }
