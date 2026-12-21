@@ -22,6 +22,7 @@ pub(super) struct BuildProgress {
     osc_len: usize,
     phase: &'static str,
     measurement: Option<Measurement>,
+    before_partial: Option<(&'static str, Option<Measurement>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +48,10 @@ impl BuildProgress {
             Tool::Java | Tool::Kotlin | Tool::CSharp | Tool::Cpp | Tool::TypeScript => "Compiling",
             _ => "Building",
         };
-        Self { tool, prefix: String::new(), truncated: false, control: Control::Text, osc: [0; 10], osc_len: 0, phase, measurement: None }
+        Self {
+            tool, prefix: String::new(), truncated: false, control: Control::Text, osc: [0; 10], osc_len: 0,
+            phase, measurement: None, before_partial: None,
+        }
     }
 
     pub(super) fn for_task(task: &Task, execution: &Value) -> Option<Self> {
@@ -76,9 +80,15 @@ impl BuildProgress {
     // text. Gradle rewrites a whole console block with CSI and no newlines.
     pub(super) fn feed(&mut self, mut text: &str) {
         use Control::*;
+        // Show an unfinished redraw immediately. Resume from its prior state
+        // in case the next packet turns "[3/7]" into "[3/7]suffix".
+        if let Some((phase, measurement)) = self.before_partial.take() {
+            self.phase = phase;
+            self.measurement = measurement;
+        }
         while !text.is_empty() {
             if self.control == Text {
-                let end = text.find(['\r', '\n', '\x1b']).unwrap_or(text.len());
+                let end = text.find(['\r', '\n', '\x1b', '\u{9b}', '\u{9d}']).unwrap_or(text.len());
                 let (plain, rest) = text.split_at(end);
                 if !self.truncated {
                     let take = plain.floor_char_boundary(PREFIX_LIMIT - self.prefix.len());
@@ -103,8 +113,15 @@ impl BuildProgress {
                     self.read_osc();
                     Text
                 }
+                // Match shell_integration::scan when a control is cancelled or restarted.
+                (Osc | OscEscape, '\x18' | '\x1a') => Text,
+                (Escape | OscEscape, ']') | (Text, '\u{9d}') => {
+                    self.osc_len = 0;
+                    Osc
+                }
+                (OscEscape, _) => Text,
                 (Osc, '\x1b') => OscEscape,
-                (Osc | OscEscape, _) => {
+                (Osc, _) => {
                     if let Some(byte) = self.osc.get_mut(self.osc_len) {
                         *byte = if c.is_ascii_digit() || c == ';' { c as u8 } else { 0 };
                         self.osc_len += 1;
@@ -112,17 +129,19 @@ impl BuildProgress {
                     Osc
                 }
                 (_, '\x1b') => Escape,
-                (Escape, '[') => Csi,
-                (Escape, ']') => {
-                    self.osc_len = 0;
-                    Osc
-                }
+                (Escape, '[') | (Text, '\u{9b}') => Csi,
                 (Csi, '@'..='~') => Text,
                 (Csi, _) => Csi,
                 _ => Text,
             };
         }
-        self.read_line(false);
+        if !self.prefix.is_empty() {
+            let prior = (self.phase, self.measurement);
+            self.read_line(false);
+            if (self.phase, self.measurement) != prior {
+                self.before_partial = Some(prior);
+            }
+        }
     }
 
     // OSC 9;4 is a fallback for a tool or wrapper that publishes its own
@@ -487,6 +506,34 @@ mod tests {
         let mut dotnet = BuildProgress::for_shell("dotnet build -tl:on").unwrap();
         dotnet.feed("Orbits net10.0 CoreCompile \x1b[120G\x1b[6D(0.1s)\r\n");
         assert_eq!((dotnet.phase, dotnet.measurement), ("Compiling", None));
+    }
+
+    #[test]
+    fn build_progress_recovers_from_aborted_and_restarted_controls() {
+        let mut build = BuildProgress::for_shell("go build ./...").unwrap();
+        build.feed("\x1b]0;title");
+        build.feed("\x18\x1b]9;4;1;42\x07");
+        assert_eq!(build.shell_snapshot(1).percent, Some(42));
+        build.feed("\x1b]0;more\x1a\u{9d}9;4;1;51\u{9c}");
+        assert_eq!(build.shell_snapshot(1).percent, Some(51));
+        build.feed("\x1b]9;4;1;1\x1b");
+        build.feed("]9;4;1;74\x1b\\");
+        assert_eq!(build.shell_snapshot(1).percent, Some(74));
+    }
+
+    #[test]
+    fn build_progress_revises_partial_counters_when_a_suffix_arrives() {
+        let mut build = BuildProgress::for_shell("ninja").unwrap();
+        build.feed("[3/7]");
+        assert_eq!(build.shell_snapshot(1).counts, Some((3, 7)));
+        build.feed("suffix\n\x1b]9;4;1;21\x07");
+        let after = build.shell_snapshot(1);
+        assert_eq!((after.counts, after.percent), (None, Some(21)));
+        build.feed("[4/7]");
+        build.feed(" Linking library\r[6/7]");
+        build.feed("suffix\n");
+        let after = build.shell_snapshot(1);
+        assert_eq!((after.phase, after.counts), ("Linking", Some((4, 7))));
     }
 
     #[test]
