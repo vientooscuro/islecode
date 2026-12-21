@@ -138,6 +138,9 @@ impl Model {
                 }
             }
             Some("array") => {
+                if cell.kind["subtype"]["type"] == "string" && super::super::Layout::from_attrs(&self.attrs) == super::super::Layout::Table {
+                    return crate::contextkey::js_string(Some(value));
+                }
                 if let Some(values) = value.as_array() {
                     return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(", ");
                 }

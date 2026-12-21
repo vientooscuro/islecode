@@ -340,3 +340,30 @@ fn disabled_row_actions_are_suppressed_even_with_an_enabled_sibling() {
     let model = Model::parse(&page).unwrap();
     assert!(model.row_actions.iter().all(Vec::is_empty));
 }
+
+#[test]
+fn string_array_display_uses_js_separators_without_flattening_tags() {
+    let mut page = table();
+    page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"string"}});
+    page["result"]["rows"][0]["values"][2] = json!({"value":["Первый","Второй"]});
+    let model = Model::parse(&page).unwrap();
+    assert_eq!(model.rows[0][2].display, "Первый,Второй");
+    assert_eq!(model.array_label(0, 2, &model.value(0, 2)[1]), "Второй");
+    assert_eq!(model.value(0, 2), &json!(["Первый","Второй"]));
+}
+
+#[test]
+fn table_array_labels_follow_column_visibility_and_explicit_select_denials() {
+    let mut page = table();
+    let kind = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+    page["info"]["domains"]["1"]["caption"]["field"]["fieldType"] = kind.clone();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["fieldType"] = kind;
+    page["result"]["rows"][0]["values"][0] = json!({"value":[2,7],"attributes":{"visible":false}});
+    let model = Model::parse(&page).unwrap();
+    assert_eq!(model.label_batches("crm")[0].request()["ids"], json!([2,7]));
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = false.into();
+    assert!(Model::parse(&page).unwrap().label_batches("crm").is_empty());
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["access"]["select"] = true.into();
+    page["info"]["domains"]["1"]["caption"]["field"]["access"]["select"] = false.into();
+    assert!(Model::parse(&page).unwrap().label_batches("crm").is_empty());
+}

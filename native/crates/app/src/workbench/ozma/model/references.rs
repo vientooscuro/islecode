@@ -119,6 +119,24 @@ impl Model {
         self.names.entry((row, col)).or_default().extend(names);
     }
 
+    // Display labels can be requested for read-only fields. An explicit select denial is
+    // independent of visibility and the update binding, including on joined rows.
+    pub(super) fn array_labels_allowed(&self, col: usize, kind: &Value, source: &Value, origin: Option<(&Value, i64)>, permissions: &Value) -> bool {
+        if kind["type"] != "array" || kind["subtype"]["type"] != "reference" {
+            return false;
+        }
+        let main = &self.column_info[col]["mainField"];
+        if source["field"]["access"]["select"] == false || main["field"]["access"]["select"] == false {
+            return false;
+        }
+        let reference = &source["ref"];
+        let entity = origin.map(|(entity, _)| entity).or_else(|| reference.get("entity")).unwrap_or(&self.main);
+        let field = reference.get("name").unwrap_or(&main["name"]).as_str();
+        let (Some(schema), Some(name), Some(field)) = (entity["schema"].as_str(), entity["name"].as_str(), field) else { return true };
+        let permission = &permissions[permission_key(schema, name)];
+        permission["access"]["select"] != false && permission["columnFields"][field]["access"]["select"] != false
+    }
+
     pub fn label_batches(&self, home: &str) -> Vec<Batch> {
         let mut batches: Vec<Batch> = vec![];
         if self.attrs["type"] == "board"
@@ -141,7 +159,7 @@ impl Model {
         let mut sources: Vec<Source> = Vec::new();
         for (row, cells) in self.rows.iter().enumerate() {
             for (col, cell) in cells.iter().enumerate() {
-                if cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference" || !self.visible(row, col) || !self.control(row, col).is_empty() {
+                if !cell.lookup_array_labels || !self.visible(row, col) || !self.control(row, col).is_empty() {
                     continue;
                 }
                 let Some(values) = self.value(row, col).as_array().filter(|a| !a.is_empty()) else {
@@ -201,6 +219,7 @@ mod tests {
     #[test]
     fn array_names_stay_in_scope_even_when_labels_contain_commas() {
         let mut p = records::tests::writable();
+        p["result"]["attributes"]["type"] = "form".into();
         let kind = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
         p["info"]["columns"][2]["valueType"] = kind;
         p["result"]["columnAttributes"][2] = json!({"options_view":{"ref":{"name":"team"},"args":{"active":true}}});

@@ -155,6 +155,7 @@ impl Model {
                 attrs: Value::Null,
                 origin: None,
                 fitted_width: 0,
+                lookup_array_labels: self.array_labels_allowed(col, kind, &Value::Null, None, &payload["permissions"]),
                 required: writable && !nullable && server_default.is_none(),
                 media: None,
                 rich: None,
