@@ -442,6 +442,52 @@ fn cache_weight_includes_clean_picker_labels_and_releases_replacements() {
     assert_eq!(model.snapshot_bytes(), original);
 }
 
+fn picker_rows(rows: &[(i64, i64, &str)]) -> Model {
+    let mut view = table(&[]);
+    let kind = json!({"type":"reference","entity":{"schema":"crm","name":"people"}});
+    view["info"]["domains"]["1"]["caption"]["field"]["fieldType"] = kind.clone();
+    view["permissions"]["crm.deals"]["columnFields"]["title"]["fieldType"] = kind;
+    view["result"]["rows"] = Value::Array(rows.iter().map(|&(record, id, pun)| json!({
+        "mainId":record,"domainId":1,"entityIds":{"1":{"id":record}},
+        "values":[{"value":id,"pun":pun},{"value":"new"},{}]
+    })).collect());
+    measured(view)
+}
+
+#[test]
+fn cache_picker_label_yields_to_the_live_reference_and_leaves_with_access() {
+    use super::super::realtime::Patch;
+    let mut model = picker_rows(&[(1, 5, "Old")]);
+    let replace = Patch::parse(json!({"base":FIRST,"length":1,"moves":[],"indices":[0]}), FIRST, 1, 1, 1).unwrap();
+    model.set_label(0, 0, "Picked".into());
+    assert_eq!(model.inspection_text(0, 0).as_deref(), Some("Picked"));
+    model.apply_rows(picker_rows(&[(1, 8, "Fresh")]), &replace);
+    assert_eq!(model.inspection_text(0, 0).as_deref(), Some("Fresh"));
+    model.set_label(0, 0, "Picked again".into());
+    let mut restricted = picker_rows(&[(1, 8, "")]);
+    restricted.rows[0][0].select_allowed = false;
+    let bytes = restricted.snapshot_bytes();
+    model.apply_rows(restricted, &replace);
+    assert_eq!(model.snapshot_bytes(), bytes);
+}
+
+#[test]
+fn cache_picker_label_follows_surviving_aliases_but_not_a_reused_record_id() {
+    use super::super::realtime::Patch;
+    let mut model = picker_rows(&[(1, 5, "Old"), (1, 5, "Old")]);
+    model.set_label(0, 0, "Picked".into());
+    let replace = Patch::parse(json!({"base":FIRST,"length":2,"moves":[],"indices":[0]}), FIRST, 2, 2, 1).unwrap();
+    model.apply_rows(picker_rows(&[(2, 7, "Other")]), &replace);
+    assert_eq!(model.inspection_text(1, 0).as_deref(), Some("Picked"));
+    let reorder = Patch::parse(json!({"base":FIRST,"length":2,"moves":[[0,1],[1,0]],"indices":[]}), FIRST, 2, 2, 0).unwrap();
+    model.apply_rows(picker_rows(&[]), &reorder);
+    assert_eq!(model.inspection_text(0, 0).as_deref(), Some("Picked"));
+    let reuse = Patch::parse(json!({"base":FIRST,"length":2,"moves":[[0,1]],"indices":[1]}), FIRST, 2, 2, 1).unwrap();
+    model.apply_rows(picker_rows(&[(1, 5, "Renamed")]), &reuse);
+    assert_eq!(model.inspection_text(1, 0).as_deref(), Some("Renamed"));
+    assert_eq!(model.snapshot_bytes(), picker_rows(&[(2, 7, "Other"), (1, 5, "Renamed")]).snapshot_bytes());
+}
+
 #[test]
 fn cache_weight_releases_pending_lookups_and_retains_new_ancestors() {
     use super::super::realtime::Patch;
