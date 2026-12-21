@@ -583,6 +583,14 @@ impl View {
         }
     }
 
+    // A redirected form may immediately load another redirecting child.
+    // Only a request started synchronously by this read inherits its depth.
+    pub(super) fn inherit_redirects(&mut self, depth: u8) {
+        if let super::Phase::Loading(next) = &mut self.phase && next.scope != 0 {
+            next.redirects.depth = depth;
+        }
+    }
+
     pub(super) fn load_visible(&mut self, scope: usize) {
         self.load_visible_row(scope, self.detail_at(scope).unwrap_or(0));
     }
@@ -865,7 +873,7 @@ impl View {
     }
 
     pub(super) fn accept_related(&mut self, request: PageRequest, page: Result<Model, String>, events: Option<super::special::Events>, cx: &mut Context<Workbench>) {
-        let PageRequest { scope, query, movement, args, .. } = request;
+        let PageRequest { scope, query, movement, args, redirects, .. } = request;
         let result = page.and_then(|mut model| {
             model.scope = scope;
             let entry = &self.nested.entries[&scope];
@@ -928,6 +936,7 @@ impl View {
             }
         }
         self.finish_related(scope, cx);
+        self.inherit_redirects(redirects.depth);
     }
 
     fn finish_related(&mut self, scope: usize, cx: &mut Context<Workbench>) {

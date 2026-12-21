@@ -1,5 +1,6 @@
 use super::{
     Action, AfterSave, Design, Layout, Phase, View, Workbench,
+    links::Origin,
     model::{self, Model},
 };
 use crate::main_thread_quick_open::Owner;
@@ -134,6 +135,7 @@ impl Workbench {
                 if let Some((schema, name)) = selected {
                     self.ozma_action_dialog(
                         Action {
+                            scope: 0,
                             caption: name.clone(),
                             schema,
                             name,
@@ -141,6 +143,7 @@ impl Workbench {
                             confirm: None,
                         },
                         &Value::Null,
+                        Origin::Click(0),
                         window,
                         cx,
                     );
@@ -151,11 +154,12 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ozma_action_dialog(&mut self, mut action: Action, confirm: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_action_dialog(&mut self, mut action: Action, confirm: &Value, origin: Origin, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.parent.is_none() && v.idle()) else {
             return;
         };
         let ticket = view.button_ticket();
+        let session = view.session.clone();
         let target = format!("{}.{}", action.schema, action.name);
         let title = model::confirm_text(confirm, "title").unwrap_or(&target);
         let mut detail = view.title.clone();
@@ -179,25 +183,52 @@ impl Workbench {
         if let Some(label) = model::confirm_text(confirm, "cancelTitle") {
             prompt.buttons[1].label = label.into();
         }
+        if matches!(origin, Origin::Result(_)) {
+            self.ozma.as_mut().unwrap().phase = Phase::Confirming;
+        }
         let answer = self.show_input_dialog(prompt, window, cx);
         cx.spawn(async move |wb, cx| {
-            let Ok(result) = answer.await else { return };
-            if result.button != 0 {
-                return;
-            }
+            let result = answer.await.ok().filter(|r| r.button == 0);
             let _ = wb.update(cx, |wb, cx| {
-                if wb.ozma_button_view(ticket).is_none() {
-                    return;
-                }
-                let Some(view) = wb.ozma.as_mut() else {
-                    return;
-                };
-                match result.values.first().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object) {
-                    Some(args) => {
-                        action.args = args;
-                        wb.ozma_submit(Some(AfterSave::Action(action)), cx);
+                let Some(view) = wb.ozma.get_mut(ticket.view.tab).filter(|v| v.session == session) else { return };
+                if matches!(origin, Origin::Result(_)) {
+                    if !matches!(view.phase, Phase::Confirming) {
+                        return;
                     }
-                    None => view.status = "Action arguments must be a JSON object.".into(),
+                    view.phase = Phase::Idle;
+                }
+                let active = wb.ozma_button_view(ticket).is_some();
+                let args = result.as_ref().and_then(|r| r.values.first()).and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object);
+                match origin {
+                    Origin::Click(scope) => {
+                        if !active || result.is_none() {
+                            return;
+                        }
+                        let Some(view) = wb.ozma.as_mut().filter(|v| v.scope_available(scope) && v.can_edit_at(scope)) else { return };
+                        if let Some(args) = args {
+                            action.scope = scope;
+                            action.args = args;
+                            wb.ozma_submit(Some(AfterSave::Action(action)), cx);
+                        } else {
+                            view.status = "Action arguments must be a JSON object.".into();
+                        }
+                    }
+                    Origin::Result(source) => {
+                        if !wb.workspace_trust.is_trusted() || wb.ozma.draining() {
+                            return;
+                        }
+                        let Some(view) = wb.ozma.get_mut(ticket.view.tab).filter(|v| v.visible() && v.idle()) else { return };
+                        let request = if active && let Some(args) = args {
+                            action.args = args;
+                            view.action_request(source, action)
+                        } else {
+                            if active && result.is_some() {
+                                view.status.push_str(" Action arguments must be a JSON object.");
+                            }
+                            view.load()
+                        };
+                        view.send(request);
+                    }
                 }
                 cx.notify();
             });
@@ -870,12 +901,15 @@ impl Workbench {
         {
             body = body.child(self.ozma_layout_bar(view, model, cx));
         }
-        if native && view.model.is_none() {
+        if native && view.model.is_none() && !matches!(view.phase, Phase::Choosing(_)) {
             return body.child(self.ozma_unavailable(view, cx)).into_any_element();
         }
         let status = if native { &view.status } else { view.activity().unwrap_or(&view.status) };
         if !status.is_empty() {
             body = body.child(self.ozma_status(view, status, cx));
+        }
+        if let Phase::Choosing(choice) = &view.phase {
+            return body.child(self.ozma_choice_panel(choice, cx)).into_any_element();
         }
         let Some(model) = &view.model else {
             if view.show_controls() {

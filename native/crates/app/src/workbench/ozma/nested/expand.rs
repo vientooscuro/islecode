@@ -10,22 +10,27 @@ impl View {
     }
 
     // A menu may outlive a placement, a collapsed section or the expanded panel.
-    pub(in crate::workbench::ozma) fn scope_available(&self, mut scope: usize) -> bool {
+    pub(in crate::workbench::ozma) fn scope_available(&self, scope: usize) -> bool {
+        self.model_at(scope).is_some_and(|model| self.placement_available(model))
+    }
+
+    // A redirect can arrive before the child has an installed model.
+    pub(in crate::workbench::ozma) fn placement_available<'a>(&'a self, mut model: &'a Model) -> bool {
         if !self.visible() {
             return false;
         }
         let expanded = self.expanded_scope().unwrap_or(0);
         let mut in_panel = false;
         loop {
+            let scope = model.scope;
             in_panel |= scope == expanded;
-            let Some(model) = self.model_at(scope) else { return false };
             if model.attrs["disabled"] == true || model.attrs["soft_disabled"] == true {
                 return false;
             }
             if scope == 0 {
                 return in_panel;
             }
-            let Some(child) = self.expandable(scope) else { return false };
+            let Some(child) = self.placement(scope) else { return false };
             let Some(parent) = self.model_at(child.parent) else { return false };
             let grid = self.grid_at(child.parent);
             let (row, col) = (child.row, child.col);
@@ -39,7 +44,7 @@ impl View {
             {
                 return false;
             }
-            scope = child.parent;
+            model = parent;
         }
     }
 
@@ -62,11 +67,15 @@ impl View {
     }
 
     fn expandable(&self, scope: usize) -> Option<&Child> {
+        self.placement(scope).filter(|child| child.model.is_some())
+    }
+
+    fn placement(&self, scope: usize) -> Option<&Child> {
         let child = self.nested.entries.get(&scope)?;
         let parent = self.model_at(child.parent)?;
         let (row, col) = (child.row, child.col);
         let target = self.nested_target(parent, row, col)?;
-        if child.model.is_none() || child.soft_disabled || !self.allows_actions_at(child.parent)
+        if child.soft_disabled || !self.allows_actions_at(child.parent)
             || !parent.form_visible(row, col) || parent.attr(row, col, "soft_disabled") == true
             || self.nested.placements.get(&(child.parent, row, col)) != Some(&scope)
             || !child.matches(&target, parent.value(row, col))

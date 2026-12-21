@@ -71,6 +71,7 @@ impl Cell {
 
 #[derive(Clone)]
 pub struct Action {
+    pub scope: usize,
     pub caption: String,
     pub schema: String,
     pub name: String,
@@ -88,7 +89,7 @@ pub struct Model {
     pub(super) frame_markup: super::markup::Cache,
     pub(super) form_mode: Option<Box<str>>,
     pub(super) arguments: Option<Box<super::arguments::Arguments>>,
-    user_strings: Value,
+    pub(super) user_strings: Value,
     pub attrs: Value,
     pub(super) export_to_csv: bool,
     pub column_attrs: Vec<Value>,
@@ -123,6 +124,33 @@ pub struct Model {
     pub(super) has_row_links: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
+}
+
+pub(super) fn merge_user_strings(target: &mut Value, incoming: Value) {
+    let Value::Object(groups) = incoming else { return };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    for (schema, messages) in groups {
+        let Value::Object(messages) = messages else { continue };
+        if !target[&schema].is_object() {
+            target[&schema] = json!({});
+        }
+        for (key, text) in messages {
+            if text.is_string() {
+                target[&schema][&key] = text;
+            }
+        }
+    }
+}
+
+pub(super) fn user_label<'a>(strings: &'a Value, value: &'a Value) -> Option<&'a str> {
+    if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
+        && let Some(text) = strings[schema][message].as_str()
+    {
+        return Some(text);
+    }
+    label(value)
 }
 
 pub(super) fn label(value: &Value) -> Option<&str> {
@@ -183,6 +211,7 @@ pub(super) fn action(value: &Value) -> Option<Action> {
     };
     let confirm = &value["confirm"];
     Some(Action {
+        scope: 0,
         caption: label(&value["caption"]).or_else(|| label(&value["name"])).unwrap_or(name).into(),
         schema: schema.into(),
         name: name.into(),
@@ -279,12 +308,7 @@ pub(super) fn table_column_visible(column: &Value, view: &Value) -> bool {
 impl Model {
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
-        if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
-            && let Some(text) = self.user_strings[schema][message].as_str()
-        {
-            return Some(text);
-        }
-        label(value)
+        user_label(&self.user_strings, value)
     }
 
     #[cfg(test)]
@@ -535,15 +559,7 @@ impl Model {
         self.labels.append(&mut page.labels);
         self.removed.append(&mut page.removed);
         super::markup::merge(&mut self.frame_markup, std::mem::take(&mut page.frame_markup));
-        if let Value::Object(groups) = page.user_strings.take() {
-            for (schema, messages) in groups {
-                if let Value::Object(messages) = messages {
-                    for (key, value) in messages {
-                        self.user_strings[&schema][&key] = value;
-                    }
-                }
-            }
-        }
+        merge_user_strings(&mut self.user_strings, page.user_strings.take());
     }
 
     pub(super) fn field_disabled(&self, row: usize, col: usize) -> bool {

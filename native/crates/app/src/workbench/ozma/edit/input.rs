@@ -330,6 +330,9 @@ impl Workbench {
         if self.ozma.draining() || self.ozma_note_shortcut(key, window, cx) {
             return true;
         }
+        if self.ozma.as_ref().is_some_and(|v| matches!(v.phase, super::super::Phase::Choosing(_))) {
+            return self.ozma_choice_key(key, window, cx);
+        }
         if self.ozma.as_ref().is_some_and(|v| v.inspector.is_some()) {
             return self.ozma_inspector_key(key, window, cx);
         }

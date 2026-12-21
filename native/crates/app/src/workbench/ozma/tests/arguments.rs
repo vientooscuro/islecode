@@ -953,3 +953,48 @@ fn input_auto_apply_waits_for_the_ime_to_commit(cx: &mut gpui::TestAppContext) {
     advance(cx, 500);
     assert_eq!(sent(&mut request)["args"], json!({"q":"A世界"}));
 }
+
+#[gpui::test]
+fn input_auto_apply_ignores_a_redirect_superseded_before_or_during_its_load(cx: &mut gpui::TestAppContext) {
+    for stage in ["before", "during", "failed"] {
+        let (wb, cx) = fixture(cx);
+        let view = query_page();
+        let link = page(json!({"type":{"link":{"ref":{"name":"report"}}}}), json!([]));
+        let mut first = open(&wb, cx, json!({}), &view);
+        click(cx, "ozma-filters");
+        click(cx, "ozma-argument-q");
+        cx.simulate_input("a");
+        advance(cx, 500);
+        assert_eq!(sent(&mut first)["args"], json!({"q":"a"}));
+        if stage != "before" {
+            let mut target = reply(&wb, cx, json!({"view":link}));
+            assert_eq!(sent(&mut target)["target"]["name"], "report");
+        }
+        cx.simulate_input("b");
+        let previous = match stage {
+            "before" => json!({"view":link}),
+            "during" => json!({"view":view}),
+            _ => json!({"error":"Old destination failed"}),
+        };
+        let mut next = reply(&wb, cx, previous);
+        wb.read_with(cx, |wb, _| {
+            let v = wb.ozma.as_ref().unwrap();
+            assert!(v.argument_input().is_some() && v.history.is_empty() && v.route.target.is_none());
+            assert_eq!(v.input.input.value, "ab");
+            assert_eq!(v.route.args, json!({}));
+        });
+        advance(cx, 499);
+        assert!(next.try_recv().unwrap().is_none(), "superseded redirect at {stage}");
+        advance(cx, 1);
+        let request = sent(&mut next);
+        assert_eq!(request["args"], json!({"q":"ab"}));
+        assert!(request["target"].is_null());
+        cx.simulate_keystrokes("left");
+        let mut current = reply(&wb, cx, json!({"view":link}));
+        assert_eq!(sent(&mut current)["target"]["name"], "report");
+        cx.simulate_keystrokes("right");
+        let mut back = reply(&wb, cx, json!({"view":view}));
+        click(cx, "ozma-back");
+        assert_eq!(sent(&mut back)["args"], json!({}));
+    }
+}
