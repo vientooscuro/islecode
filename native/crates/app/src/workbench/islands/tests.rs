@@ -317,6 +317,34 @@ fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAp
     assert_eq!(detected(true, cx), "Dark Modern");
 }
 
+#[gpui::test]
+fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &mut TestAppContext) {
+    let folder = Folder::new("glass");
+    let (workbench, cx) = window(&folder, "islands", cx);
+    set(&workbench, "workbench.experimental.modernUIEditorTabStyle", json!("pill"), cx);
+    let islands = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.color_themes = crate::theme::color_themes(&[islands]).unwrap();
+        workbench.open_file_in_active_group("file", folder.0.join("OzmaBot/api/auth.py"), false, window, cx);
+    });
+    let preview = |id: &str, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| workbench.set_color_theme(id, super::super::themes::SettingTarget::Preview, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.theme.settings_id, id);
+            let border = workbench.island_card_border("sideBar.background");
+            assert_eq!(border.a, 1.);
+            assert_eq!(border != workbench.color("sideBar.background"), id == "IsleCode Glass");
+        });
+        ["islands-project", "islands-stripe", "tab-pill-0"].map(|key| shown(cx, key).unwrap_or_else(|| panic!("{key} in {id}")))
+    };
+    let original = preview("Islands Dark", cx);
+    assert_eq!(preview("IsleCode Glass", cx), original);
+    set(&workbench, "workbench.reduceTransparency", json!("on"), cx);
+    assert_eq!(shown(cx, "islands-backdrop"), None);
+    assert_eq!(preview("Islands Dark", cx), original);
+}
+
 /// Every design draws in light and high contrast themes.
 #[gpui::test]
 fn light_and_high_contrast_themes_draw_the_design(cx: &mut TestAppContext) {

@@ -1036,7 +1036,9 @@ impl Workbench {
     /// radius, a hovered inactive one with the hover border along its bottom.
     fn pill_tab_fill(&self, active: bool, colors: crate::theme::EditorTabColors, strokes: crate::theme::EditorTabStrokes, last_pinned_border: Option<Rgba>, (top, height): (f32, f32), tab_group: gpui::SharedString) -> Div {
         let island = height > 24.;
-        let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(height)).rounded(px(if island { 6. } else { 4. })).children(last_pinned_border.map(last_pinned_line));
+        let glass = island && self.islecode_glass_theme();
+        let radius = if glass { super::islands::GLASS_TAB_RADIUS } else if island { 6. } else { 4. };
+        let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(height)).rounded(px(radius)).children(last_pinned_border.map(last_pinned_line));
         if self.theme.kind.is_high_contrast() {
             let contrast = self.color("contrastActiveBorder");
             return match active {
@@ -1052,7 +1054,9 @@ impl Workbench {
         let hover = hover.unwrap_or(transparent);
         // tabs.css `.tab-fill::before` and `::after`: 4px in from the padding box, on the border rows.
         let stroke = |color: Rgba| div().absolute().left(px(5.)).right(px(5.)).h(px(1.)).bg(color);
-        fill.bg(rest.unwrap_or(transparent))
+        let rest = rest.unwrap_or(transparent);
+        let background = if glass && active && rest.a == 1. { self.glass_highlight(rest) } else { rest.into() };
+        fill.bg(background)
             .when(active && island, |fill| fill.border_1().border_color(self.color("widget.border")))
             .when_some(strokes.border.filter(|_| !island), |fill, color| fill.border_1().border_color(color))
             .when(active, |fill| fill.children(strokes.active_border_top.map(|color| stroke(color).top_0())).children(strokes.active_border.map(|color| stroke(color).bottom_0())))
@@ -1069,7 +1073,8 @@ impl Workbench {
         let (rest, hover) = tab_action_overlay(active, strokes);
         let fade = |color: Rgba| gpui::linear_gradient(90., gpui::linear_color_stop(Rgba { a: 0., ..color }, 0.), gpui::linear_color_stop(color, 1.));
         let piece = || div().absolute().top(px(top + 1.)).h(px(height - 2.)).invisible().group_hover(tab_group.clone(), |piece| piece.visible()).when(focused, |piece| piece.visible());
-        let column = piece().right(px(3.)).w(px(23.)).rounded_r(px(3.)).bg(if focused { rest } else { hover }).group_hover(tab_group.clone(), move |column| column.bg(hover));
+        let radius = if height > 24. && self.islecode_glass_theme() { super::islands::GLASS_TAB_RADIUS - 1. } else { 3. };
+        let column = piece().right(px(3.)).w(px(23.)).rounded_r(px(radius)).bg(if focused { rest } else { hover }).group_hover(tab_group.clone(), move |column| column.bg(hover));
         let fades = clean && !self.theme.kind.is_high_contrast();
         div().absolute().inset_0().child(column).when(fades, |overlay| overlay.child(piece().right(px(26.)).w(px(16.)).bg(fade(if focused { rest } else { hover })).group_hover(tab_group.clone(), move |piece| piece.bg(fade(hover)))))
     }

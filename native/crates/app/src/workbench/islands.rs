@@ -37,6 +37,8 @@ pub(super) const XCODE_VIEW: &str = "rscode.xcode.project";
 const PROJECT_VIEW_KEY: &str = "islecode.explorer.projectView";
 const CELL_SIZE: f32 = 30.;
 const CELL_RADIUS: f32 = 6.;
+const GLASS_CELL_RADIUS: f32 = 11.;
+pub(super) const GLASS_TAB_RADIUS: f32 = 10.;
 const CELL_GAP: f32 = 10.;
 const ICON_SIZE: f32 = 18.;
 /// Where the project's color is strongest, the right end of its glow and how far it runs down the stripe.
@@ -158,6 +160,17 @@ impl Workbench {
         self.setting(DESIGN_SETTING) == "islands"
     }
 
+    /// The picker previews a theme before its settings id is written to disk.
+    pub(super) fn islecode_glass_theme(&self) -> bool {
+        self.theme.settings_id == "IsleCode Glass" && !self.theme.kind.is_high_contrast()
+    }
+
+    /// Fixed controls sit on the shell. Use an opaque highlight here and reserve backdrop blur for overlays.
+    pub(super) fn glass_highlight(&self, base: Rgba) -> gpui::Background {
+        let top = color_mix(self.color("foreground"), 0.075, base);
+        linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(base, 1.))
+    }
+
     pub(super) fn register_islands_commands(&mut self) {
         for (command, _, _, container, _) in PANEL_BUTTONS {
             self.commands.register(command, move |workbench, _, window, cx| {
@@ -213,10 +226,14 @@ impl Workbench {
         }
     }
 
-    /// The card's border: none to see on a shell of another color, as the cards stand apart by the shell between them.
+    /// Islands normally separates its cards by the shell alone. Glass keeps a fine rim even on a contrasting shell.
     fn island_border(&self, background: Rgba) -> Rgba {
         if self.theme.kind.is_high_contrast() {
             return self.theme.color("contrastBorder").unwrap_or_else(|| self.color("surface.border"));
+        }
+        if self.islecode_glass_theme() {
+            // The editor redraws this edge over the tabs. Resolve the alpha once so it cannot build up.
+            return make_opaque(self.color("surface.border"), background);
         }
         let shell = self.shell_background(true);
         let distance = (shell.r - background.r).abs().max((shell.g - background.g).abs()).max((shell.b - background.b).abs());
@@ -255,13 +272,22 @@ impl Workbench {
         .inset(px(-1.))
     }
 
-    /// The glow of the project's color behind the title bar and the top of the stripe.
+    /// Glass spans the window even before opening a project. Other Islands themes use the project's glow.
     pub(super) fn islands_backdrop(&self, width: f32, window: &Window) -> Option<Div> {
         if !self.islands_design() || self.theme.kind.is_high_contrast() {
             return None;
         }
-        let color = project_color(&self.workspace()?.label());
-        let shell = self.shell_background(window.is_window_active());
+        let active = window.is_window_active();
+        let (color, peak, end_x, edge, strength) = if self.islecode_glass_theme() {
+            if !self.frosted_glass_enabled() {
+                return None;
+            }
+            let strength = if active { 0.16 } else { 0.055 };
+            (self.color("focusBorder"), width * 0.28, width, strength * 0.4, strength)
+        } else {
+            (project_color(&self.workspace()?.label()), GLOW_PEAK, GLOW_END, 0.05, 0.35)
+        };
+        let shell = self.shell_background(active);
         let tint = |amount: f32| linear_color_stop(color_mix(color, amount, shell), 0.);
         let end = |amount: f32| linear_color_stop(color_mix(color, amount, shell), 1.);
         let height = TITLE_BAR_HEIGHT + ISLANDS_TOP_GAP;
@@ -269,9 +295,9 @@ impl Workbench {
         let backdrop = div().debug_selector(|| "islands-backdrop".into()).absolute().top_0().left_0().w(px(width)).h(px(height + GLOW_DEPTH));
         Some(
             backdrop
-                .child(div().absolute().top_0().left_0().w(px(GLOW_PEAK)).h(px(height)).bg(linear_gradient(90., tint(0.05), end(0.35))))
-                .child(div().absolute().top_0().left(px(GLOW_PEAK)).w(px(GLOW_END - GLOW_PEAK)).h(px(height)).bg(linear_gradient(90., tint(0.35), end(0.))))
-                .when(stripe_left, |backdrop| backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., tint(0.1), end(0.))))),
+                .child(div().absolute().top_0().left_0().w(px(peak)).h(px(height)).bg(linear_gradient(90., tint(edge), end(strength))))
+                .child(div().absolute().top_0().left(px(peak)).w(px(end_x - peak)).h(px(height)).bg(linear_gradient(90., tint(strength), end(0.))))
+                .when(stripe_left, |backdrop| backdrop.child(div().absolute().top(px(height)).left_0().w(px(ISLANDS_STRIPE_WIDTH + 1.)).h(px(GLOW_DEPTH)).bg(linear_gradient(180., tint(strength.min(0.1)), end(0.))))),
         )
     }
 
@@ -294,7 +320,8 @@ impl Workbench {
 
     /// The rounded cell of a stripe button around its 18px icon, inside an `ACTIVITY_ITEM_GROUP` element.
     pub(super) fn stripe_cell(&self, state: StripeState, icon: impl IntoElement) -> Div {
-        let cell = div().relative().size(px(CELL_SIZE)).flex_none().rounded(px(CELL_RADIUS)).flex().items_center().justify_center();
+        let glass = self.islecode_glass_theme();
+        let cell = div().relative().size(px(CELL_SIZE)).flex_none().rounded(px(if glass { GLASS_CELL_RADIUS } else { CELL_RADIUS })).flex().items_center().justify_center();
         let cell = if self.theme.kind.is_high_contrast() {
             let outline = self.color("contrastActiveBorder");
             match state {
@@ -305,8 +332,14 @@ impl Workbench {
             let hover = self.color("modernActivityBarItem.hoverBackground");
             match state {
                 StripeState::Closed => cell.group_hover(ACTIVITY_ITEM_GROUP, move |cell| cell.bg(hover)),
-                StripeState::Open => cell.bg(self.color("modernActivityBarItem.activeBackground")),
-                StripeState::Focused => cell.bg(self.color("button.background")),
+                StripeState::Open | StripeState::Focused => {
+                    let fill = self.color(if state == StripeState::Focused { "button.background" } else { "modernActivityBarItem.activeBackground" });
+                    if glass {
+                        cell.bg(self.glass_highlight(fill)).border_1().border_color(self.color("surface.border"))
+                    } else {
+                        cell.bg(fill)
+                    }
+                }
             }
         };
         cell.child(icon)
@@ -652,8 +685,9 @@ impl Workbench {
 
     /// A 30px button of the title bar's left, which keeps the press from dragging the window.
     fn title_widget(&self, id: impl Into<gpui::SharedString>, label: impl Into<gpui::SharedString>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let hover = self.color("toolbar.hoverBackground");
         let id = id.into();
+        let chip = self.islecode_glass_theme() && matches!(id.as_ref(), "islands-project" | "islands-branch") && self.islands_design();
+        let hover = self.color(if chip { "modernEditorTab.activeHoverBackground" } else { "toolbar.hoverBackground" });
         self.action_bar_item("islands-title", &id, div().id(id.clone()), cx)
             .debug_selector(move || id.to_string())
             .role(gpui::Role::Button)
@@ -663,6 +697,11 @@ impl Workbench {
             .items_center()
             .whitespace_nowrap()
             .rounded(px(CELL_RADIUS))
+            .when(chip, |widget| {
+                // An inset rim leaves the entire width of the chip to its label.
+                let rim = gpui::BoxShadow::new(px(0.), px(0.), self.color("surface.border").into()).spread_radius(px(1.)).inset();
+                widget.rounded(px(GLASS_CELL_RADIUS)).bg(self.glass_highlight(self.color("tab.activeBackground"))).shadow(vec![rim])
+            })
             .cursor_pointer()
             .occlude()
             .hover(move |widget| widget.bg(hover))
