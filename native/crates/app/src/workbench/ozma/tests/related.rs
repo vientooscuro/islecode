@@ -966,6 +966,36 @@ fn native_special_board_centers_counts_without_changing_card_heights(cx: &mut gp
 }
 
 #[gpui::test]
+fn native_special_menu_separates_nested_categories_and_keeps_four_columns(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let groups: Vec<_> = (0..5)
+        .map(|i| {
+            json!({
+                "name":format!("Group {i}"),"size":if i == 0 {12} else {3},
+                "content":[{"name":"Open","ref":{"name":"open"}}]
+            })
+        })
+        .collect();
+    let _request = open(
+        &wb,
+        cx,
+        json!({
+            "info":{"columns":[{"name":"menu","valueType":{"type":"json"}}]},
+            "result":{"attributes":{"type":"menu"},"rows":[{"values":[{"value":{"name":"","content":groups}}]}]}
+        }),
+    );
+    let top = cx.debug_bounds("ozma-menu-group-1").unwrap();
+    let first = cx.debug_bounds("ozma-menu-group-3").unwrap();
+    let next = cx.debug_bounds("ozma-menu-group-5").unwrap();
+    let last = cx.debug_bounds("ozma-menu-group-9").unwrap();
+    let gap = gpui::px(8.)..=gpui::px(10.);
+    assert!(gap.contains(&(first.top() - top.bottom())), "{top:?} {first:?}");
+    assert!(gap.contains(&(next.left() - first.right())), "{first:?} {next:?}");
+    assert_eq!(last.top(), first.top());
+    assert_eq!(last.right(), top.right());
+}
+
+#[gpui::test]
 fn centered_menu_keeps_both_ends_reachable_and_centers_short_content(cx: &mut gpui::TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     for count in [1, 11] {
