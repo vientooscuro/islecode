@@ -1,6 +1,7 @@
 //! A native UserView editor. One outstanding command reply belongs to the connection that opened
 //! the view. Returning a request on that reply avoids exposing a globally callable write command.
 mod board;
+mod buttons;
 mod cache;
 mod edit;
 mod form;

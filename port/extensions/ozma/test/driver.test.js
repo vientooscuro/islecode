@@ -685,7 +685,10 @@ test('native UserString bridge projects only displayed cell labels and leaves bu
 	const unused = label('Unused');
 	const link = { ref: item, args: { caption: unused }, default_values: { name: unused } };
 	const rows = [{ attributes: { column_type: 'buttons' }, values: [
-		{ value: [{ name: label('Group'), buttons: [{ ...link, name: unused, caption: label('Open') }, { ...link, name: unused, visible: false }] }] },
+		{ value: [{ name: label('Group'), tooltip: label('Options'), buttons: [
+			{ ...link, name: unused, caption: label('Open'), confirm: { message: label('Ready'), oktitle: label('Go') } },
+			{ ...link, name: unused, visible: false, tooltip: unused, confirm: { message: unused } },
+		] }] },
 		{ value: { ...link, caption: label('Child') } },
 		{ value: [{ ...link, name: unused }], attributes: { control: 'json' } },
 		{ value: [{ ...link, name: unused }], attributes: { visible: false } },
@@ -700,12 +703,15 @@ test('native UserString bridge projects only displayed cell labels and leaves bu
 		? entries(['schema_name', 'message', 'translation'], [
 			['crm', 'Group', 'Grupo'], ['crm', 'Open', 'Abrir'], ['crm', 'Child', 'Filho'], ['crm', 'Cell', 'Celula'],
 			['crm', 'Inherited', 'Herdado'], ['crm', 'Same', 'Same'], ['crm', 'Unused', 'Otro'],
+			['crm', 'Options', 'Opções'], ['crm', 'Ready', 'Pronto'], ['crm', 'Go', 'Ir'],
 		])
 		: Response.json({ info, result }), async () => {
 		const db = await connect({ host: 'sample' });
 		const { view } = await db.userView({ item, language: 'pt', operation: { type: 'load', offset: 0, limit: 2 } });
 		assert.deepEqual(view.result, result);
-		assert.deepEqual(structuredClone(view.userStrings), { crm: { Group: 'Grupo', Open: 'Abrir', Child: 'Filho', Cell: 'Celula', Inherited: 'Herdado' } });
+		assert.deepEqual(structuredClone(view.userStrings), { crm: {
+			Group: 'Grupo', Open: 'Abrir', Child: 'Filho', Cell: 'Celula', Inherited: 'Herdado', Options: 'Opções', Ready: 'Pronto', Go: 'Ir',
+		} });
 	});
 });
 

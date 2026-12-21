@@ -231,38 +231,20 @@ impl Model {
         self.records.get(row).and_then(Option::as_ref).is_some_and(|record| self.removed.contains(record))
     }
 
-    // Selection panels depend on the presence of IDs. Materialize the payload only on click.
-    pub(in crate::workbench::ozma) fn selection_captions(&self, rows: &BTreeSet<usize>) -> Vec<String> {
-        let panel = self.attrs.get("buttons").unwrap_or(&self.attrs["panel_buttons"]);
-        if panel.is_null() || rows.is_empty() {
-            return Vec::new();
-        }
-        let has_ids = self.column_attrs.iter().any(|a| a["entry_id"] == true) || (self.main.is_object() && rows.iter().any(|&r| self.main_id(r).is_some()));
-        if !has_ids {
-            return Vec::new();
-        }
-        let mut actions = Vec::new();
-        buttons(panel, Some(&[]), &mut actions);
-        actions.into_iter().map(|a| a.caption).collect()
-    }
-
-    pub fn selection(&self, rows: &[usize]) -> Vec<Action> {
+    // UserViewCommon.vue::selectedRowIds prefers entry_id, even when there is a main entity.
+    // Only a clicked selection action needs this list. A render must not walk the selection.
+    pub(in crate::workbench::ozma) fn selected_ids(&self, rows: &BTreeSet<usize>) -> Option<Vec<Value>> {
         let entry_id = self.column_attrs.iter().position(|a| a["entry_id"] == true);
-        let ids = rows
-            .iter()
-            .copied()
+        if entry_id.is_none() && !self.main.is_object() {
+            return None;
+        }
+        Some(rows.iter().copied()
             .filter(|&row| row < self.rows.len() && !self.deleted(row))
             .filter_map(|row| match entry_id {
                 Some(col) => Some(self.value(row, col).clone()),
-                None if self.main.is_object() => self.main_id(row).map(Value::from),
-                _ => None,
+                None => self.main_id(row).map(Value::from),
             })
-            .collect::<Vec<_>>();
-        let mut actions = Vec::new();
-        if !ids.is_empty() {
-            buttons(self.attrs.get("buttons").unwrap_or(&self.attrs["panel_buttons"]), Some(&ids), &mut actions);
-        }
-        actions
+            .collect())
     }
 
     // Only an authorized mainField has a binding in the insert template.

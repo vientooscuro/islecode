@@ -24,7 +24,6 @@ pub(super) struct Grid {
     pub selected: BTreeSet<usize>,
     pub changed: BTreeSet<(usize, usize)>,
     pub changed_token: Option<String>,
-    pub selection_captions: Vec<String>,
     pub can_delete_selected: bool,
     pub rows: Vec<usize>,
     pub list: ListState,
@@ -103,7 +102,6 @@ impl Default for Grid {
             selected: BTreeSet::new(),
             changed: BTreeSet::new(),
             changed_token: None,
-            selection_captions: Vec::new(),
             can_delete_selected: false,
             rows: Vec::new(),
             cols: Vec::new(),
@@ -156,13 +154,11 @@ impl Grid {
     }
 
     fn update_selection(&mut self, model: &Model) {
-        self.selection_captions = model.selection_captions(&self.selected);
         self.can_delete_selected = !self.selected.is_empty() && self.selected.iter().all(|&r| model.can_delete(r));
     }
 
     pub fn clear_selection(&mut self) {
         self.selected.clear();
-        self.selection_captions.clear();
         self.can_delete_selected = false;
     }
 
@@ -496,7 +492,7 @@ impl Projection {
                 offset += width;
             }
         }
-        let width = fixed + offset + tools + grid.action_count as f32 * 160.;
+        let width = fixed + offset + tools + super::buttons::row_width(grid.action_count);
         // The list mutably borrows its state while rendering a row. Read the previous
         // viewport's measurements here so clipping a column cannot shrink existing rows.
         // Editing, resizing or replacing the page already invalidates the list measurements.
@@ -755,7 +751,7 @@ impl Workbench {
             && view.allows_actions_at(model.scope)
             && !deleted
         {
-            scrolling = scrolling.child(self.ozma_actions(Some(r), &model.row_actions[r], cx));
+            scrolling = scrolling.child(self.ozma_row_actions(view, model, r, cx));
         }
         line = line.child(scrolling);
         if projection.fixed > 0. {

@@ -34,7 +34,7 @@ impl Route {
     }
 
     fn named(link: &Value, home: &str, id: Option<i64>, defaults: &Value) -> Option<Self> {
-        if link.get("href").is_some() || link.get("action").is_some() || link["disabled"] == true || link["soft_disabled"] == true
+        if link.get("href").is_some() || link.get("action").is_some() || link.get("document_template").is_some() || link["disabled"] == true || link["soft_disabled"] == true
             || link["visible"] == false || link.get("new").is_some_and(|v| !v.is_boolean())
         {
             return None;
@@ -159,25 +159,21 @@ impl View {
             return None;
         }
         let model = self.model_at(scope)?;
-        let row = if let Some((row, col)) = field {
+        if let Some((row, col)) = field {
             model.rows.get(row)?.get(col)?;
             if model.deleted(row) || model.field_disabled(row, col) {
                 return None;
             }
-            // Button groups inherit the record ID. Other links already carry the cell's own ID.
-            (model.control(row, col) == "buttons").then_some(row)
-        } else {
-            if model.attrs["soft_disabled"] == true {
+            if model.control(row, col) == "buttons" && model.is_new(row) && link["new"] != true && link["args"].get("id").is_none() {
                 return None;
             }
-            None
-        };
-        if link["new"] != true && row.is_some_and(|r| model.is_new(r)) && link["args"].get("id").is_none() {
+        } else if model.attrs["soft_disabled"] == true {
             return None;
         }
-        let id = row.and_then(|r| model.main_id(r));
+        // TableCell.vue and FormControl.vue pass the value to attrToButtons without
+        // a record ID. Other links resolve their own source ID before reaching here.
         let defaults = link.get("default_values").unwrap_or(&link["defaultValues"]);
-        Route::named(link, self.home_at(scope), id, defaults)
+        Route::named(link, self.home_at(scope), None, defaults)
     }
 
     fn open_tab(&mut self, route: &Route) {
@@ -290,29 +286,55 @@ impl Workbench {
         resolve: impl Fn(&View) -> Option<Value> + 'static,
         cx: &Context<Self>,
     ) -> E {
+        self.ozma_routed_control(control, scope, field, resolve, move |wb, link, in_tab, window, cx| {
+            if in_tab {
+                if let Some(view) = wb.ozma.as_ref() {
+                    wb.ozma_link_in_tab(view.ticket(), scope, &link, field, cx);
+                }
+            } else {
+                wb.ozma_link_at(scope, link, field, window, cx);
+            }
+        }, cx)
+    }
+
+    pub(super) fn ozma_routed_control<E: StatefulInteractiveElement>(
+        &self,
+        control: E,
+        scope: usize,
+        field: Option<(usize, usize)>,
+        resolve: impl Fn(&View) -> Option<Value> + 'static,
+        activate: impl Fn(&mut Self, Value, bool, &mut Window, &mut Context<Self>) + Copy + 'static,
+        cx: &Context<Self>,
+    ) -> E {
+        let ticket = self.ozma.as_ref().expect("drawing a UserView").button_ticket();
         let resolve = Rc::new(resolve);
         let click = resolve.clone();
         control
             .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                if let Some(link) = wb.ozma.as_ref().and_then(|v| click(v)) {
-                    wb.ozma_link_at(scope, link, field, window, cx);
+                if let Some(link) = wb.ozma_button_view(ticket).and_then(|v| click(v)) {
+                    activate(wb, link, false, window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, self.ozma_listener(cx, move |wb, event: &MouseDownEvent, window, cx| {
-                let Some(view) = wb.ozma.as_ref() else { return };
+                let Some(view) = wb.ozma_button_view(ticket) else { return };
                 let Some(link) = resolve(view) else { return };
                 if view.link_route(scope, &link, field).is_none() {
                     return;
                 }
-                let ticket = view.ticket();
+                let resolve = resolve.clone();
                 cx.stop_propagation();
                 let id = "ozma.openInNewTab".to_owned();
                 let item = MenuAction::Command { id: id.clone(), title: "Open in New Tab".into(), enabled: true, checked: false, alt: None };
                 wb.show_context_menu_actions(vec![item], &Default::default(), Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
                 if let Some(menu) = &mut wb.context_menu {
-                    menu.item_runs.insert(id, Rc::new(move |wb, _, cx| {
-                        wb.ozma_link_in_tab(ticket, scope, &link, field, cx);
+                    menu.item_runs.insert(id, Rc::new(move |wb, window, cx| {
+                        if let Some(view) = wb.ozma_button_view(ticket)
+                            && let Some(link) = resolve(view)
+                            && view.link_route(scope, &link, field).is_some()
+                        {
+                            activate(wb, link, true, window, cx);
+                        }
                     }));
                 }
             }))
@@ -346,10 +368,8 @@ impl Workbench {
             return;
         }
         if link["action"].is_object() {
-            let mut actions = Vec::new();
-            model::buttons(&link, None, &mut actions);
-            if let Some(action) = actions.pop() {
-                self.ozma_action_dialog(action, window, cx);
+            if super::widgets::enabled_link(&link) && let Some(action) = model::action(&link) {
+                self.ozma_action_dialog(action, &link["confirm"], window, cx);
             }
             return;
         }

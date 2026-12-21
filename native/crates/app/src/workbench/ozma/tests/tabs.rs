@@ -367,7 +367,7 @@ fn review_closing_an_auxiliary_window_preserves_an_in_flight_server_action(cx: &
     page["result"]["attributes"]["buttons"] = json!([{"action":{"schema":"crm","name":"submit"}}]);
     let mut request = load(&wb, cx, "one", page);
     wb.update_in(cx, |wb, w, cx| {
-        let action = wb.ozma.as_ref().unwrap().model.as_ref().unwrap().actions[0].clone();
+        let action = wb.ozma.as_ref().unwrap().model.as_ref().unwrap().first_action();
         wb.ozma_submit(Some(action), cx);
         drop(wb.execute_command("workbench.action.moveEditorToNewWindow", vec![], w, cx));
     });
@@ -434,7 +434,7 @@ fn link_tab_modified_click_keeps_a_dirty_parent_and_resumes_its_reply(cx: &mut g
     open(&wb, cx, "one", "Sales · Draft");
     let mut page = model::tests::response();
     page["result"]["attributes"]["buttons"] = json!([{
-        "caption":"Create","ref":{"schema":"other","name":"customer"},"args":{"owner":7},"new":true,"default_values":{"title":"From Sales"}
+        "caption":"Create","display":"desktop","ref":{"schema":"other","name":"customer"},"args":{"owner":7},"new":true,"default_values":{"title":"From Sales"}
     }]);
     let mut parent = load(&wb, cx, "one", page);
     score(&wb, cx, "22");

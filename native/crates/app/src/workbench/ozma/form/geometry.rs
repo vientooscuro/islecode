@@ -9,6 +9,7 @@ use serde_json::Value;
 pub(in crate::workbench::ozma) struct Block {
     pub span: usize,
     pub sections: Vec<Section>,
+    pub button_groups: Vec<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,9 +116,15 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
         groups[block].push(Placement { col, section, rank, order });
     }
 
+    // Form.vue::gridBlocks appends form_buttons after the fields. A block can contain only buttons.
+    let form_buttons = view("form_buttons").as_array().map_or(&[][..], Vec::as_slice);
     let mut result = Vec::new();
     for (block, mut entries) in groups.into_iter().enumerate() {
-        if entries.is_empty() {
+        let button_groups: Vec<_> = form_buttons.iter().enumerate().filter_map(|(index, group)| {
+            let target = (number(&group["form_block"]).unwrap_or_default() as usize).min(spans.len() - 1);
+            (target == block && super::super::buttons::form_group(group)).then_some(index)
+        }).collect();
+        if entries.is_empty() && button_groups.is_empty() {
             continue;
         }
         entries.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.order.total_cmp(&b.order)));
@@ -194,8 +201,8 @@ pub(in crate::workbench::ozma) fn layout(attrs: &Value, columns: &[Value], colum
             });
             previous = section;
         }
-        if !sections.is_empty() {
-            result.push(Block { span: spans[block], sections });
+        if !sections.is_empty() || !button_groups.is_empty() {
+            result.push(Block { button_groups, span: spans[block], sections });
         }
     }
     result

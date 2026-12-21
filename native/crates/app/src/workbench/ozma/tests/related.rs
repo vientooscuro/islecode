@@ -1,3 +1,5 @@
+#[path = "buttons.rs"]
+mod buttons;
 #[path = "expand.rs"]
 mod expand;
 
@@ -1125,9 +1127,9 @@ fn cell_links_run_actions_with_the_current_value_after_saving(cx: &mut gpui::Tes
     page["result"]["rows"][0]["attributes"] = json!({"buttons":[{"action":{"schema":"crm","name":"archive"}}]});
     let mut request = open(&wb, cx, page);
     wb.update(cx, |wb, _| {
-        let row_actions = &wb.ozma.as_ref().unwrap().model_at(0).unwrap().row_actions[0];
-        assert_eq!(row_actions.len(), 1);
-        assert_eq!(row_actions[0].name, "archive");
+        let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+        assert_eq!(model.row_actions[0].len(), 1);
+        assert_eq!(model.row_button(0, 0).unwrap().raw["action"]["name"], "archive");
     });
     type_in(cx, "ozma-value-0-0", " 53 ");
     click(cx, "ozma-link-0-0");
@@ -1522,7 +1524,7 @@ fn aliases_across_forms_share_a_single_update_and_parent_action(cx: &mut gpui::T
     wb.update(cx, |wb, _| {
         let v = wb.ozma.as_mut().unwrap();
         assert_eq!(v.model_at(0).unwrap().value(0, 0), "Latest");
-        v.submit(Some(v.model_at(0).unwrap().actions[0].clone()));
+        v.submit(Some(v.model_at(0).unwrap().first_action()));
     });
     assert_eq!(
         sent(&mut save)["operations"],
@@ -2067,7 +2069,7 @@ fn tab_history_revocation_beats_a_delayed_action_and_its_write_notification(cx: 
     let mut pending = open(&wb, cx, page);
     wb.update(cx, |wb, _| {
         let view = wb.ozma.as_mut().unwrap();
-        let action = view.model.as_ref().unwrap().actions[0].clone();
+        let action = view.model.as_ref().unwrap().first_action();
         view.submit(Some(action));
     });
     assert_eq!(sent(&mut pending)["type"], "action");

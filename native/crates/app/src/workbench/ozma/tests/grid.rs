@@ -335,7 +335,7 @@ fn appended_buttons_widen_the_grid_and_a_narrow_manual_column_wraps_them(cx: &mu
     let row = cx.debug_bounds("ozma-table-row-1").unwrap();
     assert!(first.bottom() <= last.top() && last.bottom() <= row.bottom());
     click(cx, "ozma-value-1-2-2");
-    assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"], json!({"name":"third","schema":"crm","args":{"id":73}}));
+    assert_eq!(request.try_recv().unwrap().unwrap().unwrap()["target"], json!({"name":"third","schema":"crm","args":{}}));
 }
 
 #[gpui::test]

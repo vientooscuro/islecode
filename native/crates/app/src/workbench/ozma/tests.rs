@@ -6,6 +6,13 @@ mod realtime;
 mod related;
 mod tabs;
 
+impl Model {
+    pub(super) fn first_action(&self) -> Action {
+        let button = self.attr_buttons().next().unwrap();
+        model::action(&self.button_link(button, &Default::default()).unwrap()).unwrap()
+    }
+}
+
 fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let islands = exthost::scan::scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
@@ -189,7 +196,7 @@ fn save_confirmation_guards_save_and_run_and_preserves_cancelled_edits(cx: &mut 
     let run = |wb: &mut Workbench, cx: &mut gpui::Context<Workbench>| {
         let v = wb.ozma.as_ref().unwrap();
         assert!(v.dirty());
-        wb.ozma_submit(Some(v.model.as_ref().unwrap().actions[0].clone()), cx)
+        wb.ozma_submit(Some(v.model.as_ref().unwrap().first_action()), cx)
     };
     wb.update(cx, run);
     cx.simulate_keystrokes("escape");
@@ -223,7 +230,7 @@ fn native_view_saves_before_actions_and_keeps_rejected_edits(cx: &mut gpui::Test
         let view = wb.ozma.as_mut().unwrap();
         let model = view.model.as_mut().unwrap();
         model.edit(0, 0, Some("12")).unwrap();
-        let action = model.actions[0].clone();
+        let action = model.first_action();
         view.submit(Some(action));
     };
     wb.update(cx, submit);

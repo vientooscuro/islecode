@@ -63,14 +63,6 @@ pub(super) fn enabled_link(link: &Value) -> bool {
         && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"))
 }
 
-// Buttons in a table are field data. The panel and fitted width use the same displayed items.
-pub(super) fn table_buttons(value: &Value) -> impl Iterator<Item = (usize, &Value)> {
-    let buttons = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
-    buttons.iter().enumerate().filter(|(_, button)| {
-        button.is_object() && button["visible"] != false && !matches!(button["display"].as_str(), Some("selection_panel" | "selectionPanel" | "mobile"))
-    })
-}
-
 pub(super) fn button_icon(button: &Value) -> Option<&str> {
     let name = button["icon"].as_str().filter(|name| !name.is_empty())?;
     Some(match name {
@@ -81,7 +73,12 @@ pub(super) fn button_icon(button: &Value) -> Option<&str> {
         "done" | "check_circle" => "check",
         "visibility" => "eye",
         "add_circle" => "add",
-        _ if name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') => name,
+        "edit" | "create" => "edit",
+        "more_vert" | "more_horiz" => "ellipsis",
+        "description" | "receipt" => "file",
+        "calendar_today" | "event" => "calendar",
+        "download" | "file_download" => "cloud-download",
+        _ if crate::codicons::is_registered(name) => name,
         _ => "circle-outline",
     })
 }
@@ -97,75 +94,6 @@ impl Model {
 }
 
 impl Workbench {
-    fn ozma_table_buttons(&self, model: &Model, row: usize, col: usize, value: &Value, id: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = self.ozma_palette();
-        let scope = model.scope;
-        let mut bar = div().flex().min_w_0().flex_wrap().items_center().gap(px(8.));
-        for (index, button) in table_buttons(value) {
-            let key = format!("{id}-{index}");
-            let caption = model.button_caption(button);
-            let icon = button_icon(button);
-            if !enabled || !enabled_link(button) {
-                bar = bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .max_w_full()
-                        .truncate()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(4.))
-                        .text_color(p.muted)
-                        .when_some(icon, |d, i| d.child(self.icon(i, 16., 14., p.muted)))
-                        .child(caption.to_owned()),
-                );
-                continue;
-            }
-            if button["buttons"].is_array() {
-                bar = bar.child(self.ozma_table_buttons(model, row, col, &button["buttons"], &key, enabled, cx));
-                continue;
-            }
-            let primary = button["variant"] == "primary";
-            let link = button.clone();
-            let face = self.ozma_button_face(key, caption.to_owned(), primary)
-                .max_w_full()
-                .truncate()
-                .when(caption.is_empty(), |d| d.aria_label(model.user_label(&button["tooltip"]).unwrap_or("Open").to_owned()))
-                .when_some(icon, |d, i| d.flex().flex_row_reverse().items_center().gap(px(6.)).child(self.icon(i, 16., 14., if primary { p.on_accent } else { p.link })));
-            bar = bar.child(self.ozma_link_control(face, scope, Some((row, col)), move |_| Some(link.clone()), cx));
-        }
-        bar.into_any_element()
-    }
-
-    pub(super) fn ozma_links(&self, scope: usize, value: &Value, field: Option<(usize, usize)>, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = div().flex().flex_wrap().items_center().gap(px(5.));
-        let links = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
-        for (i, link) in links.iter().enumerate() {
-            if !link.is_object() || link["visible"] == false || matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel")) {
-                continue;
-            }
-            let key = format!("{id}-{i}");
-            if link["buttons"].is_array() {
-                bar = bar.child(self.ozma_links(scope, &link["buttons"], field, &key, cx));
-                continue;
-            }
-            let caption = label(&link["caption"])
-                .or_else(|| label(&link["name"]))
-                .or_else(|| label(&link["action"]["name"]))
-                .or_else(|| label(&link["ref"]["name"]))
-                .unwrap_or("Open")
-                .to_owned();
-            let button = link.clone();
-            if link["disabled"] == true || link["soft_disabled"] == true {
-                bar = bar.child(div().text_color(self.color("descriptionForeground")).child(caption));
-            } else {
-                let face = self.ozma_button_face(key, caption, link["variant"] == "primary");
-                bar = bar.child(self.ozma_link_control(face, scope, field, move |_| Some(button.clone()), cx));
-            }
-        }
-        bar.into_any_element()
-    }
-
     pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let widget = self.ozma_value(view, model, row, col, form, disabled, window, cx);
         if disabled {
@@ -203,8 +131,8 @@ impl Workbench {
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
-        if !form && !model.deleted(row) && control == "buttons" {
-            return self.ozma_table_buttons(model, row, col, value, &id, enabled, cx);
+        if !model.deleted(row) && control == "buttons" {
+            return self.ozma_cell_buttons(model, row, col, &id, enabled, cx);
         }
         // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
         // editing, filtering and form details, even for very long code or JSON fields.
@@ -237,13 +165,6 @@ impl Workbench {
             .items_center();
         if model.deleted(row) {
             return content.line_through().child(div().truncate().child(display.into_owned())).into_any_element();
-        }
-        if control == "buttons" {
-            return if enabled {
-                self.ozma_links(scope, value, Some((row, col)), &id, cx)
-            } else {
-                content.into_any_element()
-            };
         }
         if control == "user_view" {
             return self.ozma_nested(view, model, row, col, form, disabled, window, cx);

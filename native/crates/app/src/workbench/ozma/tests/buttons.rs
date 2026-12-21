@@ -1,0 +1,321 @@
+//! UserViewCommon.vue::attrButtons, BaseUserView.ts::creationButtons and buttons.ts.
+use super::*;
+use crate::menus::MenuAction;
+
+#[gpui::test]
+fn legacy_panel_keeps_submenus_and_discards_missing_names_and_stale_clicks(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["buttons"] = json!([{"display":"desktop","caption":"Wrong","ref":{"name":"wrong"}}]);
+    page["result"]["attributes"]["panel_buttons"] = json!([{"name":"Status","actions":[
+        {"name":null,"ref":{"name":"unnamed"}}, {"name":"Hidden","visible":false,"ref":{"name":"hidden"}},
+        {"name":"Set","actions":[{"name":"Archive","ref":{"name":"archive"},"args":{"mode":"old"}}]},
+        {"name":"Locked","disabled":true,"actions":[{"name":"Delete","action":{"schema":"crm","name":"delete"}}]}
+    ]}]);
+    let mut request = open(&wb, cx, page);
+    for stale in [true, false] {
+        click(cx, "ozma-panel-0");
+        wb.update(cx, |wb, _| {
+            let items = &wb.context_menu.as_ref().expect("expected a dropdown").levels[0].actions;
+            assert!(matches!(&items[..], [MenuAction::Submenu { title, .. }, MenuAction::Command { enabled:false, .. }] if title == "Set"));
+            if stale {
+                wb.ozma.as_mut().unwrap().revision += 1;
+            }
+        });
+        cx.simulate_keystrokes("down right enter");
+        cx.run_until_parked();
+        if stale {
+            assert!(request.try_recv().unwrap().is_none());
+        }
+    }
+    assert_eq!(sent(&mut request)["target"], json!({"schema":"crm","name":"archive","args":{"mode":"old"}}));
+}
+
+#[gpui::test]
+fn overflow_respects_empty_legacy_panels_and_opens_links_in_tabs(cx: &mut gpui::TestAppContext) {
+    for legacy in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Parent", Value::Null);
+        let attrs = &mut page["result"]["attributes"];
+        attrs["buttons"] = json!([{"caption":"History","ref":{"name":"history"}}]);
+        if legacy {
+            attrs["panel_buttons"] = json!([]);
+            attrs["extra_actions"] = json!([{"name":"More","ref":{"name":"extra"}}]);
+        }
+        let mut pending = open(&wb, cx, page);
+        assert!(cx.debug_bounds("ozma-panel-0").is_none());
+        click(cx, "ozma-actions");
+        let origin = wb.read_with(cx, |wb, _| {
+            let menu = &wb.context_menu.as_ref().unwrap().levels[0];
+            assert_eq!(menu.actions.len(), 1);
+            menu.origin
+        });
+        cx.executor().advance_clock(std::time::Duration::from_millis(101));
+        cx.run_until_parked();
+        let modifier = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+        cx.simulate_click(origin + gpui::point(gpui::px(30.), gpui::px(17.)), modifier);
+        cx.run_until_parked();
+        let op = sent(&mut pending);
+        assert_eq!(op["type"], "openTab");
+        assert_eq!(op["target"]["name"], if legacy { "extra" } else { "history" });
+    }
+}
+
+#[gpui::test]
+fn create_menu_uses_the_chosen_defaults_and_the_source_schema(cx: &mut gpui::TestAppContext) {
+    for nested in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(11, "Task", Value::Null);
+        let attrs = &mut page["result"]["attributes"];
+        attrs["type"] = "table".into();
+        attrs["create_link"] = json!({"name":"fallback"});
+        attrs["create_buttons"] = json!([{"caption":"Task","ref":{"name":"task"},"default_values":{"title":"New"}}]);
+        if !nested {
+            attrs["create_buttons"].as_array_mut().unwrap().extend([
+                json!({"caption":"Note","ref":{"name":"note"},"default_values":{"title":"Note"}}),
+                json!({"caption":"Event","ref":{"name":"event"},"new":false}),
+            ]);
+        }
+        let mut pending = if nested {
+            let mut first = open(&wb, cx, project(7, "Parent", json!({"ref":{"schema":"other","name":"tasks"}})));
+            assert_eq!(sent(&mut first)["target"]["schema"], "other");
+            load(&wb, cx, page)
+        } else {
+            open(&wb, cx, page)
+        };
+        click(cx, if nested { "ozma-child-1-create-link" } else { "ozma-create-link" });
+        wb.read_with(cx, |wb, _| assert_eq!(wb.context_menu.as_ref().unwrap().levels[0].actions.len(), if nested { 1 } else { 3 }));
+        cx.simulate_keystrokes(if nested { "down enter" } else { "down down enter" });
+        cx.run_until_parked();
+        let (schema, name, title) = if nested { ("other", "task", "New") } else { ("crm", "note", "Note") };
+        assert_eq!(sent(&mut pending)["target"], json!({"schema":schema,"name":name,"args":{},"new":true}));
+        let _save = load(&wb, cx, model::records::tests::writable());
+        wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), title));
+    }
+}
+
+#[gpui::test]
+fn selected_actions_use_entry_values_and_preserve_explicit_ids(cx: &mut gpui::TestAppContext) {
+    for explicit in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "First", Value::Null);
+        let attrs = &mut page["result"]["attributes"];
+        attrs["type"] = "table".into();
+        attrs["buttons"] = json!([]);
+        attrs["panel_buttons"] = json!([{
+            "name":"Submit","action":{"schema":"crm","name":"submit"},"display":if explicit { "selectionPanel" } else { "selection_panel" },
+            "args":{"stage":"ready"},"confirm":{"message":"Submit entries?"}
+        }]);
+        if explicit {
+            attrs["panel_buttons"][0]["args"]["ids"] = json!([99]);
+        }
+        page["result"]["columnAttributes"][0] = json!({"entry_id":true});
+        let mut pending = open(&wb, cx, page);
+        assert!(cx.debug_bounds("ozma-action-None-0").is_none());
+        click(cx, "ozma-check-all");
+        click(cx, "ozma-action-None-0");
+        wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().1.contains("Submit entries?")));
+        assert!(pending.try_recv().unwrap().is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let ids = if explicit { json!([99]) } else { json!(["First"]) };
+        assert_eq!(sent(&mut pending)["args"], json!({"stage":"ready","ids":ids}));
+    }
+}
+
+#[gpui::test]
+fn form_buttons_survive_a_fieldless_block_and_cells_keep_original_arguments(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["block_sizes"] = json!([6,6]);
+    page["result"]["attributes"]["form_buttons"] = json!([{"form_block":1,"actions":[
+        {"name":"Print","variant":"primary","ref":{"name":"report"},"args":{"format":"full"}}
+    ]}]);
+    page["userStrings"] = json!({"crm":{"Open":"Abrir","Ready":"Pronto?"}});
+    page["result"]["columnAttributes"][2] = json!({"control":"buttons"});
+    page["result"]["rows"][0]["values"][2]["value"] = json!([{
+        "caption":{"schema":"crm","message":"Open"},"action":{"schema":"crm","name":"show"},"confirm":{"message":{"schema":"crm","message":"Ready"}}
+    }]);
+    let mut request = open(&wb, cx, page);
+    assert!(cx.update(|window, _| window.debug_a11y_tree_json()).unwrap().contains("Abrir"));
+    click(cx, "ozma-value-0-2-0");
+    wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().1.contains("Pronto?")));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-form-buttons-0-0-0");
+    assert_eq!(sent(&mut request)["target"], json!({"schema":"crm","name":"report","args":{"format":"full"}}));
+}
+
+// links.ts::attrToLink selects exactly one destination. Dispatch must not
+// reconsider the other destinations or remove identically named arguments.
+#[test]
+fn button_links_keep_only_the_selected_destination() {
+    use crate::workbench::ozma::buttons::Kind;
+
+    let mut page = project(7, "Parent", Value::Null);
+    let action = json!({"schema":"crm","name":"archive"});
+    let args = json!({"action":"preview","href":"label"});
+    page["result"]["attributes"]["buttons"] = json!([
+        {"caption":"Open","href":"https://example.org","action":action},
+        {"caption":"History","ref":{"name":"history"},"args":args,"href":"https://example.org","action":action},
+        {"caption":"Archive","action":action,"args":args}
+    ]);
+    let model = Model::parse(&page).unwrap();
+    let mut buttons = model.attr_buttons();
+    let mut next = |kind| {
+        let button = buttons.next().unwrap();
+        assert_eq!(button.kind, kind);
+        model.button_link(button, &Default::default()).unwrap()
+    };
+    let href = next(Kind::Href);
+    assert_eq!(href["href"], "https://example.org");
+    assert!(href.get("action").is_none());
+    let query = next(Kind::Query);
+    assert_eq!(query["ref"]["name"], "history");
+    assert_eq!(query["args"], args);
+    assert!(query.get("action").is_none() && query.get("href").is_none());
+    let command = next(Kind::Action);
+    assert_eq!(command["action"], action);
+    assert_eq!(command["args"], args);
+}
+
+#[gpui::test]
+fn read_only_nested_cell_query_cannot_become_a_server_action(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = project(7, "Parent", json!({"ref":{"schema":"other","name":"tasks"}}));
+    parent["result"]["columnAttributes"][2] = json!({"control":"user_view","read_only":true});
+    let mut first = open(&wb, cx, parent);
+    assert_eq!(sent(&mut first)["target"]["name"], "tasks");
+    let mut child = project(11, "Task", Value::Null);
+    child["result"]["columnAttributes"][2] = json!({"control":"buttons"});
+    child["result"]["rows"][0]["values"][2]["value"] = json!([
+        {"caption":"History","ref":{"name":"history"},"args":{"mode":"summary"},"action":{"schema":"crm","name":"archive"}},
+        {"caption":"Archive","action":{"schema":"crm","name":"archive"}}
+    ]);
+    let mut pending = load(&wb, cx, child);
+    wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().can_edit_at(1)));
+    assert!(cx.debug_bounds("ozma-child-1-value-0-2-1").is_none());
+    click(cx, "ozma-child-1-value-0-2-0");
+    wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().is_none()));
+    assert_eq!(sent(&mut pending)["target"], json!({"schema":"other","name":"history","args":{"mode":"summary"}}));
+}
+
+#[gpui::test]
+fn selection_keeps_desktop_groups_in_more_and_uses_ids_from_their_table(cx: &mut gpui::TestAppContext) {
+    for nested in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        page["result"]["attributes"] = json!({"type":"table","buttons":[
+            {"caption":"Batch","display":"desktop","buttons":[
+                {"caption":"Send","display":"selection_panel","action":{"schema":"crm","name":"send"}}
+            ]}
+        ]});
+        let mut pending = if nested {
+            let mut first = open(&wb, cx, project(19, "Parent", json!({"ref":{"name":"tasks"}})));
+            assert_eq!(sent(&mut first)["target"]["name"], "tasks");
+            load(&wb, cx, page)
+        } else {
+            open(&wb, cx, page)
+        };
+        click(cx, if nested { "ozma-child-1-check-0" } else { "ozma-check-0" });
+        click(cx, if nested { "ozma-child-1-actions" } else { "ozma-actions" });
+        wb.read_with(cx, |wb, _| {
+            let items = &wb.context_menu.as_ref().unwrap().levels[0].actions;
+            assert!(matches!(&items[0], MenuAction::Submenu { title, .. } if title == "Batch"));
+        });
+        cx.simulate_keystrokes("down right enter");
+        cx.run_until_parked();
+        assert!(pending.try_recv().unwrap().is_none());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let action = sent(&mut pending);
+        assert_eq!(action["name"], "send");
+        assert_eq!(action["args"], json!({"ids":[7]}));
+    }
+}
+
+#[gpui::test]
+fn single_cell_button_and_named_panel_link_keep_their_own_arguments(cx: &mut gpui::TestAppContext) {
+    for cell in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        page["result"]["attributes"] = json!({"type":"table","buttons":[
+            {"display":"desktop","caption":"Card","name":"card","args":{"id":7}},
+            {"display":"desktop","caption":false,"name":"internal_label"}
+        ]});
+        page["result"]["columnAttributes"][2] = json!({"control":"buttons"});
+        page["result"]["rows"][0]["values"][2]["value"] = json!({"caption":"Open","ref":{"schema":"crm","name":"card"}});
+        let mut pending = open(&wb, cx, page);
+        assert!(cx.debug_bounds("ozma-panel-1").is_none());
+        click(cx, if cell { "ozma-value-0-2-0" } else { "ozma-panel-0" });
+        let args = if cell { json!({}) } else { json!({"id":7}) };
+        assert_eq!(sent(&mut pending)["target"], json!({"schema":"crm","name":"card","args":args}));
+    }
+}
+
+#[gpui::test]
+fn invalidation_cancels_an_open_menu_and_pending_button_confirmations(cx: &mut gpui::TestAppContext) {
+    for reason in ["schema", "auth", "write"] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        page["result"]["attributes"]["buttons"] = json!([{
+            "caption":"Send","action":{"schema":"crm","name":"send"},"args":{"id":7}
+        }]);
+        page["result"]["columnAttributes"][0]["save_confirm"] = json!({"message":"Save title?"});
+        let mut pending = open(&wb, cx, page);
+        if reason == "write" {
+            type_in(cx, "ozma-value-0-0", "New title");
+        }
+        click(cx, "ozma-actions");
+        if reason != "schema" {
+            cx.simulate_keystrokes("down enter");
+            cx.run_until_parked();
+            wb.read_with(cx, |wb, _| assert_eq!(wb.dialog_texts().unwrap().0, "crm.send"));
+        }
+        if reason == "write" {
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            wb.read_with(cx, |wb, _| assert!(wb.dialog_texts().unwrap().1.contains("Save title?")));
+        }
+        reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":2}}));
+        cx.simulate_keystrokes(if reason == "schema" { "down enter" } else { "enter" });
+        cx.run_until_parked();
+        wb.read_with(cx, |wb, _| {
+            assert!(wb.dialog_texts().is_none(), "stale dialog after {reason}");
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(view.idle(), "stale request after {reason}");
+            if reason == "write" {
+                assert!(view.dirty());
+            }
+        });
+        assert!(pending.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn more_offers_creation_while_rows_are_selected_in_parent_and_child_tables(cx: &mut gpui::TestAppContext) {
+    for nested in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Task", Value::Null);
+        page["result"]["attributes"] = json!({"type":"table"});
+        let link = json!({"ref":{"name":"task_form"},"default_values":{"priority":3}});
+        if nested {
+            page["result"]["attributes"]["create_buttons"] = json!([link]);
+        } else {
+            page["result"]["attributes"]["create_link"] = link;
+        }
+        let mut pending = if nested {
+            let mut first = open(&wb, cx, project(19, "Parent", json!({"ref":{"name":"tasks"}})));
+            assert_eq!(sent(&mut first)["target"]["name"], "tasks");
+            load(&wb, cx, page)
+        } else {
+            open(&wb, cx, page)
+        };
+        click(cx, if nested { "ozma-child-1-check-0" } else { "ozma-check-0" });
+        click(cx, if nested { "ozma-child-1-actions" } else { "ozma-actions" });
+        cx.simulate_keystrokes(if nested { "down right enter" } else { "down enter" });
+        cx.run_until_parked();
+        let op = sent(&mut pending);
+        assert_eq!(op["target"], json!({"schema":"crm","name":"task_form","args":{},"new":true}));
+    }
+}

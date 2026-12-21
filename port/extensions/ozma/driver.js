@@ -184,18 +184,19 @@ async function localizeView(view, locale = 'en', translations, args) {
 		const text = lookup(locale) ?? lookup(language) ?? value.default ?? variants.en ?? variants[keys[0]];
 		if (typeof text === 'string') container[destination] = text;
 	}
-	function confirm(value) {
+	function confirm(value, project = label) {
 		if (!object(value)) return;
 		for (const key of Object.keys(value)) {
-			if (/^(title|message|okTitle|cancelTitle)$/i.test(key)) label(value, key);
+			if (/^(title|message|okTitle|cancelTitle)$/i.test(key)) project(value, key);
 		}
 	}
 	function buttons(value) {
 		if (Array.isArray(value)) return value.forEach(buttons);
 		if (!object(value) || value.visible === false) return;
 		label(value, 'caption');
+		label(value, 'tooltip');
 		// navigation::target interprets a bare name as a UserView identifier.
-		if (object(value.ref) || object(value.action) || (!Object.hasOwn(value, 'schema') &&
+		if (object(value.ref) || object(value.action) || object(value.document_template) || (!Object.hasOwn(value, 'schema') &&
 			(Array.isArray(value.buttons) || Array.isArray(value.actions) || typeof value.href === 'string'))) {
 			label(value, 'name');
 		} else if (!Object.hasOwn(value, 'caption')) {
@@ -225,7 +226,9 @@ async function localizeView(view, locale = 'en', translations, args) {
 	function collectButtons(value) {
 		if (Array.isArray(value)) return value.forEach(collectButtons);
 		if (!object(value) || value.visible === false) return;
-		collect(value.caption ?? value.name);
+		collect(Object.hasOwn(value, 'caption') ? value.caption : value.name);
+		collect(value.tooltip);
+		confirm(value.confirm, (source, key) => collect(source[key]));
 		collectButtons(value.buttons);
 		collectButtons(value.actions);
 	}

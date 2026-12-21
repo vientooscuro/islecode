@@ -2,7 +2,6 @@
 //! the value. Page append and local filtering only compare cached widths, without shaping text.
 use super::{Grid, Model, View};
 use crate::contextkey::truthy;
-use serde_json::Value;
 
 const MAX_WIDTH: u16 = 4096;
 
@@ -44,7 +43,7 @@ impl Model {
             return 0;
         }
         if self.control(row, col) == "buttons" {
-            return self.button_width(self.value(row, col));
+            return self.button_width(row, col);
         }
         if text.is_empty() || !single_line(text) {
             return 0;
@@ -53,16 +52,17 @@ impl Model {
         (text_width(text) + 32 + if decorated { 24 } else { 0 }).min(MAX_WIDTH)
     }
 
-    fn button_width(&self, value: &Value) -> u16 {
+    fn button_width(&self, row: usize, col: usize) -> u16 {
         let mut width = 0;
-        for (_, button) in super::super::widgets::table_buttons(value) {
+        for item in self.cell_buttons(row, col).filter(|b| b.available()) {
+            let button = item.raw;
             let caption = self.button_caption(button);
             width += if width == 0 { 32 } else { 8 };
             width += 16 + text_width(caption);
             if super::super::widgets::button_icon(button).is_some() {
                 width += 24;
             }
-            if !caption.is_empty() && button["buttons"].is_array() {
+            if !caption.is_empty() && item.kind == super::super::buttons::Kind::Group {
                 width += 16;
             }
             if width >= MAX_WIDTH {

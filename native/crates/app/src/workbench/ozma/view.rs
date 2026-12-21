@@ -44,10 +44,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
         }
     }
     let first = confirms.first()?;
-    fn text<'a>(attr: &'a Value, key: &str) -> Option<&'a str> {
-        let (_, value) = attr.as_object()?.iter().find(|(name, _)| name.eq_ignore_ascii_case(key))?;
-        model::label(value).filter(|s| !s.is_empty())
-    }
+    use model::confirm_text as text;
     let messages = confirms.iter().filter_map(|c| text(c, "message").or_else(|| text(c, "title"))).collect::<Vec<_>>();
     let mut prompt = dialog(
         text(first, "title").unwrap_or("Confirm Changes").into(),
@@ -81,16 +78,18 @@ impl Workbench {
             return;
         };
         let ticket = view.ticket();
+        let button = action.as_ref().map(|_| view.button_ticket());
         view.phase = Phase::Confirming;
         let answer = self.show_custom_dialog(prompt, cx);
         cx.spawn(async move |wb, cx| {
             let approved = matches!(answer.await,Ok(r) if r.button==0);
             let _ = wb.update(cx, |wb, cx| {
+                let active = !wb.ozma.draining() && wb.ozma.selected(ticket.tab);
                 let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| v.ticket() == ticket && matches!(v.phase, Phase::Confirming)) else {
                     return;
                 };
                 view.phase = Phase::Idle;
-                if approved && wb.workspace_trust.is_trusted() {
+                if approved && wb.workspace_trust.is_trusted() && button.is_none_or(|b| active && view.button_ticket() == b) {
                     view.submit(action);
                 } else if let Some(reply) = view.save_result.take() {
                     let _ = reply.send(false);
@@ -101,7 +100,7 @@ impl Workbench {
         .detach();
     }
 
-    fn ozma_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.idle()) else { return };
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select an Ozma action".into());
@@ -141,6 +140,7 @@ impl Workbench {
                             args: serde_json::json!({}),
                             confirm: None,
                         },
+                        &Value::Null,
                         window,
                         cx,
                     );
@@ -151,19 +151,34 @@ impl Workbench {
         }
     }
 
-    pub(super) fn ozma_action_dialog(&mut self, mut action: Action, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_action_dialog(&mut self, mut action: Action, confirm: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.parent.is_none() && v.idle()) else {
             return;
         };
-        let session = view.session.clone();
-        let revision = view.revision;
-        let detail = format!("{}\n{}\nArguments (JSON)", view.title, action.confirm.as_deref().unwrap_or("Run this server action?"));
-        let prompt = dialog(
-            format!("{}.{}", action.schema, action.name),
+        let ticket = view.button_ticket();
+        let target = format!("{}.{}", action.schema, action.name);
+        let title = model::confirm_text(confirm, "title").unwrap_or(&target);
+        let mut detail = view.title.clone();
+        if title != target {
+            detail.push_str(&format!("\n{target}"));
+        }
+        if let Some(message) = action.confirm.as_deref() {
+            if message != title {
+                detail.push_str(&format!("\n{message}"));
+            }
+        } else {
+            detail.push_str(&format!("\nRun {}?", action.caption));
+        }
+        detail.push_str("\nArguments (JSON)");
+        let mut prompt = dialog(
+            title.into(),
             detail,
             Some(action.args.to_string()),
-            if view.dirty() { "Save and Run" } else { "Run" },
+            model::confirm_text(confirm, "okTitle").unwrap_or(if view.dirty() { "Save and Run" } else { "Run" }),
         );
+        if let Some(label) = model::confirm_text(confirm, "cancelTitle") {
+            prompt.buttons[1].label = label.into();
+        }
         let answer = self.show_input_dialog(prompt, window, cx);
         cx.spawn(async move |wb, cx| {
             let Ok(result) = answer.await else { return };
@@ -171,10 +186,10 @@ impl Workbench {
                 return;
             }
             let _ = wb.update(cx, |wb, cx| {
-                if !wb.workspace_trust.is_trusted() {
+                if wb.ozma_button_view(ticket).is_none() {
                     return;
                 }
-                let Some(view) = wb.ozma.as_mut().filter(|v| v.session == session && v.revision == revision && v.idle()) else {
+                let Some(view) = wb.ozma.as_mut() else {
                     return;
                 };
                 match result.values.first().and_then(|s| serde_json::from_str::<Value>(s).ok()).filter(Value::is_object) {
@@ -214,11 +229,14 @@ impl Workbench {
     }
 
     pub(super) fn ozma_button_face(&self, id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<Div> {
-        let p = self.ozma_palette();
         let label = label.into();
-        let id = id.into();
+        self.ozma_button_box(id.into(), label.clone(), primary).child(label)
+    }
+
+    pub(super) fn ozma_button_box(&self, id: SharedString, label: SharedString, primary: bool) -> gpui::Stateful<Div> {
+        let p = self.ozma_palette();
         let selector = id.clone();
-        let add = matches!(id.as_ref(), "ozma-new" | "ozma-create-link" | "ozma-add-bottom");
+        let add = matches!(id.as_ref(), "ozma-new" | "ozma-add-bottom") || id.ends_with("-create-link");
         let native = self.ozma.as_ref().is_some_and(|v| v.design.native());
         let secondary = add || id.as_ref() == "ozma-columns";
         let primary = primary && !secondary;
@@ -226,7 +244,7 @@ impl Workbench {
             .id(id)
             .debug_selector(move || selector.to_string())
             .role(Role::Button)
-            .aria_label(label.clone())
+            .aria_label(label)
             .tab_index(0)
             .flex_none()
             .whitespace_nowrap()
@@ -247,39 +265,12 @@ impl Workbench {
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
-            .child(label)
-    }
-
-    pub(super) fn ozma_actions(&self, row: Option<usize>, actions: &[Action], cx: &mut Context<Self>) -> Div {
-        let mut bar = div().flex().flex_none().items_center().gap(px(4.));
-        for (i, action) in actions.iter().enumerate() {
-            let action = action.clone();
-            bar = bar.child(
-                self.ozma_button(format!("ozma-action-{row:?}-{i}"), action.caption.clone(), false, cx, move |wb, window, cx| {
-                    wb.ozma_action_dialog(action.clone(), window, cx)
-                }),
-            );
-        }
-        bar
     }
 
     pub(super) fn ozma_selected_actions(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
         let scope = model.scope;
         let grid = view.grid_at(scope);
-        let mut bar = div().flex().flex_none().items_center().gap(px(4.));
-        for (index, caption) in grid.selection_captions.iter().enumerate() {
-            let ticket = view.ticket();
-            bar = bar.child(self.ozma_button(model.ui_id(format!("ozma-action-None-{index}")), caption.clone(), false, cx, move |wb, window, cx| {
-                if let Some(view) = wb.ozma.as_ref().filter(|v| v.matches(&ticket))
-                    && let Some(model) = view.model_at(scope)
-                {
-                    let rows = view.grid_at(scope).selected.iter().copied().collect::<Vec<_>>();
-                    if let Some(action) = model.selection(&rows).into_iter().nth(index) {
-                        wb.ozma_action_dialog(action, window, cx);
-                    }
-                }
-            }));
-        }
+        let mut bar = self.ozma_panel_buttons(view, model, true, cx);
         if grid.can_delete_selected {
             let (id, label) = if scope == 0 { ("ozma-remove-selected", "Delete Selected…") } else { ("ozma-delete-selected", "Delete Selected") };
             let ticket = view.ticket();
@@ -361,7 +352,7 @@ impl Workbench {
         let mut bar = if table_row {
             div().flex().items_center().gap(px(2.))
         } else {
-            self.ozma_actions(Some(row), &model.row_actions[row], cx)
+            self.ozma_row_actions(view, model, row, cx)
         };
         if table_row && model.attrs["soft_disabled"] != true && model.row_attrs[row]["soft_disabled"] != true {
             bar = bar.child(contextual(self.ozma_icon_button(
@@ -402,7 +393,8 @@ impl Workbench {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .overflow_x_scroll()
+            .min_w_0()
+            .flex_wrap()
             .py(px(5.))
             .when(view.design.cards() && view.layout == Layout::Table && view.detail.is_none(), |d| {
                 d.px(px(12.)).min_h(px(if view.design.native() { 44. } else { 56. }))
@@ -446,6 +438,9 @@ impl Workbench {
             return toolbar.into_any_element();
         }
         if view.detail.is_some() {
+            if !view.catalog.is_empty() {
+                toolbar = toolbar.child(self.ozma_button("ozma-run", "Run Action…", false, cx, |wb, w, cx| wb.ozma_picker(w, cx)));
+            }
             toolbar = toolbar.child(self.ozma_button("ozma-done", "Back to View", false, cx, |wb, _, cx| {
                 if let Some(view) = wb.ozma.as_mut() {
                     view.detail = None;
@@ -466,22 +461,10 @@ impl Workbench {
                 }));
             } else {
                 let local_creation = view.route.metadata_only() && model.can_insert();
-                if model.attrs["create_link"].is_object() {
-                    let mut link = model.attrs["create_link"].clone();
-                    if link.get("new").is_none() {
-                        link["new"] = Value::Bool(true);
-                    }
-                    if !view.dirty() && !local_creation {
-                        let button = self.ozma_button_face("ozma-create-link", "New Record", true);
-                        toolbar = toolbar.child(self.ozma_link_control(button, 0, None, move |_| Some(link.clone()), cx));
-                    } else if view.link_route(0, &link, None).is_some() {
-                        let ticket = view.ticket();
-                        toolbar = toolbar.child(self.ozma_button("ozma-create-link", "New Record in New Tab", false, cx, move |wb, _, cx| {
-                            wb.ozma_link_in_tab(ticket, 0, &link, None, cx);
-                        }));
-                    }
+                if model.has_creation() {
+                    toolbar = toolbar.child(self.ozma_creation_button(view, model, cx));
                 }
-                if (local_creation || !model.attrs["create_link"].is_object() || view.dirty()) && model.can_insert() && !matches!(view.layout, Layout::MultiSelect | Layout::Timeline | Layout::Board) {
+                if (local_creation || !model.has_creation() || view.dirty()) && model.can_insert() && !matches!(view.layout, Layout::MultiSelect | Layout::Timeline | Layout::Board) {
                     toolbar = toolbar.child(self.ozma_button(
                         "ozma-new",
                         if view.layout == Layout::Table { "Add Entry" } else { "New Record" },
@@ -490,17 +473,13 @@ impl Workbench {
                         |wb, w, cx| wb.ozma_insert(Vec::new(), w, cx),
                     ));
                 }
-                let panel = model.attrs.get("buttons").unwrap_or(&model.attrs["panel_buttons"]);
-                if !panel.is_null() {
-                    toolbar = toolbar.child(self.ozma_links(0, panel, None, "ozma-panel", cx));
+                if model.has_panel() || !view.catalog.is_empty() {
+                    toolbar = toolbar.child(self.ozma_panel_buttons(view, model, false, cx));
                 }
             }
         }
         if view.layout == Layout::Form && view.detail.is_none() && model.rows.len() == 1 && !model.is_new(0) && !model.deleted(0) && view.design.cards() {
             toolbar = toolbar.child(self.ozma_row_tools(0, cx));
-        }
-        if !view.catalog.is_empty() {
-            toolbar = toolbar.child(self.ozma_button("ozma-run", "Run Action…", false, cx, |wb, w, cx| wb.ozma_picker(w, cx)));
         }
         toolbar.into_any_element()
     }
@@ -888,9 +867,8 @@ impl Workbench {
                     || view.uncertain
                     || view.detail.is_some()
                     || !view.catalog.is_empty()
-                    || !model.attrs["buttons"].is_null()
-                    || !model.attrs["panel_buttons"].is_null()
-                    || model.attrs["create_link"].is_object()
+                    || model.has_panel()
+                    || model.has_creation()
                     || layout == Layout::Table && (model.can_insert() || !view.grid.selected.is_empty())
                     || layout == Layout::Form && (model.can_insert() || model.rows.len() == 1))
             {
@@ -929,7 +907,7 @@ impl Workbench {
                 .text_color(p.muted)
                 .text_size(px(12.))
                 .when(
-                    layout == Layout::Table && view.show_controls() && model.can_insert() && view.grid.selected.is_empty() && !model.attrs["create_link"].is_object(),
+                    layout == Layout::Table && view.show_controls() && model.can_insert() && view.grid.selected.is_empty() && !model.has_creation(),
                     |d| d.child(self.ozma_button("ozma-add-bottom", "Add Entry", false, cx, |wb, w, cx| wb.ozma_insert(Vec::new(), w, cx))),
                 )
                 .child(div().flex_1().truncate().text_right().child(if count == 0 {

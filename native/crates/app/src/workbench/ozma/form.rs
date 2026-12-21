@@ -220,6 +220,11 @@ impl Workbench {
                         .child(section_view),
                 );
             }
+            if !model.deleted(row) && view.allows_actions_at(scope) {
+                for &index in &block.button_groups {
+                    container = container.child(self.ozma_form_buttons(view, model, row, index, cx));
+                }
+            }
             layout = layout.child(container);
         }
         card = card.child(layout);

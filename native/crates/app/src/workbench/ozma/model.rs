@@ -106,8 +106,8 @@ pub struct Model {
     labels: BTreeMap<Field, String>,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
-    pub actions: Vec<Action>,
-    pub row_actions: Vec<Vec<Action>>,
+    pub(super) panel: super::buttons::Panel,
+    pub(super) row_actions: Vec<Vec<super::buttons::RowButton>>,
     pub(super) has_row_links: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
@@ -153,52 +153,34 @@ pub(super) fn display(value: &Value) -> String {
     }
 }
 
-// Match links.ts attrToActionLink. Only selection buttons implicitly receive row IDs.
-pub(super) fn buttons(value: &Value, selection: Option<&[Value]>, actions: &mut Vec<Action>) {
-    if let Some(buttons_list) = value.as_array() {
-        for button in buttons_list {
-            buttons(button, selection, actions);
-        }
-        return;
+pub(super) fn confirm_text<'a>(attr: &'a Value, key: &str) -> Option<&'a str> {
+    let (_, value) = attr.as_object()?.iter().find(|(name, _)| name.eq_ignore_ascii_case(key))?;
+    label(value).filter(|s| !s.is_empty())
+}
+
+pub(super) fn action(value: &Value) -> Option<Action> {
+    if value["visible"] == false || value["disabled"] == true || value["soft_disabled"] == true {
+        return None;
     }
-    if !value.is_object() || value["visible"] == false || value["disabled"] == true || value["soft_disabled"] == true {
-        return;
-    }
-    if !value["action"].is_object() {
-        if value["buttons"].is_array() {
-            buttons(&value["buttons"], selection, actions);
-        }
-        return;
-    }
-    let selected = matches!(value["display"].as_str(), Some("selection_panel" | "selectionPanel"));
-    if selected != selection.is_some() {
-        return;
-    }
-    let (Some(schema), Some(name)) = (value["action"]["schema"].as_str(), value["action"]["name"].as_str()) else {
-        return;
-    };
-    let mut args = match value.get("args") {
+    let schema = value["action"]["schema"].as_str()?;
+    let name = value["action"]["name"].as_str()?;
+    let args = match value.get("args") {
         None => json!({}),
         Some(args) if args.is_object() => args.clone(),
-        _ => return,
+        _ => return None,
     };
-    if let Some(ids) = selection
-        && args.get("ids").is_none()
-    {
-        args["ids"] = json!(ids);
-    }
     let confirm = &value["confirm"];
-    actions.push(Action {
+    Some(Action {
         caption: label(&value["caption"]).or_else(|| label(&value["name"])).unwrap_or(name).into(),
         schema: schema.into(),
         name: name.into(),
         args,
-        confirm: label(&confirm["message"])
-            .or_else(|| label(&confirm["title"]))
+        confirm: confirm_text(confirm, "message")
+            .or_else(|| confirm_text(confirm, "title"))
             .or_else(|| confirm.as_str())
             .or_else(|| (confirm == true || confirm.is_object()).then_some("Run this action?"))
             .map(str::to_owned),
-    });
+    })
 }
 
 // Keep the two name components distinct, including identifiers containing dots or percent signs.
@@ -392,18 +374,17 @@ impl Model {
                 .collect(),
             column_attrs,
             rows: Vec::with_capacity(rows.len()),
-            actions: Vec::new(),
+            panel: Default::default(),
             row_actions: Vec::with_capacity(rows.len()),
             has_row_links: false,
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
+        model.panel = super::buttons::Panel::project(&model);
         let attrs = &model.attrs;
-        let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         let form = attrs["type"] == "form";
         let board = attrs["type"] == "board";
         let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
-        buttons(panel, None, &mut model.actions);
 
         let restrictions = select_restrictions(&payload["permissions"]);
         model.prepare_records(payload, restrictions);
@@ -417,7 +398,7 @@ impl Model {
             let row_attrs = &row["attributes"];
             let disabled = table && (model.attrs["soft_disabled"] == true || row_attrs["soft_disabled"] == true);
             if !disabled && (!board || !model.board_row_disabled(row_index)) {
-                buttons(&row_attrs["buttons"], None, &mut actions);
+                super::buttons::append_row_buttons(&mut actions, None, &row_attrs["buttons"]);
             }
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));
             let mut cells = Vec::with_capacity(columns.len());
@@ -431,7 +412,7 @@ impl Model {
                 let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
                 let is_buttons = control == "buttons";
                 if !disabled && cell_attrs.get("buttons").is_some() && (!table || model.column_visible(i)) {
-                    buttons(&cell_attrs["buttons"], None, &mut actions);
+                    super::buttons::append_row_buttons(&mut actions, Some(i), &cell_attrs["buttons"]);
                 }
                 if !disabled && !model.has_row_links && inherited("row_link").is_some_and(super::table::row_link_enabled) {
                     model.has_row_links = true;
@@ -766,9 +747,10 @@ pub(in crate::workbench::ozma) mod tests {
         }]);
         let model = Model::parse(&data).unwrap();
         assert_eq!(model.columns, ["Rating", "Amount", "Other", "Computed"]);
-        assert_eq!(model.actions[0].caption, "Submit");
-        assert_eq!(model.actions[0].name, "submit");
-        assert_eq!(model.actions[0].args["caption"], message);
+        let action = model.first_action();
+        assert_eq!(action.caption, "Submit");
+        assert_eq!(action.name, "submit");
+        assert_eq!(action.args["caption"], message);
     }
 
     #[test]
@@ -835,14 +817,19 @@ pub(in crate::workbench::ozma) mod tests {
         data["result"]["rows"][0]["mainId"] = json!(42);
         data["info"]["mainEntity"] = json!({"entity":{"schema":"crm","name":"deals"}});
         let model = Model::parse(&data).unwrap();
-        assert_eq!(model.actions.len(), 1);
-        assert_eq!(model.actions[0].confirm.as_deref(), Some("Proceed?"));
-        assert_eq!(model.actions[0].args, json!({"mode":"all"}));
-        assert_eq!(model.selection(&[0])[0].args, json!({"ids":[42]}));
+        let buttons = model.attr_buttons().collect::<Vec<_>>();
+        assert_eq!(buttons.len(), 2);
+        let nested = buttons[0].children().next().unwrap();
+        let submit = super::action(&model.button_link(nested, &BTreeSet::new()).unwrap()).unwrap();
+        assert_eq!(submit.confirm.as_deref(), Some("Proceed?"));
+        assert_eq!(submit.args, json!({"mode":"all"}));
+        let checked = BTreeSet::from([0]);
+        assert_eq!(model.button_link(buttons[1], &checked).unwrap()["args"], json!({"ids":[42]}));
         data["result"]["columnAttributes"] = json!([{"entry_id":true}]);
         data["info"]["mainEntity"] = Value::Null;
         let mut model = Model::parse(&data).unwrap();
         model.edit(0, 0, Some("71")).unwrap();
-        assert_eq!(model.selection(&[0])[0].args, json!({"ids":[71]}));
+        let selected = model.attr_buttons().nth(1).unwrap();
+        assert_eq!(model.button_link(selected, &checked).unwrap()["args"], json!({"ids":[71]}));
     }
 }
