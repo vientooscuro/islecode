@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
+mod values;
+pub(super) use values::parse_value;
 pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
@@ -257,43 +259,6 @@ fn ungroup(input: &str) -> Option<String> {
         return None;
     }
     Some(raw.trim_end_matches('.').replace(spaces, ""))
-}
-
-pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
-    let value = input.trim();
-    match kind["type"].as_str() {
-        Some("string") => Ok(input.into()),
-        Some("enum") if kind["values"].as_array().is_some_and(|a| a.iter().any(|v| v == input)) => Ok(input.into()),
-        Some("enum") => Err(format!("Expected one of {}", kind["values"])),
-        Some("int" | "reference") => value.parse::<i32>().map(Value::from).map_err(|_| "Expected an integer or record ID.".into()),
-        Some("decimal") => value
-            .strip_prefix('+')
-            .unwrap_or(value)
-            .parse::<serde_json::Number>()
-            .map(Value::Number)
-            .map_err(|_| "Expected a decimal number.".into()),
-        Some("bool") => value.to_ascii_lowercase().parse::<bool>().map(Value::from).map_err(|_| "Expected true or false.".into()),
-        Some("json") => serde_json::from_str(input).map_err(|e| e.to_string()),
-        Some("array") => {
-            let values = serde_json::from_str::<Vec<Value>>(input).map_err(|_| "Expected a JSON array.")?;
-            let subtype = &kind["subtype"];
-            if subtype["type"] == "json" {
-                return Ok(Value::Array(values));
-            }
-            values.iter().map(|v| parse_value(subtype, &display(v))).collect::<Result<Vec<_>, _>>().map(Value::Array)
-        }
-        Some("date") => chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected YYYY-MM-DD.".into()),
-        Some("datetime") => chrono::DateTime::parse_from_rfc3339(value)
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected an ISO date and time with a time zone.".into()),
-        Some("localdatetime") => chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected a local date and time without a UTC offset.".into()),
-        Some("uuid" | "interval") => Ok(value.into()),
-        _ => Err("Unsupported field type.".into()),
-    }
 }
 
 // FormField.vue merges attributes. Table.vue::valueIsReadOnly tests every level.
@@ -800,6 +765,46 @@ pub(in crate::workbench::ozma) mod tests {
         model.discard();
         assert!(!model.dirty());
         assert_eq!(model.rows[1][0].display, "Nine");
+    }
+
+    #[test]
+    fn numeric_input_accepts_equivalent_ozma_spellings_without_rounding_a_value() {
+        let int = json!({"type":"int"});
+        let decimal = json!({"type":"decimal"});
+        for (input, expected) in [("9.0", 9), ("+08.", 8), ("23e0", 23), ("03100e-2", 31), ("-0", 0)] {
+            assert_eq!(parse_value(&int, input).unwrap(), expected, "{input}");
+        }
+        for input in ["+-3", "++1", "2e+-1", "1e999", "1e-500", "0.999999999999999999", "9007199254740993"] {
+            assert!(parse_value(&decimal, input).is_err(), "{input}");
+        }
+        assert_eq!(parse_value(&decimal, " +.125 ").unwrap(), json!(0.125));
+        assert_eq!(parse_value(&decimal, " -01.5e2 ").unwrap(), json!(-150));
+        assert!(parse_value(&int, "9.0000000000000001").is_err());
+        assert!(parse_value(&int, "2147483648").is_err());
+    }
+
+    #[test]
+    fn structured_input_preserves_strings_and_rejects_rounded_numbers_before_a_patch() {
+        let doc = json!({"type":"json"});
+        let array = json!({"type":"array","subtype":{"type":"decimal"}});
+        for (kind, input) in [(&doc, r#"{"ref":9007199254740993}"#), (&array, "[5,9.0000000000000001]")] {
+            assert!(parse_value(kind, input).is_err(), "{input}");
+        }
+        let valid = json!({"ref":"9007199254740993","weight":0.125,"active":false});
+        assert_eq!(parse_value(&doc, &valid.to_string()).unwrap(), valid);
+        assert_eq!(parse_value(&array, "[1,2.5]").unwrap(), json!([1,2.5]));
+    }
+
+    #[test]
+    fn structured_input_shares_the_duration_and_identifier_rules_used_on_import() {
+        let interval = json!({"type":"interval"});
+        let uuid = json!({"type":"uuid"});
+        assert_eq!(parse_value(&interval, "-1500").unwrap(), "-PT1.5S");
+        assert_eq!(parse_value(&interval, "P1Y2M1DT1H").unwrap(), "P1Y2M1DT1H");
+        assert!(parse_value(&interval, "PT").is_err());
+        assert!(parse_value(&uuid, "partial").is_err());
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(parse_value(&uuid, id).unwrap(), id);
     }
 
     #[test]

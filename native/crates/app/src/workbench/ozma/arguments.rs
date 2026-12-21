@@ -9,32 +9,6 @@ use gpui::{Context, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
-// values.ts::serializeValue uses moment.duration(milliseconds).toISOString().
-// Milliseconds are elapsed time, so whole days stay in the hours component.
-fn interval(millis: i64) -> String {
-    use std::fmt::Write;
-    if millis == 0 {
-        return "P0D".into();
-    }
-    let mut out = String::from(if millis < 0 { "-PT" } else { "PT" });
-    let n = millis.unsigned_abs();
-    if n >= 3_600_000 {
-        write!(out, "{}H", n / 3_600_000).unwrap();
-    }
-    let minutes = n / 60_000 % 60;
-    if minutes > 0 {
-        write!(out, "{minutes}M").unwrap();
-    }
-    if n % 60_000 > 0 {
-        write!(out, "{}", n / 1000 % 60).unwrap();
-        if !n.is_multiple_of(1000) {
-            out.push_str(format!(".{:03}", n % 1000).trim_end_matches('0'));
-        }
-        out.push('S');
-    }
-    out
-}
-
 pub(super) struct Argument {
     pub name: String,
     caption: String,
@@ -137,11 +111,6 @@ impl Argument {
         let text = text.trim();
         if text.is_empty() {
             return Err("Enter a value.".into());
-        }
-        if kind["type"] == "interval"
-            && let Ok(ms) = text.parse::<i64>()
-        {
-            return Ok(interval(ms).into());
         }
         let mut value = model::parse_value(kind, text).or_else(|message| match kind["type"].as_str() {
             Some(ty @ ("date" | "datetime" | "localdatetime")) => self.calendar().parse(ty, text, self.value.as_ref().and_then(Value::as_str)),

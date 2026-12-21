@@ -373,3 +373,31 @@ fn cut_range_rejects_an_empty_string_that_would_become_null(cx: &mut gpui::TestA
         assert_eq!((model.value(0, 0), model.value(1, 0)), (&json!("Deal 0"), &json!("")));
     });
 }
+
+#[gpui::test]
+fn decimal_paste_refuses_a_lossy_cell_before_updating_the_first_row(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut data = page(2);
+    field(&mut data, json!({"type":"decimal"}), true);
+    data["result"]["rows"][0]["values"][0]["value"] = 1.into();
+    data["result"]["rows"][1]["values"][0]["value"] = 2.into();
+    let mut pending = open(&wb, cx, data);
+    // Numeric cells place their inspector button on the left of the value.
+    let x = cx.debug_bounds("ozma-column-0").unwrap().left() + px(1.);
+    let y = cx.debug_bounds("ozma-table-row-0").unwrap().center().y;
+    cx.simulate_click(point(x, y), Modifiers::none());
+    cx.run_until_parked();
+    for input in ["12\n+-3", "12\n9007199254740993"] {
+        put(cx, input);
+        cx.simulate_keystrokes("cmd-v");
+        rejected(&wb, cx);
+    }
+    put(cx, "+.125\n08.");
+    cx.simulate_keystrokes("cmd-v");
+    wb.read_with(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model.as_ref().unwrap();
+        assert_eq!(model.value(0, 0), &json!(0.125));
+        assert_eq!(model.value(1, 0), &json!(8));
+    });
+    assert!(pending.try_recv().unwrap().is_none());
+}
