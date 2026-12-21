@@ -23,7 +23,7 @@ body[data-isle-design="islands"]:not(.vscode-high-contrast,.vscode-high-contrast
 	--radius: 10px;
 	--divider: none;
 }
-body:is([data-vscode-theme-id="Islands Dark"],[data-vscode-theme-id="Islands Light"]) {
+body:is([data-vscode-theme-id="Islands Dark"],[data-vscode-theme-id="Islands Light"],[data-vscode-theme-id="IsleCode Glass"]) {
 	--selected-icon: var(--link);
 	--soft: var(--vscode-editor-lineHighlightBackground,var(--bg));
 	--field: var(--vscode-charts-purple);
@@ -44,6 +44,10 @@ body[data-vscode-theme-id="Islands Light"] {
 	--string:#156331;
 	--number:#005961;
 	--decorator:#705900;
+}
+body[data-vscode-theme-id="IsleCode Glass"] {
+	--comment:#819fa9;
+	--decorator:#f4d58e;
 }
 * { box-sizing:border-box }
 [hidden] { display:none!important }
