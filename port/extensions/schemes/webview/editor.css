@@ -47,14 +47,14 @@ main { overflow: auto; padding: 26px var(--gutter); }
 .choice select {
 	-webkit-appearance: none;
 	appearance: none;
-	padding-inline: 14px 46px;
+	padding-inline: 14px 43px;
 	background-color: var(--inset);
 	border-color: var(--edge);
 	border-radius: var(--control-radius);
 }
 .choice svg {
 	position: absolute;
-	inset-inline-end: 16px;
+	inset-inline-end: 13px;
 	width: 16px;
 	height: 16px;
 	color: var(--muted);
