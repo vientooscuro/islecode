@@ -11,31 +11,52 @@ function dateText(type, value, lang) {
 	// Moment parses date and localdatetime in local time, and datetime in UTC.
 	if (type === 'date') value += 'T00:00:00';
 	if (type === 'datetime' && !/(Z|[+-]\d\d:?\d\d)$/i.test(value)) value += 'Z';
-	const date = new Date(value);
+	const date = new Date(value ?? NaN);
 	if (Number.isNaN(date.getTime())) return 'Invalid date';
+	// Array elements use Moment.toString() in English. UTC instants keep their zone.
+	if (lang === undefined) {
+		if (type !== 'datetime') return date.toString().split(' (', 1)[0];
+		const [weekday, day, month, year, time] = date.toUTCString().split(' ');
+		return `${weekday.slice(0, 3)} ${month} ${day} ${year} ${time} GMT+0000`;
+	}
 	const y = String(date.getFullYear()).padStart(4, '0'), m = pad(date.getMonth() + 1), d = pad(date.getDate());
 	const day = lang === 'en' ? `${m}/${d}/${y}` : ['es', 'fr', 'pt'].includes(lang) ? `${d}/${m}/${y}` :
 		['zh', 'ja'].includes(lang) ? `${y}/${m}/${d}` : `${d}.${m}.${y}`;
 	if (type === 'date') return day;
 	const hour = date.getHours(), minute = pad(date.getMinutes());
-	return lang === 'en' ? `${day} ${hour % 12 || 12}:${minute} ${hour < 12 ? 'AM' : 'PM'}` : `${day} ${pad(hour)}:${minute}`;
+	if (lang === 'en') return `${day} ${hour % 12 || 12}:${minute} ${hour < 12 ? 'AM' : 'PM'}`;
+	return `${day} ${lang === 'ru' || lang === 'es' ? hour : pad(hour)}:${minute}`;
 }
 
-function intervalText(value) {
-	if (Number.isFinite(Number(value))) return String(Number(value));
-	const span = /^([+-])?(?:(\d+)\.)?(\d+):(\d+)(?::(\d+(?:\.\d+)?))?$/.exec(value);
-	const iso = /^([+-])?P(?:([+-]?[\d.]+)Y)?(?:([+-]?[\d.]+)M)?(?:([+-]?[\d.]+)W)?(?:([+-]?[\d.]+)D)?(?:T(?:([+-]?[\d.]+)H)?(?:([+-]?[\d.]+)M)?(?:([+-]?[\d.]+)S)?)?$/.exec(value);
-	if (!span && !iso) return String(value);
-	// Moment's asMilliseconds converts calendar months via the 400-year Gregorian cycle.
-	const [, sign, years, months, weeks, days, hours, minutes, seconds] =
-		(span ? [null, span[1], 0, 0, 0, ...span.slice(2)] : iso).map(n => n || 0);
-	const count = Math.round((years * 12 + Number(months)) * 146097 / 4800) + weeks * 7 + Number(days);
-	return String((sign === '-' ? -1 : 1) * (count * 86400000 + hours * 3600000 + minutes * 60000 + seconds * 1000));
+function intervalText(value, inArray = false) {
+	let months = 0, days = 0, ms = Number(value);
+	if (!Number.isFinite(ms)) {
+		const span = /^([+-])?(?:(\d+)[. ])?(\d+):(\d+)(?::(\d+(?:\.\d+)?))?$/.exec(value);
+		const iso = /^([+-])?P(?:([+-]?[\d.,]+)Y)?(?:([+-]?[\d.,]+)M)?(?:([+-]?[\d.,]+)W)?(?:([+-]?[\d.,]+)D)?(?:T(?:([+-]?[\d.,]+)H)?(?:([+-]?[\d.,]+)M)?(?:([+-]?[\d.,]+)S)?)?$/.exec(value);
+		if (!span && !iso) return inArray ? 'P0D' : String(value);
+		const sign = (span ?? iso)[1] === '-' ? -1 : 1;
+		const parts = span ? [0, 0, 0, ...span.slice(2)] : iso.slice(2);
+		const [y, mo, w, d, h, m, s] = parts.map(n => n ? sign * Number(n.replace(',', '.')) : 0);
+		months = y * 12 + mo;
+		days = w * 7 + d;
+		ms = h * 3600000 + m * 60000 + (span ? Math.round(s * 1000) : s * 1000);
+	}
+	// Moment converts calendar months via the 400-year Gregorian cycle for scalar intervals.
+	const total = Math.floor((days + Math.round(months * 146097 / 4800)) * 86400000) + ms;
+	if (!inArray) return String(total);
+	// Duration.toString() retains calendar units, days and elapsed time separately.
+	if (!total) return 'P0D';
+	const part = (n, unit) => n ? n * Math.sign(total) + unit : '';
+	const calendar = part(Math.trunc(months / 12), 'Y') + part(months % 12, 'M') + part(days, 'D');
+	const time = part(Math.trunc(ms / 3600000), 'H') + part(Math.trunc(ms / 60000) % 60, 'M') +
+		part(Number((ms / 1000 % 60).toFixed(3)), 'S');
+	return (total < 0 ? '-P' : 'P') + calendar + (time ? 'T' + time : '');
 }
 
 // src/user_views/combined.ts::valueToPunnedText and src/values.ts::valueToText.
 // The export calls formatValue without the screen's cell mappings or number formats.
-function formatValue(cell, type, lang) {
+function formatValue(cell, valueType, lang) {
+	const type = valueType?.type;
 	if (cell?.pun != null) return String(cell.pun);
 	const edited = cell && 'rawValue' in cell;
 	const value = edited ? cell.rawValue : cell?.value;
@@ -53,11 +74,19 @@ function formatValue(cell, type, lang) {
 		});
 	}
 	if (Array.isArray(value)) {
+		const subtype = valueType?.subtype?.type;
+		const temporal = ['date', 'datetime', 'localdatetime', 'interval'].includes(subtype);
+		const parts = temporal ? [] : value;
 		let remaining = MAX_BYTES / 2 - value.length + 1;
-		for (const item of value) {
+		for (let item of value) {
+			if (temporal) {
+				item = subtype === 'interval' ? intervalText(item, true) : dateText(subtype, item);
+				parts.push(item);
+			}
 			if (typeof item === 'string') remaining -= item.length;
 			if (remaining < 0) throw tooLarge();
 		}
+		return parts.join(',');
 	}
 	return String(value);
 }
@@ -104,7 +133,7 @@ function encodeCsv(view, language = 'en') {
 	write(10);
 	for (const { values } of rows) {
 		for (const i of indices) {
-			field(formatValue(values[i], columns[i].valueType?.type, lang), i < values.length - 1);
+			field(formatValue(values[i], columns[i].valueType, lang), i < values.length - 1);
 		}
 		write(10);
 	}

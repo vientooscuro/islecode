@@ -54,7 +54,22 @@ test('dates and local times follow the view language, instants use the machine t
 	view.result.columnAttributes = [{}, { show_seconds: true }];
 	const header = '\ufeff"date"\t"datetime"\t"localdatetime"\n';
 	assert.equal(text(view), header + '"06/10/2026"\t"06/10/2026 12:30 PM"\t"06/10/2026 12:05 AM"\n');
-	assert.equal(text(view, 'ru-RU'), header + '"10.06.2026"\t"10.06.2026 12:30"\t"10.06.2026 00:05"\n');
+	assert.equal(text(view, 'ru-RU'), header + '"10.06.2026"\t"10.06.2026 12:30"\t"10.06.2026 0:05"\n');
+	assert.equal(text(view, 'es'), header + '"10/06/2026"\t"10/06/2026 12:30"\t"10/06/2026 0:05"\n');
+});
+
+test('temporal arrays use Moment string coercion with UTC instants, local dates and ISO durations', () => {
+	const view = table(['date', 'datetime', 'localdatetime', 'interval'], [
+		{ value: ['2026-06-10'] },
+		{ value: ['2026-06-10T12:30:59Z', '2026-06-10T00:10:00+02:00'] },
+		{ value: ['2026-06-10T00:05:32'] },
+		{ value: ['P1W', 'P13M', '-00:00:00.250', 'P1DT2H3M4.500S', 123, 0] },
+	]);
+	for (const column of view.info.columns) column.valueType = { type: 'array', subtype: column.valueType };
+	const zone = new Date(2026, 5, 10).toString().match(/GMT[+-]\d{4}/)[0];
+	assert.equal(text(view, 'ru'), '\ufeff"date"\t"datetime"\t"localdatetime"\t"interval"\n' +
+		`"Wed Jun 10 2026 00:00:00 ${zone}"\t"Wed Jun 10 2026 12:30:59 GMT+0000,Tue Jun 09 2026 22:10:00 GMT+0000"\t` +
+		`"Wed Jun 10 2026 00:05:32 ${zone}"\t"P7D,P1Y1M,-PT0.25S,P1DT2H3M4.5S,PT0.123S,P0D"\n`);
 });
 
 test('intervals are milliseconds', () => {
