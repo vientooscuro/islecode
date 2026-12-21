@@ -280,6 +280,8 @@ impl View {
         self.filters = None;
         self.frames.clear();
         self.search = Default::default();
+        self.copied_refs = None;
+        self.range = None;
         self.grid.filter.clone_from(&self.route.query.search);
         self.reset_input();
         if self.return_to.is_none() {
@@ -345,8 +347,11 @@ impl Workbench {
         let resolve = Rc::new(resolve);
         let click = resolve.clone();
         control
-            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
+            .on_click(self.ozma_listener(cx, move |wb, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
+                if field.is_some() && wb.ozma.as_ref().is_some_and(|v| v.extending_range(scope, event)) {
+                    return;
+                }
                 if let Some(link) = wb.ozma_button_view(ticket).and_then(|v| click(v)) {
                     activate(wb, link, false, window, cx);
                 }

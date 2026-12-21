@@ -296,6 +296,7 @@ impl Workbench {
         {
             view.frames.hide();
             view.inspector = None;
+            view.range = None;
             view.pause_search(cx);
         }
         self.ozma.selected = selected;

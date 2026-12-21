@@ -158,6 +158,9 @@ impl View {
         let Some(reason @ ("access" | "auth" | "schema" | "write")) = event["reason"].as_str() else { return };
         self.cache.generation = generation;
         self.drop_filters();
+        if reason != "write" {
+            self.copied_refs = None;
+        }
         self.cache.clear();
         self.cache.stale |= self.model.is_some();
         if let Some(parent) = &mut self.parent {
@@ -250,6 +253,8 @@ impl View {
         }
         self.frames.clear();
         self.filters = None;
+        self.copied_refs = None;
+        self.range = None;
         self.model = Some(page.model);
         self.grid = page.grid;
         self.nested = page.nested;

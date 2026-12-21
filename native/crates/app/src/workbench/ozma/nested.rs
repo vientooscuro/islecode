@@ -100,7 +100,7 @@ impl Nested {
         parent == 0 || self.recursive_loads < RECURSIVE_LOADS
     }
 
-    fn contains(&self, ancestor: usize, mut scope: usize) -> bool {
+    pub(super) fn contains(&self, ancestor: usize, mut scope: usize) -> bool {
         while let Some(child) = self.entries.get(&scope) {
             if scope == ancestor {
                 return true;
@@ -320,6 +320,7 @@ impl View {
             return;
         };
         if *detail != row {
+            self.range = None;
             grid.detail_scroll.set_offset(Default::default());
             *detail = row;
         }
@@ -638,6 +639,8 @@ impl View {
         // A hidden overlay must not keep the old field as a copy target or
         // intercept the next Retry while its model is unavailable.
         self.inspector = None;
+        self.range = None;
+        self.copied_refs = None;
         if self.page_dirty(scope) || self.uncertain {
             // A denied reconciliation must neither expose the old rows nor make the
             // outstanding changes eligible for another transaction.

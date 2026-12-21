@@ -124,6 +124,8 @@ pub(super) struct View {
     frames: frame::Frames,
     pictures: std::rc::Rc<pictures::Pictures>,
     grid: Grid,
+    range: Option<Box<table::range::Selection>>,
+    copied_refs: Option<Box<table::range::References>>,
     pub(super) input: super::dialog_view::ShownInput,
     text_edit: Option<edit::input::TextEdit>,
     design: Design,
@@ -177,6 +179,8 @@ impl View {
             pictures: Default::default(),
             schema,
             grid: Grid::default(),
+            range: None,
+            copied_refs: None,
             input: edit::input::new_input(cx),
             text_edit: None,
             design: Design::default(),
@@ -235,6 +239,7 @@ impl View {
 
     fn changed(&mut self, cx: &mut Context<Workbench>) {
         self.revision += 1;
+        self.range = None;
         self.inspector = None;
         self.filters = None;
         self.calendar = None;
@@ -278,6 +283,8 @@ impl View {
         self.live = Default::default();
         self.cache = Default::default();
         self.phase = Phase::Closed;
+        self.copied_refs = None;
+        self.range = None;
         self.nested.expanded.clear();
         self.drop_filters();
         self.inspector = None;
