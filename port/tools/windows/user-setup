@@ -10,15 +10,20 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { displayVersion, writeFeedEntries } from '../package/app-files.ts';
+import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
 
 // The release job repackages both architectures on one Windows runner and writes feeds after signing.
 const arch = process.env.SIGNING_ARCH ?? (process.arch === 'arm64' ? 'arm64' : 'x64');
 const targetDir = process.env.CARGO_TARGET_DIR ?? join(process.cwd(), 'native/target');
+if (portProduct('win32').applicationName !== 'rscode') {
+	throw new Error('The installer AppIds belong to RSCode. Use the portable Windows ZIP.');
+}
 const source = join(targetDir, `RSCode-win32-${arch}`);
 const out = process.env.OUT ?? targetDir;
 const productPath = join(source, 'resources/app/product.json');
 const product = JSON.parse(readFileSync(productPath, 'utf8'));
+if (product.applicationName !== 'rscode') throw new Error('The staged application does not match the RSCode installer.');
 product.target = 'user';
 if (process.env.RELEASE) {
 	product.release = Number(process.env.RELEASE);

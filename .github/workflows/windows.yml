@@ -1,16 +1,18 @@
 name: Windows
 
-# Builds the app on Windows x64, runs the app and exthost tests there, the ones that need Windows included
-# (port/tools/build/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# (port/tools/windows/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
-# updates an installed lower release in place from a local feed and uploads both. Release tags also run the signed build; publishing a release stays a manual step (port/notes.md "Update feed").
+# Build the portable ZIP on Windows. The RSCode installer and its signing and publishing jobs
+# use product-specific IDs and are unavailable for IsleCode.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+-insider']
   workflow_dispatch:
     inputs:
       release:
-        description: Sign release packages on main (version tags always sign)
+        description: Sign RSCode release packages on main (IsleCode produces a portable ZIP)
+        type: boolean
+        default: false
+      full_tests:
+        description: Run the full Windows test suite in addition to packaged smoke checks
         type: boolean
         default: false
       prerelease:
@@ -30,6 +32,8 @@ jobs:
     if: ${{ !inputs.release || github.ref == 'refs/heads/main' || github.ref_type == 'tag' }}
     runs-on: windows-latest
     timeout-minutes: 240
+    outputs:
+      installer: ${{ steps.product.outputs.installer }}
     steps:
       # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect, and upstream's
       # `* text=auto` follows core.eol: a CRLF pre/index.html misses its CSP script hash and no webview loads;
@@ -40,10 +44,14 @@ jobs:
         with:
           # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
           save-rust-cache: false
+      - id: product
+        run: |
+          node -e 'const p = require("./port/product.json"); console.log("installer=" + (p.applicationName === "rscode")); console.log("exe=native/target/" + p.nameShort + "-win32-x64/" + p.applicationName + ".exe")' >> "$GITHUB_OUTPUT"
       - run: cargo build --release -p app --locked
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.
       - id: test
+        if: inputs.full_tests || steps.product.outputs.installer == 'true'
         # fsPath lowercases the drive letter (uri.ts uriToFsPath) and the tests compare URIs built from temp paths:
         # a temp folder already in that form, and without the runner profile's 8.3 short name (RUNNER~1).
         shell: pwsh
@@ -68,9 +76,11 @@ jobs:
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
       - name: packaged smoke
         if: ${{ !cancelled() }}
-        run: APP=native/target/RSCode-win32-x64/rscode.exe port/tools/linux/smoke
+        env:
+          APP: ${{ steps.product.outputs.exe }}
+        run: port/tools/linux/smoke
       - name: user setup
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.product.outputs.installer == 'true' }}
         run: |
           if ! command -v iscc > /dev/null; then
             [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]] || choco install innosetup -y --no-progress > /dev/null
@@ -80,7 +90,7 @@ jobs:
           bun port/tools/windows/user-setup
       # The installed CLI from a new shell's PATH (the user PATH the setup wrote), then the uninstall.
       - name: install the user setup
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.product.outputs.installer == 'true' }}
         shell: pwsh
         run: |
           $setup = Get-Item native/target/RSCodeUserSetup-x64-*.exe
@@ -96,7 +106,7 @@ jobs:
       # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
       - name: update the user setup in place
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.product.outputs.installer == 'true' }}
         timeout-minutes: 25
         shell: pwsh
         run: |
@@ -143,7 +153,7 @@ jobs:
           $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
           if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() && (inputs.release || github.ref_type == 'tag')
+        if: success() && steps.product.outputs.installer == 'true' && (inputs.release || github.ref_type == 'tag')
         with:
           name: unsigned-win32-x64
           retention-days: 1
@@ -153,7 +163,7 @@ jobs:
             upstream/build/win32/i18n/messages.en.isl
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && !inputs.release && github.ref_type != 'tag' }}
+        if: ${{ !cancelled() && steps.product.outputs.installer == 'true' && !inputs.release && github.ref_type != 'tag' }}
         with:
           name: win32-x64
           path: |
@@ -161,10 +171,17 @@ jobs:
             native/target/RSCodeUserSetup-x64-*.exe
             native/target/win32-x64*.json
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.product.outputs.installer == 'false'
+        with:
+          name: win32-x64
+          path: native/target/IsleCode-*-win32-x64.zip
+          if-no-files-found: error
+          compression-level: 0
 
   sign:
     needs: windows
-    if: github.ref_type == 'tag' || (inputs.release && github.ref == 'refs/heads/main')
+    if: needs.windows.outputs.installer == 'true' && (github.ref_type == 'tag' || (inputs.release && github.ref == 'refs/heads/main'))
     runs-on: windows-latest
     environment: windows-signing
     concurrency: windows-signing
@@ -214,7 +231,7 @@ jobs:
 
   publish-installer:
     needs: [windows, sign]
-    if: ${{ !cancelled() && needs.windows.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.windows.outputs.installer == 'true' && needs.windows.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

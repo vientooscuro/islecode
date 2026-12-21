@@ -1,16 +1,12 @@
 #!/usr/bin/env bun
-// Packages the Linux build as VS Code's Linux archive lays it out: RSCode-linux-<arch>/ with the release binary
+// Packages the Linux build as VS Code's Linux archive lays it out: <nameShort>-linux-<arch>/ with the release binary
 // (named applicationName, as code.sh starts it) and bun, bin/<applicationName> from upstream's linux code.sh, and the
 // app files in resources/app (port/tools/package/app-files.ts; product.rs BUNDLED_APP). The packages' native modules, built
-// for macOS by the reference's pnpm install, are rebuilt for Linux with node-gyp. Then it writes
-// RSCode-<display version>-linux-<arch>.tar.gz, the folder as RSCode-<display version>-linux-<arch>.AppImage
-// and its .zsync file (port/tools/linux/appimage), as RSCode-<display version>-linux-<arch>.deb (port/tools/linux/deb) and as
-// RSCode-<display version>-linux-<arch>.rpm (port/tools/linux/rpm) next to the folder. A product with an updateUrl
-// also gets the feed entries of port/notes.md "Update feed".
-// PORTABLE=1 uses product.nameShort for the folder and files and builds only the tar.gz and deb.
+// for macOS by the reference's pnpm install, are rebuilt for Linux with node-gyp. It writes the tar.gz and deb.
+// The AppImage update channel and RPM metadata belong to RSCode only. PORTABLE=1 skips those formats there too.
 // Run on Linux after `cargo gc build --release -p app` and port/tools/build/build-exthost, for the host's arch:
 //   port/tools/build/linux-build 'port/tools/linux/package-linux'    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's
-//   extensions), OUT (default <target dir>/RSCode-linux-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
+//   extensions), OUT (default <target dir>/<nameShort>-linux-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import { buildProduct, copyAppFiles, displayVersion, rebuildNativeModule, writeFeedEntries } from '../package/app-files.ts';
@@ -27,8 +23,11 @@ const targetDir = process.env.CARGO_TARGET_DIR ?? join(process.cwd(), 'native/ta
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(vscodeSrc, 'extensions');
 const product = await buildProduct();
 const name = product.applicationName;
-const portable = process.env.PORTABLE === '1';
-const prefix = portable ? product.nameShort : 'RSCode';
+const portable = name !== 'rscode' || process.env.PORTABLE === '1';
+const prefix = product.nameShort;
+if (portable && process.env.LINUX_FORMAT === 'appimage') {
+	throw new Error('The AppImage update channel is specific to RSCode. Use the Linux archive and Debian package.');
+}
 const out = process.env.OUT ?? join(targetDir, `${prefix}-${platform}-${arch}`);
 
 rmSync(out, { recursive: true, force: true });
@@ -45,7 +44,7 @@ mkdirSync(join(out, 'bin'));
 writeFileSync(join(out, 'bin', name), shellCommand, { mode: 0o755 });
 // resources/linux/code.desktop filled as gulpfile.vscode.linux.ts fills it for the deb, but Exec is the command on
 // PATH (bin/<applicationName> linked there): an archive does not know where it is unpacked. The icon is
-// port/AppIcon.png, ictool's 512 px render of port/AppIcon.icon.
+// port/AppIcon.png, the same 512 px source used by the native window.
 const desktop = readFileSync(join(vscodeSrc, 'resources/linux/code.desktop'), 'utf8')
 	.replaceAll('@@NAME_LONG@@', product.nameLong)
 	.replaceAll('@@DESKTOP_NAME@@', product.linuxDesktopName)

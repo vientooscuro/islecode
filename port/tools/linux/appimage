@@ -7,6 +7,7 @@
 # Needs mksquashfs (squashfs-tools), curl, readelf (binutils) and zsyncmake (zsync). Bundling also uses Python 3, patchelf and glib-compile-schemas.
 set -euo pipefail
 dir=$1 executable=$2 out=$3 version=$4
+[[ $executable == rscode ]] || { echo "appimage: the embedded update channel is specific to RSCode" >&2; exit 1; }
 # AppImage/type2-runtime release 20251108, pinned by its SHA-256.
 arch=$(uname -m)
 case $arch in
