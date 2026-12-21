@@ -245,6 +245,7 @@ impl View {
         self.frames.clear();
         self.search = Search::default();
         self.phase = Phase::Closed;
+        self.nested.expanded.clear();
         self.inspector = None;
         if self.selection.take().is_some() {
             self.reset_input();

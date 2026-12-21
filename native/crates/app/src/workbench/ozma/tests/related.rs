@@ -1,3 +1,6 @@
+#[path = "expand.rs"]
+mod expand;
+
 use super::*;
 use gpui::{Entity, VisualTestContext};
 

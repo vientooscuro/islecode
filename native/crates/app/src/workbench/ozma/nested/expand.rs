@@ -1,0 +1,88 @@
+//! Expand a loaded NestedUserView in place. As in VS Code's
+//! toggleMaximizedPanel, restore the original container on collapse.
+use super::{Child, Layout, Model, View, Workbench};
+use crate::workbench::hover::{HoverContent, HoverOptions};
+use gpui::{AnyElement, Context, Div, KeyDownEvent, Window, prelude::*};
+
+impl View {
+    pub(in crate::workbench::ozma) fn expanded_scope(&self) -> Option<usize> {
+        self.nested.expanded.last().copied()
+    }
+
+    fn expandable(&self, scope: usize) -> Option<&Child> {
+        let child = self.nested.entries.get(&scope)?;
+        let parent = self.model_at(child.parent)?;
+        let (row, col) = (child.row, child.col);
+        let target = self.nested_target(parent, row, col)?;
+        if child.model.is_none() || child.soft_disabled || !self.allows_actions_at(child.parent)
+            || parent.attr(row, col, "visible") == false || parent.attr(row, col, "soft_disabled") == true
+            || self.nested.placements.get(&(child.parent, row, col)) != Some(&scope)
+            || !child.matches(&target, parent.value(row, col))
+            || self.detail_at(child.parent).map_or(self.layout_at(child.parent) != Layout::Form, |detail| detail != row)
+        {
+            return None;
+        }
+        Some(child)
+    }
+}
+
+impl Workbench {
+    pub(in crate::workbench::ozma) fn ozma_expanded_panel(&self, view: &View, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let child = view.expandable(view.expanded_scope()?)?;
+        let parent = view.model_at(child.parent)?;
+        Some(self.ozma_nested(view, parent, child.row, child.col, true, false, window, cx))
+    }
+
+    pub(super) fn ozma_expand_header(&self, header: Div, child: &Child, model: &Model, expanded: bool, cx: &mut Context<Self>) -> Div {
+        let scope = model.scope;
+        let (id, icon, label) = if expanded {
+            ("ozma-collapse", "screen-normal", "Collapse Panel")
+        } else {
+            ("ozma-expand", "screen-full", "Expand Panel")
+        };
+        let focus = child.expand_focus.get_or_init(|| cx.focus_handle().tab_stop(true)).clone();
+        let p = self.ozma_palette();
+        let button = self.ozma_icon_button(model.ui_id(id), icon, label, cx, move |wb, window, cx| {
+            wb.ozma_toggle_panel(scope, window, cx);
+        })
+            .track_focus(&focus)
+            .aria_description("Alt+Enter")
+            .focus_visible(move |el| el.border_1().border_color(p.focus))
+            .relative()
+            .child(self.hover_target("ozma-expand-tip", HoverContent::Text(format!("{label} (Alt+Enter)")), HoverOptions::mouse()));
+        header.child(button).on_key_down(self.ozma_listener(cx, move |wb, event: &KeyDownEvent, window, cx| {
+            let key = &event.keystroke;
+            let mods = key.modifiers;
+            let shortcut = key.key == "enter" && mods.alt && !mods.shift && !mods.platform && !mods.control;
+            if shortcut || (focus.is_focused(window) && !mods.modified() && matches!(key.key.as_str(), "space" | "enter")) {
+                window.prevent_default();
+                cx.stop_propagation();
+                wb.ozma_toggle_panel(scope, window, cx);
+            }
+        }))
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_toggle_panel(&mut self, scope: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.calendar.is_none() && v.input.view.marked.is_none()) else { return };
+        let Some(child) = view.expandable(scope) else { return };
+        let focus = child.expand_focus.get().cloned().unwrap_or_else(|| self.editor_focus.clone());
+        if view.expanded_scope() == Some(scope) {
+            if child.grid.sizes_open {
+                view.nested.entries.get_mut(&scope).unwrap().grid.sizes_open = false;
+            } else if child.detail.is_some() && child.target["new"] != true {
+                view.set_detail(scope, None);
+            } else {
+                view.nested.expanded.pop();
+            }
+        } else {
+            if view.expanded_scope().is_some_and(|active| !view.nested.contains(active, scope)) {
+                return;
+            }
+            view.nested.expanded.push(scope);
+        }
+        // Native webviews live above GPUI until the next placement pass.
+        view.frames.hide();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+}

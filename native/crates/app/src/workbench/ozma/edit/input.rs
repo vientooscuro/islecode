@@ -336,6 +336,16 @@ impl Workbench {
         if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
             return self.ozma_calendar_key(&key.key, cx);
         }
+        if key.key == "escape" && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
+            && let Some(scope) = view.expanded_scope()
+        {
+            if view.input.focus.is_focused(window) {
+                window.focus(&self.editor_focus, cx);
+            } else {
+                self.ozma_toggle_panel(scope, window, cx);
+            }
+            return true;
+        }
         if self.ozma.as_ref().is_some_and(|v| v.parent.is_some())
             && key.key == "s"
             && (if cfg!(target_os = "macos") {
@@ -353,14 +363,16 @@ impl Workbench {
             && !key.modifiers.control
             && !key.modifiers.platform
             && !key.modifiers.alt
-            && self.editor_focus.is_focused(window)
-            && let Some(view) = self
-                .ozma
-                .as_mut()
-                .filter(|v| v.idle() && v.detail.is_none() && v.layout == Layout::Table && v.model.is_some())
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.idle())
+            && (self.editor_focus.is_focused(window) || view.expanded_scope().is_some() && !view.input.focus.is_focused(window))
         {
-            if view.search.scope != 0 {
+            let scope = view.expanded_scope().unwrap_or(0);
+            if view.detail_at(scope).is_some() || view.layout_at(scope) != Layout::Table || view.model_at(scope).is_none() {
+                return false;
+            }
+            if view.search.scope != scope {
                 view.search = Default::default();
+                view.search.scope = scope;
                 view.reset_input();
                 view.resume_search(cx);
             }

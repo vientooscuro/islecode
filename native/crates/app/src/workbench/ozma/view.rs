@@ -366,6 +366,9 @@ impl Workbench {
                     if let Some(link) = &link {
                         wb.ozma_link_at(scope, link.clone(), None, w, cx);
                     } else if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                        if view.expanded_scope() == Some(scope) {
+                            w.focus(&view.focus, cx);
+                        }
                         view.set_detail(scope, Some(row));
                         view.load_visible(scope);
                         cx.notify();
@@ -434,7 +437,7 @@ impl Workbench {
             }
             toolbar = toolbar.child(self.ozma_button("ozma-discard", "Discard", false, cx, |wb, _, cx| wb.discard_ozma(cx)));
         }
-        if !view.show_controls() {
+        if !view.show_controls() || view.expanded_scope().is_some() {
             return toolbar.into_any_element();
         }
         if view.detail.is_some() {
@@ -664,11 +667,12 @@ impl Workbench {
             .py(px(if view.design.native() { 6. } else { 10. }))
             .gap(px(if view.design.native() { 8. } else { 6. }));
         let layout = if view.detail.is_some() { Layout::Form } else { view.layout };
+        let expanded = view.expanded_scope().is_some();
         let mut header = div().flex().items_center().gap(px(8.)).flex_none().min_h(px(36.));
-        if !view.history.is_empty() && view.show_controls() && !view.dirty() {
+        if !expanded && !view.history.is_empty() && view.show_controls() && !view.dirty() {
             header = header.child(self.ozma_icon_button("ozma-back", "arrow-left", "Back", cx, |wb, _, cx| wb.ozma_back(cx)));
         }
-        if !view.dirty() && view.show_controls() && view.model.is_some() {
+        if !expanded && !view.dirty() && view.show_controls() && view.model.is_some() {
             let offset = view.route.query.offset;
             header = header.child(self.ozma_icon_button("ozma-reload", "refresh", "Refresh", cx, move |wb, _, cx| wb.ozma_page(0, offset, None, cx)));
         }
@@ -738,7 +742,7 @@ impl Workbench {
             );
         }
         header = header.child(title_area);
-        if view.model.is_some() && view.show_controls() {
+        if !expanded && view.model.is_some() && view.show_controls() {
             header = header.child(self.ozma_icon_button("ozma-more", "ellipsis", "View Options", cx, |wb, _, cx| {
                 if let Some(v) = wb.ozma.as_mut() {
                     v.grid.columns.layouts = !v.grid.columns.layouts;
@@ -747,7 +751,7 @@ impl Workbench {
                 }
             }));
         }
-        let inline_tools = layout == Layout::Form
+        let inline_tools = !expanded && layout == Layout::Form
             && view.design.cards()
             && !view.dirty()
             && view.detail.is_none()
@@ -758,7 +762,7 @@ impl Workbench {
             header = header.child(div().max_w(gpui::relative(0.6)).min_w_0().child(self.ozma_toolbar(view, model, cx)));
         }
         body = body.child(header);
-        if let Some(model) = &view.model
+        if !expanded && let Some(model) = &view.model
             && view.grid.columns.layouts
             && view.show_controls()
         {
@@ -817,7 +821,7 @@ impl Workbench {
                     return body.into_any_element();
                 }
             }
-        } else {
+        } else if !expanded {
             if layout == Layout::Table && (view.show_controls() || view.search.running == Some(0)) {
                 body = body.child(
                     div()
@@ -853,6 +857,12 @@ impl Workbench {
             {
                 frame = frame.child(self.ozma_toolbar(view, model, cx));
             }
+        }
+        if let Some(panel) = self.ozma_expanded_panel(view, window, cx) {
+            if view.text_edit.is_none() && (view.dirty() || view.uncertain) {
+                body = body.child(self.ozma_toolbar(view, model, cx));
+            }
+            return self.ozma_overlays(body.child(panel), view, window, cx);
         }
         let content = self.ozma_content(view, model, layout, window, cx);
         frame = frame.child(content);
@@ -917,7 +927,10 @@ impl Workbench {
             }
             frame = frame.child(footer);
         }
-        body = body.child(frame);
+        self.ozma_overlays(body.child(frame), view, window, cx)
+    }
+
+    fn ozma_overlays(&self, mut body: gpui::Stateful<Div>, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(inspector) = &view.inspector {
             body = body.child(self.ozma_inspector(inspector, cx));
         } else if let Some(select) = &view.selection {
