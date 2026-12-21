@@ -7,6 +7,7 @@ const { isDeepStrictEqual: equal } = require('node:util');
 // the lookahead and any rows the native page did not display.
 const TOPICS = 1800, CURSORS = 256, SHARDS = 16;
 const MAX_RAW = 32 * 1024 * 1024;
+const ATTRIBUTES = ['attributes', 'columnAttributes', 'argumentAttributes'];
 const opaque = value => typeof value === 'string' && /^[a-f0-9]{32}$/i.test(value);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 
@@ -36,7 +37,8 @@ function apply(wire, message) {
 		targets.add(index);
 		return true;
 	}
-	const rows = old.rows.slice(0, patch.length);
+	const sameRows = !patch.moves.length && !patch.rows.length && patch.length === old.rows.length;
+	const rows = sameRows ? old.rows : old.rows.slice(0, patch.length);
 	for (const move of patch.moves) {
 		if (!Array.isArray(move) || move.length !== 2 || !assign(move[0]) ||
 			!Number.isInteger(move[1]) || move[1] < 0 || move[1] >= old.rows.length) return;
@@ -50,12 +52,17 @@ function apply(wire, message) {
 			entry.row.values.length !== raw.info.columns.length || !entry.row.values.every(object)) return;
 		rows[entry.index] = entry.row;
 	}
-	if (rows.length !== patch.length || rows.includes(undefined)) return;
-	const { attributes, columnAttributes, argumentAttributes } = patch;
-	const same = !raw.deferredRequestLinesNumber && equal(attributes, old.attributes) &&
-		equal(columnAttributes, old.columnAttributes) && equal(argumentAttributes, old.argumentAttributes);
-	const result = { attributes, columnAttributes, argumentAttributes, rows };
-	return { ...wire, raw: { info: raw.info, realtime: next, result }, same, empty: same && !patch.moves.length && !patch.rows.length && rows.length === old.rows.length };
+	if (!sameRows && (rows.length !== patch.length || rows.includes(undefined))) return;
+	const result = { rows };
+	let same = !raw.deferredRequestLinesNumber;
+	for (const key of ATTRIBUTES) {
+		if (equal(patch[key], old[key])) result[key] = old[key];
+		else {
+			result[key] = patch[key];
+			same = false;
+		}
+	}
+	return { ...wire, raw: { info: raw.info, realtime: next, result }, same, empty: same && sameRows };
 }
 
 // Bind each cursor to a socket that carries all its dependencies. Otherwise the
@@ -89,27 +96,87 @@ function createRealtime(base, ticket, invalidate, advance) {
 	const heavy = new Map(), sockets = [];
 	let bytes = 0, closed = false, clearedSchema;
 
+	// The HTTP baseline, its pending update and the staged native page can all
+	// reference the same immutable objects. Only their owners keep them alive.
+	const sizes = new WeakMap();
+	function measure(value, sample = value) {
+		let part = sizes.get(value);
+		if (!part) {
+			part = { bytes: JSON.stringify(sample).length * 2, refs: 0 };
+			sizes.set(value, part);
+		}
+		return part;
+	}
+
+	function allocations(wire, next) {
+		const parts = new Set();
+		let first, total = 0;
+		for (const { raw } of next ? [wire, next] : [wire]) {
+			const { rows } = raw.result;
+			const result = { ...raw.result, rows: [] };
+			for (const key of ATTRIBUTES) {
+				if (result[key] && typeof result[key] === 'object') {
+					parts.add(measure(result[key]));
+					result[key] = 0;
+				}
+			}
+			parts.add(measure(raw.info));
+			parts.add(measure(raw, { ...raw, info: 0, result }));
+
+			// Empty patches reuse the entire array. A move can repeat a source,
+			// so count each distinct row once, plus every array slot.
+			let group = sizes.get(rows);
+			if (!group) {
+				const members = new Set();
+				for (const row of rows) {
+					if (!object(row)) return;
+					members.add(measure(row));
+				}
+				group = { bytes: rows.length * 8, refs: 0, members, payload: 0 };
+				for (const row of members) group.payload += row.bytes;
+				sizes.set(rows, group);
+			}
+			parts.add(group);
+			if (!first) {
+				first = group;
+				total += group.payload;
+			} else if (first !== group) {
+				for (const row of group.members) if (!first.members.has(row)) total += row.bytes;
+			}
+		}
+		for (const part of parts) total += part.bytes;
+		if (total <= MAX_RAW / 2) return parts;
+	}
+
+	function account(part, delta) {
+		part.refs += delta;
+		if (part.refs !== (delta > 0 ? 1 : 0)) return;
+		bytes += delta * part.bytes;
+		if (part.members) for (const row of part.members) account(row, delta);
+	}
+
 	function release(page) {
-		if (heavy.delete(page.token)) bytes -= page.bytes;
+		if (heavy.delete(page.token)) {
+			for (const part of page.parts) account(part, -1);
+			page.parts = undefined;
+		}
 		page.wire = undefined;
 		page.next = undefined;
 		page.snapshot.cursor = undefined;
 	}
 
 	function retain(page, wire, next) {
+		const parts = wire && allocations(wire, next);
+		// Claim before releasing so a reused array never drops its row owners.
+		if (parts) for (const part of parts) account(part, 1);
 		release(page);
-		if (!wire) return;
-		// Count both revisions until native acceptance. A large response must not pin
-		// every sibling's data. Eviction leaves cheap revision notifications active.
-		const cost = raw => JSON.stringify(raw).length * 2;
-		page.bytes = cost(wire.raw) + (next ? cost(next.raw) : 0);
-		if (page.bytes > MAX_RAW / 2) return;
-		while (heavy.size >= 128 || bytes + page.bytes > MAX_RAW) release(heavy.values().next().value);
+		if (!parts) return;
+		while (heavy.size >= 128 || bytes > MAX_RAW) release(heavy.values().next().value);
+		page.parts = parts;
 		page.wire = wire;
 		page.next = next;
 		page.snapshot.cursor = wire.raw.realtime.cursor;
 		heavy.set(page.token, page);
-		bytes += page.bytes;
 	}
 
 	function stage(session, scope, value, paused, projection, wire, origin) {
@@ -346,7 +413,7 @@ function createRealtime(base, ticket, invalidate, advance) {
 		staged.clear();
 		active.clear();
 		listeners.clear();
-		heavy.clear();
+		for (const page of heavy.values()) release(page);
 		while (sockets.length) stop(sockets.pop());
 	}
 

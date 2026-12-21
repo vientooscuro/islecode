@@ -94,10 +94,14 @@ function sliceView(view, start, count) {
 function visiblePatch(page, rows) {
 	const { offset, loaded } = page.projection;
 	const from = offset - page.wire.start;
+	const old = page.wire.raw.result.rows;
+	let first = 0;
+	while (first < loaded && first < rows.length && old[from + first] === rows[first]) first++;
 	const sources = new Map();
-	for (let i = 0; i < loaded; i++) sources.set(page.wire.raw.result.rows[from + i], i);
+	for (let i = first; i < loaded; i++) sources.set(old[from + i], i);
 	const moves = [], indices = [];
-	for (const [i, row] of rows.entries()) {
+	for (let i = first; i < rows.length; i++) {
+		const row = rows[i];
 		const source = sources.get(row);
 		if (source === undefined) indices.push(i);
 		else {
@@ -734,6 +738,7 @@ async function connect({ host, user, database }, password = '') {
 		try {
 			await authorize();
 			epoch = generation;
+			if (source && live.find(source.token) !== source) return reload();
 			const valid = native && !auto && previous && previous.epoch === epoch && previous.identity === identity(mode, limit);
 			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
 			const witnessed = append && valid && previous.key === receipt.key;
@@ -755,7 +760,8 @@ async function connect({ host, user, database }, password = '') {
 					const width = pageWidth(scope, limit);
 					const base = offset - offset % width;
 					if (base >= wire.start && base - wire.start + width + 1 <= wire.limit) {
-						window = { start: base, raw: sliceView(wire.raw, base - wire.start, width + 1) };
+						const raw = base === wire.start && width + 1 === wire.limit ? wire.raw : sliceView(wire.raw, base - wire.start, width + 1);
+						window = { start: base, raw };
 					}
 				}
 			} else if (target?.new === true) {
@@ -830,10 +836,12 @@ async function connect({ host, user, database }, password = '') {
 			const count = append && !delta ? offset + limit : prefix ?? pageSize;
 			const more = view.result.rows.length > count;
 			if (native && !filter && resolved === 'infinite' && (mode === 'infinite' || mode === 'auto') && (append || !offset) && more) {
+				const tail = view.result.rows.slice(Math.max(0, count - 8), count + 1);
+				const sameSchema = next && wire === next && next.same && receipt && receipt.key === source.projection.key;
 				window = {
-					schema: signature(schemaOf(view)),
+					schema: sameSchema ? receipt.schema : signature(schemaOf(view)),
 					ids: recentIds(view, count, delta ? previous.ids : undefined),
-					tail: structuredClone(view.result.rows.slice(Math.max(0, count - 8), count + 1)),
+					tail: wire ? tail : structuredClone(tail),
 				};
 			} else if (window?.raw && usesCursor(resolved) && (offset || more) && offset % pageSize === 0) {
 				const bound = pageWidth(scope, pageSize) + 1;
@@ -845,16 +853,17 @@ async function connect({ host, user, database }, password = '') {
 			const snapshot = view.realtime;
 			const visible = view.result.rows;
 			let rowPatch;
-			const permissionsOnly = next && wire === next && next.empty && source.projection.loaded === visible.length;
-			if (permissionsOnly) {
-				view = sliceView(view, 0, 0);
-			} else if (next && wire === next && next.same && source.wire && !['board', 'timeline', 'menu', 'multi_select'].includes(view.result.attributes?.type)) {
+			const sameSize = next && wire === next && source.projection.loaded === visible.length && source.projection.more === more;
+			let permissionsOnly = sameSize && next.empty;
+			if (!permissionsOnly && next && wire === next && next.same && source.wire && !['board', 'timeline', 'menu', 'multi_select'].includes(view.result.attributes?.type)) {
 				rowPatch = visiblePatch(source, visible);
-				view = { ...view, result: { ...view.result, rows: rowPatch.indices.map(i => visible[i]) } };
+				permissionsOnly = sameSize && !rowPatch.moves.length && !rowPatch.indices.length;
+				if (permissionsOnly) rowPatch = undefined;
+				else view = { ...view, result: { ...view.result, rows: rowPatch.indices.map(i => visible[i]) } };
 			}
 			// Localization mutates metadata and rows. Never mutate a cursor baseline or
 			// allow its opaque server identifiers to cross the worker boundary.
-			if (wire || window?.raw) view = structuredClone(view);
+			if (!permissionsOnly && (wire || window?.raw)) view = structuredClone(view);
 			delete view.realtime;
 			const restricted = await prepareView(view, language, parameters, entities, append || adjacent || prefix || source, visible, permissionsOnly);
 			const changed = (witnessed || adjacent) && Object.entries(previous.permissions).some(([key, permission]) =>
@@ -871,15 +880,7 @@ async function connect({ host, user, database }, password = '') {
 			const loaded = (delta ? offset : 0) + visible.length;
 			const query = identity(resolved, pageSize);
 			const permissions = signature(Object.entries(view.permissions).sort(([a], [b]) => a.localeCompare(b)));
-			if (permissionsOnly && permissions === source.projection.permissions) {
-				const pageToken = live.stage(session, scope, snapshot, false, source.projection, wire);
-				if (previous?.pageToken === source.token) {
-					remember(windows, slot, { ...previous, pageToken }, 12);
-					advanceWindow({ session, scope, token: pageToken, snapshot });
-				}
-				if (receipt) remember(receipts, slot, receipt, 128);
-				return { unchanged: true, base: source.token, pageToken };
-			}
+			const unchanged = permissionsOnly && permissions === source.projection.permissions;
 			if ((rowPatch || permissionsOnly) && permissions !== source.projection.permissions) {
 				// Rebuild every binding with the new rights, without running the query twice.
 				const full = structuredClone(sliceView(wire.raw, start, visible.length));
@@ -889,20 +890,24 @@ async function connect({ host, user, database }, password = '') {
 				view = full;
 				rowPatch = undefined;
 			}
-			const result = { view, more, restricted, pageSize };
+			if (source && (epoch !== generation || live.find(source.token) !== source ||
+				(next && wire === next && (source.kind !== 'patch' || source.next !== wire)))) return reload();
+			// An invisible update can invalidate the old window before this request.
+			// Rebuild it from the new wire rows but keep the native continuation.
+			const key = window && (unchanged ? source.projection.key : randomUUID());
+			const result = unchanged ? { unchanged: true, base: source.token } : { view, more, restricted, pageSize };
 			if (rowPatch) result.rowPatch = rowPatch;
 			if (scoped && snapshot && !denied) {
-				const projection = { identity: query, permissions, bound: entities.size > 0, loaded, offset: append ? 0 : offset, epoch };
+				const projection = { identity: query, permissions, bound: entities.size > 0, loaded, more, key, offset: append ? 0 : offset, epoch };
 				result.pageToken = live.stage(session, scope, snapshot, view.result.attributes?.realtime === false, projection, wire, origin);
 			}
 			if (append) Object.assign(result, { append: delta, offset: delta ? offset : 0 });
 			if (native && resolved === 'infinite' && loaded > (depths.get(session) ?? 5000)) remember(depths, session, loaded, 64);
-			if (window && epoch === generation && !denied) {
-				const key = randomUUID();
+			if (key && epoch === generation && !denied) {
 				const revisions = snapshot && signature([snapshot.schema, snapshot.topics]);
 				remember(windows, slot, { ...window, key, pageToken: result.pageToken, revisions, epoch, identity: query, offset, entities, permissions: view.permissions }, 12);
 				if (!window.raw) remember(receipts, slot, { scope, key, identity: query, loaded, schema: window.schema }, 128);
-				result[window.raw ? 'cursor' : 'boundary'] = key;
+				if (!unchanged) result[window.raw ? 'cursor' : 'boundary'] = key;
 			}
 			return result;
 		} catch (error) {

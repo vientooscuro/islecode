@@ -18,7 +18,7 @@ async function fixture(t, host = 'https://example.test/api') {
 	const secret = randomUUID(), topic = id();
 	const snapshot = (rev = 0, cursor = id()) => ({ schema: 1, topics: { [topic]: rev }, cursor });
 	const state = {
-		sockets, tickets, reads, events, secret, topic, snapshot,
+		sockets, tickets, reads, events, secret, topic, snapshot, row,
 		realtime: snapshot(), attrs: attributes, denied: false, permissions: 0,
 	};
 	global.WebSocket = class Socket {
@@ -38,6 +38,7 @@ async function fixture(t, host = 'https://example.test/api') {
 			tickets.push({ url, options, ticket });
 			return Response.json({ ticket });
 		}
+		if (url.endsWith('/transaction/')) return Response.json({ results: [] });
 		if (url.endsWith('/info')) {
 			state.permissions++;
 			if (state.denied) return new Response(null, { status: 403 });
@@ -47,9 +48,9 @@ async function fixture(t, host = 'https://example.test/api') {
 		const body = JSON.parse(options.body);
 		reads.push(body);
 		const { offset, limit } = body.chunk;
-		const info = { columns: [{ name: 'name' }] };
+		const info = { columns: [{ name: 'name', ...state.column }] };
 		if (state.entity) info.mainEntity = { entity: item };
-		const rows = Array.from({ length: limit }, (_, i) => row(offset + i));
+		const rows = Array.from({ length: limit }, (_, i) => state.row(offset + i));
 		return Response.json({ info, realtime: state.realtime, result: { ...projection, attributes: state.attrs, rows } });
 	};
 	const db = await connect({ host }, secret);
@@ -58,6 +59,9 @@ async function fixture(t, host = 'https://example.test/api') {
 		session, item, args: {}, language: 'en',
 		operation: { type: 'load', offset: 0, limit: 10, pageMode: 'pages', scope: 0, ...operation },
 	});
+	state.save = session => db.userView({ session, operation: {
+		type: 'save', operations: [{ type: 'update', entity: item, id: 12, fields: { name: 'saved' } }],
+	} });
 	state.watch = (tokens, session = 'one') => db.watch(session, tokens, event => events.push({ session, ...event }));
 	state.changes = () => events.flatMap(e => e.pages || []);
 	return state;
@@ -422,4 +426,182 @@ test('realtime retains authorized paging after an empty patch retries a temporar
 	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
 	assert.equal(adjacent.view.result.rows[0].mainId, 10);
 	assert.equal(f.reads.length, 1);
+});
+
+function trackLargeWrites(t) {
+	const stringify = JSON.stringify;
+	let largeWrites = 0;
+	JSON.stringify = (...args) => {
+		const json = stringify(...args);
+		if (json?.length >= 120000) largeWrites++;
+		return json;
+	};
+	t.after(() => { JSON.stringify = stringify; });
+	return () => largeWrites;
+}
+
+test('realtime counts shared rows once while two large cursors await native acceptance', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	f.row = n => row(n, String(n).padEnd(120000, 'x'));
+	const first = f.realtime;
+	const { page, ws } = await subscribed(f);
+	f.realtime = f.snapshot();
+	const other = await f.load({}, 'two');
+	f.watch([other.pageToken], 'two');
+	const largeWrites = trackLargeWrites(t);
+	const patch = { ...projection, length: 51, moves: [], rows: [] };
+	const idle = f.snapshot(1);
+	ws.receive({ cursor: first.cursor, realtime: idle, patch });
+	assert.equal(f.changes().at(-1).kind, 'patch');
+	const same = await f.load({ realtime: page.pageToken });
+	assert.equal(same.unchanged, true);
+	f.watch([same.pageToken]);
+	const changed = f.snapshot(2);
+	ws.receive({ cursor: idle.cursor, realtime: changed, patch: {
+		...patch, moves: [[1, 0], [40, 0]], rows: [{ index: 0, row: row(0, 'edited') }],
+	} });
+	assert.equal(f.changes().at(-1).kind, 'patch');
+	const next = await f.load({ realtime: same.pageToken });
+	assert.deepEqual(next.rowPatch, { base: same.pageToken, length: 10, indices: [0], moves: [[1, 0]] });
+	f.watch([next.pageToken]);
+	assert.deepEqual(new Set(ws.subscription().cursors), new Set([changed.cursor, f.realtime.cursor]));
+	assert.equal(largeWrites(), 0);
+	assert.equal(f.reads.length, 2);
+	assert.equal(f.permissions, 4);
+	// Newly allocated data still counts against the 16 MiB per-page limit.
+	ws.receive({ cursor: changed.cursor, realtime: f.snapshot(3), patch: {
+		...patch, rows: [{ index: 20, row: row(20, 'x'.repeat(3000000)) }],
+	} });
+	assert.deepEqual(f.changes().at(-1), { token: next.pageToken, kind: 'reload' });
+	f.watch([next.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, [f.realtime.cursor]);
+});
+
+test('realtime refreshes hidden rows on a permissions retry without rebuilding the current page', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	const realtime = f.snapshot(1);
+	ws.receive({ cursor: f.realtime.cursor, realtime, patch: {
+		...projection, length: 51, moves: [[11, 40]], rows: [{ index: 12, row: row(12, 'arrival') }],
+	} });
+	f.unavailable = true;
+	await assert.rejects(f.load({ realtime: page.pageToken }), /503/);
+	assert.deepEqual(ws.subscription().cursors, [f.realtime.cursor]);
+	f.unavailable = false;
+	const next = await f.load({ realtime: page.pageToken });
+	assert.deepEqual(next, { unchanged: true, base: page.pageToken, pageToken: next.pageToken });
+	f.watch([next.pageToken]);
+	assert.deepEqual(ws.subscription().cursors, [realtime.cursor]);
+	const adjacent = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(adjacent.view.result.rows.slice(1, 3), [row(40), row(12, 'arrival')]);
+	assert.equal(f.permissions, 4);
+	assert.equal(f.reads.length, 1);
+	f.watch([adjacent.pageToken]);
+	f.realtime = f.snapshot(2);
+	f.row = n => row(n, 'fresh');
+	const outside = await f.load({ offset: 60, cursor: adjacent.cursor });
+	assert.equal(outside.view.result.rows[0].values[0].value, 'fresh');
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime keeps more, dynamic attributes and changed permissions visible on otherwise hidden changes', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	let { page, ws } = await subscribed(f);
+	let cursor = f.realtime.cursor;
+	async function refresh(revision, changes) {
+		const realtime = f.snapshot(revision);
+		ws.receive({ cursor, realtime, patch: { ...projection, length: 51, moves: [], rows: [], ...changes } });
+		page = await f.load({ realtime: page.pageToken });
+		f.watch([page.pageToken]);
+		cursor = realtime.cursor;
+	}
+	f.access = { select: true, update: false };
+	await refresh(1, { rows: [{ index: 12, row: row(12, 'changed') }] });
+	assert.equal(page.view.result.rows.length, 10);
+	assert.equal(page.view.permissions['crm.items'].access.update, false);
+	await refresh(2, { length: 10 });
+	assert.equal(page.more, false);
+	assert.equal(page.unchanged, undefined);
+	await refresh(3, { length: 11, rows: [{ index: 10, row: row(10) }] });
+	assert.equal(page.more, true);
+	await refresh(4, { length: 11, attributes: { ...attributes, caption: 'Changed' } });
+	assert.equal(page.view.result.attributes.caption, 'Changed');
+	assert.equal(f.reads.length, 1);
+});
+
+test('realtime updates the infinite lookahead and keeps the boundary across a hidden patch', async t => {
+	const f = await fixture(t);
+	f.attrs = { type: 'table' };
+	f.column = { attributeTypes: { text: { mapping: { default: 'x'.repeat(120000) } } } };
+	const options = { pageMode: 'infinite', prefix: 5000 };
+	const { page, ws } = await subscribed(f, options);
+	const largeWrites = trackLargeWrites(t);
+	const realtime = f.snapshot(1);
+	const changed = row(5000, 'lookahead');
+	ws.receive({ cursor: f.realtime.cursor, realtime, patch: {
+		...projection, attributes: f.attrs, length: 5001, moves: [], rows: [{ index: 5000, row: changed }],
+	} });
+	const next = await f.load({ ...options, realtime: page.pageToken });
+	assert.equal(next.unchanged, true);
+	assert.equal(largeWrites(), 0);
+	f.watch([next.pageToken]);
+	f.realtime = realtime;
+	f.row = n => n === 5000 ? changed : row(n);
+	const append = await f.load({ pageMode: 'infinite', append: true, offset: 5000, boundary: page.boundary });
+	assert.equal(append.append, true);
+	assert.deepEqual(append.view.result.rows[0], changed);
+	assert.deepEqual(f.reads.map(read => read.chunk.limit), [5001, 19]);
+});
+
+test('realtime drops an in-flight hidden patch if its session closes during the permissions check', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch: {
+		...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'stale') }],
+	} });
+	const request = global.fetch;
+	global.fetch = (url, options) => {
+		if (url.endsWith('/info')) f.watch([]);
+		return request(url, options);
+	};
+	const closed = await f.load({ realtime: page.pageToken });
+	global.fetch = request;
+	assert.equal(closed.reload, true);
+	assert.equal(closed.view, undefined);
+	assert.equal(closed.pageToken, undefined);
+	f.realtime = f.snapshot(2);
+	const fresh = await f.load({ offset: 10, cursor: page.cursor });
+	assert.deepEqual(fresh.view.result.rows[2], row(12));
+	assert.equal(f.reads.length, 2);
+});
+
+test('realtime cannot restore a hidden row after denial or a write in another session', async t => {
+	const f = await fixture(t);
+	f.entity = true;
+	const { page, ws } = await subscribed(f);
+	const patch = { ...projection, length: 51, moves: [], rows: [{ index: 12, row: row(12, 'obsolete') }] };
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(1), patch });
+	f.denied = true;
+	const denied = await f.load({ realtime: page.pageToken });
+	assert.equal(denied.reload, true);
+	assert.equal(denied.view, undefined);
+	f.denied = false;
+	f.realtime = f.snapshot(2);
+	const fresh = await f.load({ realtime: page.pageToken });
+	assert.equal(f.reads.length, 2);
+	f.watch([fresh.pageToken]);
+	ws.receive({ cursor: f.realtime.cursor, realtime: f.snapshot(3), patch });
+	const next = await f.load({ realtime: fresh.pageToken });
+	assert.equal(next.unchanged, true);
+	f.watch([next.pageToken]);
+	await f.save('two');
+	f.row = n => row(n, 'saved');
+	f.realtime = f.snapshot(4);
+	const adjacent = await f.load({ offset: 10, cursor: fresh.cursor });
+	assert.deepEqual(adjacent.view.result.rows[2], row(12, 'saved'));
+	assert.equal(f.reads.length, 3);
 });
