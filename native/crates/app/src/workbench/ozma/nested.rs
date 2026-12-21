@@ -196,6 +196,10 @@ impl View {
         self.model.iter().chain(self.nested.entries.values().filter_map(|c| c.model.as_ref()))
     }
 
+    pub(super) fn placement_chain(&self, scope: usize) -> impl Iterator<Item = &Model> {
+        std::iter::successors(Some(scope), |id| self.nested.entries.get(id).map(|child| child.parent)).filter_map(|id| self.model_at(id))
+    }
+
     pub(super) fn model_at(&self, scope: usize) -> Option<&Model> {
         if scope == 0 {
             self.model.as_ref()

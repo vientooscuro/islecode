@@ -65,9 +65,15 @@ impl Selection {
 }
 
 impl View {
+    pub(in crate::workbench::ozma) fn discard_range_on_schema_change(&mut self) {
+        if self.range.as_ref().is_some_and(|range| self.schema_pending(range.scope)) {
+            self.range = None;
+        }
+    }
+
     fn range_grid(&self, scope: usize) -> Option<&Grid> {
         if !self.visible() || !self.idle() || self.calendar.is_some() || self.input.view.marked.is_some()
-            || self.live.inflight.is_some() || self.model_at(scope).is_none() || self.detail_at(scope).is_some()
+            || self.live.inflight.is_some() || self.schema_pending(scope) || self.model_at(scope).is_none() || self.detail_at(scope).is_some()
             || self.layout_at(scope) != Layout::Table || !self.allows_actions_at(scope)
             || self.expanded_scope().is_some_and(|parent| !self.nested.contains(parent, scope))
         {
@@ -206,9 +212,20 @@ impl Workbench {
             .map(|table| self.ozma_range_pointer(table, scope, projection, cx))
     }
 
-    pub(super) fn ozma_range_pointer<E: InteractiveElement>(&self, table: E, scope: usize, projection: Rc<Projection>, cx: &Context<Self>) -> E {
+    pub(super) fn ozma_range_pointer<E: InteractiveElement + FluentBuilder>(&self, table: E, scope: usize, projection: Rc<Projection>, cx: &Context<Self>) -> E {
         let down = projection.clone();
+        let ticket = self.ozma.as_ref().and_then(|view| view.range.as_ref().map(|range| range.ticket));
         table
+            // Normal listeners are suspended during a read. A new press may
+            // cancel the old paste target, never hit-test or edit the old page.
+            .when_some(ticket, |table, ticket| table.capture_any_mouse_down(cx.listener(move |wb, _, _, cx| {
+                if wb.workspace_trust.is_trusted() && !wb.ozma.draining() && wb.ozma.selected(ticket.tab)
+                    && let Some(view) = wb.ozma.get_mut(ticket.tab)
+                    && view.ticket() == ticket && view.live.inflight.is_some() && view.range.take().is_some()
+                {
+                    cx.notify();
+                }
+            })))
             .on_mouse_down(MouseButton::Left, self.ozma_listener(cx, move |wb, event: &MouseDownEvent, window, cx| {
                 let Some(view) = wb.ozma.as_mut() else { return };
                 let Some(grid) = view.range_grid(scope) else { return };
@@ -282,6 +299,11 @@ impl Workbench {
         }
         let Some((view, range)) = self.focused_table(window) else { return false };
         if view.live.inflight.is_some() && key.key != "escape" {
+            if matches!(key.key.as_str(), "left" | "right" | "up" | "down" | "pageup" | "pagedown" | "space" | "enter" | "f2") {
+                self.ozma.as_mut().unwrap().range = None;
+                cx.notify();
+                return true;
+            }
             return false;
         }
         let scope = range.scope;

@@ -779,7 +779,7 @@ fn live_range_keeps_the_keyboard_but_not_reference_metadata_across_unrelated_rep
     event(&wb, cx, FIRST, "patch");
     advance(cx, 280);
     assert_eq!(sent(&mut pending)["realtime"], FIRST);
-    cx.simulate_keystrokes("down cmd-v");
+    cx.simulate_keystrokes("cmd-v");
     wb.update_in(cx, |wb, w, cx| {
         assert!(focus.is_focused(w) && wb.ozma.as_ref().unwrap().focus.contains_focused(w, cx));
         assert!(!wb.ozma.as_ref().unwrap().dirty());
@@ -870,6 +870,80 @@ fn live_range_never_retargets_a_repeated_paste_after_a_projection_or_focus_chang
             }
         });
     }
+}
+
+#[gpui::test]
+fn live_range_drops_the_paste_target_after_pointer_or_key_input_during_a_patch(cx: &mut gpui::TestAppContext) {
+    let mut pasted = Vec::new();
+    for case in ["click", "fixed", "down", "space"] {
+        let (wb, cx) = fixture(cx);
+        open(&wb, cx, "one");
+        let mut page = table(&[(1,"One"),(2,"Two"),(3,"Three")]);
+        let mut delta = table(&[(3, "Updated")]);
+        if case == "fixed" {
+            for view in [&mut page, &mut delta] {
+                view["result"]["columnAttributes"][0]["fixed"] = true.into();
+            }
+        }
+        let mut pending = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":FIRST}));
+        focus_range(cx, "ozma-column-0", "ozma-table-row-0");
+        wb.update_in(cx, |wb, w, _| assert_eq!(wb.ozma.as_ref().unwrap().focused_range_scope(w), Some(0)));
+        event(&wb, cx, FIRST, "patch");
+        advance(cx, 280);
+        assert_eq!(sent(&mut pending)["realtime"], FIRST);
+        match case {
+            "click" | "fixed" => focus_range(cx, "ozma-column-0", "ozma-table-row-1"),
+            key => cx.simulate_keystrokes(key),
+        }
+        let _idle = reply(&wb, cx, json!({"session":"one","view":delta,"pageToken":SECOND,
+            "rowPatch":{"base":FIRST,"length":3,"moves":[],"indices":[2]}}));
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into())));
+        cx.simulate_keystrokes("cmd-v");
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert_eq!(view.model_at(0).unwrap().value(2, 0), "Updated");
+            if view.range.is_some() || view.dirty() {
+                pasted.push((case, view.model_at(0).unwrap().value(0, 0).clone()));
+            }
+        });
+    }
+    assert!(pasted.is_empty(), "stale targets: {pasted:?}");
+}
+
+#[gpui::test]
+fn live_range_drops_the_paste_target_while_its_schema_is_pending(cx: &mut gpui::TestAppContext) {
+    let mut pasted = Vec::new();
+    for (schema, sibling) in [(SECOND, true), (FIRST, true), (SECOND, false), (FIRST, false)] {
+        let (wb, cx) = fixture(cx);
+        open(&wb, cx, "one");
+        let mut pending = paired_children(&wb, cx);
+        focus_range(cx, "ozma-child-1-column-0", "ozma-child-1-table-row-0");
+        wb.update_in(cx, |wb, w, _| assert_eq!(wb.ozma.as_ref().unwrap().focused_range_scope(w), Some(1)));
+        if sibling {
+            event(&wb, cx, THIRD, "patch");
+            advance(cx, 280);
+            assert_eq!(sent(&mut pending)["scope"], 2);
+        }
+        event(&wb, cx, schema, "schema");
+        if sibling {
+            pending = reply(&wb, cx, json!({"session":"one","view":table(&[(9,"Fresh")]),"pageToken":FOURTH,
+                "rowPatch":{"base":THIRD,"length":1,"moves":[],"indices":[0]}}));
+        }
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into())));
+        cx.simulate_keystrokes("cmd-v");
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            if view.range.is_some() || view.dirty() {
+                pasted.push((schema, sibling, view.model_at(1).unwrap().value(0, 0).clone()));
+            }
+        });
+        assert!(pending.try_recv().unwrap().is_none());
+        advance(cx, 280);
+        let refresh = sent(&mut pending);
+        assert_eq!(refresh["scope"], usize::from(schema == SECOND));
+        assert_eq!(refresh["autoPage"], true);
+    }
+    assert!(pasted.is_empty(), "stale targets: {pasted:?}");
 }
 
 #[gpui::test]
