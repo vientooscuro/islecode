@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
+mod values;
+pub(super) use values::{interval_text, parse_value};
 pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
@@ -69,6 +71,7 @@ impl Cell {
 
 #[derive(Clone)]
 pub struct Action {
+    pub scope: usize,
     pub caption: String,
     pub schema: String,
     pub name: String,
@@ -86,7 +89,7 @@ pub struct Model {
     pub(super) frame_markup: super::markup::Cache,
     pub(super) form_mode: Option<Box<str>>,
     pub(super) arguments: Option<Box<super::arguments::Arguments>>,
-    user_strings: Value,
+    pub(super) user_strings: Value,
     pub attrs: Value,
     pub(super) export_to_csv: bool,
     pub column_attrs: Vec<Value>,
@@ -99,6 +102,8 @@ pub struct Model {
     pub(super) username: Option<String>,
     pub(super) board_labels: BTreeMap<i64, String>,
     names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
+    directory: Option<Box<references::Directory>>,
+    denied_references: BTreeSet<usize>,
     template: Option<Vec<Cell>>,
     pub(super) csv_columns: Vec<usize>,
     csv_writable: Vec<bool>,
@@ -119,6 +124,33 @@ pub struct Model {
     pub(super) has_row_links: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
+}
+
+pub(super) fn merge_user_strings(target: &mut Value, incoming: Value) {
+    let Value::Object(groups) = incoming else { return };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    for (schema, messages) in groups {
+        let Value::Object(messages) = messages else { continue };
+        if !target[&schema].is_object() {
+            target[&schema] = json!({});
+        }
+        for (key, text) in messages {
+            if text.is_string() {
+                target[&schema][&key] = text;
+            }
+        }
+    }
+}
+
+pub(super) fn user_label<'a>(strings: &'a Value, value: &'a Value) -> Option<&'a str> {
+    if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
+        && let Some(text) = strings[schema][message].as_str()
+    {
+        return Some(text);
+    }
+    label(value)
 }
 
 pub(super) fn label(value: &Value) -> Option<&str> {
@@ -179,6 +211,7 @@ pub(super) fn action(value: &Value) -> Option<Action> {
     };
     let confirm = &value["confirm"];
     Some(Action {
+        scope: 0,
         caption: label(&value["caption"]).or_else(|| label(&value["name"])).unwrap_or(name).into(),
         schema: schema.into(),
         name: name.into(),
@@ -259,43 +292,6 @@ fn ungroup(input: &str) -> Option<String> {
     Some(raw.trim_end_matches('.').replace(spaces, ""))
 }
 
-pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
-    let value = input.trim();
-    match kind["type"].as_str() {
-        Some("string") => Ok(input.into()),
-        Some("enum") if kind["values"].as_array().is_some_and(|a| a.iter().any(|v| v == input)) => Ok(input.into()),
-        Some("enum") => Err(format!("Expected one of {}", kind["values"])),
-        Some("int" | "reference") => value.parse::<i32>().map(Value::from).map_err(|_| "Expected an integer or record ID.".into()),
-        Some("decimal") => value
-            .strip_prefix('+')
-            .unwrap_or(value)
-            .parse::<serde_json::Number>()
-            .map(Value::Number)
-            .map_err(|_| "Expected a decimal number.".into()),
-        Some("bool") => value.to_ascii_lowercase().parse::<bool>().map(Value::from).map_err(|_| "Expected true or false.".into()),
-        Some("json") => serde_json::from_str(input).map_err(|e| e.to_string()),
-        Some("array") => {
-            let values = serde_json::from_str::<Vec<Value>>(input).map_err(|_| "Expected a JSON array.")?;
-            let subtype = &kind["subtype"];
-            if subtype["type"] == "json" {
-                return Ok(Value::Array(values));
-            }
-            values.iter().map(|v| parse_value(subtype, &display(v))).collect::<Result<Vec<_>, _>>().map(Value::Array)
-        }
-        Some("date") => chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected YYYY-MM-DD.".into()),
-        Some("datetime") => chrono::DateTime::parse_from_rfc3339(value)
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected an ISO date and time with a time zone.".into()),
-        Some("localdatetime") => chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
-            .map(|_| Value::from(value))
-            .map_err(|_| "Expected a local date and time without a UTC offset.".into()),
-        Some("uuid" | "interval") => Ok(value.into()),
-        _ => Err("Unsupported field type.".into()),
-    }
-}
-
 // FormField.vue merges attributes. Table.vue::valueIsReadOnly tests every level.
 fn soft_disabled(form: bool, attrs: [&Value; 4]) -> bool {
     if form {
@@ -312,12 +308,7 @@ pub(super) fn table_column_visible(column: &Value, view: &Value) -> bool {
 impl Model {
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
-        if let (Some(schema), Some(message)) = (value["schema"].as_str(), value["message"].as_str())
-            && let Some(text) = self.user_strings[schema][message].as_str()
-        {
-            return Some(text);
-        }
-        label(value)
+        user_label(&self.user_strings, value)
     }
 
     #[cfg(test)]
@@ -358,6 +349,8 @@ impl Model {
             main: info["mainEntity"]["entity"].clone(),
             original_rows: rows.len(),
             names: BTreeMap::new(),
+            directory: None,
+            denied_references: BTreeSet::new(),
             username: None,
             board_labels: BTreeMap::new(),
             next_key: 0,
@@ -399,6 +392,15 @@ impl Model {
         let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
 
         let restrictions = select_restrictions(&payload["permissions"]);
+        // An empty board still has a domain for each configured lane. A delta
+        // must also prove it has the same rights as the labels it would inherit.
+        for (col, info) in model.column_info.iter().enumerate() {
+            let kind = info["mainField"]["field"].get("fieldType").unwrap_or(&info["valueType"]);
+            let target = if kind["type"] == "array" { &kind["subtype"] } else { kind };
+            if target["type"] == "reference" && !model.select_allowed(col, kind, &Value::Null, None, restrictions) {
+                model.denied_references.insert(col);
+            }
+        }
         model.prepare_records(payload, restrictions);
         for (row_index, row) in rows.iter().enumerate() {
             model.records.push(model.record_for(row));
@@ -519,6 +521,7 @@ impl Model {
             }
             && self.column_info == page.column_info
             && self.column_attrs == page.column_attrs
+            && self.denied_references == page.denied_references
             && self.delete_allowed == page.delete_allowed
             && self.can_insert() == page.can_insert()
             && self.csv_columns == page.csv_columns
@@ -530,6 +533,7 @@ impl Model {
     // so an edit through either side of a join reaches every occurrence of the same record.
     pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_labels(&mut page, |row| row + start);
         self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
@@ -555,15 +559,7 @@ impl Model {
         self.labels.append(&mut page.labels);
         self.removed.append(&mut page.removed);
         super::markup::merge(&mut self.frame_markup, std::mem::take(&mut page.frame_markup));
-        if let Value::Object(groups) = page.user_strings.take() {
-            for (schema, messages) in groups {
-                if let Value::Object(messages) = messages {
-                    for (key, value) in messages {
-                        self.user_strings[&schema][&key] = value;
-                    }
-                }
-            }
-        }
+        merge_user_strings(&mut self.user_strings, page.user_strings.take());
     }
 
     pub(super) fn field_disabled(&self, row: usize, col: usize) -> bool {
@@ -642,6 +638,10 @@ impl Model {
             String::new()
         } else if let Some(kind @ ("date" | "datetime" | "localdatetime")) = self.rows[row][col].kind["type"].as_str() {
             value.as_str().and_then(|raw| self.calendar_format(row, col, true).text(kind, raw)).unwrap_or_else(|| display(value))
+        } else if self.rows[row][col].kind["type"] == "interval" {
+            interval_text(value)
+        } else if let Some(items) = value.as_array() && self.rows[row][col].kind["subtype"]["type"] == "interval" {
+            Value::Array(items.iter().map(|v| if v.is_string() { interval_text(v).into() } else { v.clone() }).collect()).to_string()
         } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
         } else {
@@ -703,7 +703,7 @@ impl Model {
             } else {
                 parse_value(&cell.kind, &display(&value))?
             };
-            let reset = value == cell.initial && !self.is_new(row);
+            let reset = !self.is_new(row) && values::same_value(&cell.kind, &cell.initial, &value);
             edits.push((field, (!reset).then_some(value)));
         }
         if !edits.is_empty() {
@@ -732,6 +732,7 @@ impl Model {
         self.board.take();
         for (row, col) in self.aliases[field].clone() {
             self.rows[row][col].dirty = self.changes.contains_key(field);
+            self.reindex_cell(row, col);
             self.format_cell(row, col);
         }
     }
@@ -800,6 +801,126 @@ pub(in crate::workbench::ozma) mod tests {
         model.discard();
         assert!(!model.dirty());
         assert_eq!(model.rows[1][0].display, "Nine");
+    }
+
+    #[test]
+    fn numeric_input_accepts_equivalent_ozma_spellings_without_rounding_a_value() {
+        let int = json!({"type":"int"});
+        let decimal = json!({"type":"decimal"});
+        for (input, expected) in [("9.0", 9), ("+08.", 8), ("23e0", 23), ("03100e-2", 31), ("-0", 0)] {
+            assert_eq!(parse_value(&int, input).unwrap(), expected, "{input}");
+        }
+        for input in ["+-3", "++1", "2e+-1", "1e999", "1e-500", "0.999999999999999999", "9007199254740993"] {
+            assert!(parse_value(&decimal, input).is_err(), "{input}");
+        }
+        assert_eq!(parse_value(&decimal, " +.125 ").unwrap(), json!(0.125));
+        assert_eq!(parse_value(&decimal, " -01.5e2 ").unwrap(), json!(-150));
+        assert!(parse_value(&int, "9.0000000000000001").is_err());
+        assert!(parse_value(&int, "2147483648").is_err());
+    }
+
+    #[test]
+    fn structured_input_preserves_strings_and_rejects_rounded_numbers_before_a_patch() {
+        let doc = json!({"type":"json"});
+        let array = json!({"type":"array","subtype":{"type":"decimal"}});
+        for (kind, input) in [(&doc, r#"{"ref":9007199254740993}"#), (&array, "[5,9.0000000000000001]")] {
+            assert!(parse_value(kind, input).is_err(), "{input}");
+        }
+        let valid = json!({"ref":"9007199254740993","weight":0.125,"active":false});
+        assert_eq!(parse_value(&doc, &valid.to_string()).unwrap(), valid);
+        assert_eq!(parse_value(&array, "[1,2.5]").unwrap(), json!([1,2.5]));
+    }
+
+    #[test]
+    fn nodatime_intervals_round_trip_signed_components_through_the_editor() {
+        let kind = json!({"type":"interval"});
+        for (wire, ui) in [
+            ("PT-1S-500s", "-PT1.5S"), ("PT1S234s567000n", "PT1.234567S"), ("P-3M3D", "P-3M3D"),
+            ("PT-1H-30M", "-PT1H30M"), ("P0D", "P0D"),
+        ] {
+            let page = json!({"info":{"columns":[{"name":"elapsed","valueType":kind}]},
+                "result":{"rows":[{"values":[{"value":wire}]}]}});
+            let model = Model::parse(&page).unwrap();
+            assert_eq!(model.rows[0][0].display, ui);
+            assert_eq!(model.input(0, 0), ui);
+            assert_eq!(parse_value(&kind, ui).unwrap(), wire);
+        }
+        assert_eq!(parse_value(&kind, "PT0.0001S").unwrap(), "PT100000n");
+        assert_eq!(parse_value(&kind, "PT2345670t").unwrap(), "PT234s567000n");
+        assert!(parse_value(&kind, "PT0.0000001S").is_err());
+    }
+
+    #[test]
+    fn intervals_accept_exact_fractional_milliseconds() {
+        let interval = json!({"type":"interval"});
+        assert_eq!(parse_value(&interval, "0.001").unwrap(), "PT1000n");
+        assert_eq!(parse_value(&interval, "-0.125").unwrap(), "PT-125000n");
+        assert_eq!(parse_value(&interval, "-1500.001").unwrap(), "PT-1S-500s-1000n");
+        assert!(parse_value(&interval, "0.0001").is_err());
+    }
+
+    #[test]
+    fn interval_array_tags_and_editor_agree_with_the_display_text() {
+        let kind = json!({"type":"array","subtype":{"type":"interval"}});
+        let values = json!(["PT-1S-500s","PT1H","PT-125000n"]);
+        let page = json!({"info":{"columns":[{"name":"elapsed","valueType":kind}]},
+            "result":{"rows":[{"values":[{"value":values}]}]}});
+        let model = Model::parse(&page).unwrap();
+        assert_eq!(model.rows[0][0].display, "-PT1.5S, PT1H, -PT0.000125S");
+        assert_eq!(model.array_label(0, 0, &values[0]), "-PT1.5S");
+        let input = model.input(0, 0);
+        assert_eq!(input, r#"["-PT1.5S","PT1H","-PT0.000125S"]"#);
+        assert_eq!(parse_value(&kind, &input).unwrap(), values);
+    }
+
+    #[test]
+    fn reentering_an_integral_decimal_array_does_not_create_a_change() {
+        let mut page = crate::workbench::ozma::board::tests::data();
+        page["permissions"]["crm.deal"]["columnFields"]["rank"]["fieldType"] = json!({"type":"array","subtype":{"type":"decimal"}});
+        page["result"]["rows"][0]["values"][1]["value"] = json!([9.0, 0, 3.125]);
+        let mut model = Model::parse(&page).unwrap();
+        model.edit(0, 1, Some("[9,0.0,3.125]")).unwrap();
+        assert!(!model.dirty());
+        model.edit(0, 1, Some("[0,9,3.125]")).unwrap();
+        assert!(model.dirty());
+    }
+
+    #[test]
+    fn fractional_intervals_follow_the_smallest_supplied_unit() {
+        let interval = json!({"type":"interval"});
+        for (raw, wire) in [
+            ("PT1.5H", "PT1H30M"), ("-PT1,5H", "PT-1H-30M"), ("PT1.5M", "PT1M30S"),
+            ("P1.5Y", "P1Y6M"), ("P1.5W", "P10DT12H"), ("P1DT2.5H", "P1DT2H30M"),
+            ("PT2H3M4.50000S", "PT2H3M4S500s"), ("01:02:03.5", "PT1H2M3S500s"),
+            ("1.01:02:03.5", "P1DT1H2M3S500s"), ("-02:30", "PT-2H-30M"),
+        ] {
+            assert_eq!(parse_value(&interval, raw).unwrap(), wire, "{raw}");
+            assert_eq!(parse_value(&interval, wire).unwrap(), wire);
+        }
+        for invalid in ["garbage", "PT", "PT1.5H45M", "P0.2DT1S", "1:xx", "P0.5M"] {
+            assert!(parse_value(&interval, invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn reentering_an_integral_decimal_does_not_create_a_change() {
+        let mut page = crate::workbench::ozma::board::tests::data();
+        page["result"]["rows"][0]["values"][1]["value"] = json!(9.0);
+        let mut model = Model::parse(&page).unwrap();
+        model.edit(0, 1, Some("09.00")).unwrap();
+        assert!(!model.dirty());
+    }
+
+    #[test]
+    fn structured_input_shares_the_duration_and_identifier_rules_used_on_import() {
+        let interval = json!({"type":"interval"});
+        let uuid = json!({"type":"uuid"});
+        assert_eq!(parse_value(&interval, "-1500").unwrap(), "PT-1S-500s");
+        assert_eq!(parse_value(&interval, "P1Y2M1DT1H").unwrap(), "P1Y2M1DT1H");
+        assert!(parse_value(&interval, "PT").is_err());
+        assert!(parse_value(&uuid, "partial").is_err());
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(parse_value(&uuid, id).unwrap(), id);
     }
 
     #[test]

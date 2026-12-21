@@ -768,6 +768,47 @@ test('native UserString bridge projects only displayed cell labels and leaves bu
 	});
 });
 
+test('UserString projections for returned links and post-create prompts preserve raw action data', async () => {
+	const ref = message => ({ schema: 'crm', message });
+	const command = { action: { schema: 'crm', name: 'review' }, args: { caption: ref('Hidden') },
+		caption: ref('Review'), confirm: { message: ref('Ready'), oktitle: ref('Proceed') } };
+	const action = {
+		finishInfo: { status: 'warning', message: ref('Pending') },
+		result: { toast: ref('Saved'), title: ref('Tasks'), next: {
+			question: { title: ref('Continue') }, yes: command, no: { ref: { name: 'more' }, args: { title: ref('Hidden') } },
+		} },
+	};
+	let reads = 0;
+	const result = { attributes: { post_create_link: command }, rows: [] };
+	await fixture(async (url, options) => {
+		if (url.endsWith('/translations_by_language/entries')) {
+			reads++;
+			assert.equal(JSON.parse(options.body).args.language, 'pt');
+			return entries(['schema_name', 'message', 'translation'], [
+				['crm', 'Proceed', 'Avançar'], ['crm', 'Review', 'Rever'], ['crm', 'Ready', 'Pronto?'],
+				['crm', 'Pending', 'Pendente'], ['crm', 'Continue', 'Continuar?'],
+				['crm', 'Saved', 'Salvo'], ['crm', 'Tasks', 'Tarefas'], ['crm', 'Hidden', 'Privado'],
+			]);
+		}
+		if (url.endsWith('/run')) return Response.json(action);
+		return Response.json({ info: { columns: [] }, result });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const item = { schema: 'crm', name: 'tasks' };
+		const run = operation => db.userView({ item, language: 'pt-BR', operation });
+		const reply = await run({ type: 'action', schema: 'crm', name: 'apply', args: {} });
+		assert.deepEqual(reply.action, action);
+		const labels = { Proceed: 'Avançar', Review: 'Rever', Ready: 'Pronto?' };
+		assert.deepEqual(structuredClone(reply.userStrings), {
+			crm: { ...labels, Pending: 'Pendente', Continue: 'Continuar?', Saved: 'Salvo', Tasks: 'Tarefas' },
+		});
+		const page = await run({ type: 'load', offset: 0, limit: 20 });
+		assert.deepEqual(page.view.result.attributes.post_create_link, command);
+		assert.deepEqual(structuredClone(page.view.userStrings), { crm: labels });
+		assert.equal(reads, 1);
+	});
+});
+
 test('native UserString projection uses the form mode default for omitted and null arguments', async () => {
 	const item = { schema: 'crm', name: 'contacts' };
 	const value = { ref: item, caption: { schema: 'crm', message: 'Tasks' } };
@@ -824,6 +865,33 @@ test('native UserString bridge follows only content in one-column menus, includi
 		const { view } = await load('menu');
 		assert.deepEqual(view.result.rows[0].values[0].value, value);
 		assert.deepEqual(structuredClone(view.userStrings), { ['__proto__']: { Group: 'Grupo', constructor: 'Abrir' } });
+	});
+});
+
+test('each write carries the permissions in effect when its request is sent', async () => {
+	const host = 'http://127.0.0.1:5099';
+	const events = [];
+	const item = { schema: 'crm', name: 'tasks' };
+	await fixture(async url => {
+		if (url === host + '/token') return Response.json({ access_token: require('node:crypto').randomUUID(), expires_in: 1 });
+		if (url.endsWith('/transaction/')) {
+			events.push('save');
+			return Response.json({ results: [{ type: 'insert', id: 2 }] });
+		}
+		if (url.endsWith('/run')) {
+			events.push('action');
+			return Response.json({ result: 'done' });
+		}
+		return entries([], []);
+	}, async () => {
+		const db = await connect({ host, user: 'test', database: host + '/token' }, require('node:crypto').randomUUID());
+		await db.query('select 1', item, 1, 'funql');
+		db.onInvalidate(event => events.push(event.reason));
+		const run = operation => db.userView({ item, started: () => events.push('started'), operation });
+		await run({ type: 'save', operations: [{ type: 'insert', entity: item, fields: { title: 'Draft' } }] });
+		await run({ type: 'action', schema: 'crm', name: 'send', args: {} });
+		assert.deepEqual(events, ['auth', 'started', 'save', 'write', 'auth', 'started', 'action', 'write']);
+		db.close();
 	});
 });
 

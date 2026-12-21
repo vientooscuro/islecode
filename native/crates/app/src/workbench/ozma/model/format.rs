@@ -343,6 +343,7 @@ impl Model {
                     return text;
                 }
             }
+            Some("interval") => return super::interval_text(value),
             Some("array") => {
                 if cell.kind["subtype"]["type"] == "string" && super::super::Layout::from_attrs(&self.attrs) == super::super::Layout::Table {
                     return crate::contextkey::js_string(Some(value));

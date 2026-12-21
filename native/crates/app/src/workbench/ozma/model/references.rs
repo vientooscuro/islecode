@@ -1,121 +1,403 @@
 //! OzmaCRM state/entries.ts::fetchEntriesByDomainByIds and Board.vue::groupInfo.
 //! Resolve only IDs on the current page, in the same scope as the field's picker.
 use super::*;
-use crate::workbench::ozma::navigation;
+use crate::workbench::ozma::{cache, navigation};
+use std::{collections::HashMap, sync::Arc};
 
-const MAX_SOURCES: usize = 8;
 const MAX_IDS: usize = 250;
-const MAX_IDS_PER_SOURCE: usize = 5000;
+// These limits only bound reuse across appends and edits, never which IDs may be resolved.
+const SOURCE_CACHE: usize = 16_384;
+const MODEL_CACHE: usize = 65_536;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 enum Position {
-    Cell(usize, usize),
+    Board,
     Argument(usize),
+    Cell(usize, usize),
 }
 
-fn group(sources: &mut Vec<Source>, source: Value) -> Option<&mut Source> {
-    if let Some(index) = sources.iter().position(|g| g.source == source) {
-        return Some(&mut sources[index]);
-    }
-    if sources.len() >= MAX_SOURCES {
-        return None;
-    }
-    sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
-    sources.last_mut()
-}
-
+#[derive(Default)]
 struct Source {
-    source: Value,
-    batches: BTreeMap<i64, usize>,
-    current: usize,
+    targets: BTreeMap<i64, Vec<Position>>,
+    known: HashMap<i64, Option<Box<str>>>,
 }
 
-impl Source {
-    fn add(&mut self, batches: &mut Vec<Batch>, position: Position, ids: impl Iterator<Item = i64>) -> Option<usize> {
-        let mut last = None;
-        for id in ids {
-            let index = if let Some(&batch) = self.batches.get(&id) {
-                batch
-            } else {
-                if self.batches.len() == MAX_IDS_PER_SOURCE {
-                    continue;
-                }
-                if self.batches.len().is_multiple_of(MAX_IDS) {
-                    self.current = batches.len();
-                    batches.push(Batch {
-                        source: self.source.clone(),
-                        ids: BTreeMap::new(),
-                        finish: Vec::new(),
-                        board: false,
-                    });
-                }
-                self.batches.insert(id, self.current);
-                self.current
-            };
-            let positions = batches[index].ids.entry(id).or_default();
-            if positions.last() != Some(&position) {
-                positions.push(position);
-            }
-            last = Some(index.max(last.unwrap_or(0)));
-        }
-        last
-    }
-}
-
+#[derive(Clone)]
 pub(in crate::workbench::ozma) struct Batch {
-    source: Value,
-    ids: BTreeMap<i64, Vec<Position>>,
-    // Process batches in request order. A long array is formatted once, after its last batch.
-    finish: Vec<Position>,
-    board: bool,
+    revision: Arc<()>,
+    source: Arc<Value>,
+    ids: BTreeSet<i64>,
 }
 
 impl Batch {
     pub fn request(&self) -> Value {
-        json!({"type":"options","source":self.source,"ids":self.ids.keys().collect::<Vec<_>>(),"offset":0,"limit":self.ids.len()})
+        json!({"type":"options","source":*self.source,"ids":self.ids,"offset":0,"limit":self.ids.len()})
     }
 
-    pub fn apply(&self, model: &mut Model, reply: &Value) {
-        for item in reply["options"].as_array().into_iter().flatten().take(MAX_IDS) {
-            let (Some(id), Some(label)) = (item["id"].as_i64(), item["label"].as_str()) else { continue };
-            let Some(positions) = self.ids.get(&id) else { continue };
-            if self.board {
-                model.board_labels.insert(id, label.to_owned());
+    pub fn lookup(&self) -> Value {
+        json!({"source":*self.source,"ids":self.ids})
+    }
+
+    pub fn apply(self, model: &mut Model, reply: &Value) -> Updates {
+        let options = reply["options"].as_array();
+        if let Some(index) = model.directory.as_mut().filter(|d| Arc::ptr_eq(&d.revision, &self.revision)) {
+            // Retry the exact failed IDs once. An empty options array is a real
+            // negative answer. A second error is never cached as one.
+            if index.retry.take().is_none() && options.is_none() {
+                index.retry = Some(Retry { batch: self, delayed: false });
+                return Updates::default();
             }
-            for &position in positions {
-                match position {
-                    Position::Cell(row, col) => { model.names.entry((row, col)).or_default().insert(id, label.to_owned()); }
-                    Position::Argument(index) => {
-                        if let Some(args) = &mut model.arguments {
-                            args.fields[index].names.insert(id, label.to_owned());
-                        }
+        }
+        let names = options
+            .into_iter()
+            .flatten()
+            .take(MAX_IDS)
+            .filter_map(|option| Some((option["id"].as_i64()?, option["label"].as_str()?)))
+            .collect::<BTreeMap<_, _>>();
+        self.resolve(model, options.is_some(), |id| names.get(&id).copied())
+    }
+
+    fn resolve<'a>(self, model: &mut Model, cache: bool, lookup: impl Fn(i64) -> Option<&'a str>) -> Updates {
+        let mut changes = Updates::default();
+        let Some(mut index) = model.directory.take() else { return changes };
+        if !Arc::ptr_eq(&index.revision, &self.revision) {
+            model.directory = Some(index);
+            return changes;
+        }
+        let Some(group) = index.sources.get_mut(&self.source) else {
+            model.directory = Some(index);
+            return changes;
+        };
+        let mut source_bytes = if cache && group.known.is_empty() {
+            cache::response_bytes(&self.source).saturating_add(std::mem::size_of::<Source>())
+        } else {
+            0
+        };
+        for id in self.ids {
+            let Some(targets) = group.targets.remove(&id) else { continue };
+            let name = lookup(id);
+            let weight = name.map_or(0, str::len);
+            let cost = source_bytes.saturating_add(64).saturating_add(weight);
+            if cache && group.known.len() < SOURCE_CACHE && index.cached < MODEL_CACHE && cost <= CACHE_BYTES - index.bytes {
+                index.cached += 1;
+                index.bytes += cost;
+                source_bytes = 0;
+                group.known.insert(id, name.map(Into::into));
+            }
+            // Count the cached string, cell maps and expanded display text for Back.
+            model.cache_bytes = model.cache_bytes.saturating_add(weight.saturating_mul(1 + targets.len()));
+            for target in targets {
+                let Some(slot) = index.pending.get_mut(&target) else { continue };
+                if !slot.ids.remove(&id) {
+                    continue;
+                }
+                if let Some(name) = name {
+                    target.remember(model, id, name);
+                    slot.changed = true;
+                }
+                // Complete each array once, even when visible rows changed the request order.
+                if slot.ids.is_empty() {
+                    if slot.changed {
+                        target.finish(model, &mut changes);
                     }
+                    index.pending.remove(&target);
                 }
             }
         }
-        if self.board {
-            model.board.take();
+        if group.known.is_empty() && group.targets.is_empty() {
+            index.sources.remove(&self.source);
         }
-        for &position in &self.finish {
-            match position {
-                Position::Cell(row, col) => {
-                    if model.names.contains_key(&(row, col)) {
-                        model.format_cell(row, col);
-                    }
+        model.directory = Some(index);
+        changes
+    }
+}
+
+#[derive(Default)]
+pub(in crate::workbench::ozma) struct Updates {
+    pub cells: Vec<(usize, usize, u16)>,
+    pub board: bool,
+}
+
+impl Position {
+    fn remember(self, model: &mut Model, id: i64, name: &str) {
+        match self {
+            Self::Board => {
+                model.board_labels.insert(id, name.to_owned());
+            }
+            Self::Argument(i) => {
+                if let Some(args) = &mut model.arguments {
+                    args.fields[i].names.entry(id).or_insert_with(|| name.to_owned());
                 }
-                Position::Argument(index) => {
-                    if let Some(args) = &mut model.arguments {
-                        args.fields[index].format();
-                    }
+            }
+            Self::Cell(row, col) => {
+                model.names.entry((row, col)).or_default().insert(id, name.to_owned());
+            }
+        }
+    }
+
+    fn finish(self, model: &mut Model, updates: &mut Updates) {
+        match self {
+            Self::Board => {
+                model.board.take();
+                updates.board = true;
+            }
+            Self::Argument(i) => {
+                if let Some(args) = &mut model.arguments {
+                    args.fields[i].format();
+                }
+            }
+            Self::Cell(row, col) => {
+                let before = &model.rows[row][col];
+                updates.cells.push((row, col, before.fitted_width));
+                let displayed = before.display.len();
+                let empty = before.card_text().trim().is_empty();
+                model.format_cell(row, col);
+                let after = &model.rows[row][col];
+                model.cache_bytes = model.cache_bytes.saturating_add(after.display.len().saturating_sub(displayed));
+                // Board card lines have fixed height. A line appears or disappears
+                // only when the resolved text crosses the empty-string boundary.
+                if empty != after.card_text().trim().is_empty() {
+                    model.board.take();
                 }
             }
         }
+    }
+
+    fn moved(self, remap: &impl Fn(usize) -> Option<usize>) -> Option<Self> {
+        match self {
+            Self::Cell(row, col) => Some(Self::Cell(remap(row)?, col)),
+            _ => Some(self),
+        }
+    }
+}
+
+struct Retry {
+    batch: Batch,
+    delayed: bool,
+}
+
+struct Slot {
+    source: Arc<Value>,
+    ids: BTreeSet<i64>,
+    changed: bool,
+}
+
+// Construct both directions on the parsing executor. Lookup only visits visible
+// positions and one batch, while the reverse index fans shared IDs out once.
+#[derive(Default)]
+pub(super) struct Directory {
+    home: String,
+    revision: Arc<()>,
+    retry: Option<Retry>,
+    sources: HashMap<Arc<Value>, Source>,
+    pending: BTreeMap<Position, Slot>,
+    cached: usize,
+    bytes: usize,
+}
+
+impl Directory {
+    fn invalidate(&mut self) {
+        self.retry = None;
+        Arc::make_mut(&mut self.revision);
+    }
+
+    pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        self.invalidate();
+        self.pending = std::mem::take(&mut self.pending).into_iter().filter_map(|(p, slot)| Some((p.moved(&map)?, slot))).collect();
+        self.sources.retain(|_, group| {
+            group.targets.retain(|_, targets| {
+                targets.retain_mut(|p| {
+                    let Some(to) = p.moved(&map) else { return false };
+                    *p = to;
+                    true
+                });
+                !targets.is_empty()
+            });
+            !group.targets.is_empty() || !group.known.is_empty()
+        });
+    }
+
+    pub(super) fn discard(&mut self, row: usize) {
+        while let Some((&position, _)) = self.pending.range(Position::Cell(row, 0)..=Position::Cell(row, usize::MAX)).next() {
+            self.remove(position);
+        }
+    }
+
+    fn intern(&mut self, source: Value) -> Arc<Value> {
+        if let Some((key, _)) = self.sources.get_key_value(&source) {
+            return key.clone();
+        }
+        let key = Arc::new(source);
+        self.sources.insert(key.clone(), Source::default());
+        key
+    }
+
+    fn add(&mut self, position: Position, source: Arc<Value>, ids: impl Iterator<Item = i64>) {
+        self.invalidate();
+        let group = self.sources.entry(source.clone()).or_default();
+        let slot = self.pending.entry(position).or_insert_with(|| Slot {
+            source,
+            ids: BTreeSet::new(),
+            changed: false,
+        });
+        for id in ids {
+            if slot.ids.insert(id) {
+                group.targets.entry(id).or_default().push(position);
+            }
+        }
+    }
+
+    fn remove(&mut self, position: Position) {
+        let Some(slot) = self.pending.remove(&position) else { return };
+        self.invalidate();
+        let Some(group) = self.sources.get_mut(&slot.source) else { return };
+        for id in slot.ids {
+            if let Some(targets) = group.targets.get_mut(&id) {
+                targets.retain(|&p| p != position);
+                if targets.is_empty() {
+                    group.targets.remove(&id);
+                }
+            }
+        }
+        if group.targets.is_empty() && group.known.is_empty() {
+            self.sources.remove(&slot.source);
+        }
+    }
+
+    fn row(&self, row: usize) -> impl Iterator<Item = &Slot> {
+        self.pending.range(Position::Cell(row, 0)..=Position::Cell(row, usize::MAX)).map(|(_, slot)| slot)
+    }
+
+    fn next(&self, visible: &[usize]) -> Option<Batch> {
+        if let Some(retry) = &self.retry {
+            return Some(retry.batch.clone());
+        }
+        let (position, first) = self.pending.first_key_value()?;
+        let mut visible = visible.iter().flat_map(|&row| self.row(row)).peekable();
+        let source = if matches!(position, Position::Cell(..)) {
+            visible.peek().copied().unwrap_or(first)
+        } else {
+            first
+        }
+        .source
+        .clone();
+        let mut ids = BTreeSet::new();
+        for slot in visible.take(MAX_IDS).chain(self.pending.values().take(MAX_IDS)) {
+            if !Arc::ptr_eq(&source, &slot.source) {
+                continue;
+            }
+            for &id in &slot.ids {
+                ids.insert(id);
+                if ids.len() == MAX_IDS {
+                    return Some(Batch {
+                        revision: self.revision.clone(),
+                        source,
+                        ids,
+                    });
+                }
+            }
+        }
+        for &id in self.sources[&source].targets.keys() {
+            ids.insert(id);
+            if ids.len() == MAX_IDS {
+                break;
+            }
+        }
+        Some(Batch {
+            revision: self.revision.clone(),
+            source,
+            ids,
+        })
+    }
+
+    fn cell(&mut self, model: &Model, row: usize, col: usize) {
+        let cell = &model.rows[row][col];
+        if !cell.select_allowed || cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference" || !model.visible(row, col) || !model.control(row, col).is_empty() {
+            return;
+        }
+        let Some(values) = model.value(row, col).as_array() else { return };
+        let names = model.names.get(&(row, col));
+        let mut missing = values
+            .iter()
+            .filter_map(Value::as_i64)
+            .filter(|id| names.is_none_or(|map| !map.contains_key(id)))
+            .peekable();
+        if missing.peek().is_some()
+            && let Ok(source) = model.picker_source(Some(row), col, &self.home)
+        {
+            let source = self.intern(source);
+            self.add(Position::Cell(row, col), source, missing);
+        }
+    }
+
+    fn collect(model: &Model, home: &str, full: bool) -> Self {
+        let mut index = Self {
+            home: home.into(),
+            ..Self::default()
+        };
+        if full
+            && model.attrs["type"] == "board"
+            && let Some(col) = model.column_attrs.iter().position(|a| a["board_group"] == true)
+            && let main = &model.column_info[col]["mainField"]
+            && main["field"]["fieldType"]["type"] == "reference"
+            && main["name"].is_string()
+            && !model.denied_references.contains(&col)
+            && model.rows.iter().all(|row| row[col].select_allowed)
+            && let Some(lanes) = model.attrs["board_columns"].as_array()
+        {
+            let mut ids = lanes.iter().filter_map(Value::as_i64).peekable();
+            if ids.peek().is_some() {
+                let source = index.intern(json!({"entity":model.main,"field":main["name"]}));
+                index.add(Position::Board, source, ids);
+            }
+        }
+        if full && let Some(arguments) = &model.arguments {
+            for &i in &arguments.visible {
+                let arg = &arguments.fields[i];
+                let Some(value) = arg.value.as_ref() else { continue };
+                let mut ids = value
+                    .as_i64()
+                    .into_iter()
+                    .chain(value.as_array().into_iter().flatten().filter_map(Value::as_i64))
+                    .peekable();
+                if ids.peek().is_some()
+                    && let Ok(source) = arg.source(home)
+                {
+                    let source = index.intern(source);
+                    index.add(Position::Argument(i), source, ids);
+                }
+            }
+        }
+        for (row, cells) in model.rows.iter().enumerate() {
+            for col in 0..cells.len() {
+                index.cell(model, row, col);
+            }
+        }
+        // A same-source directory answer can improve another row's fallback pun.
+        if !index.sources.is_empty() {
+            for (&(row, col), names) in &model.names {
+                if !model.rows[row][col].select_allowed || !model.visible(row, col) || !model.control(row, col).is_empty() {
+                    continue;
+                }
+                let Ok(source) = model.picker_source(Some(row), col, home) else { continue };
+                let Some((source, group)) = index.sources.get_key_value(&source) else { continue };
+                let ids = names.keys().copied().filter(|id| group.targets.contains_key(id)).collect::<Vec<_>>();
+                if !ids.is_empty() {
+                    index.add(Position::Cell(row, col), source.clone(), ids.into_iter());
+                }
+            }
+        }
+        index
     }
 }
 
 impl Model {
     pub fn picker_source(&self, row: Option<usize>, col: usize, home: &str) -> Result<Value, &'static str> {
         let cell = self.field_cell(row, col).ok_or("Missing reference field.")?;
+        if !cell.select_allowed || self.denied_references.contains(&col) {
+            return Err("This reference cannot be read.");
+        }
         let mut source = if cell.kind["type"] == "array" {
             json!({"entity":cell.kind["subtype"]["entity"]})
         } else {
@@ -151,106 +433,262 @@ impl Model {
         {
             return std::borrow::Cow::Borrowed(label);
         }
+        if self.rows[row][col].kind["subtype"]["type"] == "interval" {
+            return std::borrow::Cow::Owned(interval_text(value));
+        }
         self.enum_label_text(col, value)
     }
 
     pub fn remember_array(&mut self, row: usize, col: usize, names: impl Iterator<Item = (i64, String)>) {
+        if let Some(index) = self.directory.as_mut() {
+            index.remove(Position::Cell(row, col));
+        }
         self.names.entry((row, col)).or_default().extend(names);
     }
 
-    pub fn label_batches(&self, home: &str) -> Vec<Batch> {
-        self.collect_label_batches(home, true)
+    pub(in crate::workbench::ozma) fn index_labels(&mut self, home: &str, full: bool) {
+        let index = Directory::collect(self, home, full);
+        // Include the sparse indexes and eventual memoized IDs in the page cache budget.
+        let mut bytes = index.pending.len() * 256;
+        for (source, group) in &index.sources {
+            bytes = bytes.saturating_add(cache::response_bytes(source));
+            bytes = bytes.saturating_add(group.targets.len() * 160);
+            bytes = bytes.saturating_add(group.targets.values().map(|v| v.len() * 96).sum());
+        }
+        self.cache_bytes = self.cache_bytes.saturating_add(bytes);
+        self.directory = Some(Box::new(index));
     }
 
-    pub fn row_label_batches(&self, home: &str) -> Vec<Batch> {
-        self.collect_label_batches(home, false)
+    pub(in crate::workbench::ozma) fn labels_pending(&self) -> bool {
+        self.directory.as_ref().is_some_and(|d| !d.pending.is_empty())
     }
 
-    fn collect_label_batches(&self, home: &str, include_arguments: bool) -> Vec<Batch> {
-        let mut batches: Vec<Batch> = vec![];
-        if self.attrs["type"] == "board"
-            && let Some(col) = self.column_attrs.iter().position(|a| a["board_group"] == true)
-            && let main = &self.column_info[col]["mainField"]
-            && main["field"]["fieldType"]["type"] == "reference"
-            && main["name"].is_string()
-            && let Some(lanes) = self.attrs["board_columns"].as_array()
-        {
-            let ids: BTreeMap<_, _> = lanes.iter().filter_map(Value::as_i64).take(MAX_IDS).map(|id| (id, Vec::new())).collect();
+    pub(in crate::workbench::ozma) fn needs_labels(&self, rows: &[usize]) -> bool {
+        self.directory
+            .as_ref()
+            .is_some_and(|index| index.pending.first_key_value().is_some_and(|(p, _)| !matches!(p, Position::Cell(..))) || rows.iter().any(|&row| index.row(row).next().is_some()))
+    }
+
+    pub(in crate::workbench::ozma) fn delay_label_retry(&mut self) -> bool {
+        self.directory
+            .as_mut()
+            .and_then(|d| d.retry.as_mut())
+            .is_some_and(|retry| !std::mem::replace(&mut retry.delayed, true))
+    }
+
+    pub(in crate::workbench::ozma) fn next_labels(&self, visible: &[usize]) -> Option<Batch> {
+        self.directory.as_ref()?.next(visible)
+    }
+
+    // A delta never replaces the original query's argument or board bindings.
+    // Apply cached hits and misses before comparing replacement cells or measuring widths.
+    pub(in crate::workbench::ozma) fn reuse_labels(&mut self, current: &Model) {
+        let (Some(old), Some(index)) = (&current.directory, &self.directory) else { return };
+        if old.cached == 0 || self.denied_references != current.denied_references {
+            return;
+        }
+        let mut hits = Vec::new();
+        for (source, group) in &index.sources {
+            let Some(cache) = old.sources.get(source) else { continue };
+            let mut ids = BTreeSet::new();
+            for id in group.targets.keys().filter(|id| cache.known.contains_key(id)) {
+                ids.insert(*id);
+                if ids.len() == MAX_IDS {
+                    hits.push(Batch {
+                        revision: index.revision.clone(),
+                        source: source.clone(),
+                        ids: std::mem::take(&mut ids),
+                    });
+                }
+            }
             if !ids.is_empty() {
-                batches.push(Batch {
-                    source: json!({"entity":self.main,"field":main["name"]}),
+                hits.push(Batch {
+                    revision: index.revision.clone(),
+                    source: source.clone(),
                     ids,
-                    finish: Vec::new(),
-                    board: true,
                 });
             }
         }
-        let mut sources: Vec<Source> = Vec::new();
-        let mut labeled = Vec::new();
-        for (row, cells) in self.rows.iter().enumerate() {
-            for (col, cell) in cells.iter().enumerate() {
-                if !cell.select_allowed || cell.kind["type"] != "array" || cell.kind["subtype"]["type"] != "reference"
-                    || !self.visible(row, col) || !self.control(row, col).is_empty()
-                {
-                    continue;
-                }
-                let Some(values) = self.value(row, col).as_array().filter(|a| !a.is_empty()) else {
-                    continue;
-                };
-                let names = self.names.get(&(row, col));
-                let mut missing = values.iter().filter_map(Value::as_i64).filter(|id| names.is_none_or(|labels| !labels.contains_key(id))).peekable();
-                let last = if missing.peek().is_some() {
-                    let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
-                    let Some(group) = group(&mut sources, source) else { continue };
-                    group.add(&mut batches, Position::Cell(row, col), missing)
-                } else {
-                    None
-                };
-                if let Some(names) = names {
-                    labeled.push(((row, col), names, last));
-                } else if let Some(last) = last {
-                    batches[last].finish.push(Position::Cell(row, col));
+        for batch in hits {
+            let known = &old.sources[&batch.source].known;
+            batch.resolve(self, false, |id| known[&id].as_deref());
+        }
+    }
+
+    pub(super) fn merge_labels(&mut self, page: &mut Model, map: impl Fn(usize) -> usize) {
+        let Some(from) = page.directory.take() else { return };
+        let Directory { home, pending, .. } = *from;
+        let index = self.directory.get_or_insert_with(|| Box::new(Directory { home, ..Directory::default() }));
+        for (position, slot) in pending {
+            if let Position::Cell(row, col) = position {
+                let key = index.sources.get_key_value(&slot.source).map(|(key, _)| key.clone()).unwrap_or(slot.source);
+                let target = Position::Cell(map(row), col);
+                index.add(target, key, slot.ids.into_iter());
+                if slot.changed {
+                    index.pending.get_mut(&target).unwrap().changed = true;
                 }
             }
         }
-        if include_arguments && let Some(arguments) = &self.arguments {
-            for &index in &arguments.visible {
-                let arg = &arguments.fields[index];
-                let Some(value) = arg.value.as_ref() else { continue };
-                let mut ids = value.as_i64().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_i64)).peekable();
-                if ids.peek().is_none() { continue }
-                let Ok(source) = arg.source(home) else { continue };
-                let Some(group) = group(&mut sources, source) else { continue };
-                let position = Position::Argument(index);
-                if let Some(last) = group.add(&mut batches, position, ids) {
-                    batches[last].finish.push(position);
-                }
-            }
+    }
+
+    pub(super) fn reindex_cell(&mut self, row: usize, col: usize) {
+        if self.rows[row][col].kind["type"] != "array" {
+            return;
         }
-        // A different row may have requested the same ID. Let the directory response
-        // replace its fallback label in this picker scope without requesting it twice.
-        if !sources.is_empty() {
-            for ((row, col), names, mut last) in labeled {
-                let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
-                let Some(group) = sources.iter().find(|g| g.source == source) else { continue };
-                for id in names.keys() {
-                    if let Some(&batch) = group.batches.get(id) {
-                        batches[batch].ids.entry(*id).or_default().push(Position::Cell(row, col));
-                        last = Some(batch.max(last.unwrap_or(0)));
+        let Some(mut index) = self.directory.take() else { return };
+        let position = Position::Cell(row, col);
+        index.remove(position);
+        index.cell(self, row, col);
+        if let Some(slot) = index.pending.get(&position) {
+            let group = &index.sources[&slot.source];
+            let mut remaining = BTreeSet::new();
+            for &id in &slot.ids {
+                match group.known.get(&id) {
+                    Some(Some(label)) => position.remember(self, id, label),
+                    Some(None) => {}
+                    None => {
+                        remaining.insert(id);
                     }
                 }
-                if let Some(last) = last {
-                    batches[last].finish.push(Position::Cell(row, col));
+            }
+            if remaining.len() != slot.ids.len() {
+                let source = slot.source.clone();
+                index.remove(position);
+                if !remaining.is_empty() {
+                    index.add(position, source, remaining.into_iter());
                 }
             }
         }
-        batches
+        self.directory = Some(index);
+    }
+
+    #[cfg(test)]
+    pub(in crate::workbench::ozma) fn first_labels(&mut self, home: &str) -> Option<Batch> {
+        self.index_labels(home, true);
+        self.next_labels(&[])
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn people(rows: Value) -> Model {
+        let mut page = records::tests::writable();
+        page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
+        page["result"]["rows"] = rows;
+        Model::parse(&page).unwrap()
+    }
+
+    #[test]
+    fn deferred_labels_reach_the_end_of_large_pages() {
+        let mut model = people(Value::Array((0..5000).map(|row| json!({"values":[{},{},{"value":[row * 2, row * 2 + 1]}]})).collect()));
+        let mut seen = BTreeSet::new();
+        model.index_labels("crm", true);
+        while let Some(batch) = model.next_labels(&[]) {
+            let request = batch.request();
+            let ids = request["ids"].as_array().unwrap();
+            assert!(!ids.is_empty() && ids.len() <= 250);
+            let options = ids
+                .iter()
+                .map(|id| {
+                    assert!(seen.insert(id.as_i64().unwrap()));
+                    json!({"id":id,"label":format!("Person {id}")})
+                })
+                .collect::<Vec<_>>();
+            batch.apply(&mut model, &json!({"options":options}));
+        }
+        assert_eq!(seen.len(), 10000);
+        assert_eq!(model.rows[4999][2].display, "Person 9998, Person 9999");
+    }
+
+    #[test]
+    fn deferred_labels_separate_the_ninth_source_by_arguments() {
+        let mut model = people(Value::Array(
+            (0..9)
+                .map(|team| {
+                    json!({"values":[{},{},{"value":[1,1],"attributes":{
+                        "options_view":{"ref":{"name":"team"},"args":{"team":team}}
+                    }}]})
+                })
+                .collect(),
+        ));
+        let mut seen = BTreeSet::new();
+        model.index_labels("crm", true);
+        while let Some(batch) = model.next_labels(&[]) {
+            let request = batch.request();
+            assert_eq!(request["ids"], json!([1]));
+            let team = request["source"]["view"]["args"]["team"].as_i64().unwrap();
+            assert!(seen.insert(team));
+            batch.apply(&mut model, &json!({"options":[{"id":1,"label":format!("Team {team}")}]}));
+        }
+        assert_eq!(seen.len(), 9);
+        assert_eq!(model.rows[8][2].display, "Team 8, Team 8");
+    }
+
+    #[test]
+    fn deferred_labels_prioritize_an_argument_even_when_there_are_eight_row_sources() {
+        let mut page = records::tests::writable();
+        let people = json!({"type":"reference","entity":{"schema":"crm","name":"people"}});
+        page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":people});
+        page["info"]["arguments"] = json!([{"name":"owner","argType":people,"optional":true,"defaultValue":7}]);
+        page["result"]["attributes"] = json!({"show_argument_editor":true});
+        page["result"]["rows"] = Value::Array(
+            (0..8)
+                .map(|team| {
+                    json!({"values":[{},{},{"value":[7],"attributes":{
+                        "options_view":{"ref":{"name":"team"},"args":{"team":team}}
+                    }}]})
+                })
+                .collect(),
+        );
+        let mut model = Model::parse_with_args(&page, &json!({})).unwrap();
+        let argument = model.first_labels("crm").unwrap();
+        assert!(argument.request()["source"]["view"].is_null());
+        argument.apply(&mut model, &json!({"options":[{"id":7, "label":"Owner"}]}));
+        assert_eq!(model.arguments.as_ref().unwrap().fields[0].label(&json!(7)), "Owner");
+        assert_eq!(model.rows[0][2].display, "7");
+    }
+
+    #[test]
+    fn deferred_labels_prioritize_visible_ids_and_remember_missing_ids_across_appends() {
+        let mut model = people(Value::Array((1..=501).map(|id| json!({"values":[{},{},{"value":[id]}]})).collect()));
+        model.index_labels("crm", true);
+        let visible = model.next_labels(&[500, 499]).unwrap();
+        assert!(visible.ids.contains(&501) && visible.ids.contains(&500));
+        visible.apply(&mut model, &json!({"options":[{"id":501,"label":"Top"}]}));
+        assert_eq!(model.rows[500][2].display, "Top");
+        let mut page = people(json!([{"values":[{},{},{"value":[500, 501, 900]}]}]));
+        page.index_labels("crm", false);
+        page.reuse_labels(&model);
+        model.append(page);
+        let more = model.next_labels(&[501]).unwrap();
+        assert!(more.ids.contains(&900));
+        assert!(!more.ids.contains(&501) && !more.ids.contains(&500));
+        more.apply(&mut model, &json!({"options":[]}));
+        assert_eq!(model.rows[501][2].display, "500, Top, 900");
+    }
+
+    #[test]
+    fn deferred_labels_preserve_user_choices_and_move_pending_ids_with_wire_rows() {
+        use crate::workbench::ozma::realtime::Patch;
+        let mut model = people(json!([{"values":[{},{},{"value":[1]}]},{"values":[{},{},{"value":[2]}]}]));
+        let stale = model.first_labels("crm").unwrap();
+        model.remember_array(0, 2, [(1, "Chosen".into())].into_iter());
+        model.reindex_cell(0, 2);
+        let mut page = people(json!([{"values":[{},{},{"value":[3]}]}]));
+        page.index_labels("crm", false);
+        let patch = Patch::parse(json!({"base":"old","length":3,"moves":[[0,1],[1,0]],"indices":[2]}), "old", 2, 3, 1).unwrap();
+        model.apply_rows(page, &patch);
+        stale.apply(&mut model, &json!({"options":[{"id":1,"label":"Stale"}]}));
+        assert_eq!(model.array_label(1, 2, &json!(1)), "Chosen");
+        let next = model.next_labels(&[]).unwrap();
+        assert_eq!(next.request()["ids"], json!([2, 3]));
+        next.apply(&mut model, &json!({"options":[{"id":2,"label":"Moved"},{"id":3,"label":"Fresh"}]}));
+        assert_eq!(model.rows[0][2].display, "Moved");
+        assert_eq!(model.rows[2][2].display, "Fresh");
+        assert!(!model.labels_pending());
+    }
+
     #[test]
     fn userview_revision_array_labels_share_batches_across_rows_without_losing_board_groups() {
         let mut page = records::tests::writable();
@@ -260,9 +698,11 @@ mod tests {
         page["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});
         page["result"]["rows"] = Value::Array((1..=2001).map(|id| json!({"values":[{},{"value":9},{"value":[1,id]}]})).collect());
         let mut model = Model::parse(&page).unwrap();
-        let batches = model.label_batches("crm");
+        model.index_labels("crm", true);
+        let mut count = 0;
         let mut seen = BTreeSet::new();
-        for batch in &batches {
+        while let Some(batch) = model.next_labels(&[]) {
+            count += 1;
             let request = batch.request();
             let ids = request["ids"].as_array().unwrap();
             assert!(!ids.is_empty() && ids.len() <= 250);
@@ -270,15 +710,18 @@ mod tests {
                 batch.apply(&mut model, &json!({"options":[{"id":9,"label":"Review"}]}));
             } else {
                 assert_eq!(request["source"]["entity"]["name"], "people");
-                let options = ids.iter().map(|id| {
-                    assert!(seen.insert(id.as_i64().unwrap()), "requested a duplicate ID within one source");
-                    json!({"id":id,"label":format!("Person {id}")})
-                }).collect::<Vec<_>>();
+                let options = ids
+                    .iter()
+                    .map(|id| {
+                        assert!(seen.insert(id.as_i64().unwrap()), "requested a duplicate ID within one source");
+                        json!({"id":id,"label":format!("Person {id}")})
+                    })
+                    .collect::<Vec<_>>();
                 batch.apply(&mut model, &json!({"options":options}));
             }
         }
         assert_eq!(seen.len(), 2001);
-        assert_eq!(batches.len(), 10);
+        assert_eq!(count, 10);
         assert_eq!(model.board_labels[&9], "Review");
         assert_eq!(model.rows[2000][2].display, "Person 1, Person 2001");
     }
@@ -296,18 +739,38 @@ mod tests {
             {"values":[{},{},{"value":[3],"attributes":{"visible":false}}]}
         ]);
         let mut model = Model::parse(&p).unwrap();
-        let batches = model.label_batches("crm");
-        assert_eq!(batches.len(), 1);
-        let op = batches[0].request();
+        let batch = model.first_labels("crm").unwrap();
+        let op = batch.request();
         assert_eq!(op["ids"], json!([2, 4, 5]));
         assert_eq!(op["source"]["view"], json!({"name":"team","schema":"crm","args":{"active":true}}));
-        batches[0].apply(
+        batch.apply(
             &mut model,
             &json!({"options":[{"id":4,"label":"Team, West"},{"id":2,"label":"Sales"},{"id":3,"label":"Hidden"}]}),
         );
+        assert!(!model.labels_pending());
         assert_eq!(model.array_label(0, 2, &json!(4)), "Team, West");
         assert_eq!(model.rows[1][2].display, "Sales, 5");
         assert_eq!(model.rows[2][2].display, "3");
         assert!(!model.dirty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn label_fix_empty_board_denied_domain_cannot_request_or_inherit_cached_titles() {
+    let mut page = records::tests::writable();
+    page["info"]["mainEntity"]["forInsert"] = false.into();
+    page["result"]["attributes"] = json!({"type":"board","board_columns":[7]});
+    page["result"]["columnAttributes"][1]["board_group"] = true.into();
+    page["info"]["columns"][1]["mainField"]["field"]["fieldType"] = json!({"type":"reference","entity":{"schema":"crm","name":"lanes"}});
+    let mut old = Model::parse(&page).unwrap();
+    old.first_labels("crm").unwrap().apply(&mut old, &json!({"options":[{"id":7,"label":"Private"}]}));
+    assert_eq!(old.board_labels[&7], "Private");
+    page["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["select"] = false.into();
+    let mut denied = Model::parse(&page).unwrap();
+    denied.index_labels("crm", true);
+    denied.reuse_labels(&old);
+    assert!(denied.board_labels.is_empty());
+    assert!(!old.accepts_more(&denied));
+    assert!(denied.first_labels("crm").is_none());
 }

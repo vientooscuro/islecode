@@ -31,6 +31,7 @@ pub(super) struct Cache {
     serial: u64,
     pages: VecDeque<Box<Snapshot>>,
     pub generation: u64,
+    context_generation: u64,
     pub stale: bool,
     pub(super) discard_reply: bool,
 }
@@ -63,6 +64,12 @@ pub(super) fn page_bytes(data: &Value, model: &Model) -> usize {
 }
 
 impl Cache {
+    // Every save and action advances generation as part of its own write.
+    // Only a schema or identity change retires its follow-up instructions.
+    pub(super) fn outdated_operation(&self, data: &Value) -> bool {
+        data["generation"].as_u64().is_some_and(|generation| generation < self.context_generation)
+    }
+
     fn tokens(&self) -> impl Iterator<Item = &String> {
         self.pages.iter().flat_map(|page| &page.tokens)
     }
@@ -157,6 +164,9 @@ impl View {
         let Some(generation) = event["generation"].as_u64().filter(|g| *g > self.cache.generation) else { return };
         let Some(reason @ ("access" | "auth" | "schema" | "write")) = event["reason"].as_str() else { return };
         self.cache.generation = generation;
+        if matches!(reason, "auth" | "schema") {
+            self.cache.context_generation = generation;
+        }
         self.drop_filters();
         if reason != "write" {
             self.copied_refs = None;
@@ -177,11 +187,23 @@ impl View {
         if matches!(self.phase, Phase::Labels(_)) {
             self.cache.discard_reply = true;
         }
+        // A choice owns the original reply. Leave that channel for Retry, never
+        // dispatch either branch (including the question's "no" branch) on invalidation.
+        if matches!(self.phase, Phase::Choosing(_)) {
+            self.phase = Phase::Idle;
+            if reason == "write" && self.model.is_some() {
+                return;
+            }
+            if reason != "access" {
+                self.require_reload(0, "The view changed. Reload to continue. No operation will be repeated.".into(), cx);
+                return;
+            }
+        }
         if reason != "access" {
             return;
         }
         self.cache.discard_reply = matches!(self.phase,
-            Phase::Loading(_) | Phase::Labels(_) | Phase::Options | Phase::Selecting | Phase::Resolve(_) | Phase::Markup(_) | Phase::Running
+            Phase::Loading(_) | Phase::Labels(_) | Phase::Options | Phase::Selecting | Phase::Resolve(_) | Phase::Markup(_) | Phase::Running(_)
         );
         if matches!(self.phase, Phase::Confirming) {
             self.phase = Phase::Idle;

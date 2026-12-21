@@ -14,11 +14,11 @@ impl View {
             Phase::Labels(_) => "Loading reference labels…",
             Phase::Markup(_) => "Loading embedded control…",
             Phase::Confirming => "Waiting for confirmation…",
-            Phase::OpeningTab => "Opening tab…",
+            Phase::OpeningTab { .. } => "Opening tab…",
             Phase::OpeningSource { .. } => "Opening UserView source…",
             Phase::Saving { .. } => "Saving…",
             Phase::Options if self.picker.is_none() => "Loading options…",
-            Phase::Running => "Running action…",
+            Phase::Running(_) => "Running action…",
             Phase::Exporting { .. } => "Preparing export…",
             _ => return None,
         })

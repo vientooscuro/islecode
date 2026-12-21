@@ -9,32 +9,6 @@ use gpui::{Context, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap, time::Duration};
 
-// values.ts::serializeValue uses moment.duration(milliseconds).toISOString().
-// Milliseconds are elapsed time, so whole days stay in the hours component.
-fn interval(millis: i64) -> String {
-    use std::fmt::Write;
-    if millis == 0 {
-        return "P0D".into();
-    }
-    let mut out = String::from(if millis < 0 { "-PT" } else { "PT" });
-    let n = millis.unsigned_abs();
-    if n >= 3_600_000 {
-        write!(out, "{}H", n / 3_600_000).unwrap();
-    }
-    let minutes = n / 60_000 % 60;
-    if minutes > 0 {
-        write!(out, "{minutes}M").unwrap();
-    }
-    if n % 60_000 > 0 {
-        write!(out, "{}", n / 1000 % 60).unwrap();
-        if !n.is_multiple_of(1000) {
-            out.push_str(format!(".{:03}", n % 1000).trim_end_matches('0'));
-        }
-        out.push('S');
-    }
-    out
-}
-
 pub(super) struct Argument {
     pub name: String,
     caption: String,
@@ -95,6 +69,7 @@ impl Argument {
             return label.to_owned();
         }
         match item {
+            Value::String(_) if self.kind()["type"] == "interval" || self.kind()["subtype"]["type"] == "interval" => model::interval_text(item),
             Value::Bool(true) => "Yes".into(),
             Value::Bool(false) => "No".into(),
             Value::String(text) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) => self
@@ -108,8 +83,9 @@ impl Argument {
     fn input_text<'a>(&self, value: &'a Value) -> Cow<'a, str> {
         match value {
             Value::Null => "".into(),
+            Value::Array(items) if self.kind()["subtype"]["type"] == "interval" => items.iter().map(model::interval_text).collect::<Vec<_>>().join(", ").into(),
             Value::Array(items) => items.iter().map(model::display).collect::<Vec<_>>().join(", ").into(),
-            Value::String(_) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) => self.label(value).into(),
+            Value::String(_) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime" | "interval")) => self.label(value).into(),
             Value::String(text) => text.as_str().into(),
             _ => model::display(value).into(),
         }
@@ -137,11 +113,6 @@ impl Argument {
         let text = text.trim();
         if text.is_empty() {
             return Err("Enter a value.".into());
-        }
-        if kind["type"] == "interval"
-            && let Ok(ms) = text.parse::<i64>()
-        {
-            return Ok(interval(ms).into());
         }
         let mut value = model::parse_value(kind, text).or_else(|message| match kind["type"].as_str() {
             Some(ty @ ("date" | "datetime" | "localdatetime")) => self.calendar().parse(ty, text, self.value.as_ref().and_then(Value::as_str)),
@@ -700,13 +671,42 @@ impl View {
         }
     }
 
-    pub(super) fn argument_failure(&mut self, request: &super::PageRequest, error: String) {
+    // A redirect has no compatible argument editor of its own. Keep the
+    // original model and draft until the most recent input has been applied.
+    pub(super) fn superseded_filter_redirect(&mut self, request: &super::PageRequest) -> bool {
+        let original = request.redirects.pending.as_ref().map_or(request, |next| &next.origin);
+        if !matches!(original.movement, PageMove::AutoFilters { .. }) {
+            return false;
+        }
+        let scope = original.scope;
+        let Some(editor) = self.filters.as_ref().filter(|e| e.scope == scope) else { return false };
+        let composing = editor.input.is_some() && self.input.view.marked.is_some();
+        let changed = editor.queued_text.as_ref().is_some_and(|(index, text)| {
+            self.arguments_at(scope).and_then(|args| args.fields.get(*index))
+                .is_some_and(|field| field.input_text(editor.value(field, *index)) != text.as_str())
+        });
+        if !changed && !composing {
+            return false;
+        }
+        let editor = self.filters.as_mut().unwrap();
+        if let Some((index, text)) = editor.queued_text.take() {
+            editor.draft.insert(index, text.into());
+        }
+        editor.deferred = true;
+        self.sync_argument_reset();
+        self.invalidate_filter_cursor(scope);
+        true
+    }
+
+    fn invalidate_filter_cursor(&mut self, scope: usize) {
         // A read can consume an infinite-scroll receipt even when the new query fails.
-        if self.query_at(request.scope).can_append()
-            && let Some((_, grid)) = self.grid_data(request.scope)
-        {
+        if self.query_at(scope).can_append() && let Some((_, grid)) = self.grid_data(scope) {
             grid.failed = Some(PageMove::Reload);
         }
+    }
+
+    pub(super) fn argument_failure(&mut self, request: &super::PageRequest, error: String) {
+        self.invalidate_filter_cursor(request.scope);
         if request.movement.filters()
             && self.arguments_at(request.scope).is_some_and(|args| args.has_editor(self.design))
             && let Some(editor) = self.filters.as_mut().filter(|e| e.scope == request.scope)

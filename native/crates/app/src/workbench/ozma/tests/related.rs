@@ -10,6 +10,8 @@ mod expand;
 mod fields;
 #[path = "range.rs"]
 mod range;
+#[path = "results.rs"]
+mod results;
 
 use super::*;
 use gpui::{Entity, VisualTestContext};

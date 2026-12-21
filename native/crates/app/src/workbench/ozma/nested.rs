@@ -583,6 +583,14 @@ impl View {
         }
     }
 
+    // A redirected form may immediately load another redirecting child.
+    // Only a request started synchronously by this read inherits its depth.
+    pub(super) fn inherit_redirects(&mut self, depth: u8) {
+        if let super::Phase::Loading(next) = &mut self.phase && next.scope != 0 {
+            next.redirects.depth = depth;
+        }
+    }
+
     pub(super) fn load_visible(&mut self, scope: usize) {
         self.load_visible_row(scope, self.detail_at(scope).unwrap_or(0));
     }
@@ -730,6 +738,8 @@ impl View {
         let children = self.nested.entries.values().filter(|c| c.parent == scope).map(|c| c.row).collect::<BTreeSet<_>>();
         let detail = self.detail_at(scope);
         let grid = self.grid_at(scope);
+        let mut events = events;
+        let timeline = patch.as_ref().and_then(|delta| grid.timeline.patched(old, &page, delta, events.take()));
         let widths = patch.as_ref()
             .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
             .map(|p| grid.replacement_widths(old, &page, p));
@@ -792,9 +802,10 @@ impl View {
             }
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);
-            if model.board.get().is_none() {
-                grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
-            }
+            grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
+        }
+        if let Some(timeline) = timeline {
+            grid.timeline = timeline;
         }
         *current = Some(model);
         *committed = query;
@@ -862,7 +873,7 @@ impl View {
     }
 
     pub(super) fn accept_related(&mut self, request: PageRequest, page: Result<Model, String>, events: Option<super::special::Events>, cx: &mut Context<Workbench>) {
-        let PageRequest { scope, query, movement, args, .. } = request;
+        let PageRequest { scope, query, movement, args, redirects, .. } = request;
         let result = page.and_then(|mut model| {
             model.scope = scope;
             let entry = &self.nested.entries[&scope];
@@ -925,6 +936,7 @@ impl View {
             }
         }
         self.finish_related(scope, cx);
+        self.inherit_redirects(redirects.depth);
     }
 
     fn finish_related(&mut self, scope: usize, cx: &mut Context<Workbench>) {

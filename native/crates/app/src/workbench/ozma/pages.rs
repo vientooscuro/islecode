@@ -1,6 +1,6 @@
 //! UserView.vue::reload and Table.vue::TableLazyLoad. Keep the displayed query until the
 //! replacement and its labels are ready. A connection can have only one outstanding reply.
-use super::{Layout, Model, Phase, View, Workbench};
+use super::{Layout, Model, Phase, Route, View, Workbench};
 use gpui::{AnyElement, Context, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -161,7 +161,21 @@ impl PageMove {
     }
 }
 
+// Keep only the original placement and the latest destination. A failed
+// read must leave a form or filter editor available for retry.
+pub(super) struct PendingRoute {
+    pub origin: PageRequest,
+    pub route: Route,
+}
+
+#[derive(Default)]
+pub(super) struct Redirects {
+    pub depth: u8,
+    pub pending: Option<Box<PendingRoute>>,
+}
+
 pub(super) struct PageRequest {
+    pub redirects: Redirects,
     pub movement: PageMove,
     pub scope: usize,
     pub query: PageQuery,
@@ -171,6 +185,22 @@ pub(super) struct PageRequest {
 }
 
 impl PageRequest {
+    pub(super) fn placement_scope(&self) -> usize {
+        self.redirects.pending.as_ref().map_or(self.scope, |next| next.origin.scope)
+    }
+
+    pub(super) fn origin(mut self) -> Self {
+        match self.redirects.pending.take() {
+            Some(pending) => pending.origin,
+            None => self,
+        }
+    }
+
+    pub(super) fn home<'a>(&'a self, view: &'a View) -> &'a str {
+        self.redirects.pending.as_ref().and_then(|p| p.route.target.as_ref()?.get("schema")?.as_str())
+            .unwrap_or_else(|| view.home_at(self.scope))
+    }
+
     pub fn resolve(&mut self, data: &mut Value) -> Result<bool, &'static str> {
         if self.movement != PageMove::Append {
             return Ok(self.query.resolve(self.scope, data));
@@ -230,7 +260,7 @@ impl View {
     }
 
     fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
-        self.start_read(scope, query, movement, self.args_at(scope).clone())
+        self.start_read(scope, query, movement, self.args_at(scope).clone(), Redirects::default())
     }
 
     pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
@@ -249,11 +279,11 @@ impl View {
             query.search.clone_from(&old.search);
         }
         self.status.clear();
-        let op = self.start_read(scope, query, movement, args);
+        let op = self.start_read(scope, query, movement, args, Redirects::default());
         self.send(op);
     }
 
-    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value) -> Value {
+    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value, redirects: Redirects) -> Value {
         self.search.timer = None;
         self.search.queued = false;
         let mode = match query.mode {
@@ -269,13 +299,14 @@ impl View {
             op["offset"] = query.loaded.into();
         } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
             op["prefix"] = depth.into();
-        } else if !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
+        } else if redirects.pending.is_none() && !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
             let cursor = self.query_at_mut(scope).continuation.take();
             if movement == PageMove::Turn && let Some(cursor) = cursor {
                 op["cursor"] = cursor.into();
             }
         }
-        if let Some(target) = self.target_at(scope) {
+        let target = redirects.pending.as_ref().and_then(|p| p.route.target.as_ref()).or_else(|| self.target_at(scope));
+        if let Some(target) = target {
             op["target"] = target.clone();
             if target["args"] != args {
                 op["target"]["args"] = args.clone();
@@ -291,7 +322,7 @@ impl View {
         if scope == 0 {
             self.search.retry = None;
         }
-        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement, generation: self.cache.generation }));
+        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement, redirects, generation: self.cache.generation }));
         op
     }
 
