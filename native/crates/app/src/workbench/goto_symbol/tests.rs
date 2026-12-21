@@ -60,6 +60,200 @@ pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, cx: &mut Vi
     cx.run_until_parked();
 }
 
+const DEFINITION_KEY: &str = if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" };
+
+fn idea_editor<'a>(cx: &'a mut TestAppContext, name: &str, language: &str, file: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>, PathBuf) {
+    let (workbench, cx, receiver, dir) = open(cx, name, "");
+    let keymap = scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/idea-keymap")), true).unwrap();
+    let extension = if language == "typescript" { "typescript-basics" } else { language };
+    let grammar = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions").join(extension), true).unwrap();
+    std::fs::write(dir.join(file), text).unwrap();
+    workbench.update_in(cx, |wb, window, cx| {
+        wb.languages = Languages::new(&[grammar]);
+        wb.language_features.unregister(7);
+        *wb.settings.lock().unwrap() = Settings::load(Registry::with_extensions(&[(&keymap.id, &*keymap.description)]), dir.join("User"), wb.workspace().cloned());
+        wb.load_keybindings(crate::keybindings::default_keybindings(&[keymap]), dir.join("User/keybindings.json"));
+        wb.open_file(dir.join(file), true, window, cx);
+        assert_eq!(wb.editors.active().unwrap().document().language_id, language);
+    });
+    cx.run_until_parked();
+    (workbench, cx, receiver, dir)
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_uses_the_unsaved_standalone_buffer_without_a_server(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "swift-local", "swift", "Main.swift", "\nprint(\"\\(localName())\")");
+    wb.update(cx, |wb, _| wb.folder = None);
+    cx.simulate_input("/*🍉*/ func localName() -> String { \"ok\" }");
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(Position::new(1, 11), false));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.editors.active().unwrap().selection().head, Position::new(0, 11));
+        assert!(!wb.editor_message_visible());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_offers_ambiguous_members_instead_of_guessing_the_receiver(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "swift-members", "swift", "Main.swift", "struct Other { func render() {} }\nfunc draw(_ child: Child) { child.render() }");
+    std::fs::write(dir.join("Child.swift"), "struct Child { func render() {} }").unwrap();
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(Position::new(1, 35), false));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert!(wb.references_peek_visible()));
+    run(&wb, cx, "goToNextReference");
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().path, dir.join("Child.swift"));
+        assert_eq!(editor.selection().head, Position::new(0, 20));
+    });
+    run(&wb, cx, "closeReferenceSearch");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_reads_a_renamed_type_from_another_dirty_editor(cx: &mut TestAppContext) {
+    let (wb, cx, _host, dir) = idea_editor(cx, "swift-dirty", "swift", "Main.swift", "Café()");
+    let target = dir.join("Models.swift");
+    std::fs::write(&target, "struct CaféView {}").unwrap();
+    wb.update_in(cx, |wb, window, cx| wb.open_file(target.clone(), true, window, cx));
+    cx.simulate_input("struct `Café` {}\n");
+    wb.update_in(cx, |wb, window, cx| wb.open_file(dir.join("Main.swift"), true, window, cx));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert!(editor.is_dirty());
+        assert_eq!(editor.document().path, target);
+        assert_eq!(editor.selection().head, Position::new(0, 8));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_finds_a_closed_source_when_sourcekit_returns_nothing(cx: &mut TestAppContext) {
+    let main = include_str!("../../../../../../port/fixtures/swift/package/Sources/journey-exe/main.swift");
+    let (wb, cx, host, dir) = idea_editor(cx, "swift-package", "swift", "main.swift", main);
+    let target = dir.join("Sources/Greeter/Greeter.swift");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, include_str!("../../../../../../port/fixtures/swift/package/Sources/Greeter/Greeter.swift")).unwrap();
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!([{"language":"swift","scheme":"file"}])]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(4, 17), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    let request = host.try_iter().find(|message| message.method == "$provideDefinition").expect("ask SourceKit first");
+    assert_eq!(request.args[2], json!({ "lineNumber": 5, "column": 18 }));
+    request.reply.unwrap().send(Ok(json!([]))).unwrap();
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().path, target);
+        assert_eq!(editor.selection().head, Position::new(16, 12));
+        assert!(!wb.editor_message_visible());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_in_an_xcode_project_without_a_build_server(cx: &mut TestAppContext) {
+    let main = include_str!("../../../../../../port/fixtures/swift/ios-app/App/JourneyApp.swift");
+    let (wb, cx, _host, dir) = idea_editor(cx, "swift-xcode", "swift", "JourneyApp.swift", main);
+    let target = dir.join("ContentView.swift");
+    std::fs::write(&target, include_str!("../../../../../../port/fixtures/swift/ios-app/App/ContentView.swift")).unwrap();
+    std::fs::write(dir.join("Example.swift"), "// struct ContentView {}\n/* /* nested */\nstruct ContentView {}\n*/\nlet example = \"\"\"\nstruct ContentView {}\n\"\"\"").unwrap();
+    std::fs::create_dir(dir.join("DerivedData")).unwrap();
+    std::fs::write(dir.join("DerivedData/Copy.swift"), "struct ContentView {}").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("DerivedData/Copy.swift"), dir.join("Link.swift")).unwrap();
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(Position::new(6, 15), false));
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().path, target);
+        assert_eq!(editor.selection().head, Position::new(2, 7));
+        assert!(!wb.references_peek_visible());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_ignores_stale_replies_and_prefers_the_provider(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "swift-provider", "swift", "Main.swift", "func run() {}\nrun()\n");
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("swift")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(1, 1), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    wb.update(cx, |wb, _| wb.editors.active_mut().unwrap().move_to(Position::new(1, 2), false));
+    answer(&host, "$provideDefinition", json!([]), cx);
+    wb.read_with(cx, |wb, _| {
+        assert_eq!(wb.editors.active().unwrap().selection().head, Position::new(1, 2));
+        assert!(!wb.editor_message_visible());
+    });
+    let target = dir.join("Module.swift");
+    std::fs::write(&target, "public func run() {}\n").unwrap();
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    answer(&host, "$provideDefinition", json!([{
+        "uri": exthost::scan::file_uri(&target),
+        "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 21 },
+        "targetSelectionRange": { "startLineNumber": 1, "startColumn": 13, "endLineNumber": 1, "endColumn": 16 }
+    }]), cx);
+    wb.read_with(cx, |wb, _| {
+        let editor = wb.editors.active().unwrap();
+        assert_eq!(editor.document().path, target);
+        assert_eq!(editor.selection().head, Position::new(0, 12));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn swift_definition_shortcut_does_not_search_an_untrusted_folder(cx: &mut TestAppContext) {
+    use crate::workspace_trust::{Startup, WorkspaceTrust};
+    use storage::Storage;
+
+    let (wb, cx, _host, dir) = idea_editor(cx, "swift-restricted", "swift", "Main.swift", "Model()");
+    std::fs::write(dir.join("Model.swift"), "struct Model {}").unwrap();
+    wb.update(cx, |wb, _| {
+        wb.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(Storage::in_memory())), Startup {
+            enabled: true, workspace: wb.workspace(), empty_window_trusted: false, workspace_storage: &mut Storage::in_memory(), user_data: &dir.join("User"),
+        });
+        assert!(!wb.workspace_trust.is_trusted());
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.editor_message_visible());
+        assert_eq!(wb.editors.active().unwrap().document().path, dir.join("Main.swift"));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn typescript_definition_shortcut_only_uses_its_provider(cx: &mut TestAppContext) {
+    let (wb, cx, host, dir) = idea_editor(cx, "ts-provider", "typescript", "main.ts", "let name = 1;\nlet value = name;");
+    wb.update(cx, |wb, _| {
+        wb.language_features.register(DEFINITION.register, vec![json!(11), json!("typescript")]);
+        wb.editors.active_mut().unwrap().move_to(Position::new(1, 13), false);
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    answer(&host, "$provideDefinition", json!([]), cx);
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.editor_message_visible());
+        assert_eq!(wb.editors.active().unwrap().selection().head, Position::new(1, 13));
+    });
+    cx.simulate_keystrokes(DEFINITION_KEY);
+    let mut target = link(&dir, 1, 5, 9);
+    target["uri"] = exthost::scan::file_uri(&dir.join("main.ts"));
+    answer(&host, "$provideDefinition", json!([target]), cx);
+    wb.read_with(cx, |wb, _| assert_eq!(wb.editors.active().unwrap().selection().head, Position::new(0, 4)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn execute_definition_provider_sorts_and_drops_duplicates(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "execute", "foo\nbar foo\n");

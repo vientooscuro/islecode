@@ -116,6 +116,73 @@ fn keymap_resolver_build_time() {
 }
 
 #[test]
+fn swift_definition_shortcut_works_before_the_provider_registers() {
+    for os in SYSTEMS {
+        let key = if os == Os::Macintosh { "cmd+b" } else { "ctrl+b" };
+        let idea = resolver(os, "idea", &[], Vec::new());
+        let mut editor = context("idea", &["editorTextFocus"]);
+        editor.insert("editorLangId".into(), json!("swift"));
+        assert_eq!(press(&idea, &editor, key), "editor.action.revealDefinition", "{os:?}");
+        editor.insert("config.rscode.keymap".into(), json!("vscode"));
+        assert_eq!(press(&resolver(os, "vscode", &[], Vec::new()), &editor, key), "workbench.action.toggleSidebarVisibility", "{os:?}");
+        editor.insert("config.rscode.keymap".into(), json!("idea"));
+        editor.insert("editorTextFocus".into(), json!(false));
+        assert_eq!(press(&idea, &editor, key), "nothing", "{os:?}");
+        editor.insert("editorTextFocus".into(), json!(true));
+        editor.insert("editorLangId".into(), json!("plaintext"));
+        assert_eq!(press(&idea, &editor, key), "nothing", "{os:?}");
+    }
+}
+
+#[test]
+fn swift_definition_shortcut_respects_the_xcode_opt_in_and_user_bindings() {
+    let xcode = [scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap()];
+    let idea = resolver(Os::Macintosh, "idea", &xcode, Vec::new());
+    let remove = Item::new(parse_keybinding("cmd+b"), "-rscode.xcode.build", None, None, false);
+    let without_build = resolver(Os::Macintosh, "idea", &xcode, vec![remove]);
+    let mut editor = context("idea", &["editorTextFocus", "rscode.xcode.active"]);
+    editor.insert("editorLangId".into(), json!("swift"));
+    for provider in [true, false] {
+        editor.insert("editorHasDefinitionProvider".into(), json!(provider));
+        editor.insert("config.rscode.xcode.keymap".into(), json!("vscode"));
+        assert_eq!(press(&idea, &editor, "cmd+b"), "editor.action.revealDefinition");
+        editor.insert("config.rscode.xcode.keymap".into(), json!("xcode"));
+        assert_eq!(press(&idea, &editor, "cmd+b"), "rscode.xcode.build");
+        assert_eq!(press(&without_build, &editor, "cmd+b"), "editor.action.revealDefinition");
+    }
+    let user = Item::new(parse_keybinding("cmd+b"), "mine", None, None, false);
+    assert_eq!(press(&resolver(Os::Macintosh, "idea", &xcode, vec![user]), &editor, "cmd+b"), "mine");
+    editor.insert("rscode.xcode.active".into(), json!(false));
+    assert_eq!(press(&idea, &editor, "cmd+b"), "editor.action.revealDefinition");
+}
+
+#[test]
+fn swift_definition_shortcut_keeps_existing_user_removals() {
+    let xcode = [scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/xcode")), true).unwrap()];
+    let idea = resolver(Os::Macintosh, "idea", &xcode, Vec::new());
+    let remove = |when: &str| {
+        let user = Item::new(parse_keybinding("cmd+b"), "-editor.action.revealDefinition", None, Some(Expr::deserialize(when).unwrap()), false);
+        resolver(Os::Macintosh, "idea", &xcode, vec![user])
+    };
+    let without_provider_rule = remove("editorHasDefinitionProvider && editorTextFocus");
+    let without_editor_rule = remove("editorTextFocus");
+    for active in [false, true] {
+        let mut editor = context("idea", &["editorTextFocus", "editorHasDefinitionProvider"]);
+        if active {
+            editor.insert("rscode.xcode.active".into(), json!(true));
+            editor.insert("config.rscode.xcode.keymap".into(), json!("vscode"));
+        }
+        editor.insert("editorLangId".into(), json!("typescript"));
+        assert_eq!(press(&idea, &editor, "cmd+b"), "editor.action.revealDefinition", "Xcode active: {active}");
+        assert_eq!(press(&without_provider_rule, &editor, "cmd+b"), "nothing", "Xcode active: {active}");
+        editor.insert("editorLangId".into(), json!("swift"));
+        editor.insert("editorHasDefinitionProvider".into(), json!(false));
+        assert_eq!(press(&idea, &editor, "cmd+b"), "editor.action.revealDefinition", "Xcode active: {active}");
+        assert_eq!(press(&without_editor_rule, &editor, "cmd+b"), "nothing", "Xcode active: {active}");
+    }
+}
+
+#[test]
 fn macos_keys_in_the_editor_are_ideas() {
     assert_keys(Os::Macintosh, "idea", EDITOR, &[
         ("shift shift", "workbench.action.quickOpen"),

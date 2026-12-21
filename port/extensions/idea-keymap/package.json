@@ -309,6 +309,7 @@
 			{"command":"search.action.openResult","mac":"f4","when":"config.rscode.keymap == 'idea' && fileMatchOrMatchFocus && searchViewletVisible"},
 			{"command":"search.action.openResult","mac":"cmd+down","win":"f4","linux":"f4","when":"config.rscode.keymap == 'idea' && fileMatchOrMatchFocus && searchViewletVisible"},
 			{"command":"editor.action.revealDefinition","mac":"cmd+b","win":"ctrl+b","linux":"ctrl+b","when":"config.rscode.keymap == 'idea' && editorHasDefinitionProvider && editorTextFocus"},
+			{"command":"editor.action.revealDefinition","mac":"cmd+b","win":"ctrl+b","linux":"ctrl+b","when":"config.rscode.keymap == 'idea' && editorTextFocus && editorLangId == swift && !editorHasDefinitionProvider"},
 			{"command":"workbench.action.copyEditorToNewWindow","mac":"shift+f4","win":"shift+f4","linux":"shift+f4","when":"config.rscode.keymap == 'idea' && editorTextFocus"},
 			{"command":"explorer.openToSide","mac":"shift+enter","win":"shift+enter","linux":"shift+enter","when":"config.rscode.keymap == 'idea' && explorerViewletFocus && foldersViewVisible && !inputFocus"},
 			{"command":"search.action.openResultToSide","mac":"shift+enter","win":"shift+enter","linux":"shift+enter","when":"config.rscode.keymap == 'idea' && fileMatchOrMatchFocus && searchViewletVisible"},

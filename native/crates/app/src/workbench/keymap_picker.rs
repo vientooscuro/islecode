@@ -30,7 +30,7 @@ const KEYMAPS: [(&str, &str, &str); 2] = [
 ];
 
 /// The default rules under the selected keymap. The keymap's rules lose the condition on the setting, or go when it fails
-/// (also without the setting, as a disabled extension leaves it), and follow every other extension's, whose keys they win.
+/// (also without the setting, as a disabled extension leaves it), and take precedence over other extensions by default.
 /// Their `-command` rules are applied here and not left to the resolver, which compares each with every rule's keys as the
 /// layout types them, on the way to the first window.
 pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule> {
@@ -57,11 +57,13 @@ pub(super) fn effective_defaults(defaults: &[Rule], keymap: &Value) -> Vec<Rule>
         let removals = removed.get(rule.command.as_str()).filter(|_| rule.extension.is_none());
         !removals.is_some_and(|removals| removals.iter().any(|(keys, when)| rule.keybinding.starts_with(keys) && (when.is_none() || *when == rule.when)))
     };
+    // The Xcode extension gates Build on its own keymap opt-in. Keep the IDEA rule underneath if the user unbinds Build.
+    let xcode_build = |rule: &Rule| rule.command == "rscode.xcode.build" && rule.extension.as_ref().is_some_and(|source| source.is_builtin && source.id == "rscode.xcode");
     // A long keymap can outweigh a widget in the registry. Only the selected keymap defers to those widgets.
     let active = !selected.is_empty();
     let mut rules = Vec::with_capacity(other_rules + selected.len());
     for rule in defaults[..end].iter().filter(|rule| !ours(rule)).filter(stays) {
-        if active && rule.keymap_priority == KeymapPriority::Widget {
+        if active && (rule.keymap_priority == KeymapPriority::Widget || xcode_build(rule)) {
             selected.push(rule.clone());
         } else {
             rules.push(rule.clone());

@@ -116,7 +116,11 @@ export const mapping: Record<string, Rule | Rule[]> = {
 		{ command: 'problems.action.open' },
 		{ command: 'search.action.openResult', when: 'fileMatchOrMatchFocus && searchViewletVisible' },
 	],
-	GotoDeclaration: { command: 'editor.action.revealDefinition', when: 'editorHasDefinitionProvider && editorTextFocus' },
+	// Keep the provider rule separate so existing user removals still match its `when`.
+	GotoDeclaration: [
+		{ command: 'editor.action.revealDefinition', when: 'editorHasDefinitionProvider && editorTextFocus' },
+		{ command: 'editor.action.revealDefinition', when: 'editorTextFocus && editorLangId == swift && !editorHasDefinitionProvider' },
+	],
 	EditSourceInNewWindow: { command: 'workbench.action.copyEditorToNewWindow', when: EDITOR },
 	OpenInRightSplit: [
 		{ command: 'explorer.openToSide' },
