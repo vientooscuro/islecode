@@ -2,6 +2,7 @@
 //! list and `.vsctmp` folders of extensionManagementService.ts `ExtensionsScanner`, and the install and uninstall
 //! tasks of a VSIX (`InstallExtensionInProfileTask`, `UninstallExtensionInProfileTask`).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +23,12 @@ use crate::zip::Archive;
 
 /// `DELETED_FOLDER_POSTFIX`.
 const DELETED_FOLDER_POSTFIX: &str = ".vsctmp";
+
+enum InstallSource<'a> {
+    Local,
+    Gallery(&'a GalleryExtension),
+    LanguageServer(&'a GalleryExtension),
+}
 
 pub struct UserExtensions {
     pub folder: PathBuf,
@@ -75,7 +82,7 @@ impl UserExtensions {
     /// replacing other versions. Returns the installed extension as the host gets it.
     pub fn install_vsix(&self, vsix: &Path) -> anyhow::Result<ScannedExtension> {
         let (archive, manifest) = read_vsix(vsix)?;
-        self.install(&manifest, None, |temp| archive.extract("extension", temp))
+        self.install(&manifest, InstallSource::Local, |temp| archive.extract("extension", temp))
     }
 
     /// An extension folder of another editor (port feature, the settings import): copied as a VSIX is extracted,
@@ -84,7 +91,7 @@ impl UserExtensions {
         let manifest_file = folder.join("package.json");
         let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file).with_context(|| format!("reading {}", manifest_file.display()))?)?;
         manifest.as_object_mut().context("package.json is not an object")?.remove("__metadata");
-        self.install(&manifest, None, |temp| {
+        self.install(&manifest, InstallSource::Local, |temp| {
             copy_folder(folder, temp)?;
             Ok(std::fs::write(temp.join("package.json"), serde_json::to_vec(&manifest)?)?)
         })
@@ -94,11 +101,30 @@ impl UserExtensions {
     /// The same version already installed only gets the gallery metadata.
     pub fn install_gallery(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
         let (archive, manifest) = read_vsix(vsix)?;
-        self.install(&manifest, Some(gallery), |temp| archive.extract("extension", temp))
+        self.install(&manifest, InstallSource::Gallery(gallery), |temp| archive.extract("extension", temp))
+    }
+
+    /// Install only the verified VSIX. The workbench checked the required dependencies and does not request pack members.
+    pub fn install_language_server(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
+        let (archive, manifest) = read_vsix(vsix)?;
+        if is_language_pack(&manifest) {
+            bail!("Cannot install a language pack as a language server.");
+        }
+        validate_extension_manifest(&self.product_version, None, &manifest, false).map_err(anyhow::Error::msg)?;
+        let required: BTreeSet<_> = manifest["extensionDependencies"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_ascii_lowercase).collect();
+        let checked: BTreeSet<_> = gallery.dependencies.iter().map(|id| id.to_ascii_lowercase()).collect();
+        if required != checked {
+            bail!("Extension dependencies for '{}' differ from the Marketplace.", gallery.id);
+        }
+        self.install(&manifest, InstallSource::LanguageServer(gallery), |temp| archive.extract("extension", temp))
     }
 
     /// `fill` writes the extension's files into the temporary folder that becomes its location.
-    fn install(&self, manifest: &Value, gallery: Option<&GalleryExtension>, fill: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<ScannedExtension> {
+    fn install(&self, manifest: &Value, source: InstallSource<'_>, fill: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<ScannedExtension> {
+        let gallery = match source {
+            InstallSource::Local => None,
+            InstallSource::Gallery(gallery) | InstallSource::LanguageServer(gallery) => Some(gallery),
+        };
         let id = gallery_extension_id(manifest);
         let version = manifest["version"].as_str().unwrap_or_default();
         if let Some(gallery) = gallery
@@ -116,13 +142,29 @@ impl UserExtensions {
         if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
+        let location = self.folder.join(&key);
+        let language_server = matches!(source, InstallSource::LanguageServer(_));
+        if language_server {
+            let removed = self.removed()?;
+            if location.try_exists()? || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
+                bail!("Extension folder '{key}' already exists or is marked for removal.");
+            }
+            // Initialize an empty default profile before extraction can make this extension visible to the scanner.
+            std::fs::create_dir_all(&self.folder)?;
+        }
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it
         // replaces is the default profile's application scoped entry before the profile's own.
         let default_file = self.default_profile_file();
         let defaults = self.read_profile(&default_file)?;
         let profile = self.profile()?;
         let same_id = |entry: &&Value| entry_id(entry).eq_ignore_ascii_case(&id);
-        let existing = defaults.iter().filter(|entry| is_application_scoped(entry)).find(same_id).or_else(|| profile.iter().find(same_id));
+        let existing = defaults.iter()
+            .filter(|entry| is_application_scoped(entry) || (language_server && entry["metadata"]["isBuiltin"] == true))
+            .find(same_id)
+            .or_else(|| profile.iter().find(same_id));
+        if language_server && existing.is_some() {
+            bail!("Extension '{id}' is already installed.");
+        }
         let application_scoped = is_language_pack(manifest) || existing.is_some_and(|existing| is_application_scoped(existing) || existing["metadata"]["isBuiltin"] == true);
 
         let mut metadata = Map::new();
@@ -136,7 +178,6 @@ impl UserExtensions {
         }
         metadata.insert("installedTimestamp".into(), json!(now_millis()));
         metadata.insert("source".into(), json!(if gallery.is_some() { "gallery" } else { "vsix" }));
-        let location = self.folder.join(&key);
         match gallery {
             None => {
                 // Installing a VSIX always replaces the folder of the same version, installed or marked as removed.
@@ -144,7 +185,7 @@ impl UserExtensions {
                 if location.exists() {
                     delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(manifest)))?;
                 }
-                self.extract(fill, &location)?;
+                self.extract(fill, &location, None)?;
             }
             Some(gallery) => {
                 let has_pre_release = existing.is_some_and(|existing| existing["metadata"]["hasPreReleaseVersion"] == true);
@@ -161,6 +202,19 @@ impl UserExtensions {
                 metadata.insert("isPreReleaseVersion".into(), json!(gallery.is_pre_release_version));
                 metadata.insert("hasPreReleaseVersion".into(), json!(has_pre_release || gallery.is_pre_release_version));
                 metadata.insert("preRelease".into(), json!(gallery.is_pre_release_version || pre_release));
+                if language_server {
+                    self.extract(fill, &location, Some(manifest))?;
+                    let metadata = Value::Object(metadata);
+                    let installed = self.scan_valid(&location, &metadata)?;
+                    // Another window can install a different version while the VSIX is being extracted.
+                    let mut profile = self.profile()?;
+                    if profile.iter().any(|entry| entry_id(entry).eq_ignore_ascii_case(&id)) {
+                        bail!("Extension '{id}' is already installed.");
+                    }
+                    profile.push(profile_entry(&id, version, &location, metadata));
+                    self.write_profile(&self.extensions_file, &profile)?;
+                    return Ok(installed);
+                }
                 // A version marked as removed comes back as it is (`unsetIfRemoved`); else it is extracted.
                 let was_removed = self.removed()?.contains_key(&key);
                 self.unset_for_removal(&key)?;
@@ -169,7 +223,7 @@ impl UserExtensions {
                     if location.exists() {
                         delete_folder(&location)?;
                     }
-                    self.extract(fill, &location)?;
+                    self.extract(fill, &location, None)?;
                 }
             }
         }
@@ -367,19 +421,30 @@ impl UserExtensions {
     }
 
     /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place.
-    fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path) -> anyhow::Result<()> {
+    fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path, expected: Option<&Value>) -> anyhow::Result<()> {
         let temp = self.folder.join(format!(".{}", unique_suffix()));
         std::fs::create_dir_all(&temp)?;
         let extracted = fill(&temp).and_then(|()| {
             let manifest_file = temp.join("package.json");
             let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file)?)?;
+            if expected.is_some_and(|expected| expected != &manifest) {
+                bail!("The extracted extension manifest differs from the VSIX manifest.");
+            }
             let size = folder_size(&temp);
-            let metadata = manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({}));
+            let object = manifest.as_object_mut().context("package.json is not an object")?;
+            if expected.is_some() {
+                // Only the local profile can grant built-in or application scope.
+                object.remove("__metadata");
+            }
+            let metadata = object.entry("__metadata").or_insert(json!({}));
             metadata["installedTimestamp"] = json!(now_millis());
             metadata["size"] = json!(size);
             let mut text = Vec::new();
             manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
             std::fs::write(&manifest_file, text)?;
+            if expected.is_some() && location.try_exists()? {
+                bail!("Extension folder '{}' already exists.", location.display());
+            }
             Ok(std::fs::rename(&temp, location)?)
         });
         if extracted.is_err() {
@@ -448,6 +513,7 @@ impl UserExtensions {
 pub enum Job {
     InstallVsix(PathBuf),
     InstallGallery(PathBuf, Box<GalleryExtension>),
+    InstallLanguageServer(PathBuf, Box<GalleryExtension>),
     InstallFolder(PathBuf),
     Uninstall(String),
     /// An enablement change: the extensions to start and the ids to stop, nothing on disk.
@@ -476,6 +542,13 @@ impl WindowExtensions {
                 let installed = self.user.install_gallery(&vsix, &gallery)?;
                 let id = installed.id.clone();
                 (vec![installed], vec![id])
+            }
+            Job::InstallLanguageServer(vsix, gallery) => {
+                if self.running.iter().chain(&self.builtins).any(|extension| extension.id.eq_ignore_ascii_case(&gallery.id)) {
+                    bail!("Extension '{}' is already present.", gallery.id);
+                }
+                let installed = self.user.install_language_server(&vsix, &gallery)?;
+                (vec![installed], Vec::new())
             }
             Job::InstallFolder(folder) => {
                 let installed = self.user.install_folder(&folder)?;
