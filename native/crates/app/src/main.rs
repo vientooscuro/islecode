@@ -217,7 +217,7 @@ fn main() -> anyhow::Result<()> {
     let startup_args = &args[if cli_start { 2 } else { 1 }..];
     let user_data = match argv::user_data_dir(startup_args) {
         Some(dir) => PathBuf::from(dir),
-        None => default_user_data(startup_args)?,
+        None => default_user_data(&home_dir().context("HOME or USERPROFILE is not set")?, startup_args),
     };
     std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
@@ -1166,44 +1166,35 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables, reason = "only macOS copies data on its first start"))]
-fn default_user_data(args: &[String]) -> anyhow::Result<PathBuf> {
-    let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
-    // Artur: all user data lives in one folder, product.json `dataFolderName`.
+fn default_user_data(home: &Path, args: &[String]) -> PathBuf {
     let dir = home.join(product::data_folder_name());
-    #[cfg(not(target_os = "macos"))]
-    move_legacy_user_data(&home.join(".vsrustium"), &dir)?;
     #[cfg(target_os = "macos")]
     if argv::extensions_dir(args).is_none() {
-        let (rscode, own) = rscode_data::folders(&home);
         // A failed copy must not keep the app from starting: it starts with the defaults.
-        if let Err(error) = rscode_data::copy_once(&rscode, &own) {
+        if let Err(error) = rscode_data::copy_once(&home.join(".rscode"), &dir) {
             eprintln!("[first start] {error:#}");
         }
     }
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
-}
-
-/// The data folder of VSRustium, the port's name before RSCode, becomes RSCode's on its first start.
-#[cfg(any(not(target_os = "macos"), test))]
-fn move_legacy_user_data(legacy: &Path, dir: &Path) -> anyhow::Result<()> {
-    if dir.exists() || !legacy.is_dir() {
-        return Ok(());
-    }
-    std::fs::rename(legacy, dir).with_context(|| format!("moving {} to {}", legacy.display(), dir.display()))
+    dir
 }
 
 #[test]
-fn the_vsrustium_data_folder_moves_once_and_never_over_rscode_data() {
-    let home = std::env::temp_dir().join(format!("rscode-legacy-data-{}", std::process::id()));
+fn the_first_start_leaves_older_editors_profiles_intact() {
+    let home = std::env::temp_dir().join(format!("first-start-profiles-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    let (legacy, dir) = (home.join(".vsrustium"), home.join(".rscode"));
-    std::fs::create_dir_all(legacy.join("User")).unwrap();
-    std::fs::write(legacy.join("User/settings.json"), "{}").unwrap();
-    move_legacy_user_data(&legacy, &dir).unwrap();
-    assert!(dir.join("User/settings.json").is_file() && !legacy.exists());
-    std::fs::create_dir_all(&legacy).unwrap();
-    move_legacy_user_data(&legacy, &dir).unwrap();
-    assert!(legacy.is_dir() && dir.join("User/settings.json").is_file());
+    for name in [".vsrustium", ".rscode"] {
+        std::fs::create_dir_all(home.join(name).join("User")).unwrap();
+        std::fs::write(home.join(name).join("User/settings.json"), name).unwrap();
+    }
+    let dir = default_user_data(&home, &[]);
+    assert_eq!(dir, home.join(".islecode"));
+    for name in [".vsrustium", ".rscode"] {
+        assert_eq!(std::fs::read_to_string(home.join(name).join("User/settings.json")).unwrap(), name);
+    }
+    if cfg!(target_os = "macos") {
+        assert_eq!(std::fs::read_to_string(dir.join("User/settings.json")).unwrap(), ".rscode");
+    } else {
+        assert!(!dir.join("User/settings.json").exists());
+    }
     std::fs::remove_dir_all(&home).unwrap();
 }

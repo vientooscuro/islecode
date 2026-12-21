@@ -22,8 +22,7 @@ for (const patch of [...new Glob('port/patches/src-*.patch').scanSync()].sort())
 
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
 // `release` is the port's build number (port/notes.md "Update feed"): the extension host keeps VS Code's product.
-const { release: _release, ...portProduct } = baseProduct();
-const product = { ...readJson(join(vscodeSrc, 'product.json')), ...portProduct };
+const { release: _release, ...product } = baseProduct(readJson(join(vscodeSrc, 'product.json')));
 // One bundle serves every platform, so it picks the macOS values when it starts.
 const productSource = `{ ...${JSON.stringify(product)}, ...(process.platform === 'darwin' ? ${JSON.stringify(darwinProduct())} : {}) }`;
 const meta = join(build, 'src/bootstrap-meta.ts');

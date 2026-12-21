@@ -2,7 +2,6 @@
 //! extensions are copied once out of RSCode's data folder, which is only read. Machine state (storage, caches, logs,
 //! backups, sockets) and secrets stay there.
 
-use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -225,13 +224,6 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     found(fs::copy(from, to)).map(drop)
-}
-
-/// The folders `copy_once` works on: RSCode's under `home` and the running product's.
-pub fn folders(home: &Path) -> (PathBuf, PathBuf) {
-    let rscode = config::product::for_platform(false);
-    let folder = |name: &Value| home.join(OsStr::new(name.as_str().expect("port/product.json has dataFolderName")));
-    (folder(&rscode["dataFolderName"]), folder(&config::product::overlay()["dataFolderName"]))
 }
 
 #[cfg(test)]

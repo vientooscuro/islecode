@@ -21,10 +21,9 @@ export async function buildProduct(platform: string = process.platform) {
 	const prerelease = process.env.PRERELEASE === '1';
 	const version = (process.env.VERSION ?? JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version) + (prerelease ? '-insider' : '');
 	const commit = (await Bun.$`git rev-parse HEAD`.cwd(root).text()).trim();
-	const product = portProduct(platform);
+	const product = portProduct(platform, JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')));
 	const licenseUrl = product.licenseUrl.replace('/blob/main/', `/blob/${commit}/`);
 	return {
-		...JSON.parse(readFileSync(join(vscodeSrc, 'product.json'), 'utf8')),
 		...product,
 		licenseUrl,
 		serverLicenseUrl: licenseUrl,

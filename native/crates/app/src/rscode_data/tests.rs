@@ -16,11 +16,11 @@ impl Home {
     }
 
     fn source(&self) -> PathBuf {
-        folders(&self.0).0
+        self.0.join(".rscode")
     }
 
     fn target(&self) -> PathBuf {
-        folders(&self.0).1
+        self.0.join(crate::product::data_folder_name())
     }
 
     fn partial(&self) -> PathBuf {
