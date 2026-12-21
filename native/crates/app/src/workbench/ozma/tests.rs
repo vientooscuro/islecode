@@ -58,7 +58,7 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
     };
     wb.update(cx, |wb, _| {
         assert!(wb.islands_design());
-        assert_eq!(wb.theme.settings_id, "Islands Dark");
+        assert_eq!(wb.theme.settings_id, "IsleCode Glass");
         assert_eq!(wb.ozma.as_ref().unwrap().design, Design::IsleCode);
         let palette = wb.ozma_palette();
         assert_eq!(palette.page, wb.shell_background(true));
@@ -76,7 +76,7 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
         grid.collapsed.insert((0, 0, 0));
     });
     wb.update(cx, |wb, cx| {
-        wb.set_color_theme("Islands Light", crate::workbench::themes::SettingTarget::Preview, cx);
+        wb.set_color_theme("IsleCode Glass Light", crate::workbench::themes::SettingTarget::Preview, cx);
         let p = wb.ozma_palette();
         assert!(wb.theme.kind.is_light());
         assert_eq!(p.page, wb.shell_background(true));

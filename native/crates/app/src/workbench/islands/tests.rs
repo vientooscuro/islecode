@@ -278,7 +278,7 @@ fn the_status_bar_shows_the_path_and_the_caret_and_no_breadcrumbs_row(cx: &mut T
     assert!(tab.is_none_or(|height| height == 28.));
 }
 
-/// A fresh profile uses the Islands pair for automatic switching. Explicit choices take precedence.
+/// A fresh profile uses Glass unless the user chooses a theme or lets the system pick the variant.
 #[gpui::test]
 fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAppContext) {
     let folder = Folder::new("theme");
@@ -288,33 +288,45 @@ fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAp
         let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         Settings::load(Registry::with_extensions(&described), folder.0.join("User"), None)
     };
-    let theme_of = |settings: &Settings, cx: &mut TestAppContext| cx.update(|cx| crate::settings_theme(&extensions, settings, cx).unwrap().settings_id);
+    let explicit = load(json!({
+        "workbench.colorTheme": "Dark Modern",
+        "editor.semanticHighlighting.enabled": false,
+        "rscode.semanticHighlighting.enabled": false
+    }));
+    assert_eq!(cx.update(|cx| crate::settings_theme(&extensions, &explicit, cx).unwrap().settings_id), "Dark Modern");
     let fresh = load(json!({}));
-    assert_eq!(theme_of(&fresh, cx), "Islands Dark");
-    assert_eq!(theme_of(&load(json!({ "workbench.colorTheme": "Dark Modern" })), cx), "Dark Modern");
+    for key in ["editor.semanticHighlighting.enabled", "rscode.semanticHighlighting.enabled"] {
+        assert_eq!(fresh.get_value(Some(key), &Default::default()), Some(json!(true)), "{key}");
+        assert_eq!(explicit.get_value(Some(key), &Default::default()), Some(json!(false)), "{key}");
+    }
 
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = crate::theme::load_theme(&extensions, "Islands Dark").unwrap();
+    let theme = cx.update(|cx| crate::settings_theme(&extensions, &fresh, cx).unwrap());
+    assert_eq!(theme.settings_id, "IsleCode Glass");
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), Arc::new(Mutex::new(fresh)), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.color_themes = crate::theme::color_themes(&extensions).unwrap();
         workbench
     });
     assert!(workbench.read_with(cx, |workbench, _| workbench.islands_design()), "the extension turns the design on");
-    let detected = |dark: bool, cx: &mut VisualTestContext| {
+    let detected = |dark, high_contrast, cx: &mut VisualTestContext| {
         workbench.update(cx, |workbench, cx| {
-            workbench.host_colors = HostColorScheme { dark, high_contrast: false };
+            workbench.host_colors = HostColorScheme { dark, high_contrast };
             workbench.restore_color_theme(cx);
             workbench.theme.settings_id.clone()
         })
     };
-    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Islands Dark".into()));
+    assert_eq!(detected(true, false, cx), "IsleCode Glass");
+    assert_eq!(detected(false, false, cx), "IsleCode Glass");
     set(&workbench, "window.autoDetectColorScheme", json!(true), cx);
-    assert_eq!((detected(true, cx), detected(false, cx)), ("Islands Dark".into(), "Islands Light".into()));
-    set(&workbench, "workbench.preferredLightColorTheme", json!("Light 2026"), cx);
-    assert_eq!(detected(false, cx), "Light 2026");
-    set(&workbench, "workbench.preferredDarkColorTheme", json!("Dark Modern"), cx);
-    assert_eq!(detected(true, cx), "Dark Modern");
+    assert_eq!(detected(false, false, cx), "IsleCode Glass Light");
+    assert_eq!(detected(true, false, cx), "IsleCode Glass");
+    assert_eq!(detected(true, true, cx), "Default High Contrast");
+    assert_eq!(detected(false, true, cx), "Default High Contrast Light");
+    set(&workbench, "workbench.preferredLightColorTheme", json!("Islands Light"), cx);
+    assert_eq!(detected(false, false, cx), "Islands Light");
+    set(&workbench, "workbench.preferredDarkColorTheme", json!("Islands Dark"), cx);
+    assert_eq!(detected(true, false, cx), "Islands Dark");
 }
 
 #[gpui::test]
@@ -334,13 +346,26 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
             assert_eq!(workbench.theme.settings_id, id);
             let border = workbench.island_card_border("sideBar.background");
             assert_eq!(border.a, 1.);
-            assert_eq!(border != workbench.color("sideBar.background"), id == "IsleCode Glass");
+            let glass = matches!(id, "IsleCode Glass" | "IsleCode Glass Light");
+            assert_eq!(border != workbench.color("sideBar.background"), glass, "{id}");
+            if glass {
+                assert_eq!(workbench.theme.kind.is_light(), id == "IsleCode Glass Light");
+                for (fill, text) in [("tab.activeBackground", "tab.activeForeground"), ("button.background", "button.foreground")] {
+                    let base = workbench.color(fill);
+                    let top = workbench.glass_highlight_top(base);
+                    assert!(crate::theme::relative_luminance(top) > crate::theme::relative_luminance(base), "{id} {fill}");
+                    assert!(crate::theme::contrast_ratio(top, workbench.color(text)) >= 4.5, "{id} {text}");
+                }
+            }
         });
         ["islands-project", "islands-stripe", "tab-pill-0"].map(|key| shown(cx, key).unwrap_or_else(|| panic!("{key} in {id}")))
     };
     let original = preview("Islands Dark", cx);
     assert_eq!(preview("IsleCode Glass", cx), original);
+    assert_eq!(preview("IsleCode Glass Light", cx), original);
     set(&workbench, "workbench.reduceTransparency", json!("on"), cx);
+    assert_eq!(shown(cx, "islands-backdrop"), None);
+    assert_eq!(preview("IsleCode Glass", cx), original);
     assert_eq!(shown(cx, "islands-backdrop"), None);
     assert_eq!(preview("Islands Dark", cx), original);
 }
