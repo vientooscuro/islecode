@@ -318,7 +318,8 @@ impl Workbench {
     fn configure_snippets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let names: std::collections::HashMap<String, String> = self.languages.sorted_names().into_iter().map(|(name, id)| (id.to_owned(), name.to_owned())).collect();
         let active_language = self.editors.active().map(|editor| editor.document().language_id.clone());
-        let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let user_folder = home.join("snippets");
         let folders: Vec<(String, PathBuf)> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| Some((folder.name.clone(), folder.local_path()?.to_path_buf()))).collect()).unwrap_or_default();
         let workspace = self.workspace().cloned();
         let mut existing: Vec<(Item, ConfigurePick)> = Vec::new();
@@ -399,7 +400,7 @@ impl Workbench {
         rows.push((None, Some(ConfigurePick::New(PathBuf::new(), crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.global.sep"), "New Snippets").into_owned()))));
         rows.push((Some(label_item(&crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.global"), "New Global Snippets file..."))), Some(ConfigurePick::New(user_folder.clone(), "global".into()))));
         for (name, path) in folders {
-            rows.push((Some(label_item(&crate::nls::localize_args("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.folder", "New Snippets file for '{0}'...", &[&name]))), Some(ConfigurePick::New(config::service::folder_config_dir(&path), format!("{name} workspace")))));
+            rows.push((Some(label_item(&crate::nls::localize_args("vs/workbench/contrib/snippets/browser/commands/configureSnippets#new.folder", "New Snippets file for '{0}'...", &[&name]))), Some(ConfigurePick::New(config::service::folder_config_dir(&home, &path), format!("{name} workspace")))));
         }
         rows.extend(future.into_iter().map(|(item, pick)| (Some(item), Some(pick))));
         let mut entries = Vec::new();
@@ -441,13 +442,15 @@ impl Workbench {
 
     /// The profile's snippets home is a `vscode-userdata` folder (`snippetsHome`), a workspace's snippets folder a `file` one.
     fn open_snippets_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let user_folder = self.settings.lock().unwrap().user_home().join("snippets");
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let user_folder = home.join("snippets");
         let scheme = if path.starts_with(user_folder) { files::user_data::SCHEME } else { "file" };
         let path = if let Some(parent) = path.parent()
             && config::service::FOLDER_CONFIG_DIRS.iter().any(|dir| parent.ends_with(dir))
+            && self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.local_path() == parent.parent()))
             && let (Some(folder), Some(name)) = (parent.parent(), path.file_name())
         {
-            match super::configuration::editable_folder_file(folder, Path::new(name)) {
+            match self.editable_folder_file(folder, Path::new(name)) {
                 Ok(path) => path,
                 Err(error) => return self.notify_error(error.to_string()),
             }
@@ -784,10 +787,13 @@ mod tests {
             std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
             std::fs::write(&legacy, r#"{ "Shared": { "prefix": "s", "body": "shared" } }"#).unwrap();
             workbench.open_snippets_file(legacy.clone(), window, cx);
-            let path = root.join(".islecode/shared.code-snippets");
+            let path = config::service::folder_config_dir(&root.join("User"), &root).join("shared.code-snippets");
             assert_eq!(workbench.editors.active().unwrap().document().path, path);
             assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&legacy).unwrap());
             let sources: Vec<_> = workbench.snippet_files().iter().filter(|(_, _, file)| file.source == SnippetSource::Workspace).map(|(path, _, _)| path.clone()).collect();
+            assert!(!root.join(".islecode").exists());
+            workbench.open_snippets_file(path.clone(), window, cx);
+            assert_eq!(workbench.editors.active().unwrap().document().path, path);
             assert_eq!(sources, [path]);
             std::fs::remove_dir_all(root).unwrap();
         });

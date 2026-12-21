@@ -536,7 +536,11 @@ impl Workbench {
         if let Some(workspace_file) = workspace_file {
             let workspace_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).workspace.value;
             if let (Some(config), Some(folder)) = (workspace_config, folders.first()) {
-                tasks.extend(self.parse_configured_tasks(&config, folder, workspace_file));
+                let mut shared = self.parse_configured_tasks(&config, folder, workspace_file);
+                for task in &mut shared {
+                    task.workspace_file_task = true;
+                }
+                tasks.extend(shared);
             }
         }
         let user_folder = folders.first().cloned().or_else(std::env::home_dir);
@@ -1710,10 +1714,19 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx)
         });
-        let labels: Vec<String> = workbench.update(cx, |workbench, _| {
-            workbench.configured_tasks().into_iter().map(|task| task.label).collect()
+        let file = dir.join("test.code-workspace");
+        let original = std::fs::read(&file).unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            let tasks = workbench.configured_tasks();
+            assert_eq!(tasks.iter().map(|task| task.label.as_str()).collect::<Vec<_>>(), ["folder-a-task", "workspace-task"]);
+            workbench.set_default_task("build", tasks[1].clone(), tasks, window, cx);
+            let updated = workbench.configured_tasks();
+            assert_eq!(updated.len(), 2);
+            assert_eq!(updated[1].group.as_ref().unwrap()["isDefault"], true);
         });
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        assert!(!config::service::folder_config_dir(&dir.join("User"), &folder_a).join("tasks.json").exists());
+        assert!(config::service::folder_config_dir(&dir.join("User"), &file).join("tasks.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(labels, vec!["folder-a-task", "workspace-task"]);
     }
 }

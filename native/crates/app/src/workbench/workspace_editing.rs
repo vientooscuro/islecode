@@ -341,6 +341,15 @@ impl Workbench {
         }
         let content = std::fs::read_to_string(source)?;
         std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
+        let home = self.settings.lock().unwrap().user_home().to_path_buf();
+        let from = config::service::folder_config_dir(&home, source);
+        let to = config::service::folder_config_dir(&home, target);
+        for name in ["settings.json", "tasks.json", "launch.json", "mcp.json", "extensions.json"] {
+            let path = from.join(name);
+            if path.try_exists()? && !to.join(name).try_exists()? {
+                config::service::write_user_data_file(&to.join(name), &std::fs::read(path)?)?;
+            }
+        }
         if self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
             let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
@@ -439,11 +448,13 @@ impl Workbench {
             }
             copied.insert(key.clone(), settings.configuration.workspace.get_value(Some(key)).unwrap_or(Value::Null));
         }
+        let path = config::service::folder_config_dir(settings.user_home(), file).join("settings.json");
         drop(settings);
-        let content = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
-        let options = config::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
-        let edits = config::json_edit::set_property(&content, &[config::json::Segment::Key("settings".into())], Some(&Value::Object(copied)), &options);
-        std::fs::write(file, config::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())
+        if copied.is_empty() || path.exists() {
+            return Ok(());
+        }
+        let content = serde_json::to_vec_pretty(&copied).map_err(|error| error.to_string())?;
+        config::service::write_user_data_file(&path, &content).map_err(|error| error.to_string())
     }
 
     /// NativeWorkspaceEditingService `isValidTargetWorkspacePath`: a workspace open in another window is not

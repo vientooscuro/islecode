@@ -585,7 +585,7 @@ impl Workbench {
 
     /// `_openTaskFile`: an existing tasks.json opens; without one, a template is picked and written.
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        match super::configuration::editable_folder_file(&folder, Path::new("tasks.json")) {
+        match self.editable_folder_file(&folder, Path::new("tasks.json")) {
             Ok(path) if path.exists() => self.open_tasks_file(path, true, window, cx),
             Ok(path) => self.pick_task_template(path, window, cx),
             Err(error) => self.notify_error(error.to_string()),
@@ -859,7 +859,8 @@ mod tests {
             let labels: Vec<_> = tasks.iter().map(|task| (task.label.as_str(), task.is_user())).collect();
             assert_eq!(labels, [("lint", false), ("hello", true)]);
             workbench.configure_task(tasks[0].clone(), window, cx);
-            let path = folder.join(".islecode/tasks.json");
+            assert!(!folder.join(".islecode").exists());
+            let path = config::service::folder_config_dir(&dir.join("User"), &folder).join("tasks.json");
             assert_eq!(workbench.editors.active().unwrap().document().path, path);
             assert_eq!(std::fs::read(path).unwrap(), std::fs::read(folder.join(".vscode/tasks.json")).unwrap());
             let user = tasks[1].clone();

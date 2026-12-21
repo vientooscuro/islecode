@@ -45,6 +45,8 @@ pub struct Task {
     pub workspace_folder: Option<PathBuf>,
     /// A tasks.json entry for a contributed type (`ConfiguringTask`), merged with the provided task when run.
     pub configures: bool,
+    /// A workspace task runs in the first folder but is configured at workspace scope.
+    pub workspace_file_task: bool,
 }
 
 impl Task {
@@ -114,6 +116,7 @@ impl Task {
             run_options: dto["runOptions"].clone(),
             workspace_folder: workspace_folder.map(Path::to_path_buf),
             configures: false,
+            workspace_file_task: false,
         })
     }
 
@@ -149,6 +152,7 @@ impl Task {
         if !configuration.presentation.is_null() {
             task.presentation = configuration.presentation.clone();
         }
+        task.workspace_file_task = configuration.workspace_file_task;
         task.configures = false;
         task
     }
@@ -270,6 +274,7 @@ fn common_properties(external: &Value, globals: &Map<String, Value>) -> Task {
         run_options: external["runOptions"].clone(),
         workspace_folder: None,
         configures: false,
+        workspace_file_task: false,
     }
 }
 

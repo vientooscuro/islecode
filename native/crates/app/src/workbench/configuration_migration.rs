@@ -37,10 +37,10 @@ pub(crate) fn migrate_configurations(settings: &mut Settings) -> Change {
             let Some(model) = target_model(settings, target, resource.as_deref()) else { continue };
             // Deprecated keys inherited from a read-only folder survive removal. Never let them
             // replace an explicit value under the new name on subsequent launches.
-            let folder = target == Target::WorkspaceFolder || (target == Target::Workspace && settings.workspace.as_ref().is_some_and(|workspace| workspace.file.is_none()));
+            let project = matches!(target, Target::WorkspaceFolder | Target::Workspace);
             let migrate = |value: &Value, read: &dyn Fn(&str) -> Option<Value>| {
                 let mut pairs = (migration.migrate)(value, read);
-                if folder {
+                if project {
                     pairs.retain(|(key, value)| key == &migration.key || value.is_none() || read(key).is_none());
                 }
                 pairs
@@ -518,9 +518,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("code-gpui-configuration-migration-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::create_dir_all(dir.join("folder/.islecode")).unwrap();
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        let private = config::service::folder_config_dir(&dir.join("User"), &dir.join("folder"));
+        std::fs::create_dir_all(&private).unwrap();
         std::fs::write(dir.join("User/settings.json"), user).unwrap();
-        std::fs::write(dir.join("folder/.islecode/settings.json"), folder_settings).unwrap();
+        std::fs::write(private.join("settings.json"), folder_settings).unwrap();
         let settings = Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::open(dir.join("folder"))));
         (dir, settings)
     }
@@ -567,6 +569,7 @@ mod tests {
         assert!(migrate_configurations(&mut settings).is_empty());
         assert_eq!(settings.configuration.workspace.get_value(Some("diffEditor.hideUnchangedRegions.enabled")), Some(json!(false)));
         assert_eq!(std::fs::read_to_string(legacy).unwrap(), text);
+        assert!(!dir.join("folder/.islecode").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

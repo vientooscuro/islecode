@@ -9,7 +9,7 @@ use config::json::{NodeType, ParseOptions, Tree, parse_tree};
 use config::model::{ConfigurationModel, is_override_key};
 use config::registry::{APPLICATION_SCOPES, Registry, Scope};
 use config::configuration::Overrides;
-use config::service::{APPLY_ALL_PROFILES_SETTING, FOLDER_CONFIG_DIRS, Settings, Target};
+use config::service::{APPLY_ALL_PROFILES_SETTING, Settings, Target};
 use gpui::Context;
 use serde_json::{Value, json};
 
@@ -134,12 +134,25 @@ pub(super) fn settings_file_target(settings: &Settings, scheme: &str, path: &Pat
     if workspace.file.as_deref() == Some(path) {
         return Some((Target::Workspace, true));
     }
-    let in_folder = workspace.folders.iter().any(|folder| FOLDER_CONFIG_DIRS.iter().any(|dir| folder.fs_path().join(dir).join("settings.json") == path));
+    if workspace.file.as_ref().is_some_and(|file| config::service::folder_config_dir(settings.user_home(), file).join("settings.json") == path) {
+        return Some((Target::Workspace, false));
+    }
+    let in_folder = settings_folder(settings, path).is_some();
     match (in_folder, workspace.file.is_some()) {
         (false, _) => None,
         (true, true) => Some((Target::WorkspaceFolder, false)),
         (true, false) => Some((Target::Workspace, false)),
     }
+}
+
+pub(super) fn settings_folder<'a>(settings: &'a Settings, path: &Path) -> Option<&'a Path> {
+    if path.file_name()? != "settings.json" {
+        return None;
+    }
+    let parent = path.parent()?;
+    settings.workspace.as_ref()?.folders.iter().filter_map(|folder| folder.local_path()).find(|folder| {
+        config::service::folder_config_dirs(settings.user_home(), folder).any(|dir| dir == parent)
+    })
 }
 
 /// Which user settings file the markers are for, in a window whose profile keeps its own settings
