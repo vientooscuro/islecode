@@ -730,15 +730,11 @@ impl Workbench {
                 let scope = model.scope;
                 let ticket = view.ticket();
                 let role = if link["action"].is_object() { Role::Button } else { Role::Link };
-                slot = slot.child(
-                    self.ozma_icon_button(model.ui_id(format!("ozma-row-link-{row}")), "edit", "Open Linked Record", cx, move |wb, w, cx| {
-                        if wb.ozma.as_ref().is_some_and(|v| v.matches(&ticket) && v.allows_actions_at(scope)) {
-                            // row_link_source already resolved the source ID. Computed cells
-                            // can deliberately open a list without an ID.
-                            wb.ozma_link_at(scope, link.clone(), None, w, cx);
-                        }
-                    }).role(role)
-                );
+                let icon = self.ozma_icon_face(model.ui_id(format!("ozma-row-link-{row}")), "edit", "Open Linked Record").role(role);
+                // The source column has already resolved the ID. Computed links can open a list.
+                slot = slot.child(self.ozma_link_control(icon, scope, None, move |v| {
+                    (v.matches(&ticket) && v.allows_actions_at(scope)).then(|| link.clone())
+                }, cx));
             }
             fixed = fixed.child(slot);
         }

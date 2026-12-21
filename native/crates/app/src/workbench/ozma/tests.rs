@@ -296,6 +296,15 @@ fn nested_form_inherits_the_parent_id_and_never_follows_the_preview_recursively(
         panic!("expected linked view")
     };
     click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().models().count(), 2));
+    click(cx, "ozma-related-0-2-open");
+    assert_eq!(back.try_recv().unwrap().unwrap().unwrap()["target"], op["target"]);
+    let Outcome::Pending(mut back) = invoke(cx, json!({"session":"form","view":model::records::tests::writable()})) else {
+        panic!("expected linked view")
+    };
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    click(cx, "ozma-back");
     let parent = back.try_recv().unwrap().unwrap().unwrap();
     assert!(parent.get("target").is_none());
 }
@@ -914,10 +923,10 @@ fn named_frame_in_a_new_record_loads_on_demand_and_can_retry(cx: &mut gpui::Test
     cx.run_until_parked();
     wb.update(cx, |wb, _| {
         let view = wb.ozma.as_ref().unwrap();
-        assert!(view.idle() && view.status.contains("Unavailable"));
+        assert!(view.idle() && !view.status.contains("Unavailable"));
         assert!(view.dirty());
     });
-    click(cx, "ozma-frame-open-0-0");
+    click(cx, "ozma-frame-retry-0-0");
     assert_eq!(retry.try_recv().unwrap().unwrap().unwrap()["target"], request);
 }
 
@@ -929,7 +938,7 @@ fn named_frames_share_previews_by_reference_beyond_the_eager_limit() {
         .map(|i| json!({"values":[{"attributes":{"iframe_markup":{"schema":"crm","name":format!("page{i}")}}},{},{}]}))
         .collect();
     let mut model = Model::parse(&page).unwrap();
-    let eager = markup::Markup::pending(&model);
+    let eager = markup::Markup::pending(&mut model);
     assert_eq!(eager.len(), 6);
     let late = markup::Markup::for_field(&model, 6, 0).unwrap();
     assert_eq!(late.request()["target"]["args"], json!({"schema":"crm","name":"page6"}));

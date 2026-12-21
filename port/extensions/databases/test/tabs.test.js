@@ -37,9 +37,10 @@ async function catalog(t, options = {}) {
 				if (name === '_isle.databases.workspaceTrusted') return options.trusted !== false;
 				assert.equal(name, '_isle.ozma.userView');
 				calls.push(data);
+				if (data.open && options.failOpen) throw Error('Opening failed');
 				if (data.open) return { type: 'load' };
 				if (data.disconnect) return options.disconnect ?? false;
-				if (data.realtime) return { type: 'action' };
+				if (data.realtime || data.invalidate) return { type: 'action' };
 				if (!data.closed) return new Promise(resolve => replies.set(data.session, resolve));
 			},
 		}
@@ -178,4 +179,90 @@ test('realtime uses a separate routing key and an event cannot consume or dispat
 	await settle();
 	assert.equal(sent.at(-1).type, 'watch');
 	assert.equal(sent.at(-1).tokens.length, 0);
+});
+
+test('openTab from draft FunQL isolates a named child and resumes the same parent after success and failure', async t => {
+	const options = {};
+	const { receive, close, worker, calls, replies, sent } = await catalog(t, options);
+	await receive({ type: 'crm', index: 0, mode: 'funql', text: 'select 1', argumentsText: '{"parent":1}' });
+	const parent = sent.at(-1).session;
+	worker.emit('message', { session: parent, view: {} });
+	await settle();
+	const target = { schema: 'other', name: 'entry', args: { owner: 7 }, new: true };
+	const operation = { type: 'openTab', target, defaults: { title: 'Example' } };
+	replies.get(parent)(operation);
+	await settle();
+	const child = sent.at(-1);
+	assert.notEqual(child.session, parent);
+	assert.equal(child.operation.type, 'load');
+	assert.equal(child.item.schema, target.schema);
+	assert.equal(child.item.name, target.name);
+	assert.deepEqual(child.args, target.args);
+	assert.equal(child.text, undefined);
+	const opened = calls.find(c => c.open && c.session === child.session);
+	assert.deepEqual(opened.target, target);
+	assert.deepEqual(opened.defaults, operation.defaults);
+	assert.ok(!opened.title.includes('Draft'));
+	assert.ok(calls.some(c => c.session === parent && c.resume && !c.error));
+	worker.emit('message', { session: child.session, view: {} });
+	await settle();
+	await receive({ type: 'disconnect' });
+	assert.deepEqual(new Set(calls.find(c => c.disconnect).sessions), new Set([parent, child.session]));
+	options.failOpen = true;
+	replies.get(parent)(operation);
+	await settle();
+	assert.ok(calls.some(c => c.session === parent && c.resume && c.error));
+	close();
+	replies.get(parent)(null);
+	await settle();
+	assert.ok(!worker.stopped);
+	replies.get(child.session)(null);
+	await settle();
+	assert.equal(worker.stopped, true);
+});
+
+test('worker invalidation reaches unmonitored tabs after an uncertain write and revoked access without consuming their replies', async t => {
+	const { open, worker, calls, replies, sent } = await catalog(t);
+	const first = await open(1), second = await open(2);
+	const pending = replies.get(second);
+	const before = sent.length;
+	const request = sent.find(data => data.type === 'userView' && data.session === first);
+	assert.ok(request);
+	const original = global.fetch;
+	const db = await require('../../ozma/driver').connect({ host: 'https://example.test/api' });
+	t.after(() => { db.close(); global.fetch = original; });
+	global.fetch = async url => new Response(null, { status: url.endsWith('/transaction/') ? 503 : 403 });
+	db.catalog = async () => [];
+	let handle;
+	const results = [];
+	const parentPort = {
+		on(_, receive) { handle = receive; },
+		postMessage(data) {
+			if (data.invalidate) worker.emit('message', data);
+			else results.push(data);
+		},
+	};
+	runInNewContext(readFileSync(path.join(__dirname, '../worker.js'), 'utf8'), {
+		require(id) {
+			if (id === 'node:worker_threads') return { parentPort, workerData: { profile: { engine: 'ozma' } } };
+			if (id === './drivers') return { connect: async () => db };
+			return require(id);
+		},
+	});
+	await handle({ type: 'catalog' });
+	const entity = { schema: 'crm', name: 'projects' };
+	const save = { type: 'save', operations: [{ type: 'update', entity, id: 1, fields: { score: 9 } }] };
+	await handle({ ...request, operation: save });
+	await settle();
+	assert.equal(results.at(-1).uncertain, true);
+	const generation = (session, reason) => calls.find(c => c.session === session && c.invalidate?.reason === reason)?.invalidate.generation;
+	const write = generation(first, 'write');
+	assert.ok(Number.isSafeInteger(write) && write === generation(second, 'write'));
+	await handle({ ...request, operation: { type: 'load', scope: 0, offset: 0, limit: 50, pageMode: 'auto', autoPage: true } });
+	await settle();
+	assert.equal(results.at(-1).reload, true);
+	const revoked = generation(first, 'access');
+	assert.ok(revoked > write && revoked === generation(second, 'access'));
+	assert.equal(replies.get(second), pending);
+	assert.equal(sent.length, before);
 });

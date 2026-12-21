@@ -125,20 +125,27 @@ impl Workbench {
                 );
             }
             if add {
-                header = header.child(
-                    self.icon("add", 24., 20., colors.fg)
-                        .id(("ozma-card-add", lane_index))
-                        .debug_selector(move || format!("ozma-card-add-{lane_index}"))
-                        .ml_auto()
-                        .role(Role::Button)
-                        .aria_label(format!("Add Card to {title}"))
-                        .tab_index(0)
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .focus_visible(move |s| s.border_1().border_color(focus))
-                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.create_board_card(scope, lane_index, window, cx))),
-                );
+                let icon = self.icon("add", 24., 20., colors.fg)
+                    .id(("ozma-card-add", lane_index))
+                    .debug_selector(move || format!("ozma-card-add-{lane_index}"))
+                    .ml_auto()
+                    .role(Role::Button)
+                    .aria_label(format!("Add Card to {title}"))
+                    .tab_index(0)
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
+                    .focus_visible(move |s| s.border_1().border_color(focus));
+                header = header.child(if create.get("ref").unwrap_or(create)["name"].is_string() && board.create_defaults(lane).is_ok() {
+                    self.ozma_link_control(icon, scope, None, move |view| {
+                        let model = view.model_at(scope)?;
+                        let board = Board::get(model).ok()?;
+                        let lane = board.lanes.get(lane_index)?;
+                        board.create_link(model, &board.create_defaults(lane).ok()?)
+                    }, cx)
+                } else {
+                    icon.on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, _, cx| wb.create_board_card(scope, lane_index, cx)))
+                });
             }
             let count = lane.cards.len();
             let mut column = div()
@@ -205,7 +212,7 @@ impl Workbench {
         container.into_any_element()
     }
 
-    fn create_board_card(&mut self, scope: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_board_card(&mut self, scope: usize, index: usize, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.as_ref().filter(|v| v.idle()) else { return };
         let Some(model) = view.model_at(scope) else { return };
         let Ok(board) = Board::get(model) else { return };
@@ -220,9 +227,7 @@ impl Workbench {
             Ok(values) => values,
             Err(error) => return self.ozma_error(error, cx),
         };
-        if let Some(link) = board.create_link(model, &defaults) {
-            self.ozma_link_at(scope, link, None, window, cx);
-        } else if model.can_insert() {
+        if model.can_insert() {
             self.ozma_insert_row(scope, cx, |model, preselect| model.insert_board_card(preselect, defaults));
         }
     }
@@ -339,8 +344,8 @@ impl Workbench {
                 .role(Role::Link)
                 .aria_label(format!("Open Card {label}"))
                 .cursor_pointer()
-                .focus_visible(move |s| s.border_1().border_color(focus))
-                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx)));
+                .focus_visible(move |s| s.border_1().border_color(focus));
+            body = self.ozma_link_control(body, scope, None, move |_| Some(link.clone()), cx);
         }
         if card.lines.is_empty() {
             body = body.child(

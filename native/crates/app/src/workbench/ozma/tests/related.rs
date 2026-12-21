@@ -659,6 +659,7 @@ fn userview_continuation_back_reopens_only_an_unambiguous_joined_detail(cx: &mut
         });
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
+        cx.executor().advance_clock(std::time::Duration::from_secs(61));
         click(cx, "ozma-back");
         let op = sent(&mut back);
         let mut data = joined(0, 67);
@@ -746,6 +747,13 @@ fn restore_scrolled_detail(wb: &Entity<Workbench>, cx: &mut VisualTestContext, r
     wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
     sent(&mut link);
     let mut back = table_page(wb, cx, &[9], 10, false);
+    click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    assert_eq!(cx.debug_bounds("ozma-entry-0").unwrap().top(), top);
+    wb.update_in(cx, |wb, window, cx| wb.ozma_link(json!({"ref":{"name":"account"}}), None, window, cx));
+    sent(&mut back);
+    let mut back = table_page(wb, cx, &[9], 10, false);
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
     click(cx, "ozma-back");
     sent(&mut back);
     let mut child = load(wb, cx, parent);
@@ -858,6 +866,7 @@ fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &m
         });
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
+        cx.executor().advance_clock(std::time::Duration::from_secs(61));
         click(cx, "ozma-back");
         sent(&mut back);
         link = continuation(&wb, cx, linked(id));
@@ -1088,6 +1097,13 @@ fn board_scroll_in_a_child_follows_the_lane_key_on_back(cx: &mut gpui::TestAppCo
     let mut back = load(&wb, cx, page.clone());
     let fresh = cx.debug_bounds("ozma-board-card-4").unwrap().origin;
     assert!(fresh.x > position.x && fresh.y > position.y);
+    click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+    click(cx, "ozma-board-card-4");
+    assert_eq!(sent(&mut back)["target"]["name"], "deal_form");
+    let mut back = load(&wb, cx, page.clone());
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
     click(cx, "ozma-back");
     sent(&mut back);
     let mut restored = load(&wb, cx, parent);
@@ -1876,7 +1892,7 @@ fn embedded_values_require_a_writable_binding_and_preserve_named_markup() {
     page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_srcdoc":"<p>Read only</p>"});
     let mut model = Model::parse(&page).unwrap();
     let doc = "<script>Ozma.updateValue('Updated')</script>";
-    let markup = markup::Markup::pending(&model).pop().unwrap();
+    let markup = markup::Markup::pending(&mut model).pop().unwrap();
     markup.apply(&mut model, &json!({"view":{"result":{"rows":[{"values":[{"value":doc}]}]}}}));
     assert_eq!(markup::document(&model, 0, 2), Some("<p>Read only</p>"));
     assert!(model.patch_embedded(0, 2, json!("Forbidden")).is_err());
@@ -2292,4 +2308,383 @@ fn pasted_picture_stays_in_the_child_and_the_caret_skips_the_preview(cx: &mut gp
         sent(&mut pending)["operations"],
         json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":21,"fields":{"title":expected}}])
     );
+}
+
+#[gpui::test]
+fn tab_history_disabled_rows_cannot_open_another_view(cx: &mut gpui::TestAppContext) {
+    for on_row in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Parent", Value::Null);
+        page["result"]["attributes"] = json!({"type":"table","soft_disabled":!on_row});
+        page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":on_row});
+        page["result"]["columnAttributes"][0]["row_link"] = json!({"ref":{"name":"tasks"}});
+        let mut pending = open(&wb, cx, page);
+        assert!(cx.debug_bounds("ozma-row-link-0").is_none());
+        assert!(cx.debug_bounds("ozma-open-0").is_none());
+        assert!(pending.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn tab_history_revocation_beats_a_delayed_action_and_its_write_notification(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::tests::response();
+    page["result"]["attributes"]["buttons"] = json!([{"action":{"schema":"crm","name":"submit"}}]);
+    let mut pending = open(&wb, cx, page);
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_mut().unwrap();
+        let action = view.model.as_ref().unwrap().actions[0].clone();
+        view.submit(Some(action));
+    });
+    assert_eq!(sent(&mut pending)["type"], "action");
+    for (generation, reason) in [(3, "access"), (4, "write")] {
+        reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":generation}}));
+    }
+    let outcome = reply(&wb, cx, json!({"session":"related","generation":1,"action":{"result":"stale example"}}));
+    wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().status.contains("stale example")));
+    let Outcome::Pending(mut retry) = outcome else { panic!("automatic read after revoked action") };
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry)["type"], "load");
+}
+
+#[gpui::test]
+fn tab_history_retry_interrupted_child_while_editing_parent(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut first = open(&wb, cx, project(7, "Parent", json!({"name":"tasks"})));
+    let target = sent(&mut first)["target"].clone();
+    assert_eq!(target["name"], "tasks");
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":3}}));
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({"session":"related","generation":1,"reload":true,"error":"Refresh"})) else { panic!() };
+    type_in(cx, "ozma-value-0-0", "draft");
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut next)["target"], target);
+
+    // A second change arrives after delivery but before parsing has completed.
+    let mut next = wb.update_in(cx, |wb, w, cx| {
+        let view = project(9, "Old", Value::Null);
+        let data = json!({"session":"related","generation":3,"view":view});
+        let Outcome::Pending(rx) = wb.execute_command("_isle.ozma.userView", vec![data], w, cx) else { panic!() };
+        let event = json!({"session":"related","invalidate":{"reason":"write","generation":4}});
+        wb.execute_command("_isle.ozma.userView", vec![event], w, cx);
+        rx
+    });
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut next)["target"], target);
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn tab_history_interrupted_reference_search_keeps_checked_values_and_query(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::records::tests::writable();
+    let field = json!({"fieldType":{"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}},"access":{"insert":true},"isNullable":true});
+    page["info"]["columns"][2] = json!({"name":"people","mainField":{"name":"team","field":field}});
+    page["permissions"]["crm.deals"]["columnFields"]["team"] = field;
+    let mut first = open(&wb, cx, page);
+    click(cx, "ozma-new");
+    click(cx, "ozma-value-0-2");
+    assert_eq!(sent(&mut first)["type"], "options");
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({"session":"related","options":[{"id":7,"label":"Sales"}],"more":true})) else { panic!() };
+    click(cx, "ozma-option-0");
+    cx.simulate_input("support");
+    click(cx, "ozma-option-search");
+    assert_eq!(sent(&mut next)["search"], "support");
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"auth","generation":2}}));
+    let stale = json!({"session":"related","generation":1,"options":[{"id":42,"label":"Old support"}]});
+    let Outcome::Pending(mut retry) = reply(&wb, cx, stale) else { panic!() };
+    assert!(cx.debug_bounds("ozma-option-1").is_none());
+    click(cx, "ozma-option-search");
+    let request = sent(&mut retry);
+    assert_eq!(request["search"], "support");
+    assert_eq!(request["offset"], 0);
+    let _pending = reply(&wb, cx, json!({"session":"related","generation":2,"options":[{"id":5,"label":"Support"}]}));
+    click(cx, "ozma-option-1");
+    click(cx, "ozma-option-apply");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 2), &json!([7, 5])));
+}
+
+fn submit_linked_record(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let mut parent = reference_draft();
+    parent["result"]["columnAttributes"][2] = json!({"select_view":{"ref":{"name":"add_person"},"new":true,"default_values":{"title":"New"}}});
+    let mut first = open(wb, cx, parent);
+    click(cx, "ozma-new");
+    type_in(cx, "ozma-value-0-0", "Renewal");
+    click(cx, "ozma-select-0-2");
+    assert_eq!(sent(&mut first)["target"]["new"], true);
+    let mut child = model::records::tests::writable();
+    child["info"]["mainEntity"]["entity"] = json!({"schema":"crm","name":"people"});
+    child["permissions"]["crm.people"] = child["permissions"]["crm.deals"].take();
+    let mut save = load(wb, cx, child);
+    click(cx, "ozma-save-linked");
+    assert_eq!(sent(&mut save)["type"], "save");
+}
+
+#[gpui::test]
+fn tab_history_interrupted_link_remembers_the_created_record(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    submit_linked_record(&wb, cx);
+    let Outcome::Ready(Ok(lookup)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"insert","id":77}]})) else { panic!() };
+    assert_eq!(lookup["ids"], json!([77]));
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":2}}));
+    let _pending = reply(&wb, cx, json!({"session":"related","generation":1,"options":[{"id":77,"label":"Old"}]}));
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.status.contains("#77") && view.status.contains("saved"), "{}", view.status);
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Renewal");
+        assert!(view.model_at(0).unwrap().value(0, 2).is_null());
+    });
+}
+
+#[gpui::test]
+fn tab_history_standalone_creation_stays_on_metadata_without_a_unique_id(cx: &mut gpui::TestAppContext) {
+    for committed in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let target = json!({"schema":"crm","name":"entry","args":{},"new":true});
+        let data = json!({"open":true,"session":"related","schema":"crm","target":target,"args":{},"defaults":{"title":"Example"}});
+        let Outcome::Ready(Ok(request)) = reply(&wb, cx, data) else { panic!() };
+        assert_eq!(request["target"], target);
+        let mut page = model::records::tests::writable();
+        page["result"]["attributes"] = json!({"type":"form","create_link":{"ref":{"name":"more"}}});
+        let mut save = load(&wb, cx, page.clone());
+        let results = if committed {
+            click(cx, "ozma-done");
+            click(cx, "ozma-new");
+            json!([{"type":"insert","id":41},{"type":"insert","id":42}])
+        } else {
+            json!([{"type":"insert","id":null}])
+        };
+        click(cx, "ozma-save");
+        assert_eq!(sent(&mut save)["operations"].as_array().unwrap().len(), results.as_array().unwrap().len());
+        let Outcome::Ready(Ok(read)) = reply(&wb, cx, json!({"session":"related","results":results})) else { panic!() };
+        assert_eq!(read["target"], target, "this form requires an ID for entries");
+        let mut refresh = load(&wb, cx, page.clone());
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(!view.dirty() && view.model_at(0).unwrap().rows.is_empty());
+            assert!(view.status.contains(if committed { "committed" } else { "cancelled" }));
+        });
+        click(cx, "ozma-reload");
+        assert_eq!(sent(&mut refresh)["target"], target);
+        let mut other = load(&wb, cx, page.clone());
+        wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"name":"other"}), None, w, cx));
+        assert_eq!(sent(&mut other)["target"]["name"], "other");
+        let mut back = load(&wb, cx, project(8, "Other", Value::Null));
+        if !committed {
+            reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":2}}));
+        }
+        click(cx, "ozma-back");
+        let mut manual = if committed {
+            assert!(back.try_recv().unwrap().is_none(), "clean metadata can be restored from history");
+            back
+        } else {
+            assert_eq!(sent(&mut back)["target"], target);
+            load(&wb, cx, page)
+        };
+        wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+        click(cx, "ozma-new");
+        click(cx, "ozma-save");
+        assert_eq!(sent(&mut manual)["operations"][0]["fields"]["title"], "Example");
+        let Outcome::Ready(Ok(open_saved)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"insert","id":43}]})) else { panic!() };
+        assert_eq!(open_saved["target"]["args"], json!({"id":43}));
+        assert_ne!(open_saved["target"]["new"], true);
+    }
+}
+
+#[gpui::test]
+fn tab_history_revoked_link_reports_a_confirmed_insert_without_loading_its_label(cx: &mut gpui::TestAppContext) {
+    for revoked_before_save_reply in [false, true] {
+        let (wb, cx) = fixture(cx);
+        submit_linked_record(&wb, cx);
+        let confirmation = json!({"session":"related","generation":1,"results":[{"type":"insert","id":77}]});
+        if !revoked_before_save_reply {
+            let Outcome::Ready(Ok(lookup)) = reply(&wb, cx, confirmation.clone()) else { panic!() };
+            assert_eq!(lookup["ids"], json!([77]));
+        }
+        for (generation, reason) in [(2, "access"), (3, "write")] {
+            reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":generation}}));
+        }
+        let late = if revoked_before_save_reply {
+            confirmation
+        } else {
+            json!({"session":"related","generation":1,"options":[{"id":77,"label":"Old label"}]})
+        };
+        let Outcome::Pending(mut pending) = reply(&wb, cx, late) else { panic!("new request after access loss") };
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(!view.visible() && view.dirty());
+            assert!(view.status.contains("Access") && view.status.contains("saved"), "{}", view.status);
+            assert!(!view.status.contains("Old label"));
+            assert_eq!(view.status.contains("#77"), !revoked_before_save_reply);
+        });
+        assert!(pending.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn tab_history_form_field_override_allows_links_in_place_and_in_new_tabs(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["soft_disabled"] = true.into();
+    page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":true});
+    page["result"]["rows"][0]["values"][0]["attributes"] = json!({"soft_disabled":false,"link":{"ref":{"name":"tasks"}}});
+    let mut pending = open(&wb, cx, page);
+    let modifier = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+    for menu in [false, true] {
+        let center = cx.debug_bounds("ozma-link-0-0").unwrap().center();
+        if menu {
+            cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            wb.update_in(cx, |wb, w, cx| {
+                assert!(wb.context_menu.as_ref().unwrap().item_runs.contains_key("ozma.openInNewTab"));
+                wb.run_context_menu_item(0, 0, false, w, cx);
+            });
+        } else {
+            cx.simulate_click(center, modifier);
+        }
+        cx.run_until_parked();
+        let operation = sent(&mut pending);
+        assert_eq!(operation["type"], "openTab");
+        assert_eq!(operation["target"], json!({"name":"tasks","schema":"crm","args":{}}));
+        let Outcome::Pending(next) = reply(&wb, cx, json!({"session":"related","resume":true})) else { panic!() };
+        pending = next;
+    }
+    click(cx, "ozma-link-0-0");
+    let operation = sent(&mut pending);
+    assert_eq!(operation["type"], "load");
+    assert_eq!(operation["target"], json!({"name":"tasks","schema":"crm","args":{}}));
+}
+
+fn frame_reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, markup: &str) -> Request {
+    load(wb, cx, json!({"result":{"rows":[{"values":[{"value":markup}]}]}}))
+}
+
+#[gpui::test]
+fn named_frame_retry_updates_matching_controls_without_activating_or_sharing_values(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    cx.simulate_accessibility_activation();
+    let mut page = project(7, "Original", Value::Null);
+    page["result"]["columnAttributes"][1] = json!({"control":"iframe","iframe_markup_name":"badge"});
+    page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup":{"schema":"user","name":"badge"}});
+    page["result"]["rows"][0]["values"][2]["value"] = "Field value".into();
+    page["info"]["columns"].as_array_mut().unwrap().push(json!({"name":"custom"}));
+    page["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"control":"iframe","iframe_markup":{"schema":"crm","name":"badge"}}));
+    page["result"]["rows"][0]["values"].as_array_mut().unwrap().push(json!({}));
+    let mut first = open(&wb, cx, page);
+    assert_eq!(sent(&mut first)["target"]["args"]["schema"], "crm");
+    let mut second = frame_reply(&wb, cx, "<script>initialize()</script>");
+    let request = sent(&mut second);
+    assert_eq!(request["target"]["args"], json!({"schema":"user","name":"badge"}));
+    let mut retry = load(&wb, cx, json!({"result":{"rows":[]}}));
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Markup not found"));
+    assert!(cx.debug_bounds("ozma-frame-retry-0-1").is_some() && cx.debug_bounds("ozma-frame-retry-0-2").is_some());
+    assert!(cx.debug_bounds("ozma-frame-open-0-3").is_some() && cx.debug_bounds("ozma-frame-retry-0-3").is_none());
+    type_in(cx, "ozma-value-0-0", "Draft");
+    click(cx, "ozma-frame-retry-0-2");
+    assert_eq!(sent(&mut retry), request);
+    let Outcome::Pending(mut pending) = reply(&wb, cx, json!({"session":"related","error":"Private backend detail"})) else { panic!() };
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(pending.try_recv().unwrap().is_none());
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json()).unwrap();
+    assert!(tree.contains("Could not load markup") && !tree.contains("Private backend detail"));
+    click(cx, "ozma-frame-retry-0-1");
+    assert_eq!(sent(&mut pending), request);
+    let mut idle = frame_reply(&wb, cx, "<p>Preview</p><script>initialize()</script>");
+    for id in ["ozma-frame-preview-0-1", "ozma-frame-preview-0-2", "ozma-frame-open-0-1", "ozma-frame-open-0-2"] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    assert!(cx.debug_bounds("ozma-frame-retry-0-2").is_none() && cx.debug_bounds("ozma-frame-preview-0-3").is_none());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        let model = view.model_at(0).unwrap();
+        assert!(view.idle() && view.status.is_empty() && view.dirty());
+        assert_eq!(model.value(0, 0), "Draft");
+        assert_eq!(model.value(0, 2), "Field value");
+        assert_eq!(markup::document(model, 0, 3), Some("<script>initialize()</script>"));
+        assert!((1..=3).all(|col| !view.frames.active(0, 0, col)));
+    });
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn named_frame_retry_in_a_child_leaves_parent_and_child_drafts_intact(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut child = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"child"}})));
+    sent(&mut child);
+    let mut page = project(11, "Child", Value::Null);
+    page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup_name":"badge"});
+    let mut preview = load(&wb, cx, page);
+    let request = sent(&mut preview);
+    let mut retry = frame_reply(&wb, cx, "  \n  ");
+    type_in(cx, "ozma-value-0-0", "Parent draft");
+    click(cx, "ozma-child-1-expand");
+    type_in(cx, "ozma-child-1-value-0-0", "Child draft");
+    let sizes = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        [0, 1].map(|scope| view.model_at(scope).unwrap().cache_bytes)
+    });
+    let [parent_bytes, child_bytes] = sizes(cx);
+    click(cx, "ozma-child-1-frame-retry-0-2");
+    assert_eq!(sent(&mut retry), request);
+    let mut save = frame_reply(&wb, cx, "<script>initialize()</script>");
+    let [parent_after, child_after] = sizes(cx);
+    assert_eq!(parent_after, parent_bytes);
+    assert!(child_after > child_bytes, "the deferred document was not charged to the child page");
+    assert!(cx.debug_bounds("ozma-child-1-frame-retry-0-2").is_none());
+    assert!(cx.debug_bounds("ozma-child-1-frame-open-0-2").is_some());
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.idle() && view.status.is_empty() && !view.frames.active(1, 0, 2));
+        assert_eq!(view.expanded_scope(), Some(1));
+    });
+    assert!(save.try_recv().unwrap().is_none());
+    click(cx, "ozma-save");
+    let op = sent(&mut save);
+    assert_eq!(op["operations"][0]["fields"], json!({"title":"Parent draft"}));
+    assert_eq!(op["operations"][1]["fields"], json!({"title":"Child draft"}));
+}
+
+#[gpui::test]
+fn named_frame_append_reuses_a_missing_reference_until_explicit_retry(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    reply(&wb, cx, json!({"session":"related","open":true}));
+    let page = |id, boundary, offset| {
+        let mut page = infinite_rows([id], 50, boundary, offset);
+        page["view"]["result"]["attributes"]["type"] = "form".into();
+        page["view"]["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup_name":"badge"});
+        page
+    };
+    let Outcome::Pending(mut preview) = reply(&wb, cx, page(7, Some("tail"), None)) else { panic!() };
+    let request = sent(&mut preview);
+    let mut more = frame_reply(&wb, cx, "");
+    click(cx, "ozma-load-more");
+    assert_eq!(sent(&mut more)["append"], true);
+    let Outcome::Pending(mut retry) = reply(&wb, cx, page(8, None, Some(1))) else { panic!() };
+    assert!(retry.try_recv().unwrap().is_none());
+    click(cx, "ozma-frame-retry-1-2");
+    assert_eq!(sent(&mut retry), request);
+    let mut idle = frame_reply(&wb, cx, "<b>Unified</b>");
+    assert!(cx.debug_bounds("ozma-frame-preview-0-2").is_some());
+    assert!(cx.debug_bounds("ozma-frame-preview-1-2").is_some());
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn named_frame_disabled_alias_does_not_inherit_a_retried_preview(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Record", Value::Null);
+    page["result"]["columnAttributes"][1] = json!({"control":"iframe","iframe_markup_name":"badge"});
+    page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_markup_name":"badge","soft_disabled":true});
+    let mut load = open(&wb, cx, page);
+    let request = sent(&mut load);
+    let mut retry = frame_reply(&wb, cx, "");
+    assert!(cx.debug_bounds("ozma-frame-retry-0-2").is_none());
+    click(cx, "ozma-frame-retry-0-1");
+    assert_eq!(sent(&mut retry), request);
+    let mut idle = frame_reply(&wb, cx, "<p>Enabled only</p>");
+    assert!(cx.debug_bounds("ozma-frame-preview-0-1").is_some());
+    assert!(cx.debug_bounds("ozma-frame-preview-0-2").is_none());
+    assert!(cx.debug_bounds("ozma-frame-open-0-2").is_none());
+    assert!(idle.try_recv().unwrap().is_none());
 }

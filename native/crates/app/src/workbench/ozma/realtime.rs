@@ -37,6 +37,7 @@ impl Refresh {
 pub(super) struct Live {
     pub routing_key: Option<String>,
     watched: Vec<String>,
+    retained: Vec<String>,
     paused: BTreeSet<String>,
     wake: Option<(gpui::Subscription, gpui::Subscription)>,
     pending: BTreeMap<String, Change>,
@@ -48,6 +49,10 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn cacheable(&self) -> bool {
+        self.online != Some(false) && self.inflight.is_none() && self.pending.is_empty()
+    }
+
     pub(super) fn status(&self) -> Option<&'static str> {
         if self.watched.is_empty() {
             return None;
@@ -103,12 +108,28 @@ impl Live {
 }
 
 impl View {
+    pub(super) fn sync_evictions(&mut self, host: &HostSync) {
+        // An empty watch would also drop the staged reply of a page load.
+        // Those reads sync on completion, all other phases can release now.
+        if self.phase.page_scope().is_none() {
+            self.sync_live(host);
+        }
+    }
+
     pub(super) fn sync_live(&mut self, host: &HostSync) {
         let Some(key) = self.live.routing_key.as_deref() else { return };
         // A linked creation form temporarily owns the reply and its parent's watches.
         let tokens: Vec<_> = std::iter::successors(Some(&*self), |v| v.parent.as_deref())
-            .flat_map(|v| v.models()).filter_map(|m| m.page_token.clone()).collect();
-        if tokens == self.live.watched {
+            .filter(|v| v.visible()).flat_map(|v| v.models()).filter_map(|m| m.page_token.clone()).collect();
+        // Keep the worker subscribed to history, but never schedule a read of a
+        // cached token as though it still owned the current placement.
+        let retained = self.cache.watch_tokens(tokens.len());
+        if tokens.is_empty() && retained.is_empty() && self.phase.page_scope().is_some() && !self.cache.discard_reply {
+            // A load can immediately request labels or the next placement. Wait
+            // for acceptance before removing its staged tokens with watch([]).
+            return;
+        }
+        if tokens == self.live.watched && retained == self.live.retained {
             return;
         }
         self.live.paused = std::iter::successors(Some(&*self), |v| v.parent.as_deref()).flat_map(|v| v.models())
@@ -125,8 +146,10 @@ impl View {
         if tokens.is_empty() {
             self.live.online = None;
         }
-        drop(host.call("ExtHostCommands", "$executeContributedCommand", vec![json!("_isle.ozma.watch"), json!(key), json!(tokens)]));
+        let watch = tokens.iter().chain(&retained).collect::<Vec<_>>();
+        drop(host.call("ExtHostCommands", "$executeContributedCommand", vec![json!("_isle.ozma.watch"), json!(key), json!(watch)]));
         self.live.watched = tokens;
+        self.live.retained = retained;
     }
 
     fn protected(&self, window: &Window) -> bool {
@@ -209,9 +232,8 @@ impl Workbench {
 
     pub(super) fn ozma_realtime_event(&mut self, tab: TabId, event: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.ozma.get_mut(tab) else { return };
-        if view.idle() {
-            view.sync_live(&self.host);
-        }
+        view.cache.live_event(event);
+        view.sync_evictions(&self.host);
         if view.live.receive(event) {
             if !view.live.pending.is_empty() && view.live.wake.is_none() {
                 view.live.wake = Some((

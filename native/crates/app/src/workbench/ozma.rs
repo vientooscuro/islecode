@@ -1,6 +1,7 @@
 //! A native UserView editor. One outstanding command reply belongs to the connection that opened
 //! the view. Returning a request on that reply avoids exposing a globally callable write command.
 mod board;
+mod cache;
 mod edit;
 mod form;
 mod frame;
@@ -53,9 +54,10 @@ enum Phase {
     Resolve(i64),
     Markup(frame::Fetch),
     Labels(Box<loading::Labels>),
-    Preparing,
+    Preparing(Option<usize>),
     Idle,
     Confirming,
+    OpeningTab,
     Saving {
         action: Option<Action>,
         operations: Vec<Value>,
@@ -104,6 +106,7 @@ pub(super) struct View {
     layout: Layout,
     route: Route,
     history: Vec<navigation::Location>,
+    cache: cache::Cache,
     return_to: Option<(Layout, Option<Box<table::SavedGrid>>)>,
     nested: nested::Nested,
     frames: frame::Frames,
@@ -152,6 +155,7 @@ impl View {
             layout: Layout::Table,
             route,
             history: Vec::new(),
+            cache: Default::default(),
             return_to: None,
             nested: Default::default(),
             frames: Default::default(),
@@ -248,6 +252,7 @@ impl View {
         self.frames.clear();
         self.search = Search::default();
         self.live = Default::default();
+        self.cache = Default::default();
         self.phase = Phase::Closed;
         self.nested.expanded.clear();
         self.inspector = None;
@@ -302,7 +307,7 @@ impl View {
         }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
-            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Labels(_) | Phase::Markup(_) | Phase::Preparing => {
+            Phase::Selecting | Phase::Resolve(_) | Phase::Loading(_) | Phase::Labels(_) | Phase::Markup(_) | Phase::Preparing(_) => {
                 unreachable!("handled separately")
             }
             Phase::Saving { action, operations, created } => {
@@ -310,6 +315,19 @@ impl View {
                 let created_id = created.and_then(|i| data["results"][i]["id"].as_i64());
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(confirmation == Some(Confirmation::Committed));
+                }
+                if self.hidden_until_reload {
+                    // A successful write can race a denial on another tab. Never
+                    // continue into the queued action using the previous rights.
+                    if confirmation == Some(Confirmation::Committed) {
+                        if self.parent.is_some() {
+                            self.cancel_creation();
+                            self.status.push_str(" The record was saved but could not be linked.");
+                        } else {
+                            self.status.push_str(" Changes were saved.");
+                        }
+                    }
+                    return self.wait_for_request();
                 }
                 match confirmation {
                     None => self.status = error.unwrap_or("Save failed.").into(),
@@ -331,12 +349,8 @@ impl View {
                         }
                     }
                     Some(state) => {
-                        if self.route.create {
-                            if state == Confirmation::Committed {
-                                self.after_create(created_id);
-                            } else {
-                                self.restore_location();
-                            }
+                        if self.route.metadata_only() {
+                            self.after_create(if state == Confirmation::Committed { created_id } else { None });
                         } else {
                             self.remember_reload();
                         }
@@ -357,6 +371,11 @@ impl View {
             }
             Phase::Options => unreachable!("option responses are routed to the native picker"),
             Phase::Running => {
+                if std::mem::take(&mut self.cache.discard_reply) {
+                    // The subsequent write notification cannot restore revoked
+                    // rights. Leave the reply idle for an explicit retry.
+                    return self.wait_for_request();
+                }
                 let result = &data["action"];
                 let message = if let Some(error) = error {
                     format!("Action failed: {error}")
@@ -386,7 +405,7 @@ impl View {
                 self.model = None;
                 return Outcome::Ready(Ok(self.load()));
             }
-            Phase::Idle | Phase::Closed | Phase::Confirming => return Outcome::done(),
+            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab => return Outcome::done(),
         }
         self.wait_for_request()
     }
@@ -415,16 +434,14 @@ impl Workbench {
                 if wb.ozma.session(session).is_some() {
                     return Outcome::error("This UserView session is already open.");
                 }
+                let Some(route) = Route::for_open(&data) else { return Outcome::error("Invalid UserView link.") };
                 let tab = wb.ozma.allocate();
                 let mut view = View::new(
                     tab,
                     session.into(),
                     data["title"].as_str().unwrap_or(PATH).to_owned(),
                     data["schema"].as_str().unwrap_or_default().to_owned(),
-                    Route {
-                        args: data.get("args").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})),
-                        ..Route::default()
-                    },
+                    route,
                     cx,
                 );
                 view.live.routing_key = realtime::token(&data["routingKey"]).filter(|key| key != session);
@@ -460,6 +477,18 @@ impl Workbench {
             if data["closed"] == true {
                 if let Some(view) = wb.ozma.get_mut(tab) {
                     view.disconnect();
+                    cx.notify();
+                }
+                return Outcome::done();
+            }
+            if let Some(event) = data.get("invalidate") {
+                if let Some(view) = wb.ozma.get_mut(tab).filter(|v| !matches!(v.phase, Phase::Closed)) {
+                    view.invalidate(event, cx);
+                    if event["reason"] == "access" {
+                        view.sync_live(&wb.host);
+                    } else {
+                        view.sync_evictions(&wb.host);
+                    }
                     cx.notify();
                 }
                 return Outcome::done();
@@ -500,10 +529,26 @@ impl Workbench {
         let Some(view) = self.ozma.as_mut().filter(|v| !matches!(v.phase, Phase::Closed)) else {
             return Outcome::done();
         };
+        if let Some(pending) = view.reject_outdated_read(&data, cx) {
+            view.sync_live(&self.host);
+            cx.notify();
+            return pending;
+        }
         if data["unchanged"] != true {
             cx.notify();
         }
         match view.phase {
+            Phase::OpeningTab => {
+                if data["resume"] != true {
+                    return Outcome::done();
+                }
+                view.phase = Phase::Idle;
+                view.sync_live(&self.host);
+                if let Some(error) = data["error"].as_str() {
+                    view.status = error.to_owned();
+                }
+                view.wait_for_request()
+            }
             Phase::Markup(_) => self.ozma_markup_received(data, window, cx),
             Phase::Options => self.ozma_options_received(&data, window, cx),
             Phase::Selecting | Phase::Loading(_) | Phase::Labels(_) => view.prepare(data, window, cx),
@@ -515,7 +560,7 @@ impl Workbench {
                 }
                 result
             }
-            Phase::Preparing | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
+            Phase::Preparing(_) | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
             Phase::Saving { .. } | Phase::Running => view.accept(&data),
         }
     }
@@ -596,7 +641,7 @@ impl Workbench {
             view.picker = None;
             view.reset_input();
             view.detail = None;
-            if view.route.create && view.idle() && view.restore_location() {
+            if view.route.metadata_only() && view.idle() && view.leave_creation() {
                 view.model = None;
                 let request = view.load();
                 view.send(request);

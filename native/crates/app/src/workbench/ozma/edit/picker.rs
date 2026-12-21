@@ -130,6 +130,21 @@ impl Picker {
         id.parse::<i32>().map(|v| Some(v.into())).map_err(|_| "Invalid record ID.")
     }
 
+    fn clear_results(&mut self) {
+        self.loaded = 0;
+        self.current_matches.clear();
+        self.choices.retain(|c| c.value.is_null() || (self.multiple && self.selected.contains(&c.value)));
+        self.filtered.clear();
+        self.active = None;
+    }
+
+    pub(in crate::workbench::ozma) fn interrupted(&mut self) {
+        self.clear_results();
+        self.more = false;
+        self.pending_id = None;
+        self.error = Some("Options changed. Retry to refresh the list.".into());
+    }
+
     fn append_on_retry(&self, input: &str) -> bool {
         self.loaded > 0 && self.search == input.trim()
     }
@@ -217,19 +232,19 @@ impl Workbench {
             return;
         };
         let Some(picker) = &mut view.picker else { return };
-        let Some(source) = &picker.source else { return };
+        if picker.source.is_none() {
+            return;
+        }
         // The footer button leaves the focus tree as soon as loading starts.
         window.focus(&view.input.focus, cx);
         if !append {
-            picker.loaded = 0;
-            picker.current_matches.clear();
-            picker.choices.retain(|c| c.value.is_null() || (picker.multiple && picker.selected.contains(&c.value)));
+            picker.clear_results();
             picker.search = view.input.input.value.trim().to_owned();
         }
         picker.error = None;
         picker.more = false;
         picker.filtered.clear();
-        let operation = json!({"type":"options","source":source,"search":picker.search,"offset":picker.loaded,"limit":100});
+        let operation = json!({"type":"options","source":picker.source,"search":picker.search,"offset":picker.loaded,"limit":100});
         view.phase = Phase::Options;
         view.send(operation);
         cx.notify();

@@ -112,8 +112,8 @@ fn hidden_table_controls_do_not_queue_background_requests() {
     page["result"]["columnAttributes"][0] = json!({"visible":null,"control":"iframe","iframe_markup_name":"preview"});
     page["result"]["columnAttributes"][2] = json!({"visible":0});
     page["result"]["rows"][0]["values"][2] = json!({"value":[7],"attributes":{"visible":true}});
-    let model = Model::parse(&page).unwrap();
-    assert!(markup::Markup::pending(&model).is_empty());
+    let mut model = Model::parse(&page).unwrap();
+    assert!(markup::Markup::pending(&mut model).is_empty());
     assert!(model.label_batches("crm").is_empty());
 }
 

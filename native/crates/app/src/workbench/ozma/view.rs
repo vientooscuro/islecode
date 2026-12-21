@@ -209,6 +209,11 @@ impl Workbench {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
+        self.ozma_button_face(id, label, primary)
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| run(wb, window, cx)))
+    }
+
+    pub(super) fn ozma_button_face(&self, id: impl Into<SharedString>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<Div> {
         let p = self.ozma_palette();
         let label = label.into();
         let id = id.into();
@@ -242,7 +247,6 @@ impl Workbench {
             .text_color(if primary { p.on_accent } else { p.text })
             .when(primary, |el| el.bg(p.accent))
             .hover(|el| el.bg(if primary { crate::theme::color_mix(p.accent, 0.9, p.text) } else { p.selected }))
-            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| run(wb, window, cx)))
             .child(label)
     }
 
@@ -301,6 +305,14 @@ impl Workbench {
         cx: &mut Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<Div> {
+        self.ozma_icon_face(id, icon, label)
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                run(wb, w, cx)
+            }))
+    }
+
+    pub(super) fn ozma_icon_face(&self, id: impl Into<SharedString>, icon: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         let id = id.into();
         let selector = id.clone();
         let p = self.ozma_palette();
@@ -318,10 +330,6 @@ impl Workbench {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|d| d.bg(p.selected))
-            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                run(wb, w, cx)
-            }))
             .child(self.icon(icon, 16., 15., p.muted))
     }
 
@@ -457,13 +465,23 @@ impl Workbench {
                     }
                 }));
             } else {
-                if model.attrs["create_link"].is_object() && !view.dirty() {
+                let local_creation = view.route.metadata_only() && model.can_insert();
+                if model.attrs["create_link"].is_object() {
                     let mut link = model.attrs["create_link"].clone();
                     if link.get("new").is_none() {
                         link["new"] = Value::Bool(true);
                     }
-                    toolbar = toolbar.child(self.ozma_button("ozma-create-link", "New Record", true, cx, move |wb, w, cx| wb.ozma_link(link.clone(), None, w, cx)));
-                } else if model.can_insert() && !matches!(view.layout, Layout::MultiSelect | Layout::Timeline | Layout::Board) {
+                    if !view.dirty() && !local_creation {
+                        let button = self.ozma_button_face("ozma-create-link", "New Record", true);
+                        toolbar = toolbar.child(self.ozma_link_control(button, 0, None, move |_| Some(link.clone()), cx));
+                    } else if view.link_route(0, &link, None).is_some() {
+                        let ticket = view.ticket();
+                        toolbar = toolbar.child(self.ozma_button("ozma-create-link", "New Record in New Tab", false, cx, move |wb, _, cx| {
+                            wb.ozma_link_in_tab(ticket, 0, &link, None, cx);
+                        }));
+                    }
+                }
+                if (local_creation || !model.attrs["create_link"].is_object() || view.dirty()) && model.can_insert() && !matches!(view.layout, Layout::MultiSelect | Layout::Timeline | Layout::Board) {
                     toolbar = toolbar.child(self.ozma_button(
                         "ozma-new",
                         if view.layout == Layout::Table { "Add Entry" } else { "New Record" },
@@ -740,7 +758,8 @@ impl Workbench {
             );
         }
         header = header.child(title_area);
-        if let Some(status) = view.live.status() {
+        let status = if view.cache.stale && view.model.is_some() { Some("Refresh") } else { view.live.status() };
+        if let Some(status) = status {
             let compact = window.viewport_size().width < px(580.);
             let live = status == "Live";
             header = header.child(
@@ -789,10 +808,11 @@ impl Workbench {
         let status = match view.phase {
             _ if view.live.inflight.is_some() => view.status.as_str(),
             Phase::Loading(ref request) if request.scope != 0 => "Loading related records…",
-            Phase::Loading(_) | Phase::Preparing => "Loading…",
+            Phase::Loading(_) | Phase::Preparing(_) => "Loading…",
             Phase::Labels(_) => "Loading reference labels…",
             Phase::Markup(_) => "Loading embedded control…",
             Phase::Confirming => "Waiting for confirmation…",
+            Phase::OpeningTab => "Opening tab…",
             Phase::Saving { .. } => "Saving…",
             Phase::Options if view.picker.is_none() => "Loading options…",
             Phase::Running => "Running action…",

@@ -97,7 +97,7 @@ impl Model {
 }
 
 impl Workbench {
-    fn ozma_table_buttons(&self, model: &Model, row: usize, value: &Value, id: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn ozma_table_buttons(&self, model: &Model, row: usize, col: usize, value: &Value, id: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let scope = model.scope;
         let mut bar = div().flex().min_w_0().flex_wrap().items_center().gap(px(8.));
@@ -122,25 +122,22 @@ impl Workbench {
                 continue;
             }
             if button["buttons"].is_array() {
-                bar = bar.child(self.ozma_table_buttons(model, row, &button["buttons"], &key, enabled, cx));
+                bar = bar.child(self.ozma_table_buttons(model, row, col, &button["buttons"], &key, enabled, cx));
                 continue;
             }
             let primary = button["variant"] == "primary";
             let link = button.clone();
-            let button = self.ozma_button_control(key, caption.to_owned(), primary, cx, move |wb, window, cx| {
-                cx.stop_propagation();
-                wb.ozma_link_at(scope, link.clone(), Some(row), window, cx)
-            })
-            .max_w_full()
-            .truncate()
-            .when(caption.is_empty(), |d| d.aria_label(model.user_label(&button["tooltip"]).unwrap_or("Open").to_owned()))
-            .when_some(icon, |d, i| d.flex().flex_row_reverse().items_center().gap(px(6.)).child(self.icon(i, 16., 14., if primary { p.on_accent } else { p.link })));
-            bar = bar.child(button);
+            let face = self.ozma_button_face(key, caption.to_owned(), primary)
+                .max_w_full()
+                .truncate()
+                .when(caption.is_empty(), |d| d.aria_label(model.user_label(&button["tooltip"]).unwrap_or("Open").to_owned()))
+                .when_some(icon, |d, i| d.flex().flex_row_reverse().items_center().gap(px(6.)).child(self.icon(i, 16., 14., if primary { p.on_accent } else { p.link })));
+            bar = bar.child(self.ozma_link_control(face, scope, Some((row, col)), move |_| Some(link.clone()), cx));
         }
         bar.into_any_element()
     }
 
-    pub(super) fn ozma_links(&self, scope: usize, value: &Value, row: Option<usize>, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ozma_links(&self, scope: usize, value: &Value, field: Option<(usize, usize)>, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut bar = div().flex().flex_wrap().items_center().gap(px(5.));
         let links = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
         for (i, link) in links.iter().enumerate() {
@@ -149,7 +146,7 @@ impl Workbench {
             }
             let key = format!("{id}-{i}");
             if link["buttons"].is_array() {
-                bar = bar.child(self.ozma_links(scope, &link["buttons"], row, &key, cx));
+                bar = bar.child(self.ozma_links(scope, &link["buttons"], field, &key, cx));
                 continue;
             }
             let caption = label(&link["caption"])
@@ -162,9 +159,8 @@ impl Workbench {
             if link["disabled"] == true || link["soft_disabled"] == true {
                 bar = bar.child(div().text_color(self.color("descriptionForeground")).child(caption));
             } else {
-                bar = bar.child(self.ozma_button(key, caption, link["variant"] == "primary", cx, move |wb, w, cx| {
-                    wb.ozma_link_at(scope, button.clone(), row, w, cx)
-                }));
+                let face = self.ozma_button_face(key, caption, link["variant"] == "primary");
+                bar = bar.child(self.ozma_link_control(face, scope, field, move |_| Some(button.clone()), cx));
             }
         }
         bar.into_any_element()
@@ -193,7 +189,7 @@ impl Workbench {
             return self.ozma_input_field(view, window, cx);
         }
         let allows_actions = view.allows_actions_at(scope);
-        let inactive = if form { attr("soft_disabled") == true } else { model.table_disabled(row, col) };
+        let inactive = model.field_disabled(row, col) || !form && model.table_disabled(row, col);
         let enabled = view.idle_except_inspector() && allows_actions && !disabled && !model.deleted(row) && !inactive;
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
@@ -208,7 +204,7 @@ impl Workbench {
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
         if !form && !model.deleted(row) && control == "buttons" {
-            return self.ozma_table_buttons(model, row, value, &id, enabled, cx);
+            return self.ozma_table_buttons(model, row, col, value, &id, enabled, cx);
         }
         // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
         // editing, filtering and form details, even for very long code or JSON fields.
@@ -244,7 +240,7 @@ impl Workbench {
         }
         if control == "buttons" {
             return if enabled {
-                self.ozma_links(scope, value, Some(row), &id, cx)
+                self.ozma_links(scope, value, Some((row, col)), &id, cx)
             } else {
                 content.into_any_element()
             };
@@ -319,8 +315,8 @@ impl Workbench {
                 .tab_index(0)
                 .cursor_pointer()
                 .text_color(p.link)
-                .hover(|el| el.underline())
-                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_cell_link(scope, row, col, w, cx)));
+                .hover(|el| el.underline());
+            content = self.ozma_link_control(content, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx);
         }
         if form {
             let (bg, fg) = self.ozma_cell_colors(model, row, col, &p);
@@ -330,14 +326,9 @@ impl Workbench {
             content = content.child(self.icon(icon, 16., 14., p.muted));
         }
         let link_button = (linked && editable).then(|| {
-            self.ozma_icon_button(
-                model.ui_id(format!("ozma-link-{row}-{col}")),
-                "arrow-up-right",
-                if link["action"].is_object() { "Run Action" } else { "Open Link" },
-                cx,
-                move |wb, w, cx| wb.ozma_cell_link(scope, row, col, w, cx),
-            )
-            .size(px(18.))
+            let label = if link["action"].is_object() { "Run Action" } else { "Open Link" };
+            let icon = self.ozma_icon_face(model.ui_id(format!("ozma-link-{row}-{col}")), "arrow-up-right", label);
+            self.ozma_link_control(icon, scope, Some((row, col)), move |v| v.cell_link(scope, row, col), cx).size(px(18.))
         });
         if rich && let Some(preview) = &cell.rich {
             let body = if show_editor && cell.display.is_empty() {
@@ -459,13 +450,8 @@ impl Workbench {
                         }
                         if let Some(args) = target["args"].as_object_mut() {
                             args.entry("id").or_insert_with(|| item.clone());
-                            tags = tags.child(tag.child(self.ozma_icon_button(
-                                model.ui_id(format!("ozma-tag-{row}-{col}-{i}")),
-                                "arrow-up-right",
-                                "Open Link",
-                                cx,
-                                move |wb, w, cx| wb.ozma_link_at(scope, target.clone(), None, w, cx),
-                            )));
+                            let icon = self.ozma_icon_face(model.ui_id(format!("ozma-tag-{row}-{col}-{i}")), "arrow-up-right", "Open Link");
+                            tags = tags.child(tag.child(self.ozma_link_control(icon, scope, Some((row, col)), move |_| Some(target.clone()), cx)));
                             continue;
                         }
                     }

@@ -1,7 +1,7 @@
 //! Keep parsed cells, media and labels when the worker only moved a wire row.
 //! Field aliases and row-indexed caches must move with the original row.
 use super::{BTreeMap, BTreeSet, Model};
-use crate::workbench::ozma::realtime::Patch;
+use crate::workbench::ozma::{markup, realtime::Patch};
 
 fn replace<T>(rows: &mut [T], replacements: Vec<T>, indices: &[usize]) {
     for (&index, replacement) in indices.iter().zip(replacements) {
@@ -20,6 +20,7 @@ impl Model {
             return;
         }
         self.append(page);
+        markup::release(self, patch.reverse.iter().enumerate().filter_map(|(r, to)| to.is_none().then_some(r)));
         self.original_rows = patch.order.len();
         reorder(&mut self.rows, &patch.order);
         reorder(&mut self.row_attrs, &patch.order);
@@ -57,6 +58,7 @@ impl Model {
         if let Some(board) = board {
             self.board = std::sync::OnceLock::from(board);
         }
+        markup::release(self, indices.iter().copied());
         for &row in indices {
             for (col, cell) in self.rows[row].iter().enumerate() {
                 self.names.remove(&(row, col));
