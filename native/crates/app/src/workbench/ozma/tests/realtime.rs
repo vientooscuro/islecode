@@ -427,6 +427,22 @@ fn cache_weight_refuses_unmeasured_or_private_deltas_even_after_removing_the_row
 }
 
 #[test]
+fn cache_weight_includes_clean_picker_labels_and_releases_replacements() {
+    let mut model = measured(table(&[(1, "a")]));
+    let original = model.snapshot_bytes();
+    model.set_label(0, 0, "x".repeat(32768));
+    assert!(!model.dirty());
+    let expanded = model.snapshot_bytes();
+    assert!(expanded >= original + 32768);
+    model.set_label(0, 0, "y".repeat(32768));
+    assert_eq!(model.snapshot_bytes(), expanded);
+    model.set_label(0, 0, "short".into());
+    assert!(model.snapshot_bytes() < expanded);
+    model.patch(vec![(0, 0, "a".into())]).unwrap();
+    assert_eq!(model.snapshot_bytes(), original);
+}
+
+#[test]
 fn cache_weight_releases_pending_lookups_and_retains_new_ancestors() {
     use super::super::realtime::Patch;
     let page = |ids: &[i64], parents: bool| {

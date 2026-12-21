@@ -29,6 +29,45 @@ struct Record {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Field(Record, String);
 
+// Choosing the current ID can retain a display name on a clean page.
+// Keep its cost with the same field map used by edits, joins and discard.
+#[derive(Default)]
+struct FieldLabels {
+    entries: BTreeMap<Field, String>,
+    bytes: usize,
+}
+
+impl FieldLabels {
+    fn weight(field: &Field, label: &str) -> usize {
+        size_of::<(Field, String)>() + 64 + field.0.schema.len() + field.0.entity.len() + field.1.len() + label.len()
+    }
+
+    fn get(&self, field: &Field) -> Option<&String> {
+        self.entries.get(field)
+    }
+
+    fn insert(&mut self, field: Field, label: String) {
+        let bytes = Self::weight(&field, &label);
+        let len = label.len();
+        if let Some(old) = self.entries.insert(field, label) {
+            cache::adjust(&mut self.bytes, old.len(), len);
+        } else {
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+    }
+
+    fn remove(&mut self, field: &Field) {
+        if let Some(old) = self.entries.remove(field) {
+            cache::adjust(&mut self.bytes, Self::weight(field, &old), 0);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
+
 #[derive(Clone)]
 pub struct Cell {
     pub attrs: Value,
@@ -119,7 +158,7 @@ pub struct Model {
     original_rows: usize,
     next_key: usize,
     defaults: BTreeMap<String, Value>,
-    labels: BTreeMap<Field, String>,
+    labels: FieldLabels,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
     pub(super) panel: super::buttons::Panel,
@@ -387,7 +426,7 @@ impl Model {
             defaults: BTreeMap::new(),
             board: OnceLock::new(),
 
-            labels: BTreeMap::new(),
+            labels: FieldLabels::default(),
             columns: columns
                 .iter()
                 .enumerate()
@@ -585,7 +624,9 @@ impl Model {
             self.remember_board_label(id, label);
         }
         self.changes.append(&mut page.changes);
-        self.labels.append(&mut page.labels);
+        for (field, label) in std::mem::take(&mut page.labels).entries {
+            self.labels.insert(field, label);
+        }
         self.removed.append(&mut page.removed);
         super::markup::merge(self, std::mem::take(&mut page.frame_markup));
         let (removed, added) = merge_user_strings(&mut self.user_strings, page.user_strings.take());
@@ -763,7 +804,9 @@ impl Model {
         for (row, col) in self.aliases[field].clone() {
             self.rows[row][col].dirty = self.changes.contains_key(field);
             self.reindex_cell(row, col);
+            let before = self.rows[row][col].display.len();
             self.format_cell(row, col);
+            self.adjust_row(row, before * 2, self.rows[row][col].display.len() * 2);
         }
     }
 }

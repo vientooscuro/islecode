@@ -499,9 +499,10 @@ impl Model {
     }
 
     pub(in crate::workbench::ozma) fn reference_bytes(&self) -> usize {
-        self.directory.as_ref().map_or(0, |index| {
+        let directory = self.directory.as_ref().map_or(0, |index| {
             index.storage.saturating_add(size_of::<Directory>() + index.home.len() + index.pending.len() * 256)
-        })
+        });
+        self.labels.bytes.saturating_add(directory)
     }
 
     pub(in crate::workbench::ozma) fn index_labels(&mut self, home: &str, full: bool) {
