@@ -119,7 +119,7 @@ export const mapping: Record<string, Rule | Rule[]> = {
 	// Keep the provider rule separate so existing user removals still match its `when`.
 	GotoDeclaration: [
 		{ command: 'editor.action.revealDefinition', when: 'editorHasDefinitionProvider && editorTextFocus' },
-		{ command: 'editor.action.revealDefinition', when: 'editorTextFocus && editorLangId == swift && !editorHasDefinitionProvider' },
+		{ command: 'editor.action.revealDefinition', when: 'editorTextFocus && editorLangId && editorLangId != plaintext && !editorHasDefinitionProvider' },
 	],
 	EditSourceInNewWindow: { command: 'workbench.action.copyEditorToNewWindow', when: EDITOR },
 	OpenInRightSplit: [

@@ -121,8 +121,12 @@ fn swift_definition_shortcut_works_before_the_provider_registers() {
         let key = if os == Os::Macintosh { "cmd+b" } else { "ctrl+b" };
         let idea = resolver(os, "idea", &[], Vec::new());
         let mut editor = context("idea", &["editorTextFocus"]);
-        editor.insert("editorLangId".into(), json!("swift"));
-        assert_eq!(press(&idea, &editor, key), "editor.action.revealDefinition", "{os:?}");
+        assert_eq!(press(&idea, &editor, key), "nothing", "{os:?} without a language");
+        let commands = ["swift", "rust", "example-plugin-language"].map(|language| {
+            editor.insert("editorLangId".into(), json!(language));
+            press(&idea, &editor, key)
+        });
+        assert_eq!(commands, ["editor.action.revealDefinition"; 3], "{os:?}");
         editor.insert("config.rscode.keymap".into(), json!("vscode"));
         assert_eq!(press(&resolver(os, "vscode", &[], Vec::new()), &editor, key), "workbench.action.toggleSidebarVisibility", "{os:?}");
         editor.insert("config.rscode.keymap".into(), json!("idea"));
