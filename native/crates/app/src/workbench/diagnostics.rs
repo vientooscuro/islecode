@@ -259,7 +259,7 @@ impl Workbench {
 
 /// `.squiggly-error` and its kin: the theme's 6x3 squiggle tiled along the bottom of the line from the left, the
 /// `::before` background over the line, and with a border color a 4px double border under it.
-fn squiggly_decoration(left: f32, width: f32, (foreground, background, border): (Option<Rgba>, Option<Rgba>, Option<Rgba>)) -> AnyElement {
+pub(super) fn squiggly_decoration(left: f32, width: f32, (foreground, background, border): (Option<Rgba>, Option<Rgba>, Option<Rgba>)) -> AnyElement {
     let squiggle = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

@@ -428,6 +428,12 @@ Verified: the rows whose ledger evidence names "M12 verification" (api-tests, po
 
 ## Milestone 8: editor viewport and editing commands
 
+### Local writing and Python inspections
+
+These additions go beyond VS Code 1.151.0. As in [Atom spell-check](https://github.com/atom/spell-check/blob/master/lib/spell-check-view.js) and [CodeMirror lint](https://github.com/codemirror/codemirror5/blob/master/addon/lint/lint.js), defer checks until typing pauses and replace pending work. On macOS, `app/src/workbench/proofread.rs::proofread_viewport` checks the active viewport through NSSpellChecker, using string and comment tokens for source files and whole lines for prose. The underlines reuse `app/src/workbench/diagnostics.rs::squiggly_decoration` without adding spelling mistakes to Problems. Language support depends on system dictionaries and grammar services.
+
+For Python, [Pylint's class checker](https://github.com/pylint-dev/pylint/blob/main/pylint/checkers/classes/class_checker.py) and [Pyflakes](https://github.com/PyCQA/pyflakes/blob/main/pyflakes/checker.py) inform the receiver and local redefinition checks. `app/src/workbench/python_inspections.rs::schedule_python_inspections` sends a bounded active buffer to an isolated local Python 3 interpreter over stdin. `app/src/workbench/python_inspections/analyze.py` uses the standard AST without importing the module. Results use the editor's normal warning markers, Problems and hover. Missing constructors are a heuristic for annotated fields without defaults, excluding inherited and generated constructors. Missing interpreters, incomplete syntax, files over 2 MiB and lines over 64 KiB skip inspection.
+
 Scope (milestone 8): scrolling with real visible ranges and the MainThreadTextEditors and MainThreadDocuments requests, then multi-cursor and editing commands, find/replace, folding, minimap, sticky scroll. Shipped: scrolling and the MainThread requests, then multi-cursor, then folding, then the minimap; the rest is open (last line of this section).
 
 Done when (first item): api-tests `vscode API - editors` passes as in the reference; the text editor tests of `vscode API - window` that need one editor group only pass; pixel-check file and main windows unchanged.

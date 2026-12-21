@@ -303,6 +303,9 @@ mod title_bar_actions;
 use title_bar_actions::TITLE_BAR_LEADING_GROUP;
 mod type_navigation;
 pub(crate) mod unattended_restart;
+#[cfg(target_os = "macos")]
+mod proofread;
+mod python_inspections;
 mod unicode_highlight;
 mod unusual_line_terminators;
 pub(crate) mod scm_actions;
@@ -475,6 +478,9 @@ pub struct Workbench {
     minimap: minimap_view::Minimap,
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
+    #[cfg(target_os = "macos")]
+    proofread: proofread::Proofread,
+    python_inspections: python_inspections::Inspections,
     unicode_highlight: unicode_highlight::UnicodeHighlight,
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
@@ -975,6 +981,9 @@ impl Workbench {
             minimap: Default::default(),
             code_editors: Default::default(),
             cursor_blink: Default::default(),
+            #[cfg(target_os = "macos")]
+            proofread: Default::default(),
+            python_inspections: Default::default(),
             unicode_highlight: Default::default(),
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
@@ -1530,6 +1539,7 @@ impl Workbench {
         self.links_model_changed(cx);
         self.linked_editing_reinitialize(true, cx);
         self.semantic_tokens_model_changed(cx);
+        self.schedule_python_inspections(cx);
         self.rainbow_model_changed(cx);
         self.refresh_language_status(cx);
         self.auto_lock_group();

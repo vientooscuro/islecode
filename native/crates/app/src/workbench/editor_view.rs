@@ -2241,6 +2241,8 @@ impl Workbench {
         // currentLineHighlight.ts: every cursor's line, drawn only while all selections are empty.
         let all_empty = selections.iter().all(|selection| selection.is_empty());
         let bracket_matches = self.bracket_matches(editor);
+        #[cfg(target_os = "macos")]
+        let proofreading = self.proofread_viewport(editor, range.clone(), cx);
         // Past the cap there are no marks, the banner shows instead.
         let unicode = self.unicode_highlights(editor).filter(|(_, highlights)| !highlights.has_more);
         let bracket_box = (self.theme.color("editorBracketMatch.background"), self.theme.color("editorBracketMatch.border"));
@@ -2525,6 +2527,15 @@ impl Workbench {
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
                 content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
+                #[cfg(target_os = "macos")]
+                if let Some(marks) = proofreading.as_ref().and_then(|lines| lines.get(&index)) {
+                    for mark in marks {
+                        let left = layout.x(mark.columns.start) * char_width;
+                        let width = layout.x(mark.columns.end) * char_width - left;
+                        let color = self.color(if mark.grammar { "editorWarning.foreground" } else { "editorError.foreground" });
+                        content = content.child(super::diagnostics::squiggly_decoration(left, width, (Some(color), None, None)));
+                    }
+                }
                 content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));

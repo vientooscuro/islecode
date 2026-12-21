@@ -889,3 +889,29 @@ fn a_tall_hover_above_a_line_sits_flush_with_the_line(cx: &mut TestAppContext) {
     assert!((f32::from(hover.bottom()) - anchor_y).abs() <= 1., "hover bottom ({}) should sit flush against anchor_y ({anchor_y})", f32::from(hover.bottom()));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[gpui::test]
+fn python_inspections_hover_tracks_the_edited_class(cx: &mut TestAppContext) {
+    if crate::workbench::python_inspections::interpreter().is_none() {
+        return;
+    }
+    let (wb, cx, dir, _messages) = open_text(cx, "python-inspections", "class Signed:\n    pdf: bytes\n");
+    wb.update(cx, |wb, cx| wb.set_active_language("python", cx));
+    let warnings = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(550));
+        cx.run_until_parked();
+        wb.read_with(cx, |wb, _| {
+            let editor = wb.editors.active().unwrap();
+            let anchor = Anchor { model_id: editor.model_id, line: 0, start: 7, end: 8 };
+            marker_parts(editor, anchor).iter().filter_map(|part| part_marker(&part.content).map(|marker| marker.message.clone())).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(warnings(cx), ["Class has no '__init__' method"]);
+    wb.update_in(cx, |wb, window, cx| {
+        drop(wb.execute_command("type", vec![json!({"text": "@dataclass\n"})], window, cx));
+    });
+    assert!(warnings(cx).is_empty());
+    wb.read_with(cx, |wb, _| assert!(wb.editors.active().unwrap().text_model().markers.is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

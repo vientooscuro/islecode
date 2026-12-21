@@ -263,6 +263,28 @@ impl Tokenization {
         token_highlights(&theme.tokens, &lines[index], &self.lines.borrow().tokens[index], tab_size)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prose_ranges(&self, lines: &[String], index: usize) -> Vec<Range<usize>> {
+        if !self.has_grammar() {
+            return Vec::new();
+        }
+        self.tokenize_for_view(lines, index);
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        let mut start = 0;
+        for token in &self.lines.borrow().tokens[index] {
+            let end = token.end.min(lines[index].len());
+            if matches!(token.token_type, textmate::StandardTokenType::String | textmate::StandardTokenType::Comment) {
+                if let Some(last) = ranges.last_mut() && last.end == start {
+                    last.end = end;
+                } else {
+                    ranges.push(start..end);
+                }
+            }
+            start = end;
+        }
+        ranges
+    }
+
     /// A read-only diff viewport needs only the visible tokens, without a document-wide bracket scan.
     pub(crate) fn viewport_token_styles(&self, theme: &Theme, lines: &[String], index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
         if !self.has_grammar() {
