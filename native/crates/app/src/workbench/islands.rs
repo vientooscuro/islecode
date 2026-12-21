@@ -13,7 +13,7 @@ use super::tool_windows::STRUCTURE_COMMAND;
 use super::{ACTIVITY_ITEM_GROUP, Workbench};
 use crate::commands::Outcome;
 use crate::menus::MenuAction;
-use crate::theme::{color_mix, make_opaque};
+use crate::theme::{color_mix, is_lighter, make_opaque};
 
 const DESIGN_SETTING: &str = "rscode.design";
 pub(super) const TITLE_BAR_HEIGHT: f32 = 40.;
@@ -162,12 +162,21 @@ impl Workbench {
 
     /// The picker previews a theme before its settings id is written to disk.
     pub(super) fn islecode_glass_theme(&self) -> bool {
-        self.theme.settings_id == "IsleCode Glass" && !self.theme.kind.is_high_contrast()
+        matches!(self.theme.settings_id.as_str(), "IsleCode Glass" | "IsleCode Glass Light") && !self.theme.kind.is_high_contrast()
+    }
+
+    fn glass_highlight_top(&self, base: Rgba) -> Rgba {
+        if self.theme.kind.is_light() {
+            // The focused stripe uses a dark accent with a white glyph, unlike the pale tabs and chips.
+            color_mix(rgb(0xffffff), if is_lighter(base) { 0.42 } else { 0.075 }, base)
+        } else {
+            color_mix(self.color("foreground"), 0.075, base)
+        }
     }
 
     /// Fixed controls sit on the shell. Use an opaque highlight here and reserve backdrop blur for overlays.
     pub(super) fn glass_highlight(&self, base: Rgba) -> gpui::Background {
-        let top = color_mix(self.color("foreground"), 0.075, base);
+        let top = self.glass_highlight_top(base);
         linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(base, 1.))
     }
 
@@ -282,7 +291,12 @@ impl Workbench {
             if !self.frosted_glass_enabled() {
                 return None;
             }
-            let strength = if active { 0.16 } else { 0.055 };
+            let strength = match (self.theme.kind.is_light(), active) {
+                (true, true) => 0.08,
+                (true, false) => 0.03,
+                (false, true) => 0.16,
+                (false, false) => 0.055,
+            };
             (self.color("focusBorder"), width * 0.28, width, strength * 0.4, strength)
         } else {
             (project_color(&self.workspace()?.label()), GLOW_PEAK, GLOW_END, 0.05, 0.35)

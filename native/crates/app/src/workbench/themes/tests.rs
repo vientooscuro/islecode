@@ -42,6 +42,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.host_colors = super::HostColorScheme::default();
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         workbench.color_themes = color_themes(&extensions).unwrap();
         workbench
@@ -78,6 +79,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     );
     let (placeholder, active) = workbench.read_with(cx, |workbench, _| {
         let input = workbench.quick_inputs.current().unwrap();
+        assert_eq!(input.buttons[0].tooltip.as_deref(), Some("Detect system color mode disabled. Click to configure."));
         (input.placeholder.clone(), input.active_handles())
     });
     assert_eq!(placeholder.as_deref(), Some("Select Color Theme (detect system color mode disabled)"));
@@ -243,19 +245,114 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
         workbench.color_themes = color_themes(&extensions).unwrap();
         workbench
     });
-    workbench.update(cx, |workbench, cx| {
-        workbench.host_colors = scheme(false, false);
-        workbench.restore_color_theme(cx);
-        assert_eq!(workbench.theme.settings_id, "Solarized Light");
-        workbench.host_colors = scheme(true, false);
-        workbench.restore_color_theme(cx);
-        assert_eq!(workbench.theme.settings_id, "Solarized Dark");
-        // A pick writes the setting the scheme reads.
-        workbench.set_color_theme("Dark Modern", SettingTarget::Auto, cx);
-    });
+    let (dark, light, hc) = ("dark themes", "light themes", "high contrast themes");
+    for (host, current, title, groups) in [
+        (scheme(true, true), "Default High Contrast", "Select Color Theme for High Contrast Dark Mode", [hc, light, dark]),
+        (scheme(false, true), "Default High Contrast Light", "Select Color Theme for High Contrast Light Mode", [hc, light, dark]),
+        (scheme(false, false), "Solarized Light", "Select Color Theme for System Light Mode", [light, dark, hc]),
+        (scheme(true, false), "Solarized Dark", "Select Color Theme for System Dark Mode", [dark, light, hc]),
+    ] {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.host_colors = host;
+            workbench.restore_color_theme(cx);
+            assert_eq!(workbench.theme.settings_id, current);
+            workbench.show_color_theme_picker(window, cx);
+            let input = workbench.quick_inputs.current().unwrap();
+            assert_eq!(input.placeholder.as_deref(), Some(title));
+            assert_eq!(input.buttons[0].tooltip.as_deref(), Some("Detect system color mode enabled. Click to configure."));
+            assert_eq!(input.order.iter().filter_map(|row| input.rows[*row].separator.as_deref()).collect::<Vec<_>>(), groups);
+            workbench.hide_quick_input_by_id(input.id, window, cx);
+            workbench.flush_quick_input_events(window, cx);
+        });
+    }
+    // A pick writes the setting the scheme reads.
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark Modern", SettingTarget::Auto, cx));
     let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
     assert_eq!(written["workbench.preferredDarkColorTheme"], "Dark Modern");
+    assert_eq!(written["workbench.preferredLightColorTheme"], "Solarized Light");
     assert_eq!(written.get("workbench.colorTheme"), None);
+}
+
+#[gpui::test]
+fn a_color_preview_cannot_replace_a_missing_theme_or_write_across_system_modes(cx: &mut TestAppContext) {
+    use super::{HostColorScheme, SettingTarget, ThemeType};
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions = [scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()];
+    let folder = crate::workbench::islands::tests::Folder::new("theme-preview");
+    let user = folder.0.join("User");
+    let file = user.join("settings.json");
+    let saved = r#"{ "window.autoDetectColorScheme": true, "workbench.preferredDarkColorTheme": "Missing", "workbench.preferredLightColorTheme": "Light Modern" }"#;
+    std::fs::write(&file, saved).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[]), user.clone(), None);
+    let dark = HostColorScheme { dark: true, high_contrast: false };
+    let theme = crate::settings_theme(&extensions, &settings, dark).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), Arc::new(Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.host_colors = dark;
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
+        workbench
+    });
+    cx.run_until_parked();
+    let theme_id = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.theme.settings_id.clone());
+    let open = crate::keybindings::primary_keys("secondary-k secondary-t");
+    let cancel = |shown: &str, cx: &mut gpui::VisualTestContext| {
+        assert_eq!(theme_id(cx), shown);
+        cx.simulate_keystrokes(&open);
+        cx.simulate_input("dark modern");
+        cx.executor().advance_clock(super::PREVIEW_DELAY);
+        cx.run_until_parked();
+        assert_eq!(theme_id(cx), "Dark Modern");
+        cx.simulate_keystrokes("escape");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+        assert_eq!(theme_id(cx), shown);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+    };
+    cancel("Dark 2026", cx);
+    workbench.update(cx, |workbench, cx| workbench.set_color_theme("Dark+", SettingTarget::Preview, cx));
+    cancel("Dark+", cx);
+
+    // The timer and an accept already queued for the dark picker must not affect the light preference.
+    cx.simulate_keystrokes(&open);
+    cx.simulate_input("dark modern");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.quick_inputs.current_mut().unwrap().accept_from_ui();
+        workbench.host_colors = HostColorScheme::default();
+        workbench.restore_color_theme(cx);
+        workbench.flush_quick_input_events(window, cx);
+    });
+    cx.executor().advance_clock(super::PREVIEW_DELAY);
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    assert_eq!(theme_id(cx), "Light Modern");
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_extension_theme_picker(ThemeType::Color, &extensions[0].id, window, cx));
+    cx.simulate_input("light 2026");
+    cx.executor().advance_clock(super::PREVIEW_DELAY);
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "Light 2026");
+    workbench.update(cx, |workbench, cx| {
+        workbench.host_colors = dark;
+        workbench.restore_color_theme(cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    assert_eq!(theme_id(cx), "Dark 2026");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+
+    // Only an edit to the active setting supersedes the preview, even if the picker opened on a fallback.
+    cx.simulate_keystrokes(&open);
+    cx.simulate_input("dark modern");
+    cx.executor().advance_clock(super::PREVIEW_DELAY);
+    cx.run_until_parked();
+    assert_eq!(theme_id(cx), "Dark Modern");
+    crate::workbench::islands::tests::set(&workbench, super::PREFERRED_LIGHT, json!("Light+"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
+    crate::workbench::islands::tests::set(&workbench, super::PREFERRED_DARK, json!("Dark+"), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
+    assert_eq!(theme_id(cx), "Dark+");
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(written[super::PREFERRED_DARK], "Dark+");
 }
 
 /// Where the last frame drew: the bounds of every debug selector, then of every hitbox and icon sprite.

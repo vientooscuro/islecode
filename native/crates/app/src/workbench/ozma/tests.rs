@@ -21,7 +21,8 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui
     let registry = config::registry::Registry::with_extensions(&[(islands.id.as_str(), &islands.description)]);
     let settings = config::service::Settings::load(registry, "/nonexistent/User".into(), None);
     let extensions = [islands];
-    let theme = cx.update(|cx| crate::settings_theme(&extensions, &settings, cx).unwrap());
+    let host = crate::workbench::themes::HostColorScheme::default();
+    let theme = crate::settings_theme(&extensions, &settings, host).unwrap();
     let (sender, _messages) = std::sync::mpsc::channel();
     let (wb, cx) = cx.add_window_view(|_, cx| {
         let mut wb = Workbench::new(
@@ -33,6 +34,7 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui
             crate::host_sync::HostSync::new(sender),
             cx,
         );
+        wb.host_colors = host;
         wb.color_themes = crate::theme::color_themes(&extensions).unwrap();
         wb.load_keybindings(crate::keybindings::default_keybindings(&[]), Default::default());
         wb
@@ -58,7 +60,7 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
     };
     wb.update(cx, |wb, _| {
         assert!(wb.islands_design());
-        assert_eq!(wb.theme.settings_id, "Islands Dark");
+        assert_eq!(wb.theme.settings_id, "IsleCode Glass");
         assert_eq!(wb.ozma.as_ref().unwrap().design, Design::IsleCode);
         let palette = wb.ozma_palette();
         assert_eq!(palette.page, wb.shell_background(true));
@@ -76,7 +78,7 @@ fn userview_design_defaults_to_islecode_and_survives_reopening_without_posting_c
         grid.collapsed.insert((0, 0, 0));
     });
     wb.update(cx, |wb, cx| {
-        wb.set_color_theme("Islands Light", crate::workbench::themes::SettingTarget::Preview, cx);
+        wb.set_color_theme("IsleCode Glass Light", crate::workbench::themes::SettingTarget::Preview, cx);
         let p = wb.ozma_palette();
         assert!(wb.theme.kind.is_light());
         assert_eq!(p.page, wb.shell_background(true));

@@ -94,6 +94,23 @@ fn rainbow_colors_parameters_and_variables_over_the_line_styles(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn previewing_glass_light_keeps_variable_names_readable(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver) = open(cx, "a.py", CODE, true);
+    let islands = scan_extension(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
+    let before = colors(&workbench, cx, 2);
+    let background = workbench.update(cx, |workbench, cx| {
+        workbench.color_themes = crate::theme::color_themes(&[islands]).unwrap();
+        workbench.set_color_theme("IsleCode Glass Light", crate::workbench::themes::SettingTarget::Preview, cx);
+        assert!(workbench.theme.kind.is_light());
+        workbench.color("editor.background")
+    });
+    let after = colors(&workbench, cx, 2);
+    assert_eq!(names(&after), ["form", "args"]);
+    assert_eq!(names(&before), names(&after));
+    assert!(after.iter().all(|(_, color)| crate::theme::contrast_ratio(background, (*color).into()) >= 4.5));
+}
+
+#[gpui::test]
 fn rainbow_is_off_without_the_islands_settings(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver) = open(cx, "a.py", CODE, false);
     assert_eq!(colors(&workbench, cx, 2), []);

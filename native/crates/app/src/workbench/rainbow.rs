@@ -48,7 +48,7 @@ impl Workbench {
         let read = || {
             let value = settings.lock().unwrap().get_value(Some(COLORS), &Default::default());
             let stops: Vec<Rgba> = value.iter().flat_map(Value::as_array).flatten().filter_map(Value::as_str).filter_map(|hex| Rgba::try_from(hex).ok()).collect();
-            if self.theme.settings_id == "Islands Light" {
+            if matches!(self.theme.settings_id.as_str(), "Islands Light" | "IsleCode Glass Light") {
                 Spectrum::for_light_background(&stops, self.theme.color("editor.background").unwrap_or_else(|| gpui::rgb(0xffffff)))
             } else {
                 Spectrum::new(&stops)
