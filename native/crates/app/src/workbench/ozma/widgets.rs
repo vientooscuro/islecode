@@ -105,7 +105,11 @@ impl Workbench {
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
         // A picker or a related request suspends interaction, not the field's layout.
-        let writable = cell.editable && view.can_edit_at(scope) && !disabled && !model.deleted(row) && (!text_editor || attr("read_only") != true);
+        let writable = if form {
+            view.writable_form_field(model, row, col, disabled)
+        } else {
+            cell.editable && view.can_edit_at(scope) && !disabled && !model.deleted(row)
+        };
         let editable = writable && (enabled || view.text_edit.is_some());
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
@@ -113,11 +117,13 @@ impl Workbench {
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
+        let empty = value.is_null() || cell.display.is_empty();
+        let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
             .role(if editable { Role::Button } else { Role::Group })
-            .aria_label(format!("{}: {}", model.columns[col], cell.display))
+            .aria_label(format!("{}: {}", model.columns[col], if empty { placeholder } else { &cell.display }))
             .flex()
             .w_full()
             .min_w_0()
@@ -176,6 +182,9 @@ impl Workbench {
                 .text_right()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
+                .when(writable && empty, |d| {
+                    d.px(px(6.)).rounded(px(5.)).border_1().border_color(if cell.nullable { p.control } else { self.color("errorForeground") }).bg(p.input)
+                })
                 .when(cell.dirty, |d| d.text_color(p.link).border_b_1().border_color(p.accent));
         }
         if form && !static_text && (!inline || show_editor) {
@@ -199,6 +208,7 @@ impl Workbench {
                 .tab_index(0)
                 .cursor_pointer()
                 .hover(|el| el.bg(if note { p.surface } else { p.hover }).border_color(p.accent))
+                .when(form, |el| el.focus_visible(move |s| s.border_1().border_color(p.focus)))
                 .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_edit_at(scope, row, col, w, cx)));
         } else if linked {
             content = content
@@ -264,6 +274,9 @@ impl Workbench {
         }
         let tone = attr("status_tone").as_str().and_then(tone);
         match kind {
+            _ if form && empty && !placeholder.is_empty() => {
+                content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
+            }
             "bool" if view.design.cards() && (!form || plain) => {
                 if value == true && !form {
                     let color = if self.theme.kind.is_light() { rgb(0x047857) } else { rgb(0x67e8b6) };
@@ -311,13 +324,8 @@ impl Workbench {
                     }));
                 }
             }
-            _ if value.is_null() || cell.display.is_empty() => {
-                let placeholder = if show_editor {
-                    model.user_label(attr("placeholder")).unwrap_or("Empty")
-                } else {
-                    label(attr("placeholder")).unwrap_or(if form && editable { "Select or enter a value" } else { "" })
-                };
-                content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
+            _ if empty => {
+                content = content.child(text.text_color(p.muted).child(if show_editor { "Empty" } else { placeholder }.to_owned()));
             }
             "array" => {
                 let mut tags = div().flex().flex_1().gap(px(4.)).min_w_0().overflow_hidden().when(form, |e| e.flex_wrap());
@@ -455,17 +463,30 @@ impl Workbench {
                 content = content.child(text.child(cell.display.clone()));
             }
         }
-        if form && !plain && editable && matches!(kind, "date" | "datetime" | "localdatetime" | "reference" | "bool" | "enum" | "array") {
-            content = content.child(self.icon(
+        if form && !multi {
+            let choice = matches!(kind, "reference" | "enum" | "bool");
+            if !writable {
+                content = content.aria_description("Read-Only").child(self.icon("lock", 16., 14., p.muted));
+            } else {
+                if !cell.nullable {
+                    content = content.aria_description("Required");
+                }
+                if choice && cell.nullable && !value.is_null() && enabled {
+                    content = content.child(
+                        self.ozma_icon_button(model.ui_id(format!("ozma-clear-{row}-{col}")), "close", "Clear", cx, move |wb, _, cx| {
+                            wb.ozma_patch(scope, vec![(row, col, Value::Null)], cx)
+                        })
+                        .aria_label(format!("Clear {}", model.columns[col]))
+                        .size(px(20.))
+                        .focus_visible(move |el| el.border_1().border_color(p.focus)),
+                    );
+                }
                 if matches!(kind, "date" | "datetime" | "localdatetime") {
-                    "calendar"
-                } else {
-                    "chevron-down"
-                },
-                16.,
-                14.,
-                p.muted,
-            ));
+                    content = content.child(self.icon("calendar", 16., 14., p.muted));
+                } else if choice || (kind == "array" && matches!(cell.kind["subtype"]["type"].as_str(), Some("enum" | "reference"))) {
+                    content = content.child(self.icon("chevron-down", 16., 14., p.muted));
+                }
+            }
         }
         if kind == "reference" && editable && enabled && (attr("select_view").is_object() || attr("extra_select_views").as_array().is_some_and(|a| !a.is_empty())) {
             content = content.child(self.ozma_icon_button(

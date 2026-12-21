@@ -16,7 +16,7 @@ struct Choice {
 }
 
 pub(in crate::workbench::ozma) struct Picker {
-    active: usize,
+    active: Option<usize>,
     filtered: Vec<usize>,
     scroll: UniformListScrollHandle,
     pub(super) error: Option<String>,
@@ -84,7 +84,7 @@ impl Picker {
             });
         }
         Ok(Self {
-            active: 0,
+            active: None,
             filtered: Vec::new(),
             scroll: UniformListScrollHandle::new(),
             error: None,
@@ -170,11 +170,15 @@ impl Picker {
                 .then_some(index)
             })
             .collect();
-        self.active = 0;
-        if query.is_empty() && !self.multiple {
-            self.active = self.filtered.iter().position(|&i| self.selected.contains(&self.choices[i].value)).unwrap_or(0);
-        }
-        self.scroll.scroll_to_item(self.active, ScrollStrategy::Nearest);
+        // "Not Set" is a separate clear action in MultiSelect.vue. A missing
+        // current ID must not turn Enter into an implicit clear or replacement.
+        let active = if query.is_empty() && !self.multiple {
+            self.filtered.iter().position(|&i| self.selected.contains(&self.choices[i].value)).unwrap_or(0)
+        } else {
+            self.filtered.iter().position(|&i| !self.choices[i].value.is_null()).unwrap_or(0)
+        };
+        self.active = self.filtered.get(active).is_some_and(|&i| !self.choices[i].value.is_null()).then_some(active);
+        self.scroll.scroll_to_item(active, ScrollStrategy::Nearest);
     }
 }
 
@@ -294,9 +298,9 @@ impl Workbench {
         if picker.error.is_some() {
             let append = picker.append_on_retry(&view.input.input.value);
             self.ozma_fetch_choices(append, window, cx);
-        } else if let Some(&index) = picker.filtered.get(picker.active) {
+        } else if let Some(&index) = picker.active.and_then(|active| picker.filtered.get(active)) {
             self.ozma_toggle_option(index, window, cx);
-        } else if picker.source.is_some() {
+        } else if picker.source.is_some() && !view.input.input.value.trim().is_empty() {
             self.ozma_fetch_choices(false, window, cx);
         }
     }
@@ -372,15 +376,17 @@ impl Workbench {
         let Some(picker) = &mut view.picker else { return false };
         match key.key.as_str() {
             "up" | "down" => {
-                let end = picker.filtered.len().saturating_sub(1);
-                picker.active = if key.key == "up" {
-                    picker.active.checked_sub(1).unwrap_or(end)
-                } else if picker.active >= end {
+                let Some(end) = picker.filtered.len().checked_sub(1) else { return true };
+                let active = picker.active.unwrap_or(0);
+                let next = if key.key == "up" {
+                    active.checked_sub(1).unwrap_or(end)
+                } else if active >= end {
                     0
                 } else {
-                    picker.active + 1
+                    active + 1
                 };
-                picker.scroll.scroll_to_item(picker.active, ScrollStrategy::Nearest);
+                picker.active = Some(next);
+                picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                 cx.notify();
             }
             "enter" if picker.multiple && (key.modifiers.control || key.modifiers.platform) => self.ozma_apply_array(window, cx),
@@ -414,7 +420,7 @@ impl Workbench {
             .px(px(9.))
             .rounded(px(6.))
             .cursor_pointer()
-            .when(picker.active == pos, |d| d.bg(p.selected))
+            .when(picker.active == Some(pos), |d| d.bg(p.selected))
             .hover(|d| d.bg(p.hover))
             .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, w, cx| wb.ozma_toggle_option(i, w, cx)));
         if picker.multiple {

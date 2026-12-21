@@ -15,6 +15,17 @@ fn form(kind: &str, value: Value, nullable: bool) -> Value {
     page
 }
 
+fn reference() -> Value {
+    let mut page = form("reference", json!(7), true);
+    page["permissions"]["crm.deals"]["columnFields"]["score"]["fieldType"]["entity"] = json!({"schema":"crm","name":"people"});
+    page["result"]["columnAttributes"][0] = json!({
+        "options_view":{"ref":{"name":"staff"}},"select_view":{"ref":{"name":"people"}},
+        "link":{"ref":{"name":"person"}},"placeholder":{"schema":"crm","message":"pick"}
+    });
+    page["userStrings"] = json!({"crm":{"pick":"Choose a Person"}});
+    page
+}
+
 fn reply(wb: &Entity<Workbench>, cx: &mut VisualTestContext, data: Value) -> Request {
     let Outcome::Pending(rx) = wb.update_in(cx, |wb, w, cx| wb.execute_command("_isle.ozma.userView", vec![data], w, cx)) else {
         panic!("missing request channel")
@@ -117,4 +128,137 @@ fn calendar_and_manual_input_keep_unchanged_seconds_and_offset(cx: &mut gpui::Te
     let op = request.try_recv().unwrap().unwrap().unwrap();
     let instant = DateTime::parse_from_rfc3339(op["operations"][0]["fields"]["score"].as_str().unwrap()).unwrap();
     assert_eq!(instant.with_timezone(&Local).naive_local(), "2026-06-20T09:00:00".parse::<NaiveDateTime>().unwrap());
+}
+
+#[gpui::test]
+fn missing_current_reference_requires_a_deliberate_choice(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, reference());
+    click(cx, "ozma-value-0-0");
+    let op = request.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["source"]["view"]["name"], "staff");
+    let mut save = reply(&wb, cx, json!({"session":"controls","options":[{"id":8,"label":"North"}]}));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), 7);
+        assert!(view.picker.is_some() && !view.dirty());
+    });
+    assert!(save.try_recv().unwrap().is_none());
+    cx.simulate_input("No");
+    cx.simulate_keystrokes("enter");
+    click(cx, "ozma-save");
+    let op = save.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["operations"][0]["fields"], json!({"score":8}));
+}
+
+#[gpui::test]
+fn clearing_a_joined_reference_never_opens_its_picker_or_link(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = reference();
+    page["info"]["domains"]["0"]["rating"]["idColumn"] = 4.into();
+    page["result"]["rows"][0]["entityIds"]["4"] = json!({"id":41,"subEntity":{"schema":"crm","name":"deals"}});
+    let mut request = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-select-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-link-0-0").is_some());
+    click(cx, "ozma-clear-0-0");
+    assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
+    assert!(cx.debug_bounds("ozma-link-0-0").is_none());
+    assert!(cx.debug_bounds("ozma-select-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-options").is_none());
+    assert!(request.try_recv().unwrap().is_none());
+    click(cx, "ozma-save");
+    let op = request.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["operations"], json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":41,"fields":{"score":null}}]));
+}
+
+#[gpui::test]
+fn required_boolean_uses_explicit_choices_in_a_form(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = open(&wb, cx, form("bool", json!(true), false));
+    assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
+    click(cx, "ozma-value-0-0");
+    assert!(cx.debug_bounds("ozma-options").is_some());
+    assert!(cx.debug_bounds("ozma-option-2").is_none());
+    cx.simulate_keystrokes("escape");
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    click(cx, "ozma-value-0-0");
+    click(cx, "ozma-option-1");
+    click(cx, "ozma-save");
+    let op = request.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["operations"][0]["fields"], json!({"score":false}));
+}
+
+#[gpui::test]
+fn only_a_table_cell_toggles_immediately_its_detail_uses_choices(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = form("bool", json!(true), false);
+    page["result"]["attributes"]["type"] = "table".into();
+    let _request = open(&wb, cx, page);
+    click(cx, "ozma-value-0-0");
+    wb.update(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 0), false));
+    click(cx, "ozma-open-0");
+    click(cx, "ozma-value-0-0");
+    assert!(cx.debug_bounds("ozma-options").is_some());
+    cx.simulate_keystrokes("down enter");
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn a_disabled_or_read_only_choice_has_no_clear_or_picker(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = form("bool", json!(false), true);
+    page["result"]["columnAttributes"][0]["soft_disabled"] = true.into();
+    page["permissions"]["crm.deals"]["columnFields"]["weight"]["fieldType"] = json!({"type":"enum","values":["A","B"]});
+    page["result"]["rows"][0]["values"][1] = json!({"value":"A","attributes":{"read_only":true}});
+    let mut request = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
+    assert!(cx.debug_bounds("ozma-clear-0-1").is_none());
+    click(cx, "ozma-value-0-0");
+    click(cx, "ozma-value-0-1");
+    assert!(cx.debug_bounds("ozma-options").is_none());
+    wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn an_embedded_form_clears_false_without_editing_the_parent(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = form("bool", json!(true), false);
+    page["result"]["attributes"]["block_sizes"] = json!([12]);
+    page["result"]["columnAttributes"][3] = json!({"control":"user_view","caption":false});
+    page["result"]["rows"][0]["values"][3] = json!({"value":{"ref":{"name":"details"}}});
+    let mut load = open(&wb, cx, page);
+    assert_eq!(load.try_recv().unwrap().unwrap().unwrap()["target"]["name"], "details");
+    let mut child = form("bool", json!(false), true);
+    child["result"]["rows"][0]["entityIds"]["1"]["id"] = 2.into();
+    let mut save = reply(&wb, cx, json!({"session":"controls","view":child}));
+    click(cx, "ozma-child-1-clear-0-0");
+    click(cx, "ozma-save");
+    let op = save.try_recv().unwrap().unwrap().unwrap();
+    assert_eq!(op["operations"], json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":2,"fields":{"score":null}}]));
+}
+
+#[gpui::test]
+fn a_deleted_join_target_loses_its_other_clear_button_until_undo(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = form("bool", json!(true), true);
+    page["info"]["mainEntity"] = json!({"entity":{"schema":"crm","name":"deals"}});
+    page["permissions"]["crm.deals"]["access"] = json!({"delete":true});
+    let mut first = page["result"]["rows"][0].clone();
+    first["mainId"] = 1.into();
+    let mut second = first.clone();
+    second["mainId"] = 2.into();
+    page["result"]["rows"] = json!([first, second]);
+    let mut request = open(&wb, cx, page);
+    assert!(cx.debug_bounds("ozma-clear-1-0").is_some());
+    click(cx, "ozma-delete-0");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("ozma-clear-0-0").is_none());
+    assert!(cx.debug_bounds("ozma-clear-1-0").is_none());
+    click(cx, "ozma-restore-0");
+    assert!(cx.debug_bounds("ozma-clear-1-0").is_some());
+    assert!(request.try_recv().unwrap().is_none());
 }

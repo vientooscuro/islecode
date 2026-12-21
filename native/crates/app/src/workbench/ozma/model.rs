@@ -565,12 +565,12 @@ impl Model {
         self.patch(vec![(row, col, value)])
     }
 
-    fn editable(&self, row: usize, col: usize) -> Result<&Cell, String> {
+    pub(super) fn editable(&self, row: usize, col: usize) -> Result<&Cell, &'static str> {
         self.rows
             .get(row)
             .and_then(|r| r.get(col))
             .filter(|c| c.editable && !self.deleted(row) && c.field.as_ref().is_none_or(|f| !self.removed.contains(&f.0)))
-            .ok_or_else(|| "This cell is read-only.".to_owned())
+            .ok_or("This cell is read-only.")
     }
 
     pub fn patch(&mut self, values: Vec<(usize, usize, Value)>) -> Result<(), String> {
