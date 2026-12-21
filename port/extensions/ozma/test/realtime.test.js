@@ -234,6 +234,44 @@ async function subscribed(f, options) {
 	return { page, ws };
 }
 
+for (const type of ['board', 'timeline', 'menu', 'multi_select']) {
+	test('realtime passes only changed rows to a native ' + type + ' and falls back when its layout changes', async t => {
+		const f = await fixture(t);
+		f.attrs = { type };
+		f.count = 40;
+		f.entity = true;
+		const { page, ws } = await subscribed(f, { pageMode: 'auto', autoPage: true, limit: 50 });
+		const load = token => f.load({ pageMode: 'eager', limit: page.pageSize, realtime: token });
+		const first = f.snapshot(1);
+		ws.receive({ cursor: f.realtime.cursor, realtime: first, patch: {
+			...projection, attributes: f.attrs, length: 40, moves: [[8, 12]], rows: [{ index: 12, row: row(8, 'New') }],
+		} });
+		const changed = await load(page.pageToken);
+		assert.deepEqual(changed.rowPatch, { base: page.pageToken, length: 40, moves: [[8, 12]], indices: [12] });
+		assert.deepEqual(changed.view.result.rows, [row(8, 'New')]);
+		f.watch([changed.pageToken]);
+		const second = f.snapshot(2);
+		ws.receive({ cursor: first.cursor, realtime: second, patch: {
+			...projection, attributes: f.attrs, length: 39, moves: [], rows: [],
+		} });
+		const removed = await load(changed.pageToken);
+		assert.deepEqual(removed.rowPatch, { base: changed.pageToken, length: 39, indices: [], moves: [] });
+		assert.deepEqual(removed.view.result.rows, []);
+		f.watch([removed.pageToken]);
+		ws.receive({ cursor: second.cursor, realtime: f.snapshot(3), patch: {
+			...projection, attributes: { type, title: 'Updated' }, length: 39, moves: [], rows: [],
+		} });
+		const full = await load(removed.pageToken);
+		assert.equal(full.rowPatch, undefined);
+		assert.equal(full.view.result.rows.length, 39);
+		assert.equal(full.view.result.attributes.title, 'Updated');
+		assert.deepEqual(full.view.result.rows[8], row(12));
+		assert.deepEqual(full.view.result.rows[12], row(8, 'New'));
+		assert.equal(f.reads.length, 1);
+		assert.equal(f.permissions, 4);
+	});
+}
+
 test('realtime overwrites a moved row with its newly sorted value and permits repeated immutable sources', async t => {
 	const f = await fixture(t);
 	const { page, ws } = await subscribed(f);
