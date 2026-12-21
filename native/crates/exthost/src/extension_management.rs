@@ -145,16 +145,30 @@ impl UserExtensions {
         if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
-        let location = self.folder.join(&key);
         let language_server = matches!(source, InstallSource::LanguageServer(_));
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it
         // replaces is the default profile's application scoped entry before the profile's own.
         let default_file = self.default_profile_file();
         let read_profiles = || -> anyhow::Result<_> {
+            let mut location = self.folder.join(&key);
             if language_server {
                 let removed = self.removed()?;
-                if location.try_exists()? || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
-                    bail!("Extension folder '{key}' already exists or is marked for removal.");
+                if location.is_symlink() || removed.contains_key(&key) || removed.contains_key(&format!("{id}-{version}")) {
+                    bail!("Extension folder '{key}' is unavailable.");
+                }
+                if location.try_exists()? {
+                    let in_use = self.profiles().any(|(file, entries)| file != self.extensions_file && entries.iter().any(|entry| {
+                        entry_id(entry).eq_ignore_ascii_case(&id) && entry["version"] == version && self.entry_location(entry) == location
+                    }));
+                    if !in_use || !scan_extension(&location, false).is_ok_and(|other| other.id.eq_ignore_ascii_case(&id) && other.description["version"] == version) {
+                        bail!("Extension folder '{key}' already exists.");
+                    }
+                    // A different profile owns this copy. Prefix the new key so legacy <id>-<version>-* cleanup skips it.
+                    let separate = format!("{}-{key}", unique_suffix());
+                    location = self.folder.join(&separate);
+                    if location.is_symlink() || location.try_exists()? || removed.contains_key(&separate) {
+                        bail!("Extension folder '{separate}' is unavailable.");
+                    }
                 }
             }
             let defaults = self.read_profile(&default_file)?;
@@ -165,9 +179,9 @@ impl UserExtensions {
                     bail!("Extension '{id}' is already installed.");
                 }
             }
-            Ok((defaults, profile))
+            Ok((defaults, profile, location))
         };
-        let (defaults, profile) = {
+        let (defaults, profile, location) = {
             let _guard = PROFILE_CHANGES.lock().unwrap();
             read_profiles()?
         };
@@ -214,7 +228,7 @@ impl UserExtensions {
                     return self.extract(fill, Some(manifest), |temp| {
                         // An install in another window may have changed either profile during extraction.
                         let _guard = PROFILE_CHANGES.lock().unwrap();
-                        let (_, mut profile) = read_profiles()?;
+                        let (_, mut profile, location) = read_profiles()?;
                         let metadata = Value::Object(metadata);
                         std::fs::rename(temp, &location)?;
                         let installed = self.scan_valid(&location, &metadata).and_then(|installed| {
@@ -504,16 +518,17 @@ impl UserExtensions {
         self.write_removed(&removed)
     }
 
-    fn locations_in_profiles(&self) -> Vec<PathBuf> {
+    fn profiles(&self) -> impl Iterator<Item = (PathBuf, Vec<Value>)> {
         let profiles = self.profiles_home.as_ref().and_then(|home| std::fs::read_dir(home).ok());
         let profile_files = profiles.into_iter().flatten().flatten().map(|profile| profile.path().join("extensions.json"));
-        let mut locations = Vec::new();
-        for file in std::iter::once(self.folder.join("extensions.json")).chain(profile_files) {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
-            let entries: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
-            locations.extend(entries.iter().map(|entry| self.entry_location(entry)));
-        }
-        locations
+        std::iter::once(self.default_profile_file()).chain(profile_files).filter_map(|file| {
+            let text = std::fs::read_to_string(&file).ok()?;
+            Some((file, serde_json::from_str(&text).ok()?))
+        })
+    }
+
+    fn locations_in_profiles(&self) -> Vec<PathBuf> {
+        self.profiles().flat_map(|(_, entries)| entries).map(|entry| self.entry_location(&entry)).collect()
     }
 
     fn unset_for_removal(&self, key: &str) -> anyhow::Result<()> {

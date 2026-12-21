@@ -178,6 +178,33 @@ fn install_language_server_rechecks_profiles_after_extraction() {
 }
 
 #[test]
+fn install_language_server_uses_a_fresh_copy_for_another_profile() {
+    for default_first in [true, false] {
+        let fixture = Fixture::new("language-server-profiles");
+        let home = fixture.root.join("User/profiles");
+        let default = UserExtensions { profiles_home: Some(home.clone()), ..fixture.extensions.clone_for_profile() };
+        let other = UserExtensions { extensions_file: home.join("p1/extensions.json"), ..default.clone_for_profile() };
+        let (first, second) = if default_first { (&default, &other) } else { (&other, &default) };
+        let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), target_platform: "universal", ..GalleryExtension::default() };
+        let vsix = fixture.vsix("1.0.0", "^1.80.0");
+        let original = first.install_language_server(&vsix, &gallery).unwrap();
+        std::fs::write(original.location.join("main.js"), "other profile").unwrap();
+        let fresh = second.install_language_server(&vsix, &gallery).unwrap();
+        assert_ne!(fresh.location, original.location);
+        assert_eq!(std::fs::read_to_string(fresh.location.join("main.js")).unwrap(), "exports.activate = () => {};");
+        assert_eq!(std::fs::read_to_string(original.location.join("main.js")).unwrap(), "other profile");
+        let (remove, keep, removed, kept) = if default_first { (first, second, original, fresh) } else { (second, first, fresh, original) };
+        remove.uninstall(&gallery.id).unwrap();
+        default.clean_up().unwrap();
+        assert!(!removed.location.exists());
+        assert_eq!(keep.scan().unwrap()[0].location, kept.location);
+        keep.uninstall(&gallery.id).unwrap();
+        default.clean_up().unwrap();
+        assert!(!kept.location.exists());
+    }
+}
+
+#[test]
 fn install_language_server_preserves_a_manual_install_during_extraction() {
     let fixture = Fixture::new("language-server-concurrent");
     let gallery = GalleryExtension { id: "port.sample".into(), version: "1.0.0".into(), ..GalleryExtension::default() };
