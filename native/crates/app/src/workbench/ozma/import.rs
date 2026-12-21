@@ -266,11 +266,19 @@ impl Batch {
         let projected = visible.map(|cols| cols.iter().copied().collect::<BTreeSet<_>>());
         let hidden = self.filled.iter().copied()
             .filter(|&col| self.drafts.csv_hidden(col) || projected.as_ref().is_some_and(|cols| !cols.contains(&col)))
-            .map(|col| self.drafts.csv_name(col).to_owned()).collect::<Vec<_>>();
+            .map(|col| {
+                let name = self.drafts.csv_name(col);
+                let name = if name.is_empty() {
+                    self.drafts.column_info[col]["mainField"]["name"].as_str().unwrap_or_default()
+                } else {
+                    name
+                };
+                name.split_whitespace().collect::<Vec<_>>().join(" ")
+            }).collect::<Vec<_>>();
         let mut text = format!("CSV columns ({} matched, {} ignored)\n{}", self.columns.len(), self.ignored, list(&self.columns));
         if !hidden.is_empty() {
             let noun = if hidden.len() == 1 { "column" } else { "columns" };
-            text.push_str(&format!("\n{} hidden or disabled {noun} will be filled, including defaults\n{}", hidden.len(), list(&hidden)));
+            text.push_str(&format!("\n{} hidden or disabled {noun} will be filled, including defaults\n{}", hidden.len(), hidden.join(", ")));
         }
         text.push_str("\nReview the drafts, then choose Save or Discard.");
         text
@@ -289,23 +297,25 @@ impl Model {
             .or_else(|| self.column_info[col]["name"].as_str()).unwrap_or("").trim()
     }
 
-    // Called only for a selectable main field with explicit insert permission.
-    // Soft-disabled columns can receive authorized creation defaults even though
-    // they stay disabled in the interactive editor.
-    pub(super) fn csv_field(&self, col: usize, permission: &Value) -> bool {
+    // CSV defaults and supplied values share this check. The column chooser
+    // affects the confirmation only, never the server's permissions.
+    pub(super) fn csv_write_allowed(&self, col: usize, permission: &Value) -> bool {
         let info = &self.column_info[col];
         let field = &info["mainField"]["field"];
-        let kind = &field["fieldType"];
         let attrs = &self.column_attrs[col];
-        let control = self.column_attr(col, "control").and_then(Value::as_str)
-            .or_else(|| self.column_attr(col, "column_type").and_then(Value::as_str));
         info["access"]["insert"] != false && field["access"]["insert"] == true
             && attrs["disabled"] != true && attrs["read_only"] != true
-            && !crate::contextkey::truthy(attrs.get("csv_skip")) && !self.csv_name(col).is_empty()
+            && (!self.csv_hidden(col) || field["access"]["select"] == true && permission["access"]["select"] == true)
+    }
+
+    pub(super) fn csv_field(&self, col: usize, permission: &Value) -> bool {
+        let kind = &self.column_info[col]["mainField"]["field"]["fieldType"];
+        let control = self.column_attr(col, "control").and_then(Value::as_str)
+            .or_else(|| self.column_attr(col, "column_type").and_then(Value::as_str));
+        !crate::contextkey::truthy(self.column_attrs[col].get("csv_skip")) && !self.csv_name(col).is_empty()
             && !matches!(control, Some("buttons" | "static_image" | "static_text" | "user_view" | "barcode" | "qrcode" | "iframe"))
             && kind["type"] == permission["fieldType"]["type"]
             && (scalar(kind) || kind["type"] == "array" && scalar(&kind["subtype"]))
-            && (!self.csv_hidden(col) || field["access"]["select"] == true && permission["access"]["select"] == true)
     }
 
     fn csv_allowed(&self) -> bool {

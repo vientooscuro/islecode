@@ -404,3 +404,80 @@ fn typed_csv_json_numbers_ignore_escaped_strings_and_keep_safe_boundaries() {
     let ops = json_import(json!({"type":"array","subtype":{"type":"json"}}), raw).unwrap();
     assert_eq!(ops[1]["fields"]["meta"], json!(["quoted \"9007199254740993\"", {"value":0.125}]));
 }
+
+#[test]
+fn csv_rights_apply_to_link_and_local_defaults_without_changing_manual_inserts() {
+    let mut page = page();
+    for (name, visible) in [("no_insert", true), ("no_field_select", false), ("no_permission_select", false), ("skipped", false)] {
+        field(&mut page, name, json!({"type":"string"}), json!({"visible":visible,"default_value":"local","csv_skip":name == "skipped"}));
+    }
+    page["info"]["columns"][4]["mainField"]["field"]["access"].as_object_mut().unwrap().remove("insert");
+    page["info"]["columns"][5]["mainField"]["field"]["access"].as_object_mut().unwrap().remove("select");
+    page["permissions"]["crm.deals"]["columnFields"]["no_permission_select"]["access"].as_object_mut().unwrap().remove("select");
+    let mut model = Model::parse(&page).unwrap();
+    let file = b"Subject;no_insert;no_field_select;no_permission_select;skipped\nA;1;2;3;4";
+    let link = json!({"no_insert":"preset","no_field_select":"preset","no_permission_select":"preset","skipped":"preset"});
+    for (defaults, expected) in [(&Value::Null, "local"), (&link, "preset")] {
+        let batch = model.csv_template().prepare_csv(file, defaults).unwrap();
+        assert_eq!(batch.ignored, 4);
+        assert_eq!(batch.drafts.operations()[0]["fields"], json!({"title":"A","stage":"new","skipped":expected}));
+    }
+    model.insert(&link, vec![(0, json!("Manual"))]).unwrap();
+    assert_eq!(model.operations()[0]["fields"]["no_insert"], "preset");
+}
+
+#[test]
+fn csv_rights_reject_a_default_from_a_denied_alias_of_an_allowed_field() {
+    let mut page = page();
+    field(&mut page, "label", json!({"type":"string"}), json!({"default_value":"authorized"}));
+    let mut alias = page["info"]["columns"][4].clone();
+    alias["name"] = "projected".into();
+    alias["mainField"]["field"]["access"].as_object_mut().unwrap().remove("select");
+    page["info"]["columns"].as_array_mut().unwrap().push(alias);
+    page["result"]["columnAttributes"].as_array_mut().unwrap().push(json!({"visible":false,"default_value":"blocked"}));
+    let batch = Model::parse(&page).unwrap().csv_template().prepare_csv(b"Subject\nA", &Value::Null).unwrap();
+    assert_eq!(batch.drafts.operations()[0]["fields"]["label"], "authorized");
+}
+
+#[test]
+fn csv_rights_changes_prevent_appending_a_page_even_for_defaults_only() {
+    for skip in [false, true] {
+        let mut page = page();
+        page["result"]["columnAttributes"][3]["csv_skip"] = skip.into();
+        let model = Model::parse(&page).unwrap();
+        assert!(model.accepts_more(&Model::parse(&page).unwrap()));
+        page["permissions"]["crm.deals"]["columnFields"]["urgent"]["access"].as_object_mut().unwrap().remove("select");
+        let next = Model::parse(&page).unwrap();
+        assert!(!model.accepts_more(&next), "csv_skip = {skip}");
+    }
+}
+
+#[gpui::test]
+fn csv_rights_confirmation_names_all_hidden_defaults_including_empty_headers(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = page();
+    for i in 0..14 {
+        let name = format!("extra_{i:02}");
+        let header = if i == 0 { " " } else { &name };
+        field(&mut page, &name, json!({"type":"string"}), json!({
+            "visible":false,"csv_skip":true,"csv_import_column":header,"default_value":"private value"
+        }));
+    }
+    page["info"]["columns"][4]["name"] = "projection".into();
+    let Outcome::Pending(mut request) = wb.update_in(cx, |wb, w, cx| {
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"defaults","open":true,"schema":"crm"})], w, cx);
+        wb.execute_command("_isle.ozma.userView", vec![json!({"session":"defaults","view":page})], w, cx)
+    }) else { panic!() };
+    cx.run_until_parked();
+    choose(&wb, cx, 0, 16);
+    wb.read_with(cx, |wb, _| {
+        let (_, details) = wb.dialog_texts().unwrap();
+        for i in 0..14 {
+            assert!(details.contains(&format!("extra_{i:02}")), "{details}");
+        }
+        assert!(!details.contains("private value"));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(request.try_recv().unwrap().is_none());
+}
