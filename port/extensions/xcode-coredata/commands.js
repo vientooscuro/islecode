@@ -136,6 +136,7 @@ async function openModel(context, arg) {
 }
 
 async function xcodeVersions() {
+	if (process.platform !== 'darwin') return {};
 	const { capture } = lib('exec');
 	try {
 		const developer = (await capture('/usr/bin/xcode-select', ['-p'], { timeoutMs: 10000 })).stdout.trim();

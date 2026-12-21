@@ -209,16 +209,20 @@ async function importTraceBundle(model, sources, trace) {
 	}
 }
 
-async function chooseImport(model, sources) {
+async function chooseImport(model, sources, mac) {
+	const formats = ['xml', 'ndjson', 'json', 'jsonl', 'log', 'txt'];
+	if (mac) formats.unshift('trace');
 	const picked = await vscode.window.showOpenDialog({
 		title: 'Import Trace or Log', canSelectMany: false, canSelectFiles: true, canSelectFolders: false,
-		filters: { 'Traces and Logs': ['trace', 'xml', 'ndjson', 'json', 'jsonl', 'log', 'txt'], 'All Files': ['*'] },
+		filters: { 'Traces and Logs': formats, 'All Files': ['*'] },
 	});
 	const file = picked?.[0]?.fsPath;
 	if (!file) return;
 	await vscode.commands.executeCommand(`${VIEW}.focus`);
-	if (file.endsWith('.trace')) await importTraceBundle(model, sources, file);
-	else await importFiles(model, [file], { label: `File: ${path.basename(file)}` });
+	if (file.endsWith('.trace')) {
+		if (!mac) return vscode.window.showWarningMessage('Open an exported trace table or log. Reading a .trace bundle requires Xcode on macOS.');
+		await importTraceBundle(model, sources, file);
+	} else await importFiles(model, [file], { label: `File: ${path.basename(file)}` });
 }
 
 /** Subscribes to the simulator Runs and debug sessions of rscode.xcode when it is installed. */
@@ -236,7 +240,8 @@ async function observeRuns(context, sources, model) {
 	} catch {}
 }
 
-exports.activate = context => {
+exports.activate = (context, platform = process.platform) => {
+	const mac = platform === 'darwin';
 	let view;
 	const model = new FrameBudgetModel({ ...shape(), post: message => view?.post(message) });
 	const setRunning = label => {
@@ -252,12 +257,14 @@ exports.activate = context => {
 		clearComparison: () => model.setComparison(undefined),
 		exportReport: () => exportReport(model),
 		settings: () => vscode.commands.executeCommand('workbench.action.openSettings', SECTION),
+		importFile: () => chooseImport(model, sources, mac),
+	};
+	if (mac) Object.assign(actions, {
 		attachSimulator: () => sources.attachSimulator(),
 		launchOnDevice: () => sources.launchOnDevice(),
 		recordDevice: () => sources.recordDevice(),
-		importFile: () => chooseImport(model, sources),
 		stop: () => sources.stop(),
-	};
+	});
 	view = new FrameBudgetView({ vscode, context, model, actions });
 	reportPatternErrors();
 	const debugTracker = {
@@ -281,7 +288,7 @@ exports.activate = context => {
 		vscode.workspace.onDidGrantWorkspaceTrust?.(() => reportPatternErrors()) ?? { dispose() {} },
 		sources, view, model,
 	);
-	void observeRuns(context, sources, model);
+	if (mac) void observeRuns(context, sources, model);
 };
 
 exports.deactivate = () => {};

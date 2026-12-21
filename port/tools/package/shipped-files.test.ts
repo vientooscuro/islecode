@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { vscodeSrc } from '../lib/vscode-src.ts';
-import { copyFetchedBuiltin, copySharedEditorFiles, fetchedBuiltinNames, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, copySharedEditorFiles, fetchedBuiltinNames, filterBuiltinContributions, shippedBuiltins, shipsFetchedFile, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 
 test("a package ships upstream's built-in extensions and the port's", () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'builtins-'));
@@ -13,6 +13,36 @@ test("a package ships upstream's built-in extensions and the port's", () => {
 	expect(fetchedBuiltinNames(upstream, port, 'linux-x64')).toEqual(['ms-vscode.js-debug', 'tombi-toml.tombi']);
 	expect(fetchedBuiltinNames(port, port, 'linux-x64')).toEqual(['tombi-toml.tombi']);
 	rmSync(tmp, { recursive: true, force: true });
+});
+
+test('the portable built-in manifests expose only supported commands, menus and activation events', () => {
+	const commands = {
+		'app-log': ['clear'],
+		'frame-budget': ['importFile', 'clear', 'saveBaseline', 'compare', 'clearComparison', 'exportReport'],
+		'memory-graph': ['capture', 'frame', 'open'],
+		'coreml-inspector': ['open', 'refreshModels', 'sortModels'],
+		'xcode-coredata': ['openModel', 'newModel', 'reopenAsText', 'switchVersion', 'addVersion', 'setCurrentVersion', 'compareVersions', 'generateSubclasses'],
+		'xcode-storyboard': ['reopenAsText', 'newStoryboard', 'newXib'],
+	};
+	for (const [name, supported] of Object.entries(commands)) {
+		const manifest = JSON.parse(readFileSync(join(import.meta.dir, '../../extensions', name, 'package.json'), 'utf8'));
+		const original = structuredClone(manifest);
+		expect(filterBuiltinContributions(manifest, 'darwin')).toBe(false);
+		expect(manifest).toEqual(original);
+		expect(filterBuiltinContributions(manifest, 'linux')).toBe(true);
+		expect(filterBuiltinContributions(original, 'win32')).toBe(true);
+		expect(manifest).toEqual(original);
+		const ids = manifest.contributes.commands.map((item: { command: string }) => item.command);
+		expect(ids.map((id: string) => id.split('.').pop())).toEqual(supported);
+		for (const item of Object.values(manifest.contributes.menus).flat() as { command: string }[]) expect(ids).toContain(item.command);
+		const properties = manifest.contributes.configuration?.properties ?? {};
+		expect(properties).not.toHaveProperty('rscode.appLog.captureRun');
+		expect(properties).not.toHaveProperty('rscode.frameBudget.launchArguments');
+		for (const event of manifest.activationEvents) {
+			if (event.startsWith('onCommand:')) expect(ids).toContain(event.slice('onCommand:'.length));
+			expect(event).not.toStartWith('workspaceContains:');
+		}
+	}
 });
 
 test('portable packages keep shared editor files without installing macOS tools', () => {

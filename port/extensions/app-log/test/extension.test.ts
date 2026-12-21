@@ -18,7 +18,7 @@ async function until(check: () => boolean, ms = 5000) {
 const texts = (message: any) => message.records.map((record: any) => record.text);
 
 async function activate() {
-	extension.activate(context);
+	extension.activate(context, 'darwin');
 	await wait(0);
 	const view = fakeView();
 	state.providers.get('rscode.appLog.view').resolveWebviewView(view);
@@ -43,6 +43,14 @@ beforeEach(() => {
 });
 afterEach(() => {
 	for (const subscription of context.subscriptions) subscription.dispose();
+});
+
+test('without Xcode only portable app-log commands and debug output are active', async () => {
+	extension.activate(context, 'linux');
+	await wait(0);
+	expect([...state.commands.keys()].sort()).toEqual(['rscode.appLog.clear']);
+	expect(state.trackers.has('lldb-dap')).toBe(true);
+	expect(runListener).toBeUndefined();
 });
 
 test('App Log takes simulator Run lines from rscode.xcode and debug output from the Swift and C debug types', async () => {

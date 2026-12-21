@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, read
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { copyFetchedBuiltin, copySharedEditorFiles, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
+import { copyFetchedBuiltin, copySharedEditorFiles, filterBuiltinContributions, inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterGrammars, treeSitterLanguages } from './shipped-files.ts';
 import { copyTsrs } from '../tsrs/package.ts';
 import { portProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
@@ -134,7 +134,10 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	for (const extension of portBuiltins(`${platform}-${arch}`)) {
 		const target = join(app, 'extensions', basename(extension));
 		copyFetchedBuiltin(extension, target, `${platform}-${arch}`);
-		if (JSON.parse(readFileSync(join(target, 'package.json'), 'utf8')).license === 'LicenseRef-IsleCode-1.0') {
+		const file = join(target, 'package.json');
+		const builtin = JSON.parse(readFileSync(file, 'utf8'));
+		if (filterBuiltinContributions(builtin, platform)) writeFileSync(file, JSON.stringify(builtin, null, '\t') + '\n');
+		if (builtin.license === 'LicenseRef-IsleCode-1.0') {
 			cpSync(join(root, 'LICENSE.txt'), join(target, 'LICENSE.txt'));
 			cpSync(join(root, 'NOTICE.txt'), join(target, 'NOTICE.txt'));
 		}

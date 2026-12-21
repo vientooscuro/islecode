@@ -16,7 +16,7 @@ function page({ nonce, cspSource, scriptUri, styleUri }) {
 <link rel="stylesheet" href="${styleUri}">
 <title>Frame Budget</title>
 </head>
-<body>
+<body data-mac="${process.platform === 'darwin'}">
 <div id="app"></div>
 <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>

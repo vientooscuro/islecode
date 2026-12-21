@@ -28,6 +28,7 @@
 	};
 
 	function create(pane, api) {
+		const mac = document.body.dataset.mac === 'true';
 		const root = pane.appendChild(h('div', { class: 'cv-root', tabindex: '0', role: 'application', 'aria-label': 'Storyboard Canvas. Arrow keys pan, plus and minus zoom, zero resets.' }));
 		const world = root.appendChild(h('div', { class: 'cv-world' }));
 		const arrows = world.appendChild(svg('svg', { class: 'cv-arrows', width: 1, height: 1 }));
@@ -685,9 +686,10 @@
 			if (issues.length) {
 				layoutStatus.textContent = issues.length === 1 ? '1 Layout Issue' : `${issues.length} Layout Issues`;
 				layoutStatus.title = issues.map(issue => issue.reason === 'budget' ? 'Large layout. Showing saved frames.' :
-					issue.reason === 'unsupported' ? 'Cannot estimate this constraint. Render on a simulator.' : 'Conflicting required constraints. Select to inspect.').join('\\n');
+					issue.reason === 'unsupported' ? 'Cannot estimate this constraint.' + (mac ? ' Render on a simulator.' : '') : 'Conflicting required constraints. Select to inspect.').join('\\n');
 				const first = issues.find(issue => issue.id);
-				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : () => renderButton.click();
+				layoutStatus.disabled = !first && !mac;
+				layoutStatus.onclick = first ? () => api.revealConstraint(first.id) : mac ? () => renderButton.click() : null;
 			}
 			arrange.disabled = !canArrange();
 			const box = boxes.get(selectedSceneId);
@@ -911,7 +913,7 @@
 		const orientation = h('button', { text: 'Rotate', title: 'Portrait or landscape', onclick: () => { landscape = !landscape; refreshDevice(); } });
 		const appearance = h('button', { text: dark ? 'Dark' : 'Light', title: 'Light or dark appearance', onclick: () => { dark = !dark; appearance.textContent = dark ? 'Dark' : 'Light'; refreshDevice(); } });
 		const layoutStatus = h('button', { class: 'quiet layout-warning', hidden: true });
-		const modeSelect = h('select', { 'aria-label': 'Drawing', title: 'Design estimates Auto Layout. Frames shows saved coordinates. Simulator renders UIKit.', onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'frames', text: 'Frames' }), h('option', { value: 'rendered', text: 'Simulator' }));
+		const modeSelect = h('select', { 'aria-label': 'Drawing', title: 'Design estimates Auto Layout. Frames shows saved coordinates.' + (mac ? ' Simulator renders UIKit.' : ''), onchange: () => { mode = modeSelect.value; if (mode === 'rendered' && (!rendered.size || stale)) renderButton.click(); relayout(); } }, h('option', { value: 'approx', text: 'Design' }), h('option', { value: 'frames', text: 'Frames' }), mac && h('option', { value: 'rendered', text: 'Simulator' }));
 		const renderButton = h('button', { text: 'Render', title: 'Render the scenes on a simulator', onclick: () => { api.send({ type: 'render', dark, device: deviceId || undefined, landscape }); } });
 		const framesButton = h('button', { class: 'frames', text: 'Update Frames', title: 'Write the frames the simulator laid out into the document', onclick: () => api.send({ type: 'updateFrames', dark, device: deviceId || undefined, landscape }) });
 		const library = globalThis.StoryboardLibrary(api, root);
@@ -930,7 +932,8 @@
 		const scenePicker = h('select', { 'aria-label': 'Scene', onchange: () => selectScene(state().scenes.get(scenePicker.value)) });
 		const viewBar = h('div', { class: 'cv-device', role: 'group', 'aria-label': 'Device and Appearance' }, scenePicker, device, orientation, appearance);
 		pane.prepend(viewBar);
-		api.tools.append(library.button, arrange, renderButton, framesButton);
+		api.tools.append(library.button, arrange);
+		if (mac) api.tools.append(renderButton, framesButton);
 		bar.append(modeSelect, layoutStatus, h('span', { class: 'spacer' }),
 			button('−', 'Zoom out', () => zoomAt(view.zoom / 1.25, root.clientWidth / 2, root.clientHeight / 2)),
 			status, button('+', 'Zoom in', () => zoomAt(view.zoom * 1.25, root.clientWidth / 2, root.clientHeight / 2)),

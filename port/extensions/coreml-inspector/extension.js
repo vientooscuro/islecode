@@ -106,12 +106,14 @@ exports.activate = context => {
 			const pick = await vscode.window.showQuickPick(Object.entries(ORDERS).map(([id, order]) => ({ id, label: order.label, description: id === view.order ? 'Current' : undefined })), { placeHolder: 'Sort Core ML models by' });
 			if (pick) view.setOrder(pick.id);
 		}),
-		vscode.commands.registerCommand('rscode.coremlInspector.clearCache', async () => {
-			await nativeServices(context).clearCache();
-			void vscode.window.showInformationMessage('The compiled copies of Core ML models were removed.');
-		}),
 		{ dispose: () => native?.dispose() },
 	);
+	if (process.platform === 'darwin') {
+		context.subscriptions.push(vscode.commands.registerCommand('rscode.coremlInspector.clearCache', async () => {
+			await nativeServices(context).clearCache();
+			void vscode.window.showInformationMessage('The compiled copies of Core ML models were removed.');
+		}));
+	}
 	models();
 };
 

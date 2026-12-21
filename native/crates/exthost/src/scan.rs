@@ -28,6 +28,42 @@ const TEST_BUILTINS: [&str; 4] = ["vscode-api-tests", "vscode-colorize-tests", "
 /// Built-ins that depend on Xcode, Simulator or macOS frameworks. The packager reads the same list.
 const MACOS_BUILTINS: [&str; 8] = ["app-state", "ios-environment", "metal-sandbox", "render-compare", "sim-camera", "target-conditions", "xcode", "xcode-previews"];
 
+/// Commands, activation events and settings of the portable built-ins that require macOS.
+/// Keep them out of both the packaged manifests and implicitActivationEvents.ts.
+const MACOS_CONTRIBUTIONS: [&str; 20] = [
+    "rscode.appLog.attachSimulator", "rscode.appLog.stopStream", "rscode.appLog.captureRun", "rscode.appLog.stopCaptureRun",
+    "rscode.frameBudget.attachSimulator", "rscode.frameBudget.launchOnDevice", "rscode.frameBudget.recordDevice", "rscode.frameBudget.stop",
+    "rscode.memoryGraph.fromProcess", "rscode.xcodePreviews.openMemoryGraph", "rscode.coremlInspector.clearCache",
+    "rscode.xcodeCoreData.validate", "rscode.xcodeStoryboard.validate",
+    "workspaceContains:**/project.pbxproj", "workspaceContains:**/contents.xcworkspacedata", "workspaceContains:Package.swift", "onDebugResolve:sweetpad-lldb",
+    "rscode.frameBudget.launchArguments", "rscode.coremlInspector.latencyIterations", "rscode.coremlInspector.compiledCacheLimit",
+];
+
+fn retain_portable_contributions(manifest: &mut Value) {
+    let supported = |id: &str| !MACOS_CONTRIBUTIONS.contains(&id);
+    let command = |item: &Value| item["command"].as_str().is_none_or(supported);
+    let Some(items) = manifest.pointer_mut("/contributes/commands").and_then(Value::as_array_mut) else { return };
+    let count = items.len();
+    items.retain(command);
+    if count == items.len() {
+        return;
+    }
+    if let Some(menus) = manifest.pointer_mut("/contributes/menus").and_then(Value::as_object_mut) {
+        for items in menus.values_mut().filter_map(Value::as_array_mut) {
+            items.retain(command);
+        }
+    }
+    if let Some(events) = manifest.get_mut("activationEvents").and_then(Value::as_array_mut) {
+        events.retain(|item| item.as_str().is_none_or(|event| supported(event.strip_prefix("onCommand:").unwrap_or(event))));
+    }
+    if let Some(settings) = manifest.pointer_mut("/contributes/configuration/properties").and_then(Value::as_object_mut) {
+        settings.retain(|key, _| supported(key));
+    }
+    if let Some(settings) = manifest.pointer_mut("/capabilities/untrustedWorkspaces/restrictedConfigurations").and_then(Value::as_array_mut) {
+        settings.retain(|item| item.as_str().is_none_or(supported));
+    }
+}
+
 /// Scans the direct child folders with a package.json that ship on this platform.
 pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
     let excluded = if cfg!(target_os = "macos") { &[][..] } else { MACOS_BUILTINS.as_slice() };
@@ -66,6 +102,9 @@ fn scan_extension_uncached(folder: &Path, is_builtin: bool) -> anyhow::Result<Sc
     let publisher = manifest["publisher"].as_str().unwrap_or("undefined_publisher");
     let name = manifest["name"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no name", folder.display()))?;
     let id = format!("{publisher}.{name}");
+    if is_builtin && !cfg!(target_os = "macos") && publisher == "rscode" {
+        retain_portable_contributions(&mut manifest);
+    }
     if let Some(messages) = crate::language_packs::localized_messages(folder, &id, crate::language_packs::nls()) {
         replace_nls_placeholders(&mut manifest, &messages);
     }
@@ -147,6 +186,21 @@ mod tests {
         let ids: Vec<String> = scan_builtin_extensions(&dir).unwrap().into_iter().map(|e| e.id).collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ids, ["vscode.git"]);
+    }
+
+    #[test]
+    fn portable_builtin_commands_and_user_extensions_are_independent() {
+        let folder = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/app-log"));
+        for builtin in [false, true] {
+            let extension = scan_extension(folder, builtin).unwrap();
+            let events = crate::activation_events::read_activation_events(&extension.id, &extension.description);
+            let has = |event: &str| events.iter().any(|item| item == event);
+            let mac_commands = !builtin || cfg!(target_os = "macos");
+            assert!(has("onCommand:rscode.appLog.clear") && has("onDebugResolve:lldb-dap"));
+            assert_eq!(has("onCommand:rscode.appLog.attachSimulator"), mac_commands);
+            assert_eq!(has("onCommand:rscode.appLog.stopStream"), mac_commands);
+            assert_eq!(extension.description["contributes"]["configuration"]["properties"]["rscode.appLog.captureRun"].is_object(), mac_commands);
+        }
     }
 
     #[test]

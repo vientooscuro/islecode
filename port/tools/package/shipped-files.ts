@@ -10,6 +10,7 @@ const rustList = (source: string, name: string) => [...source.match(new RegExp(`
 const scanSource = readFileSync(join(import.meta.dir, '../../../native/crates/exthost/src/scan.rs'), 'utf8');
 const skippedBuiltins = [...rustList(scanSource, 'REMOVED_BUILTINS'), ...rustList(scanSource, 'TEST_BUILTINS')];
 const macBuiltins = rustList(scanSource, 'MACOS_BUILTINS');
+const macContributions = new Set(rustList(scanSource, 'MACOS_CONTRIBUTIONS'));
 
 // Served as inert modules by the extension host (extHostInertModules.ts, port/patches/src-extHostInertModules.patch): never loaded.
 const inertSource = readFileSync(join(import.meta.dir, '../../patches/src-extHostInertModules.patch'), 'utf8');
@@ -32,6 +33,35 @@ export function shippedBuiltins(extensionsDir: string, target: string = process.
 		.filter(name => !skipped.includes(name) && existsSync(join(extensionsDir, name, 'package.json')))
 		.map(name => join(extensionsDir, name))
 		.sort();
+}
+
+type BuiltinCommand = { command: string };
+type BuiltinManifest = {
+	publisher: string;
+	activationEvents?: string[];
+	contributes?: {
+		commands?: BuiltinCommand[];
+		menus?: Record<string, BuiltinCommand[]>;
+		configuration?: { properties: Record<string, unknown> };
+	};
+	capabilities?: { untrustedWorkspaces?: { restrictedConfigurations?: string[] } };
+};
+
+// Keep the manifest on disk in sync with scan.rs::retain_portable_contributions in a development checkout.
+export function filterBuiltinContributions(manifest: BuiltinManifest, platform: string) {
+	if (platform === 'darwin' || manifest.publisher !== 'rscode') return false;
+	const { contributes } = manifest;
+	const supported = (item: BuiltinCommand) => !macContributions.has(item.command);
+	if (!Array.isArray(contributes?.commands) || contributes.commands.every(supported)) return false;
+	contributes.commands = contributes.commands.filter(supported);
+	const menus = contributes.menus ?? {};
+	for (const menu of Object.keys(menus)) menus[menu] = menus[menu].filter(supported);
+	manifest.activationEvents = manifest.activationEvents?.filter(event => !macContributions.has(event.replace(/^onCommand:/, '')));
+	const settings = contributes.configuration?.properties ?? {};
+	for (const key of Object.keys(settings)) if (macContributions.has(key)) delete settings[key];
+	const trust = manifest.capabilities?.untrustedWorkspaces;
+	if (trust?.restrictedConfigurations) trust.restrictedConfigurations = trust.restrictedConfigurations.filter(key => !macContributions.has(key));
+	return true;
 }
 
 // A built-in's folder and its direct subfolders with a package.json of their own: the language servers' server/ (rscode#134).

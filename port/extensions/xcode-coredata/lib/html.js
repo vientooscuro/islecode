@@ -18,7 +18,7 @@ function page({ nonce, cspSource, scriptUris, styleUri, title }) {
 <link rel="stylesheet" href="${styleUri}">
 <title>${escapeHtml(title)}</title>
 </head>
-<body>
+<body data-mac="${process.platform === 'darwin'}">
 ${scriptUris.map(uri => `<script nonce="${nonce}" src="${uri}"></script>`).join('\n')}
 </body>
 </html>`;

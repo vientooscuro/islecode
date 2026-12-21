@@ -271,7 +271,9 @@
 		for (let index = used; index < pool.length; index++) pool[index].hidden = true;
 		status.textContent = `${count.toLocaleString()} of ${ring.size.toLocaleString()} Lines${paused ? ' (Paused)' : ''}`;
 		empty.hidden = count > 0;
-		empty.textContent = ring.size ? 'No lines match the filters.' : 'Run or debug an app, or attach to a simulator log stream, to see its output here.';
+		empty.textContent = ring.size ? 'No lines match the filters.' : document.body.dataset.mac === 'true'
+			? 'Run or debug an app, or attach to a simulator log stream, to see its output here.'
+			: 'Debug an app with LLDB to see its output here.';
 	}
 
 	function visibleText() {

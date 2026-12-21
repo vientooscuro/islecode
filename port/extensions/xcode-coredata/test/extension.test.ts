@@ -60,12 +60,12 @@ mock.module('vscode', () => ({
 const { activate } = await import('../extension.js');
 activate({ subscriptions: [], extensionUri: { path: '/ext' }, extensionPath: '/ext' });
 
-test('registers the editor and every command of the manifest', () => {
+test('registers the editor and the commands available on this platform', () => {
 	const manifest = JSON.parse(readFileSync(join(import.meta.dir, '../package.json'), 'utf8'));
 	expect(manifest.contributes.customEditors.map((editor: any) => editor.viewType)).toEqual(Object.keys(registered));
 	expect(manifest.contributes.customEditors[0].priority).toBe('default');
 	expect(manifest.contributes.customEditors[0].selector[0].filenamePattern).toBe('**/*.xcdatamodel/contents');
-	expect(Object.keys(commands).sort()).toEqual(manifest.contributes.commands.map((command: any) => command.command).sort());
+	expect(Object.keys(commands).sort()).toEqual(manifest.contributes.commands.map((item: any) => item.command).filter((id: string) => process.platform === 'darwin' || id !== 'rscode.xcodeCoreData.validate').sort());
 	for (const event of manifest.activationEvents) expect(event).toMatch(/^onCustomEditor:|^onCommand:/);
 	expect(manifest.contributes.menus['explorer/context'][0].when).toContain('.xcdatamodeld');
 });

@@ -25,7 +25,7 @@ test('the manifest contributes the editor for all three forms, the view, the com
 	const commands = manifest.contributes.commands.map((command: any) => command.command);
 	const ctx = context(tmp);
 	extension.activate(ctx);
-	expect([...state.commands.keys()].sort()).toEqual([...commands].sort());
+	expect([...state.commands.keys()].sort()).toEqual(commands.filter((id: string) => process.platform === 'darwin' || id !== 'rscode.coremlInspector.clearCache').sort());
 	expect(state.editors.get(extension.VIEW_TYPE).options).toEqual({ supportsMultipleEditorsPerDocument: true });
 	expect(state.trees.has('rscode.coremlInspector.models')).toBe(true);
 	// Activation searches nothing.

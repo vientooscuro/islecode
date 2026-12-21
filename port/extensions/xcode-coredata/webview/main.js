@@ -45,7 +45,7 @@
 		const toolbar = h('div', { class: 'toolbar', role: 'toolbar', 'aria-label': 'Core Data Model' },
 			h('span', { class: 'group seg', role: 'group', 'aria-label': 'View' }, els.tableButton, els.graphButton),
 			els.version, els.current, els.versionButtons,
-			h('button', { class: 'secondary', text: 'Validate', title: 'Compile the model with momc and show its messages', onclick: () => command('validate') }),
+			document.body.dataset.mac === 'true' ? h('button', { class: 'secondary', text: 'Validate', title: 'Compile the model with momc and show its messages', onclick: () => command('validate') }) : undefined,
 			h('button', { class: 'secondary', text: 'Create Subclasses...', onclick: () => command('generateSubclasses') }),
 			h('button', { class: 'secondary', text: 'Open as Text', onclick: () => send({ type: 'openText' }) }),
 			els.count);
