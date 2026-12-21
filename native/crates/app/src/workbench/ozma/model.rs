@@ -99,6 +99,7 @@ pub struct Model {
     pub(super) username: Option<String>,
     pub(super) board_labels: BTreeMap<i64, String>,
     names: BTreeMap<(usize, usize), BTreeMap<i64, String>>,
+    directory: Option<Box<references::Directory>>,
     template: Option<Vec<Cell>>,
     pub(super) csv_columns: Vec<usize>,
     csv_writable: Vec<bool>,
@@ -358,6 +359,7 @@ impl Model {
             main: info["mainEntity"]["entity"].clone(),
             original_rows: rows.len(),
             names: BTreeMap::new(),
+            directory: None,
             username: None,
             board_labels: BTreeMap::new(),
             next_key: 0,
@@ -530,6 +532,7 @@ impl Model {
     // so an edit through either side of a join reaches every occurrence of the same record.
     pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_labels(&mut page, |row| row + start);
         self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
@@ -732,6 +735,7 @@ impl Model {
         self.board.take();
         for (row, col) in self.aliases[field].clone() {
             self.rows[row][col].dirty = self.changes.contains_key(field);
+            self.reindex_cell(row, col);
             self.format_cell(row, col);
         }
     }

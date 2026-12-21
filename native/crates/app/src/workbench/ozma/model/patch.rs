@@ -20,6 +20,9 @@ impl Model {
             return;
         }
         self.append(page);
+        if let Some(index) = &mut self.directory {
+            index.remap(|row| patch.reverse[row]);
+        }
         markup::release(self, patch.reverse.iter().enumerate().filter_map(|(r, to)| to.is_none().then_some(r)));
         self.original_rows = patch.order.len();
         reorder(&mut self.rows, &patch.order);
@@ -54,6 +57,12 @@ impl Model {
                         && board.same_card_layout(self, r, &page, i)
                 })
         });
+        if let Some(index) = &mut self.directory {
+            for &row in indices {
+                index.discard(row);
+            }
+        }
+        self.merge_labels(&mut page, |row| indices[row]);
         self.merge_metadata(&mut page);
         if let Some(board) = board {
             self.board = std::sync::OnceLock::from(board);
