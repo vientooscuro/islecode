@@ -34,9 +34,8 @@ fn label_width(text: &str) -> u16 {
     width + width.div_ceil(12)
 }
 
-fn restricted_width(pun: Option<&str>) -> u16 {
-    let caption = pun.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| crate::nls::localize_key(None, "Restricted Value"));
-    label_width(&caption) + 32
+fn restricted_width(caption: &str) -> u16 {
+    (label_width(caption) + 32).min(MAX_WIDTH)
 }
 
 fn single_line(text: &str) -> bool {
@@ -58,7 +57,7 @@ impl Model {
         }
         let cell = &self.rows[row][col];
         if !cell.select_allowed {
-            return restricted_width(cell.current_pun()).min(MAX_WIDTH);
+            return restricted_width(&cell.display);
         }
         if self.control(row, col) == "buttons" {
             return self.button_width(row, col);
@@ -88,7 +87,7 @@ impl Model {
     pub(super) fn cell_width(&self, row: usize, col: usize, design: Design) -> u16 {
         let cell = &self.rows[row][col];
         if !cell.select_allowed {
-            return restricted_width(cell.current_pun());
+            return restricted_width(&cell.display);
         }
         let control = self.control(row, col);
         if control == "buttons" {
@@ -211,6 +210,7 @@ impl View {
             && scope == model.scope
             && col == editing
             && self.editing(scope, row, col)
+            && model.rows.get(row).is_some_and(|cells| cells[col].select_allowed)
             && model.fits_content(col)
         {
             // Include the inline input's own padding while typing, even before validation.

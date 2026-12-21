@@ -222,9 +222,12 @@ impl Model {
 
     pub(in crate::workbench::ozma) fn inspectable(&self, row: usize, col: usize) -> bool {
         let cell = &self.rows[row][col];
+        if cell.display.is_empty() || !self.public_field(row, col) {
+            return false;
+        }
         let info = &self.column_info[col];
         let value = self.value(row, col);
-        if value.is_null() || value.as_str() == Some("") || cell.display.is_empty() || !self.public_field(row, col) {
+        if value.is_null() || value.as_str() == Some("") {
             return false;
         }
         match cell.kind["type"].as_str() {
@@ -360,6 +363,18 @@ impl Model {
     }
 
     pub(super) fn format_cell(&mut self, row: usize, col: usize) {
+        if !self.rows[row][col].select_allowed {
+            // A public caption can survive a denied reference. Keep the original value
+            // for writes but never feed it to mappings, previews or card formatting.
+            let cell = &mut self.rows[row][col];
+            cell.display = cell.current_pun().map(str::to_owned).unwrap_or_else(|| crate::nls::localize_key(None, "Restricted Value").into_owned());
+            cell.card_text = None;
+            cell.amount = None;
+            cell.rich = None;
+            cell.media = None;
+            self.rows[row][col].fitted_width = self.fitted_width(row, col, &self.rows[row][col].display);
+            return;
+        }
         let mut display = self.formatted(row, col, None);
         // Switching to a table or opening a card as a form always uses the normal display text.
         let layout = self.attrs["type"].as_str();
