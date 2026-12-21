@@ -83,7 +83,7 @@ impl View {
                     markup.apply(&mut page.model, &data);
                 } else if let Some(batch) = page.pending.take() {
                     batch.apply(&mut page.model, &data);
-                    if page.remaining > 0 {
+                    if page.remaining > 0 && data["options"].is_array() {
                         page.remaining -= 1;
                         page.pending = page.model.next_labels(&[]);
                     }

@@ -950,3 +950,135 @@ fn deferred_labels_prefer_the_front_card_and_the_latest_event_over_wire_order(cx
         assert!(pending.try_recv().unwrap().is_none());
     }
 }
+
+#[gpui::test]
+fn label_fix_transient_failure_delays_once_and_a_successful_miss_stays_final(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let (mut pending, messages) = pending_labels(&wb, cx);
+    label_read(&messages, 3).send(Ok(json!({"generation":0}))).unwrap();
+    advance(cx, 20);
+    assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
+    advance(cx, 1200);
+    label_read(&messages, 3).send(Ok(json!({"generation":0,"options":[{"id":3,"label":"Restored"}]}))).unwrap();
+    cx.run_until_parked();
+    label_read(&messages, 4).send(Ok(json!({"generation":0,"options":[]}))).unwrap();
+    advance(cx, 2000);
+    wb.read_with(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+        assert_eq!(model.rows[2][2].display, "Restored");
+        assert!(!model.labels_pending());
+    });
+    assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
+    assert!(pending.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn label_fix_repeated_failure_stops_until_manual_reload(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let (mut pending, messages) = pending_labels(&wb, cx);
+    for _ in 0..2 {
+        label_read(&messages, 3).send(Ok(json!({"generation":0}))).unwrap();
+        cx.run_until_parked();
+        advance(cx, 1200);
+    }
+    label_read(&messages, 4).send(Ok(json!({"generation":0,"options":[]}))).unwrap();
+    cx.run_until_parked();
+    advance(cx, 10_000);
+    assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut pending)["type"], "load");
+    let mut fresh = reply(&wb, cx, json!({"session":"one","view":label_page(&[1,2,3,4]),"pageToken":THIRD}));
+    for id in [1, 2] {
+        assert_eq!(sent(&mut fresh)["ids"], json!([id]));
+        fresh = reply(&wb, cx, json!({"session":"one","options":[]}));
+    }
+    let _new = label_read(&messages, 3);
+    assert!(fresh.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn label_fix_unresolved_picker_ids_survive_apply_and_numeric_names_are_real(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    wb.update(cx, |wb, _| wb.host = crate::host_sync::HostSync::new(sender));
+    open(&wb, cx, "one");
+    let mut page = label_page(&[1,2,777]);
+    let kind = page["info"]["columns"][2]["valueType"].clone();
+    page["info"]["domains"]["1"]["caption"]["field"]["fieldType"] = kind.clone();
+    page["permissions"]["crm.deals"]["columnFields"]["title"]["fieldType"] = kind;
+    for row in page["result"]["rows"].as_array_mut().unwrap() {
+        row["values"][0] = row["values"][2].take();
+        row["values"][2] = json!({});
+    }
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":FIRST}));
+    for id in [1,2] {
+        assert_eq!(sent(&mut pending)["ids"], json!([id]));
+        pending = reply(&wb, cx, json!({"session":"one","options":[]}));
+    }
+    let stale = label_read(&messages, 777);
+    click(cx, "ozma-value-2-0");
+    assert_eq!(sent(&mut pending)["type"], "options");
+    let mut idle = reply(&wb, cx, json!({"session":"one","options":[{"id":8,"label":"8"}]}));
+    click(cx, "ozma-option-1");
+    click(cx, "ozma-option-apply");
+    stale.send(Ok(json!({"generation":0,"options":[{"id":777,"label":"Stale"}]}))).unwrap();
+    cx.run_until_parked();
+    label_read(&messages, 777).send(Ok(json!({"generation":0,"options":[{"id":777,"label":"Team"}]}))).unwrap();
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| {
+        let model = wb.ozma.as_ref().unwrap().model_at(0).unwrap();
+        assert_eq!(model.value(2, 0), &json!([777,8]));
+        assert_eq!(model.rows[2][0].display, "Team, 8");
+        assert!(!model.labels_pending());
+    });
+    assert!(idle.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn label_fix_realtime_refresh_of_one_embedded_form_reads_the_new_label(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    wb.update(cx, |wb, _| wb.host = crate::host_sync::HostSync::new(sender));
+    open(&wb, cx, "one");
+    let parent = json!({
+        "info":{"columns":[{"name":"child","valueType":{"type":"json"}}]},
+        "result":{"attributes":{"type":"form"},"columnAttributes":[{"control":"user_view"}],
+            "rows":[{"values":[{"value":{"ref":{"name":"child"},"args":{}}}]}]}
+    });
+    let child = |id| {
+        let mut page = label_page(&[id]);
+        page["result"]["attributes"] = json!({"type":"form"});
+        page
+    };
+    let mut root = reply(&wb, cx, json!({"session":"one","view":parent,"pageToken":FIRST}));
+    assert_eq!(sent(&mut root)["target"]["name"], "child");
+    let mut first = reply(&wb, cx, json!({"session":"one","view":child(3),"pageToken":SECOND}));
+    assert_eq!(sent(&mut first)["ids"], json!([3]));
+    let mut pending = reply(&wb, cx, json!({"session":"one","options":[]}));
+    event(&wb, cx, SECOND, "reload");
+    advance(cx, 400);
+    assert_eq!(sent(&mut pending)["realtime"], SECOND);
+    let mut idle = reply(&wb, cx, json!({"session":"one","view":child(4),"pageToken":THIRD}));
+    assert!(idle.try_recv().unwrap().is_none());
+    label_read(&messages, 4).send(Ok(json!({"generation":0,"options":[{"id":4,"label":"Updated"}]}))).unwrap();
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(1).unwrap().rows[0][2].display, "Updated"));
+}
+
+#[gpui::test]
+fn failed_startup_label_request_releases_the_transaction_before_retry(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let (sender, messages) = std::sync::mpsc::channel();
+    wb.update(cx, |wb, _| wb.host = crate::host_sync::HostSync::new(sender));
+    open(&wb, cx, "one");
+    let mut first = reply(&wb, cx, json!({"session":"one","view":label_page(&[9]),"pageToken":FIRST}));
+    assert_eq!(sent(&mut first)["ids"], json!([9]));
+    let mut idle = reply(&wb, cx, json!({"session":"one","error":"Temporary failure"}));
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().idle()));
+    assert!(idle.try_recv().unwrap().is_none());
+    assert!(!messages.try_iter().any(|m| m.args.first() == Some(&json!("_isle.ozma.labels"))));
+    advance(cx, 1000);
+    label_read(&messages, 9).send(Ok(json!({"generation":0,"options":[{"id":9,"label":"Owner"}]}))).unwrap();
+    cx.run_until_parked();
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().rows[0][2].display, "Owner"));
+}

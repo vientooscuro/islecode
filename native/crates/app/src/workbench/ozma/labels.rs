@@ -105,12 +105,32 @@ impl Workbench {
         else {
             return;
         };
-        let Some(model) = view.model_at(scope) else { return };
+        let Some(model) = view.model_at_mut(scope) else { return };
+        if model.delay_label_retry() {
+            // Keep the transaction reply and live feed free during backoff. On
+            // wake the normal rendering path rechecks the active view and scope.
+            view.live.labels = Read::Active;
+            let wait = cx.background_executor().timer(std::time::Duration::from_millis(350));
+            cx.spawn(async move |wb, cx| {
+                wait.await;
+                let _ = wb.update(cx, |wb, cx| {
+                    if let Some(view) = wb.ozma.get_mut(tab) {
+                        view.live.labels = Read::Idle;
+                        if wb.ozma.selected(tab) {
+                            wb.notify_editor_view(cx);
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         let Some(batch) = model.next_labels(rows) else { return };
+        let token = model.page_token.clone();
         let request = Request {
             ticket,
             scope,
-            token: model.page_token.clone(),
+            token,
             generation: view.cache.generation,
             batch,
         };

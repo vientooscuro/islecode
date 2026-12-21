@@ -23,6 +23,7 @@ struct Source {
     known: HashMap<i64, Option<Box<str>>>,
 }
 
+#[derive(Clone)]
 pub(in crate::workbench::ozma) struct Batch {
     revision: Arc<()>,
     source: Arc<Value>,
@@ -40,6 +41,14 @@ impl Batch {
 
     pub fn apply(self, model: &mut Model, reply: &Value) -> Updates {
         let options = reply["options"].as_array();
+        if let Some(index) = model.directory.as_mut().filter(|d| Arc::ptr_eq(&d.revision, &self.revision)) {
+            // Retry the exact failed IDs once. An empty options array is a real
+            // negative answer. A second error is never cached as one.
+            if index.retry.take().is_none() && options.is_none() {
+                index.retry = Some(Retry { batch: self, delayed: false });
+                return Updates::default();
+            }
+        }
         let names = options
             .into_iter()
             .flatten()
@@ -163,6 +172,11 @@ impl Position {
     }
 }
 
+struct Retry {
+    batch: Batch,
+    delayed: bool,
+}
+
 struct Slot {
     source: Arc<Value>,
     ids: BTreeSet<i64>,
@@ -175,6 +189,7 @@ struct Slot {
 pub(super) struct Directory {
     home: String,
     revision: Arc<()>,
+    retry: Option<Retry>,
     sources: HashMap<Arc<Value>, Source>,
     pending: BTreeMap<Position, Slot>,
     cached: usize,
@@ -182,8 +197,13 @@ pub(super) struct Directory {
 }
 
 impl Directory {
-    pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+    fn invalidate(&mut self) {
+        self.retry = None;
         Arc::make_mut(&mut self.revision);
+    }
+
+    pub(super) fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        self.invalidate();
         self.pending = std::mem::take(&mut self.pending).into_iter().filter_map(|(p, slot)| Some((p.moved(&map)?, slot))).collect();
         self.sources.retain(|_, group| {
             group.targets.retain(|_, targets| {
@@ -214,7 +234,7 @@ impl Directory {
     }
 
     fn add(&mut self, position: Position, source: Arc<Value>, ids: impl Iterator<Item = i64>) {
-        Arc::make_mut(&mut self.revision);
+        self.invalidate();
         let group = self.sources.entry(source.clone()).or_default();
         let slot = self.pending.entry(position).or_insert_with(|| Slot {
             source,
@@ -230,7 +250,7 @@ impl Directory {
 
     fn remove(&mut self, position: Position) {
         let Some(slot) = self.pending.remove(&position) else { return };
-        Arc::make_mut(&mut self.revision);
+        self.invalidate();
         let Some(group) = self.sources.get_mut(&slot.source) else { return };
         for id in slot.ids {
             if let Some(targets) = group.targets.get_mut(&id) {
@@ -250,6 +270,9 @@ impl Directory {
     }
 
     fn next(&self, visible: &[usize]) -> Option<Batch> {
+        if let Some(retry) = &self.retry {
+            return Some(retry.batch.clone());
+        }
         let (position, first) = self.pending.first_key_value()?;
         let mut visible = visible.iter().flat_map(|&row| self.row(row)).peekable();
         let source = if matches!(position, Position::Cell(..)) {
@@ -319,8 +342,7 @@ impl Directory {
             && let main = &model.column_info[col]["mainField"]
             && main["field"]["fieldType"]["type"] == "reference"
             && main["name"].is_string()
-            && main["field"]["access"]["select"] != false
-            && model.column_info[col]["access"]["select"] != false
+            && !model.denied_references.contains(&col)
             && model.rows.iter().all(|row| row[col].select_allowed)
             && let Some(lanes) = model.attrs["board_columns"].as_array()
         {
@@ -373,6 +395,9 @@ impl Directory {
 impl Model {
     pub fn picker_source(&self, row: Option<usize>, col: usize, home: &str) -> Result<Value, &'static str> {
         let cell = self.field_cell(row, col).ok_or("Missing reference field.")?;
+        if !cell.select_allowed || self.denied_references.contains(&col) {
+            return Err("This reference cannot be read.");
+        }
         let mut source = if cell.kind["type"] == "array" {
             json!({"entity":cell.kind["subtype"]["entity"]})
         } else {
@@ -437,6 +462,13 @@ impl Model {
             .is_some_and(|index| index.pending.first_key_value().is_some_and(|(p, _)| !matches!(p, Position::Cell(..))) || rows.iter().any(|&row| index.row(row).next().is_some()))
     }
 
+    pub(in crate::workbench::ozma) fn delay_label_retry(&mut self) -> bool {
+        self.directory
+            .as_mut()
+            .and_then(|d| d.retry.as_mut())
+            .is_some_and(|retry| !std::mem::replace(&mut retry.delayed, true))
+    }
+
     pub(in crate::workbench::ozma) fn next_labels(&self, visible: &[usize]) -> Option<Batch> {
         self.directory.as_ref()?.next(visible)
     }
@@ -445,7 +477,7 @@ impl Model {
     // Apply cached hits and misses before comparing replacement cells or measuring widths.
     pub(in crate::workbench::ozma) fn reuse_labels(&mut self, current: &Model) {
         let (Some(old), Some(index)) = (&current.directory, &self.directory) else { return };
-        if old.cached == 0 {
+        if old.cached == 0 || self.denied_references != current.denied_references {
             return;
         }
         let mut hits = Vec::new();
@@ -714,4 +746,24 @@ mod tests {
         assert_eq!(model.rows[2][2].display, "3");
         assert!(!model.dirty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn label_fix_empty_board_denied_domain_cannot_request_or_inherit_cached_titles() {
+    let mut page = records::tests::writable();
+    page["info"]["mainEntity"]["forInsert"] = false.into();
+    page["result"]["attributes"] = json!({"type":"board","board_columns":[7]});
+    page["result"]["columnAttributes"][1]["board_group"] = true.into();
+    page["info"]["columns"][1]["mainField"]["field"]["fieldType"] = json!({"type":"reference","entity":{"schema":"crm","name":"lanes"}});
+    let mut old = Model::parse(&page).unwrap();
+    old.first_labels("crm").unwrap().apply(&mut old, &json!({"options":[{"id":7,"label":"Private"}]}));
+    assert_eq!(old.board_labels[&7], "Private");
+    page["permissions"]["crm.deals"]["columnFields"]["stage"]["access"]["select"] = false.into();
+    let mut denied = Model::parse(&page).unwrap();
+    denied.index_labels("crm", true);
+    denied.reuse_labels(&old);
+    assert!(denied.board_labels.is_empty());
+    assert!(!old.accepts_more(&denied));
+    assert!(denied.first_labels("crm").is_none());
 }

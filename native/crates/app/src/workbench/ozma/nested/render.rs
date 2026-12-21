@@ -301,6 +301,7 @@ impl Workbench {
             && let Some(r) = record.filter(|&r| r < m.rows.len())
             && height.is_none()
         {
+            self.resume_labels(view, m, layout, window, cx);
             // An anonymous row cannot restore its children. Keep the measured
             // parent panel open until their reads finish, without moving the scroll.
             let mut form = self.ozma_entry(view, m, r, px(560.), window, cx);
