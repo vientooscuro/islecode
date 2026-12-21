@@ -808,6 +808,29 @@ fn input_chips_can_remove_visible_filters_without_enabling_a_hidden_editor(cx: &
 }
 
 #[gpui::test]
+fn input_chips_failed_id_removal_keeps_card_filters_hidden(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = page(
+        json!({"type":"table","show_argument_editor":true}),
+        json!([{"name":"id","argType":{"type":"int"},"optional":true}]),
+    );
+    let mut request = open(&wb, cx, json!({"id":8}), &view);
+    assert!(cx.debug_bounds("ozma-filters").is_none());
+    click(cx, "ozma-argument-chip-id");
+    assert_eq!(sent(&mut request)["args"], json!({}));
+    let mut retry = reply(&wb, cx, json!({"error":"Unavailable"}));
+    assert!(cx.debug_bounds("ozma-argument-id").is_none());
+    wb.read_with(cx, |wb, _| {
+        let v = wb.ozma.as_ref().unwrap();
+        assert!(v.idle());
+        assert!(v.status.contains("Unavailable"));
+        assert_eq!(v.route.args, json!({"id":8}));
+    });
+    click(cx, "ozma-argument-chip-id");
+    assert_eq!(sent(&mut retry)["args"], json!({}));
+}
+
+#[gpui::test]
 fn input_chips_validation_errors_do_not_open_a_hidden_editor(cx: &mut gpui::TestAppContext) {
     let (wb, cx) = fixture(cx);
     let view = page(

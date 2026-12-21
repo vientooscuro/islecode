@@ -23,7 +23,7 @@ impl Workbench {
                 );
             }
         }
-        if args.show_button && args.visible.iter().any(|&i| !view.design.cards() || args.fields[i].name != "id") {
+        if args.has_editor(view.design) {
             let p = self.ozma_palette();
             header = header.child(
                 self.ozma_button_control(model.ui_id("ozma-filters"), "Filters", false, cx, move |wb, window, cx| {
