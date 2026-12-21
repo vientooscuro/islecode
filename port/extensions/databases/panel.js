@@ -4,7 +4,7 @@ const api = acquireVsCodeApi();
 const $ = id => document.getElementById(id);
 const labels = { postgres: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mongodb: 'MongoDB', sqlite: 'SQLite', ozma: 'OzmaCRM / DB' };
 const ports = { postgres: 5432, mysql: 3306, mariadb: 3306, mongodb: 27017 };
-const loaded = new Set();
+const revisions = new Map();
 const replaced = new Map();
 const narrow = matchMedia('(max-width:540px)');
 let crm, draftKey, lastPreview, engine, items, index, busy, selectedMode, drafts = new Map();
@@ -105,7 +105,7 @@ function showHome(data) {
 	}
 	lastPreview = undefined;
 	drafts.clear();
-	loaded.clear();
+	revisions.clear();
 	replaced.clear();
 	items = [];
 	$('objects').replaceChildren();
@@ -142,7 +142,7 @@ function renderTree() {
 				const code = ['Action', 'Trigger', 'Module'].includes(item.kind);
 				if (engine === 'ozma') changeMode(code ? 'javascript' : item.kind === 'View' ? 'view' : 'funql');
 				else changeMode(selectedMode);
-				if (code && loaded.has(draftKey)) return;
+				if (code && revisions.has(draftKey)) return;
 				request(code ? 'source' : 'preview', { index });
 			});
 			el.title = item.name;
@@ -173,8 +173,8 @@ function changeMode(mode, text) {
 	const script = engine === 'ozma' && ['Action','Trigger','Module'].includes(items[index]?.kind);
 	const editing = view && mode === 'funql' || script && mode === 'javascript';
 	$('source').hidden = !view && !editing;
-	$('source').textContent = editing && loaded.has(draftKey) ? 'Reload Source' : 'Edit Source';
-	$('publish').hidden = !loaded.has(draftKey) || !editing;
+	$('source').textContent = editing && revisions.has(draftKey) ? 'Reload Source' : 'Edit Source';
+	$('publish').hidden = !revisions.has(draftKey) || !editing;
 	paint();
 	$('context').textContent = items[index] ? [items[index].schema, items[index].name].filter(Boolean).join('.') :
 		mode === 'filter' ? 'Choose a collection' : 'Up to 250 rows';
@@ -251,18 +251,29 @@ function results({ result, elapsed, preview, text }) {
 	$('copy').onclick = () => api.postMessage({ type: 'copy', text: JSON.stringify({ columns, rows }) });
 }
 
+function replaceSource(text, revision) {
+	if ($('query').value && $('query').value !== text) {
+		replaced.set(draftKey, { text: $('query').value, revision: revisions.get(draftKey) });
+	}
+	if (typeof revision === 'string') revisions.set(draftKey, revision);
+	else revisions.delete(draftKey);
+	changeMode(selectedMode, text);
+}
+
 function applyDraft(draft) {
 	if (!draft) return;
 	$('layout').classList.toggle('fold', narrow.matches);
 	index = draft.index >= 0 ? draft.index : undefined;
 	renderTree();
 	changeMode(draft.mode);
-	if ($('query').value && $('query').value !== draft.text) {
-		replaced.set(draftKey, $('query').value);
-		$('restore').hidden = false;
+	if (draft.mode === 'funql' && items[index]?.kind === 'View' && typeof draft.argumentsText === 'string') {
+		const key = objectKey('view');
+		if (drafts.has(key) && drafts.get(key) !== draft.argumentsText) {
+			replaced.set(key, { text: drafts.get(key) });
+		}
+		drafts.set(key, draft.argumentsText);
 	}
-	$('query').value = draft.text;
-	paint();
+	replaceSource(draft.text, draft.revision);
 	clearGrid('Review the editor selection before running it.');
 	$('query').focus();
 }
@@ -298,13 +309,14 @@ window.addEventListener('message', ({ data }) => {
 		applyDraft(data.draft);
 	}
 	if (data.type === 'published') {
+		revisions.set(draftKey, data.revision);
 		if (items[index].kind === 'View') changeMode('view');
 		clearGrid('Published ' + items[index].name + '.');
 	}
 	if (data.type === 'source') {
-		if (loaded.has(draftKey) && $('query').value !== data.text) replaced.set(draftKey, $('query').value);
-		loaded.add(objectKey(items[data.index].kind === 'View' ? 'funql' : 'javascript'));
-		changeMode(items[data.index].kind === 'View' ? 'funql' : 'javascript', data.text);
+		index = data.index;
+		changeMode(items[index].kind === 'View' ? 'funql' : 'javascript');
+		replaceSource(data.text, data.revision);
 		clearGrid('Source loaded. Changes stay local.');
 	}
 	if (data.type === 'draft') applyDraft(data.draft);
@@ -325,25 +337,29 @@ $('search').oninput = renderTree;
 $('toggle').onclick = () => $('layout').classList.toggle('fold');
 $('disconnect').onclick = () => api.postMessage({ type: 'disconnect' });
 $('refresh').onclick = () => request('catalog');
-$('editor').onclick = () => api.postMessage({ type: 'editor', index, mode: selectedMode, text: $('query').value });
-$('crm').onclick = () => api.postMessage({
-	type: 'crm', index, mode: selectedMode, text: $('query').value,
-	argumentsText: selectedMode === 'view' ? $('query').value : drafts.get(objectKey('view'))
-});
+function sendDraft(type) {
+	const argumentsText = items[index]?.kind === 'View'
+		? selectedMode === 'view' ? $('query').value : drafts.get(objectKey('view'))
+		: undefined;
+	api.postMessage({ type, index, mode: selectedMode, text: $('query').value, revision: revisions.get(draftKey), argumentsText });
+}
+$('editor').onclick = () => sendDraft('editor');
+$('crm').onclick = () => sendDraft('crm');
 $('source').onclick = () => {
 	if (items[index].kind === 'View' && selectedMode !== 'funql') {
 		changeMode('funql');
-		if (loaded.has(draftKey)) return;
+		if (revisions.has(draftKey)) return;
 	}
 	request('source', { index });
 };
 $('restore').onclick = () => {
-	$('query').value = replaced.get(draftKey);
+	const previous = replaced.get(draftKey);
+	if (!previous) return;
+	replaceSource(previous.text, previous.revision);
 	replaced.delete(draftKey);
 	$('restore').hidden = true;
-	paint();
 };
-$('publish').onclick = () => request('publish', { index, text: $('query').value });
+$('publish').onclick = () => request('publish', { index, text: $('query').value, revision: revisions.get(draftKey) });
 $('run').onclick = () => run(selectedMode);
 $('validate').onclick = () => run('validate');
 $('close').onclick = () => $('detail').close();

@@ -13,12 +13,14 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 async function catalog(t, options = {}) {
 	const registrations = new Map(), replies = new Map(), calls = [], sent = [], messages = [];
 	let worker, receive, close;
+	const documents = [], shown = [];
 	class Worker extends EventEmitter {
 		constructor() { super(); worker = this; }
 		postMessage(message) { sent.push(message); }
 		terminate() { this.stopped = true; }
 	}
 	const panel = {
+		reveal() {},
 		webview: {
 			postMessage(message) { messages.push(message); },
 			onDidReceiveMessage(callback) { receive = callback; },
@@ -29,14 +31,28 @@ async function catalog(t, options = {}) {
 	const vscode = {
 		env: { language: 'en' },
 		ViewColumn: { Active: 1 },
-		workspace: { isTrusted: true, getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
-		window: { createWebviewPanel: () => panel, showInputBox: () => '', showErrorMessage() {} },
+		workspace: {
+			textDocuments: documents,
+			async openTextDocument({ language, content }) {
+				const doc = { languageId: language, text: content, getText() { return this.text; } };
+				documents.push(doc);
+				options.onCreate?.();
+				return doc;
+			},
+			isTrusted: true, getConfiguration: () => ({ get() {} }), onDidChangeConfiguration() {} },
+		window: {
+			async showTextDocument(document) {
+				shown.push(document);
+				this.activeTextEditor = { document, selection: { isEmpty: true } };
+			},
+			createWebviewPanel: () => panel, showInputBox: () => '', showWarningMessage: () => 'Publish', showErrorMessage() {} },
 		commands: {
 			registerCommand(name, fn) { registrations.set(name, fn); },
 			async executeCommand(name, data) {
 				if (name === '_isle.databases.workspaceTrusted') return options.trusted !== false;
 				assert.equal(name, '_isle.ozma.userView');
 				calls.push(data);
+				if (data.checkSource) return !options.retired;
 				if (data.open && options.failOpen) throw Error('Opening failed');
 				if (data.open) return { type: 'load' };
 				if (data.disconnect) return options.disconnect ?? false;
@@ -46,7 +62,7 @@ async function catalog(t, options = {}) {
 		}
 	};
 	const dir = path.resolve(__dirname, '..');
-	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState: { get: () => [] } };
+	const context = { extensionPath: path.join(dir, '../ozma'), subscriptions: [], workspaceState: { get: () => options.profile ? [options.profile] : [] } };
 	const extension = { exports: {} };
 	runInNewContext(readFileSync(path.join(dir, 'extension.js'), 'utf8'), {
 		module: extension, __dirname: dir, setTimeout, clearTimeout, process: { env: {} },
@@ -61,7 +77,7 @@ async function catalog(t, options = {}) {
 	t.after(() => context.subscriptions.forEach(item => item?.dispose?.()));
 	registrations.get('rscode.ozma.open')();
 	await receive({ type: 'connect', profile: { engine: 'ozma', host: 'test' } });
-	worker.emit('message', { items: [{ kind: 'View', schema: 'crm', name: 'projects' }] });
+	worker.emit('message', { items: options.items ?? [{ kind: 'View', schema: 'crm', name: 'projects' }] });
 	const open = async id => {
 		await receive({ type: 'crm', index: 0, argumentsText: JSON.stringify({ id }) });
 		const request = sent.at(-1);
@@ -70,7 +86,7 @@ async function catalog(t, options = {}) {
 		await settle();
 		return request.session;
 	};
-	return { open, close, receive, worker, calls, replies, sent, messages, registrations, currentWorker: () => worker, deliver: message => receive(message) };
+	return { open, close: () => close(), receive, documents, shown, worker, calls, replies, sent, messages, registrations, currentWorker: () => worker, deliver: message => receive(message) };
 }
 
 test('two UserViews keep independent replies after the catalog panel closes until the last tab closes', async t => {
@@ -265,4 +281,254 @@ test('worker invalidation reaches unmonitored tabs after an uncertain write and 
 	assert.ok(revoked > write && revoked === generation(second, 'access'));
 	assert.equal(replies.get(second), pending);
 	assert.equal(sent.length, before);
+});
+
+test('UserView source opens in the FunQL editor and reuses an unsaved document with the current arguments', async t => {
+	const items = [
+		{ kind: 'View', schema: 'crm', name: 'projects', id: 1 },
+		{ kind: 'Action', schema: 'other', name: 'projects', id: 1 },
+		{ kind: 'View', schema: 'other', name: 'projects', id: 3 },
+	];
+	const { open, worker, calls, replies, sent, documents, shown, registrations, messages } = await catalog(t, { items });
+	const session = await open(1);
+	const edit = async id => {
+		replies.get(session)({ type: 'editSource', target: { schema: 'other', name: 'projects' }, args: { id } });
+		await settle();
+		const request = sent.at(-1);
+		assert.equal(request.type, 'viewSource');
+		assert.equal(request.session, session);
+		assert.deepEqual(request.target, { schema: 'other', name: 'projects' });
+		worker.emit('message', { session, sourceId: request.sourceId, item: items[2], source: 'select ' + id, revision: 'r' + id });
+		await settle();
+		assert.equal(calls.at(-1).resume, true);
+	};
+	await edit(2);
+	assert.equal(documents[0].languageId, 'funql');
+	assert.equal(documents[0].getText(), 'select 2');
+	documents[0].text = 'select 22';
+	await edit(3);
+	assert.equal(documents.length, 1);
+	assert.deepEqual(shown, [documents[0], documents[0]]);
+	assert.equal(documents[0].getText(), 'select 22');
+	assert.equal(calls.some(data => JSON.stringify(data).includes('select ')), false);
+	assert.equal(messages.some(data => JSON.stringify(data).includes('select ')), false);
+	registrations.get('rscode.ozma.fromEditor')();
+	const { draft } = messages.at(-1);
+	assert.equal(draft.index, 2);
+	assert.equal(draft.revision, 'r2');
+	assert.equal(draft.text, 'select 22');
+	assert.deepEqual(JSON.parse(draft.argumentsText), { id: 3 });
+});
+
+test('UserView source requests keep origin-only drafts out of the worker and reject a retired tab or target', async t => {
+	const opts = { items: [{ kind: 'View', schema: 'crm', name: 'projects', id: 7 }, { id: 8, schema: 'crm', name: 'tasks', kind: 'View' }] };
+	const { deliver, worker, calls, replies, sent, documents } = await catalog(t, opts);
+	await deliver({ type: 'crm', index: 0, mode: 'funql', text: 'select 17', revision: 'v1', argumentsText: '{}' });
+	const { session } = sent.at(-1);
+	worker.emit('message', { session, view: {} });
+	await settle();
+	const start = sent.length;
+	replies.get(session)({ type: 'editSource', args: {} });
+	await settle();
+	assert.equal(sent.length, start);
+	assert.equal(documents[0].getText(), 'select 17');
+	const operation = { type: 'editSource', target: { schema: 'crm', name: 'tasks' }, args: {} };
+	for (const invalid of ['target', 'check', 'access']) {
+		replies.get(session)(operation);
+		await settle();
+		const request = sent.at(-1);
+		assert.equal(request.type, 'viewSource');
+		assert.equal(request.text, undefined);
+		opts.retired = invalid === 'check';
+		if (invalid === 'access') worker.emit('message', { invalidate: { reason: 'access', generation: 9 } });
+		const item = invalid === 'target' ? opts.items[0] : { id: 8, schema: 'crm', name: 'tasks', kind: 'View' };
+		worker.emit('message', { session, sourceId: request.sourceId, item, source: 'select 18', revision: 'v2' });
+		await settle();
+		assert.equal(documents.length, 1);
+		assert.equal(calls.at(-1).resume, true);
+		assert.ok(calls.at(-1).error);
+		opts.retired = false;
+	}
+	assert.equal(calls.some(args => JSON.stringify(args).includes('select ')), false);
+});
+
+test('UserView source keeps separate editors for the server and each preview of the same FunQL', async t => {
+	const items = [{ kind: 'View', schema: 'crm', name: 'projects', id: 1 }];
+	const { open, deliver, worker, shown, sent, replies } = await catalog(t, { items });
+	const edit = async (session, server) => {
+		replies.get(session)({ type: 'editSource', args: {} });
+		await settle();
+		if (server) {
+			worker.emit('message', { session, sourceId: sent.at(-1).sourceId, item: items[0], source: 'select 1', revision: 'r1' });
+			await settle();
+		}
+		return shown.at(-1);
+	};
+	const server = await open(3);
+	const published = await edit(server, true);
+	const preview = async () => {
+		await deliver({ type: 'crm', index: 0, mode: 'funql', text: 'select 2', revision: 'r1', argumentsText: '{}' });
+		const { session } = sent.at(-1);
+		worker.emit('message', { session, view: {} });
+		await settle();
+		return session;
+	};
+	const one = await preview(), two = await preview();
+	const first = await edit(one);
+	assert.equal(first.getText(), 'select 2');
+	const second = await edit(two);
+	first.text = 'select 22';
+	assert.equal(second.getText(), 'select 2');
+	assert.equal(await edit(one), first);
+	assert.equal(await edit(server, true), published);
+	assert.equal(published.getText(), 'select 1');
+});
+
+test('an old catalog reply cannot replace the source or revision in a reopened panel', async t => {
+	const items = [{ kind: 'View', schema: 'crm', name: 'reports', id: 4 }];
+	const { open, close, deliver, worker, registrations, messages, sent } = await catalog(t, { items });
+	await open(1);
+	await deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1' });
+	for (const type of ['publish', 'source']) {
+		await deliver({ type, index: 0, text: 'select 2', revision: 'v1' });
+		assert.equal(sent.at(-1).type, type);
+		close();
+		messages.length = 0;
+		registrations.get('rscode.ozma.fromEditor')();
+		await deliver({ type: 'ready' });
+		worker.emit('message', type === 'publish' ? { published: true, revision: 'v2' } : { source: 'select 3', revision: 'v3' });
+		await settle();
+		assert.deepEqual(messages.map(m => m.type), ['catalog']);
+		assert.equal(messages[0].draft.revision, 'v1');
+		assert.equal(messages[0].draft.text, 'select 1');
+	}
+});
+
+test('reconnecting after a failed pending request does not forward the previous editor draft', async t => {
+	const items = [{ kind: 'View', schema: 'crm', name: 'reports', id: 4 }];
+	const { open, close, deliver, worker, registrations, messages, currentWorker } = await catalog(t, { items });
+	await open(1);
+	await deliver({ type: 'editor', index: 0, text: 'select 1', mode: 'funql', revision: 'v1', argumentsText: '{"id":1}' });
+	await deliver({ type: 'source', index: 0 });
+	close();
+	registrations.get('rscode.ozma.fromEditor')();
+	await deliver({ type: 'ready' });
+	worker.emit('exit', 1);
+	await deliver({ type: 'connect', profile: { name: 'new', engine: 'ozma', host: 'test' } });
+	currentWorker().emit('message', { items });
+	await settle();
+	assert.equal(messages.at(-1).type, 'catalog');
+	assert.equal(messages.at(-1).draft, undefined);
+});
+
+test('an editor model abandoned before showing is not reused on retry', async t => {
+	const items = [{ kind: 'View', schema: 'crm', name: 'projects', id: 1 }];
+	const opts = { items, onCreate: () => { opts.retired = true; } };
+	const { open, replies, sent, worker, shown } = await catalog(t, opts);
+	const session = await open(1);
+	const edit = async n => {
+		replies.get(session)({ type: 'editSource', args: {} });
+		await settle();
+		worker.emit('message', { session, sourceId: sent.at(-1).sourceId, item: items[0], source: 'select ' + n, revision: 'v' + n });
+		await settle();
+	};
+	await edit(1);
+	assert.equal(shown.length, 0);
+	opts.retired = false;
+	opts.onCreate = undefined;
+	await edit(2);
+	assert.equal(shown.length, 1);
+	assert.equal(shown[0].getText(), 'select 2');
+});
+
+test('UserView source documents belong to one login even with a reused saved profile', async t => {
+	const profile = { id: 'primary', name: 'Ozma', engine: 'ozma', host: 'test' };
+	const items = [{ kind: 'View', schema: 'crm', name: 'orders', id: 12 }];
+	const { deliver, currentWorker, sent, documents, messages, replies, registrations } = await catalog(t, { items, profile, disconnect: true });
+	const connect = async () => {
+		await deliver({ type: 'disconnect' });
+		await deliver({ type: 'connect', id: profile.id });
+		currentWorker().emit('message', { items });
+	};
+	const edit = async n => {
+		await deliver({ type: 'crm', index: 0, argumentsText: '{}' });
+		const { session } = sent.at(-1);
+		currentWorker().emit('message', { session, view: {} });
+		await settle();
+		replies.get(session)({ type: 'editSource', args: {} });
+		await settle();
+		currentWorker().emit('message', { session, sourceId: sent.at(-1).sourceId, item: items[0], source: 'select ' + n, revision: 'r' + n });
+		await settle();
+	};
+	await connect();
+	await edit(1);
+	documents[0].text = 'select 11';
+	await connect();
+	const before = messages.length;
+	registrations.get('rscode.ozma.fromEditor')();
+	assert.equal(messages.length, before);
+	await edit(2);
+	assert.deepEqual(documents.map(d => d.text), ['select 11', 'select 2']);
+});
+
+test('UserView source keeps the publish baseline tied to its object, editor and connection', async () => {
+	const port = new EventEmitter();
+	const item = { id: 3, schema: 'crm', name: 'projects', kind: 'View' };
+	const action = { ...item, kind: 'Action' };
+	let source = 'select 1', notified, writes = 0;
+	const db = {
+		onInvalidate: callback => { notified = callback; },
+		catalog: () => [action, item],
+		async source(selected) {
+			assert.equal(selected, item);
+			return source;
+		},
+		async publish(selected, original, next) {
+			writes++;
+			assert.equal(selected, item);
+			assert.equal(original, source);
+			source = next;
+		}
+	};
+	runInNewContext(readFileSync(path.join(__dirname, '../worker.js'), 'utf8'), {
+		require(id) {
+			if (id === 'node:worker_threads') return { parentPort: port, workerData: { profile: { engine: 'ozma' } } };
+			if (id === './drivers') return { connect: async () => db };
+			return require(id);
+		},
+	});
+	const request = message => new Promise(resolve => {
+		port.postMessage = resolve;
+		port.emit('message', message);
+	});
+	await request({ type: 'catalog' });
+	const panel = await request({ type: 'source', index: 1 });
+	const read = { type: 'viewSource', target: { schema: item.schema, name: item.name }, session: 'current', sourceId: 'first' };
+	const editor = await request(read);
+	assert.equal(editor.source, 'select 1');
+	assert.equal(editor.session, 'current');
+	assert.equal(editor.sourceId, 'first');
+	assert.equal(typeof editor.revision, 'string');
+	assert.equal(editor.revision, panel.revision);
+	assert.equal((await request({ ...read, target: { schema: 'other', name: item.name } })).source, undefined);
+	const publish = { type: 'publish', index: 1, text: 'select 3', revision: editor.revision };
+	assert.ok((await request({ ...publish, index: 0 })).error);
+	source = 'select 2';
+	const refreshed = await request({ type: 'source', index: 1 });
+	assert.notEqual(refreshed.revision, editor.revision);
+	assert.ok((await request(publish)).error);
+	assert.equal(writes, 0);
+	const result = await request({ ...publish, revision: refreshed.revision });
+	assert.equal(result.published, true);
+	assert.notEqual(result.revision, refreshed.revision);
+	assert.ok((await request({ ...publish, text: 'select 4', revision: refreshed.revision })).error);
+	assert.equal(writes, 1);
+	const calls = [];
+	port.postMessage = data => calls.push(data);
+	port.emit('message', read);
+	notified({ generation: 2, reason: 'access' });
+	await settle();
+	const last = calls.find(data => data.sourceId === 'first');
+	assert.equal(last.source, undefined);
+	assert.ok(last.error);
 });

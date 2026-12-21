@@ -579,13 +579,16 @@ async function connect({ host, user, database }, password = '') {
 		return items;
 	}
 
-	async function source({ kind, id }) {
-		const [table, , field] = metadata.get(kind) ?? [];
-		if (!field || !Number.isSafeInteger(id)) throw new Error('Invalid Ozma source object.');
-		const query = `select "${field}" from public.${table} where id = ${id}`;
-		const { rows } = await entries({ query, limit: 1 });
-		if (typeof rows[0]?.[0] !== 'string') throw new Error('Ozma source is unavailable.');
-		return rows[0][0];
+	async function source(item) {
+		const [table, identity, field] = metadata.get(item?.kind) ?? [];
+		if (!field || !Number.isSafeInteger(item.id)) throw new Error('Invalid Ozma source object.');
+		const { rows } = await entries({
+			query: `select schema_id=>name as schema_name, "${identity}", "${field}" from public.${table} where id = ${item.id}`, limit: 1
+		});
+		const [schema, name, text] = rows[0] || [];
+		if (schema !== item.schema || name !== item.name) throw Error('Object moved or was deleted. Refresh the catalog.');
+		if (typeof text !== 'string') throw Error('Ozma source is unavailable.');
+		return text;
 	}
 
 	function preview(item) {
@@ -626,15 +629,21 @@ async function connect({ host, user, database }, password = '') {
 		if (!field || !Number.isSafeInteger(item.id) || typeof original !== 'string') throw Error('Load the source before publishing.');
 		if (typeof text !== 'string' || !text.trim()) throw Error('Cannot publish empty source.');
 		if (text === original) throw Error('No changes to publish.');
-		const { rows } = await entries({
-			query: `select schema_id=>name as schema_name, "${identity}", "${field}" from public.${table} where id = ${item.id}`, limit: 1
-		});
-		const [schema, name, current] = rows[0] || [];
-		if (schema !== item.schema || name !== item.name) throw Error('Object moved or was deleted. Refresh the catalog.');
-		if (current !== original) throw Error('The server version changed. Reload the source and merge your edits.');
-		const operation = { type: 'update', entity: { schema: 'public', name: table }, id: item.id, fields: { [field]: text } };
+		if (await source(item) !== original) throw Error('The server version changed. Reload the source and merge your edits.');
+		// Only a conditional write closes the race after the identity check.
+		// Table and field names come from the fixed metadata above. Source and
+		// object names are parameters, including trigger full_name and module path.
+		const operation = {
+			type: 'command',
+			command: `{ $id int, $schema_name string, $object_name string, $original string, $replacement string }: ` +
+				`update public.${table} set "${field}" = $replacement where id = $id and schema_id=>name = $schema_name ` +
+				`and "${identity}" = $object_name and "${field}" = $original`,
+			args: { id: item.id, schema_name: item.schema, object_name: item.name, original, replacement: text },
+		};
 		const response = await request('/transaction/', { operations: [operation] });
-		if (response.results?.length !== 1 || response.results[0]?.id !== item.id) throw Error('Unconfirmed update. Check the server before retrying.');
+		if (response.results?.length !== 1 || response.results[0]?.type !== 'command') throw Error('Unconfirmed update. Check the server before retrying.');
+		// Transaction commands do not report the number of affected rows.
+		if (await source(item) !== text) throw Error('The server version changed. Reload the source and merge your edits.');
 	}
 
 	// OzmaCRM state/entries.ts scopes a reference to an options view or the referring row's
