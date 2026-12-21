@@ -246,7 +246,7 @@ impl HistoryWindow {
         div().flex_none().mt(px(8.)).flex().flex_col().gap(px(4.))
             .child("Commit Message:")
             .child(div().id("history-message").debug_selector(|| "history-message".into()).role(Role::Document)
-                .aria_label("Commit Message").h(px(60.)).px(px(2.)).border_1().border_color(wb.color("editorGroup.border"))
+                .aria_label("Commit Message").h(px(60.)).p(px(2.)).line_height(px(18.)).border_1().border_color(wb.color("editorGroup.border"))
                 .overflow_y_scroll().track_scroll(&self.message_scroll).children(message))
     }
 }
@@ -268,6 +268,6 @@ impl Columns {
                 None => cell.flex_1().min_w_0(),
             }
         });
-        div().h(px(ROW_HEIGHT)).flex_none().flex().items_center().overflow_hidden().border_b_1().border_color(border).children(cells)
+        div().w_full().h(px(ROW_HEIGHT)).flex_none().flex().items_center().overflow_hidden().border_b_1().border_color(border).children(cells)
     }
 }

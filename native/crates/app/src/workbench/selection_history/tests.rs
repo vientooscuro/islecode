@@ -55,7 +55,9 @@ fn selection_history_opens_from_the_editor_git_submenu(cx: &mut TestAppContext) 
         assert_eq!(right.message, "Edit the block\n\nDetails");
     });
     assert!(ui.debug_bounds("history-differences-1").is_some());
-    assert!(ui.debug_bounds("history-message").is_some());
+    let message = ui.debug_bounds("history-message").unwrap();
+    let selected_row = ui.debug_bounds("history-revision-1").unwrap();
+    assert_eq!(selected_row.right(), message.right() - px(1.), "short commit subjects leave the whole row clickable");
     assert!(ui.debug_bounds("history-number-0-3").is_some() && ui.debug_bounds("history-number-1-5").is_some());
     let left = ui.debug_bounds("history-code-0-4").unwrap();
     let right = ui.debug_bounds("history-code-1-4").unwrap();
