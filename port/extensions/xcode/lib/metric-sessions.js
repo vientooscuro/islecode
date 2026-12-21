@@ -3,19 +3,10 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { fileURLToPath } = require('node:url');
 const vscode = require('vscode');
-const ui = require('../ui');
 const { validDevice } = require('./iphone-metrics');
 
-const local = () => vscode.workspace.isTrusted && !vscode.env?.remoteName;
-const validPid = pid => Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff;
-
-function controller(env) {
-	if (!env.metrics) {
-		env.metrics = require('./metrics-controller').register(env);
-		env.context.subscriptions.push(env.metrics);
-	}
-	return env.metrics;
-}
+const { validPid } = require('./process-metrics');
+const { local, controller, connect, showProcess } = require('../../process-metrics/service');
 
 function iphoneApplications(text) {
 	const result = [];
@@ -34,7 +25,7 @@ function iphoneApplications(text) {
 async function iphoneProcesses(env, device, signal, pid) {
 	if (!validDevice(device) || (pid !== undefined && !validPid(pid))) return [];
 	const filter = pid ? ['--filter', 'processIdentifier == ' + pid] : [];
-	const result = await ui.runner(env, signal).capture('xcrun', [
+	const result = await require('../ui').runner(env, signal).capture('xcrun', [
 		'devicectl', 'device', 'info', 'processes', '--device', device, ...filter,
 		'--quiet', '--timeout', '10', '--json-output', '-',
 	]);
@@ -59,6 +50,7 @@ function macApplications(text) {
 }
 
 async function runningApps(env, signal) {
+	const ui = require('../ui');
 	const listed = await require('../device-commands').listDevices(ui.runner(env, signal), signal).catch(() => ({}));
 	const devices = (listed.devices ?? []).filter(d => d.platform === 'iOS' && validDevice(d.udid) && require('./devices').readiness(d).ready);
 	signal.throwIfAborted();
@@ -75,6 +67,7 @@ async function runningApps(env, signal) {
 
 async function monitor(env) {
 	if (!local()) return;
+	const ui = require('../ui');
 	try {
 		const apps = await ui.withProgress(env, 'Xcode: Find Running Apps', signal => runningApps(env, signal));
 		if (!apps) return;
@@ -90,9 +83,7 @@ async function monitor(env) {
 			if (info?.code === 0 && /\bplatform\s+MACCATALYST\b/.test(info.stdout)) item.target.platform = 'macCatalyst';
 		}
 		if (!local()) return;
-		controller(env).monitor(item.target);
-		await vscode.commands.executeCommand('workbench.view.debug');
-		await vscode.commands.executeCommand('rscode.xcode.process.focus');
+		await showProcess(env, item.target);
 	} catch (error) {
 		if (error.name !== 'AbortError') void vscode.window.showErrorMessage('Xcode: ' + error.message);
 	}
@@ -101,7 +92,7 @@ async function monitor(env) {
 // Confirm the installed bundle as well as the PID. A local LLDB process can have the
 // same PID as an unrelated device app, and different apps can share an executable name.
 async function phoneLaunch(env, entry, pid, signal) {
-	const runner = ui.runner(env, signal);
+	const runner = require('../ui').runner(env, signal);
 	const xcode = require('./xcodebuild');
 	const settings = await runner.capture('xcodebuild', xcode.settingsArgs({
 		container: env.container, scheme: entry.scheme, configuration: entry.configuration,
@@ -236,4 +227,4 @@ function registerTrackers(env) {
 	);
 }
 
-module.exports = { trackLaunch, monitor, controller, iphoneApplications, phoneStillRunning, macApplications };
+module.exports = { trackLaunch, monitor, controller, iphoneApplications, phoneStillRunning, macApplications, connect };

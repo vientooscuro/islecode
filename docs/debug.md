@@ -162,9 +162,17 @@ Drag or scroll to pan. Pinch or hold Ctrl or Command while scrolling to zoom abo
 
 Open a macOS or iOS `.ips` crash report to see the exception, termination reason and process details. The faulting thread opens automatically. Expand another thread to compare stacks, or open Binary Images to check the architecture and UUID. Symbolicate looks for matching dSYMs. Use Choose dSYM... to select a dSYM, an archive or a build folder. Select a linked file and line to open the local source beside the report. Open as Text shows the original JSON, including when the report cannot be read.
 
-### Monitor a running process
+## Monitor a running process
 
-Open Run and Debug and expand Process. Select a process, then a gauge to open its history. The view follows supported Xcode debug sessions on a simulator, Mac, Mac Catalyst or iPhone. To measure a running app independently, run "Xcode: Monitor Running App…", choose My Mac or a paired iPhone and select the executable. The device picker also matches the model name. Search for the app by name or PID. You can use this command in a trusted local window without an Xcode project. "Xcode: Stop Monitoring Running Apps" ends independent monitoring and leaves the apps running. Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Reconnecting or changing devices keeps samples from different launches separate.
+In a trusted local window on macOS, start debugging and expand Process in Run and Debug. Select a process, then a gauge to open its history. Rust and C++ launches through LLDB, Python with debugpy, Java and Kotlin share this view with Xcode sessions on a simulator, Mac, Mac Catalyst or iPhone. Other debug adapters can participate by sending a DAP process event with a local system PID. Remote sessions are excluded.
+
+For a script the panel measures the interpreter. For Java and Kotlin it measures the application JVM. The numbers cover one process, excluding any child processes. To inspect variables alongside memory use, pause the program and select a stack frame. The graph button in Process and the Memory Report opens the frame graph for that session.
+
+If the debugger supplies no usable PID, or you started a program outside the debugger, run "Debug: Monitor Running Process…" and search by executable name or PID. The picker lists processes running under your account, including command-line programs. "Debug: Stop Monitoring Running Processes" removes those manual selections and leaves the programs and debug sessions running.
+
+For a Mac app or a paired iPhone, use "Xcode: Monitor Running App…" and choose My Mac or the device. The device picker also matches the model name. Search for the app by name or PID. "Xcode: Stop Monitoring Running Apps" ends independent app monitoring. Neither picker requires an Xcode project.
+
+Only the selected process is sampled while a chart or the Process view is visible. Closing or hiding both stops collection. Restarting, reconnecting or changing devices keeps samples from different launches separate.
 
 Choose 15, 30 or 60 seconds in the report. Hover over the chart or focus it and press Left or Right to inspect a sample. Home and End select the earliest and latest visible samples. Disk and Network use a solid and a dashed line so both directions remain visible when their rates coincide.
 
@@ -198,6 +206,7 @@ iPhone monitoring requires a paired developer device with Developer Mode, CoreDe
 
 ## Check a change
 
+- `bun test port/extensions/xcode/test/metrics-controller.test.ts` checks debugger events, manual selection and the shared Process view. On macOS, `bun port/tools/build/build-exthost` builds the local sampler. Use `RSCODE_TEST_METRICS_HELPER="$PWD/out-exthost/process-metrics" bun test port/extensions/xcode/test/process-metrics.test.ts -t 'local CLI|Mac PID|macOS sampler|resuming'` to check process identity and sampling against live fixtures.
 - `bun test port/extensions/memory-graph/test` checks frame capture, snapshot readers, navigation and the headless graph page. The page check needs Chrome. Use `bun test port/extensions/xcode/test/metrics-controller.test.ts port/extensions/xcode/test/metrics-page.test.ts -t 'memory graph|compact view links'` for the Process and Memory Report entry points.
 
 - `port/tools/checks/cargo-test -p app debug::` runs the model, storage, session and path tests (upstream's breakpoints.test.ts and debugUtils.test.ts cases).

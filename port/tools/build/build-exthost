@@ -8,6 +8,7 @@ import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { join, resolve } from 'node:path';
 import { baseProduct, darwinProduct } from '../lib/product.ts';
 import { vscodeSrc } from '../lib/vscode-src.ts';
+import { buildProcessMetrics } from '../macos/process-metrics.ts';
 
 process.chdir(join(import.meta.dir, '../../..'));
 await $`npm ci --prefix port/extensions/databases --ignore-scripts --omit=dev --no-audit --no-fund`;
@@ -77,3 +78,6 @@ if (!result.success) {
 }
 // extHostExtensionService.ts gives it to extensions that load <appRoot>/node_modules/node-pty in a checkout.
 fs.cpSync('port/node-pty', 'out-exthost/node-pty', { recursive: true, filter: source => !source.endsWith('.test.ts') });
+if (process.platform === 'darwin') {
+	await buildProcessMetrics('port/extensions/xcode/metrics/process-metrics.c', 'out-exthost/process-metrics', process.arch === 'arm64' ? 'arm64' : 'x86_64');
+}

@@ -84,10 +84,15 @@ test.skipIf(!existsSync(chrome))('only the Memory report adds a memory graph but
 		results.visible = visible();
 		app.querySelector('.graph').click();
 		results.capture = sent.at(-1);
+		const script = { id: 1, name: 'main.py', pid: 99, platform: 'macOS' };
+		message({ ...initial, metric: 'memory', sessions: [{ ...script, graph: false }] });
+		results.running = visible();
+		message({ ...initial, metric: 'memory', sessions: [{ ...script, graph: 'frame' }] });
+		results.frame = visible() && app.querySelector('.graph').getAttribute('aria-label');
 		message({ ...initial, metric: 'cpu' });
 		results.hidden = !visible();
 	`);
-	expect(data).toEqual({ visible: true, hidden: true, capture: { type: 'memoryGraph', id: 1 } });
+	expect(data).toEqual({ visible: true, hidden: true, running: false, frame: 'Show Frame Memory Graph', capture: { type: 'memoryGraph', id: 1 } });
 }, 25000);
 
 test.skipIf(!existsSync(chrome))('the compact energy row names the available counter as telemetry changes', () => {

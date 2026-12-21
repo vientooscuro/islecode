@@ -194,8 +194,10 @@
 		const platform = platforms[session.platform] ?? '';
 		ui.platform.textContent = platform;
 		ui.platform.hidden = multiple || !platform;
-		ui.graph.hidden = !ui.summary && state.metric !== 'memory';
-		ui.graph.title = device() ? 'Show Frame Memory Graph or Open an Xcode Snapshot' : 'Capture Memory Graph';
+		ui.graph.hidden = session.graph === false || (!ui.summary && state.metric !== 'memory');
+		ui.graph.title = session.graph === 'frame' ? 'Show Frame Memory Graph'
+			: device() ? 'Show Frame Memory Graph or Open an Xcode Snapshot' : 'Capture Memory Graph';
+		label(ui.graph, ui.graph.title);
 		ui.badge.firstChild.setAttribute('d', device() || session.platform === 'simulator' ? phone : mac);
 		ui.select.hidden = !multiple;
 		ui.name.hidden = ui.pid.hidden = multiple;

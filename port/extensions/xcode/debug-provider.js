@@ -67,6 +67,7 @@ async function followOutput(env, app) {
 // Reserve a simulator while F5 launches. Only an attach to the process we just launched can own the reservation.
 function simulatorSessions(env) {
 	if (!env.simulators) {
+		processSessions.connect(env);
 		const sessions = new Set();
 		env.simulators = sessions;
 		env.context.subscriptions.push(vscode.debug.registerDebugAdapterTrackerFactory('lldb-dap', {
@@ -95,11 +96,11 @@ function simulatorSessions(env) {
 				}
 			}),
 			vscode.debug.onDidTerminateDebugSession(session => {
-				env.metrics?.ended(session.id);
 				// A failed attach can terminate before onDidStartDebugSession.
 				const pending = simulatorAttach(env, session);
 				for (const app of sessions) {
 					if ((app.sessionId && app.sessionId === session.id) || app === pending) {
+						env.metrics?.ended(session.id);
 						release(sessions, app);
 					}
 				}

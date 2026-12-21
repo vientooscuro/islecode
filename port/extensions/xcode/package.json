@@ -1000,14 +1000,6 @@
 			}
 		],
 		"views": {
-			"debug": [
-				{
-					"id": "rscode.xcode.process",
-					"name": "Process",
-					"type": "webview",
-					"when": "rscode.xcode.processDebug"
-				}
-			],
 			"explorer": [
 				{
 					"id": "rscode.xcode.project",

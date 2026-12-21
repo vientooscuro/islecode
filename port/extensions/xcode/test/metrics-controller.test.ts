@@ -105,7 +105,7 @@ function attach() {
 }
 
 test('only our confirmed simulator attach opens metrics; the view receives no configuration or arbitrary fields', async () => {
-	const manifest = require('../package.json').contributes.views.debug;
+	const manifest = require('../../process-metrics/package.json').contributes.views.debug;
 	expect(manifest.find((row: any) => row.id === 'rscode.xcode.process')).toMatchObject({ type: 'webview', when: expect.stringContaining('rscode.xcode.processDebug') });
 	const config = await configuration();
 	for (const changes of [{ pid: 100 }, { program: '/wrong/Example' }, { request: 'launch' }]) {
@@ -608,4 +608,322 @@ test('memory graph availability follows the active debugger independently of the
 	expect(available()).toBe(true);
 	end.emit(session);
 	expect(available()).toBe(false);
+});
+
+const debugProcesses = require('../../process-metrics/debug-processes');
+function sessions() {
+	let factory: any;
+	replace(vscode.debug, 'registerDebugAdapterTrackerFactory', (type: string, value: any) => {
+		expect(type).toBe('*');
+		factory = value;
+		return { dispose() { factory = undefined; } };
+	});
+	debugProcesses.track(env);
+	return (type: string, options = {}, id = type, workspaceFolder?: any) => {
+		const session = { type, id, configuration: { request: 'launch', type, ...options }, workspaceFolder };
+		return { session, tracker: factory.createDebugAdapterTracker(session) };
+	};
+}
+const localTarget = (pid: number, program = '/bin/java') => ({ pid, program, platform: 'macOS', started: String(pid * 100) });
+
+test('local LLDB launches bind to the verified binary for Rust and C++, even before the debug session starts', async () => {
+	const create = sessions();
+	const identify = mock(async (target: any) => target.pid === 77 ? undefined : '123');
+	replace(metrics, 'identify', identify);
+	const binary = '/target/debug/example';
+	for (const type of ['isle-rust', 'isle-cpp', 'lldb-dap']) {
+		const { tracker } = create(type, { program: binary, launchCommands: [], attachCommands: [] });
+		tracker.onDidSendMessage(processEvent(75, false));
+		tracker.onDidSendMessage(processEvent(77));
+		await Bun.sleep(0);
+		expect(monitors.at(-1)?.pid).not.toBe(77);
+		tracker.onDidSendMessage({ type: 'event', event: 'process', body: { systemProcessId: 76, name: 'ignored' } });
+		await Bun.sleep(0);
+		const pane = attach();
+		expect(monitors.at(-1).target).toMatchObject({ program: binary, pid: 76, started: '123' });
+		expect(pane.posted.at(-1).sessions).toMatchObject([{ name: 'example', pid: 76 }]);
+		tracker.onWillStopSession();
+		expect(pane.posted.at(-1).sessions).toEqual([]);
+		pane.dispose();
+	}
+	expect(identify.mock.calls.map(([target]) => target.pid)).toEqual([77, 76, 77, 76, 77, 76]);
+});
+
+test('a Python script uses the interpreter PID, shares the report with any local DAP and keeps frame graphs separate', async () => {
+	const create = sessions();
+	const frame = signal();
+	replace(vscode.debug, 'onDidChangeActiveStackItem', frame.subscribe);
+	replace(metrics, 'describe', async (pid: number) => localTarget(pid, pid === 88 ? '/bin/python3' : '/bin/other'));
+	const py = create('isle-python', { program: '/private/folder/main.py', args: ['private'], env: { SECRET: 'private' } });
+	replace(vscode.debug, 'activeDebugSession', py.session);
+	py.tracker.onDidSendMessage(processEvent(88));
+	await Bun.sleep(0);
+	const pane = attach();
+	expect(monitors[0].target.program).toBe('/bin/python3');
+	expect(pane.posted.at(-1).sessions).toMatchObject([{ id: 1, name: 'main.py', pid: 88, graph: false }]);
+	expect(JSON.stringify(pane.posted)).not.toMatch(/private|SECRET|python3/);
+	expect(env.metrics.graphTarget(py.session, 1)).toBeUndefined();
+	expect(state.contextKeys.get('rscode.xcode.activeGraphProcess')).not.toBe(true);
+	pane.send({ type: 'memoryGraph', id: 1 });
+	expect(state.executed).not.toContain('rscode.memoryGraph.fromProcess');
+	expect(state.executed).not.toContain('rscode.memoryGraph.frame');
+	replace(vscode.debug, 'activeStackItem', { session: py.session, frameId: 0, threadId: 1 });
+	frame.emit();
+	expect(pane.posted.at(-1).sessions[0].graph).toBe('frame');
+	pane.send({ type: 'memoryGraph', id: 1 });
+	expect(state.executed).toContain('rscode.memoryGraph.frame');
+	pane.send({ type: 'metric', id: 1, metric: 'network' });
+	panel.send({ type: 'ready' });
+	const other = create('third-party', { request: 'attach' });
+	other.tracker.onDidSendMessage(processEvent(99));
+	await Bun.sleep(0);
+	expect(monitors).toHaveLength(1);
+	active.emit(other.session);
+	expect(monitors.at(-1).pid).toBe(99);
+	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
+	expect(panel.posted.at(-1)).toMatchObject({ metric: 'network', selected: 2, samples: [] });
+	end.emit(other.session);
+	expect(monitors.at(-1).pid).toBe(88);
+	end.emit(py.session);
+	expect(panel.dispose).toHaveBeenCalledTimes(1);
+});
+
+test('Java processid and Kotlin process events select a JVM, never its shell or an unrelated executable', async () => {
+	const create = sessions();
+	const describe = mock(async (pid: number) => localTarget(pid, pid === 63 ? '/bin/helper' : '/jdk/bin/java'));
+	replace(metrics, 'describe', describe);
+	const java = create('java', { mainClass: 'org.example.Main' });
+	const message = (processId?: number) => ({ type: 'event', event: 'processid', body: { processId, shellProcessId: 999 } });
+	java.tracker.onDidSendMessage(message());
+	java.tracker.onDidSendMessage(message(-1));
+	create('other').tracker.onDidSendMessage(message(66));
+	create('java', { request: 'attach' }, 'attach').tracker.onDidSendMessage(message(67));
+	java.tracker.onDidSendMessage(message(63));
+	await Bun.sleep(0);
+	expect(view).toBeUndefined();
+	java.tracker.onDidSendMessage(message(64));
+	const kotlin = create('kotlin', { mainClass: 'org.example.DemoKt' });
+	kotlin.tracker.onDidSendMessage(processEvent(65));
+	await Bun.sleep(0);
+	expect(describe.mock.calls.map(([pid]) => pid)).toEqual([63, 64, 65]);
+	expect(attach().posted.at(-1).sessions).toMatchObject([{ name: 'Main', pid: 64 }, { name: 'DemoKt', pid: 65 }]);
+});
+
+test('generic tracking ignores remote transports, non-local PIDs, untrusted windows and owned Apple launches', async () => {
+	const config = await configuration();
+	const create = sessions();
+	expect(create('lldb-dap', config).tracker).toBeUndefined();
+	expect(create('sweetpad-lldb').tracker).toBeUndefined();
+	expect(create('lldb-dap', { __isleLaunch: 'owned' }).tracker).toBeUndefined();
+	for (const transport of [{ gdbRemotePort: 9000 }, { debugServer: 4711 }, { pipeTransport: {} }, { hostName: 'example' }, { connect: {} }, { mode: 'remote' }, { launchCommands: ['target select remote'] }]) {
+		expect(create('other', transport).tracker).toBeUndefined();
+	}
+	expect(create('debugpy', {}, 'folder', { uri: { scheme: 'vscode-remote' } }).tracker).toBeUndefined();
+	const describe = mock(async () => undefined);
+	replace(metrics, 'describe', describe);
+	const { tracker } = create('debugpy', { processId: 92, pid: 93 });
+	tracker.onDidSendMessage(processEvent(91, false));
+	tracker.onDidSendMessage({ type: 'event', event: 'process', body: { systemProcessId: 91 } });
+	for (const pid of [1, 0, 1.5, 2147483648, '89']) tracker.onDidSendMessage(processEvent(pid as any));
+	state.trusted = false;
+	tracker.onDidSendMessage(processEvent(90));
+	expect(create('isle-python').tracker).toBeUndefined();
+	state.trusted = true;
+	replace(vscode.env, 'remoteName', 'remote');
+	expect(create('other').tracker).toBeUndefined();
+	expect(describe).not.toHaveBeenCalled();
+	expect(view).toBeUndefined();
+});
+
+test('an old lookup or tracker cannot revive, mix or terminate a replacement debug process', async () => {
+	const create = sessions();
+	const pending = Promise.withResolvers<any>();
+	let signal: AbortSignal;
+	replace(metrics, 'describe', async (pid: number, token: AbortSignal) => {
+		if (pid === 71) { signal = token; return pending.promise; }
+		return localTarget(pid, '/bin/python3');
+	});
+	const first = create('debugpy');
+	first.tracker.onDidSendMessage(processEvent(71));
+	const next = create('debugpy');
+	expect(signal!.aborted).toBe(true);
+	next.tracker.onDidSendMessage(processEvent(72));
+	pending.resolve(localTarget(71));
+	await Bun.sleep(0);
+	const pane = attach();
+	first.tracker.onExit();
+	end.emit(first.session);
+	expect(pane.posted.at(-1).sessions).toMatchObject([{ pid: 72 }]);
+	monitors[0].onSample({ time: Date.now(), cpuPercent: 42 });
+	next.tracker.onWillReceiveMessage({ type: 'request', command: 'restart' });
+	next.tracker.onDidSendMessage(processEvent(73));
+	next.tracker.onDidSendMessage(processEvent(73));
+	await Bun.sleep(0);
+	expect(monitors.map(m => m.pid)).toEqual([72, 73]);
+	expect(pane.posted.at(-1)).toMatchObject({ samples: [], sessions: [{ pid: 73 }] });
+	next.tracker.onWillReceiveMessage({ type: 'request', command: 'disconnect' });
+	next.tracker.onDidSendMessage(processEvent(74));
+	expect(pane.posted.at(-1).sessions).toEqual([]);
+});
+
+test('the local process picker distinguishes CLI instances, rejects stale selections and stops only its manual monitors', async () => {
+	const apps = [localTarget(58), localTarget(57)];
+	replace(metrics, 'listProcesses', async () => apps);
+	replace(metrics, 'identify', async () => '100');
+	replace(vscode.window, 'showQuickPick', async (items: any[], options: any) => {
+		expect(items.map(({ label, description }) => [label, description])).toEqual([['java', 'PID 57'], ['java', 'PID 58']]);
+		expect(options.matchOnDescription).toBe(true);
+		return items[1];
+	});
+	await debugProcesses.pick(env);
+	expect(view).toBeUndefined();
+	expect(state.messages.at(-1)).toContain('changed or exited');
+	replace(metrics, 'identify', async () => apps[0].started);
+	await debugProcesses.pick(env);
+	const pane = attach();
+	expect(monitors[0].pid).toBe(58);
+	expect(pane.posted.at(-1).sessions[0].graph).toBe(false);
+	expect(state.executed).toContain('rscode.xcode.process.focus');
+	expect(state.contextKeys.get('rscode.debug.monitoringProcess')).toBe(true);
+	env.metrics.monitor(localTarget(12, '/Apps/Demo.app/Contents/MacOS/Demo'));
+	env.metrics.stopMonitoring('process');
+	expect(state.contextKeys.get('rscode.debug.monitoringProcess')).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.monitoringApp')).toBe(true);
+	expect(pane.posted.at(-1).sessions).toMatchObject([{ pid: 12 }]);
+	expect(env.running.size).toBe(0);
+});
+
+test('a standard process event without a usable local PID retires the previous process and its pending lookup', async () => {
+	const create = sessions();
+	const pending = Promise.withResolvers<any>();
+	replace(metrics, 'describe', async (pid: number) => pid === 71 ? pending.promise : localTarget(pid));
+	const { tracker } = create('third-party');
+	const logical = { type: 'event', event: 'process', body: { name: 'logical' } };
+	tracker.onDidSendMessage(processEvent(71));
+	tracker.onDidSendMessage(logical);
+	pending.resolve(localTarget(71));
+	await Bun.sleep(0);
+	expect(view).toBeUndefined();
+	tracker.onDidSendMessage(processEvent(72));
+	await Bun.sleep(0);
+	const pane = attach();
+	tracker.onDidSendMessage(logical);
+	expect(pane.posted.at(-1).sessions).toEqual([]);
+	expect(monitors[0].dispose).toHaveBeenCalledTimes(1);
+});
+
+test('reselecting a Mac app through a different picker transfers manual stop and memory graph availability', () => {
+	const controller = sessionMetrics.controller(env);
+	const allowed = () => state.contextKeys.get('rscode.xcode.activeGraphProcess');
+	const app = localTarget(43, '/App.app/Contents/MacOS/App');
+	const cli = { ...app, processOnly: true };
+	controller.monitor(cli);
+	const pane = attach();
+	controller.monitor(app);
+	expect(pane.posted.at(-1).sessions).toHaveLength(1);
+	expect(allowed()).toBe(true);
+	expect(state.contextKeys.get('rscode.debug.monitoringProcess')).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.monitoringApp')).toBe(true);
+	const mac = pane.posted.at(-1).selected;
+	const other = { ...localTarget(55), processOnly: true };
+	controller.monitor(other);
+	expect(allowed()).toBe(false);
+	controller.monitor(app);
+	expect(allowed()).toBe(true);
+	controller.monitor(other);
+	expect(allowed()).toBe(false);
+	pane.send({ type: 'session', id: mac });
+	expect(allowed()).toBe(true);
+	controller.monitor(cli);
+	expect(allowed()).toBe(false);
+	expect(state.contextKeys.get('rscode.xcode.monitoringApp')).toBe(false);
+	expect(state.contextKeys.get('rscode.debug.monitoringProcess')).toBe(true);
+	controller.stopMonitoring('process');
+	expect(pane.posted.at(-1).sessions).toEqual([]);
+});
+
+test.skipIf(process.platform !== 'darwin')('onDebug activates without Xcode discovery and both built-ins share the same sampler and Process view', async () => {
+	const manifest = require('../../process-metrics/package.json');
+	expect(manifest.activationEvents).toContain('onDebug');
+	const discover = mock(async () => []);
+	replace(vscode.workspace, 'findFiles', discover);
+	let factory: any;
+	replace(vscode.debug, 'registerDebugAdapterTrackerFactory', (type: string, value: any) => {
+		if (type === '*') factory = value;
+		return { dispose() {} };
+	});
+	replace(metrics, 'describe', async (pid: number) => localTarget(pid, '/bin/python3'));
+	const context = { subscriptions: [] as any[], extensionUri: vscode.Uri.file('/extensions/process-metrics') };
+	try {
+		await require('../../process-metrics/extension').activate(context);
+		expect(discover).not.toHaveBeenCalled();
+		expect(state.registered.has('rscode.debug.monitorProcess')).toBe(true);
+		expect(state.registered.has('rscode.xcode.build')).toBe(false);
+		const py = { type: 'debugpy', configuration: { request: 'launch' }, id: 'debugpy' };
+		factory.createDebugAdapterTracker(py).onDidSendMessage(processEvent(91));
+		await Bun.sleep(0);
+		const pane = attach();
+		const original = view;
+		const sim = await launch('sim');
+		expect(view).toBe(original);
+		expect(factory.createDebugAdapterTracker(sim)).toBeUndefined();
+		expect(pane.posted.at(-1).sessions.map((e: any) => e.pid)).toEqual([91, 41]);
+		expect(monitors.map(m => m.pid)).toEqual([91, 41]);
+		end.emit(sim);
+		expect(monitors.at(-1).pid).toBe(91);
+		end.emit(py);
+		expect(pane.posted.at(-1).sessions).toEqual([]);
+		const next = await launch('next');
+		factory.createDebugAdapterTracker(py).onDidSendMessage(processEvent(92));
+		await Bun.sleep(0);
+		for (const item of context.subscriptions.splice(0)) item.dispose();
+		expect(pane.posted.at(-1).sessions.map((e: any) => e.pid)).toEqual([42]);
+		expect(monitors.at(-1).pid).toBe(42);
+		end.emit(next);
+		expect(pane.posted.at(-1).sessions).toEqual([]);
+	} finally {
+		for (const item of context.subscriptions) item.dispose();
+	}
+});
+
+test('fwcd identifies only the new JVM of this host and rejects parallel adapters even with one visible class', () => {
+	const { launched } = require('../../process-metrics/kotlin-process');
+	const before = new Map([[15, 10], [30, 15]]);
+	const after = new Map(before);
+	after.set(31, 15);
+	const jps = '15 org.javacs.ktda.KDAMainKt\n30 demo.MainKt\n31 demo.MainKt\n';
+	const resolve = (names = jps) => launched('demo.MainKt', before, after, names, 10);
+	expect(resolve()).toBe(31);
+	expect(resolve(jps.replace('31 demo.MainKt', '31 other.MainKt'))).toBeUndefined();
+	after.set(32, 15);
+	expect(resolve(jps + '32 demo.MainKt\n')).toBeUndefined();
+	after.set(16, 10);
+	expect(resolve(jps + '16 org.javacs.ktda.KDAMainKt\n')).toBeUndefined();
+	after.set(15, 12);
+	expect(resolve()).toBeUndefined();
+});
+
+test('fwcd without a process event binds on launch response and a cancelled lookup never starts sampling', async () => {
+	const kotlin = require('../../process-metrics/kotlin-process');
+	const pending = Promise.withResolvers<number>();
+	const abort = mock(() => {});
+	replace(kotlin, 'watch', () => ({ abort, resolve: () => pending.promise }));
+	const describe = mock(async (pid: number) => localTarget(pid));
+	replace(metrics, 'describe', describe);
+	const create = sessions();
+	const { tracker } = create('kotlin', { mainClass: 'demo.MainKt' });
+	const launched = { type: 'response', command: 'launch', success: true };
+	tracker.onWillReceiveMessage({ type: 'request', command: 'initialize' });
+	tracker.onWillReceiveMessage({ type: 'request', command: 'launch' });
+	tracker.onDidSendMessage(launched);
+	tracker.onWillStopSession();
+	pending.resolve(32);
+	await Bun.sleep(0);
+	expect(abort).toHaveBeenCalledTimes(1);
+	expect(describe).not.toHaveBeenCalled();
+	const next = create('kotlin', { mainClass: 'demo.MainKt' });
+	next.tracker.onWillReceiveMessage({ type: 'request', command: 'launch' });
+	next.tracker.onDidSendMessage(launched);
+	await Bun.sleep(0);
+	expect(attach().posted.at(-1).sessions[0]).toMatchObject({ pid: 32, name: 'MainKt' });
 });
