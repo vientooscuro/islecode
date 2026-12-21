@@ -193,6 +193,7 @@ impl Workbench {
             .agent_chat
             .chats
             .iter()
+            .filter(|s| s.shared.is_none())
             .filter(|session| {
                 session.root.is_some()
                     || (save
@@ -224,7 +225,7 @@ impl Workbench {
         if !self.agent_chat.save {
             return;
         }
-        let Some(session) = self.agent_chat.find_mut(key).filter(|s| !s.pending_history) else {
+        let Some(session) = self.agent_chat.find_mut(key).filter(|s| s.shared.is_none() && !s.pending_history) else {
             return;
         };
         let transcript = Transcript {
@@ -264,6 +265,9 @@ impl Workbench {
             }
         } else {
             for session in &mut self.agent_chat.chats {
+                if session.shared.is_some() {
+                    continue;
+                }
                 session.remote = None;
                 session.pending_history = false;
             }

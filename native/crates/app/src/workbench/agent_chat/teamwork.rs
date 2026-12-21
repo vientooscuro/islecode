@@ -120,6 +120,7 @@ impl Team {
                 )
             };
             let advisory = Request {
+                shared_root: None,
                 provider,
                 cli: if review { self.cli.clone() } else { request.cli.clone() },
                 prompt,

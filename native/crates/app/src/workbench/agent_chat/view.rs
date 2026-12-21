@@ -125,6 +125,18 @@ impl Workbench {
             .border_b_1()
             .border_color(self.color("panel.border"))
             .child(top);
+        if let Some(link) = &session.shared {
+            let name = link.root.file_name().unwrap_or_default().to_string_lossy();
+            header = header.child(
+                div()
+                    .px_2()
+                    .pb_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(muted)
+                    .child(format!("Shared · {} · {name}", provider_name(session.provider))),
+            );
+        }
         if let Some(root) = &session.root {
             let name = root.file_name().unwrap_or_default().to_string_lossy();
             let branch = session.tree.as_ref().map(|t| &t.base[..8]).unwrap_or(&session.key[..8]);
@@ -342,6 +354,8 @@ impl Workbench {
             let name = provider_name(session.provider);
             let message = if session.root.is_some() {
                 "Ask for changes in the worktree. You approve file operations here."
+            } else if session.shared.is_some() {
+                "This shared chat is saved in the provider’s project history."
             } else if chat.save {
                 "This project saves submitted messages locally and resumes CLI sessions."
             } else {

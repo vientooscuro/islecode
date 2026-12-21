@@ -26,6 +26,7 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
 pub(super) enum Manage {
     Team(bool, bool),
     Sync,
+    Shared(PathBuf),
     Rename,
     Clear,
     Forget,
@@ -34,6 +35,7 @@ pub(super) enum Manage {
     Find(&'static str),
     Reset,
     CopyId,
+    CopyResume,
     Status,
     SwitchCli,
     Transfer,
@@ -224,6 +226,7 @@ impl Workbench {
 
     pub(super) fn selected_agent_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_agent_history();
+        self.watch_shared_chat(cx);
         self.store_agent_sessions();
         self.focus_agent_chat(window, cx);
         cx.notify();
@@ -241,6 +244,7 @@ impl Workbench {
                     Some(job) => job.label.as_str(),
                     None if s.unread => "Unread",
                     None if s.root.is_some() => "Worktree",
+                    None if s.shared.is_some() => "Shared",
                     None if s.remote.is_some() => "Saved",
                     _ => "Chat",
                 };
@@ -327,7 +331,9 @@ impl Workbench {
         }
         if session.model != model {
             session.model = model;
-            session.remote = None;
+            if session.shared.is_none() {
+                session.remote = None;
+            }
             session.notice = None;
             self.store_agent_sessions();
         }
@@ -390,9 +396,18 @@ impl Workbench {
             } else {
                 "Enable Provider History Sync"
             },
-            "Local conversations for this trusted project",
+            "Continue local provider sessions in this trusted project",
             Manage::Sync,
         );
+        if self.agent_sync_enabled() {
+            for root in self.workspace_folders().into_iter().filter(|root| self.agent_root_trusted(root)) {
+                add(
+                    &format!("New Shared {} Chat", provider_name(provider)),
+                    &format!("Saved by the provider in {}", root.display()),
+                    Manage::Shared(root),
+                );
+            }
+        }
         if session.available() {
             add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
             if cfg!(unix) && session.root.is_some() {
@@ -437,7 +452,12 @@ impl Workbench {
             }
             if session.remote.is_some() {
                 add("Copy Session ID", "For the provider CLI", Manage::CopyId);
-                add("Reconnect From History", "Start a new provider thread with recent messages", Manage::Reset);
+                if session.shared.is_some() {
+                    add("Copy Resume Command", "Run in the same project folder", Manage::CopyResume);
+                }
+                if session.shared.is_none() {
+                    add("Reconnect From History", "Start a new provider thread with recent messages", Manage::Reset);
+                }
             }
             if self.agent_chat.running() == 0 {
                 add(
@@ -450,7 +470,7 @@ impl Workbench {
                     Manage::History,
                 );
             }
-            if !session.turns.is_empty() {
+            if session.shared.is_none() && !session.turns.is_empty() {
                 add("Clear Chat...", "Keep the draft and worktree", Manage::Clear);
             }
             if session.root.is_none() {
@@ -591,7 +611,9 @@ impl Workbench {
         let session = self.agent_chat.active_mut();
         session.prefer_extension = extension.is_some();
         session.approved_extension = extension;
-        session.remote = None;
+        if session.shared.is_none() {
+            session.remote = None;
+        }
         session.notice = Some(
             if session.prefer_extension {
                 "Using the installed extension CLI."
@@ -607,6 +629,13 @@ impl Workbench {
         match action {
             Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
             Manage::Sync => self.toggle_agent_sync(cx),
+            Manage::Shared(root) => {
+                let provider = self.agent_chat.active().provider;
+                if self.agent_sync_enabled() && self.agent_root_trusted(&root) && self.agent_chat.add(provider) {
+                    self.agent_chat.active_mut().share(root);
+                    self.selected_agent_changed(window, cx);
+                }
+            }
             Manage::Status => self.agent_provider_status(cx),
             Manage::SwitchCli => {
                 let cli = self.agent_cli(cx);
@@ -665,6 +694,16 @@ impl Workbench {
                     wb.store_agent_sessions();
                 });
             }
+            Manage::CopyResume => {
+                let s = self.agent_chat.active();
+                if let Some(id) = s.remote.as_deref().filter(|id| agent_runtime::valid_id(id)) {
+                    let command = match s.provider {
+                        Provider::Codex => format!("codex resume {id}"),
+                        Provider::Claude => format!("claude --resume {id}"),
+                    };
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command));
+                }
+            }
             Manage::CopyId => {
                 if let Some(id) = &self.agent_chat.active().remote {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
@@ -714,7 +753,9 @@ impl Workbench {
                             }
                         } else {
                             let session = wb.agent_chat.active_mut();
-                            session.remote = None;
+                            if session.shared.is_none() {
+                                session.remote = None;
+                            }
                             session.generation = Arc::new(());
                             session.turns.clear();
                             session.retry = None;
