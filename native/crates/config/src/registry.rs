@@ -2,7 +2,8 @@
 //! extension points of workbench/api/common/configurationExtensionPoint.ts: every registered setting with its
 //! schema, scope and default, and the defaults model built from them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 
@@ -123,6 +124,14 @@ const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
 /// The port's own settings, in the same shape, `{product}` for the product's name.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
+
+const COLOR_THEME_SETTINGS: [&str; 5] = [
+    "workbench.colorTheme",
+    "workbench.preferredDarkColorTheme",
+    "workbench.preferredLightColorTheme",
+    "workbench.preferredHighContrastColorTheme",
+    "workbench.preferredHighContrastLightColorTheme",
+];
 
 static STABLE_QUALITY: AtomicBool = AtomicBool::new(false);
 
@@ -263,6 +272,7 @@ impl Registry {
         registry.debuggers = crate::debuggers::debuggers(extensions);
         registry.list_folding_range_providers(extensions);
         registry.list_default_formatters(extensions, &[]);
+        registry.list_color_themes(extensions);
         registry.finish();
         if extensions.is_empty() {
             let model = registry.default_model();
@@ -272,6 +282,44 @@ impl Registry {
             registry.cached_context_keys = Some(Arc::new(keys));
         }
         registry
+    }
+
+    /// themeConfiguration.ts `updateColorThemeConfigurationSchemas` shares one list across the five color settings.
+    fn list_color_themes(&mut self, extensions: &[(&str, &Value)]) {
+        let mut seen = HashSet::new();
+        let mut themes = Vec::new();
+        for (_, description) in extensions {
+            for theme in description["contributes"]["themes"].as_array().into_iter().flatten() {
+                let Some(path) = theme["path"].as_str().filter(|path| !path.is_empty()) else { continue };
+                let label = theme["label"].as_str().unwrap_or_else(|| Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path));
+                let id = theme["id"].as_str().unwrap_or(label);
+                if seen.insert(id) {
+                    themes.push((id, label, theme["description"].as_str().unwrap_or_default()));
+                }
+            }
+        }
+        if themes.is_empty() {
+            return;
+        }
+        // A partial extension list can omit the built-ins already present in the core schema.
+        let core = &self.properties["workbench.colorTheme"].schema;
+        for (index, value) in core["enum"].as_array().into_iter().flatten().enumerate() {
+            if let Some(id) = value.as_str().filter(|id| seen.insert(*id)) {
+                themes.push((id, core["enumItemLabels"][index].as_str().unwrap_or(id), core["enumDescriptions"][index].as_str().unwrap_or_default()));
+            }
+        }
+        themes.sort_by_cached_key(|(_, label, _)| label.to_lowercase());
+        let ids = Value::Array(themes.iter().map(|(id, _, _)| json!(id)).collect());
+        let labels = Value::Array(themes.iter().map(|(_, label, _)| json!(label)).collect());
+        let descriptions = Value::Array(themes.iter().map(|(_, _, description)| json!(description)).collect());
+        let properties = Arc::make_mut(&mut self.properties);
+        for key in COLOR_THEME_SETTINGS {
+            let Some(property) = properties.get_mut(key) else { continue };
+            let schema = Arc::make_mut(&mut property.schema);
+            schema["enum"] = ids.clone();
+            schema["enumItemLabels"] = labels.clone();
+            schema["enumDescriptions"] = descriptions.clone();
+        }
     }
 
     /// formatActionsMultiple.ts `_updateConfigValues`: `editor.defaultFormatter` offers None, then the extensions with
@@ -718,6 +766,33 @@ mod tests {
         let schema = &registry.properties["editor.defaultFormatter"].schema;
         assert_eq!(schema["enum"], json!([null, "vscode.typescript-language-features", "vscode.css-language-features", "esbenp.prettier", "vscode.git"]));
         assert_eq!(schema["enumItemLabels"], json!(["None", "TS", "CSS", "Prettier", "Git"]));
+    }
+
+    #[test]
+    fn color_theme_settings_offer_contributed_ids_with_their_labels_and_descriptions() {
+        let extension = json!({ "contributes": {
+            "themes": [
+                { "id": "cloud", "label": "Morning", "path": "./cloud.json", "description": "Pale blue" },
+                { "id": "cloud", "label": "Duplicate", "path": "./duplicate.json" },
+                { "label": "Dawn", "path": "./dawn.json" },
+                { "path": "./themes/north.json" },
+                { "label": "Missing" }
+            ],
+            "configurationDefaults": { "workbench.preferredLightColorTheme": "cloud" }
+        } });
+        let registry = Registry::with_extensions(&[("test.themes", &extension)]);
+        assert_eq!(registry.properties["workbench.preferredLightColorTheme"].default, "cloud");
+        for key in COLOR_THEME_SETTINGS {
+            let schema = &registry.properties[key].schema;
+            let ids = schema["enum"].as_array().unwrap();
+            let position = |id: &str| ids.iter().position(|value| value == id).unwrap();
+            assert!(position("Dawn") < position("cloud") && position("cloud") < position("north.json"), "{key}");
+            assert_eq!(schema["enumItemLabels"][position("cloud")], "Morning");
+            assert_eq!(schema["enumDescriptions"][position("cloud")], "Pale blue");
+            assert_eq!(ids.iter().filter(|value| *value == "cloud").count(), 1);
+            assert!(ids.iter().any(|value| value == "Dark 2026"));
+            assert!(!ids.iter().any(|value| value == "Missing"));
+        }
     }
 
     #[test]
