@@ -529,7 +529,7 @@ fn detail_scroll_follows_only_the_same_record_and_join_on_restore() {
     }
 }
 
-fn double_click_separator(cx: &mut VisualTestContext, selector: &'static str, shift: bool) {
+pub(super) fn double_click_separator(cx: &mut VisualTestContext, selector: &'static str, shift: bool) {
     let position = cx.debug_bounds(selector).unwrap().center();
     let modifiers = gpui::Modifiers { shift, ..Default::default() };
     let button = gpui::MouseButton::Left;

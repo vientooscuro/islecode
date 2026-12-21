@@ -1,9 +1,15 @@
 //! Table.vue's column chooser and resize handles. Keep local overrides across page changes
 //! only while the same query and projection are active. Never reveal a metadata-hidden field.
 use super::super::{Design, Ticket, chrome::label};
-use super::{Grid, Model, View, Workbench};
+use super::{Grid, Model, View, Workbench, fit::MANUAL_MAX};
 use gpui::{AnyElement, ClickEvent, Context, DragMoveEvent, MouseButton, MouseDownEvent, Render, Role, Window, div, prelude::*, px};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+#[derive(Clone)]
+enum Width {
+    Drag(f32),
+    Fit(f32, Design),
+}
 
 #[derive(Clone, Default)]
 pub(in crate::workbench::ozma) struct Columns {
@@ -11,12 +17,14 @@ pub(in crate::workbench::ozma) struct Columns {
     pub layouts: bool,
     names: Vec<String>,
     hidden: BTreeSet<usize>,
-    widths: BTreeMap<usize, f32>,
+    widths: BTreeMap<usize, Width>,
 }
 
 impl Columns {
     pub(super) fn width(&self, col: usize) -> Option<f32> {
-        self.widths.get(&col).copied()
+        match self.widths.get(&col)? {
+            Width::Drag(w) | Width::Fit(w, _) => Some(*w),
+        }
     }
 
     pub(super) fn reconcile(&mut self, model: &Model) -> bool {
@@ -43,6 +51,14 @@ impl Model {
     }
 }
 
+// Take both ends and the current screen of the sorted, filtered projection once.
+fn fit_rows(rows: &[usize], first: usize) -> impl Iterator<Item = usize> + Clone + '_ {
+    let n = rows.len();
+    let (head, tail) = if n <= 128 { (n, n) } else { (32, n - 32) };
+    let top = first.min(tail.saturating_sub(64)).max(head);
+    rows[..head].iter().chain(&rows[top..(top + 64).min(tail)]).chain(&rows[tail..]).copied()
+}
+
 impl Grid {
     pub(super) fn project(&mut self, model: &Model) {
         self.cols = (0..model.columns.len())
@@ -56,18 +72,39 @@ impl Grid {
     }
 
     fn fit_columns(&mut self, model: &Model, design: Design, only: Option<usize>) {
-        // Sample the sorted, filtered projection only when requested. Keep both ends and
-        // the current screen without remeasuring overlapping ranges on short pages.
-        let n = self.rows.len();
-        let (head, tail) = if n <= 128 { (n, n) } else { (32, n - 32) };
-        let top = self.list.logical_scroll_top().item_ix.min(tail.saturating_sub(64)).max(head);
-        let rows = self.rows[..head].iter().chain(&self.rows[top..(top + 64).min(tail)]).chain(&self.rows[tail..]).copied();
+        let rows = fit_rows(&self.rows, self.list.logical_scroll_top().item_ix);
         for &col in &self.cols {
             if only.is_none_or(|target| target == col) {
-                self.columns.widths.insert(col, model.content_width(col, rows.clone(), design));
+                let width = model.content_width(col, rows.clone(), design);
+                self.columns.widths.insert(col, Width::Fit(width, design));
             }
         }
         self.list.remeasure();
+    }
+
+    // Deferred lookups replace short IDs after an explicit fit. Only grow for changed
+    // cells still in the sample. Dragging or resetting replaces the fit entirely.
+    pub(super) fn widen_fitted_labels(&mut self, model: &Model, cells: &[(usize, usize, u16)]) -> bool {
+        if self.columns.widths.is_empty() {
+            return false;
+        }
+        let mut sample = None;
+        let mut resized = false;
+        for &(row, col, _) in cells {
+            let Some(Width::Fit(width, design)) = self.columns.widths.get_mut(&col) else { continue };
+            if *width >= f32::from(MANUAL_MAX) {
+                continue;
+            }
+            let sampled = sample.get_or_insert_with(|| fit_rows(&self.rows, self.list.logical_scroll_top().item_ix).collect::<HashSet<_>>());
+            if sampled.contains(&row) && self.cols.contains(&col) {
+                let next = f32::from(model.cell_width(row, col, *design).min(MANUAL_MAX));
+                if next > *width {
+                    *width = next;
+                    resized = true;
+                }
+            }
+        }
+        resized
     }
 
     fn toggle(&mut self, model: &Model, col: usize) {
@@ -151,7 +188,7 @@ impl Workbench {
                 let width = (w + f32::from(event.event.position.x - event.bounds.center().x)).clamp(56., 4096.);
                 if (width - w).abs() > 0.5 {
                     let Some((_, grid)) = view.grid_data(scope) else { return };
-                    grid.columns.widths.insert(col, width);
+                    grid.columns.widths.insert(col, Width::Drag(width));
                     grid.list.remeasure();
                     cx.notify();
                 }
@@ -267,7 +304,7 @@ mod tests {
         grid.toggle(&model, 1);
         assert_eq!(grid.cols, [0, 2]);
         grid.toggle(&model, 2);
-        grid.columns.widths.insert(0, 180.);
+        grid.columns.widths.insert(0, Width::Drag(180.));
         grid.reset(&model);
         assert_eq!(grid.cols, [0]);
         assert_eq!(grid.columns.width(0), Some(180.));

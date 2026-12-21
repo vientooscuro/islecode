@@ -247,7 +247,7 @@ impl Grid {
         let mut rows = BTreeSet::new();
         let mut widths: BTreeMap<usize, (u16, bool)> = BTreeMap::new();
         let mut sort_changed = false;
-        for (row, col, before) in changes.cells {
+        for &(row, col, before) in &changes.cells {
             rows.insert(row);
             sort_changed |= self.order.is_some_and(|(sort, _)| sort == col);
             if model.fits_content(col) && !model.deleted(row) {
@@ -277,8 +277,12 @@ impl Grid {
         self.timeline.remeasure_labels(model, &rows);
         let filter = if self.local_filter { self.filter.trim().to_lowercase() } else { String::new() };
         if sort_changed || !filter.is_empty() {
-            self.merge_label_rows(model, rows, &filter, resized);
-        } else if !resized {
+            self.merge_label_rows(model, std::mem::take(&mut rows), &filter, resized);
+        }
+        resized |= self.widen_fitted_labels(model, &changes.cells);
+        if resized {
+            self.list.remeasure();
+        } else if !rows.is_empty() {
             // A stable order lets us find just the changed slots, without a row scan.
             remeasure_rows(&self.list, rows.into_iter().filter_map(|row| {
                 if let Some(order) = self.order {
@@ -288,7 +292,6 @@ impl Grid {
                 }
             }));
         }
-        if resized { self.list.remeasure(); }
     }
 
     // A single ID can label thousands of rows. Sort only the changed subset,

@@ -5,7 +5,7 @@ use super::{Grid, Model, View};
 use crate::contextkey::truthy;
 
 const MAX_WIDTH: u16 = 4096;
-const MANUAL_MAX: u16 = 600;
+pub(super) const MANUAL_MAX: u16 = 600;
 
 fn text_width(s: &str) -> u16 {
     // Count Unicode scalars and stop once a wider label can no longer change the column.
@@ -85,7 +85,7 @@ impl Model {
         width.clamp(72, MANUAL_MAX).into()
     }
 
-    fn cell_width(&self, row: usize, col: usize, design: Design) -> u16 {
+    pub(super) fn cell_width(&self, row: usize, col: usize, design: Design) -> u16 {
         let cell = &self.rows[row][col];
         if !cell.select_allowed {
             return restricted_width(cell.current_pun());
