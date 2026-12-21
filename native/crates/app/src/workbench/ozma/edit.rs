@@ -60,8 +60,16 @@ impl View {
                 row
             }
             None => {
-                if layout == Layout::MultiSelect && model.rows.iter().enumerate().any(|(row, _)| !model.deleted(row) && model.value(row, col) == &value) {
-                    return Err("This entry is already selected.".into());
+                if layout == Layout::MultiSelect {
+                    if !super::special::can_add_reference(model, col) {
+                        return Err("This reference cannot be selected.".into());
+                    }
+                    // The insert template and individual join rows may have different domains.
+                    if model.rows.iter().enumerate().any(|(row, cells)| {
+                        cells[col].select_allowed && !model.deleted(row) && model.value(row, col) == &value
+                    }) {
+                        return Err("This entry is already selected.".into());
+                    }
                 }
                 let mut defaults = if layout == Layout::Timeline {
                     super::special::timeline_defaults(model, model.username.as_deref())
@@ -343,6 +351,9 @@ impl Workbench {
             return;
         };
         let Some(cell) = model.field_cell(row, col).filter(|cell| cell.editable) else { return };
+        if row.is_none() && view.layout_at(scope) == Layout::MultiSelect && !super::special::can_add_reference(model, col) {
+            return;
+        }
         if row.is_some_and(|r| model.deleted(r) || model.control(r, col) == "iframe") {
             return;
         }
