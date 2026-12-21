@@ -2,7 +2,7 @@
 //! A filter belongs to a query. It never owns a row binding or a transaction.
 mod render;
 
-use super::{Layout, Model, View, Workbench, model, navigation, pages::PageMove};
+use super::{Design, Layout, Model, View, Workbench, model, navigation, pages::PageMove};
 use crate::contextkey::truthy;
 use chrono::{DateTime, SecondsFormat};
 use gpui::{Context, Task, UniformListScrollHandle, Window};
@@ -303,6 +303,10 @@ impl Arguments {
             && self.fields.iter().zip(&previous.fields).all(|(a, b)| a.info == b.info && a.attrs == b.attrs)
     }
 
+    fn has_editor(&self, design: Design) -> bool {
+        self.show_button && self.visible.iter().any(|&i| !design.cards() || self.fields[i].name != "id")
+    }
+
     pub(super) fn allows(&self, index: usize) -> bool {
         self.visible.contains(&index) && self.fields[index].attrs["soft_disabled"] != true && self.fields[index].attrs["read_only"] != true
     }
@@ -427,7 +431,7 @@ impl View {
     fn begin_filters(&mut self, scope: usize, cx: &mut Context<Workbench>) -> bool {
         if !self.can_filter(scope)
             || self.filters.as_ref().is_some_and(|e| e.open || (e.timer.is_some() && e.scope != scope))
-            || self.arguments_at(scope).is_none_or(|a| a.visible.is_empty())
+            || self.arguments_at(scope).is_none_or(|a| !a.has_editor(self.design))
         {
             return false;
         }
@@ -673,9 +677,8 @@ impl View {
         let Some(editor) = self.filters.as_ref().filter(|e| e.scope == model.scope) else {
             return;
         };
-        let keep = movement.filters()
-            && (editor.open || editor.queued_text.is_some())
-            && model.arguments.as_ref().is_some_and(|args| args.show_button && !args.visible.is_empty());
+        let keep =
+            movement.filters() && (editor.open || editor.queued_text.is_some()) && model.arguments.as_ref().is_some_and(|args| args.has_editor(self.design));
         if keep
             && self
                 .arguments_at(model.scope)
@@ -705,6 +708,7 @@ impl View {
             grid.failed = Some(PageMove::Reload);
         }
         if request.movement.filters()
+            && self.arguments_at(request.scope).is_some_and(|args| args.has_editor(self.design))
             && let Some(editor) = self.filters.as_mut().filter(|e| e.scope == request.scope)
         {
             if let Some((index, text)) = editor.queued_text.take() {
@@ -782,7 +786,7 @@ impl Workbench {
             return;
         };
         // A chips-only table has no panel to own a draft or show Retry.
-        if !args.show_button {
+        if !args.has_editor(view.design) {
             if view.idle() && view.can_filter(scope) {
                 match args.build(&BTreeMap::from([(index, Value::Null)])) {
                     Ok(args) => view.change_arguments(scope, args, PageMove::Filters),
