@@ -591,3 +591,23 @@ fn an_interrupted_nested_goto_retries_the_original_child(cx: &mut gpui::TestAppC
     click(cx, "ozma-related-0-2-load");
     assert_eq!(sent(&mut retry)["target"], child["target"]);
 }
+
+#[gpui::test]
+fn empty_type_links_leave_related_table_rows_available(cx: &mut gpui::TestAppContext) {
+    for link in [Value::Null, json!(false), json!({})] {
+        let (wb, cx) = fixture(cx);
+        let mut first = open(&wb, cx, project(7, "Parent", json!({"ref":{"name":"lookup"}})));
+        assert_eq!(sent(&mut first)["scope"], 1);
+        let mut child = project(9, "Child", Value::Null);
+        child["result"]["attributes"] = json!({"type":{"link":link}});
+        let mut pending = load(&wb, cx, child);
+        assert!(pending.try_recv().unwrap().is_none());
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            let table = view.model_at(1).expect("ordinary table with a missing link");
+            assert_eq!(view.layout_at(1), Layout::Table);
+            assert_eq!(table.value(0, 0), "Child");
+            assert!(view.status.is_empty());
+        });
+    }
+}

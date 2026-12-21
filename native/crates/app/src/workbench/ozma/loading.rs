@@ -248,6 +248,14 @@ impl View {
             self.live.inflight = None;
             return;
         }
+        // UserView.vue::userViewType falls back to a regular table when
+        // the type attribute has no link, including an explicit null.
+        let redirect = matches!(&page, Page::Main(page) if self.live.inflight.is_none()
+            && !matches!(page.request.movement, PageMove::Append | PageMove::Prefix)
+            && page.model.attrs["type"].get("link").is_some_and(|link| link.is_string() || link.as_object().is_some_and(|o| !o.is_empty())));
+        if request.is_some_and(|r| (redirect || r.redirects.pending.is_some()) && self.superseded_filter_redirect(r)) {
+            return;
+        }
         let mut page = match page {
             Page::Unchanged(scope, token) => {
                 self.live.inflight = None;
@@ -298,9 +306,7 @@ impl View {
             }
             Page::Error(request, error) => return self.page_error(*request, error, cx),
             Page::Main(mut page) => {
-                if self.live.inflight.is_none() && !matches!(page.request.movement, PageMove::Append | PageMove::Prefix)
-                    && page.model.attrs["type"].get("link").is_some()
-                {
+                if redirect {
                     match self.redirect_target(&page.request, &page.model) {
                         Ok(route) => self.redirect_page(*page.request, route),
                         Err(message) => self.page_error(*page.request, message.into(), cx),

@@ -700,13 +700,42 @@ impl View {
         }
     }
 
-    pub(super) fn argument_failure(&mut self, request: &super::PageRequest, error: String) {
+    // A redirect has no compatible argument editor of its own. Keep the
+    // original model and draft until the most recent input has been applied.
+    pub(super) fn superseded_filter_redirect(&mut self, request: &super::PageRequest) -> bool {
+        let original = request.redirects.pending.as_ref().map_or(request, |next| &next.origin);
+        if !matches!(original.movement, PageMove::AutoFilters { .. }) {
+            return false;
+        }
+        let scope = original.scope;
+        let Some(editor) = self.filters.as_ref().filter(|e| e.scope == scope) else { return false };
+        let composing = editor.input.is_some() && self.input.view.marked.is_some();
+        let changed = editor.queued_text.as_ref().is_some_and(|(index, text)| {
+            self.arguments_at(scope).and_then(|args| args.fields.get(*index))
+                .is_some_and(|field| field.input_text(editor.value(field, *index)) != text.as_str())
+        });
+        if !changed && !composing {
+            return false;
+        }
+        let editor = self.filters.as_mut().unwrap();
+        if let Some((index, text)) = editor.queued_text.take() {
+            editor.draft.insert(index, text.into());
+        }
+        editor.deferred = true;
+        self.sync_argument_reset();
+        self.invalidate_filter_cursor(scope);
+        true
+    }
+
+    fn invalidate_filter_cursor(&mut self, scope: usize) {
         // A read can consume an infinite-scroll receipt even when the new query fails.
-        if self.query_at(request.scope).can_append()
-            && let Some((_, grid)) = self.grid_data(request.scope)
-        {
+        if self.query_at(scope).can_append() && let Some((_, grid)) = self.grid_data(scope) {
             grid.failed = Some(PageMove::Reload);
         }
+    }
+
+    pub(super) fn argument_failure(&mut self, request: &super::PageRequest, error: String) {
+        self.invalidate_filter_cursor(request.scope);
         if request.movement.filters()
             && self.arguments_at(request.scope).is_some_and(|args| args.has_editor(self.design))
             && let Some(editor) = self.filters.as_mut().filter(|e| e.scope == request.scope)
