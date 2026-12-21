@@ -1,9 +1,10 @@
 //! Board.vue keys columns by their value. Keep GPUI handles on the owning Grid,
 //! and only logical positions in navigation history.
+use super::super::realtime::Patch;
 use super::{Board, Lane, Model};
 use gpui::{ListAlignment, ListOffset, ListState, ScrollHandle, point, px};
 use serde_json::Value;
-use std::{cell::{OnceCell, Ref, RefCell}, collections::HashMap, sync::Arc};
+use std::{cell::{OnceCell, Ref, RefCell}, collections::{BTreeSet, HashMap}, sync::Arc};
 
 pub(super) const GAP: f32 = 10.;
 
@@ -19,6 +20,21 @@ pub(in crate::workbench::ozma) struct Position {
 impl Position {
     pub(in crate::workbench::ozma) fn rows(&self) -> impl Iterator<Item = usize> + '_ {
         self.cards.values().filter_map(|p| p.row)
+    }
+
+    // A replacement has no reverse edge. Resolve its identity only if a second
+    // change can move another card across the viewport in the same patch.
+    pub(in crate::workbench::ozma) fn include_replaced_rows(&self, old: &Model, page: &Model, patch: &Patch, wanted: &mut BTreeSet<usize>) {
+        if patch.indices.len() < 2 || !self.rows().any(|row| patch.reverse[row].is_none()) {
+            return;
+        }
+        if let Some(Ok(board)) = old.board.get() && patch.indices.iter().enumerate().all(|(index, &row)| {
+            old.value(row, board.group) == page.value(index, board.group)
+                && board.order.is_none_or(|col| old.value(row, col) == page.value(index, col))
+        }) {
+            return;
+        }
+        wanted.extend(self.rows().filter(|&row| patch.reverse[row].is_none()));
     }
 }
 

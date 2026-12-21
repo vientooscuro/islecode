@@ -957,24 +957,57 @@ fn scroll_board(cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
 
 #[gpui::test]
 fn board_scroll_stays_with_the_top_card_when_a_rank_patch_moves_another_ahead(cx: &mut gpui::TestAppContext) {
+    check_rank_patch(cx, false);
+}
+
+#[gpui::test]
+fn board_scroll_when_a_patch_renames_the_top_card_and_moves_another_ahead(cx: &mut gpui::TestAppContext) {
+    check_rank_patch(cx, true);
+}
+
+fn check_rank_patch(cx: &mut gpui::TestAppContext, rename: bool) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
     let (wb, cx) = fixture(cx);
+    cx.simulate_resize(gpui::size(px(1280.), px(700.)));
     let mut page = long_board();
     let _pending = open(&wb, cx, page.clone());
-    let position = scroll_board(cx);
+    let first = cx.debug_bounds("ozma-board-card-0").unwrap();
+    for _ in 0..3 {
+        cx.simulate_event(ScrollEvent {
+            position: first.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+    let top = cx.debug_bounds("ozma-board-card-5").unwrap();
+    assert!(top.top() < first.top() && top.bottom() > first.top(), "{first:?} {top:?}");
     let mut last = page["result"]["rows"].as_array_mut().unwrap().pop().unwrap();
     last["values"][1]["value"] = json!(-1);
-    page["result"]["rows"] = json!([last]);
+    let indices = if rename {
+        let mut first = page["result"]["rows"][5].take();
+        first["values"][2]["value"] = json!("Renamed");
+        page["result"]["rows"] = json!([first, last]);
+        vec![5, 19]
+    } else {
+        page["result"]["rows"] = json!([last]);
+        vec![19]
+    };
     wb.update(cx, |wb, cx| {
         let view = wb.ozma.as_mut().unwrap();
         view.load();
         let Phase::Loading(request) = std::mem::replace(&mut view.phase, Phase::Idle) else { panic!() };
-        let patch = super::super::realtime::Patch::parse(json!({"base":"a","length":20,"indices":[19],"moves":[]}), "a", 20, 20, 1).unwrap();
+        let delta = json!({"base":"a","length":20,"indices":indices,"moves":[]});
+        let patch = super::super::realtime::Patch::parse(delta, "a", 20, 20, indices.len()).unwrap();
         view.accept_live(*request, Model::parse(&page).unwrap(), Some(patch), None, false, cx);
         assert_eq!(view.model_at(0).unwrap().value(19, 1), -1);
+        if rename {
+            assert_eq!(view.model_at(0).unwrap().value(5, 2), "Renamed");
+        }
         cx.notify();
     });
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("ozma-board-card-4").unwrap().origin, position);
+    assert_eq!(cx.debug_bounds("ozma-board-card-5").unwrap().origin, top.origin);
 }
 
 #[gpui::test]

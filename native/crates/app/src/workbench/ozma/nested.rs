@@ -688,7 +688,6 @@ impl View {
         let board = widths.as_ref().and_then(|_| grid.board_scroll.remember(old));
         let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
             .then(|| (grid.filter.clone(), grid.local_filter));
-        let child_rows = old.save_rows(&children);
         // Computed forms often have no row keys at all. Keep such a placement only
         // for the same projection, exact link, arguments, defaults and access mode.
         let anonymous = old.main == page.main && old.column_info == page.column_info
@@ -705,6 +704,11 @@ impl View {
             };
             Some((r, to))
         }).collect();
+        let mut wanted = children;
+        if let (Some(position), Some(delta)) = (&board, &patch) {
+            position.include_replaced_rows(old, &page, delta, &mut wanted);
+        }
+        let saved_rows = old.save_rows(&wanted);
         let model = if let Some(patch) = &patch {
             let mut model = if scope == 0 { self.model.take() } else { self.nested.entries.get_mut(&scope).and_then(|entry| entry.model.take()) }.unwrap();
             model.apply_rows(page, patch);
@@ -712,7 +716,7 @@ impl View {
         } else {
             page
         };
-        let mut remap = model.map_rows(&child_rows);
+        let mut remap = model.map_rows(&saved_rows);
         for (from, to) in placements {
             if to < model.rows.len() && model.main_id(to).is_none() && !remap.values().any(|&dest| dest == to) {
                 remap.insert(from, to);
@@ -740,7 +744,7 @@ impl View {
         } else if let (Some(patch), Some(widths)) = (&patch, widths) {
             grid.replace_cells(&patch.indices, widths);
             if model.board.get().is_none() {
-                grid.board_scroll.restore(&model, board, |row| patch.reverse[row]);
+                grid.board_scroll.restore(&model, board, |row| patch.reverse[row].or_else(|| remap.get(&row).copied()));
             }
         }
         *current = Some(model);
