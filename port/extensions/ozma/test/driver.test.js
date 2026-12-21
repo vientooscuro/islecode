@@ -27,7 +27,10 @@ test('OzmaCRM paginates metadata, tolerates restricted sources and executes name
 				Array.from({ length: 500 }, (_, i) => ['crm', 'item' + i, i + 1]));
 		}
 		if (body.query?.includes('public.user_views')) return entries(['schema_name', 'name', 'id'], [['crm', 'orders', 12]]);
-		if (body.query?.includes('public.actions')) return entries(['schema_name', 'name', 'id'], [['crm', 'submit', 72]]);
+		if (body.query?.includes('public.actions')) {
+			if (body.query.includes('where id = 72')) return entries(['schema_name', 'name', 'function'], [['crm', 'submit', 'return 72']]);
+			return entries(['schema_name', 'name', 'id'], [['crm', 'submit', 72]]);
+		}
 		if (body.query) return new Response(null, { status: 403 });
 		return entries(['count', 'total'], [[0, null]]);
 	}, async () => {
@@ -41,8 +44,8 @@ test('OzmaCRM paginates metadata, tolerates restricted sources and executes name
 		});
 		assert.deepEqual(calls.at(-1), ['https://sample.api.ozma.org/views/by_name/crm/orders/entries',
 			{ args: { active: true }, chunk: { limit: 13 } }, 'error']);
-		await db.source(items[501]);
-		assert.equal(calls.at(-1)[1].query, 'select "function" from public.actions where id = 72');
+		assert.equal(await db.source(items[501]), 'return 72');
+		await assert.rejects(db.source({ ...items[501], name: 'previous' }), /moved/);
 		await assert.rejects(db.source({ kind: 'Action', id: 'invalid' }), /Invalid/);
 		db.close();
 	});
@@ -93,7 +96,8 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		const body = JSON.parse(options.body);
 		if (url.endsWith('/transaction/')) {
 			updates.push(body.operations);
-			return Response.json({ results: [{ id: 9 }] });
+			current[2] = body.operations[0].args.replacement;
+			return Response.json({ results: [{ type: 'command' }] });
 		}
 		if (body.query) return entries(['schema', 'name', 'query'], [current]);
 		return Response.json({
@@ -108,8 +112,34 @@ test('UserView renders form metadata and refuses stale source or a renamed targe
 		await db.publish(item, 'select 1', 'select 2');
 		current = ['crm', 'other', 'select 1'];
 		await assert.rejects(db.publish(item, 'select 1', 'select 2'), /moved/);
-		assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: 'user_views' },
-			id: 9, fields: { query: 'select 2' } }]]);
+		assert.equal(updates.length, 1);
+		const [op] = updates[0];
+		assert.equal(op.type, 'command');
+		assert.match(op.command, /update public\.user_views set "query" = \$replacement where id = \$id and schema_id=>name = \$schema_name and "name" = \$object_name and "query" = \$original$/);
+		assert.deepEqual(op.args, { id: 9, schema_name: 'crm', object_name: 'contacts', original: 'select 1', replacement: 'select 2' });
+	});
+});
+
+test('an intervening write cannot be overwritten between reading and publishing a view', async () => {
+	const item = { kind: 'View', schema: 'crm', name: 'contacts', id: 12 };
+	let current = 'select 1 as a';
+	let writes = 0;
+	await fixture(async (url, options) => {
+		const body = JSON.parse(options.body);
+		if (body.query) return entries(['schema', 'name', 'query'], [['crm', 'contacts', current]]);
+		assert.ok(url.endsWith('/transaction/'));
+		if (!writes++) current = 'select 2 as a';
+		const [op] = body.operations;
+		if (op.type === 'update') current = op.fields.query;
+		else if (op.args.original === current) current = op.args.replacement;
+		return Response.json({ results: [op.type === 'update' ? { id: 12 } : { type: 'command' }] });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		await assert.rejects(db.publish(item, current, 'select 3 as a'), /changed/);
+		assert.equal(current, 'select 2 as a');
+		await db.publish(item, current, 'select 3 as a');
+		assert.equal(current, 'select 3 as a');
+		assert.equal(writes, 2);
 	});
 });
 
@@ -125,17 +155,21 @@ test('publishes only the selected JavaScript field and verifies its identity', a
 			const body = JSON.parse(opts.body);
 			if (body.query) {
 				assert.ok(body.query.includes(`"${identity}", "${field}" from public.${table} where id = 1`));
-				return entries(['schema_name', identity, field], [['crm', 'sample', 'before']]);
+				return entries(['schema_name', identity, field], [['crm', 'sample', updates.length ? 'after' : 'before']]);
 			}
 			updates.push(body.operations);
-			return Response.json({ results: [{ id: 1 }] });
+			return Response.json({ results: [{ type: 'command' }] });
 		}, async () => {
 			const db = await connect({ host: 'sample' });
 			await assert.rejects(db.publish(item, undefined, 'after'), /Load/);
 			await assert.rejects(db.publish(item, 'stale', 'after'), /changed/);
 			await db.publish(item, 'before', 'after');
-			assert.deepEqual(updates, [[{ type: 'update', entity: { schema: 'public', name: table },
-				id: 1, fields: { [field]: 'after' } }]]);
+			assert.equal(updates.length, 1);
+			const [op] = updates[0];
+			assert.equal(op.type, 'command');
+			assert.ok(op.command.includes(`update public.${table} set "${field}" = $replacement`));
+			assert.ok(op.command.endsWith(`and "${identity}" = $object_name and "${field}" = $original`));
+			assert.deepEqual(op.args, { id: 1, schema_name: 'crm', object_name: 'sample', original: 'before', replacement: 'after' });
 		});
 	}
 });
@@ -734,6 +768,47 @@ test('native UserString bridge projects only displayed cell labels and leaves bu
 	});
 });
 
+test('UserString projections for returned links and post-create prompts preserve raw action data', async () => {
+	const ref = message => ({ schema: 'crm', message });
+	const command = { action: { schema: 'crm', name: 'review' }, args: { caption: ref('Hidden') },
+		caption: ref('Review'), confirm: { message: ref('Ready'), oktitle: ref('Proceed') } };
+	const action = {
+		finishInfo: { status: 'warning', message: ref('Pending') },
+		result: { toast: ref('Saved'), title: ref('Tasks'), next: {
+			question: { title: ref('Continue') }, yes: command, no: { ref: { name: 'more' }, args: { title: ref('Hidden') } },
+		} },
+	};
+	let reads = 0;
+	const result = { attributes: { post_create_link: command }, rows: [] };
+	await fixture(async (url, options) => {
+		if (url.endsWith('/translations_by_language/entries')) {
+			reads++;
+			assert.equal(JSON.parse(options.body).args.language, 'pt');
+			return entries(['schema_name', 'message', 'translation'], [
+				['crm', 'Proceed', 'Avançar'], ['crm', 'Review', 'Rever'], ['crm', 'Ready', 'Pronto?'],
+				['crm', 'Pending', 'Pendente'], ['crm', 'Continue', 'Continuar?'],
+				['crm', 'Saved', 'Salvo'], ['crm', 'Tasks', 'Tarefas'], ['crm', 'Hidden', 'Privado'],
+			]);
+		}
+		if (url.endsWith('/run')) return Response.json(action);
+		return Response.json({ info: { columns: [] }, result });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const item = { schema: 'crm', name: 'tasks' };
+		const run = operation => db.userView({ item, language: 'pt-BR', operation });
+		const reply = await run({ type: 'action', schema: 'crm', name: 'apply', args: {} });
+		assert.deepEqual(reply.action, action);
+		const labels = { Proceed: 'Avançar', Review: 'Rever', Ready: 'Pronto?' };
+		assert.deepEqual(structuredClone(reply.userStrings), {
+			crm: { ...labels, Pending: 'Pendente', Continue: 'Continuar?', Saved: 'Salvo', Tasks: 'Tarefas' },
+		});
+		const page = await run({ type: 'load', offset: 0, limit: 20 });
+		assert.deepEqual(page.view.result.attributes.post_create_link, command);
+		assert.deepEqual(structuredClone(page.view.userStrings), { crm: labels });
+		assert.equal(reads, 1);
+	});
+});
+
 test('native UserString projection uses the form mode default for omitted and null arguments', async () => {
 	const item = { schema: 'crm', name: 'contacts' };
 	const value = { ref: item, caption: { schema: 'crm', message: 'Tasks' } };
@@ -790,6 +865,33 @@ test('native UserString bridge follows only content in one-column menus, includi
 		const { view } = await load('menu');
 		assert.deepEqual(view.result.rows[0].values[0].value, value);
 		assert.deepEqual(structuredClone(view.userStrings), { ['__proto__']: { Group: 'Grupo', constructor: 'Abrir' } });
+	});
+});
+
+test('each write carries the permissions in effect when its request is sent', async () => {
+	const host = 'http://127.0.0.1:5099';
+	const events = [];
+	const item = { schema: 'crm', name: 'tasks' };
+	await fixture(async url => {
+		if (url === host + '/token') return Response.json({ access_token: require('node:crypto').randomUUID(), expires_in: 1 });
+		if (url.endsWith('/transaction/')) {
+			events.push('save');
+			return Response.json({ results: [{ type: 'insert', id: 2 }] });
+		}
+		if (url.endsWith('/run')) {
+			events.push('action');
+			return Response.json({ result: 'done' });
+		}
+		return entries([], []);
+	}, async () => {
+		const db = await connect({ host, user: 'test', database: host + '/token' }, require('node:crypto').randomUUID());
+		await db.query('select 1', item, 1, 'funql');
+		db.onInvalidate(event => events.push(event.reason));
+		const run = operation => db.userView({ item, started: () => events.push('started'), operation });
+		await run({ type: 'save', operations: [{ type: 'insert', entity: item, fields: { title: 'Draft' } }] });
+		await run({ type: 'action', schema: 'crm', name: 'send', args: {} });
+		assert.deepEqual(events, ['auth', 'started', 'save', 'write', 'auth', 'started', 'action', 'write']);
+		db.close();
 	});
 });
 

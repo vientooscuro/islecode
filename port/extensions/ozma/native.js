@@ -32,7 +32,7 @@ function subscribe(worker, session, receive) {
 }
 
 // The workbench holds one reply per idle tab. No public extension command accepts transactions.
-async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady, openTab, target, defaults }) {
+async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady, openTab, target, defaults, openSource, revision }) {
 	const parameters = JSON.parse(args || '{}');
 	if (!parameters || Array.isArray(parameters) || typeof parameters !== 'object') throw Error('Expected JSON view arguments.');
 	if (text !== undefined && !text.trim()) throw Error('Enter FunQL to open the draft.');
@@ -40,7 +40,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 	const command = '_isle.ozma.userView';
 	const invoke = payload => vscode.commands.executeCommand(command, { ...payload, session });
 	const title = item.schema + '.' + item.name + ' · ' + connection + (text ? ' · Draft' : '');
-	let disposed = false, subscribed = false, finish, exportJob, lookup;
+	let disposed = false, subscribed = false, finish, exportJob, sourceJob, lookup;
 	const closed = new Promise(resolve => { finish = resolve; });
 	function dispose() {
 		if (disposed) return;
@@ -118,11 +118,49 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		exportJob = undefined;
 		if (!disposed) await dispatch(await invoke(status));
 	}
+	// Only the editor callback sees the source. The workbench receives a probe
+	// and a completion, never FunQL through the command channel.
+	async function editSource(operation) {
+		const ref = operation.target ?? item;
+		if (!openSource || !validName(ref?.schema) || !validName(ref?.name) || !operation.args ||
+			typeof operation.args !== 'object' || Array.isArray(operation.args)) {
+			return dispatch(await invoke({ resume: true, error: 'The UserView source is unavailable.' }));
+		}
+		const target = { schema: ref.schema, name: ref.name };
+		const job = sourceJob = { id: randomUUID(), target, args: operation.args, invalid: false };
+		if (operation.target == null && text !== undefined) {
+			return showSource({ session, sourceId: job.id, item, source: text, revision, draft: true });
+		}
+		worker.postMessage({ type: 'viewSource', session, sourceId: job.id, target });
+	}
+
+	async function showSource(data) {
+		const job = sourceJob;
+		if (!job || job.id !== data.sourceId || job.opening) return;
+		job.opening = true;
+		const resume = { resume: true };
+		const current = () => !disposed && job === sourceJob && !job.invalid && vscode.workspace.isTrusted;
+		const canShow = async () => current() && (!canDispatch || await canDispatch()) &&
+			current() && await invoke({ checkSource: true }) === true && current();
+		try {
+			if (data.error || data.item?.kind !== 'View' || data.item.schema !== job.target.schema ||
+				data.item.name !== job.target.name || typeof data.source !== 'string' || !await canShow()) {
+				throw Error('Unavailable source');
+			}
+			await openSource(data, job.args, canShow);
+		} catch {
+			resume.error = 'Could not open the UserView source. Check access and refresh the catalog.';
+		}
+		sourceJob = undefined;
+		if (!disposed) await dispatch(await invoke(resume));
+	}
+
 	async function dispatch(operation) {
 		while (!disposed) {
 			if (operation && canDispatch && !await canDispatch()) return dispose();
 			if (disposed) return;
 			if (!operation || !vscode.workspace.isTrusted) return dispose();
+			if (operation.type === 'editSource') return editSource(operation);
 			if (operation.type === 'export') {
 				const status = await beginExport(operation);
 				if (!status || disposed) return;
@@ -156,6 +194,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		if (disposed) return;
 		try {
 			if (data.invalidate) {
+				if (sourceJob) sourceJob.invalid = true;
 				endLookup();
 				if (exportJob && (exportJob.saving || data.invalidate.reason !== 'auth')) exportJob.invalid = true;
 				// Deliver before any later result, even for tabs without a live feed.
@@ -178,6 +217,10 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 				}
 				return;
 			}
+			if (data.sourceId || data.source !== undefined || sourceJob) {
+				await showSource(data);
+				return;
+			}
 			if (data.exportId || data.bytes || exportJob) {
 				await finishExport(data);
 				return;
@@ -189,7 +232,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 			void vscode.window.showErrorMessage(error.message);
 		}
 	}
-	const initial = await invoke({ open: true, routingKey, title, actions, schema: item.schema, args: parameters, ...(target && { target, defaults }) });
+	const initial = await invoke({ open: true, ...(openSource && { editSource: true }), routingKey, title, actions, schema: item.schema, args: parameters, ...(target && { target, defaults }) });
 	const unsubscribe = subscribe(worker, session, receive);
 	const handle = { session, routingKey, watch, labels, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
 	try {

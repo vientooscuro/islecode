@@ -3,48 +3,76 @@ use super::{Layout, Model, View, Workbench, model};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, Role, Window, div, prelude::*, px, uniform_list};
 
 impl Workbench {
-    pub(in crate::workbench::ozma) fn ozma_argument_buttons(&self, mut header: Div, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
+    pub(in crate::workbench::ozma) fn ozma_argument_buttons(&self, header: Div, view: &View, model: &Model, cx: &mut Context<Self>) -> Div {
+        self.ozma_argument_controls(header, view, model, None, cx).0
+    }
+
+    pub(in crate::workbench::ozma) fn ozma_argument_controls(
+        &self,
+        mut header: Div,
+        view: &View,
+        model: &Model,
+        mode_limit: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> (Div, f32) {
         let scope = model.scope;
         let Some(args) = view.arguments_at(scope).filter(|_| !view.page_dirty(scope)) else {
-            return header;
+            return (header, 0.);
         };
-        if view.layout_at(scope) == Layout::Form {
+        let mut reserved = 0.;
+        if view.layout_at(scope) == Layout::Form && !args.choices.is_empty() {
+            let mut modes = div().flex().flex_none().items_center().gap(px(4.));
             for (value, caption) in &args.choices {
                 if model.form_mode.as_deref() == Some(value) {
                     continue;
                 }
                 let value = value.clone();
-                header = header.child(
-                    self.ozma_button(model.ui_id(format!("ozma-form-mode-{value}")), caption.clone(), false, cx, move |wb, _, cx| {
-                        if let Some(view) = wb.ozma.as_mut() {
-                            view.change_form_mode(scope, &value, cx);
-                        }
-                    }),
-                );
+                let mode = self.ozma_button_control(model.ui_id(format!("ozma-form-mode-{value}")), caption.clone(), false, cx, move |wb, _, cx| {
+                    if let Some(view) = wb.ozma.as_mut() {
+                        view.change_form_mode(scope, &value, cx);
+                    }
+                });
+                if let Some(limit) = mode_limit {
+                    reserved = limit;
+                    modes = modes.child(mode.max_w(px(limit)).truncate().tooltip(self.title_tooltip(caption.clone())));
+                } else {
+                    header = header.child(mode);
+                }
+            }
+            if reserved > 0. {
+                // Only the mode choices scroll. Filters and mutations stay reachable.
+                header = header.child(modes.id("ozma-form-modes").max_w(px(reserved)).overflow_x_scroll());
             }
         }
         if args.has_editor(view.design) {
             let p = self.ozma_palette();
+            let open = move |wb: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(view) = wb.ozma.as_mut()
+                    && view.begin_filters(scope, cx)
+                {
+                    window.focus(&wb.editor_focus, cx);
+                    cx.notify();
+                }
+            };
+            if scope == 0 && view.design.native() {
+                let filters = self
+                    .ozma_tool_icon("ozma-filters", "filter", "Filters", cx, open)
+                    .when(!args.chips.is_empty() || view.filters_open(), |d| d.bg(p.selected));
+                return (header.child(filters), reserved);
+            }
             header = header.child(
-                self.ozma_button_control(model.ui_id("ozma-filters"), "Filters", false, cx, move |wb, window, cx| {
-                    if let Some(view) = wb.ozma.as_mut()
-                        && view.begin_filters(scope, cx)
-                    {
-                        window.focus(&wb.editor_focus, cx);
-                        cx.notify();
-                    }
-                })
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(p.control)
-                .bg(p.surface)
-                .child(self.icon("filter", 15., 14., if args.chips.is_empty() { p.muted } else { p.link })),
+                self.ozma_button_control(model.ui_id("ozma-filters"), "Filters", false, cx, open)
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(p.control)
+                    .bg(p.surface)
+                    .child(self.icon("filter", 15., 14., if args.chips.is_empty() { p.muted } else { p.link })),
             );
         }
-        header
+        (header, reserved)
     }
 
     pub(in crate::workbench::ozma) fn ozma_argument_chips(&self, view: &View, model: &Model, cx: &mut Context<Self>) -> Option<AnyElement> {

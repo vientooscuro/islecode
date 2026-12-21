@@ -14,10 +14,14 @@ use std::{
 };
 
 const TECHNICAL: f32 = 44.;
-pub(super) const NARROW_COLUMN: f32 = 64.;
+
+pub(super) fn compact_cell(view: &View, width: f32) -> bool {
+    width <= if view.design.native() { 80. } else { 64. }
+}
 
 pub(super) fn row_link_enabled(link: &Value) -> bool {
-    (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string())
+    (link.get("ref").unwrap_or(link)["name"].is_string() || link["action"].is_object() || link["href"].is_string() || link.is_string()
+        || super::links::interactive(link))
         && super::widgets::enabled_link(link)
         && link["display"] != "mobile"
 }
@@ -567,13 +571,17 @@ impl Model {
     pub(super) fn column_align(&self, col: usize) -> TextAlign {
         let info = &self.column_info[col];
         let kind = info.get("punType").filter(|kind| !kind.is_null()).unwrap_or(&info["valueType"]);
-        match self.column_attr(col, "text_align").and_then(Value::as_str) {
-            Some("left") => TextAlign::Left,
-            Some("center") => TextAlign::Center,
-            Some("right") => TextAlign::Right,
-            _ if matches!(kind["type"].as_str(), Some("int" | "decimal")) => TextAlign::Right,
-            _ => TextAlign::Left,
-        }
+        text_align(self.column_attr(col, "text_align").and_then(Value::as_str), matches!(kind["type"].as_str(), Some("int" | "decimal")))
+    }
+}
+
+pub(super) fn text_align(setting: Option<&str>, numeric: bool) -> TextAlign {
+    match setting {
+        Some("left") => TextAlign::Left,
+        Some("center") => TextAlign::Center,
+        Some("right") => TextAlign::Right,
+        _ if numeric => TextAlign::Right,
+        _ => TextAlign::Left,
     }
 }
 
@@ -714,13 +722,23 @@ impl Workbench {
         let col = column.index;
         let w = column.width;
         let align = column.align;
+        // Leave the leading gutter for range selection, even at the 50px minimum.
+        let (left, right) = if !compact_cell(view, w) {
+            (12., 12.)
+        } else if view.design.native() {
+            ((w - 49.).clamp(5., 6.), ((w - 60.) * 0.5).clamp(1., 6.))
+        } else {
+            let pad = ((w - 48.) * 0.5).min(4.);
+            (pad, pad)
+        };
         let base = div()
             .flex_none()
             .w(px(w))
             .overflow_hidden()
             .flex()
             .items_center()
-            .px(px(if w <= NARROW_COLUMN { ((w - 48.) * 0.5).min(4.) } else { 12. }))
+            .pl(px(left))
+            .pr(px(right))
             .text_align(align)
             .when(align == TextAlign::Right, |el| el.justify_end())
             .when(align == TextAlign::Center, |el| el.justify_center());
@@ -783,7 +801,9 @@ impl Workbench {
         let row = index.map(|i| grid.rows[i]);
         let selected = row.is_some_and(|r| grid.selected.contains(&r));
         let deleted = row.is_some_and(|r| model.deleted(r));
-        let mut bg = if row.is_none() {
+        let mut bg = if row.is_none() && !footer && view.design.native() && !self.theme.kind.is_high_contrast() {
+            crate::theme::color_mix(p.text, 0.07, p.surface)
+        } else if row.is_none() {
             p.header
         } else if selected {
             p.selected
@@ -825,6 +845,7 @@ impl Workbench {
             .border_b_1()
             .border_color(p.border)
             .when(row.is_none(), |el| el.font_weight(FontWeight::SEMIBOLD).text_color(p.muted).text_size(px(12.)))
+            .when(row.is_none() && !footer && view.design.native(), |el| el.text_color(p.text))
             .when(deleted, |el| {
                 el.text_color(p.muted).bg(crate::theme::color_mix(self.color("errorForeground"), 0.08, p.surface))
             });
@@ -945,13 +966,18 @@ impl Workbench {
             .w(px(projection.width))
             .h_full()
             .child(self.ozma_table_line(view, model, &projection, None, false, window, cx));
+        let empty = grid.rows.is_empty() && scope == 0 && view.design.native();
         if grid.rows.is_empty() {
-            table = table.child(
-                div()
-                    .p(px(20.))
-                    .text_color(p.muted)
-                    .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
-            );
+            table = if empty {
+                table.child(div().flex_1().min_h_0())
+            } else {
+                table.child(
+                    div()
+                        .p(px(20.))
+                        .text_color(p.muted)
+                        .child(if model.rows.is_empty() { "No records" } else { "No matching rows" }),
+                )
+            };
         } else {
             let projection = projection.clone();
             let rows = list(
@@ -968,10 +994,11 @@ impl Workbench {
             .size_full();
             table = table.child(div().flex_1().min_h_0().child(rows));
         }
-        if grid.totals.iter().any(Option::is_some) {
+        let totals = grid.totals.iter().any(Option::is_some);
+        if totals {
             table = table.child(self.ozma_table_line(view, model, &projection, None, true, window, cx));
         }
-        div()
+        let pane = div()
             .id(model.ui_id("ozma-table"))
             .role(Role::Table)
             .aria_label(label(&model.attrs["title"]).unwrap_or(&view.title).to_owned())
@@ -983,7 +1010,22 @@ impl Workbench {
             .overflow_x_scroll()
             .track_scroll(&grid.scroll)
             .map(|d| self.ozma_range_events(d, view, scope, projection, cx))
-            .child(table)
+            .child(table);
+        if !empty {
+            return pane.into_any_element();
+        }
+        // A new scroll handle has no bounds until prepaint. Center the message
+        // in the unscrolled pane in the same layout pass as the column headings.
+        let header = px(view.design.row_height(true, view.compact));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(pane)
+            .child(self.ozma_empty(view, true).absolute().left_0().right_0().top(header).bottom(if totals { header } else { px(0.) }))
             .into_any_element()
     }
 }

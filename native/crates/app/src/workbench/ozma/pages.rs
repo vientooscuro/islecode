@@ -1,6 +1,6 @@
 //! UserView.vue::reload and Table.vue::TableLazyLoad. Keep the displayed query until the
 //! replacement and its labels are ready. A connection can have only one outstanding reply.
-use super::{Layout, Model, Phase, View, Workbench};
+use super::{Layout, Model, Phase, Route, View, Workbench};
 use gpui::{AnyElement, Context, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -161,15 +161,46 @@ impl PageMove {
     }
 }
 
+// Keep only the original placement and the latest destination. A failed
+// read must leave a form or filter editor available for retry.
+pub(super) struct PendingRoute {
+    pub origin: PageRequest,
+    pub route: Route,
+}
+
+#[derive(Default)]
+pub(super) struct Redirects {
+    pub depth: u8,
+    pub pending: Option<Box<PendingRoute>>,
+}
+
 pub(super) struct PageRequest {
+    pub redirects: Redirects,
     pub movement: PageMove,
     pub scope: usize,
     pub query: PageQuery,
     pub args: Value,
     previous_search: Option<String>,
+    generation: u64,
 }
 
 impl PageRequest {
+    pub(super) fn placement_scope(&self) -> usize {
+        self.redirects.pending.as_ref().map_or(self.scope, |next| next.origin.scope)
+    }
+
+    pub(super) fn origin(mut self) -> Self {
+        match self.redirects.pending.take() {
+            Some(pending) => pending.origin,
+            None => self,
+        }
+    }
+
+    pub(super) fn home<'a>(&'a self, view: &'a View) -> &'a str {
+        self.redirects.pending.as_ref().and_then(|p| p.route.target.as_ref()?.get("schema")?.as_str())
+            .unwrap_or_else(|| view.home_at(self.scope))
+    }
+
     pub fn resolve(&mut self, data: &mut Value) -> Result<bool, &'static str> {
         if self.movement != PageMove::Append {
             return Ok(self.query.resolve(self.scope, data));
@@ -204,8 +235,14 @@ impl PageRequest {
     }
 }
 
+struct PageRetry {
+    query: PageQuery,
+    ticket: super::buttons::ButtonTicket,
+}
+
 #[derive(Default)]
 pub(super) struct Search {
+    retry: Option<Box<PageRetry>>,
     pub scope: usize,
     pub running: Option<usize>,
     queued: bool,
@@ -223,7 +260,7 @@ impl View {
     }
 
     fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
-        self.start_read(scope, query, movement, self.args_at(scope).clone())
+        self.start_read(scope, query, movement, self.args_at(scope).clone(), Redirects::default())
     }
 
     pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
@@ -242,11 +279,11 @@ impl View {
             query.search.clone_from(&old.search);
         }
         self.status.clear();
-        let op = self.start_read(scope, query, movement, args);
+        let op = self.start_read(scope, query, movement, args, Redirects::default());
         self.send(op);
     }
 
-    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value) -> Value {
+    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value, redirects: Redirects) -> Value {
         self.search.timer = None;
         self.search.queued = false;
         let mode = match query.mode {
@@ -262,13 +299,14 @@ impl View {
             op["offset"] = query.loaded.into();
         } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
             op["prefix"] = depth.into();
-        } else if !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
+        } else if redirects.pending.is_none() && !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
             let cursor = self.query_at_mut(scope).continuation.take();
             if movement == PageMove::Turn && let Some(cursor) = cursor {
                 op["cursor"] = cursor.into();
             }
         }
-        if let Some(target) = self.target_at(scope) {
+        let target = redirects.pending.as_ref().and_then(|p| p.route.target.as_ref()).or_else(|| self.target_at(scope));
+        if let Some(target) = target {
             op["target"] = target.clone();
             if target["args"] != args {
                 op["target"]["args"] = args.clone();
@@ -281,8 +319,27 @@ impl View {
             op["search"] = query.search.clone().into();
         }
         let previous_search = (query.mode == Mode::Initial && self.search.running == Some(scope)).then(|| self.grid_at(scope).filter.trim().to_owned());
-        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement }));
+        if scope == 0 {
+            self.search.retry = None;
+        }
+        self.phase = Phase::Loading(Box::new(PageRequest { scope, query, args, previous_search, movement, redirects, generation: self.cache.generation }));
         op
+    }
+
+    // Keep the requested page separate from the one still on screen. A retry
+    // borrows the current route and arguments only while its owner is unchanged.
+    pub(super) fn remember_page_retry(&mut self, request: PageRequest) {
+        if matches!(request.movement, PageMove::Reload | PageMove::Turn)
+            && self.model.is_some() && self.cache.generation == request.generation
+        {
+            self.search.retry = Some(Box::new(PageRetry { query: request.query, ticket: self.button_ticket() }));
+        }
+    }
+
+    pub(super) fn can_retry_page(&self) -> bool {
+        self.idle() && !self.dirty() && self.calendar.is_none() && self.input.view.marked.is_none()
+            && self.grid.failed.is_some() && !self.shows_load_more()
+            && self.search.retry.as_ref().is_some_and(|r| r.ticket == self.button_ticket() && r.query.search == self.grid.filter.trim())
     }
 
     pub(super) fn request_page(&mut self, scope: usize, query: PageQuery, movement: PageMove) {
@@ -324,6 +381,9 @@ impl View {
             return;
         }
         let draft = self.input.input.value.clone();
+        if scope == 0 && self.search.retry.as_ref().is_some_and(|r| r.query.search != draft.trim()) {
+            self.search.retry = None;
+        }
         let changed = draft.trim() != self.query_at(scope).search;
         let dirty = self.page_dirty(scope);
         if let Some((model, grid)) = self.grid_data(scope) {
@@ -500,6 +560,17 @@ impl Workbench {
         let movement = if grid.failed.is_some_and(|m| m != PageMove::Append) { PageMove::Reload } else { PageMove::Append };
         view.request_page(scope, query.clone(), movement);
         cx.notify();
+    }
+
+    pub(super) fn ozma_retry_page(&mut self, cx: &mut Context<Self>) {
+        if self.workspace_trust.is_trusted()
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.can_retry_page())
+            && let Some(retry) = view.search.retry.take()
+        {
+            // A page turn may already have consumed its single-use cursor.
+            view.request_page(0, retry.query, PageMove::Reload);
+            cx.notify();
+        }
     }
 
     pub(super) fn ozma_page(&mut self, scope: usize, offset: usize, size: Option<usize>, cx: &mut Context<Self>) {

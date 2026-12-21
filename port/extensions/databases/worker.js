@@ -1,6 +1,7 @@
 'use strict';
 
 const { parentPort, workerData } = require('node:worker_threads');
+const { randomUUID } = require('node:crypto');
 const { connect, preview } = require('./drivers');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
@@ -30,11 +31,35 @@ function display(result) {
 	return { columns, rows, form: result.form, affected: result.affected, clipped: clipped || result.truncated || result.rows.length > rows.length };
 }
 
-async function handle({ type, index, text, mode, argumentsText }) {
+// A catalog reload or another tab reading a newer revision must not silently
+// rebase a pending editor draft onto the new server text.
+function keyOf(item) {
+	return JSON.stringify([item.kind, item.id, item.schema, item.name]);
+}
+
+function remember(item, source) {
+	const key = keyOf(item);
+	let seen = originals.get(key);
+	if (!seen || seen.source !== source) {
+		seen = { source, revision: randomUUID() };
+		originals.set(key, seen);
+	}
+	return seen;
+}
+
+async function loadSource(item) {
+	const before = generation;
+	const source = await db.source(item);
+	if (generation !== before) throw Error('The connection changed. Reload the source.');
+	return remember(item, source);
+}
+
+async function handle({ type, index, text, mode, argumentsText, revision }) {
 	if (!db) {
 		db = await connect(profile, password, ozmaPath);
 		db.onInvalidate?.(invalidate => {
 			generation = invalidate.generation;
+			if (invalidate.reason === 'access') originals.clear();
 			parentPort.postMessage({ invalidate });
 		});
 	}
@@ -43,16 +68,12 @@ async function handle({ type, index, text, mode, argumentsText }) {
 		return { items };
 	}
 	const item = items[index];
-	const key = item && JSON.stringify([item.kind, item.id, item.schema, item.name]);
-	if (type === 'source') {
-		const source = await db.source(item);
-		originals.set(key, source);
-		return { source };
-	}
+	if (type === 'source') return loadSource(item);
 	if (type === 'publish') {
-		await db.publish(item, originals.get(key), text);
-		originals.set(key, text);
-		return { published: true };
+		const original = item && originals.get(keyOf(item));
+		if (!original || original.revision !== revision) throw Error('Reload the source and merge your edits before publishing.');
+		await db.publish(item, original.source, text);
+		return { published: true, revision: remember(item, text).revision };
 	}
 	if (type === 'preview') text = db.preview ? db.preview(item) : preview(item, profile.engine);
 	let args;
@@ -77,6 +98,18 @@ parentPort.on('message', async message => {
 	if (message.type === 'watch') {
 		const { session, tokens } = message;
 		db?.watch?.(session, tokens, realtime => parentPort.postMessage({ session, realtime }));
+		return;
+	}
+	if (message.type === 'viewSource') {
+		const { session, sourceId, target } = message;
+		try {
+			const item = items.find(i => i.kind === 'View' && i.schema === target.schema && i.name === target.name);
+			if (!item) throw Error('Missing view');
+			const result = await loadSource(item);
+			parentPort.postMessage({ session, sourceId, item, ...result });
+		} catch {
+			parentPort.postMessage({ session, sourceId, error: 'The UserView source is unavailable. Check access and refresh the catalog.' });
+		}
 		return;
 	}
 	if (message.type === 'labels') {

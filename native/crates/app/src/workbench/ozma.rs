@@ -4,6 +4,7 @@ mod arguments;
 mod board;
 mod buttons;
 mod cache;
+mod chrome;
 mod delimited;
 mod edit;
 mod export;
@@ -12,6 +13,7 @@ mod frame;
 mod import;
 mod inspect;
 mod labels;
+mod links;
 mod loading;
 mod markup;
 mod media;
@@ -29,6 +31,7 @@ mod tabs;
 mod transaction;
 mod widgets;
 use edit::Calendar;
+use links::Step;
 use navigation::Route;
 use pages::{PageQuery, PageRequest, Search};
 use palette::{Design, variant};
@@ -68,7 +71,8 @@ enum Phase {
     Preparing(Option<usize>),
     Idle,
     Confirming,
-    OpeningTab,
+    Choosing(Box<navigation::Choice>),
+    OpeningTab { ticket: Ticket, reload: bool },
     OpeningSource { ticket: buttons::ButtonTicket, scope: usize },
     Saving {
         action: Option<AfterSave>,
@@ -76,7 +80,7 @@ enum Phase {
         created: Option<usize>,
     },
     Options,
-    Running,
+    Running(links::Source),
     Exporting { ticket: Ticket, reload: bool },
     Closed,
 }
@@ -253,10 +257,7 @@ impl View {
 
     fn run(&mut self, after: AfterSave, saved: bool) -> Value {
         match after {
-            AfterSave::Action(action) => {
-                self.phase = Phase::Running;
-                json!({"type":"action","schema":action.schema,"name":action.name,"args":action.args})
-            }
+            AfterSave::Action(action) => self.action_request(links::Source::at(self, action.scope), action),
             AfterSave::Document(request) => self.export(request, saved),
         }
     }
@@ -320,6 +321,11 @@ impl View {
                 return;
             }
             let (batch, created) = Model::operations_for(self.models());
+            let created = if self.route.metadata_only() && self.parent.is_none() {
+                self.model.as_ref().and_then(|model| transaction::single_insert(&batch, &model.main))
+            } else {
+                created
+            };
             let operations = batch.iter().map(|op| json!({"type":op["type"],"id":op["id"]})).collect();
             let mut request = json!({"type":"save"});
             request["operations"] = Value::Array(batch);
@@ -333,10 +339,10 @@ impl View {
 
     // As in OzmaCRM state/actions.ts, commit pending edits before invoking an action. A failed
     // transaction retains the draft. Once committed, never replay it if the action or reload fails.
-    fn accept(&mut self, data: &Value) -> Outcome {
+    fn accept(&mut self, data: Value, cx: &mut Context<Workbench>) -> Step {
         let error = data["error"].as_str();
-        if matches!(self.phase, Phase::Confirming) {
-            return Outcome::done();
+        if matches!(self.phase, Phase::Confirming | Phase::Choosing(_)) {
+            return Step::Reply(Outcome::done());
         }
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         match phase {
@@ -344,7 +350,7 @@ impl View {
                 unreachable!("handled separately")
             }
             Phase::Saving { action, operations, created } => {
-                let confirmation = error.is_none().then(|| transaction::confirm(&operations, data));
+                let confirmation = error.is_none().then(|| transaction::confirm(&operations, &data));
                 let created_id = created.and_then(|i| data["results"][i]["id"].as_i64());
                 if let Some(result) = self.save_result.take() {
                     let _ = result.send(confirmation == Some(Confirmation::Committed));
@@ -360,7 +366,12 @@ impl View {
                             self.status.push_str(" Changes were saved.");
                         }
                     }
-                    return self.wait_for_request();
+                    return Step::Reply(self.wait_for_request());
+                }
+                if self.cache.outdated_operation(&data) && let Some(state) = &confirmation
+                    && (*state == Confirmation::Committed || *state == Confirmation::Cancelled && self.parent.is_none())
+                {
+                    return self.outdated_save(*state == Confirmation::Committed, created_id, cx);
                 }
                 match confirmation {
                     None => self.status = error.unwrap_or("Save failed.").into(),
@@ -372,7 +383,7 @@ impl View {
                         if state == Confirmation::Committed
                             && let Some(id) = created_id
                         {
-                            return self.resolve_created(id);
+                            return Step::Reply(self.resolve_created(id));
                         }
                         if operations.len() > 1 {
                             self.uncertain = true;
@@ -381,31 +392,13 @@ impl View {
                             self.status = "A trigger cancelled creation. Check the fields or cancel.".into();
                         }
                     }
-                    Some(state) => {
-                        if self.route.metadata_only() {
-                            self.after_create(if state == Confirmation::Committed { created_id } else { None });
-                        } else {
-                            self.remember_reload();
-                        }
-                        self.frames.clear();
-                        self.nested.clear_pages();
-                        self.model = None;
-                        self.detail = None;
-                        let request = if state == Confirmation::Committed {
-                            self.status = "Transaction committed.".into();
-                            if let Some(action) = action { self.run(action, true) } else { self.load() }
-                        } else {
-                            self.status = "A trigger cancelled an insert. Other changes may have been committed. Reloaded without running the action.".into();
-                            self.load()
-                        };
-                        return Outcome::Ready(Ok(request));
-                    }
+                    Some(state) => return self.after_save(state, created_id, action),
                 }
             }
             Phase::Options => unreachable!("option responses are routed to the native picker"),
             Phase::Exporting { ticket, reload } => {
                 if self.hidden_until_reload || ticket != self.ticket() {
-                    return self.wait_for_request();
+                    return Step::Reply(self.wait_for_request());
                 }
                 if let Some(message) = error.or_else(|| (data["exported"] == true).then_some("File saved.")) {
                     if !self.status.is_empty() {
@@ -414,47 +407,25 @@ impl View {
                     self.status.push_str(message);
                 }
                 if reload {
-                    return Outcome::Ready(Ok(self.load()));
+                    return Step::Reply(Outcome::Ready(Ok(self.load())));
                 }
             }
-            Phase::Running => {
+            Phase::Running(source) => {
                 if std::mem::take(&mut self.cache.discard_reply) {
                     // The subsequent write notification cannot restore revoked
                     // rights. Leave the reply idle for an explicit retry.
-                    return self.wait_for_request();
+                    return Step::Reply(self.wait_for_request());
                 }
-                let result = &data["action"];
-                let message = if let Some(error) = error {
-                    format!("Action failed: {error}")
-                } else if let Some(status) = result["finishInfo"]["status"].as_str() {
-                    let prefix = match status {
-                        "warning" => "Action warning",
-                        "error" => "Action failed",
-                        _ => "Action completed",
-                    };
-                    result["finishInfo"]["message"].as_str().map_or_else(|| prefix.to_owned(), |msg| format!("{prefix}: {msg}"))
-                } else if let Some(msg) = result["finishInfo"]["message"].as_str() {
-                    msg.to_owned()
-                } else if !result["result"].is_null() {
-                    format!("Result: {}", result["result"])
-                } else {
-                    "Action completed.".into()
-                };
-                if !self.status.is_empty() {
-                    self.status.push(' ');
+                if self.cache.outdated_operation(&data) {
+                    let status = format!("{} Account or schema changed during the action. Reload to check its result. The action will not be repeated.", self.status);
+                    self.require_reload(0, status.trim_start().to_owned(), cx);
+                    return Step::Reply(self.wait_for_request());
                 }
-                self.status.push_str(&message);
-                if self.model.is_some() {
-                    self.remember_reload();
-                }
-                self.frames.clear();
-                self.nested.clear_pages();
-                self.model = None;
-                return Outcome::Ready(Ok(self.load()));
+                return self.after_action(source, data);
             }
-            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::OpeningTab | Phase::OpeningSource { .. } => return Outcome::done(),
+            Phase::Idle | Phase::Closed | Phase::Confirming | Phase::Choosing(_) | Phase::OpeningTab { .. } | Phase::OpeningSource { .. } => return Step::Reply(Outcome::done()),
         }
-        self.wait_for_request()
+        Step::Reply(self.wait_for_request())
     }
 
     fn wait_for_request(&mut self) -> Outcome {
@@ -597,14 +568,25 @@ impl Workbench {
             cx.notify();
         }
         match view.phase {
-            Phase::OpeningTab | Phase::OpeningSource { .. } => {
+            Phase::OpeningTab { .. } | Phase::OpeningSource { .. } => {
                 if data["resume"] != true {
                     return Outcome::done();
                 }
+                let resume = match view.phase {
+                    Phase::OpeningTab { ticket, reload } => Some((ticket, reload)),
+                    _ => None,
+                };
                 view.phase = Phase::Idle;
                 view.sync_live(&self.host);
+                if resume.is_some_and(|(ticket, _)| ticket != view.ticket()) {
+                    return view.wait_for_request();
+                }
                 if let Some(error) = data["error"].as_str() {
                     view.status = error.to_owned();
+                }
+                if matches!(resume, Some((_, true))) && view.visible() {
+                    // A result opened a separate tab after committing a write.
+                    return Outcome::Ready(Ok(view.load()));
                 }
                 view.wait_for_request()
             }
@@ -619,9 +601,12 @@ impl Workbench {
                 }
                 result
             }
-            Phase::Preparing(_) | Phase::Confirming | Phase::Idle | Phase::Closed => Outcome::done(),
+            Phase::Preparing(_) | Phase::Confirming | Phase::Choosing(_) | Phase::Idle | Phase::Closed => Outcome::done(),
             Phase::Exporting { .. } if !data["exported"].is_boolean() => Outcome::done(),
-            Phase::Saving { .. } | Phase::Running | Phase::Exporting { .. } => view.accept(&data),
+            Phase::Saving { .. } | Phase::Running(_) | Phase::Exporting { .. } => {
+                let step = view.accept(data, cx);
+                self.ozma_result_step(step, window, cx)
+            }
         }
     }
 

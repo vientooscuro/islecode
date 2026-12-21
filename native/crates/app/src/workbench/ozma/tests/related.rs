@@ -1,11 +1,17 @@
 #[path = "buttons.rs"]
 mod buttons;
+#[path = "chrome.rs"]
+mod chrome;
 #[path = "export.rs"]
 mod export;
 #[path = "expand.rs"]
 mod expand;
+#[path = "fields.rs"]
+mod fields;
 #[path = "range.rs"]
 mod range;
+#[path = "results.rs"]
+mod results;
 
 use super::*;
 use gpui::{Entity, VisualTestContext};

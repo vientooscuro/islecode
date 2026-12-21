@@ -330,6 +330,9 @@ impl Workbench {
         if self.ozma.draining() || self.ozma_note_shortcut(key, window, cx) {
             return true;
         }
+        if self.ozma.as_ref().is_some_and(|v| matches!(v.phase, super::super::Phase::Choosing(_))) {
+            return self.ozma_choice_key(key, window, cx);
+        }
         if self.ozma.as_ref().is_some_and(|v| v.inspector.is_some()) {
             return self.ozma_inspector_key(key, window, cx);
         }
@@ -523,6 +526,7 @@ impl Workbench {
             },
             focused,
         };
+        let inline = view.design.native() && edit.is_some_and(|e| e.inline);
         let multiline = edit.is_some_and(|e| e.multiline);
         let rich = edit.and_then(|e| e.note.as_ref()).and_then(|note| note.styles(&p));
         let colors = edit.filter(|_| rich.is_none()).and_then(|e| e.source.as_ref()).map(|s| s.colors.clone());
@@ -552,9 +556,9 @@ impl Workbench {
             }))
             .when(view.form_note_height().is_some(), |d| d.h_full())
             .gap(px(7.))
-            .px(px(10.))
+            .px(px(if inline { 8. } else { 10. }))
             .py(px(3.))
-            .rounded(px(8.))
+            .rounded(px(if inline { 6. } else { 8. }))
             .bg(background)
             .border_1()
             .border_color(if focused { p.focus } else { p.control })

@@ -739,6 +739,61 @@ fn tab_history_reconcile_drops_the_stale_editor_even_when_the_input_matches_the_
     assert!(active.try_recv().unwrap().is_none());
 }
 
+fn activity(hours: &[Option<u8>]) -> Value {
+    let rows = hours.iter().map(|hour| {
+        let time = hour.map(|h| format!("2025-01-01T{h:02}:00:00Z"));
+        json!({"values":[{"value":"Comment"},{"value":time}]})
+    }).collect::<Vec<_>>();
+    json!({
+        "info":{"columns":[{"name":"body","valueType":{"type":"string"}},{"name":"time","valueType":{"type":"datetime"}}]},
+        "result":{"attributes":{"type":"timeline"},"columnAttributes":[{"timeline_message":true},{"timeline_datetime":true}],"rows":rows}
+    })
+}
+
+#[gpui::test]
+fn timeline_patch_reorders_replaced_dates_and_hides_missing_times(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":activity(&[Some(9),Some(10),None]),"pageToken":FIRST,"pageSize":5000}));
+    let y = |cx: &mut VisualTestContext, row: usize| cx.debug_bounds(["ozma-event-0", "ozma-event-1", "ozma-event-2"][row]).map(|b| b.top());
+    assert!(y(cx, 1).unwrap() < y(cx, 0).unwrap());
+    assert!(y(cx, 2).is_none());
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    let _next = reply(&wb, cx, json!({
+        "session":"one","view":activity(&[Some(11),Some(11),None]),"pageToken":SECOND,"pageSize":5000,
+        "rowPatch":{"base":FIRST,"length":3,"moves":[],"indices":[2,0,1]}
+    }));
+    assert!(y(cx, 1).is_none());
+    assert!(y(cx, 0).unwrap() < y(cx, 2).unwrap());
+}
+
+#[gpui::test]
+fn timeline_patch_keeps_untouched_rows_on_insert_and_delete(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":activity(&[Some(9),Some(10)]),"pageToken":FIRST,"pageSize":5000}));
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    let mut next = reply(&wb, cx, json!({
+        "session":"one","view":activity(&[Some(8)]),"pageToken":SECOND,"pageSize":5000,
+        "rowPatch":{"base":FIRST,"length":3,"moves":[[1,0],[2,1]],"indices":[0]}
+    }));
+    let y = |cx: &mut VisualTestContext, row: usize| cx.debug_bounds(["ozma-event-0", "ozma-event-1", "ozma-event-2"][row]).unwrap().top();
+    assert!(y(cx, 2) < y(cx, 1) && y(cx, 1) < y(cx, 0));
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 400);
+    assert_eq!(sent(&mut next)["realtime"], SECOND);
+    let _last = reply(&wb, cx, json!({
+        "session":"one","view":activity(&[]),"pageToken":THIRD,"pageSize":5000,
+        "rowPatch":{"base":SECOND,"length":2,"moves":[[1,2]],"indices":[]}
+    }));
+    assert!(y(cx, 1) < y(cx, 0));
+    assert!(cx.debug_bounds("ozma-event-2").is_none());
+}
+
 fn label_page(ids: &[i64]) -> Value {
     let mut view = table(&[]);
     view["info"]["columns"][2]["valueType"] = json!({"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}});

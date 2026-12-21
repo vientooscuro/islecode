@@ -6,6 +6,10 @@ const { randomUUID } = require('node:crypto');
 const { readFileSync, existsSync } = require('node:fs');
 const path = require('node:path');
 
+function sameItem(a, b) {
+	return a && b && a.kind === b.kind && a.id === b.id && a.name === b.name && a.schema === b.schema;
+}
+
 function design() {
 	return vscode.workspace.getConfiguration('rscode').get('design') === 'islands' ? 'islands' : 'classic';
 }
@@ -75,6 +79,7 @@ function activate(context, standalone = false) {
 		for (const view of userViews) view.dispose();
 		userViews.clear();
 		worker?.terminate();
+		if (active) requested = undefined;
 		worker = pending = active = undefined;
 		catalog = [];
 		updateCatalog([]);
@@ -129,6 +134,24 @@ function activate(context, standalone = false) {
 					if (owner !== worker || !allowed() || asking) throw Error('The connection is no longer available.');
 					return openUserView(options);
 				},
+				async openSource({ item: sourceItem, source, revision, draft, session }, args, canShow) {
+					if (owner !== worker || !allowed() || asking) throw Error('Connection unavailable');
+					const item = catalog.find(entry => sameItem(entry, sourceItem));
+					if (!item || item.kind !== 'View') throw Error('Refresh the catalog');
+					const profile = active;
+					const argumentsText = JSON.stringify(args, null, 2);
+					let document = vscode.workspace.textDocuments.find(doc => {
+						const link = documents.get(doc);
+						if (!link || link.profile !== profile || doc.isClosed || doc.languageId !== 'funql' || !sameItem(link.item, item)) return false;
+						return draft ? link.session === session : !link.session;
+					});
+					if (!document) document = await vscode.workspace.openTextDocument({ language: 'funql', content: source });
+					if (!await canShow() || profile !== active || owner !== worker || asking || document.isClosed) throw Error('View changed');
+					await vscode.window.showTextDocument(document, vscode.ViewColumn.Active);
+					const link = documents.get(document) ?? { profile, item, revision, session: draft ? session : undefined };
+					link.argumentsText = argumentsText;
+					documents.set(document, link);
+				},
 				// Register before dispatch. A cached page can commit before open() resolves.
 				onReady(view) {
 					if (owner !== worker || !allowed()) return view.dispose();
@@ -147,12 +170,20 @@ function activate(context, standalone = false) {
 
 	function request(message) {
 		if (!worker || pending || !allowed()) return;
-		pending = { ...message, start: Date.now() };
+		pending = { ...message, start: Date.now(), owner: panelId };
 		timer = setTimeout(() => {
 			stop();
 			home('Time limit exceeded. Disconnected. Check the server before retrying a write.');
 		}, 45000);
 		worker.postMessage(message);
+	}
+
+	function showCatalog(initial) {
+		const { engine, name } = active;
+		const draft = engine === 'ozma' ? requested?.draft : undefined;
+		if (draft && requested.item) draft.index = catalog.findIndex(i => sameItem(i, requested.item));
+		send({ type: 'catalog', items: catalog, engine, name, initial, crm: engine === 'ozma', draft });
+		requested = undefined;
 	}
 
 	async function receive(data) {
@@ -161,25 +192,37 @@ function activate(context, standalone = false) {
 		if (checking && (!await canDispatch() || task !== pending)) return;
 		clearTimeout(timer);
 		pending = undefined;
+		if (data.published) {
+			const item = catalog[task.index];
+			for (const document of vscode.workspace.textDocuments) {
+				const link = documents.get(document);
+				if (link?.profile === active && sameItem(link.item, item) && link.revision === task.revision && document.getText() === task.text) {
+					link.revision = data.revision;
+				}
+			}
+		}
+		if (data.items) {
+			const session = active;
+			if (task.save) await state.update('connections', [...profiles(), session]);
+			if (active !== session) return;
+			catalog = data.items;
+			if (session.engine === 'ozma') updateCatalog(catalog);
+		}
+		// A UserView can keep the worker alive after the catalog has closed.
+		// A new panel gets its own draft, never the abandoned panel's reply.
+		if (task.owner !== panelId) {
+			if (panelId && task.reopen === panelId) showCatalog(true);
+			return;
+		}
 		if (data.error) {
 			if (task.connecting) stop();
 			send({ type: 'error', error: data.error });
-			return;
-		}
-		if (data.items) {
-			const { id, engine, name } = active;
-			if (task.save) await state.update('connections', [...profiles(), active]);
-			if (active?.id !== id) return;
-			catalog = data.items;
-			if (engine === 'ozma') updateCatalog(catalog);
-			send({ type: 'catalog', items: data.items, engine, name, initial: task.connecting,
-				crm: engine === 'ozma',
-				draft: engine === 'ozma' ? requested?.draft : undefined });
-			requested = undefined;
+		} else if (data.items) {
+			showCatalog(task.connecting);
 		} else if (data.published) {
-			send({ type: 'published' });
+			send({ type: 'published', revision: data.revision });
 		} else if (typeof data.source === 'string') {
-			send({ type: 'source', text: data.source, index: task.index });
+			send({ type: 'source', text: data.source, revision: data.revision, index: task.index });
 		} else send({ type: 'result', ...data, elapsed: Date.now() - task.start, preview: task.type === 'preview' });
 	}
 
@@ -199,7 +242,8 @@ function activate(context, standalone = false) {
 				if (password === undefined) return send({ type: 'cancelled' });
 			}
 			if (!await canDispatch() || owner !== panelId || asking !== question) return;
-			active = profile;
+			// Each login owns its editor links, including a second login to the same saved profile.
+			active = { ...profile };
 			const current = new Worker(path.join(__dirname, 'worker.js'), {
 				workerData: { profile, password, ozmaPath: ozma && path.join(ozma, 'driver.js') },
 				env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PG')))
@@ -226,8 +270,8 @@ function activate(context, standalone = false) {
 		const { type, index, text, mode } = message;
 		if (type === 'ready') {
 			if (!active || (!userViews.size && !opening.size)) return home();
-			send({ type: 'catalog', items: catalog, engine: active.engine, name: active.name, initial: true, crm: true, draft: requested?.draft });
-			requested = undefined;
+			if (pending) pending.reopen = owner;
+			else showCatalog(true);
 			return;
 		}
 		if (asking) return;
@@ -258,15 +302,18 @@ function activate(context, standalone = false) {
 			return;
 		}
 		if (type === 'crm' && active.engine === 'ozma' && catalog[index]?.kind === 'View') {
-			await openUserView({ item: catalog[index], text: mode === 'funql' ? text : undefined, args: message.argumentsText });
+			await openUserView({ item: catalog[index], text: mode === 'funql' ? text : undefined, revision: message.revision, args: message.argumentsText });
 		} else if (type === 'copy' && typeof text === 'string') {
 			await vscode.env.clipboard.writeText(text);
 			if (panelId === owner) send({ type: 'copied' });
 		} else if (type === 'editor' && typeof text === 'string') {
 			const language = mode === 'javascript' ? 'javascript' : mode === 'funql' ? 'funql' : mode === 'view' || mode === 'filter' ? 'json' : 'sql';
+			const profile = active, item = catalog[index];
 			const document = await vscode.workspace.openTextDocument({ language, content: text });
-			if (!await canDispatch() || panelId !== owner) return;
-			if (active?.engine === 'ozma' && catalog[index]) documents.set(document, { profile: active, item: catalog[index] });
+			if (!await canDispatch() || panelId !== owner || active !== profile) return;
+			if (item && profile?.engine === 'ozma' && (mode === 'funql' || mode === 'javascript')) {
+				documents.set(document, { profile, item, revision: message.revision, argumentsText: message.argumentsText });
+			}
 			await vscode.window.showTextDocument(document, vscode.ViewColumn.Beside);
 		} else if (type === 'publish' && active.engine === 'ozma' && ['View','Action','Trigger','Module'].includes(catalog[index]?.kind)) {
 			const item = catalog[index], session = worker;
@@ -276,7 +323,7 @@ function activate(context, standalone = false) {
 					'Publish ' + (item.kind === 'View' ? 'UserView' : item.kind) + ' ' + (item.kind === 'Trigger' ? '' : item.schema + '.') + item.name + ' on ' + active.host + '?',
 					{ modal: true, detail: item.kind === 'View' ? 'This replaces the shared FunQL source.' : 'This replaces server-side JavaScript for everyone on this instance.' }, 'Publish');
 				if (!await canDispatch() || session !== worker || owner !== panelId) return;
-				if (answer === 'Publish') request({ type, index, text });
+				if (answer === 'Publish') request({ type, index, text, revision: message.revision });
 				else send({ type: 'cancelled' });
 			} finally {
 				if (asking === question) asking = undefined;
@@ -286,12 +333,13 @@ function activate(context, standalone = false) {
 		}
 	}
 
-	function open(engine, draft) {
-		if (checking) return checking.then(() => open(engine, draft));
+	function open(engine, draft, origin) {
+		if (checking) return checking.then(() => open(engine, draft, origin));
+		if (origin && origin !== active) return vscode.window.showErrorMessage('This editor belongs to a previous connection. Open the source again to merge your changes.');
 		if (!allowed()) return vscode.window.showErrorMessage('Trust this workspace to open databases.');
 		if (panel) {
 			panel.reveal();
-			if (draft && active?.engine === 'ozma' && !pending) return send({ type: 'draft', draft });
+			if (draft && active?.engine === 'ozma' && !pending && !asking) return send({ type: 'draft', draft });
 			if (active || asking) {
 				if (engine && engine !== active?.engine) vscode.window.showInformationMessage('Disconnect the current database before switching.');
 				else if (draft) vscode.window.showInformationMessage('Wait for the current request to finish.');
@@ -300,7 +348,7 @@ function activate(context, standalone = false) {
 			requested = { engine, draft };
 			return home();
 		}
-		requested = { engine, draft };
+		requested = { engine, draft, item: catalog[draft?.index] };
 		panel = vscode.window.createWebviewPanel('rscode.databases', standalone ? 'Ozma' : 'Databases', vscode.ViewColumn.Active,
 			{ enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [] });
 		const owner = panelId = {};
@@ -345,8 +393,11 @@ function activate(context, standalone = false) {
 			: document.languageId === 'sql' ? 'sql' : 'funql';
 		const link = documents.get(document);
 		const index = link && link.profile === active && selection.isEmpty
-			? catalog.findIndex(item => item.id === link.item.id && item.kind === link.item.kind) : -1;
-		open('ozma', { mode, index, text: document.getText(selection.isEmpty ? undefined : selection) });
+			? catalog.findIndex(item => sameItem(item, link.item)) : -1;
+		open('ozma', {
+			mode, index, text: document.getText(selection.isEmpty ? undefined : selection),
+			...(index >= 0 && { revision: link.revision, argumentsText: link.argumentsText }),
+		}, link?.profile);
 	});
 }
 
