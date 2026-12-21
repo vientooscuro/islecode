@@ -146,7 +146,8 @@ impl Workbench {
                         .gap(px(5.))
                         .when(!editorial, |el| el.p(px(7.)))
                         .when(editorial, |el| {
-                            el.h(px(if view.design.native() { 34. } else { 38. }))
+                            el.when(view.design.native(), |el| el.min_h(px(34.)).py(px(6.)).line_height(px(17.)))
+                                .when(!view.design.native(), |el| el.h(px(38.)))
                                 .px(px(16.))
                                 .border_b_1()
                                 .border_color(p.border)
@@ -175,7 +176,12 @@ impl Workbench {
                                 }
                             }));
                     }
-                    section_view = section_view.child(heading.child(if editorial && !view.design.native() { title.to_uppercase() } else { title.clone() }));
+                    let heading = if view.design.native() {
+                        heading.child(div().min_w_0().child(title.clone()))
+                    } else {
+                        heading.child(if editorial { title.to_uppercase() } else { title.clone() })
+                    };
+                    section_view = section_view.child(heading);
                 } else if let Some(stripe) = fill {
                     section_view = section_view.relative().child(div().absolute().left_0().top_0().w_full().h(px(3.)).bg(stripe));
                 }
@@ -198,7 +204,8 @@ impl Workbench {
                         }
                         content = content.child(
                             self.ozma_form_fields(view, model, row, fields, narrow, window, cx)
-                                .w(relative(if split { 0.5 } else { 1. })),
+                                .w(relative(if split { 0.5 } else { 1. }))
+                                .when(split && view.design.native(), |d| d.px(px(6.))),
                         );
                     }
                     section_view = section_view.child(content);
@@ -233,6 +240,7 @@ impl Workbench {
 
     fn ozma_form_fields(&self, view: &View, model: &Model, row: usize, fields: &[Field], narrow: bool, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.ozma_palette();
+        let native = view.design.native();
         let mut group = div().flex().flex_wrap().items_start().min_w_0();
         for (index, field) in fields.iter().enumerate() {
             let col = field.col;
@@ -259,8 +267,14 @@ impl Workbench {
                 .flex()
                 .gap(px(6.))
                 .when(!embed && view.grid_at(model.scope).changed.contains(&(row, col)), |d| d.bg(p.selected).rounded(px(4.)))
-                .when(inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
-                .when(!inline, |d| d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| d.p(px(7.))));
+                .when(native && !narrow && field.span < 12 && !embed, |d| d.px(px(6.)))
+                .when(native && inline, |d| d.flex_wrap().items_center().gap(px(8.)).py(px(3.)))
+                .when(!native && inline, |d| d.min_h(px(33.)).items_center().when(index > 0, |d| d.border_t_1().border_color(p.border)))
+                .when(!inline, |d| {
+                    d.flex_col().when(!embed || caption.is_some() || fields.len() > 1, |d| {
+                        if native { d.py(px(6.)) } else { d.p(px(7.)) }
+                    })
+                });
             if let Some(caption) = caption {
                 let selector = model.ui_id(format!("ozma-caption-{row}-{col}"));
                 let mut label = div()
@@ -272,7 +286,8 @@ impl Workbench {
                     .text_color(p.muted)
                     .text_size(px(if inline { 13. } else { 12. }))
                     .when(!inline, |d| d.font_weight(FontWeight::MEDIUM))
-                    .when(inline, |d| d.max_w(relative(0.48)).min_w_0())
+                    .when(native && inline, |d| d.w(relative(0.34)).min_w_0().max_w(px(168.)).flex_none().line_height(px(17.)))
+                    .when(!native && inline, |d| d.max_w(relative(0.48)).min_w_0())
                     .child(div().min_w_0().child(caption.to_owned()));
                 if cell.required || (!cell.nullable && view.writable_form_field(model, row, col, field.disabled)) {
                     label = label.child(div().text_color(self.color("errorForeground")).child("*"));
@@ -280,7 +295,9 @@ impl Workbench {
                 container = container.child(label);
             }
             let control = self.ozma_widget(view, model, row, col, true, field.disabled, window, cx);
-            container = container.child(div().min_w_0().when(inline, |d| d.flex_1()).child(control));
+            // Wrap the control below its caption when a split or nested section leaves too little room for the value and its actions.
+            let slot = div().min_w_0().when(inline, |d| d.flex_1()).when(native && inline, |d| d.flex_basis(px(168.)));
+            container = container.child(slot.child(control));
             group = group.child(container);
             if let Some(hint) = super::model::label(model.attr(row, col, "description")) {
                 group = group.child(div().w_full().pb(px(4.)).text_size(px(12.)).text_color(p.muted).child(hint.to_string()));

@@ -6,6 +6,8 @@ mod chrome;
 mod export;
 #[path = "expand.rs"]
 mod expand;
+#[path = "fields.rs"]
+mod fields;
 #[path = "range.rs"]
 mod range;
 

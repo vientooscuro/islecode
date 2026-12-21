@@ -67,30 +67,51 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_inspectable_widget(
-        &self, view: &View, model: &Model, row: usize, col: usize, form: bool, widget: AnyElement, cx: &mut Context<Self>,
+        &self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, widget: AnyElement, cx: &mut Context<Self>,
     ) -> AnyElement {
+        const BUTTON: f32 = 20.;
+        const GAP: f32 = 3.;
         let scope = model.scope;
-        if !view.idle_except_inspector() || !view.allows_actions_at(scope) || !form && model.table_disabled(row, col) || !model.inspectable(row, col) {
+        let cell = &model.rows[row][col];
+        let native = view.design.native();
+        if disabled || !view.idle_except_inspector() || !view.allows_actions_at(scope) || !form && model.table_disabled(row, col) || !model.inspectable(row, col) {
+            // Keep the value column stable when an empty field gains text or the editor takes focus.
+            if native && form && !model.is_new(row) && cell.media.is_none()
+                && !matches!(model.control(row, col), "user_view" | "iframe" | "buttons" | "static_image" | "static_text")
+            {
+                return div().min_w_0().pr(px(BUTTON + GAP)).child(widget).into_any_element();
+            }
             return widget;
         }
         let p = self.ozma_palette();
-        let cell = &model.rows[row][col];
         let long = cell.rich.is_some() || cell.kind["type"] == "array" || cell.display.len() > 48;
         let always = self.theme.kind.is_high_contrast() || long;
         // The narrowest columns reserve 32px for four digits beside a 16px action.
         let width = (!form).then(|| super::table::width(view, model, col));
-        let narrow = width.is_some_and(|w| w <= super::table::NARROW_COLUMN);
-        let overlay = !narrow && width.is_some_and(|w| !always || w < 88.);
-        let right_aligned = matches!(cell.kind["type"].as_str(), Some("int" | "bigint" | "decimal"));
+        let narrow = width.is_some_and(|w| super::table::compact_cell(view, w));
+        let right_aligned = if native && !form {
+            model.column_align(col) == gpui::TextAlign::Right
+        } else {
+            matches!(cell.kind["type"].as_str(), Some("int" | "bigint" | "decimal"))
+        };
+        // Never put the hover target over the range-selection gutter or a cell action.
+        let overlay = !narrow && width.is_some_and(|w| {
+            if native {
+                !always && !cell.editable && !super::widgets::enabled_link(model.attr(row, col, "link"))
+            } else {
+                !always || w < 88.
+            }
+        });
+        let inset = px(if native { -2. } else { -10. });
         let button = self.ozma_icon_button(model.ui_id(format!("ozma-inspect-{row}-{col}")), "screen-full", "Show Full Value", cx,
             move |wb, window, cx| wb.ozma_show_value(scope, row, col, window, cx))
             .relative()
-            .size(px(20.))
+            .size(px(BUTTON))
             .when(narrow, |el| el.w(px(16.)))
             .when(overlay, |el| {
                 el.absolute().bg(p.surface)
-                    .when(right_aligned, |el| el.left(px(-10.)))
-                    .when(!right_aligned, |el| el.right(px(-10.)))
+                    .when(right_aligned, |el| el.left(inset))
+                    .when(!right_aligned, |el| el.right(inset))
             })
             .aria_description(format!("{} · Alt+Enter", model.field_caption(Some(row), col)))
             .when(!always, |button| button.opacity(0.).group_hover("ozma-field", |el| el.opacity(1.)))
@@ -102,8 +123,8 @@ impl Workbench {
             .flex()
             .w_full()
             .min_w_0()
-            .gap(px(if narrow { 0. } else { 3. }))
-            .when(narrow && right_aligned, |el| el.flex_row_reverse())
+            .gap(px(if narrow { 0. } else { GAP }))
+            .when(right_aligned && (narrow || native && !form && !overlay), |el| el.flex_row_reverse())
             .when(form && long, |el| el.items_start())
             .when(!form || !long, |el| el.items_center())
             .on_key_down(self.ozma_listener(cx, move |wb, event: &KeyDownEvent, window, cx| {
