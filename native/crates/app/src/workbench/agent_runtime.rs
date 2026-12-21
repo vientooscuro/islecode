@@ -14,6 +14,8 @@ use std::{
 
 use serde_json::Value;
 
+mod media;
+pub(super) use media::ImageAttachment;
 mod capabilities;
 pub(super) use capabilities::provider_status;
 #[cfg(unix)]
@@ -24,6 +26,8 @@ pub(super) use tools::read_attachment;
 pub(super) struct Request {
     pub provider: Provider,
     pub cli: Cli,
+    pub images: Vec<ImageAttachment>,
+    pub autonomous: bool,
     pub prompt: String,
     pub model: Option<String>,
     pub resume: Option<String>,
@@ -39,6 +43,7 @@ pub(super) enum Event {
     NewScratch(String),
     Text(String),
     Status(String),
+    Step(String),
     Approval {
         read_only: bool,
         title: String,
@@ -316,6 +321,7 @@ pub(super) fn valid_id(id: &str) -> bool {
 }
 
 struct Launch<'a> {
+    media: media::Media,
     request: &'a Request,
     scratch: &'a Scratch,
     binary: PathBuf,
@@ -323,7 +329,7 @@ struct Launch<'a> {
     started: Instant,
 }
 
-fn command(launch: &Launch<'_>, resume: Option<&str>) -> Result<Command, String> {
+fn command(launch: &Launch<'_>, resume: Option<&str>, images: bool) -> Result<Command, String> {
     let request = launch.request;
     let scratch = launch.scratch;
     if launch.binary.metadata().and_then(|m| m.modified()).ok() != Some(launch.modified) {
@@ -372,6 +378,9 @@ fn command(launch: &Launch<'_>, resume: Option<&str>) -> Result<Command, String>
             } else {
                 cmd.arg("--no-subagents");
             }
+            if images {
+                launch.media.codex_args(&mut cmd);
+            }
             cmd.arg("-");
         }
         Provider::Claude => {
@@ -390,6 +399,9 @@ fn command(launch: &Launch<'_>, resume: Option<&str>) -> Result<Command, String>
                 "--verbose",
                 "--include-partial-messages",
             ]);
+            if images {
+                cmd.args(["--input-format", "stream-json"]);
+            }
             if !request.persist {
                 cmd.arg("--no-session-persistence");
             }
@@ -400,11 +412,19 @@ fn command(launch: &Launch<'_>, resume: Option<&str>) -> Result<Command, String>
                 cmd.args(["--model", model]);
             }
             if request.worktree.is_some() {
-                cmd.args(["--json-schema", SCHEMA]);
+                cmd.args(["--json-schema", response_schema(request.autonomous).as_ref()]);
             }
         }
     }
     Ok(cmd)
+}
+
+fn response_schema(autonomous: bool) -> std::borrow::Cow<'static, str> {
+    if autonomous {
+        std::borrow::Cow::Owned(SCHEMA.replace("\"create\",", "\"create\",\"shell\","))
+    } else {
+        std::borrow::Cow::Borrowed(SCHEMA)
+    }
 }
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["list","read","search","edit","create","answer"]},"path":{"type":"string"},"text":{"type":"string"},"replacement":{"type":"string"}},"required":["action","path","text","replacement"],"additionalProperties":false}"#;
@@ -425,8 +445,16 @@ fn turn(launch: &Launch<'_>, prompt: String, resume: Option<&str>, cancel: &Atom
     }
     let request = launch.request;
     let provider = request.provider;
+    let images = launch.media.include(request);
+    let prompt = if images && provider == Provider::Claude {
+        media::claude_stdin(&prompt, &request.images)
+    } else {
+        prompt
+    };
     let mut child = Running(
-        command(launch, resume)?.spawn().map_err(|e| format!("Could not start {provider:?}: {e}"))?,
+        command(launch, resume, images)?
+            .spawn()
+            .map_err(|e| format!("Could not start {provider:?}: {e}"))?,
         false,
     );
     emit(Event::Status("Waiting for response…".into()));
@@ -584,6 +612,7 @@ pub(super) fn run(mut request: Request, cancel: Arc<AtomicBool>, mut emit: impl 
     let modified = binary.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
     let scratch = Scratch::for_request(&mut request, &mut emit)?;
     let launch = Launch {
+        media: media::Media::prepare(request.provider, &scratch, &request.images)?,
         request: &request,
         scratch: &scratch,
         binary,
@@ -620,6 +649,8 @@ mod tests {
         std::fs::write(&marker, "untouched").unwrap();
         let mut request = Request {
             cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
             resume_origin: None,
             provider: Provider::Claude,
             prompt: "latest".into(),
@@ -673,6 +704,8 @@ mod tests {
     fn provider_resume_stays_on_its_original_cli() {
         let mut request = Request {
             cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
             provider: Provider::Codex,
             prompt: "latest".into(),
             resume: Some("12345678-1234-1234-1234-123456789abc".into()),
@@ -731,6 +764,8 @@ fn live_cancellation_stops_both_provider_processes() {
         let key = exthost::main_thread_storage::generate_uuid().replace('-', "");
         let request = Request {
             cli: Default::default(),
+            images: Vec::new(),
+            autonomous: false,
             resume_origin: None,
             provider,
             session_key: key.clone(),
