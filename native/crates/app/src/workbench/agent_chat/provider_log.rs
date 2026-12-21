@@ -15,7 +15,7 @@ pub(super) enum LogState {
     Indexed(String),
     Ready,
     Busy,
-    ProjectOnly,
+    Unverified,
 }
 
 type ChatLog = (PathBuf, String, VecDeque<(String, String)>, LogState);
@@ -153,7 +153,8 @@ fn messages(
     let mut turns = VecDeque::new();
     let mut pending = None;
     let mut confirmed = false;
-    let mut project_only = false;
+    let mut at_root = false;
+    let mut unverified = false;
     let mut total = 0;
     let mut aborted = false;
     let mut running = false;
@@ -173,48 +174,88 @@ fn messages(
             continue;
         };
         match provider {
-            Provider::Codex if row["type"] == "session_meta" && row["payload"]["id"] != id => return None,
-            Provider::Claude if !row["sessionId"].is_null() && row["sessionId"] != id => return None,
-            _ => {}
-        }
-        let cwd = if provider == Provider::Codex && matches!(row["type"].as_str(), Some("turn_context" | "session_meta")) {
-            Some(row["payload"]["cwd"].as_str()?)
-        } else {
-            row["cwd"].as_str()
-        };
-        if let Some(cwd) = cwd {
-            confirmed = Path::new(cwd) == root;
-            if !confirmed {
-                if provider == Provider::Codex {
+            Provider::Codex => {
+                if row["type"] == "session_meta" && row["payload"]["id"] != id {
                     return None;
                 }
-                // Claude may change its shell directory during a session. Keep only
-                // pairs from the original project and never resume the mixed log.
-                project_only = true;
-                pending = None;
-            }
-        }
-        if !confirmed {
-            continue;
-        }
-        if provider == Provider::Codex && row["type"] == "event_msg" {
-            match row["payload"]["type"].as_str() {
-                Some("task_started") => running = true,
-                Some("task_complete" | "turn_aborted") => {
-                    aborted = row["payload"]["type"] == "turn_aborted";
-                    running = false;
-                    pending = None;
+                let cwd = if matches!(row["type"].as_str(), Some("turn_context" | "session_meta")) {
+                    Some(row["payload"]["cwd"].as_str()?)
+                } else {
+                    row["cwd"].as_str()
+                };
+                if let Some(cwd) = cwd {
+                    if Path::new(cwd) != root {
+                        return None;
+                    }
+                    confirmed = true;
                 }
-                _ => {}
+                if !confirmed || row["type"] != "event_msg" {
+                    continue;
+                }
+                match row["payload"]["type"].as_str() {
+                    Some("task_started") => running = true,
+                    Some("task_complete" | "turn_aborted") => {
+                        aborted = row["payload"]["type"] == "turn_aborted";
+                        running = false;
+                        pending = None;
+                    }
+                    _ => {}
+                }
             }
-        } else if provider == Provider::Claude && row["isSidechain"] != true && row["isMeta"] != true {
-            match row["type"].as_str() {
-                Some("user") => running = true,
-                Some("assistant") => running = row["message"]["stop_reason"] == "tool_use",
-                _ => {}
+            Provider::Claude => {
+                let identified = row["sessionId"] == id;
+                if !identified && !row["sessionId"].is_null() {
+                    return None;
+                }
+                // The first project and UUID identify the session. Later cwd values
+                // track the shell, including temporary directories and worktrees.
+                let cwd = row["cwd"].as_str().map(Path::new);
+                if !confirmed {
+                    if !identified || cwd.is_none() {
+                        continue;
+                    }
+                    if cwd != Some(root) {
+                        return None;
+                    }
+                    confirmed = true;
+                    at_root = true;
+                }
+                if row["isSidechain"] == true || row["isMeta"] == true || row["isCompactSummary"] == true {
+                    continue;
+                }
+                if let Some(cwd) = cwd {
+                    at_root = cwd == root;
+                }
+                if !at_root && !identified && (cwd.is_some() || matches!(row["type"].as_str(), Some("user" | "assistant"))) {
+                    unverified = true;
+                    pending = None;
+                    continue;
+                }
+                match row["type"].as_str() {
+                    Some("user") if row["interruptedByCancel"] == true => {
+                        aborted = true;
+                        running = false;
+                        pending = None;
+                        continue;
+                    }
+                    Some("user") => running = true,
+                    Some("assistant") => {
+                        let message = &row["message"];
+                        // Older completed records omit stop_reason. An explicit null
+                        // is a partial reply and cannot finish a pending question.
+                        if message["stop_reason"] == "tool_use" || message.get("stop_reason").is_some_and(Value::is_null) {
+                            running = true;
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
             }
         }
         let Some((is_user, text)) = visible(provider, &row) else { continue };
+        if provider == Provider::Claude && !is_user {
+            running = false;
+        }
         if is_user {
             if title_only {
                 return Some((turns, LogState::Indexed(chat_title(provider, &text))));
@@ -236,8 +277,8 @@ fn messages(
             }
         }
     }
-    let state = if project_only {
-        LogState::ProjectOnly
+    let state = if unverified {
+        LogState::Unverified
     } else if running || pending.is_some() || incomplete {
         LogState::Busy
     } else {
@@ -255,7 +296,7 @@ fn shorten(text: &mut String, max: usize) {
 
 fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
     let (user, text) = match provider {
-        Provider::Codex if row["type"] == "event_msg" => {
+        Provider::Codex => {
             let p = &row["payload"];
             if p["type"] == "item_completed" {
                 let item = &p["item"];
@@ -281,12 +322,8 @@ fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
                 (user, p["message"].as_str()?.to_owned())
             }
         }
-        Provider::Claude if row["isSidechain"] != true && row["isMeta"] != true && row["isCompactSummary"] != true => {
-            let user = match row["type"].as_str()? {
-                "user" => true,
-                "assistant" if row["message"]["stop_reason"] != "tool_use" => false,
-                _ => return None,
-            };
+        Provider::Claude => {
+            let user = row["type"] == "user";
             let content = &row["message"]["content"];
             let text = if let Some(s) = content.as_str() {
                 s.to_owned()
@@ -304,7 +341,6 @@ fn visible(provider: Provider, row: &Value) -> Option<(bool, String)> {
             };
             (user, text)
         }
-        _ => return None,
     };
     (!text.trim().is_empty() && !text.contains('\0')).then_some((user, text))
 }
@@ -378,7 +414,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_history_shows_only_project_pairs_after_claude_changes_directory() {
+    fn claude_keeps_unidentified_messages_outside_the_project_out_of_resume() {
         let folder = Folder::new("agent-provider-cwd");
         let root = folder.0.canonicalize().unwrap();
         let other = root.join("other");
@@ -388,9 +424,12 @@ mod tests {
             json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"question"}}),
             json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"answer"}}),
             json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"interrupted"}}),
-            json!({"sessionId":id,"cwd":other,"type":"assistant","message":{"content":"private"}}),
-            json!({"sessionId":id,"cwd":other,"type":"user","message":{"content":"foreign"}}),
-            json!({"sessionId":id,"type":"assistant","message":{"content":"private"}}),
+            json!({"cwd":other,"type":"assistant","message":{"content":"private"}}),
+            json!({"sessionId":id,"cwd":other,"type":"user","message":{"content":"another question"}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","isSidechain":true,"message":{"content":"sidechain"}}),
+            json!({"sessionId":id,"cwd":root,"type":"user","isMeta":true,"message":{"content":"metadata"}}),
+            json!({"sessionId":id,"cwd":root,"type":"user","isCompactSummary":true,"message":{"content":"summary"}}),
+            json!({"type":"assistant","message":{"content":"private"}}),
             json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"orphan"}}),
             json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"back"}}),
             json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"content":"local"}}),
@@ -400,9 +439,41 @@ mod tests {
         let size = data.len() as u64;
         let preview = read_chat(Provider::Claude, &path, std::slice::from_ref(&root), size).expect("local preview");
         assert_eq!(preview.2, [("question".into(), "answer".into()), ("back".into(), "local".into())]);
-        assert_eq!(preview.3, LogState::ProjectOnly);
+        assert_eq!(preview.3, LogState::Unverified);
         assert!(read_for_resume(Provider::Claude, &path, &root, size).is_none());
         assert!(read_chat(Provider::Claude, &path, &[other], size).is_none());
+    }
+
+    #[test]
+    fn claude_tracks_active_turns_and_cancellation_across_directories() {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        let root = Path::new("project");
+        let mut log = Vec::new();
+        let mut append = |row: Value| {
+            serde_json::to_writer(&mut log, &row).unwrap();
+            log.push(b'\n');
+            messages(&log[..], Provider::Claude, root, id, false).unwrap()
+        };
+        append(json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"first"}}));
+        let (turns, state) = append(json!({"sessionId":id,"cwd":"worktree","type":"assistant","message":{"stop_reason":"end_turn","content":"done"}}));
+        assert_eq!(state, LogState::Ready);
+        assert_eq!(turns, [("first".into(), "done".into())]);
+        for row in [
+            json!({"sessionId":id,"cwd":"worktree","type":"user","message":{"content":"second"}}),
+            json!({"sessionId":id,"cwd":"worktree","type":"assistant","message":{"stop_reason":"tool_use","content":"working"}}),
+            json!({"sessionId":id,"cwd":"temporary","type":"user","message":{"content":[{"type":"tool_result","content":"output"}]}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","message":{"stop_reason":null,"content":"partial"}}),
+            json!({"sessionId":id,"cwd":root,"type":"assistant","isSidechain":true,"message":{"stop_reason":"end_turn","content":"nested"}}),
+        ] {
+            let (current, state) = append(row);
+            assert_eq!(state, LogState::Busy);
+            assert_eq!(current, turns);
+        }
+        let cancel = json!({"sessionId":id,"cwd":root,"type":"user","interruptedByCancel":true,
+            "message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}});
+        assert_eq!(append(cancel), (turns, LogState::Ready));
+        let draft = json!({"sessionId":id,"cwd":root,"type":"user","message":{"content":"[Request interrupted by user]"}});
+        assert_eq!(append(draft).1, LogState::Busy);
     }
 
     #[test]
@@ -460,8 +531,9 @@ mod tests {
             let size = data.len() as u64;
             let preview = read_chat(Provider::Claude, &path, std::slice::from_ref(&root), size).unwrap();
             assert!(preview.2[0].1.ends_with('…'));
-            assert_eq!(preview.3, if cwd == root { LogState::Ready } else { LogState::ProjectOnly });
-            assert_eq!(read_for_resume(Provider::Claude, &path, &root, size).is_some(), cwd == root);
+            assert_eq!(preview.3, LogState::Ready);
+            assert_eq!(read_for_resume(Provider::Claude, &path, &root, size), Some(preview));
+            assert!(read_for_resume(Provider::Claude, &path, &root.join("other"), size).is_none());
         }
     }
 
