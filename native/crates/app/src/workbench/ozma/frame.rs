@@ -26,6 +26,10 @@ pub(super) struct Frames {
 }
 
 impl Frames {
+    pub(super) fn has_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+
     pub(super) fn hide(&self) {
         for frame in self.open.values() {
             frame.hide();
@@ -68,7 +72,9 @@ impl Address {
         let Self { scope, row, col } = self;
         let model = view.model_at(scope)?;
         model.rows.get(row)?.get(col)?;
-        (model.control(row, col) == "iframe" && !model.deleted(row) && model.attr(row, col, "visible") != false && model.attr(row, col, "soft_disabled") != true).then_some(model)
+        let table = view.detail_at(scope).is_none() && view.layout_at(scope) == super::Layout::Table;
+        (model.control(row, col) == "iframe" && !model.deleted(row) && super::markup::allowed(model, row, col)
+            && !(table && model.table_disabled(row, col))).then_some(model)
     }
 }
 

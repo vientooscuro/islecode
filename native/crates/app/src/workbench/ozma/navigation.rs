@@ -41,6 +41,10 @@ pub(super) fn with_id(link: &Value, id: Option<impl Into<Value>>) -> Value {
 impl model::Model {
     // Table.vue keeps the first link with an ID, otherwise the last applicable row link.
     pub fn row_link(&self, row: usize) -> Option<Value> {
+        self.row_link_source(row).map(|(_, link)| link)
+    }
+
+    pub(super) fn row_link_source(&self, row: usize) -> Option<(usize, Value)> {
         let mut link = None;
         for (col, cell) in self.rows[row].iter().enumerate() {
             let attr = self.attr(row, col, "row_link");
@@ -49,9 +53,9 @@ impl model::Model {
             }
             let current = with_id(attr, cell.origin);
             if current["args"].get("id").is_some() {
-                return Some(current);
+                return Some((col, current));
             }
-            link = Some(current);
+            link = Some((col, current));
         }
         link
     }

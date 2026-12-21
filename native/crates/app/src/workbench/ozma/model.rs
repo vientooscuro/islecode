@@ -5,7 +5,8 @@ use std::sync::OnceLock;
 
 mod format;
 mod group;
-pub(super) use format::{calendar_value, markdown, preview};
+mod patch;
+pub(super) use format::{calendar_value, markdown, preview, table_preview};
 #[cfg(test)]
 pub(super) use format::CalendarFormat;
 pub(super) mod records;
@@ -32,6 +33,8 @@ pub struct Cell {
     pub attrs: Value,
     pub origin: Option<i64>,
     pub required: bool,
+    pub(super) fitted_width: u16,
+    pub(in crate::workbench::ozma) select_allowed: bool,
     pub media: Option<super::media::Media>,
     pub(super) rich: Option<std::sync::Arc<super::preview::Preview>>,
     pub display: String,
@@ -72,6 +75,7 @@ pub struct Action {
 
 pub struct Model {
     pub scope: usize,
+    pub(super) page_token: Option<String>,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
@@ -103,6 +107,7 @@ pub struct Model {
     pub rows: Vec<Vec<Cell>>,
     pub actions: Vec<Action>,
     pub row_actions: Vec<Vec<Action>>,
+    pub(super) has_row_links: bool,
     aliases: BTreeMap<Field, Vec<(usize, usize)>>,
     changes: BTreeMap<Field, Value>,
 }
@@ -201,6 +206,16 @@ fn permission_key(schema: &str, name: &str) -> String {
     format!("{}.{}", escape(schema), escape(name))
 }
 
+// Missing select metadata is common for computed and read-only values. Only explicit
+// denials restrict reads, independently of the update binding. Avoid building permission
+// keys for each cell when this page has no entity or column denials.
+fn select_restrictions(permissions: &Value) -> Option<&Value> {
+    permissions.as_object()?.values().any(|entity| {
+        entity["access"]["select"] == false
+            || entity["columnFields"].as_object().is_some_and(|fields| fields.values().any(|f| f["access"]["select"] == false))
+    }).then_some(permissions)
+}
+
 fn origin<'a>(domain: &'a Value, ids: &'a Value) -> Option<(&'a Value, i64)> {
     let target = match &domain["idColumn"] {
         Value::Number(n) => ids.get(n.to_string())?,
@@ -290,6 +305,10 @@ pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
     }
 }
 
+pub(super) fn table_column_visible(column: &Value, view: &Value) -> bool {
+    column.get("visible").or_else(|| view.get("visible")).is_none_or(|v| crate::contextkey::truthy(Some(v)))
+}
+
 impl Model {
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
@@ -325,6 +344,7 @@ impl Model {
         let column_attrs: Vec<_> = (0..columns.len()).map(|i| attributes(&result["columnAttributes"][i])).collect();
         let mut model = Self {
             scope: 0,
+            page_token: None,
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
@@ -363,6 +383,7 @@ impl Model {
             rows: Vec::with_capacity(rows.len()),
             actions: Vec::new(),
             row_actions: Vec::with_capacity(rows.len()),
+            has_row_links: false,
             aliases: BTreeMap::new(),
             changes: BTreeMap::new(),
         };
@@ -370,9 +391,11 @@ impl Model {
         let panel = attrs.get("buttons").unwrap_or(&attrs["panel_buttons"]);
         let form = attrs["type"] == "form";
         let board = attrs["type"] == "board";
+        let table = super::Layout::from_attrs(attrs) == super::Layout::Table;
         buttons(panel, None, &mut model.actions);
 
-        model.prepare_records(payload);
+        let restrictions = select_restrictions(&payload["permissions"]);
+        model.prepare_records(payload, restrictions);
         for (row_index, row) in rows.iter().enumerate() {
             model.records.push(model.record_for(row));
             let main_id = row["mainId"].as_i64();
@@ -381,7 +404,8 @@ impl Model {
             let mut actions = Vec::new();
 
             let row_attrs = &row["attributes"];
-            if !board || !model.board_row_disabled(row_index) {
+            let disabled = table && (model.attrs["soft_disabled"] == true || row_attrs["soft_disabled"] == true);
+            if !disabled && (!board || !model.board_row_disabled(row_index)) {
                 buttons(&row_attrs["buttons"], None, &mut actions);
             }
             let domain = row["domainId"].as_i64().and_then(|id| info["domains"].get(id.to_string()));
@@ -400,8 +424,11 @@ impl Model {
                 };
                 let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
                 let is_buttons = control == "buttons";
-                if !disabled {
+                if !disabled && cell_attrs.get("buttons").is_some() && (!table || model.column_visible(i)) {
                     buttons(&cell_attrs["buttons"], None, &mut actions);
+                }
+                if !disabled && !model.has_row_links && inherited("row_link").is_some_and(super::table::row_link_enabled) {
+                    model.has_row_links = true;
                 }
                 let source = domain.and_then(|d| d.get(col["name"].as_str()?)).unwrap_or(&Value::Null);
                 let origin = origin(source, &row["entityIds"]);
@@ -420,10 +447,21 @@ impl Model {
                 };
                 let kind = column.get("fieldType").unwrap_or(&col["valueType"]);
                 let initial = value["value"].clone();
+                let select_allowed = model.select_allowed(i, kind, source, origin, restrictions);
+                if select_allowed && !is_buttons && kind["type"] == "array" && kind["subtype"]["type"] == "reference"
+                    && let (Some(ids), Some(puns)) = (initial.as_array(), value["pun"].as_array())
+                {
+                    // Keep tag labels paired with the original IDs. A comma may belong to a name.
+                    for (id, label) in ids.iter().zip(puns).filter_map(|(id, pun)| Some((id.as_i64()?, pun.as_str()?))) {
+                        model.names.entry((row_index, i)).or_default().insert(id, label.to_owned());
+                    }
+                }
                 let pun = if is_buttons {
                     Some(String::new())
                 } else {
-                    value.get("pun").filter(|v| !v.is_null()).map(display)
+                    value.get("pun").filter(|v| !v.is_null()).map(|pun| {
+                        if pun.is_array() { crate::contextkey::js_string(Some(pun)) } else { display(pun) }
+                    })
                 };
                 let mut kind = kind.clone();
                 // A joined ID can point to a different entity (or subtype) than the view's main row.
@@ -439,6 +477,8 @@ impl Model {
                     origin: origin.map(|(_, id)| id),
                     display: String::new(),
                     required: false,
+                    fitted_width: 0,
+                    select_allowed,
                     media: None,
                     rich: None,
                     amount: None,
@@ -482,29 +522,33 @@ impl Model {
 
     // The driver verified the raw overlap. Preserve repeated rows and merge the field aliases
     // so an edit through either side of a join reaches every occurrence of the same record.
-    pub(super) fn append(&mut self, page: Self) {
+    pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
+        self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
         self.row_attrs.extend(page.row_attrs);
         self.row_actions.extend(page.row_actions);
+        self.has_row_links |= page.has_row_links;
         self.records.extend(page.records);
         self.main_ids.extend(page.main_ids);
         self.selections.extend(page.selections);
-        self.parents.extend(page.parents);
-        self.board.take();
-        self.board_labels.extend(page.board_labels);
         self.names.extend(page.names.into_iter().map(|((r, c), names)| ((r + start, c), names)));
         for (field, cells) in page.aliases {
             self.aliases.entry(field).or_default().extend(cells.into_iter().map(|(r, c)| (r + start, c)));
         }
-        self.changes.extend(page.changes);
-        self.labels.extend(page.labels);
-        self.removed.extend(page.removed);
-        for (schema, entries) in page.frame_markup {
-            self.frame_markup.entry(schema).or_default().extend(entries);
-        }
-        if let Value::Object(groups) = page.user_strings {
+    }
+
+    fn merge_metadata(&mut self, page: &mut Self) {
+        self.page_token = page.page_token.take();
+        self.parents.append(&mut page.parents);
+        self.board.take();
+        self.board_labels.append(&mut page.board_labels);
+        self.changes.append(&mut page.changes);
+        self.labels.append(&mut page.labels);
+        self.removed.append(&mut page.removed);
+        super::markup::merge(&mut self.frame_markup, std::mem::take(&mut page.frame_markup));
+        if let Value::Object(groups) = page.user_strings.take() {
             for (schema, messages) in groups {
                 if let Value::Object(messages) = messages {
                     for (key, value) in messages {
@@ -513,6 +557,60 @@ impl Model {
                 }
             }
         }
+    }
+
+    fn select_allowed(&self, col: usize, kind: &Value, source: &Value, origin: Option<(&Value, i64)>, restrictions: Option<&Value>) -> bool {
+        let info = &self.column_info[col];
+        let main = &info["mainField"];
+        if info["access"]["select"] == false || main["field"]["access"]["select"] == false || source["field"]["access"]["select"] == false {
+            return false;
+        }
+        let Some(permissions) = restrictions else { return true };
+        let allows = |entity: &Value, field: Option<&str>| {
+            let (Some(schema), Some(name)) = (entity["schema"].as_str(), entity["name"].as_str()) else { return true };
+            let permission = &permissions[permission_key(schema, name)];
+            permission["access"]["select"] != false && field.is_none_or(|f| permission["columnFields"][f]["access"]["select"] != false)
+        };
+        let reference = &source["ref"];
+        let field = reference["name"].as_str().or_else(|| main["name"].as_str());
+        let declared = &reference["entity"];
+        let target = if kind["type"] == "array" { &kind["subtype"] } else { kind };
+        allows(&self.main, main["name"].as_str())
+            && allows(declared, field)
+            && origin.is_none_or(|(actual, _)| actual == declared || allows(actual, field))
+            && (target["type"] != "reference" || allows(&target["entity"], None))
+    }
+
+    // Table.vue::getColumnAttr distinguishes a missing attribute from an explicit null.
+    pub(super) fn column_attr(&self, col: usize, key: &str) -> Option<&Value> {
+        self.column_attrs[col].get(key).or_else(|| self.attrs.get(key))
+    }
+
+    pub(super) fn column_visible(&self, col: usize) -> bool {
+        table_column_visible(&self.column_attrs[col], &self.attrs)
+    }
+
+    pub(super) fn visible(&self, row: usize, col: usize) -> bool {
+        if super::Layout::from_attrs(&self.attrs) == super::Layout::Table {
+            self.column_visible(col)
+        } else {
+            self.form_visible(row, col)
+        }
+    }
+
+    // A table's detail panel uses form visibility on top of the column projection.
+    pub(super) fn form_visible(&self, row: usize, col: usize) -> bool {
+        let table = super::Layout::from_attrs(&self.attrs) == super::Layout::Table;
+        super::form::geometry::includes_column(&self.attrs, &self.column_attrs[col], self.form_mode.as_deref(), table)
+            && super::form::geometry::visible(self.attr(row, col, "visible"))
+    }
+
+    pub(super) fn has_delete_action(&self) -> bool {
+        self.delete_allowed || self.rows.len() > self.original_rows
+    }
+
+    pub(super) fn column_caption(&self, col: usize) -> &str {
+        self.field_caption(None, col)
     }
 
     pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {

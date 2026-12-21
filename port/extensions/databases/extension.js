@@ -123,15 +123,18 @@ function activate(context, standalone = false) {
 		const ticket = {};
 		opening.add(ticket);
 		try {
-			const view = await require(path.join(ozma, 'native.js')).open({
+			await require(path.join(ozma, 'native.js')).open({
 				vscode, worker: owner, connection: active.name, canDispatch: async () => await canDispatch() && owner === worker,
+				// Register before dispatch. A cached page can commit before open() resolves.
+				onReady(view) {
+					if (owner !== worker || !allowed()) return view.dispose();
+					userViews.add(view);
+					void view.closed.then(() => {
+						if (userViews.delete(view)) stopIfUnused();
+					});
+				},
 				actions: catalog.filter(i => i.kind === 'Action').map(({ schema, name }) => ({ schema, name })),
 				...options,
-			});
-			if (owner !== worker) return view.dispose();
-			userViews.add(view);
-			void view.closed.then(() => {
-				if (userViews.delete(view)) stopIfUnused();
 			});
 		} finally {
 			if (opening.delete(ticket)) stopIfUnused();
@@ -314,6 +317,12 @@ function activate(context, standalone = false) {
 	}));
 	const register = (id, handler) => context.subscriptions.push(vscode.commands.registerCommand(id, handler));
 	register('_isle.databases.checkTrust', () => verifyTrust());
+	if (ozma) register('_isle.ozma.watch', async (routingKey, tokens) => {
+		if (typeof routingKey !== 'string' || !await canDispatch()) return;
+		for (const view of userViews) {
+			if (view.routingKey === routingKey) return view.watch(tokens);
+		}
+	});
 	// Activation itself can happen after a restart was vetoed.
 	if (vscode.commands.getCommands) void verifyTrust(true);
 	if (!standalone) register('rscode.databases.open', engine => open(engine === 'ozma' ? engine : undefined));

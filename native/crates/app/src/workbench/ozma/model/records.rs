@@ -31,7 +31,7 @@ pub(in crate::workbench::ozma) struct SavedRows {
 }
 
 pub(in crate::workbench::ozma) struct SavedDetail {
-    row: usize,
+    pub(in crate::workbench::ozma) row: usize,
     links: Vec<(usize, Field)>,
 }
 
@@ -120,7 +120,7 @@ impl Model {
         Record::new(&self.main, Key::Existing(row["mainId"].as_i64()?))
     }
 
-    pub(super) fn prepare_records(&mut self, payload: &Value) {
+    pub(super) fn prepare_records(&mut self, payload: &Value, restrictions: Option<&Value>) {
         let Some(record) = Record::new(&self.main, Key::Draft(0)) else { return };
         let permission = &payload["permissions"][permission_key(&record.schema, &record.entity)];
         if permission["isFrozen"] != false || self.attrs["soft_disabled"] == true || self.attrs["read_only"] == true {
@@ -154,6 +154,8 @@ impl Model {
             cells.push(Cell {
                 attrs: Value::Null,
                 origin: None,
+                fitted_width: 0,
+                select_allowed: self.select_allowed(col, kind, &Value::Null, None, restrictions),
                 required: writable && !nullable && server_default.is_none(),
                 media: None,
                 rich: None,

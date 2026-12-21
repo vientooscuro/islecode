@@ -110,12 +110,22 @@ fn number(value: f64, ru: bool, precision: Option<u64>, signed: bool) -> String 
 // Markdown is laid out as GPUI elements. Bound the inline preview even for
 // generated content, while the editor and the transaction retain the entire value.
 pub(in crate::workbench::ozma) fn preview(text: &str) -> std::borrow::Cow<'_, str> {
-    let end = text.floor_char_boundary(text.len().min(16384));
-    let index = text[..end].match_indices('\n').nth(127).map_or(end, |(i, _)| i);
+    bounded_preview(text, 16384, 128, "\n…")
+}
+
+// GPUI's line clamp applies per paragraph. Limit explicit line breaks too so
+// the reader button stays reachable even on a multi-thousand-line value.
+pub(in crate::workbench::ozma) fn table_preview(text: &str) -> std::borrow::Cow<'_, str> {
+    bounded_preview(text, 4096, 14, "…")
+}
+
+fn bounded_preview<'a>(text: &'a str, bytes: usize, lines: usize, suffix: &str) -> std::borrow::Cow<'a, str> {
+    let end = text.floor_char_boundary(text.len().min(bytes));
+    let index = text[..end].match_indices('\n').nth(lines - 1).map_or(end, |(i, _)| i);
     if index == text.len() {
         std::borrow::Cow::Borrowed(text)
     } else {
-        std::borrow::Cow::Owned(format!("{}\n…", &text[..index]))
+        std::borrow::Cow::Owned(format!("{}{suffix}", text[..index].trim_end_matches('\r')))
     }
 }
 
@@ -196,7 +206,7 @@ impl Model {
             || !self.text_control(row, col)
             || !cell.dirty && cell.pun.is_some() && matches!(info["punType"]["type"].as_str(), Some("json" | "array"))
             || !matches!(self.attr(row, col, "text_type").as_str(), None | Some("" | "text" | "multiline" | "codeeditor" | "markdown" | "wysiwyg"))
-            || info["mainField"]["field"]["access"]["select"] == false
+            || !cell.select_allowed
             || [info["name"].as_str(), info["mainField"]["name"].as_str(), cell.field.as_ref().map(|field| field.1.as_str())]
                 .into_iter().flatten().any(private_name)
             || visible == false || visible == 0 || visible == "" || self.column_attrs[col]["visible"] == false
@@ -307,10 +317,12 @@ impl Model {
         if let Some(text) = cell.field.as_ref().and_then(|f| self.labels.get(f)) {
             return text.clone();
         }
-        if !cell.dirty
-            && let Some(text) = &cell.pun
+        // Directory labels can supersede individual names in an array pun.
+        let pun = cell.pun.as_deref().filter(|_| !cell.dirty);
+        if let Some(text) = pun
+            && !(value.is_array() && self.names.contains_key(&(row, col)))
         {
-            return text.clone();
+            return text.to_owned();
         }
         match cell.kind["type"].as_str() {
             Some(kind @ ("date" | "datetime" | "localdatetime")) => {
@@ -319,8 +331,12 @@ impl Model {
                 }
             }
             Some("array") => {
+                if cell.kind["subtype"]["type"] == "string" && super::super::Layout::from_attrs(&self.attrs) == super::super::Layout::Table {
+                    return crate::contextkey::js_string(Some(value));
+                }
                 if let Some(values) = value.as_array() {
-                    return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(", ");
+                    let separator = if pun.is_some() { "," } else { ", " };
+                    return values.iter().map(|v| self.array_label(row, col, v)).collect::<Vec<_>>().join(separator);
                 }
             }
             Some("json") => return value.to_string(),
@@ -396,7 +412,9 @@ impl Model {
             }
             _ => None,
         };
+        let fitted_width = self.fitted_width(row, col, &display);
         let cell = &mut self.rows[row][col];
+        cell.fitted_width = fitted_width;
         cell.amount = amount;
         cell.card_text = card_text;
         cell.rich = rich;

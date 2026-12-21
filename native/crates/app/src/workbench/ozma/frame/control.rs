@@ -34,7 +34,7 @@ impl Model {
             .rows
             .get(row)
             .and_then(|cells| cells.get(col))
-            .filter(|cell| cell.editable && self.control(row, col) == "iframe" && self.attr(row, col, "visible") != false)
+            .filter(|cell| cell.editable && self.control(row, col) == "iframe" && markup::allowed(self, row, col))
             .ok_or("The embedded field is read-only.")?;
         if !matches!(cell.kind["type"].as_str(), Some("json" | "array")) && (raw.is_object() || raw.is_array()) {
             return Err("Expected a scalar field value.".into());
@@ -60,6 +60,15 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let scope = model.scope;
+        if !markup::allowed(model, row, col) || !form && model.table_disabled(row, col) {
+            return div()
+                .id(model.ui_id(format!("ozma-frame-disabled-{row}-{col}")))
+                .role(Role::Group)
+                .text_color(self.ozma_palette().muted)
+                .text_size(px(12.))
+                .child("Unavailable")
+                .into_any_element();
+        }
         if let Some(frame) = self.ozma_frame(view, scope, row, col, window, cx) {
             return frame;
         }

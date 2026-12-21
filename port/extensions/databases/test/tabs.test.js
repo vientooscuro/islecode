@@ -39,6 +39,7 @@ async function catalog(t, options = {}) {
 				calls.push(data);
 				if (data.open) return { type: 'load' };
 				if (data.disconnect) return options.disconnect ?? false;
+				if (data.realtime) return { type: 'action' };
 				if (!data.closed) return new Promise(resolve => replies.set(data.session, resolve));
 			},
 		}
@@ -147,4 +148,34 @@ test('workspace trust is rechecked even if the host keeps its previous value', a
 	await check();
 	await reconnect();
 	assert.notEqual(currentWorker(), worker);
+});
+
+test('realtime uses a separate routing key and an event cannot consume or dispatch the normal reply', async t => {
+	const { open, registrations, worker, calls, replies, sent } = await catalog(t);
+	const session = await open(1);
+	const { routingKey } = calls.find(data => data.open);
+	assert.ok(routingKey && routingKey !== session);
+	const watch = registrations.get('_isle.ozma.watch');
+	const token = require('node:crypto').randomUUID();
+	const base = sent.length;
+	await watch(session, [token]);
+	assert.equal(sent.length, base);
+	await watch(routingKey, [token]);
+	assert.equal(sent.at(-1).type, 'watch');
+	assert.equal(sent.at(-1).session, session);
+	assert.deepEqual([...sent.at(-1).tokens], [token]);
+	const pending = replies.get(session);
+	worker.emit('message', { session, realtime: { online: true, pages: [{ token, kind: 'reload' }] } });
+	await settle();
+	assert.equal(calls.at(-1).realtime.pages[0].token, token);
+	assert.equal(sent.length, base + 1);
+	pending({ type: 'load', realtime: token });
+	await settle();
+	assert.equal(sent.at(-1).operation.realtime, token);
+	worker.emit('message', { session, view: {} });
+	await settle();
+	replies.get(session)(null);
+	await settle();
+	assert.equal(sent.at(-1).type, 'watch');
+	assert.equal(sent.at(-1).tokens.length, 0);
 });

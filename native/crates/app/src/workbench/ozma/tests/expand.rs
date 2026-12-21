@@ -291,3 +291,34 @@ fn panel_escape_cancels_debounced_search_and_clears_local_drafts(cx: &mut gpui::
         });
     }
 }
+
+#[gpui::test]
+fn panel_live_patch_hides_the_expanded_form_field_and_drops_its_page(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    wb.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    let token = "01234567-89ab-4cde-8fab-000000000001";
+    let mut data = parent();
+    reply(&wb, cx, json!({"session":"related","open":true,"schema":"crm","routingKey":"01234567-89ab-4cde-8fab-000000000003"}));
+    let Outcome::Pending(mut first) = reply(&wb, cx, json!({"session":"related","view":data,"pageToken":token})) else { panic!("missing reply") };
+    assert_eq!(sent(&mut first)["target"]["name"], "tasks");
+    let mut request = load(&wb, cx, project(10, "Child", Value::Null));
+    click(cx, "ozma-child-1-expand");
+    assert!(cx.debug_bounds("ozma-child-1-collapse").is_some());
+    reply(&wb, cx, json!({"session":"related","realtime":{"online":true,"pages":[{"token":token,"kind":"patch"}]}}));
+    cx.executor().advance_clock(std::time::Duration::from_millis(17));
+    cx.run_until_parked();
+    assert_eq!(sent(&mut request)["realtime"], token);
+    data["result"]["rows"][0]["values"][2]["attributes"] = json!({"visible":0});
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({
+        "session":"related","view":data,"pageToken":"01234567-89ab-4cde-8fab-000000000002",
+        "rowPatch":{"length":1,"base":token,"moves":[],"indices":[0]}
+    })) else { panic!("missing next reply") };
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.expanded_scope().is_none() && view.model_at(1).is_none());
+    });
+    assert!(cx.debug_bounds("ozma-value-0-0").is_some());
+    assert!(cx.debug_bounds("ozma-child-1-collapse").is_none());
+    assert!(next.try_recv().unwrap().is_none());
+}

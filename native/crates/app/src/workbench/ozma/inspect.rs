@@ -52,7 +52,7 @@ impl View {
         let grid = self.grid_at(scope);
         match self.detail_at(scope) {
             Some(detail) if detail != row => return false,
-            None if self.layout_at(scope) == Layout::Table => return grid.shows_cell(row, col),
+            None if self.layout_at(scope) == Layout::Table => return !model.table_disabled(row, col) && grid.shows_cell(row, col),
             None if self.layout_at(scope) != Layout::Form => return false,
             _ => {}
         }
@@ -70,7 +70,7 @@ impl Workbench {
         &self, view: &View, model: &Model, row: usize, col: usize, form: bool, widget: AnyElement, cx: &mut Context<Self>,
     ) -> AnyElement {
         let scope = model.scope;
-        if !view.idle_except_inspector() || !view.allows_actions_at(scope) || !model.inspectable(row, col) {
+        if !view.idle_except_inspector() || !view.allows_actions_at(scope) || !form && model.table_disabled(row, col) || !model.inspectable(row, col) {
             return widget;
         }
         let p = self.ozma_palette();

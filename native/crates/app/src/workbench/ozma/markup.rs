@@ -8,7 +8,51 @@ use std::sync::Arc;
 
 // Row indices move when drafts are removed. The server identifies markup by
 // schema and name, so previews and activations use that same identity.
-pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Resolved>>;
+pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTreeMap<String, Slot>>;
+
+#[derive(Default)]
+pub(super) struct Slot {
+    fields: usize,
+    result: Option<Resolved>,
+}
+
+// Count server fields while parsing each page. A live patch only visits the
+// incoming and discarded rows, even if the same document appears many times.
+pub(super) fn merge(cache: &mut Cache, incoming: Cache) {
+    for (schema, entries) in incoming {
+        let group = cache.entry(schema).or_default();
+        for (name, entry) in entries {
+            let slot = group.entry(name).or_default();
+            slot.fields += entry.fields;
+            if entry.result.is_some() {
+                slot.result = entry.result;
+            }
+        }
+    }
+}
+
+pub(super) fn release(model: &mut Model, rows: impl Iterator<Item = usize>) {
+    if model.frame_markup.is_empty() {
+        return;
+    }
+    let mut cache = std::mem::take(&mut model.frame_markup);
+    for row in rows {
+        for col in 0..model.rows[row].len() {
+            let Some((schema, name)) = preview_ref(model, row, col) else { continue };
+            let Some(group) = cache.get_mut(schema) else { continue };
+            let Some(entry) = group.get_mut(name) else { continue };
+            entry.fields = entry.fields.saturating_sub(1);
+            if entry.fields == 0 {
+                group.remove(name);
+                if group.is_empty() {
+                    cache.remove(schema);
+                }
+            }
+        }
+    }
+    model.frame_markup = cache;
+}
+
 type Resolved = Result<Cached, &'static str>;
 
 pub(super) struct Cached {
@@ -42,23 +86,31 @@ pub(super) struct Markup {
     cells: Vec<(usize, usize)>,
 }
 
-fn preview_allowed(model: &Model, row: usize, col: usize) -> bool {
-    model.attr(row, col, "visible") != false && model.attr(row, col, "soft_disabled") != true
+pub(super) fn allowed(model: &Model, row: usize, col: usize) -> bool {
+    model.rows[row][col].select_allowed && model.visible(row, col)
+        && if model.attrs["type"] == "form" {
+            model.attr(row, col, "soft_disabled") != true
+        } else {
+            !model.table_disabled(row, col)
+        }
+}
+
+fn preview_ref(model: &Model, row: usize, col: usize) -> Option<(&str, &str)> {
+    if model.control(row, col) != "iframe" || !allowed(model, row, col) {
+        return None;
+    }
+    reference(model, row, col)
 }
 
 impl Markup {
-    pub fn pending(model: &Model) -> Vec<Self> {
+    pub fn pending(model: &mut Model) -> Vec<Self> {
         // Limit eager previews, not the number of controls the user can activate.
+        let mut cache = Cache::default();
         let mut out: Vec<Self> = vec![];
         for (row, cells) in model.rows.iter().enumerate() {
             for col in 0..cells.len() {
-                if model.control(row, col) != "iframe" || !preview_allowed(model, row, col) {
-                    continue;
-                }
-                let Some((schema, name)) = reference(model, row, col) else { continue };
-                if model.frame_markup.get(schema).is_some_and(|entries| entries.contains_key(name)) {
-                    continue;
-                }
+                let Some((schema, name)) = preview_ref(model, row, col) else { continue };
+                cache.entry(schema.into()).or_default().entry(name.into()).or_default().fields += 1;
                 if let Some(group) = out.iter_mut().find(|g| g.schema == schema && g.name == name) {
                     group.cells.push((row, col));
                 } else if out.len() < 6 {
@@ -70,11 +122,12 @@ impl Markup {
                 }
             }
         }
+        model.frame_markup = cache;
         out
     }
 
     pub fn for_field(model: &Model, row: usize, col: usize) -> Option<Self> {
-        let (schema, name) = reference(model, row, col)?;
+        let (schema, name) = preview_ref(model, row, col)?;
         Some(Self {
             schema: schema.into(),
             name: name.into(),
@@ -83,7 +136,7 @@ impl Markup {
     }
 
     pub fn resolved(&self, model: &Model) -> bool {
-        model.frame_markup.get(&self.schema).is_some_and(|entries| entries.contains_key(&self.name))
+        model.frame_markup.get(&self.schema).and_then(|g| g.get(&self.name)).is_some_and(|entry| entry.result.is_some())
     }
 
     pub fn matches(&self, model: &Model, row: usize, col: usize) -> bool {
@@ -102,7 +155,7 @@ impl Markup {
         for (row, col) in self.cells {
             model.rows[row][col].rich = result.as_ref().ok().and_then(|doc| doc.blocks.clone());
         }
-        model.frame_markup.entry(self.schema).or_default().insert(self.name, result);
+        model.frame_markup.entry(self.schema).or_default().entry(self.name).or_default().result = Some(result);
     }
 }
 
@@ -115,15 +168,12 @@ pub(super) fn reference(model: &Model, row: usize, col: usize) -> Option<(&str, 
 }
 
 pub(super) fn cached(model: &Model, row: usize, col: usize) -> Option<&Resolved> {
-    let (schema, name) = reference(model, row, col)?;
-    if !preview_allowed(model, row, col) {
-        return None;
-    }
-    model.frame_markup.get(schema)?.get(name)
+    let (schema, name) = preview_ref(model, row, col)?;
+    model.frame_markup.get(schema)?.get(name)?.result.as_ref()
 }
 
 pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
-    if reference(model, row, col).is_some() || model.attr(row, col, "iframe_srcdoc").is_string() {
+    if !allowed(model, row, col) || reference(model, row, col).is_some() || model.attr(row, col, "iframe_srcdoc").is_string() {
         return None;
     }
     model.attr(row, col, "iframe_src").as_str().filter(|s| !s.trim().is_empty())
@@ -132,13 +182,15 @@ pub(super) fn page_url(model: &Model, row: usize, col: usize) -> Option<&str> {
 pub(super) fn document(model: &Model, row: usize, col: usize) -> Option<&str> {
     if reference(model, row, col).is_some() {
         Some(&cached(model, row, col)?.as_ref().ok()?.source)
-    } else {
+    } else if allowed(model, row, col) {
         model.attr(row, col, "iframe_srcdoc").as_str().filter(|v| !v.is_empty())
+    } else {
+        None
     }
 }
 
 pub(super) fn preview(model: &Model, row: usize, col: usize) -> Option<Arc<Preview>> {
-    if model.attr(row, col, "visible") == false {
+    if !allowed(model, row, col) {
         return None;
     }
     if reference(model, row, col).is_some() {

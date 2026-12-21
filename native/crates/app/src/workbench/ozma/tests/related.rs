@@ -1624,7 +1624,7 @@ fn embedded_values_require_a_writable_binding_and_preserve_named_markup() {
     page["result"]["columnAttributes"][2] = json!({"control":"iframe","iframe_srcdoc":"<p>Read only</p>"});
     let mut model = Model::parse(&page).unwrap();
     let doc = "<script>Ozma.updateValue('Updated')</script>";
-    let markup = markup::Markup::pending(&model).pop().unwrap();
+    let markup = markup::Markup::pending(&mut model).pop().unwrap();
     markup.apply(&mut model, &json!({"view":{"result":{"rows":[{"values":[{"value":doc}]}]}}}));
     assert_eq!(markup::document(&model, 0, 2), Some("<p>Read only</p>"));
     assert!(model.patch_embedded(0, 2, json!("Forbidden")).is_err());

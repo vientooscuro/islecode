@@ -1,0 +1,356 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual: equal } = require('node:util');
+
+// OzmaDB HTTP/Realtime.fs::stream. Cursors belong to the exact HTTP chunk, including
+// the lookahead and any rows the native page did not display.
+const TOPICS = 1800, CURSORS = 256, SHARDS = 16;
+const MAX_RAW = 32 * 1024 * 1024;
+const opaque = value => typeof value === 'string' && /^[a-f0-9]{32}$/i.test(value);
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+
+function snapshot(value, current = false) {
+	if (!object(value) || !Number.isSafeInteger(value.schema) || !object(value.topics)) return;
+	const keys = Object.keys(value.topics);
+	if (keys.length > (current ? TOPICS : TOPICS * SHARDS) ||
+		!keys.every(key => opaque(key) && Number.isSafeInteger(value.topics[key]) && value.topics[key] >= (current ? -1 : 0))) return;
+	return { schema: value.schema, topics: value.topics, cursor: opaque(value.cursor) && keys.length <= TOPICS && keys.length ? value.cursor : undefined };
+}
+
+// OzmaCRM user_views/realtime_rows.ts::applyRowUpdate. Sources are immutable: the
+// same row can occur more than once, and reading a destination would corrupt swaps.
+function apply(wire, message) {
+	const { raw, limit } = wire, { patch } = message;
+	const next = snapshot(message.realtime);
+	const old = raw.result;
+	if (!next?.cursor || next.cursor === message.cursor || next.schema !== raw.realtime.schema ||
+		!object(patch) || !Array.isArray(patch.moves) || !Array.isArray(patch.rows) ||
+		!object(patch.attributes) || !object(patch.argumentAttributes) ||
+		!Array.isArray(patch.columnAttributes) || patch.columnAttributes.length !== raw.info.columns.length ||
+		!Number.isSafeInteger(patch.length) || patch.length < 0 || patch.length > limit ||
+		patch.length > old.rows.length + patch.rows.length + patch.moves.length || patch.moves.length > patch.length || patch.rows.length > patch.length) return;
+	const targets = new Set();
+	function assign(index) {
+		if (!Number.isInteger(index) || index < 0 || index >= patch.length || targets.has(index)) return false;
+		targets.add(index);
+		return true;
+	}
+	const rows = old.rows.slice(0, patch.length);
+	for (const move of patch.moves) {
+		if (!Array.isArray(move) || move.length !== 2 || !assign(move[0]) ||
+			!Number.isInteger(move[1]) || move[1] < 0 || move[1] >= old.rows.length) return;
+		rows[move[0]] = old.rows[move[1]];
+	}
+	// HTTP/Realtime.fs::advance emits both a move and a fresh value when a
+	// sort key changes. Each phase is unique, and the value wins.
+	targets.clear();
+	for (const entry of patch.rows) {
+		if (!object(entry) || !assign(entry.index) || !Array.isArray(entry.row?.values) ||
+			entry.row.values.length !== raw.info.columns.length || !entry.row.values.every(object)) return;
+		rows[entry.index] = entry.row;
+	}
+	if (rows.length !== patch.length || rows.includes(undefined)) return;
+	const { attributes, columnAttributes, argumentAttributes } = patch;
+	const same = !raw.deferredRequestLinesNumber && equal(attributes, old.attributes) &&
+		equal(columnAttributes, old.columnAttributes) && equal(argumentAttributes, old.argumentAttributes);
+	const result = { attributes, columnAttributes, argumentAttributes, rows };
+	return { ...wire, raw: { info: raw.info, realtime: next, result }, same, empty: same && !patch.moves.length && !patch.rows.length && rows.length === old.rows.length };
+}
+
+// Bind each cursor to a socket that carries all its dependencies. Otherwise the
+// server could miss an update when only a topic on another connection changed.
+function subscriptions(pages) {
+	const groups = [];
+	function add(keys, cursor) {
+		let group = groups.find(g => (!cursor || g.cursors.size < CURSORS) &&
+			(g.topics.size + keys.length <= TOPICS || g.topics.size + keys.reduce((n, k) => n + !g.topics.has(k), 0) <= TOPICS));
+		if (!group) {
+			if (groups.length >= SHARDS) return false;
+			groups.push(group = { topics: new Set(), cursors: new Set() });
+		}
+		for (const key of keys) group.topics.add(key);
+		if (cursor) group.cursors.add(cursor);
+		return true;
+	}
+	for (const { snapshot: { topics, cursor } } of pages) {
+		const keys = Object.keys(topics);
+		for (let i = 0; i === 0 || i < keys.length; i += TOPICS) {
+			if (!add(keys.slice(i, i + TOPICS), cursor)) return;
+		}
+	}
+	return groups;
+}
+
+function createRealtime(base, ticket, invalidate, advance) {
+	const url = new URL(base + '/views/realtime');
+	url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+	const staged = new Map(), active = new Map(), listeners = new Map();
+	const heavy = new Map(), sockets = [];
+	let bytes = 0, closed = false, clearedSchema;
+
+	function release(page) {
+		if (heavy.delete(page.token)) bytes -= page.bytes;
+		page.wire = undefined;
+		page.next = undefined;
+		page.snapshot.cursor = undefined;
+	}
+
+	function retain(page, wire, next) {
+		release(page);
+		if (!wire) return;
+		// Count both revisions until native acceptance. A large response must not pin
+		// every sibling's data. Eviction leaves cheap revision notifications active.
+		const cost = raw => JSON.stringify(raw).length * 2;
+		page.bytes = cost(wire.raw) + (next ? cost(next.raw) : 0);
+		if (page.bytes > MAX_RAW / 2) return;
+		while (heavy.size >= 128 || bytes + page.bytes > MAX_RAW) release(heavy.values().next().value);
+		page.wire = wire;
+		page.next = next;
+		page.snapshot.cursor = wire.raw.realtime.cursor;
+		heavy.set(page.token, page);
+		bytes += page.bytes;
+	}
+
+	function stage(session, scope, value, paused, projection, wire, origin) {
+		const state = snapshot(value);
+		if (!state || closed) return;
+		if (paused) state.topics = {};
+		const page = { token: randomUUID(), session, scope, snapshot: state, projection, origin };
+		for (const previous of staged.values()) {
+			if (previous.session === session && previous.scope === scope) {
+				staged.delete(previous.token);
+				release(previous);
+			}
+		}
+		if (staged.size >= 512) {
+			const oldest = staged.values().next().value;
+			staged.delete(oldest.token);
+			release(oldest);
+		}
+		staged.set(page.token, page);
+		retain(page, !paused && state.cursor && Array.isArray(wire?.raw.info?.columns) ? wire : undefined);
+		return page.token;
+	}
+
+	function connected(token) {
+		return active.has(token) && sockets.length > 0 && sockets.every(slot => slot.online);
+	}
+
+	function status() {
+		const online = sockets.length > 0 && sockets.every(slot => slot.online);
+		for (const listener of listeners.values()) {
+			if (listener.online === online || (!online && listener.online == null && sockets.length && !sockets.some(slot => slot.failed))) continue;
+			listener.online = online;
+			listener.emit({ online });
+		}
+	}
+
+	function change(page, kind, next) {
+		if (page.kind && (kind !== 'schema' || page.kind === 'schema')) return;
+		if (kind === 'patch') {
+			retain(page, page.wire, next);
+			if (!page.next) kind = 'reload';
+		}
+		page.kind = kind;
+		if (kind !== 'schema' && !page.next?.empty) invalidate(page.session, page.scope, false, page.token);
+		listeners.get(page.session)?.emit({ pages: [{ token: page.token, kind }] });
+	}
+
+	function oversized(slot) {
+		// Reconnecting with the same cursors would reproduce the oversized frame.
+		let removed = false;
+		for (const page of active.values()) {
+			if (page.kind || !slot.group.cursors.has(page.snapshot.cursor)) continue;
+			release(page);
+			change(page, 'reload');
+			removed = true;
+		}
+		if (removed) sync();
+		else slot.fail();
+	}
+
+	function receive(slot, frame) {
+		if (!object(frame)) return;
+		if (Object.hasOwn(frame, 'patch') || Object.hasOwn(frame, 'fallback')) {
+			const cursor = frame.fallback ?? frame.cursor;
+			if (!opaque(cursor) || !slot.group.cursors.has(cursor)) return;
+			let resubscribe = false;
+			for (const page of active.values()) {
+				if (page.snapshot.cursor !== cursor || page.kind || !page.wire) continue;
+				const next = !frame.fallback && apply(page.wire, frame);
+				if (!next) {
+					change(page, 'reload');
+				} else if (next.empty && !page.projection.bound) {
+					// Pages with bindings must verify current rights before acknowledging.
+					page.snapshot = snapshot(next.raw.realtime);
+					retain(page, next);
+					advance(page);
+					resubscribe = true;
+				} else {
+					change(page, 'patch', next);
+				}
+			}
+			if (resubscribe) sync();
+			return;
+		}
+		const current = snapshot(frame, true);
+		if (!current) return;
+		slot.delay = 1000;
+		slot.online = true;
+		clearTimeout(slot.handshake);
+		status();
+		for (const page of active.values()) {
+			const { schema, topics, cursor } = page.snapshot;
+			if (schema !== current.schema) {
+				if (clearedSchema !== current.schema) {
+					clearedSchema = current.schema;
+					invalidate(undefined, undefined, true);
+				}
+				change(page, 'schema');
+			} else if (!cursor && Object.keys(topics).some(key => current.topics[key] === -1 || current.topics[key] > topics[key])) {
+				change(page, 'reload');
+			}
+		}
+	}
+
+	function send(slot) {
+		const { topics, cursors } = slot.group;
+		const payload = JSON.stringify(cursors.size ? { topics: [...topics], cursors: [...cursors] } : [...topics]);
+		if (Buffer.byteLength(payload) > (cursors.size ? 73728 : 65536)) throw Error('Invalid realtime subscription.');
+		slot.ws.send(payload);
+	}
+
+	function stop(slot) {
+		slot.disposed = true;
+		clearTimeout(slot.retry);
+		clearTimeout(slot.handshake);
+		clearTimeout(slot.expiry);
+		try { slot.ws?.close(); } catch {}
+	}
+
+	async function connect(slot) {
+		function fail() {
+			if (slot.disposed || slot.failed) return;
+			slot.failed = true;
+			slot.online = false;
+			status();
+			clearTimeout(slot.handshake);
+			clearTimeout(slot.expiry);
+			const ws = slot.ws;
+			slot.ws = undefined;
+			try { ws?.close(); } catch {}
+			slot.retry = setTimeout(() => connect(slot), slot.delay);
+			slot.delay = Math.min(30000, slot.delay * 2);
+		}
+		slot.failed = false;
+		slot.fail = fail;
+		try {
+			const auth = await ticket();
+			if (slot.disposed) return;
+			if (!opaque(auth.ticket)) return fail();
+			const ws = slot.ws = new WebSocket(url.href);
+			const current = () => slot.ws === ws && !slot.disposed;
+			slot.handshake = setTimeout(fail, 15000);
+			ws.onopen = () => {
+				if (!current()) return;
+				if (ws.url !== url.href) return fail();
+				try {
+					ws.send(auth.ticket);
+					send(slot);
+					slot.expiry = setTimeout(fail, 15 * 60 * 1000);
+				} catch { fail(); }
+			};
+			ws.onmessage = ({ data }) => {
+				if (!current()) return;
+				if (typeof data !== 'string' || data.length > MAX_RAW / 2) return oversized(slot);
+				try { receive(slot, JSON.parse(data)); } catch { fail(); }
+			};
+			ws.onerror = ws.onclose = () => { if (current()) fail(); };
+		} catch { fail(); }
+	}
+
+	function sync() {
+		const groups = subscriptions(active.values()) || [];
+		while (sockets.length > groups.length) stop(sockets.pop());
+		groups.forEach((group, index) => {
+			const slot = sockets[index];
+			if (!slot) {
+				const fresh = { group, online: false, delay: 1000 };
+				sockets.push(fresh);
+				void connect(fresh);
+			} else {
+				slot.group = group;
+				if (slot.ws?.readyState === WebSocket.OPEN) {
+					try { send(slot); } catch { slot.fail(); }
+				}
+			}
+		});
+		status();
+	}
+
+	function watch(session, tokens, emit) {
+		if (closed || !Array.isArray(tokens) || tokens.length > 4096) return;
+		const pages = new Set();
+		for (const token of tokens) {
+			const page = active.get(token) ?? staged.get(token);
+			if (!page || page.session !== session) return;
+			pages.add(page);
+		}
+		// A cached turn can share its predecessor's cursor. Transfer the latest
+		// revision and its outstanding notification before dropping that token.
+		const inherited = [];
+		for (const page of pages) {
+			const from = active.get(page.origin);
+			if (!from || from.session !== session || from.scope !== page.scope) continue;
+			page.origin = undefined;
+			const { kind, wire, next } = from;
+			if (!kind && page.wire === wire && page.snapshot.topics === from.snapshot.topics) continue;
+			page.snapshot = { ...from.snapshot };
+			retain(page, wire, next);
+			if (kind) {
+				page.kind = kind === 'patch' && !page.next ? 'reload' : kind;
+				if (!page.next?.empty) invalidate(session, page.scope, false, page.token);
+				inherited.push({ token: page.token, kind: page.kind });
+			} else {
+				advance(page);
+			}
+		}
+		for (const page of active.values()) {
+			if (page.session === session && !pages.has(page)) {
+				active.delete(page.token);
+				release(page);
+			}
+		}
+		if (pages.size) {
+			listeners.set(session, { emit, online: listeners.get(session)?.online });
+			for (const page of pages) {
+				staged.delete(page.token);
+				active.set(page.token, page);
+			}
+		} else {
+			listeners.delete(session);
+			for (const page of staged.values()) {
+				if (page.session === session) {
+					staged.delete(page.token);
+					release(page);
+				}
+			}
+		}
+		sync();
+		if (inherited.length) emit({ pages: inherited });
+	}
+
+	function close() {
+		closed = true;
+		staged.clear();
+		active.clear();
+		listeners.clear();
+		heavy.clear();
+		while (sockets.length) stop(sockets.pop());
+	}
+
+	return { stage, watch, close, connected, find: token => active.get(token) };
+}
+
+module.exports = { createRealtime };

@@ -33,7 +33,7 @@ impl View {
         let (row, col) = (child.row, child.col);
         let target = self.nested_target(parent, row, col)?;
         if child.model.is_none() || child.soft_disabled || !self.allows_actions_at(child.parent)
-            || parent.attr(row, col, "visible") == false || parent.attr(row, col, "soft_disabled") == true
+            || !parent.form_visible(row, col) || parent.attr(row, col, "soft_disabled") == true
             || self.nested.placements.get(&(child.parent, row, col)) != Some(&scope)
             || !child.matches(&target, parent.value(row, col))
             || self.detail_at(child.parent).map_or(self.layout_at(child.parent) != Layout::Form, |detail| detail != row)

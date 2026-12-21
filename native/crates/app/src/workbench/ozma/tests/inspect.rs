@@ -21,11 +21,13 @@ fn read_only_code_reaches_the_last_wrapped_line_and_copies_the_original(cx: &mut
         "result":{"attributes":{"type":"table","read_only":true},"columnAttributes":[{"caption":caption,"text_type":"codeeditor","column_width":180}],
             "rows":[{"values":[{"value":code}]}]}
     }));
+    let row = cx.debug_bounds("ozma-table-row-0").unwrap();
+    assert!(row.size.height <= gpui::px(240.), "A table preview must not push its reader button offscreen");
     click(cx, "ozma-inspect-0-0");
     assert!(cx.debug_bounds("ozma-inspector").is_some());
     assert!(cx.debug_bounds("ozma-inspector-last").is_none());
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
-    assert!(tree.contains(&caption) && !tree.contains("tail-marker"));
+    assert!(tree.contains(&caption) && tree.contains('…') && !tree.contains("tail-marker"));
     let header = cx.debug_bounds("ozma-inspector-caption").unwrap();
     let title = cx.debug_bounds("ozma-inspector-title").unwrap();
     assert!(title.size.height > header.size.height);
@@ -267,5 +269,21 @@ fn static_text_without_a_caption_keeps_internal_names_out_of_the_viewer(cx: &mut
     let tree = cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
     assert!(!tree.contains("internal_static"));
     assert!(tree.contains("Value: Visible content") && tree.contains("Details: Other content"));
+    assert!(request.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn table_mode_does_not_inherit_a_form_override_for_inspection(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut request = show(&wb, cx, json!({
+        "info":{"columns":[{"name":"note","valueType":{"type":"string"}}]},
+        "result":{"attributes":{"type":"form","read_only":true},"columnAttributes":[{}],
+            "rows":[{"attributes":{"soft_disabled":true},"values":[{"value":"Note","attributes":{"soft_disabled":false}}]}]}
+    }));
+    assert!(cx.debug_bounds("ozma-inspect-0-0").is_some());
+    click(cx, "ozma-more");
+    click(cx, "ozma-layout-Table");
+    assert!(cx.debug_bounds("ozma-table-row-0").is_some());
+    assert!(cx.debug_bounds("ozma-inspect-0-0").is_none());
     assert!(request.try_recv().unwrap().is_none());
 }

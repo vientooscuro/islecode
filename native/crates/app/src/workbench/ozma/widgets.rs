@@ -7,7 +7,7 @@ use super::{
 };
 use crate::theme::color_mix;
 use crate::workbench::markdown_view::MarkdownStyle;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, Role, TextAlign, Window, div, prelude::*, px, rgb};
 use serde_json::Value;
 
 impl Model {
@@ -55,7 +55,91 @@ fn tone(name: &str) -> Option<gpui::Rgba> {
     }))
 }
 
+pub(super) fn enabled_link(link: &Value) -> bool {
+    (link.is_object() || link.is_string())
+        && link["visible"] != false
+        && link["disabled"] != true
+        && link["soft_disabled"] != true
+        && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"))
+}
+
+// Buttons in a table are field data. The panel and fitted width use the same displayed items.
+pub(super) fn table_buttons(value: &Value) -> impl Iterator<Item = (usize, &Value)> {
+    let buttons = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
+    buttons.iter().enumerate().filter(|(_, button)| {
+        button.is_object() && button["visible"] != false && !matches!(button["display"].as_str(), Some("selection_panel" | "selectionPanel" | "mobile"))
+    })
+}
+
+pub(super) fn button_icon(button: &Value) -> Option<&str> {
+    let name = button["icon"].as_str().filter(|name| !name.is_empty())?;
+    Some(match name {
+        "arrow_forward" | "arrow_forward_ios" | "east" => "arrow-right",
+        "arrow_back" | "west" => "arrow-left",
+        "open_in_new" | "north_east" => "arrow-up-right",
+        "delete" | "delete_forever" => "trash",
+        "done" | "check_circle" => "check",
+        "visibility" => "eye",
+        "add_circle" => "add",
+        _ if name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') => name,
+        _ => "circle-outline",
+    })
+}
+
+impl Model {
+    pub(super) fn button_caption<'a>(&'a self, button: &'a Value) -> &'a str {
+        self.user_label(button.get("caption").unwrap_or(&button["name"]))
+            .or_else(|| button_icon(button).map(|_| ""))
+            .or_else(|| label(&button["action"]["name"]))
+            .or_else(|| label(&button["ref"]["name"]))
+            .unwrap_or("Open")
+    }
+}
+
 impl Workbench {
+    fn ozma_table_buttons(&self, model: &Model, row: usize, value: &Value, id: &str, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.ozma_palette();
+        let scope = model.scope;
+        let mut bar = div().flex().min_w_0().flex_wrap().items_center().gap(px(8.));
+        for (index, button) in table_buttons(value) {
+            let key = format!("{id}-{index}");
+            let caption = model.button_caption(button);
+            let icon = button_icon(button);
+            if !enabled || !enabled_link(button) {
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .max_w_full()
+                        .truncate()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .text_color(p.muted)
+                        .when_some(icon, |d, i| d.child(self.icon(i, 16., 14., p.muted)))
+                        .child(caption.to_owned()),
+                );
+                continue;
+            }
+            if button["buttons"].is_array() {
+                bar = bar.child(self.ozma_table_buttons(model, row, &button["buttons"], &key, enabled, cx));
+                continue;
+            }
+            let primary = button["variant"] == "primary";
+            let link = button.clone();
+            let button = self.ozma_button_control(key, caption.to_owned(), primary, cx, move |wb, window, cx| {
+                cx.stop_propagation();
+                wb.ozma_link_at(scope, link.clone(), Some(row), window, cx)
+            })
+            .max_w_full()
+            .truncate()
+            .when(caption.is_empty(), |d| d.aria_label(model.user_label(&button["tooltip"]).unwrap_or("Open").to_owned()))
+            .when_some(icon, |d, i| d.flex().flex_row_reverse().items_center().gap(px(6.)).child(self.icon(i, 16., 14., if primary { p.on_accent } else { p.link })));
+            bar = bar.child(button);
+        }
+        bar.into_any_element()
+    }
+
     pub(super) fn ozma_links(&self, scope: usize, value: &Value, row: Option<usize>, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let mut bar = div().flex().flex_wrap().items_center().gap(px(5.));
         let links = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
@@ -109,8 +193,8 @@ impl Workbench {
             return self.ozma_input_field(view, window, cx);
         }
         let allows_actions = view.allows_actions_at(scope);
-        // Preserve the focused field and its child buttons under the read-only overlay.
-        let enabled = view.idle_except_inspector() && allows_actions && !disabled && !model.deleted(row) && attr("soft_disabled") != true;
+        let inactive = if form { attr("soft_disabled") == true } else { model.table_disabled(row, col) };
+        let enabled = view.idle_except_inspector() && allows_actions && !disabled && !model.deleted(row) && !inactive;
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
         // A picker or a related request suspends interaction, not the field's layout.
@@ -123,6 +207,16 @@ impl Workbench {
         let show_editor = text_editor && writable;
         let note = show_editor && matches!(text_type, "markdown" | "wysiwyg");
         let id = model.ui_id(format!("ozma-value-{row}-{col}"));
+        if !form && !model.deleted(row) && control == "buttons" {
+            return self.ozma_table_buttons(model, row, value, &id, enabled, cx);
+        }
+        // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
+        // editing, filtering and form details, even for very long code or JSON fields.
+        let display = if form {
+            super::model::preview(&cell.display)
+        } else {
+            super::model::table_preview(&cell.display)
+        };
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
@@ -134,7 +228,6 @@ impl Workbench {
             None => "",
         };
         let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
-        let display = super::model::preview(&cell.display);
         let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { display.as_ref() };
         let mut content = div()
             .id(id.clone())
@@ -177,16 +270,9 @@ impl Workbench {
             return content.overflow_hidden().child(media.render(h)).into_any_element();
         }
         let link = attr("link");
-        let array_link = kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
-        let linked = enabled
-            && !array_link
-            && !value.is_null()
-            && (form || !cell.display.is_empty())
-            && (link.is_object() || link.is_string())
-            && link["visible"] != false
-            && link["disabled"] != true
-            && link["soft_disabled"] != true
-            && !matches!(link["display"].as_str(), Some("selection_panel" | "selectionPanel"));
+        let link_enabled = enabled && enabled_link(link) && (form || link["display"] != "mobile");
+        let array_link = link_enabled && kind == "array" && cell.kind["subtype"]["type"] == "reference" && link.is_object();
+        let linked = link_enabled && !array_link && !value.is_null() && (form || !cell.display.is_empty());
         let static_text = control == "static_text";
         let rich = form && cell.rich.is_some();
         let multi = form && (rich || text_type == "multiline" || static_text);
@@ -275,18 +361,31 @@ impl Workbench {
                 .children(link_button)
                 .into_any_element();
         }
-        let numeric = matches!(kind, "int" | "decimal") && attr("text_align").as_str().is_none_or(|s| s == "right");
+        let numeric = matches!(kind, "int" | "decimal");
         let editorial = view.design.cards() && !form;
-        let wrap = editorial && !view.design.native() && !view.compact && kind == "string" && attr("nowrap") != true && attr("editorial_wrap_cells") != false;
+        let code = !form && text_type == "codeeditor";
+        let multiline = !form && (code || text_type == "multiline" || (kind == "string" && display.contains(['\r', '\n'])));
+        let wrap = !form && kind == "string" && attr("nowrap") != true && attr("editorial_wrap_cells") != false
+            && (multiline || (!view.compact && !model.fits_content(col)));
+        if !form {
+            let align = model.column_align(col);
+            content = content
+                .when(align == TextAlign::Center, |d| d.justify_center())
+                .when(align == TextAlign::Right, |d| d.justify_end())
+                .when(code, |d| d.font_family("Menlo"));
+        }
         let column_name = &model.column_info[col]["name"];
         let has_avatar = attr("avatar") == true || control == "avatar" || (editorial && column_name.is_string() && model.attrs["editorial_avatar_column"] == *column_name);
         let mut text = div()
             .min_w_0()
-            .when(wrap, |e| e.line_height(px(16.)).line_clamp(2))
+            .when(wrap, |e| {
+                let lines = if multiline { 14 } else { 2 };
+                e.line_height(px(16.)).whitespace_normal().line_clamp(lines).max_h(px(lines as f32 * 16.)).overflow_hidden()
+            })
             .when(!multi && !wrap, |e| e.truncate())
-            .when(form || linked, |e| e.flex_1())
-            .when(numeric, |e| e.text_right());
-        if numeric {
+            .when(form || linked || wrap, |e| e.flex_1());
+        if form && numeric && attr("text_align").as_str().is_none_or(|s| s == "right") {
+            text = text.text_right();
             content = content.justify_end();
         }
         let tone = attr("status_tone").as_str().and_then(tone);
@@ -294,7 +393,10 @@ impl Workbench {
             _ if form && empty && !placeholder.is_empty() => {
                 content = content.child(text.text_color(p.muted).child(placeholder.to_owned()));
             }
-            "bool" if view.design.cards() && (!form || plain) => {
+            "bool" if !form && value.is_null() => {
+                content = content.min_h(px(18.));
+            }
+            "bool" if view.design.cards() && (plain || (!form && !view.design.native())) => {
                 if value == true && !form {
                     let color = if self.theme.kind.is_light() { rgb(0x047857) } else { rgb(0x67e8b6) };
                     content = content.child(
@@ -313,6 +415,9 @@ impl Workbench {
                 }
             }
             "bool" => {
+                if !form && model.column_attr(col, "text_align").is_none() {
+                    content = content.justify_center();
+                }
                 let check = div()
                     .size(px(16.))
                     .flex_none()
@@ -347,7 +452,7 @@ impl Workbench {
                         .px(px(6.))
                         .py(px(2.))
                         .child(div().truncate().child(name));
-                    if enabled && array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
+                    if array_link && link.get("action").is_none() && link["new"] != true && item.is_i64() {
                         let mut target = link.clone();
                         if target.get("args").is_none() {
                             target["args"] = serde_json::json!({});
@@ -379,7 +484,7 @@ impl Workbench {
                 };
                 content = content.child(text.text_color(color).font_weight(FontWeight::MEDIUM).child(amount.clone()));
             }
-            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!attr("option_variant").is_null() && editorial))
+            _ if (kind == "enum" || tone.is_some() || attr("status_dot") == true || (!numeric && !attr("option_variant").is_null() && editorial))
                 && !plain
                 && (!editorial || (attr("status_dot") != false && attr("editorial_plain_cells") != true)) =>
             {
@@ -417,7 +522,7 @@ impl Workbench {
                 );
             }
             "reference" if editorial && !has_avatar && attr("editorial_plain_cells") != true => {
-                content = content.justify_end().child(
+                content = content.child(
                     div()
                         .min_w_0()
                         .truncate()

@@ -69,7 +69,7 @@ fn save_prompt(view: &View) -> Option<CustomDialog> {
 impl View {
     // Keep the source field in place while a popover owns input. Mutations still check idle().
     fn show_controls(&self) -> bool {
-        self.idle_except_inspector() || self.picker.is_some()
+        self.idle_except_inspector() || self.picker.is_some() || self.live.inflight.is_some()
     }
 }
 
@@ -355,17 +355,14 @@ impl Workbench {
         } else {
             self.ozma_actions(Some(row), &model.row_actions[row], cx)
         };
-        if table_row {
-            let link = model.row_link(row);
+        if table_row && model.attrs["soft_disabled"] != true && model.row_attrs[row]["soft_disabled"] != true {
             bar = bar.child(contextual(self.ozma_icon_button(
                 model.ui_id(format!("ozma-open-{row}")),
                 "open-preview",
                 "Open Record",
                 cx,
                 move |wb, w, cx| {
-                    if let Some(link) = &link {
-                        wb.ozma_link_at(scope, link.clone(), None, w, cx);
-                    } else if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle()) {
+                    if let Some(view) = wb.ozma.as_mut().filter(|v| v.idle() && v.can_edit_at(scope)) {
                         if view.expanded_scope() == Some(scope) {
                             w.focus(&view.focus, cx);
                         }
@@ -637,6 +634,7 @@ impl Workbench {
             return body.into_any_element();
         }
         if !self.editor_groups.drawing_inactive {
+            self.resume_live(view, window, cx);
             self.place_ozma_frames(view, window, cx);
         }
         let p = self.ozma_palette();
@@ -742,6 +740,26 @@ impl Workbench {
             );
         }
         header = header.child(title_area);
+        if let Some(status) = view.live.status() {
+            let compact = window.viewport_size().width < px(580.);
+            let live = status == "Live";
+            header = header.child(
+                div()
+                    .id("ozma-realtime")
+                    .role(Role::Status)
+                    .aria_label(status)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(5.))
+                    .w(px(if compact { 12. } else { 110. }))
+                    .text_color(p.muted)
+                    .text_size(px(12.))
+                    .child(div().size(px(7.)).rounded_full().bg(if live { p.link } else { self.color("editorWarning.foreground") }))
+                    .when(!compact, |el| el.child(status)),
+            );
+        }
         if !expanded && view.model.is_some() && view.show_controls() {
             header = header.child(self.ozma_icon_button("ozma-more", "ellipsis", "View Options", cx, |wb, _, cx| {
                 if let Some(v) = wb.ozma.as_mut() {
@@ -769,6 +787,7 @@ impl Workbench {
             body = body.child(self.ozma_layout_bar(view, model, cx));
         }
         let status = match view.phase {
+            _ if view.live.inflight.is_some() => view.status.as_str(),
             Phase::Loading(ref request) if request.scope != 0 => "Loading related records…",
             Phase::Loading(_) | Phase::Preparing => "Loading…",
             Phase::Labels(_) => "Loading reference labels…",

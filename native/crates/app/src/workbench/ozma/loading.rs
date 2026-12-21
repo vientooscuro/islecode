@@ -1,12 +1,13 @@
 //! Build the page (including Markdown, image headers and barcode matrices) off the UI thread.
 //! A UserView owns a single reply channel. Keep the reply while a page is being prepared.
-use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove};
+use super::{Layout, Model, Outcome, PageRequest, Phase, View, Workbench, pages::PageMove, realtime::{self, Patch}};
 use gpui::Context;
 use serde_json::Value;
 use std::collections::VecDeque;
 
 pub(super) struct Labels {
     model: Model,
+    patch: Option<Patch>,
     request: Box<PageRequest>,
     events: Option<super::special::Events>,
     restricted: bool,
@@ -16,6 +17,8 @@ pub(super) struct Labels {
 }
 enum Page {
     Main(Box<Labels>),
+    Unchanged(usize, String),
+    Invalid(usize),
     Restart(Box<PageRequest>),
     Reload(Box<PageRequest>, String),
     Error(Box<PageRequest>, String),
@@ -38,7 +41,7 @@ impl Labels {
 }
 
 impl View {
-    pub(super) fn prepare(&mut self, mut data: Value, cx: &mut Context<Workbench>) -> Outcome {
+    pub(super) fn prepare(&mut self, mut data: Value, window: &gpui::Window, cx: &mut Context<Workbench>) -> Outcome {
         let ticket = self.ticket();
         let mut phase = std::mem::replace(&mut self.phase, Phase::Preparing);
         let pending = self.wait_for_request();
@@ -46,6 +49,10 @@ impl View {
             Phase::Loading(request) => self.home_at(request.scope).to_owned(),
             _ => String::new(),
         };
+        let baseline = self.live.inflight.as_ref().filter(|r| !r.schema()).map(|r| {
+            let query = self.query_at(r.scope);
+            (r.token.clone(), query.loaded, query.page_size.max(query.loaded))
+        });
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
@@ -59,14 +66,39 @@ impl View {
                 }
                 return page.prepared();
             }
+            let mut patch = None;
             if let Phase::Loading(request) = &mut phase {
                 if data["reload"] == true {
                     let Phase::Loading(request) = phase else { unreachable!() };
                     return Page::Reload(request, data["error"].as_str().unwrap_or("Reload the view.").to_owned());
                 }
                 if data["error"].is_null() {
+                    if data["unchanged"] == true {
+                        if let Some((token, ..)) = &baseline
+                            && data["base"].as_str() == Some(token.as_str())
+                            && let Some(next) = realtime::token(&data["pageToken"]).filter(|next| next != token)
+                            && data["view"].is_null() && data["rowPatch"].is_null() && data["restricted"] != true
+                        {
+                            return Page::Unchanged(request.scope, next);
+                        }
+                        return Page::Invalid(request.scope);
+                    }
                     match request.resolve(&mut data) {
-                        Ok(true) => {}
+                        Ok(true) => {
+                            if !data["rowPatch"].is_null() {
+                                patch = baseline.and_then(|(token, loaded, max)| {
+                                    let next = realtime::token(&data["pageToken"])?;
+                                    if token == next {
+                                        return None;
+                                    }
+                                    Patch::parse(data["rowPatch"].take(), &token, loaded, max, request.query.loaded)
+                                });
+                                let Some(delta) = &patch else {
+                                    return Page::Invalid(request.scope);
+                                };
+                                request.query.loaded = delta.order.len();
+                            }
+                        }
                         Ok(false) => {
                             let Phase::Loading(request) = phase else { unreachable!() };
                             return Page::Restart(request);
@@ -91,10 +123,12 @@ impl View {
                 Phase::Loading(request) => match model {
                     Ok(mut model) => {
                         model.scope = request.scope;
+                        model.page_token = realtime::token(&data["pageToken"]);
                         Box::new(Labels {
+                            patch,
                             events: None,
                             author: super::special::needs_author(&model),
-                            markup: super::markup::Markup::pending(&model),
+                            markup: super::markup::Markup::pending(&mut model),
                             pending: model.label_batches(&home).into(),
                             model,
                             request,
@@ -102,6 +136,7 @@ impl View {
                         })
                         .prepared()
                     }
+                    Err(_) if patch.is_some() => Page::Invalid(request.scope),
                     Err(message) if data["error"].is_null() && matches!(request.movement, PageMove::Append | PageMove::Prefix) => Page::Reload(request, message),
                     Err(message) => Page::Error(request, message),
                 },
@@ -109,40 +144,73 @@ impl View {
                 _ => unreachable!(),
             }
         });
-        cx.spawn(async move |wb, cx| {
+        cx.spawn_in(window, async move |wb, cx| {
             let page = parse.await;
             // A prepared page can start a draft when the route creates a record.
             while let Ok(Some(wait)) = wb.read_with(cx, |wb, _| wb.ozma.wait_for_drain()) {
                 let _ = wait.await;
             }
-            let _ = wb.update(cx, |wb, cx| {
+            let _ = wb.update_in(cx, |wb, window, cx| {
+                let unchanged = matches!(page, Page::Unchanged(..));
+                let updating = wb.ozma.get(ticket.tab).is_some_and(|v| v.live.inflight.is_some());
+                let visible = updating && wb.refresh_visible(ticket.tab, window, cx);
+                let highlight = updating && !unchanged && !wb.is_motion_reduced();
                 let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
                     return;
                 };
                 if !wb.workspace_trust.is_trusted() {
                     view.disconnect();
                 } else {
-                    view.accept_page(page, cx);
+                    if view.live.inflight.is_some() && !matches!(page, Page::Reload(..)) && (!visible || !view.current_refresh(window)) {
+                        // Keep the last accepted model and cursor. Focus or a schema
+                        // notification may have changed during parsing or label reads.
+                        view.phase = Phase::Idle;
+                        view.live.inflight = None;
+                        if visible {
+                            view.resume_after_refresh(cx);
+                        }
+                    } else {
+                        view.accept_page(page, highlight, cx);
+                    }
+                    view.sync_live(&wb.host);
+                    wb.schedule_refresh(ticket.tab, window, cx);
                 }
-                cx.notify();
+                if unchanged { wb.notify_editor_view(cx); } else { cx.notify(); }
             });
         })
         .detach();
         pending
     }
 
-    fn accept_page(&mut self, page: Page, cx: &mut Context<Workbench>) {
+    fn accept_page(&mut self, page: Page, highlight: bool, cx: &mut Context<Workbench>) {
         self.phase = Phase::Idle;
         let request = match &page {
             Page::Main(page) => Some(&page.request),
             Page::Restart(request) | Page::Error(request, _) => Some(request),
             // Revocation supersedes even a search queued while this request was in flight.
-            Page::Reload(..) | Page::Selection(..) => None,
+            Page::Reload(..) | Page::Selection(..) | Page::Unchanged(..) | Page::Invalid(..) => None,
         };
         if request.is_some_and(|pending| self.obsolete_page(pending)) {
+            self.live.inflight = None;
             return;
         }
         let page = match page {
+            Page::Unchanged(scope, token) => {
+                self.live.inflight = None;
+                if let Some(model) = self.model_at_mut(scope) {
+                    model.page_token = Some(token);
+                }
+                return;
+            }
+            Page::Invalid(scope) => {
+                if self.live.inflight.is_some() {
+                    self.retry_full_read(scope);
+                } else {
+                    self.finish_page(scope, Some(PageMove::Reload));
+                    self.status = "Invalid UserView update.".into();
+                }
+                return;
+            }
             Page::Selection(model, more) => {
                 if self.selection.as_ref().is_some_and(|s| s.creating()) {
                     if let Err(error) = self.start_creation(model, cx)
@@ -156,16 +224,24 @@ impl View {
                 return;
             }
             Page::Restart(request) => {
+                if let Some(refresh) = &mut self.live.inflight {
+                    refresh.restart = true;
+                }
                 // An initial query has no previous server type, so this can run only once.
                 let op = self.start_page(request.scope, super::PageQuery::first(request.scope));
                 self.send(op);
                 return;
             }
             Page::Reload(request, message) => {
+                self.live.inflight = None;
                 self.require_reload(request.scope, message, cx);
                 return;
             }
             Page::Error(request, error) => {
+                if self.live.inflight.is_some() {
+                    self.live.failed();
+                    return;
+                }
                 self.finish_page(request.scope, Some(request.movement));
                 if request.scope == 0 {
                     self.status.push_str(&format!(" Load failed: {error}"));
@@ -175,9 +251,11 @@ impl View {
                 return;
             }
             Page::Main(mut page) => {
-                // An appended page joins the existing model. Reuse both successful and
-                // failed previews until an explicit retry or full reload.
-                if page.request.movement == PageMove::Append && let Some(model) = self.model_at(page.request.scope) {
+                // Appends and sparse patches join the existing model and keep
+                // its resolved references, including errors awaiting Retry.
+                if (page.request.movement == PageMove::Append || page.patch.is_some())
+                    && let Some(model) = self.model_at(page.request.scope)
+                {
                     page.markup.retain(|item| !item.resolved(model));
                 }
                 page
@@ -195,6 +273,18 @@ impl View {
         }
         self.inspector = None;
         self.finish_page(page.request.scope, None);
+        let refresh = self.live.inflight.take();
+        let schema = refresh.as_ref().is_some_and(|r| r.schema());
+        if refresh.is_some() && !schema && self.query_at(page.request.scope).same_page(&page.request.query) && !self.route.create
+            && self.target_at(page.request.scope).is_none_or(|t| t["new"] != true)
+        {
+            self.accept_live(*page.request, page.model, page.patch, page.events, highlight, cx);
+            return;
+        }
+        if page.patch.is_some() {
+            self.retry_full_read(page.request.scope);
+            return;
+        }
         if matches!(page.request.movement, PageMove::Append | PageMove::Prefix) {
             self.accept_more(*page.request, page.model, cx);
             return;
@@ -205,7 +295,7 @@ impl View {
         }
         self.revision += 1;
         let Labels { request, mut model, restricted, events, .. } = *page;
-        let compatible = self.route.query.same_page(&request.query);
+        let compatible = !schema && self.route.query.same_page(&request.query);
         let same_page = self.model.is_some() && compatible;
         let returning = self.return_to.take().filter(|_| compatible);
         if same_page && !self.uncertain {
@@ -216,7 +306,7 @@ impl View {
         self.frames.clear();
         self.nested.clear_pages();
         self.nested.remap_saved(0, &model);
-        if self.model.is_none() || !self.route.query.same_source(&request.query) {
+        if schema || self.model.is_none() || !self.route.query.same_source(&request.query) {
             self.layout = Layout::from_attrs(&model.attrs);
         }
         self.detail = None;
