@@ -692,7 +692,7 @@ impl Workbench {
 
     /// The repositories the git extension found; without it the workspace folders, which git resolves itself. Empty in
     /// an untrusted workspace, where no program may run.
-    fn commit_roots(&self) -> Vec<PathBuf> {
+    pub(super) fn commit_roots(&self) -> Vec<PathBuf> {
         if !self.workspace_trust.is_trusted() {
             return Vec::new();
         }

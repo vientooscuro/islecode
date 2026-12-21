@@ -14,7 +14,7 @@ use crate::workspace_trust::{Startup, WorkspaceTrust};
 const TOGGLE: &str = "rscode.toolWindow.git";
 
 /// A window of the islands design with the repository in its source control.
-fn window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn window<'a>(repository: &TestRepository, cx: &'a mut TestAppContext) -> (Entity<Workbench>, &'a mut VisualTestContext) {
     window_with_keymap(repository, None, cx)
 }
 
@@ -43,7 +43,7 @@ fn window_with_keymap<'a>(repository: &TestRepository, keymap: Option<exthost::s
     (workbench, cx)
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..4 {
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(500));
@@ -53,17 +53,17 @@ fn settle(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn run(workbench: &Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn run(workbench: &Entity<Workbench>, command: &str, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     settle(cx);
 }
 
-fn act(workbench: &Entity<Workbench>, cx: &mut VisualTestContext, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
+pub(in crate::workbench) fn act(workbench: &Entity<Workbench>, cx: &mut VisualTestContext, run: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>)) {
     workbench.update_in(cx, run);
     settle(cx);
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(in crate::workbench) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
     cx.simulate_click(bounds.center(), Modifiers::none());
     settle(cx);
@@ -428,7 +428,7 @@ fn no_git_runs_in_an_untrusted_workspace(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.git.repository.is_none() && workbench.git.console.last_id() == 0));
 }
 
-fn untrusted() -> WorkspaceTrust {
+pub(in crate::workbench) fn untrusted() -> WorkspaceTrust {
     let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: std::path::Path::new("") };
     WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup)
 }

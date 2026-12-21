@@ -51,6 +51,8 @@ pub struct GitCommand {
     pub input: Vec<u8>,
     /// Only for a command that changes nothing: killing one that writes can leave its lock files behind.
     pub timeout: Option<Duration>,
+    /// Stop a background query when its view goes away.
+    pub cancel: Option<futures::future::AbortHandle>,
     /// The bytes it may print on each pipe, `OUTPUT_LIMIT` when unset. More is an error.
     pub limit: Option<usize>,
     /// Kept out of the Console, for the views' own queries.
@@ -185,7 +187,7 @@ impl GitRunner {
             command.env("GIT_OPTIONAL_LOCKS", "0");
         }
         command.envs(git.env.iter().map(|(name, value)| (name, value)));
-        run_to_end(command, "git", git.input.clone(), git.timeout, git.limit.unwrap_or(OUTPUT_LIMIT))
+        run_to_end_cancellable(command, "git", git.input.clone(), git.timeout, git.limit.unwrap_or(OUTPUT_LIMIT), git.cancel.clone())
     }
 }
 

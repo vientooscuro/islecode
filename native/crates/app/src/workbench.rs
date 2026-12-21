@@ -62,6 +62,7 @@ pub(crate) mod commit_view;
 mod git_actions;
 mod git_branches_view;
 mod git_log_view;
+pub(crate) mod selection_history;
 pub(crate) mod pull_requests_view;
 mod testing_gutter;
 mod testing_message_colorizer;
@@ -1328,6 +1329,7 @@ impl Workbench {
         workbench.register_pull_requests_commands();
         workbench.register_commit_commands();
         workbench.register_git_window();
+        workbench.register_selection_history();
         workbench.register_testing_peek_commands();
         workbench.register_menubar_commands();
         // After every element, and only when none of them stopped the key.

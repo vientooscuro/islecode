@@ -19,6 +19,7 @@ mod changelists;
 mod ignore;
 mod push;
 mod selection;
+pub mod selection_history;
 mod working;
 pub use working::{ChangeSet, WorkingChanges};
 pub(crate) use selection::check_hook;
@@ -503,13 +504,23 @@ impl Repository {
 
     /// The repository `folder` is in.
     pub fn of_folder(git: GitRunner) -> Option<Self> {
-        let top = Repository::new(git.clone()).path(&["rev-parse", "--show-toplevel"]).ok()?;
+        Self::of_folder_cancellable(git, None)
+    }
+
+    pub fn of_folder_cancellable(git: GitRunner, cancel: Option<futures::future::AbortHandle>) -> Option<Self> {
+        let mut query = GitCommand::query(["rev-parse", "--show-toplevel"]);
+        query.cancel = cancel;
+        let top = Repository::new(git.clone()).query_path(&query).ok()?;
         (!top.as_os_str().is_empty()).then(|| Repository::new(GitRunner { root: top, ..git }))
     }
 
-    /// The path a command prints, less git's one line end: the path can end with others of its own.
     fn path(&self, arguments: &[&str]) -> Result<PathBuf, GitError> {
-        let output = self.run(&GitCommand::query(arguments.iter().copied()))?;
+        self.query_path(&GitCommand::query(arguments.iter().copied()))
+    }
+
+    /// Remove only git's line end. A path can end with newlines of its own.
+    fn query_path(&self, query: &GitCommand) -> Result<PathBuf, GitError> {
+        let output = self.run(query)?;
         let path = output.strip_suffix(b"\n").unwrap_or(&output);
         std::str::from_utf8(path).map(PathBuf::from).map_err(|_| refused("The repository's path is not UTF-8."))
     }

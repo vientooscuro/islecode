@@ -425,6 +425,7 @@ impl Workbench {
 
     /// The main window closes or reloads: its editor windows close with it and keep their state.
     pub(super) fn remove_auxiliary_windows(&mut self, cx: &mut Context<Self>) {
+        self.close_selection_history(cx);
         self.close_commit_windows(cx);
         self.save_editor_part_state();
         for state in std::mem::take(&mut self.auxiliary_windows.windows) {

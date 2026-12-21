@@ -16,7 +16,7 @@ mod tests;
 
 pub use algorithms::Timeout;
 pub use computer::{compute_diff, verify_lines_diff, DiffAlgorithm, DiffOptions, LinesDiff, MovedText, Validity};
-pub use string_diff::string_diff;
+pub use string_diff::{sequence_diff, string_diff};
 
 use std::fmt;
 

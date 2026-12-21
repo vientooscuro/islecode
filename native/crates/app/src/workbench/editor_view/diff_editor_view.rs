@@ -864,7 +864,7 @@ impl Workbench {
     }
 
     /// style.css `.line-insert`, `.line-delete`: the whole line, with the text border in high contrast (dashed).
-    pub(super) fn line_background(&self, side: ZoneSide) -> Option<Div> {
+    pub(in crate::workbench) fn line_background(&self, side: ZoneSide) -> Option<Div> {
         let (line, text, border) = match side {
             ZoneSide::Modified => ("diffEditor.insertedLineBackground", "diffEditor.insertedTextBackground", "diffEditor.insertedTextBorder"),
             ZoneSide::Original => ("diffEditor.removedLineBackground", "diffEditor.removedTextBackground", "diffEditor.removedTextBorder"),
@@ -885,7 +885,7 @@ impl Workbench {
     }
 
     /// style.css `.char-insert`, `.char-delete`.
-    pub(super) fn char_background(&self, side: ZoneSide, left: f32, width: f32) -> Div {
+    pub(in crate::workbench) fn char_background(&self, side: ZoneSide, left: f32, width: f32) -> Div {
         let (text, border) = match side {
             ZoneSide::Modified => ("diffEditor.insertedTextBackground", "diffEditor.insertedTextBorder"),
             ZoneSide::Original => ("diffEditor.removedTextBackground", "diffEditor.removedTextBorder"),
@@ -1074,7 +1074,7 @@ fn twice_as_opaque(color: Rgba) -> Rgba {
 /// decoration's `shouldFillLineOnLineBreak` (diffAddDecoration, diffDeleteDecoration), the line filled to its end
 /// where the change goes on; without it (an inline decoration of the inline view's deleted lines) the change
 /// covers only the line's text, and nothing on an empty line (viewLineRenderer.ts).
-pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
+pub(in crate::workbench) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
     let line_length = text.chars().count();
     if !fill_line_break && line_length == 0 {
         return Vec::new();

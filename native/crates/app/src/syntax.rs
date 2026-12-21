@@ -263,6 +263,15 @@ impl Tokenization {
         token_highlights(&theme.tokens, &lines[index], &self.lines.borrow().tokens[index], tab_size)
     }
 
+    /// A read-only diff viewport needs only the visible tokens, without a document-wide bracket scan.
+    pub(crate) fn viewport_token_styles(&self, theme: &Theme, lines: &[String], index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+        if !self.has_grammar() {
+            return Vec::new();
+        }
+        self.tokenize_for_view(lines, index);
+        token_highlights(&theme.tokens, &lines[index], &self.lines.borrow().tokens[index], tab_size)
+    }
+
     /// The minimap's view of line `index` (`getMinimapLinesRenderingData`): each token's end byte offset with
     /// its foreground. Bracket pair colors are decorations upstream, so the minimap does not show them. `colors` is
     /// `theme.tokens.color_map()` as `minimap_colors` parses it.

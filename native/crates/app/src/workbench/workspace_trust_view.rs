@@ -295,6 +295,7 @@ impl Workbench {
             }
         } else {
             self.revoke_ozma_trust();
+            self.close_selection_history(cx);
             self.revoke_commit_trust(cx);
             self.restart_extension_host(
                 &crate::nls::localize_key(

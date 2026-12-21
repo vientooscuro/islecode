@@ -6,11 +6,11 @@ use std::ops::Range;
 
 use crate::algorithms::{Sequence, Timeout, myers};
 
-struct Chars(Vec<char>);
+struct Codes<'a>(&'a [u32]);
 
-impl Sequence for Chars {
+impl Sequence for Codes<'_> {
     fn element(&self, offset: usize) -> u32 {
-        self.0[offset] as u32
+        self.0[offset]
     }
 
     fn len(&self) -> usize {
@@ -28,12 +28,14 @@ impl Sequence for Chars {
 
 /// The changed char ranges of `original` and `modified`, in order.
 pub fn string_diff(original: &str, modified: &str) -> Vec<(Range<usize>, Range<usize>)> {
-    let (original, modified) = (Chars(original.chars().collect()), Chars(modified.chars().collect()));
-    myers(&original, &modified, &Timeout::infinite())
-        .diffs
-        .into_iter()
-        .map(|diff| (diff.seq1.start..diff.seq1.end, diff.seq2.start..diff.seq2.end))
-        .collect()
+    let codes = |text: &str| text.chars().map(u32::from).collect::<Vec<_>>();
+    sequence_diff(&codes(original), &codes(modified), &Timeout::infinite()).expect("no timeout")
+}
+
+/// The changed ranges of character codes or interned line IDs, without character refinement or hunk merging.
+pub fn sequence_diff(original: &[u32], modified: &[u32], timeout: &Timeout) -> Option<Vec<(Range<usize>, Range<usize>)>> {
+    let result = myers(&Codes(original), &Codes(modified), timeout);
+    (!result.hit_timeout).then(|| result.diffs.into_iter().map(|diff| (diff.seq1.start..diff.seq1.end, diff.seq2.start..diff.seq2.end)).collect())
 }
 
 #[cfg(test)]

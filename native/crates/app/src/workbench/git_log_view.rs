@@ -32,7 +32,7 @@ use crate::theme::color_mix;
 mod graph;
 mod working;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) const GIT_CONTAINER: &str = "rscode.panel.git";
 const GIT_VIEW: &str = "rscode.git.log";
@@ -481,7 +481,7 @@ fn labels(refs: &Refs, tags: bool) -> HashMap<Oid, Vec<Label>> {
     labels
 }
 
-fn date_text(time: i64, format: &str) -> String {
+pub(super) fn date_text(time: i64, format: &str) -> String {
     chrono::DateTime::from_timestamp(time, 0).map_or_else(String::new, |time| time.with_timezone(&chrono::Local).format(format).to_string())
 }
 

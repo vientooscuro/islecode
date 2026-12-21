@@ -299,6 +299,10 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update.contribution#showReleaseNotes"), "Show Release Notes").into_owned(), category, description: None, when: None, precondition: None, source: None });
     }
     items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some(crate::nls::localize_key(Some("vs/workbench/contrib/extensions/common/extensions#extensions"), "Extensions").into_owned()), description: None, when: None, precondition: None, source: None });
+    items.push(MenuItem {
+        id: crate::workbench::selection_history::COMMAND.into(), title: crate::workbench::selection_history::LABEL.into(),
+        category: Some("Git".into()), description: None, when: Expr::deserialize(crate::workbench::selection_history::WHEN), precondition: None, source: None,
+    });
     for &(id, title) in crate::workbench::agent_chat::COMMANDS {
         items.push(MenuItem { id: id.into(), title: title.into(), category: Some("Agents".into()), description: None, when: None, precondition: None, source: None });
     }

@@ -74,6 +74,12 @@ Log's Commit records exactly the staged tree. Unlike the Commit window, it needs
 
 **Invariant:** Check Out and Open Changes run no hooks: `app/src/pull_requests.rs::NoHooks` points git at an empty folder of the user's own.
 
+### History for Selection
+
+In a trusted Islands workspace, select text in one local file and choose Git > Show History for Selection... in the editor context menu. The palette command is `rscode.git.showHistoryForSelection`. The window compares the selected revision on the right to the preceding file revision on the left. Shift-selecting rows spans those revisions. F7 and Shift+F7 navigate differences, F4 returns to the source and Escape closes the window.
+
+`app/src/workbench/selection_history.rs::History` filters the snapshots from `app/src/git_commit/selection_history.rs::load`. "Changes Only" hides identical blocks even if their line numbers changed. Turn it off to see the editor snapshot and every file revision on the first-parent chain, including revisions before the block appeared. The window keeps its own read-only comparison and cancels pending history queries on close or loss of trust.
+
 ### The Commit window
 
 `app/src/workbench/commit_view.rs` with the model `app/src/git_commit.rs`. `rscode.git.push` opens its Push dialog.
