@@ -36,13 +36,13 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 
 - Syntax tokens come from the `textmate` crate: `textmate/src/grammar.rs::Grammar` tokenizes a line from the state at the end of the line before.
 - `app/src/syntax.rs::Tokenization` keeps the tokens per line. Lines are tokenized as far as the view reads them, and the rest in the background, as upstream's `textModelTokens.ts`. An edit clears the affected lines’ tokens because their old byte offsets may fall inside a UTF-8 character in the new text.
-- Semantic tokens from extensions are in `app/src/semantic_tokens.rs`.
+- By default, IsleCode highlights semantic tokens from language extensions in every theme. `app/src/workbench/semantic_tokens.rs::semantic_coloring_enabled` reads `editor.semanticHighlighting.enabled`. Set it to `false` to disable semantic highlighting or `"configuredByTheme"` to follow the theme.
 - Bracket pair colors and matching are in `app/src/brackets`.
 - A token's color comes from the theme: `textmate/src/theme.rs::Theme` resolves scopes to styles, and `app/src/theme.rs` loads the theme file with upstream's color defaults.
 
 **Invariant:** tokenization never runs for the whole file on the main thread. A command that needs tokens for a far line uses the cheap paths upstream uses (`tokenizeIfCheap`). Comment at line 49000 of a 52000-line file took 5.3 s before this rule and 13 ms after (`port/notes.md`, "Scheduling differences").
 
-- The color of each parameter and variable (`rscode.semanticHighlighting`, off without the Islands extension) is in `app/src/rainbow.rs`. `app/src/rainbow/language.rs` has a table of node kinds per language, `app/src/rainbow/scopes.rs` the one walker that reads it. A document provider's semantic tokens say what is a variable when there are any, else the tree alone. The analysis runs on the background over a mirror of the text, 100 ms after an edit, and counts only at the model's version; until then `app/src/rainbow/ranges.rs::RainbowLines` moves the colors, at the cost of the edited lines. Lines inside a multi-line parse error keep the colors they had. To add a language, add its table and its grammar to `RAINBOW_GRAMMARS` in `app/src/languages/grammars.rs`, which the packaging reads.
+- The Islands extension also enables per-scope colors for parameters and variables (`app/src/rainbow.rs`). Set `rscode.semanticHighlighting.enabled` to `false` to disable these colors independently. `app/src/rainbow/language.rs` has a table of node kinds per language, `app/src/rainbow/scopes.rs` the one walker that reads it. A document provider's semantic tokens say what is a variable when there are any, else the tree alone. The analysis runs on the background over a mirror of the text, 100 ms after an edit, and counts only at the model's version. Until then `app/src/rainbow/ranges.rs::RainbowLines` moves the colors, at the cost of the edited lines. Lines inside a multi-line parse error keep the colors they had. To add a language, add its table and its grammar to `RAINBOW_GRAMMARS` in `app/src/languages/grammars.rs`, which the packaging reads.
 
 ## The view
 

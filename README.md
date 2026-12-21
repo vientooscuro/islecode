@@ -24,7 +24,7 @@ This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). 
 
 ## IsleCode
 
-This fork of RSCode starts with the Islands layout, Islands Dark theme, Islands Icons and IntelliJ IDEA shortcuts. [Explore IsleCode](https://islecode.dev/) or browse the [screenshot gallery](https://islecode.dev/gallery.html). The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
+This fork of RSCode starts with the IsleCode Glass theme, Islands layout, Islands Icons and IntelliJ IDEA shortcuts. Choose "IsleCode Glass Light" in **Preferences: Color Theme** or enable `window.autoDetectColorScheme` to follow the system. [Explore IsleCode](https://islecode.dev/) or browse the [screenshot gallery](https://islecode.dev/gallery.html). The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
 
 IsleCode has its own name, profile, extension folder and credential service on macOS, Linux and Windows. The editor, Git, databases and native agent chats work independently of Xcode. Configure the Codex or Claude Code CLI to use a provider. The Xcode project navigator, SDK tools, simulators and live previews require macOS and Xcode. Windows uses regular chat sessions and leaves agent-managed worktrees and automated tools disabled.
 
@@ -61,6 +61,7 @@ Run **Preferences: Select Keymap** to switch shortcuts. Your own `keybindings.js
 | `rscode.toolWindows.split` | `true` | Show Structure below another side tool. |
 | `rscode.toolWindows.fullWidthPanel` | `true` | Extend the bottom panel under the side bar. |
 | `rscode.runWidget.enabled` | `true` | Show Run and Debug controls in the title bar. |
+| `editor.semanticHighlighting.enabled` | `true` | Highlight semantic tokens from language extensions in any theme. Set to `false` to turn this off or `"configuredByTheme"` to let the theme decide. |
 | `rscode.semanticHighlighting.enabled` | `true` | Color variables and parameters by scope in Python, JS, TS, TSX and Rust. You can override it per language. |
 | `rscode.semanticHighlighting.colors` | `["#529D52", "#BE7070", "#3D7676", "#BE9970", "#9D527C"]` | Supply two to ten hex colors for the spectrum. |
 
