@@ -28,7 +28,7 @@ This fork of RSCode starts with the Islands layout, Islands Dark theme, Islands 
 
 IsleCode has its own name, profile, extension folder and credential service on macOS, Linux and Windows. The editor, Git, databases and native agent chats work independently of Xcode. Configure the Codex or Claude Code CLI to use a provider. The Xcode project navigator, SDK tools, simulators and live previews require macOS and Xcode. Windows uses regular chat sessions and leaves agent-managed worktrees and automated tools disabled.
 
-On the first macOS launch with the default data and extension directories, if `~/.islecode` does not exist, IsleCode copies settings, keybindings, tasks, snippets, profiles and extensions from `~/.rscode`. The source stays unchanged. Secrets, machine state, `argv.json` and `mcp.json` stay out of the copy. Linux and Windows start with a separate profile. Automatic updates are off until IsleCode has a release feed.
+On the first macOS launch with the default data and extension directories, if `~/.islecode` does not exist, IsleCode copies settings, keybindings, tasks, snippets, profiles and extensions from `~/.rscode`. The source stays unchanged. Secrets, machine state, `argv.json` and `mcp.json` stay out of the copy. Linux and Windows start with a separate profile. Packaged macOS builds check for updates on [IsleCode Releases](https://github.com/vientooscuro/islecode/releases). Linux, Windows and source checkouts use manual updates.
 
 ### Work with Islands
 

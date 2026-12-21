@@ -163,12 +163,12 @@ fn writable_bundle(name: &str) -> PathBuf {
     bundle
 }
 
-/// abstractUpdateService.ts: no platform of this fork inherits an update feed.
 #[test]
 fn only_a_product_with_an_update_url_checks() {
-    assert_eq!(update_url(&config::product::for_platform(true)), Err(DisablementReason::MissingConfiguration));
+    assert_eq!(update_url(&config::product::for_platform(true)), Ok("https://github.com/vientooscuro/islecode/releases"));
     assert_eq!(update_url(&config::product::for_platform(false)), Err(DisablementReason::MissingConfiguration));
     assert_eq!(update_url(&json!({ "updateUrl": "https://example.org/releases" })), Ok("https://example.org/releases"));
+    assert_eq!(update_url(&json!({ "updateUrl": null })), Err(DisablementReason::MissingConfiguration));
     assert_eq!(update_url(&json!({ "updateUrl": "" })), Err(DisablementReason::MissingConfiguration));
 }
 

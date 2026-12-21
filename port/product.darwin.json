@@ -1,3 +1,4 @@
 {
-	"darwinBundleIdentifier": "com.vientooscuro.islecode"
+	"darwinBundleIdentifier": "com.vientooscuro.islecode",
+	"updateUrl": "https://github.com/vientooscuro/islecode/releases"
 }

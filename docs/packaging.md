@@ -14,7 +14,7 @@ IsleCode uses the native editor and extension host on each desktop OS. The same 
 
 Build the extension host and release binary on the target system first. Keep Bun, the command wrapper and the resources directory with the executable. The packaged smoke command is `APP=<path-to-executable> port/tools/linux/smoke` on Linux and in Git Bash on Windows. It opens an isolated sample workspace, checks Git and Emmet activation and saves an edit.
 
-The shared product in `port/product.json` gives the app its own profile, command and URL protocol. Null URL overrides remove the parent update channels in `port/tools/lib/product.ts::mergeProduct`. The Linux tar.gz, Debian package and Windows ZIP are independent of the RSCode AppImage updater and Inno Setup AppIds. The Windows signing and installer publication jobs require the RSCode product. An IsleCode archive has no automatic update feed.
+The shared product in `port/product.json` gives the app its own profile, command and URL protocol. Null URL overrides remove the parent update channels in `port/tools/lib/product.ts::mergeProduct`. The Linux tar.gz, Debian package and Windows ZIP are independent of the RSCode AppImage updater and Inno Setup AppIds. The Windows signing and installer publication jobs require the RSCode product. IsleCode checks for automatic updates only in packaged macOS builds.
 
 Outside macOS, `exthost/src/scan.rs::scan_builtin_extensions` and `port/tools/package/shipped-files.ts::shippedBuiltins` omit the Xcode integration and other macOS tools. Editors for local files, database connections, reading logs and inspecting saved graphs remain available. Platform-specific commands and buttons stay out of those editors on Linux and Windows. The Windows path checks support local drive paths. Network shares and device paths are excluded.
 
@@ -24,7 +24,7 @@ Outside macOS, `exthost/src/scan.rs::scan_builtin_extensions` and `port/tools/pa
 |---|---|
 | `port/tools/package/app-files.ts` | The app folder, the same on every OS: `buildProduct`, `copyAppFiles`, `rebuildNativeModule`, `displayVersion`, `writeFeedEntries`. |
 | `port/tools/package/shipped-files.ts` | Which built-in extensions and packages ship. `port/tools/privacy/telemetry-source-check` reads the same list, so the check covers what ships. |
-| `port/product.json`, `port/product.darwin.json` | Shared desktop identity and macOS bundle identifier. `config/src/product.rs` merges these for the app and `port/tools/lib/product.ts` for the extension host and packagers. |
+| `port/product.json`, `port/product.darwin.json` | Shared desktop identity, plus the macOS bundle identifier and update feed. `config/src/product.rs` merges these for the app and `port/tools/lib/product.ts` for the extension host and packagers. |
 | `port/tools/macos/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the feed entries. |
 | `port/tools/linux/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
 | `app/src/update.rs` | The update service: states, schedule, the feed check, the download. |
@@ -70,7 +70,7 @@ All of it is in `port/tools/macos/package-app`, in this order. The order is the 
 2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
 3. Sign the bundle, with the same entitlements.
 4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
-5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and, for a product with an `updateUrl`, write the feed entries. IsleCode has none, so the app never checks for updates and shows no update item (`app/src/update.rs`, `DisablementReason::MissingConfiguration`). The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
+5. Run `codesign --verify --deep --strict` before creating the update ZIP and writing the feed entries. The macOS app checks the IsleCode GitHub releases feed (`app/src/update.rs::feed_url`). The script uses `ditto --norsrc --noextattr` and rejects any ZIP containing `._` files because extracting them into the bundle would break the code signature.
 6. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
 
 What it needs, by name. No private key and no password is in the repository; `port/notes.md`, "Signing", names the identity and its Team ID:
@@ -154,7 +154,7 @@ A release is made by hand; `port/notes.md` has the steps ("Update feed", "Publis
 
 - `release` in `port/product.json` is bumped, and `port/tools/build/build-exthost` ran after that.
 - One run of `port/tools/macos/package-app` per arch, with `IDENTITY` and `NOTARIZE=1`, on a machine with a GUI session. `PRERELEASE=1` makes an Insiders build; `TAG` must be the tag the files are uploaded to, because the feed entry's URL names it.
-- A stable release writes both feed entries, a pre-release only the pre-release one (`port/tools/package/app-files.ts::writeFeedEntries`). Both channels read fixed URLs, so an entry uploaded to the wrong release is an update nobody sees.
+- A stable release writes both feed entries, a pre-release only the pre-release one (`port/tools/package/app-files.ts::writeFeedEntries`). For IsleCode, attach the unmodified ZIPs to the version tag in `vientooscuro/islecode`. The signing job uses the pushed tag for the ZIP URLs. Attach `darwin-arm64.json` and `darwin-x64.json` to the latest stable release. On every release, replace both `darwin-<arch>-prerelease.json` assets on the separate `pre-release` tag marked as a pre-release.
 - The release notes carry the `port/tools/perf/bench` table of this build against VS Code, Zed, Winc and Wu (AGENTS.md, "Benchmarks by release"); the README links to the latest release's notes for them.
 - `.github/workflows/linux.yml` builds the Linux packages (`.tar.gz`, AppImage, `.AppImage.zsync`, `.deb`, `.rpm`, `.flatpak`, `.snap`) as artifacts. The `appimage-x64` and `appimage-arm64` jobs use Ubuntu 22.04 and `LINUX_FORMAT=appimage` for the bundled build. The `linux-x64` and `linux-arm64` jobs keep Ubuntu 24.04 for the other formats. Local builds without `LINUX_FORMAT` still use system libraries. Upload each AppImage and its matching `.zsync` to the same GitHub release without renaming either file. Publishing a release starts `.github/workflows/update-flake.yml` and `.github/workflows/update-issue-release-options.yml`, which commit to the default branch.
 

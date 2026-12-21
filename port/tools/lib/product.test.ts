@@ -16,6 +16,16 @@ function sources(...folders: string[]) {
 const platforms = ['darwin', 'linux', 'win32'];
 const urls = ['updateUrl', 'downloadUrl', 'releaseNotesUrl'];
 
+function expectReleaseUrls(product: object, platform: string) {
+	if (platform === 'darwin') {
+		expect(product).toHaveProperty('updateUrl', 'https://github.com/vientooscuro/islecode/releases');
+	} else {
+		expect(product).not.toHaveProperty('updateUrl');
+	}
+	expect(product).not.toHaveProperty('downloadUrl');
+	expect(product).not.toHaveProperty('releaseNotesUrl');
+}
+
 test('each package has an independent identity, profile and protocol', async () => {
 	for (const platform of platforms) {
 		const product = await buildProduct(platform);
@@ -37,9 +47,7 @@ test('each package has an independent identity, profile and protocol', async () 
 				expect(product).not.toHaveProperty(key);
 			}
 		}
-		for (const key of urls) {
-			expect(product).not.toHaveProperty(key);
-		}
+		expectReleaseUrls(product, platform);
 	}
 });
 
@@ -48,9 +56,7 @@ test('the overlay removes inherited feeds and preserves unrelated upstream prope
 	for (const platform of platforms) {
 		const product = portProduct(platform, upstream);
 		expect(product.builtInExtensions).toEqual(upstream.builtInExtensions);
-		for (const key of urls) {
-			expect(product).not.toHaveProperty(key);
-		}
+		expectReleaseUrls(product, platform);
 	}
 });
 
