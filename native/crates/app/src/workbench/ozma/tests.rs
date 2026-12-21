@@ -21,7 +21,8 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui
     let registry = config::registry::Registry::with_extensions(&[(islands.id.as_str(), &islands.description)]);
     let settings = config::service::Settings::load(registry, "/nonexistent/User".into(), None);
     let extensions = [islands];
-    let theme = cx.update(|cx| crate::settings_theme(&extensions, &settings, cx).unwrap());
+    let host = crate::workbench::themes::HostColorScheme::default();
+    let theme = crate::settings_theme(&extensions, &settings, host).unwrap();
     let (sender, _messages) = std::sync::mpsc::channel();
     let (wb, cx) = cx.add_window_view(|_, cx| {
         let mut wb = Workbench::new(
@@ -33,6 +34,7 @@ fn fixture(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui
             crate::host_sync::HostSync::new(sender),
             cx,
         );
+        wb.host_colors = host;
         wb.color_themes = crate::theme::color_themes(&extensions).unwrap();
         wb.load_keybindings(crate::keybindings::default_keybindings(&[]), Default::default());
         wb

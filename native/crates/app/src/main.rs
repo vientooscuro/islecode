@@ -625,7 +625,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     };
     let theme = match flag_value("--theme") {
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
-        None => settings_theme(&extensions, &settings, cx)?,
+        None => settings_theme(&extensions, &settings, workbench::themes::host_color_scheme(cx))?,
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
@@ -890,8 +890,8 @@ fn save_screenshot(_window: &Window, _path: &std::path::Path) -> anyhow::Result<
 }
 
 /// The color theme setting for the host scheme (`getColorThemeSettingId`); a theme no extension contributes falls back to the default, as ThemeService does.
-fn settings_theme(extensions: &[ScannedExtension], settings: &Settings, cx: &App) -> anyhow::Result<theme::Theme> {
-    let key = workbench::themes::color_theme_setting_id(settings, workbench::themes::host_color_scheme(cx));
+fn settings_theme(extensions: &[ScannedExtension], settings: &Settings, host: workbench::themes::HostColorScheme) -> anyhow::Result<theme::Theme> {
+    let key = workbench::themes::color_theme_setting_id(settings, host);
     let id = settings.get_value(Some(key), &Overrides::default());
     if let Some(theme) = id.as_ref().and_then(|id| id.as_str()).and_then(|id| load_theme(extensions, id).ok()) {
         return Ok(theme);

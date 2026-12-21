@@ -293,7 +293,8 @@ fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAp
         "editor.semanticHighlighting.enabled": false,
         "rscode.semanticHighlighting.enabled": false
     }));
-    assert_eq!(cx.update(|cx| crate::settings_theme(&extensions, &explicit, cx).unwrap().settings_id), "Dark Modern");
+    let host = HostColorScheme::default();
+    assert_eq!(crate::settings_theme(&extensions, &explicit, host).unwrap().settings_id, "Dark Modern");
     let fresh = load(json!({}));
     for key in ["editor.semanticHighlighting.enabled", "rscode.semanticHighlighting.enabled"] {
         assert_eq!(fresh.get_value(Some(key), &Default::default()), Some(json!(true)), "{key}");
@@ -301,10 +302,11 @@ fn the_extension_s_defaults_choose_its_theme_until_the_user_does(cx: &mut TestAp
     }
 
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = cx.update(|cx| crate::settings_theme(&extensions, &fresh, cx).unwrap());
+    let theme = crate::settings_theme(&extensions, &fresh, host).unwrap();
     assert_eq!(theme.settings_id, "IsleCode Glass");
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), Arc::new(Mutex::new(fresh)), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.host_colors = host;
         workbench.color_themes = crate::theme::color_themes(&extensions).unwrap();
         workbench
     });
@@ -336,6 +338,7 @@ fn previewing_islecode_glass_lights_the_edges_without_moving_the_controls(cx: &m
     set(&workbench, "workbench.experimental.modernUIEditorTabStyle", json!("pill"), cx);
     let islands = exthost::scan::scan_extension(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions/islands")), true).unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
+        workbench.host_colors = HostColorScheme::default();
         workbench.color_themes = crate::theme::color_themes(&[islands]).unwrap();
         workbench.open_file_in_active_group("file", folder.0.join("OzmaBot/api/auth.py"), false, window, cx);
     });
