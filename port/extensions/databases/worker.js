@@ -4,7 +4,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { connect, preview } = require('./drivers');
 const { profile, password, ozmaPath } = workerData;
 const limit = 250;
-let db, items;
+let db, items, generation = 0;
 const originals = new Map();
 
 function display(result) {
@@ -31,7 +31,13 @@ function display(result) {
 }
 
 async function handle({ type, index, text, mode, argumentsText }) {
-	if (!db) db = await connect(profile, password, ozmaPath);
+	if (!db) {
+		db = await connect(profile, password, ozmaPath);
+		db.onInvalidate?.(invalidate => {
+			generation = invalidate.generation;
+			parentPort.postMessage({ invalidate });
+		});
+	}
 	if (type === 'catalog') {
 		items = await db.catalog();
 		return { items };
@@ -65,11 +71,17 @@ parentPort.on('message', async message => {
 	}
 	if (message.type === 'userView') {
 		const { session } = message;
+		const request = { session, generation };
 		try {
-			parentPort.postMessage({ session, ...await db.userView(message) });
+			const result = await db.userView({ ...message, started: () => { request.generation = generation; } });
+			if (request.generation !== generation && !['save', 'action'].includes(message.operation.type)) {
+				parentPort.postMessage({ ...request, reload: true, error: 'Refresh the view to check for changes.' });
+			} else {
+				parentPort.postMessage({ ...request, ...result });
+			}
 		} catch (error) {
 			const detail = String(error.message || 'Request failed');
-			parentPort.postMessage({ session, error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
+			parentPort.postMessage({ ...request, error: (password ? detail.replaceAll(password, '[hidden]') : detail).slice(0, 1000) });
 		}
 		return;
 	}

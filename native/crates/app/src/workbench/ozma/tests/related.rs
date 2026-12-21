@@ -656,6 +656,7 @@ fn userview_continuation_back_reopens_only_an_unambiguous_joined_detail(cx: &mut
         });
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
+        cx.executor().advance_clock(std::time::Duration::from_secs(61));
         click(cx, "ozma-back");
         let op = sent(&mut back);
         let mut data = joined(0, 67);
@@ -734,6 +735,7 @@ fn userview_edge_back_closes_detail_when_the_writable_join_target_changed(cx: &m
         });
         sent(&mut link);
         let mut back = table_page(&wb, cx, &[9], 10, false);
+        cx.executor().advance_clock(std::time::Duration::from_secs(61));
         click(cx, "ozma-back");
         sent(&mut back);
         link = continuation(&wb, cx, linked(id));
@@ -1981,4 +1983,254 @@ fn pasted_picture_stays_in_the_child_and_the_caret_skips_the_preview(cx: &mut gp
         sent(&mut pending)["operations"],
         json!([{"type":"update","entity":{"schema":"crm","name":"deals"},"id":21,"fields":{"title":expected}}])
     );
+}
+
+#[gpui::test]
+fn tab_history_disabled_rows_cannot_open_another_view(cx: &mut gpui::TestAppContext) {
+    for on_row in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let mut page = project(7, "Parent", Value::Null);
+        page["result"]["attributes"] = json!({"type":"table","soft_disabled":!on_row});
+        page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":on_row});
+        page["result"]["columnAttributes"][0]["row_link"] = json!({"ref":{"name":"tasks"}});
+        let mut pending = open(&wb, cx, page);
+        if let Some(bounds) = cx.debug_bounds("ozma-open-0") {
+            let modifier = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+            cx.simulate_click(bounds.center(), modifier);
+            cx.run_until_parked();
+            assert!(pending.try_recv().unwrap().is_none(), "disabled row followed a link");
+            cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            wb.read_with(cx, |wb, _| assert!(wb.context_menu.as_ref().is_none_or(|menu| !menu.item_runs.contains_key("ozma.openInNewTab"))));
+        }
+    }
+}
+
+#[gpui::test]
+fn tab_history_revocation_beats_a_delayed_action_and_its_write_notification(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::tests::response();
+    page["result"]["attributes"]["buttons"] = json!([{"action":{"schema":"crm","name":"submit"}}]);
+    let mut pending = open(&wb, cx, page);
+    wb.update(cx, |wb, _| {
+        let view = wb.ozma.as_mut().unwrap();
+        let action = view.model.as_ref().unwrap().actions[0].clone();
+        view.submit(Some(action));
+    });
+    assert_eq!(sent(&mut pending)["type"], "action");
+    for (generation, reason) in [(3, "access"), (4, "write")] {
+        reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":generation}}));
+    }
+    let outcome = reply(&wb, cx, json!({"session":"related","generation":1,"action":{"result":"stale example"}}));
+    wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().status.contains("stale example")));
+    let Outcome::Pending(mut retry) = outcome else { panic!("automatic read after revoked action") };
+    click(cx, "ozma-retry");
+    assert_eq!(sent(&mut retry)["type"], "load");
+}
+
+#[gpui::test]
+fn tab_history_retry_interrupted_child_while_editing_parent(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut first = open(&wb, cx, project(7, "Parent", json!({"name":"tasks"})));
+    let target = sent(&mut first)["target"].clone();
+    assert_eq!(target["name"], "tasks");
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":3}}));
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({"session":"related","generation":1,"reload":true,"error":"Refresh"})) else { panic!() };
+    type_in(cx, "ozma-value-0-0", "draft");
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut next)["target"], target);
+
+    // A second change arrives after delivery but before parsing has completed.
+    let mut next = wb.update_in(cx, |wb, w, cx| {
+        let view = project(9, "Old", Value::Null);
+        let data = json!({"session":"related","generation":3,"view":view});
+        let Outcome::Pending(rx) = wb.execute_command("_isle.ozma.userView", vec![data], w, cx) else { panic!() };
+        let event = json!({"session":"related","invalidate":{"reason":"write","generation":4}});
+        wb.execute_command("_isle.ozma.userView", vec![event], w, cx);
+        rx
+    });
+    click(cx, "ozma-related-0-2-load");
+    assert_eq!(sent(&mut next)["target"], target);
+    wb.read_with(cx, |wb, _| assert!(wb.ozma.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn tab_history_interrupted_reference_search_keeps_checked_values_and_query(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = model::records::tests::writable();
+    let field = json!({"fieldType":{"type":"array","subtype":{"type":"reference","entity":{"schema":"crm","name":"people"}}},"access":{"insert":true},"isNullable":true});
+    page["info"]["columns"][2] = json!({"name":"people","mainField":{"name":"team","field":field}});
+    page["permissions"]["crm.deals"]["columnFields"]["team"] = field;
+    let mut first = open(&wb, cx, page);
+    click(cx, "ozma-new");
+    click(cx, "ozma-value-0-2");
+    assert_eq!(sent(&mut first)["type"], "options");
+    let Outcome::Pending(mut next) = reply(&wb, cx, json!({"session":"related","options":[{"id":7,"label":"Sales"}],"more":true})) else { panic!() };
+    click(cx, "ozma-option-0");
+    cx.simulate_input("support");
+    click(cx, "ozma-option-search");
+    assert_eq!(sent(&mut next)["search"], "support");
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"auth","generation":2}}));
+    let stale = json!({"session":"related","generation":1,"options":[{"id":42,"label":"Old support"}]});
+    let Outcome::Pending(mut retry) = reply(&wb, cx, stale) else { panic!() };
+    assert!(cx.debug_bounds("ozma-option-1").is_none());
+    click(cx, "ozma-option-search");
+    let request = sent(&mut retry);
+    assert_eq!(request["search"], "support");
+    assert_eq!(request["offset"], 0);
+    let _pending = reply(&wb, cx, json!({"session":"related","generation":2,"options":[{"id":5,"label":"Support"}]}));
+    click(cx, "ozma-option-1");
+    click(cx, "ozma-option-apply");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().model_at(0).unwrap().value(0, 2), &json!([7, 5])));
+}
+
+fn submit_linked_record(wb: &Entity<Workbench>, cx: &mut VisualTestContext) {
+    let mut parent = reference_draft();
+    parent["result"]["columnAttributes"][2] = json!({"select_view":{"ref":{"name":"add_person"},"new":true,"default_values":{"title":"New"}}});
+    let mut first = open(wb, cx, parent);
+    click(cx, "ozma-new");
+    type_in(cx, "ozma-value-0-0", "Renewal");
+    click(cx, "ozma-select-0-2");
+    assert_eq!(sent(&mut first)["target"]["new"], true);
+    let mut child = model::records::tests::writable();
+    child["info"]["mainEntity"]["entity"] = json!({"schema":"crm","name":"people"});
+    child["permissions"]["crm.people"] = child["permissions"]["crm.deals"].take();
+    let mut save = load(wb, cx, child);
+    click(cx, "ozma-save-linked");
+    assert_eq!(sent(&mut save)["type"], "save");
+}
+
+#[gpui::test]
+fn tab_history_interrupted_link_remembers_the_created_record(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    submit_linked_record(&wb, cx);
+    let Outcome::Ready(Ok(lookup)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"insert","id":77}]})) else { panic!() };
+    assert_eq!(lookup["ids"], json!([77]));
+    reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":2}}));
+    let _pending = reply(&wb, cx, json!({"session":"related","generation":1,"options":[{"id":77,"label":"Old"}]}));
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.status.contains("#77") && view.status.contains("saved"), "{}", view.status);
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "Renewal");
+        assert!(view.model_at(0).unwrap().value(0, 2).is_null());
+    });
+}
+
+#[gpui::test]
+fn tab_history_standalone_creation_stays_on_metadata_without_a_unique_id(cx: &mut gpui::TestAppContext) {
+    for committed in [true, false] {
+        let (wb, cx) = fixture(cx);
+        let target = json!({"schema":"crm","name":"entry","args":{},"new":true});
+        let data = json!({"open":true,"session":"related","schema":"crm","target":target,"args":{},"defaults":{"title":"Example"}});
+        let Outcome::Ready(Ok(request)) = reply(&wb, cx, data) else { panic!() };
+        assert_eq!(request["target"], target);
+        let mut page = model::records::tests::writable();
+        page["result"]["attributes"] = json!({"type":"form","create_link":{"ref":{"name":"more"}}});
+        let mut save = load(&wb, cx, page.clone());
+        let results = if committed {
+            click(cx, "ozma-done");
+            click(cx, "ozma-new");
+            json!([{"type":"insert","id":41},{"type":"insert","id":42}])
+        } else {
+            json!([{"type":"insert","id":null}])
+        };
+        click(cx, "ozma-save");
+        assert_eq!(sent(&mut save)["operations"].as_array().unwrap().len(), results.as_array().unwrap().len());
+        let Outcome::Ready(Ok(read)) = reply(&wb, cx, json!({"session":"related","results":results})) else { panic!() };
+        assert_eq!(read["target"], target, "this form requires an ID for entries");
+        let mut refresh = load(&wb, cx, page.clone());
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(!view.dirty() && view.model_at(0).unwrap().rows.is_empty());
+            assert!(view.status.contains(if committed { "committed" } else { "cancelled" }));
+        });
+        click(cx, "ozma-reload");
+        assert_eq!(sent(&mut refresh)["target"], target);
+        let mut other = load(&wb, cx, page.clone());
+        wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"name":"other"}), None, w, cx));
+        assert_eq!(sent(&mut other)["target"]["name"], "other");
+        let mut back = load(&wb, cx, project(8, "Other", Value::Null));
+        if !committed {
+            reply(&wb, cx, json!({"session":"related","invalidate":{"reason":"write","generation":2}}));
+        }
+        click(cx, "ozma-back");
+        let mut manual = if committed {
+            assert!(back.try_recv().unwrap().is_none(), "clean metadata can be restored from history");
+            back
+        } else {
+            assert_eq!(sent(&mut back)["target"], target);
+            load(&wb, cx, page)
+        };
+        wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+        click(cx, "ozma-new");
+        click(cx, "ozma-save");
+        assert_eq!(sent(&mut manual)["operations"][0]["fields"]["title"], "Example");
+        let Outcome::Ready(Ok(open_saved)) = reply(&wb, cx, json!({"session":"related","results":[{"type":"insert","id":43}]})) else { panic!() };
+        assert_eq!(open_saved["target"]["args"], json!({"id":43}));
+        assert_ne!(open_saved["target"]["new"], true);
+    }
+}
+
+#[gpui::test]
+fn tab_history_revoked_link_reports_a_confirmed_insert_without_loading_its_label(cx: &mut gpui::TestAppContext) {
+    for revoked_before_save_reply in [false, true] {
+        let (wb, cx) = fixture(cx);
+        submit_linked_record(&wb, cx);
+        let confirmation = json!({"session":"related","generation":1,"results":[{"type":"insert","id":77}]});
+        if !revoked_before_save_reply {
+            let Outcome::Ready(Ok(lookup)) = reply(&wb, cx, confirmation.clone()) else { panic!() };
+            assert_eq!(lookup["ids"], json!([77]));
+        }
+        for (generation, reason) in [(2, "access"), (3, "write")] {
+            reply(&wb, cx, json!({"session":"related","invalidate":{"reason":reason,"generation":generation}}));
+        }
+        let late = if revoked_before_save_reply {
+            confirmation
+        } else {
+            json!({"session":"related","generation":1,"options":[{"id":77,"label":"Old label"}]})
+        };
+        let Outcome::Pending(mut pending) = reply(&wb, cx, late) else { panic!("new request after access loss") };
+        wb.read_with(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(!view.visible() && view.dirty());
+            assert!(view.status.contains("Access") && view.status.contains("saved"), "{}", view.status);
+            assert!(!view.status.contains("Old label"));
+            assert_eq!(view.status.contains("#77"), !revoked_before_save_reply);
+        });
+        assert!(pending.try_recv().unwrap().is_none());
+    }
+}
+
+#[gpui::test]
+fn tab_history_form_field_override_allows_links_in_place_and_in_new_tabs(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut page = project(7, "Parent", Value::Null);
+    page["result"]["attributes"]["soft_disabled"] = true.into();
+    page["result"]["rows"][0]["attributes"] = json!({"soft_disabled":true});
+    page["result"]["rows"][0]["values"][0]["attributes"] = json!({"soft_disabled":false,"link":{"ref":{"name":"tasks"}}});
+    let mut pending = open(&wb, cx, page);
+    let modifier = if cfg!(target_os = "macos") { gpui::Modifiers::command() } else { gpui::Modifiers::control() };
+    for menu in [false, true] {
+        let center = cx.debug_bounds("ozma-link-0-0").unwrap().center();
+        if menu {
+            cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            wb.update_in(cx, |wb, w, cx| {
+                assert!(wb.context_menu.as_ref().unwrap().item_runs.contains_key("ozma.openInNewTab"));
+                wb.run_context_menu_item(0, 0, false, w, cx);
+            });
+        } else {
+            cx.simulate_click(center, modifier);
+        }
+        cx.run_until_parked();
+        let operation = sent(&mut pending);
+        assert_eq!(operation["type"], "openTab");
+        assert_eq!(operation["target"], json!({"name":"tasks","schema":"crm","args":{}}));
+        let Outcome::Pending(next) = reply(&wb, cx, json!({"session":"related","resume":true})) else { panic!() };
+        pending = next;
+    }
+    click(cx, "ozma-link-0-0");
+    let operation = sent(&mut pending);
+    assert_eq!(operation["type"], "load");
+    assert_eq!(operation["target"], json!({"name":"tasks","schema":"crm","args":{}}));
 }

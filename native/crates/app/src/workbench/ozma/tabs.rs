@@ -246,7 +246,7 @@ impl View {
     }
 
     pub(in crate::workbench) fn blocks_close(&self) -> bool {
-        matches!(self.phase, Phase::Saving { .. } | Phase::Running | Phase::Confirming)
+        matches!(self.phase, Phase::Saving { .. } | Phase::Running | Phase::Confirming | Phase::OpeningTab)
             || self.resolving_creation().is_some()
             || (self.parent.is_some() && !(self.hidden_until_reload && matches!(self.phase, Phase::Closed)))
     }

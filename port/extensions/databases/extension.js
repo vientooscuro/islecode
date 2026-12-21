@@ -125,6 +125,10 @@ function activate(context, standalone = false) {
 		try {
 			await require(path.join(ozma, 'native.js')).open({
 				vscode, worker: owner, connection: active.name, canDispatch: async () => await canDispatch() && owner === worker,
+				openTab: options => {
+					if (owner !== worker || !allowed() || asking) throw Error('The connection is no longer available.');
+					return openUserView(options);
+				},
 				// Register before dispatch. A cached page can commit before open() resolves.
 				onReady(view) {
 					if (owner !== worker || !allowed()) return view.dispose();
@@ -207,7 +211,7 @@ function activate(context, standalone = false) {
 				home('Database session ended. Reconnect to continue.');
 			};
 			current.on('error', fail).on('exit', fail).on('message', data => {
-				if (worker === current && !data.session) receive(data).catch(fail);
+				if (worker === current && !data.session && !data.invalidate) receive(data).catch(fail);
 			});
 			request({ type: 'catalog', connecting: true, save: !message.id && message.save === true });
 		} finally {

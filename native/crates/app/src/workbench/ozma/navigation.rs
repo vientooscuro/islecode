@@ -1,8 +1,10 @@
 //! Only named UserViews and explicit HTTP(S) navigation. A CRM value cannot run an editor command.
-use super::{Layout, PageQuery, View, Workbench, model};
+use super::{Layout, PageQuery, Phase, View, Workbench, model};
 use crate::settings_editor::validation::js_string_to_number;
 use crate::workbench::opener::{OpenOptions, Target};
-use gpui::{Context, Window};
+use crate::menus::MenuAction;
+use gpui::{Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, StatefulInteractiveElement, Window};
+use std::rc::Rc;
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -10,8 +12,52 @@ pub(super) struct Route {
     pub target: Option<Value>,
     pub args: Value,
     pub defaults: Value,
-    pub create: bool,
+    // target.new asks the worker for metadata. Only the initial visit
+    // should also create a local draft from those defaults.
+    pub seed_draft: bool,
     pub query: PageQuery,
+}
+
+impl Route {
+    pub(super) fn metadata_only(&self) -> bool {
+        self.target.as_ref().is_some_and(|target| target["new"] == true)
+    }
+
+    pub(super) fn for_open(data: &Value) -> Option<Self> {
+        let args = data.get("args").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+        let Some(link) = data.get("target") else { return Some(Self { args, ..Self::default() }) };
+        let schema = data["schema"].as_str()?;
+        if link["schema"] != schema || link["args"] != args || link.get("ref").is_some() {
+            return None;
+        }
+        Self::named(link, schema, None, &data["defaults"])
+    }
+
+    fn named(link: &Value, home: &str, id: Option<i64>, defaults: &Value) -> Option<Self> {
+        if link.get("href").is_some() || link.get("action").is_some() || link["disabled"] == true || link["soft_disabled"] == true
+            || link["visible"] == false || link.get("new").is_some_and(|v| !v.is_boolean())
+        {
+            return None;
+        }
+        let target = target(link, home, id)?;
+        if target["args"].get("id").is_some_and(|value| !value.is_string() && !value.is_number()) {
+            return None;
+        }
+        // Match the path segments accepted by the Ozma driver before allocating a tab.
+        for part in ["schema", "name"] {
+            let name = target[part].as_str()?;
+            if matches!(name, "" | "." | "..") || name.contains("__") || name.contains(['/', '\\', ' ', '\0']) {
+                return None;
+            }
+        }
+        Some(Self {
+            seed_draft: target["new"] == true,
+            defaults: defaults.clone(),
+            args: target["args"].clone(),
+            target: Some(target),
+            ..Self::default()
+        })
+    }
 }
 
 pub(super) struct Location {
@@ -19,6 +65,7 @@ pub(super) struct Location {
     layout: Layout,
     grid: Option<Box<super::table::SavedGrid>>,
     related: super::nested::Nested,
+    cached: Option<u64>,
 }
 
 pub(super) fn with_id(link: &Value, id: Option<impl Into<Value>>) -> Value {
@@ -48,6 +95,11 @@ impl model::Model {
                 continue;
             }
             let current = with_id(attr, cell.origin);
+            if self.is_new(row) && current.is_object() && current["new"] != true && current.get("href").is_none()
+                && current.get("action").is_none() && current["args"].get("id").is_none()
+            {
+                continue;
+            }
             if current["args"].get("id").is_some() {
                 return Some(current);
             }
@@ -79,6 +131,56 @@ pub(super) fn target(link: &Value, home: &str, id: Option<i64>) -> Option<Value>
 }
 
 impl View {
+    // TableCell.vue resolves attrToLinkRef against currentValue, including pending edits.
+    pub(super) fn cell_link(&self, scope: usize, row: usize, col: usize) -> Option<Value> {
+        let model = self.model_at(scope)?;
+        model.rows.get(row)?.get(col)?;
+        let id = match model.value(row, col) {
+            Value::Number(n) => Some(Value::Number(n.clone())),
+            Value::Bool(b) => Some(Value::from(i64::from(*b))),
+            Value::String(text) => js_string_to_number(text).filter(|n| n.is_finite()).map(|n| {
+                if n.fract() == 0. && n.abs() < i64::MAX as f64 {
+                    Value::from(n as i64)
+                } else {
+                    Value::from(n)
+                }
+            }),
+            _ => None,
+        };
+        Some(with_id(model.attr(row, col, "link"), id))
+    }
+
+    pub(super) fn link_route(&self, scope: usize, link: &Value, field: Option<(usize, usize)>) -> Option<Route> {
+        if !self.idle() || !self.visible() || !self.allows_actions_at(scope) || self.input.view.marked.is_some() || self.calendar.is_some() {
+            return None;
+        }
+        let model = self.model_at(scope)?;
+        let row = if let Some((row, col)) = field {
+            model.rows.get(row)?.get(col)?;
+            if model.deleted(row) || model.field_disabled(row, col) {
+                return None;
+            }
+            // Button groups inherit the record ID. Other links already carry the cell's own ID.
+            (model.control(row, col) == "buttons").then_some(row)
+        } else {
+            if model.attrs["soft_disabled"] == true {
+                return None;
+            }
+            None
+        };
+        if link["new"] != true && row.is_some_and(|r| model.is_new(r)) && link["args"].get("id").is_none() {
+            return None;
+        }
+        let id = row.and_then(|r| model.main_id(r));
+        let defaults = link.get("default_values").unwrap_or(&link["defaultValues"]);
+        Route::named(link, self.home_at(scope), id, defaults)
+    }
+
+    fn open_tab(&mut self, route: &Route) {
+        self.phase = Phase::OpeningTab;
+        self.send(json!({"type":"openTab","target":route.target,"defaults":route.defaults}));
+    }
+
     pub(super) fn home_schema(&self) -> &str {
         self.route.target.as_ref().and_then(|target| target["schema"].as_str()).unwrap_or(&self.schema)
     }
@@ -97,6 +199,7 @@ impl View {
 
     pub(super) fn restore_location(&mut self) -> bool {
         let Some(place) = self.history.pop() else { return false };
+        self.cache.remove(place.cached);
         self.grid.columns = Default::default();
         self.route = place.route;
         self.nested = place.related;
@@ -104,10 +207,21 @@ impl View {
         true
     }
 
+    pub(super) fn leave_creation(&mut self) -> bool {
+        if self.restore_location() {
+            return true;
+        }
+        // A standalone form may require an ID for entries. Keep loading
+        // metadata and retain defaults for the next explicit New Record.
+        self.route.seed_draft = false;
+        self.route.query = PageQuery::first(0);
+        false
+    }
+
     // UserView.vue::redirectOnInsert applies only to a creation route and a single insert.
     pub(super) fn after_create(&mut self, created: Option<i64>) {
         let Some(id) = created else {
-            self.restore_location();
+            self.leave_creation();
             return;
         };
         let custom = self.model.as_ref().and_then(|m| m.attrs.get("post_create_link"));
@@ -149,49 +263,76 @@ impl View {
 
 impl Workbench {
     pub(super) fn ozma_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && !v.dirty())
-            && view.restore_location()
-        {
+        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && !v.dirty() && v.visible()) else { return };
+        let Some(cached) = view.history.last().map(|place| place.cached) else { return };
+        if view.restore_cached(cached, cx) {
+            let place = view.history.pop().unwrap();
+            view.route = place.route;
+            view.layout = place.layout;
+            view.sync_live(&self.host);
+        } else if view.restore_location() {
             view.navigate();
+        }
+        cx.notify();
+    }
+
+    // Use the same resolver for clicks and menus. A menu can outlive the row
+    // that opened it, so check both the tab identity and the revision again.
+    pub(super) fn ozma_link_control<E: StatefulInteractiveElement>(
+        &self,
+        control: E,
+        scope: usize,
+        field: Option<(usize, usize)>,
+        resolve: impl Fn(&View) -> Option<Value> + 'static,
+        cx: &Context<Self>,
+    ) -> E {
+        let resolve = Rc::new(resolve);
+        let click = resolve.clone();
+        control
+            .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some(link) = wb.ozma.as_ref().and_then(|v| click(v)) {
+                    wb.ozma_link_at(scope, link, field, window, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, self.ozma_listener(cx, move |wb, event: &MouseDownEvent, window, cx| {
+                let Some(view) = wb.ozma.as_ref() else { return };
+                let Some(link) = resolve(view) else { return };
+                if view.link_route(scope, &link, field).is_none() {
+                    return;
+                }
+                let ticket = view.ticket();
+                cx.stop_propagation();
+                let id = "ozma.openInNewTab".to_owned();
+                let item = MenuAction::Command { id: id.clone(), title: "Open in New Tab".into(), enabled: true, checked: false, alt: None };
+                wb.show_context_menu_actions(vec![item], &Default::default(), Bounds::new(event.position, Default::default()), Vec::new(), window, cx);
+                if let Some(menu) = &mut wb.context_menu {
+                    menu.item_runs.insert(id, Rc::new(move |wb, _, cx| {
+                        wb.ozma_link_in_tab(ticket, scope, &link, field, cx);
+                    }));
+                }
+            }))
+    }
+
+    pub(super) fn ozma_link_in_tab(&mut self, ticket: super::Ticket, scope: usize, link: &Value, field: Option<(usize, usize)>, cx: &mut Context<Self>) {
+        if self.workspace_trust.is_trusted() && self.ozma.selected(ticket.tab)
+            && let Some(view) = self.ozma.as_mut().filter(|v| v.matches(&ticket))
+            && let Some(route) = view.link_route(scope, link, field)
+        {
+            view.open_tab(&route);
             cx.notify();
         }
     }
 
-    // TableCell.vue resolves attrToLinkRef against currentValue, including pending edits.
-    pub(super) fn ozma_cell_link(&mut self, scope: usize, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(model) = self
-            .ozma
-            .as_ref()
-            .and_then(|view| view.model_at(scope))
-            .filter(|model| row < model.rows.len() && col < model.columns.len())
-        else {
-            return;
-        };
-        let id = match model.value(row, col) {
-            Value::Number(n) => Some(Value::Number(n.clone())),
-            Value::Bool(b) => Some(Value::from(i64::from(*b))),
-            Value::String(text) => js_string_to_number(text).filter(|n| n.is_finite()).map(|n| {
-                if n.fract() == 0. && n.abs() < i64::MAX as f64 {
-                    Value::from(n as i64)
-                } else {
-                    Value::from(n)
-                }
-            }),
-            _ => None,
-        };
-        let link = with_id(model.attr(row, col, "link"), id);
-        self.ozma_link_at(scope, link, None, window, cx);
+    pub(super) fn ozma_link(&mut self, link: Value, field: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ozma_link_at(0, link, field, window, cx);
     }
 
-    pub(super) fn ozma_link(&mut self, link: Value, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.ozma_link_at(0, link, row, window, cx);
-    }
-
-    pub(super) fn ozma_link_at(&mut self, scope: usize, link: Value, row: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ozma_link_at(&mut self, scope: usize, link: Value, field: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.workspace_trust.is_trusted() {
             return;
         }
-        let Some(view) = self.ozma.as_mut().filter(|v| v.idle() && v.allows_actions_at(scope)) else { return };
+        let Some(view) = self.ozma.as_mut().filter(|v| v.visible() && v.idle() && v.allows_actions_at(scope)) else { return };
         if let Some(href) = link["href"].as_str().or_else(|| link.as_str()) {
             if url::Url::parse(href).is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.username().is_empty() && url.password().is_none()) {
                 drop(self.open_link(Target::Text(href.into()), OpenOptions::default(), window, cx));
@@ -208,34 +349,37 @@ impl Workbench {
             }
             return;
         }
+        let Some(route) = view.link_route(scope, &link, field) else {
+            self.ozma_error("Unsupported UserView link.", cx);
+            return;
+        };
+        let modifiers = window.modifiers();
+        let new_tab = if cfg!(target_os = "macos") { modifiers.platform } else { modifiers.control };
+        if new_tab {
+            view.open_tab(&route);
+            cx.notify();
+            return;
+        }
         if view.dirty() {
             self.ozma_error("Save or discard changes before opening another view.", cx);
             return;
         }
-        let args_id = row.and_then(|r| view.model_at(scope)?.main_id(r));
-        let Some(target) = target(&link, view.home_at(scope), args_id) else {
-            self.ozma_error("Unsupported UserView link.", cx);
-            return;
-        };
-        let route = Route {
-            create: target["new"] == true,
-            query: PageQuery::default(),
-            defaults: link.get("default_values").unwrap_or(&link["defaultValues"]).clone(),
-            args: target["args"].clone(),
-            target: Some(target),
-        };
         let grid = view.model.as_ref().map(|m| view.grid.remember(m, view.detail));
         view.remember_related();
-        let mut related = std::mem::take(&mut view.nested);
-        related.clear_pages();
+        let related = view.nested.take_saved();
+        let cached = view.cache_page(cx);
         view.history.push(Location {
             route: std::mem::replace(&mut view.route, route),
             layout: view.layout,
             grid,
             related,
+            cached,
         });
         view.return_to = None;
         view.navigate();
+        if cached.is_some() {
+            self.trim_ozma_cache();
+        }
         cx.notify();
     }
 
@@ -270,8 +414,8 @@ impl Workbench {
                         cx.notify();
                         return;
                     }
-                    if view.route.create {
-                        view.restore_location();
+                    if view.route.metadata_only() {
+                        view.leave_creation();
                     }
                     let request = view.load();
                     view.send(request);

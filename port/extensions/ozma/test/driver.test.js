@@ -400,6 +400,20 @@ test('native continuation survives twelve sibling loads without sharing the pare
 	});
 });
 
+test('native history uses a fresh prefix when a named view replaced the same placement', async () => {
+	await nativeRows(null, 67, async ({ first, load, state }) => {
+		const { boundary } = await first();
+		const target = { schema: 'crm', name: 'other', args: {} };
+		await load({ target, autoPage: true, pageMode: 'auto' });
+		state.rows[0].values[0].value = 'Changed while away';
+		state.reads.length = 0;
+		const page = await load({ append: true, boundary, offset: 50 });
+		assert.equal(page.append, false);
+		assert.deepEqual(page.view.result.rows, state.rows);
+		assert.deepEqual(state.reads, [{ offset: 0, limit: 101 }]);
+	});
+});
+
 test('native continuation checks a new collision beyond the overlap without dropping a joined row', async () => {
 	await nativeRows(null, 67, async ({ first, load, state }) => {
 		const { boundary } = await first();
@@ -975,5 +989,29 @@ test('native entity permissions keep dotted schema and entity names distinct', a
 		const { view } = await db.userView({ item: main, operation: { type: 'load', offset: 0, limit: 10 } });
 		assert.equal(view.permissions['crm.sales%2Eleads'].access.delete, false);
 		assert.equal(view.permissions['crm%2Esales.leads'].access.delete, true);
+	});
+});
+
+test('public reads revoke all cached pages on access denial while optional metadata stays optional', async () => {
+	let status = 403, initial = true;
+	await fixture(async (_, options) => {
+		if (initial && JSON.parse(options.body).query.includes('public.entities')) return entries(['schema_name', 'name', 'id'], []);
+		return new Response(null, { status });
+	}, async () => {
+		const db = await connect({ host: 'sample' });
+		const item = { kind: 'View', schema: 'crm', name: 'orders', id: 7 };
+		const events = [];
+		db.onInvalidate(event => events.push(event));
+		try {
+			assert.deepEqual(await db.catalog(), []);
+			assert.deepEqual(events, []);
+			initial = false;
+			await assert.rejects(db.query(db.preview(item), item, 10), /403/);
+			await assert.rejects(db.source(item), /403/);
+			status = 401;
+			await assert.rejects(db.catalog(), /401/);
+			assert.deepEqual(events.map(e => e.reason), ['access', 'access', 'access']);
+			assert.ok(events[0].generation < events[1].generation && events[1].generation < events[2].generation);
+		} finally { db.close(); }
 	});
 });

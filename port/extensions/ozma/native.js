@@ -1,6 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const { validName } = require('./driver');
 
 // The worker outlives the catalog while a native tab is open. Route each reply to one tab.
 const channels = new WeakMap();
@@ -8,7 +9,13 @@ function subscribe(worker, session, receive) {
 	let channel = channels.get(worker);
 	if (!channel) {
 		const listeners = new Map();
-		const dispatch = data => listeners.get(data.session)?.(data);
+		const dispatch = data => {
+			if (data.invalidate) {
+				for (const receive of listeners.values()) void receive(data);
+			} else {
+				void listeners.get(data.session)?.(data);
+			}
+		};
 		channel = { listeners, dispatch };
 		channels.set(worker, channel);
 		worker.on('message', dispatch);
@@ -24,7 +31,7 @@ function subscribe(worker, session, receive) {
 }
 
 // The workbench holds one reply per idle tab. No public extension command accepts transactions.
-async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady }) {
+async function open({ vscode, worker, actions, item, text, args, connection, canDispatch, onReady, openTab, target, defaults }) {
 	const parameters = JSON.parse(args || '{}');
 	if (!parameters || Array.isArray(parameters) || typeof parameters !== 'object') throw Error('Expected JSON view arguments.');
 	if (text !== undefined && !text.trim()) throw Error('Enter FunQL to open the draft.');
@@ -49,15 +56,40 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 		worker.postMessage({ type: 'watch', session, tokens });
 	}
 	async function dispatch(operation) {
-		if (disposed) return;
-		if (operation && canDispatch && !await canDispatch()) return dispose();
-		if (disposed) return;
-		if (!operation || !vscode.workspace.isTrusted) return dispose();
-		worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
+		while (!disposed) {
+			if (operation && canDispatch && !await canDispatch()) return dispose();
+			if (disposed) return;
+			if (!operation || !vscode.workspace.isTrusted) return dispose();
+			if (operation.type !== 'openTab') {
+				worker.postMessage({ type: 'userView', session, item, text, args: parameters, language: vscode.env.language, operation });
+				return;
+			}
+			// Start a named view through the catalog's normal registration path. The
+			// parent's draft query and parameters belong only to its own session.
+			const child = operation.target;
+			const resume = { resume: true };
+			try {
+				if (!openTab || !validName(child?.schema) || !validName(child?.name) ||
+					!child.args || typeof child.args !== 'object' || Array.isArray(child.args)) throw Error('Invalid UserView link.');
+				await openTab({
+					item: { kind: 'View', schema: child.schema, name: child.name },
+					args: JSON.stringify(child.args), target: child, defaults: operation.defaults,
+				});
+			} catch {
+				resume.error = 'Could not open the UserView in a new tab.';
+			}
+			if (disposed) return;
+			operation = await invoke(resume);
+		}
 	}
 	async function receive(data) {
 		if (disposed) return;
 		try {
+			if (data.invalidate) {
+				// Deliver before any later result, even for tabs without a live feed.
+				await invoke({ invalidate: data.invalidate }).then(undefined, () => {});
+				return;
+			}
 			if (data.realtime) {
 				// A notification can arrive while the real request has a reply in flight.
 				// Never dispatch a value returned by the event handler.
@@ -72,7 +104,7 @@ async function open({ vscode, worker, actions, item, text, args, connection, can
 			void vscode.window.showErrorMessage(error.message);
 		}
 	}
-	const initial = await invoke({ open: true, routingKey, title, actions, schema: item.schema, args: parameters });
+	const initial = await invoke({ open: true, routingKey, title, actions, schema: item.schema, args: parameters, ...(target && { target, defaults }) });
 	const unsubscribe = subscribe(worker, session, receive);
 	const handle = { session, routingKey, watch, dispose, closed, disconnect: sessions => invoke({ disconnect: true, sessions }) };
 	try {

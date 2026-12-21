@@ -158,7 +158,6 @@ impl View {
             target: Some(choice.target.clone()),
             args: choice.target["args"].clone(),
             defaults: choice.defaults.clone(),
-            create: true,
             ..Default::default()
         };
         let name = label(&model.attrs["title"]).or_else(|| choice.target["name"].as_str()).unwrap_or("Related Record");
@@ -172,6 +171,7 @@ impl View {
         child.revision = self.revision + 1;
         child.reply = self.reply.take();
         child.live = std::mem::take(&mut self.live);
+        child.cache = std::mem::take(&mut self.cache);
         self.frames.clear();
         let parent = std::mem::replace(self, child);
         self.parent = Some(Box::new(parent));
@@ -182,6 +182,9 @@ impl View {
         if let Some(mut parent) = self.parent.take() {
             parent.reply = self.reply.take();
             parent.live = std::mem::take(&mut self.live);
+            let stale = parent.cache.stale;
+            parent.cache = std::mem::take(&mut self.cache);
+            parent.cache.stale |= stale;
             let closed = matches!(self.phase, Phase::Closed);
             *self = *parent;
             if closed {

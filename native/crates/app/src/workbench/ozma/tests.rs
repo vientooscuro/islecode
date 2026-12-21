@@ -294,6 +294,15 @@ fn nested_form_inherits_the_parent_id_and_never_follows_the_preview_recursively(
         panic!("expected linked view")
     };
     click(cx, "ozma-back");
+    assert!(back.try_recv().unwrap().is_none());
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().models().count(), 2));
+    click(cx, "ozma-related-0-2-open");
+    assert_eq!(back.try_recv().unwrap().unwrap().unwrap()["target"], op["target"]);
+    let Outcome::Pending(mut back) = invoke(cx, json!({"session":"form","view":model::records::tests::writable()})) else {
+        panic!("expected linked view")
+    };
+    cx.executor().advance_clock(std::time::Duration::from_secs(61));
+    click(cx, "ozma-back");
     let parent = back.try_recv().unwrap().unwrap().unwrap();
     assert!(parent.get("target").is_none());
 }

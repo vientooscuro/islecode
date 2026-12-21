@@ -74,6 +74,7 @@ pub struct Action {
 pub struct Model {
     pub scope: usize,
     pub(super) page_token: Option<String>,
+    pub(super) cache_bytes: usize,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
@@ -292,6 +293,15 @@ pub(super) fn parse_value(kind: &Value, input: &str) -> Result<Value, String> {
     }
 }
 
+// FormField.vue merges attributes. Table.vue::valueIsReadOnly tests every level.
+fn soft_disabled(form: bool, attrs: [&Value; 4]) -> bool {
+    if form {
+        attrs.into_iter().find_map(|a| a.get("soft_disabled")).is_some_and(|v| v == true)
+    } else {
+        attrs.into_iter().any(|a| a["soft_disabled"] == true)
+    }
+}
+
 impl Model {
     // A label embedded in cell JSON must not replace the value used for edits or navigation.
     pub(super) fn user_label<'a>(&'a self, value: &'a Value) -> Option<&'a str> {
@@ -328,6 +338,7 @@ impl Model {
         let mut model = Self {
             scope: 0,
             page_token: None,
+            cache_bytes: usize::MAX,
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
@@ -395,12 +406,7 @@ impl Model {
                 let value = row["values"].get(i).ok_or("Missing UserView cell.")?;
                 let cell_attrs = &value["attributes"];
                 let inherited = |name: &str| [cell_attrs, attr, row_attrs, attrs].into_iter().find_map(|a| a.get(name));
-                // FormField.vue merges attributes. Table.vue::valueIsReadOnly tests every level.
-                let disabled = if form {
-                    inherited("soft_disabled").is_some_and(|v| v == true)
-                } else {
-                    [attrs, row_attrs, attr, cell_attrs].into_iter().any(|a| a["soft_disabled"] == true)
-                };
+                let disabled = soft_disabled(form, [cell_attrs, attr, row_attrs, attrs]);
                 let control = inherited("control").filter(|v| v.is_string()).or_else(|| inherited("column_type")).unwrap_or(&Value::Null);
                 let is_buttons = control == "buttons";
                 if !disabled {
@@ -503,6 +509,7 @@ impl Model {
 
     fn merge_metadata(&mut self, page: &mut Self) {
         self.page_token = page.page_token.take();
+        self.cache_bytes = self.cache_bytes.saturating_add(page.cache_bytes);
         self.parents.append(&mut page.parents);
         self.board.take();
         self.board_labels.append(&mut page.board_labels);
@@ -521,6 +528,10 @@ impl Model {
                 }
             }
         }
+    }
+
+    pub(super) fn field_disabled(&self, row: usize, col: usize) -> bool {
+        soft_disabled(self.attrs["type"] == "form", [&self.rows[row][col].attrs, &self.column_attrs[col], &self.row_attrs[row], &self.attrs])
     }
 
     pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {

@@ -2,7 +2,7 @@
 //! two-column format groups rows under the first appearance of each category name.
 use super::{Model, View, Workbench, variant};
 use crate::theme::color_mix;
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -255,11 +255,11 @@ impl Workbench {
                         .px(px(7.))
                         .text_size(px(if style.editorial { 13. } else { 16. }))
                         .when(style.enabled && raw["disabled"] != true && raw["soft_disabled"] != true, |el| {
-                            el.tab_index(0)
+                            let link = el.tab_index(0)
                                 .cursor_pointer()
                                 .hover(|el| el.bg(self.color("list.hoverBackground")))
-                                .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")))
-                                .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, target.clone(), None, window, cx)))
+                                .focus(|el| el.bg(self.color("list.inactiveSelectionBackground")));
+                            self.ozma_link_control(link, scope, None, move |_| Some(target.clone()), cx)
                         });
                     button = if let Some(emoji) = icon.filter(|v| !v.is_ascii()) {
                         button.child(div().w(px(20.)).text_center().child(emoji.to_owned()))

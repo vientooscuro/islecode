@@ -40,10 +40,24 @@ impl Labels {
     }
 }
 
+impl Phase {
+    // Keep the placement known while ownership of the request is on the
+    // parsing executor. Other reads (a picker or an iframe) stage no page.
+    pub(super) fn page_scope(&self) -> Option<usize> {
+        match self {
+            Phase::Loading(request) => Some(request.scope),
+            Phase::Labels(page) => Some(page.request.scope),
+            Phase::Preparing(scope) => *scope,
+            _ => None,
+        }
+    }
+}
+
 impl View {
     pub(super) fn prepare(&mut self, mut data: Value, window: &gpui::Window, cx: &mut Context<Workbench>) -> Outcome {
         let ticket = self.ticket();
-        let mut phase = std::mem::replace(&mut self.phase, Phase::Preparing);
+        let scope = self.phase.page_scope();
+        let mut phase = std::mem::replace(&mut self.phase, Phase::Preparing(scope));
         let pending = self.wait_for_request();
         let home = match &phase {
             Phase::Loading(request) => self.home_at(request.scope).to_owned(),
@@ -56,6 +70,7 @@ impl View {
         let selection_args = self.selection.as_ref().map_or(Value::Null, |s| s.args().clone());
         let parse = cx.background_executor().spawn(async move {
             if let Phase::Labels(mut page) = phase {
+                page.model.cache_bytes = page.model.cache_bytes.saturating_add(super::cache::response_bytes(&data));
                 if page.author {
                     page.author = false;
                     page.model.username = data["username"].as_str().map(str::to_owned);
@@ -124,6 +139,7 @@ impl View {
                     Ok(mut model) => {
                         model.scope = request.scope;
                         model.page_token = realtime::token(&data["pageToken"]);
+                        model.cache_bytes = super::cache::page_bytes(&data, &model);
                         Box::new(Labels {
                             patch,
                             events: None,
@@ -155,7 +171,7 @@ impl View {
                 let updating = wb.ozma.get(ticket.tab).is_some_and(|v| v.live.inflight.is_some());
                 let visible = updating && wb.refresh_visible(ticket.tab, window, cx);
                 let highlight = updating && !unchanged && !wb.is_motion_reduced();
-                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
+                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing(_)) && v.ticket() == ticket) else {
                     return;
                 };
                 if !wb.workspace_trust.is_trusted() {
@@ -233,6 +249,7 @@ impl View {
                 return;
             }
             Page::Reload(request, message) => {
+                self.cache.clear();
                 self.live.inflight = None;
                 self.require_reload(request.scope, message, cx);
                 return;
@@ -242,6 +259,7 @@ impl View {
                     self.live.failed();
                     return;
                 }
+                self.cache.stale |= self.model.is_some();
                 self.finish_page(request.scope, Some(request.movement));
                 if request.scope == 0 {
                     self.status.push_str(&format!(" Load failed: {error}"));
@@ -265,7 +283,7 @@ impl View {
         self.finish_page(page.request.scope, None);
         let refresh = self.live.inflight.take();
         let schema = refresh.as_ref().is_some_and(|r| r.schema());
-        if refresh.is_some() && !schema && self.query_at(page.request.scope).same_page(&page.request.query) && !self.route.create
+        if refresh.is_some() && !schema && self.query_at(page.request.scope).same_page(&page.request.query) && !self.route.metadata_only()
             && self.target_at(page.request.scope).is_none_or(|t| t["new"] != true)
         {
             self.accept_live(*page.request, page.model, page.patch, page.events, highlight, cx);
@@ -284,10 +302,17 @@ impl View {
             return;
         }
         self.revision += 1;
+        self.cache.stale = false;
         let Labels { request, mut model, restricted, events, .. } = *page;
         let compatible = !schema && self.route.query.same_page(&request.query);
         let same_page = self.model.is_some() && compatible;
-        let returning = self.return_to.take().filter(|_| compatible);
+        let returning = self.return_to.take().filter(|_| compatible).or_else(|| {
+            if same_page && self.detail.is_some() && !self.uncertain {
+                Some((self.layout, self.model.as_ref().map(|m| self.grid.remember(m, self.detail))))
+            } else {
+                None
+            }
+        });
         if same_page && !self.uncertain {
             self.remember_related();
         } else if self.model.is_some() || !compatible {
@@ -315,7 +340,7 @@ impl View {
             self.search.scope = 0;
             self.reset_input();
         }
-        if self.route.create {
+        if std::mem::take(&mut self.route.seed_draft) {
             match model.insert(&self.route.defaults, vec![]) {
                 Ok(row) => {
                     self.detail = Some(row);

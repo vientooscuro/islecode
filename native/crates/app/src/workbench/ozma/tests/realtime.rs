@@ -293,3 +293,132 @@ fn unchanged_permissions_advance_only_the_page_token(cx: &mut gpui::TestAppConte
     advance(cx, 400);
     assert_eq!(sent(&mut idle)["realtime"], SECOND);
 }
+
+#[gpui::test]
+fn cached_back_preserves_the_grid_until_a_change_to_the_previous_page(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut page = table(&(1..=25).map(|i| (i, "north")).collect::<Vec<_>>());
+    page["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":25}});
+    let mut initial = reply(&wb, cx, json!({"session":"one","view":page,"pageSize":25}));
+    click(cx, "ozma-input");
+    cx.simulate_input("north");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut initial)["search"], "north");
+    let mut parent = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":FIRST,"cursor":"first"}));
+    invoke(&wb, cx, json!({"session":"one","realtime":{"online":true}}));
+    click(cx, "ozma-check-0");
+    wb.update(cx, |wb, cx| {
+        wb.ozma.as_ref().unwrap().grid.list.scroll_to_reveal_item(24);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let visit = |cx: &mut VisualTestContext, pending: &mut Request, token: &str| {
+        wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"ref":{"name":"other"}}), None, w, cx));
+        assert_eq!(sent(pending)["target"]["name"], "other");
+        reply(&wb, cx, json!({"session":"one","view":table(&[(7,"other")]),"pageToken":token}))
+    };
+    let mut other = visit(cx, &mut parent, SECOND);
+    click(cx, "ozma-back");
+    assert!(other.try_recv().unwrap().is_none(), "clean Back should keep the reply idle");
+    let check = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "north");
+        assert_eq!(view.input.input.value, "north");
+        assert!(view.grid.selected.contains(&0));
+        assert!(view.grid.list.logical_scroll_top().item_ix > 0);
+    });
+    check(cx);
+    click(cx, "ozma-reload");
+    let refresh = sent(&mut other);
+    assert_eq!(refresh["search"], "north");
+    assert_eq!(refresh["limit"], 25);
+    assert!(refresh.get("cursor").is_none() && refresh.get("realtime").is_none());
+    let mut retry = reply(&wb, cx, json!({"session":"one","error":"Temporarily unavailable"}));
+    check(cx);
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut retry)["type"], "load");
+    let mut refreshed = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":THIRD,"cursor":"fresh"}));
+    check(cx);
+    let mut next = visit(cx, &mut refreshed, FOURTH);
+    event(&wb, cx, THIRD, "reload");
+    advance(cx, 500);
+    assert!(next.try_recv().unwrap().is_none(), "the other page did not change");
+    click(cx, "ozma-back");
+    let read = sent(&mut next);
+    assert_eq!(read["search"], "north");
+    assert!(read.get("cursor").is_none() && read.get("target").is_none());
+}
+
+#[gpui::test]
+fn cached_back_invalidation_spares_drafts_and_access_loss_blocks_late_rows(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut draft = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"original")])}));
+    wb.update(cx, |wb, cx| {
+        let view = wb.ozma.as_mut().unwrap();
+        view.model.as_mut().unwrap().edit(0, 0, Some("local")).unwrap();
+        view.changed(cx);
+    });
+    open(&wb, cx, "two");
+    let mut clean = reply(&wb, cx, json!({"session":"two","view":table(&[(8,"current")])}));
+    let invalidate = |cx: &mut VisualTestContext, session: &str, generation: u64, reason: &str| {
+        let event = json!({"session":session,"invalidate":{"generation":generation,"reason":reason}});
+        assert!(matches!(invoke(&wb, cx, event), Outcome::Ready(Ok(Value::Null))));
+    };
+    invalidate(cx, "one", 1, "write");
+    let first = wb.read_with(cx, |wb, _| wb.ozma.session("one").unwrap());
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.get(first).unwrap();
+        assert!(view.visible() && view.dirty());
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "local");
+    });
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut clean)["type"], "load");
+    for session in ["one", "two"] {
+        invalidate(cx, session, 2, "access");
+    }
+    let protected = |cx: &mut VisualTestContext| wb.read_with(cx, |wb, _| {
+        assert!(wb.ozma.get(first).unwrap().dirty());
+        assert!(wb.ozma.iter().all(|v| !v.visible() || v.model.is_none()), "revoked data was visible");
+    });
+    protected(cx);
+    assert!(draft.try_recv().unwrap().is_none());
+    let _late = invoke(&wb, cx, json!({"session":"two","generation":1,"view":table(&[(8,"stale")])}));
+    protected(cx);
+}
+
+#[gpui::test]
+fn tab_history_drops_evicted_watches_during_editing_and_after_options(cx: &mut gpui::TestAppContext) {
+    for options in [false, true] {
+        let (wb, cx) = fixture(cx);
+        let (sender, messages) = std::sync::mpsc::channel::<crate::host_sync::HostMessage>();
+        wb.update(cx, |wb, _| wb.host = crate::host_sync::HostSync::new(sender));
+        let last_watch = || messages.try_iter()
+            .filter(|msg| msg.args.first().and_then(Value::as_str) == Some("_isle.ozma.watch"))
+            .map(|msg| msg.args[2].clone()).last();
+        open(&wb, cx, "one");
+        let mut first = reply(&wb, cx, json!({"session":"one","view":table(&[(7,"Parent")]),"pageToken":FIRST}));
+        wb.update_in(cx, |wb, w, cx| wb.ozma_link(json!({"name":"other"}), None, w, cx));
+        assert_eq!(sent(&mut first)["target"]["name"], "other");
+        let other = if options { reference_draft() } else { table(&[(8,"Other")]) };
+        let mut next = reply(&wb, cx, json!({"session":"one","view":other,"pageToken":SECOND}));
+        let active = last_watch().unwrap();
+        let watched = active.as_array().unwrap();
+        assert!(watched.contains(&json!(FIRST)) && watched.contains(&json!(SECOND)));
+        if options {
+            click(cx, "ozma-new");
+            click(cx, "ozma-value-0-2");
+            assert_eq!(sent(&mut next)["type"], "options");
+            advance(cx, 61_000);
+            next = reply(&wb, cx, json!({"session":"one","options":[]}));
+        } else {
+            click(cx, "ozma-value-0-0");
+            cx.simulate_input("draft");
+            event(&wb, cx, FIRST, "reload");
+        }
+        assert_eq!(last_watch(), Some(json!([SECOND])));
+        assert!(next.try_recv().unwrap().is_none());
+    }
+}

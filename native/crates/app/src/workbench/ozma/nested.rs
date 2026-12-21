@@ -55,11 +55,21 @@ impl Child {
 }
 
 impl Nested {
+    pub fn cacheable(&self) -> bool {
+        self.queue.is_empty() && self.entries.values().all(|child| {
+            child.model.is_some() && child.error.is_none() && child.retry.is_none() && child.target["new"] != true
+        })
+    }
+
     pub fn clear_pages(&mut self) {
+        *self = self.take_saved();
+    }
+
+    pub fn take_saved(&mut self) -> Self {
         let saved = std::mem::take(&mut self.saved);
         let serial = saved.values().map(|s| s.scope).max().unwrap_or_default();
         let parent_rows = std::mem::take(&mut self.parent_rows);
-        *self = Self { saved, parent_rows, serial, ..Default::default() };
+        Self { saved, parent_rows, serial, ..Default::default() }
     }
 
     pub fn remap_saved(&mut self, scope: usize, model: &Model) {
@@ -230,6 +240,13 @@ impl View {
 
     pub(super) fn offset_at(&self, scope: usize) -> usize {
         self.query_at(scope).offset
+    }
+
+    pub(super) fn clear_highlights(&mut self) {
+        for grid in std::iter::once(&mut self.grid).chain(self.nested.entries.values_mut().map(|child| &mut child.grid)) {
+            grid.changed.clear();
+            grid.changed_token = None;
+        }
     }
 
     pub(super) fn remember_related(&mut self) {
@@ -452,7 +469,7 @@ impl View {
             }
             if entry.matches(&target, link) {
                 if manual && entry.error.is_some() {
-                    self.nested.queue.push_back(s);
+                    self.nested.queue.push_front(s);
                 }
                 return;
             }
@@ -553,6 +570,16 @@ impl View {
             }
         }
         self.nested.prune(scope);
+    }
+
+    pub(super) fn interrupted_related(&mut self, scope: usize) {
+        if let Some(entry) = self.nested.entries.get_mut(&scope) {
+            // The old continuation can be invalid after a write. Retry with a
+            // fresh read of the placement while retaining any accepted rows.
+            entry.retry = None;
+            entry.error = Some("Related records changed. Retry to reload them.".into());
+            self.remeasure_ancestors(scope);
+        }
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {

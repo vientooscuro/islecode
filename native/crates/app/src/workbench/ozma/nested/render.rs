@@ -72,7 +72,7 @@ impl Workbench {
             return div().text_color(p.muted).children(field_caption.or_else(link_caption).map(str::to_owned)).child(text).into_any_element();
         };
         let parent = model.scope;
-        let disabled = disabled || model.attr(row, col, "soft_disabled") == true || !view.allows_actions_at(parent);
+        let disabled = disabled || model.field_disabled(row, col) || !view.allows_actions_at(parent);
         let limit = view.nested_limit(parent, &target);
         let entry = view
             .nested
@@ -190,9 +190,8 @@ impl Workbench {
             }
             if !disabled {
                 let open = navigation::with_id(link, model.rows[row][col].origin);
-                header = header.child(self.ozma_icon_button(format!("{key}-open"), "link-external", "Open UserView", cx, move |wb, w, cx| {
-                    wb.ozma_link_at(parent, open.clone(), None, w, cx)
-                }));
+                let icon = self.ozma_icon_face(format!("{key}-open"), "link-external", "Open UserView");
+                header = header.child(self.ozma_link_control(icon, parent, Some((row, col)), move |_| Some(open.clone()), cx));
             }
         }
         if !form {

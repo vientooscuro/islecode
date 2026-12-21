@@ -322,8 +322,11 @@ async function connect({ host, user, database }, password = '') {
 	// it only permits a new, fully authorized prefix read for the same placement.
 	const windows = new Map();
 	const receipts = new Map();
+	// Returning to a native history entry may replace the same placement's
+	// window. Save just its proof for a fresh prefix read, never another window.
+	const history = new Map();
 	const depths = new Map();
-	let generation = 0;
+	let generation = 0, onInvalidate;
 	function remember(map, slot, value, max) {
 		map.delete(slot);
 		if (map.size >= max) {
@@ -338,14 +341,30 @@ async function connect({ host, user, database }, password = '') {
 		}
 		map.set(slot, value);
 	}
-	function invalidate(written = false) {
+	function invalidate(written = false, reason) {
 		windows.clear();
-		if (written) receipts.clear();
+		if (written) {
+			receipts.clear();
+			history.clear();
+		}
 		generation++;
+		if (reason) onInvalidate?.({ generation, reason });
+	}
+	function revoke(error) {
+		if (error) {
+			if (!(error instanceof AccessDenied) || error.invalidated) return;
+			error.invalidated = true;
+			if (user) expires = 0;
+		}
+		optionsMetadata.clear();
+		dictionary = undefined;
+		invalidate(true, 'access');
 	}
 	async function writing(run) {
 		invalidate(true);
-		try { return await run(); } finally { invalidate(true); }
+		try { return await run(); }
+		catch (error) { revoke(error); throw error; }
+		finally { invalidate(true, 'write'); }
 	}
 
 	async function post(url, body, auth, method = 'POST') {
@@ -381,12 +400,15 @@ async function connect({ host, user, database }, password = '') {
 				grant_type: 'client_credentials', client_id: user, client_secret: password,
 			}));
 			if (!result.access_token) throw new Error('OAuth did not return an access token.');
-			invalidate();
+			// The first authorization belongs to every initial load awaiting it.
+			invalidate(false, token ? 'auth' : undefined);
 			dictionary = undefined;
 			token = result.access_token;
 			expires = Date.now() + Math.max(0, (Number(result.expires_in) || 60) - 10) * 1000;
 		})();
-		try { await authorizing; } finally { authorizing = undefined; }
+		try { await authorizing; }
+		catch (error) { revoke(error); throw error; }
+		finally { authorizing = undefined; }
 	}
 
 	async function request(path, data, method) {
@@ -612,12 +634,12 @@ async function connect({ host, user, database }, password = '') {
 	const live = createRealtime(base, async () => {
 		try { return await request('/views/realtime-ticket', undefined, 'POST'); }
 		catch (error) {
-			if (user && error instanceof AccessDenied) expires = 0;
+			revoke(error);
 			throw error;
 		}
 	}, (session, scope, schema, token) => {
 		if (schema) {
-			invalidate(true);
+			invalidate(true, 'schema');
 			dictionary = undefined;
 			optionsMetadata.clear();
 		} else {
@@ -649,13 +671,17 @@ async function connect({ host, user, database }, password = '') {
 		}
 		// Domain metadata alone can advertise full access even for a restricted role.
 		view.permissions = {};
-		let restricted = false, transient;
+		let restricted = false, revoked = false, transient;
 		const queue = [...entities];
 		async function loadPermissions() {
 			while (queue.length) {
 				const [key, entity] = queue.pop();
 				try {
 					const { access, isFrozen, isAbstract, columnFields, parents } = await request('/entities/' + refPath(entity) + '/info', undefined, 'GET');
+					if (!revoked && access?.select === false) {
+						revoked = true;
+						revoke();
+					}
 					if (!object(access) || !object(columnFields) || typeof isFrozen !== 'boolean' || typeof isAbstract !== 'boolean') {
 						restricted = true;
 						continue;
@@ -663,6 +689,10 @@ async function connect({ host, user, database }, password = '') {
 					view.permissions[key] = { access, isFrozen, isAbstract, columnFields };
 					if (Array.isArray(parents) && parents.length) view.permissions[key].parents = parents;
 				} catch (error) {
+					if (!revoked && error instanceof AccessDenied) {
+						revoked = true;
+						revoke(error);
+					}
 					if (error instanceof InconclusiveResponse) transient = error;
 					else restricted = true;
 				}
@@ -688,12 +718,16 @@ async function connect({ host, user, database }, password = '') {
 		return sliceView(pair, start - offset, width + 1);
 	}
 
-	async function loadView({ session, item, text, args, operation, language }) {
+	async function loadView({ session, item, text, args, operation, language, started }) {
 		const { target, limit, offset, search = '', scope, pageMode: mode, append, prefix } = operation;
 		const scoped = typeof session === 'string' && session && Number.isSafeInteger(scope) && scope >= 0;
 		const slot = scoped && JSON.stringify([session, scope]);
 		const previous = slot && windows.get(slot);
-		const receipt = slot && receipts.get(slot);
+		let receipt = slot && receipts.get(slot);
+		if (append && receipt?.key !== operation.boundary) {
+			const saved = history.get(operation.boundary);
+			if (saved?.slot === slot) receipt = saved.receipt;
+		}
 		const parameters = operation.args ?? (target == null ? args : target.args) ?? {};
 		if (!object(parameters) || typeof search !== 'string') throw Error('Invalid UserView parameters.');
 		const draft = target == null && text;
@@ -710,6 +744,7 @@ async function connect({ host, user, database }, password = '') {
 			throw Error('This UserView update is no longer current.');
 		}
 		if (slot) {
+			if (auto && receipt) remember(history, receipt.key, { slot, receipt }, 128);
 			windows.delete(slot);
 			receipts.delete(slot);
 		}
@@ -734,6 +769,7 @@ async function connect({ host, user, database }, password = '') {
 		try {
 			await authorize();
 			epoch = generation;
+			started?.();
 			const valid = native && !auto && previous && previous.epoch === epoch && previous.identity === identity(mode, limit);
 			const adjacent = valid && usesCursor(mode) && offset % limit === 0 && previous.key === operation.cursor && Math.abs(previous.offset - offset) === limit;
 			const witnessed = append && valid && previous.key === receipt.key;
@@ -907,8 +943,7 @@ async function connect({ host, user, database }, password = '') {
 			return result;
 		} catch (error) {
 			if (scoped && error instanceof AccessDenied) {
-				invalidate();
-				if (user) expires = 0;
+				revoke(error);
 				return reload(error.message);
 			}
 			if (error instanceof InconclusiveResponse && source?.kind === 'patch' && wire?.empty && source.next === wire &&
@@ -927,8 +962,12 @@ async function connect({ host, user, database }, password = '') {
 	}
 
 	// The Rust editor owns edits and action ordering. Only the worker has connection credentials.
-	async function userView(message) {
+	async function runUserView(message) {
 		const { operation } = message;
+		if (operation.type === 'options' || operation.type === 'author') {
+			await authorize();
+			message.started?.();
+		}
 		switch (operation.type) {
 			case 'load': return loadView(message);
 			case 'author': {
@@ -951,11 +990,22 @@ async function connect({ host, user, database }, password = '') {
 		}
 	}
 
+	// Only errors escaping the operation signal access loss. Optional catalog
+	// sources and translations can be unavailable to an otherwise valid role.
+	const checked = run => async (...args) => {
+		try { return await run(...args); }
+		catch (error) {
+			if (error instanceof AccessDenied) revoke(error);
+			throw error;
+		}
+	};
 	return {
-		catalog, source, preview, query, userView, watch: live.watch,
+		catalog: checked(catalog), source: checked(source), preview, query: checked(query),
+		userView: checked(runUserView), watch: live.watch,
+		onInvalidate(listener) { onInvalidate = listener; },
 		publish: (...args) => writing(() => publish(...args)),
 		close: () => { live.close(); invalidate(true); depths.clear(); controller.abort(); },
 	};
 }
 
-module.exports = { connect };
+module.exports = { connect, validName };

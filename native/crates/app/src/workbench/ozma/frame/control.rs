@@ -122,7 +122,7 @@ impl Workbench {
 
     pub(in crate::workbench::ozma) fn ozma_markup_received(&mut self, data: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let view = self.ozma.as_mut().unwrap();
-        let Phase::Markup(Fetch { owner, address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing) else {
+        let Phase::Markup(Fetch { owner, address, markup }) = std::mem::replace(&mut view.phase, Phase::Preparing(None)) else {
             unreachable!("only a markup reply can reach this path");
         };
         let ticket = view.ticket();
@@ -131,7 +131,7 @@ impl Workbench {
         cx.spawn_in(window, async move |wb, cx| {
             let result = doc.await;
             let _ = wb.update_in(cx, |wb, window, cx| wb.with_ozma_tab(ticket.tab, |wb| {
-                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing) && v.ticket() == ticket) else {
+                let Some(view) = wb.ozma.get_mut(ticket.tab).filter(|v| matches!(v.phase, Phase::Preparing(None)) && v.ticket() == ticket) else {
                     return;
                 };
                 cx.notify();

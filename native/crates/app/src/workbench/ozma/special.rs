@@ -80,16 +80,14 @@ impl Workbench {
                 && view.can_edit_at(scope)
                 && let Some(link) = reference_link(model.attr(row, col, "row_link"), model.value(row, col))
             {
-                chip = chip.child(
-                    self.icon("link-external", 16., 13., foreground.unwrap_or(muted))
-                        .id(("ozma-reference-link", row))
-                        .role(Role::Link)
-                        .aria_label(format!("Open {name}"))
-                        .tab_index(0)
-                        .cursor_pointer()
-                        .hover(|el| el.bg(self.color("toolbar.hoverBackground")))
-                        .on_click(self.ozma_listener(cx, move |wb, _: &ClickEvent, window, cx| wb.ozma_link_at(scope, link.clone(), None, window, cx))),
-                );
+                let icon = self.icon("link-external", 16., 13., foreground.unwrap_or(muted))
+                    .id(("ozma-reference-link", row))
+                    .role(Role::Link)
+                    .aria_label(format!("Open {name}"))
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(self.color("toolbar.hoverBackground")));
+                chip = chip.child(self.ozma_link_control(icon, scope, None, move |_| Some(link.clone()), cx));
             }
             if view.idle() && view.can_edit_at(scope) && model.can_delete(row) {
                 chip = chip.child(

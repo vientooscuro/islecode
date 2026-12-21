@@ -427,3 +427,78 @@ fn review_copy_to_window_skips_live_tabs_and_preserves_the_selected_file(cx: &mu
         assert_eq!(wb.editors.all_tabs().filter(|e| e.document().scheme == SCHEME).count(), 1);
     });
 }
+
+#[gpui::test]
+fn link_tab_modified_click_keeps_a_dirty_parent_and_resumes_its_reply(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one", "Sales · Draft");
+    let mut page = model::tests::response();
+    page["result"]["attributes"]["buttons"] = json!([{
+        "caption":"Create","ref":{"schema":"other","name":"customer"},"args":{"owner":7},"new":true,"default_values":{"title":"From Sales"}
+    }]);
+    let mut parent = load(&wb, cx, "one", page);
+    score(&wb, cx, "22");
+    cx.run_until_parked();
+    let modifiers = gpui::Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() };
+    let center = cx.debug_bounds("ozma-panel-0").unwrap().center();
+    cx.simulate_click(center, modifiers);
+    cx.run_until_parked();
+    let op = sent(&mut parent);
+    let target = json!({"schema":"other","name":"customer","args":{"owner":7},"new":true});
+    assert_eq!(op["type"], "openTab");
+    assert_eq!(op["target"], target);
+    assert_eq!(op["defaults"], json!({"title":"From Sales"}));
+    wb.read_with(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().idle()));
+    let child = json!({"open":true,"session":"child","schema":"other","target":target,"args":target["args"],"defaults":op["defaults"]});
+    let Outcome::Ready(Ok(load_child)) = invoke(&wb, cx, child) else { panic!("missing child request") };
+    assert_eq!(load_child["target"], target);
+    let mut child = load(&wb, cx, "child", model::records::tests::writable());
+    let Outcome::Pending(mut resumed) = invoke(&wb, cx, json!({"session":"one","resume":true})) else { panic!("parent reply was lost") };
+    wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.session, "child");
+        assert_eq!(view.model_at(0).unwrap().value(0, 0), "From Sales");
+    });
+    click(cx, "tab-name-0");
+    wb.read_with(cx, |wb, _| {
+        let parent = wb.ozma.as_ref().unwrap();
+        assert!(parent.history.is_empty() && parent.route.target.is_none() && parent.dirty());
+    });
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut resumed)["operations"][0]["fields"], json!({"score":22}));
+    assert!(child.try_recv().unwrap().is_none());
+}
+
+#[gpui::test]
+fn link_tab_context_menu_uses_the_current_cell_and_ignores_a_stale_menu(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one", "Sales");
+    let mut page = model::tests::response();
+    page["result"]["columnAttributes"] = json!([{"link":{"ref":{"name":"contact"}}},{},{},{}]);
+    let mut request = load(&wb, cx, "one", page);
+    for stale in [true, false] {
+        let center = cx.debug_bounds("ozma-link-0-0").unwrap().center();
+        cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let item = wb.read_with(cx, |wb, _| {
+            let menu = wb.context_menu.as_ref().expect("missing link context menu");
+            menu.levels[0].actions.iter().position(|action| {
+                matches!(action, crate::menus::MenuAction::Command { title, enabled: true, .. } if title == "Open in New Tab")
+            }).expect("missing Open in New Tab")
+        });
+        if stale {
+            score(&wb, cx, "19");
+        }
+        wb.update_in(cx, |wb, w, cx| wb.run_context_menu_item(0, item, false, w, cx));
+        cx.run_until_parked();
+        if stale {
+            assert!(request.try_recv().unwrap().is_none());
+        }
+    }
+    let op = sent(&mut request);
+    assert_eq!(op["type"], "openTab");
+    assert_eq!(op["target"], json!({"schema":"crm","name":"contact","args":{"id":19}}));
+    let Outcome::Pending(mut retry) = invoke(&wb, cx, json!({"session":"one","resume":true,"error":"Could not open tab"})) else { panic!("missing retry channel") };
+    click(cx, "ozma-save");
+    assert_eq!(sent(&mut retry)["operations"][0]["fields"], json!({"score":19}));
+}
