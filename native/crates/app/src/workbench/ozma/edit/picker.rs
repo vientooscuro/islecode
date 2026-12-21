@@ -384,15 +384,14 @@ impl Workbench {
                 let Some(end) = picker.filtered.len().checked_sub(1) else { return true };
                 let up = key.key == "up";
                 let next = match picker.active {
-                    None => picker.edge_choice(up),
-                    Some(active) if up => Some(active.checked_sub(1).unwrap_or(end)),
-                    Some(active) => Some(if active >= end { 0 } else { active + 1 }),
+                    // Only an explicit arrow may focus "Not Set" as the sole result.
+                    None => picker.edge_choice(up).unwrap_or(0),
+                    Some(active) if up => active.checked_sub(1).unwrap_or(end),
+                    Some(active) => if active >= end { 0 } else { active + 1 },
                 };
-                if let Some(next) = next {
-                    picker.active = Some(next);
-                    picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-                    cx.notify();
-                }
+                picker.active = Some(next);
+                picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                cx.notify();
             }
             "enter" if picker.multiple && (key.modifiers.control || key.modifiers.platform) => self.ozma_apply_array(window, cx),
             "enter" => self.ozma_accept_option(window, cx),

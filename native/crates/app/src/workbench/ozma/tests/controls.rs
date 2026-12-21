@@ -360,3 +360,26 @@ fn an_empty_pun_cannot_replace_false_with_a_placeholder(cx: &mut gpui::TestAppCo
     assert!(tree.contains("Score: Choose an Answer"));
     assert!(request.try_recv().unwrap().is_none());
 }
+
+#[gpui::test]
+fn only_an_explicit_arrow_selects_a_lone_not_set_option(cx: &mut gpui::TestAppContext) {
+    for keys in ["down enter", "up enter"] {
+        let (wb, cx) = fixture(cx);
+        let mut save = open(&wb, cx, form("bool", json!(true), true));
+        click(cx, "ozma-value-0-0");
+        cx.simulate_input("Not Set");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("ozma-option-2").is_some());
+        assert!(cx.debug_bounds("ozma-option-1").is_none());
+        wb.update(cx, |wb, _| assert!(!wb.ozma.as_ref().unwrap().dirty()));
+        cx.simulate_keystrokes(keys);
+        wb.update(cx, |wb, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(view.picker.is_none(), "{keys}");
+            assert!(view.model_at(0).unwrap().value(0, 0).is_null());
+        });
+        click(cx, "ozma-save");
+        assert_eq!(save.try_recv().unwrap().unwrap().unwrap()["operations"][0]["fields"], json!({"score":null}));
+    }
+}
