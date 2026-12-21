@@ -54,7 +54,7 @@ impl View {
         }
         if selected {
             request["selection"] = model.csv_selection(&grid.selected)
-                .ok_or("The selected rows have no unique ID. Clear the selection to export all rows.")?;
+                .ok_or("The selected rows need unique, readable IDs. Clear the selection to export all rows.")?;
         }
         Ok(request)
     }

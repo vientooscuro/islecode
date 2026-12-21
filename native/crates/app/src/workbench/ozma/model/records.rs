@@ -69,16 +69,39 @@ impl Model {
         self.projected_id(row, column)
     }
 
+    fn entry_value(&self, row: usize, col: usize) -> Option<&Value> {
+        self.rows.get(row)?.get(col)?.select_allowed.then(|| self.value(row, col))
+    }
+
     // A read-only subtype can still identify its row for export.
     fn projected_id(&self, row: usize, column: Option<usize>) -> Option<RowId> {
         if row >= self.original_rows {
             return None;
         }
         if let Some(col) = column {
-            let value = self.value(row, col);
+            let value = self.entry_value(row, col)?;
             return (value.is_number() || value.as_str().is_some_and(|v| !v.is_empty())).then(|| RowId::Entry(self.main_id(row), value.clone()));
         }
         self.main_id(row).map(RowId::Main)
+    }
+
+    // An unreadable entry might duplicate any other key of the same main record.
+    // Collect those groups during the uniqueness scan without reading their entry values.
+    fn scan_ids(
+        &self,
+        col: Option<usize>,
+        identify: impl Fn(&Self, usize, Option<usize>) -> Option<RowId>,
+        mut visit: impl FnMut(RowId, usize),
+    ) -> std::collections::HashSet<Option<i64>> {
+        let mut restricted = std::collections::HashSet::new();
+        for row in 0..self.original_rows {
+            if let Some(id) = identify(self, row, col) {
+                visit(id, row);
+            } else if col.is_some_and(|c| !self.rows[row][c].select_allowed) {
+                restricted.insert(self.main_id(row));
+            }
+        }
+        restricted
     }
 
     // A join can project a record more than once. Reject ambiguous keys in both
@@ -92,10 +115,13 @@ impl Model {
         let col = column.as_ref().map(|c| c.0);
         let mut ids: std::collections::HashMap<_, _> = rows.filter_map(|r| Some((identify(self, r, col)?, r))).collect();
         if !ids.is_empty() {
-            for row in 0..self.original_rows {
-                if let Some(id) = identify(self, row, col) && ids.get(&id).is_some_and(|&r| r != row) {
+            let restricted = self.scan_ids(col, identify, |id, row| {
+                if ids.get(&id).is_some_and(|&r| r != row) {
                     ids.remove(&id);
                 }
+            });
+            if !restricted.is_empty() {
+                ids.retain(|_, row| !restricted.contains(&self.main_id(*row)));
             }
         }
         SavedRows { main: self.main.clone(), column, ids }
@@ -125,12 +151,15 @@ impl Model {
         }
         let column = saved.column.as_ref().map(|c| c.0);
         let mut matches = BTreeMap::new();
-        for row in 0..self.original_rows {
-            if let Some(id) = self.row_id(row, column) && let Some(&previous) = saved.ids.get(&id) {
+        let restricted = self.scan_ids(column, Self::row_id, |id, row| {
+            if let Some(&previous) = saved.ids.get(&id) {
                 matches.entry(previous).and_modify(|unique| *unique = None).or_insert(Some(row));
             }
-        }
-        matches.into_iter().filter_map(|(old, row)| Some((old, row?))).collect()
+        });
+        matches.into_iter().filter_map(|(old, row)| {
+            let row = row?;
+            (!restricted.contains(&self.main_id(row))).then_some((old, row))
+        }).collect()
     }
 
     #[cfg(test)]
@@ -328,18 +357,22 @@ impl Model {
 
     // UserViewCommon.vue::selectedRowIds prefers entry_id, even when there is a main entity.
     // Only a clicked selection action needs this list. A render must not walk the selection.
-    pub(in crate::workbench::ozma) fn selected_ids(&self, rows: &indexmap::IndexSet<usize>) -> Option<Vec<Value>> {
+    pub(in crate::workbench::ozma) fn selected_ids(&self, rows: &indexmap::IndexSet<usize>) -> Result<Option<Vec<Value>>, &'static str> {
         let entry_id = self.column_attrs.iter().position(|a| a["entry_id"] == true);
         if entry_id.is_none() && !self.main.is_object() {
-            return None;
+            return Ok(None);
         }
-        Some(rows.iter().copied()
-            .filter(|&row| row < self.rows.len() && !self.deleted(row))
-            .filter_map(|row| match entry_id {
-                Some(col) => Some(self.value(row, col).clone()),
-                None => self.main_id(row).map(Value::from),
-            })
-            .collect())
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows.iter().copied().filter(|&row| row < self.rows.len() && !self.deleted(row)) {
+            if let Some(col) = entry_id {
+                // Sending only the readable subset would change the scope of the action.
+                let value = self.entry_value(row, col).ok_or("A selected row has a restricted ID. Change the selection and try again.")?;
+                ids.push(value.clone());
+            } else if let Some(id) = self.main_id(row) {
+                ids.push(Value::from(id));
+            }
+        }
+        Ok(Some(ids))
     }
 
     // Only an authorized mainField has a binding in the insert template.

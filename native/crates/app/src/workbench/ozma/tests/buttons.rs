@@ -511,3 +511,67 @@ fn review_mixed_popup_cannot_fall_through_to_an_action_or_external_link() {
     let model = Model::parse(&page).unwrap();
     assert!(model.attr_buttons().next().is_none());
 }
+
+fn entry_table_with_restricted_key() -> Value {
+    let mut page = project(7, "First", Value::Null);
+    page["result"]["attributes"] = json!({"type":"table","buttons":[
+        {"action":{"schema":"crm","name":"send"},"caption":"Send","display":"selection_panel"},
+        {"action":{"schema":"crm","name":"send"},"caption":"Send preset","display":"selection_panel","args":{"ids":[99]}}
+    ]});
+    page["result"]["columnAttributes"][0] = json!({"entry_id":true,"visible":false});
+    page["result"]["columnAttributes"][1] = json!({"visible":true});
+    let mut other = project(9, "Second", Value::Null)["result"]["rows"][0].take();
+    other["domainId"] = 2.into();
+    page["result"]["rows"].as_array_mut().unwrap().push(other);
+    page["info"]["domains"]["2"] = page["info"]["domains"]["1"].clone();
+    page["info"]["domains"]["2"]["caption"]["field"]["access"]["select"] = false.into();
+    page
+}
+
+#[gpui::test]
+fn selection_rejects_the_whole_implicit_action_if_an_entry_key_is_restricted(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut pending = open(&wb, cx, entry_table_with_restricted_key());
+    click(cx, "ozma-check-0");
+    click(cx, "ozma-check-1");
+    click(cx, "ozma-action-None-0");
+    assert!(pending.try_recv().unwrap().is_none());
+    wb.read_with(cx, |wb, _| {
+        assert!(wb.dialog_texts().is_none());
+        assert!(wb.ozma.as_ref().unwrap().status.contains("restricted"));
+    });
+    click(cx, "ozma-action-None-1");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(sent(&mut pending)["args"]["ids"], json!([99]));
+}
+
+#[test]
+fn selection_excludes_restricted_entry_keys_from_export_and_restoration() {
+    let model = Model::parse(&entry_table_with_restricted_key()).unwrap();
+    let all = indexmap::IndexSet::from([0, 1]);
+    assert!(model.csv_selection(&all).is_none());
+    assert_eq!(model.csv_selection(&indexmap::IndexSet::from([0])).unwrap()["rows"], json!([[7,"First"]]));
+    assert_eq!(model.restored_selection(&model, &[0, 1].into()), [0].into());
+}
+
+#[test]
+fn an_unreadable_join_never_moves_the_selection_to_its_twin() {
+    let mut page = entry_table_with_restricted_key();
+    let first = &page["result"]["rows"][0];
+    let mut twin = first.clone();
+    twin["domainId"] = 2.into();
+    twin["values"][1]["value"] = "done".into();
+    page["result"]["rows"][1] = twin;
+    let old = Model::parse(&page).unwrap();
+    page["result"]["rows"][0]["domainId"] = 2.into();
+    page["result"]["rows"][1]["domainId"] = 1.into();
+    let new = Model::parse(&page).unwrap();
+    page["result"]["rows"].as_array_mut().unwrap().remove(0);
+    let single = Model::parse(&page).unwrap();
+    let checked = [0].into();
+    assert!(new.restored_selection(&old, &checked).is_empty());
+    assert!(new.restored_selection(&single, &checked).is_empty());
+    assert!(single.restored_selection(&old, &checked).is_empty());
+    assert!(old.csv_selection(&indexmap::IndexSet::from([0])).is_none());
+}

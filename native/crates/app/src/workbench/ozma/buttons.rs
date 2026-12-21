@@ -356,10 +356,12 @@ impl Model {
             if let Some(caption) = self.user_label(button.raw.get("caption").unwrap_or(&button.raw["name"])) {
                 link["caption"] = Value::from(caption);
             }
-            if button.display == Display::Selection && link["args"].get("ids").is_none()
-                && let Some(ids) = self.selected_ids(selected)
-            {
-                link["args"]["ids"] = Value::Array(ids);
+            if button.display == Display::Selection && link["args"].get("ids").is_none() {
+                match self.selected_ids(selected) {
+                    Ok(Some(ids)) => link["args"]["ids"] = Value::Array(ids),
+                    Ok(None) => {}
+                    Err(message) => return Some(json!({"toast":super::chrome::label(message)})),
+                }
             }
         }
         if let Some(confirm) = link.get_mut("confirm").and_then(Value::as_object_mut) {
