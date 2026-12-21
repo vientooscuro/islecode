@@ -7,7 +7,7 @@ mod format;
 mod group;
 mod patch;
 mod values;
-pub(super) use values::parse_value;
+pub(super) use values::{interval_text, parse_value};
 pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
@@ -607,6 +607,10 @@ impl Model {
             String::new()
         } else if let Some(kind @ ("date" | "datetime" | "localdatetime")) = self.rows[row][col].kind["type"].as_str() {
             value.as_str().and_then(|raw| self.calendar_format(row, col, true).text(kind, raw)).unwrap_or_else(|| display(value))
+        } else if self.rows[row][col].kind["type"] == "interval" {
+            interval_text(value)
+        } else if let Some(items) = value.as_array() && self.rows[row][col].kind["subtype"]["type"] == "interval" {
+            Value::Array(items.iter().map(|v| if v.is_string() { interval_text(v).into() } else { v.clone() }).collect()).to_string()
         } else if self.rows[row][col].kind["type"] == "json" {
             value.to_string()
         } else {
@@ -668,7 +672,7 @@ impl Model {
             } else {
                 parse_value(&cell.kind, &display(&value))?
             };
-            let reset = value == cell.initial && !self.is_new(row);
+            let reset = !self.is_new(row) && values::same_value(&cell.kind, &cell.initial, &value);
             edits.push((field, (!reset).then_some(value)));
         }
         if !edits.is_empty() {
@@ -796,10 +800,90 @@ pub(in crate::workbench::ozma) mod tests {
     }
 
     #[test]
+    fn nodatime_intervals_round_trip_signed_components_through_the_editor() {
+        let kind = json!({"type":"interval"});
+        for (wire, ui) in [
+            ("PT-1S-500s", "-PT1.5S"), ("PT1S234s567000n", "PT1.234567S"), ("P-3M3D", "P-3M3D"),
+            ("PT-1H-30M", "-PT1H30M"), ("P0D", "P0D"),
+        ] {
+            let page = json!({"info":{"columns":[{"name":"elapsed","valueType":kind}]},
+                "result":{"rows":[{"values":[{"value":wire}]}]}});
+            let model = Model::parse(&page).unwrap();
+            assert_eq!(model.rows[0][0].display, ui);
+            assert_eq!(model.input(0, 0), ui);
+            assert_eq!(parse_value(&kind, ui).unwrap(), wire);
+        }
+        assert_eq!(parse_value(&kind, "PT0.0001S").unwrap(), "PT100000n");
+        assert_eq!(parse_value(&kind, "PT2345670t").unwrap(), "PT234s567000n");
+        assert!(parse_value(&kind, "PT0.0000001S").is_err());
+    }
+
+    #[test]
+    fn intervals_accept_exact_fractional_milliseconds() {
+        let interval = json!({"type":"interval"});
+        assert_eq!(parse_value(&interval, "0.001").unwrap(), "PT1000n");
+        assert_eq!(parse_value(&interval, "-0.125").unwrap(), "PT-125000n");
+        assert_eq!(parse_value(&interval, "-1500.001").unwrap(), "PT-1S-500s-1000n");
+        assert!(parse_value(&interval, "0.0001").is_err());
+    }
+
+    #[test]
+    fn interval_array_tags_and_editor_agree_with_the_display_text() {
+        let kind = json!({"type":"array","subtype":{"type":"interval"}});
+        let values = json!(["PT-1S-500s","PT1H","PT-125000n"]);
+        let page = json!({"info":{"columns":[{"name":"elapsed","valueType":kind}]},
+            "result":{"rows":[{"values":[{"value":values}]}]}});
+        let model = Model::parse(&page).unwrap();
+        assert_eq!(model.rows[0][0].display, "-PT1.5S, PT1H, -PT0.000125S");
+        assert_eq!(model.array_label(0, 0, &values[0]), "-PT1.5S");
+        let input = model.input(0, 0);
+        assert_eq!(input, r#"["-PT1.5S","PT1H","-PT0.000125S"]"#);
+        assert_eq!(parse_value(&kind, &input).unwrap(), values);
+    }
+
+    #[test]
+    fn reentering_an_integral_decimal_array_does_not_create_a_change() {
+        let mut page = crate::workbench::ozma::board::tests::data();
+        page["permissions"]["crm.deal"]["columnFields"]["rank"]["fieldType"] = json!({"type":"array","subtype":{"type":"decimal"}});
+        page["result"]["rows"][0]["values"][1]["value"] = json!([9.0, 0, 3.125]);
+        let mut model = Model::parse(&page).unwrap();
+        model.edit(0, 1, Some("[9,0.0,3.125]")).unwrap();
+        assert!(!model.dirty());
+        model.edit(0, 1, Some("[0,9,3.125]")).unwrap();
+        assert!(model.dirty());
+    }
+
+    #[test]
+    fn fractional_intervals_follow_the_smallest_supplied_unit() {
+        let interval = json!({"type":"interval"});
+        for (raw, wire) in [
+            ("PT1.5H", "PT1H30M"), ("-PT1,5H", "PT-1H-30M"), ("PT1.5M", "PT1M30S"),
+            ("P1.5Y", "P1Y6M"), ("P1.5W", "P10DT12H"), ("P1DT2.5H", "P1DT2H30M"),
+            ("PT2H3M4.50000S", "PT2H3M4S500s"), ("01:02:03.5", "PT1H2M3S500s"),
+            ("1.01:02:03.5", "P1DT1H2M3S500s"), ("-02:30", "PT-2H-30M"),
+        ] {
+            assert_eq!(parse_value(&interval, raw).unwrap(), wire, "{raw}");
+            assert_eq!(parse_value(&interval, wire).unwrap(), wire);
+        }
+        for invalid in ["garbage", "PT", "PT1.5H45M", "P0.2DT1S", "1:xx", "P0.5M"] {
+            assert!(parse_value(&interval, invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn reentering_an_integral_decimal_does_not_create_a_change() {
+        let mut page = crate::workbench::ozma::board::tests::data();
+        page["result"]["rows"][0]["values"][1]["value"] = json!(9.0);
+        let mut model = Model::parse(&page).unwrap();
+        model.edit(0, 1, Some("09.00")).unwrap();
+        assert!(!model.dirty());
+    }
+
+    #[test]
     fn structured_input_shares_the_duration_and_identifier_rules_used_on_import() {
         let interval = json!({"type":"interval"});
         let uuid = json!({"type":"uuid"});
-        assert_eq!(parse_value(&interval, "-1500").unwrap(), "-PT1.5S");
+        assert_eq!(parse_value(&interval, "-1500").unwrap(), "PT-1S-500s");
         assert_eq!(parse_value(&interval, "P1Y2M1DT1H").unwrap(), "P1Y2M1DT1H");
         assert!(parse_value(&interval, "PT").is_err());
         assert!(parse_value(&uuid, "partial").is_err());

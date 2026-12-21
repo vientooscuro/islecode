@@ -147,6 +147,9 @@ impl Model {
         {
             return label.clone();
         }
+        if self.rows[row][col].kind["subtype"]["type"] == "interval" {
+            return interval_text(value);
+        }
         self.enum_label(col, value)
     }
 

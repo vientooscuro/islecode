@@ -352,10 +352,10 @@ fn typed_csv_preserves_structured_json_uuids_and_iso_durations() {
     let operations = batch.drafts.operations();
     assert_eq!(operations[0]["fields"], json!({
         "title":"First","stage":"new","meta":[1,2],"identity":"123e4567-e89b-12d3-a456-426614174000",
-        "elapsed":"PT24H0.12S","durations":["P0D","-PT1M"]
+        "elapsed":"PT24H120s","durations":["P0D","PT-1M"]
     }));
     assert_eq!(operations[1]["fields"], json!({"title":"Second","stage":"new","meta":{"items":[true,null]},"elapsed":"PT1M30S"}));
-    assert_eq!(operations[2]["fields"], json!({"title":"Third","stage":"new","elapsed":"-PT1.5S"}));
+    assert_eq!(operations[2]["fields"], json!({"title":"Third","stage":"new","elapsed":"PT-1S-500s"}));
 }
 
 #[test]

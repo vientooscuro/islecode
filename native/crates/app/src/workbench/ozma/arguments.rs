@@ -69,6 +69,7 @@ impl Argument {
             return label.to_owned();
         }
         match item {
+            Value::String(_) if self.kind()["type"] == "interval" || self.kind()["subtype"]["type"] == "interval" => model::interval_text(item),
             Value::Bool(true) => "Yes".into(),
             Value::Bool(false) => "No".into(),
             Value::String(text) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) => self
@@ -82,8 +83,9 @@ impl Argument {
     fn input_text<'a>(&self, value: &'a Value) -> Cow<'a, str> {
         match value {
             Value::Null => "".into(),
+            Value::Array(items) if self.kind()["subtype"]["type"] == "interval" => items.iter().map(model::interval_text).collect::<Vec<_>>().join(", ").into(),
             Value::Array(items) => items.iter().map(model::display).collect::<Vec<_>>().join(", ").into(),
-            Value::String(_) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime")) => self.label(value).into(),
+            Value::String(_) if matches!(self.kind()["type"].as_str(), Some("date" | "datetime" | "localdatetime" | "interval")) => self.label(value).into(),
             Value::String(text) => text.as_str().into(),
             _ => model::display(value).into(),
         }

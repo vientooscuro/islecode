@@ -24,56 +24,148 @@ fn exact_number(input: &str) -> Option<String> {
     (parts(input)? == parts(&wire)?).then_some(wire)
 }
 
-// values.ts::serializeValue uses moment.duration().toISOString(). Milliseconds
-// stay in the time component, while ISO weeks and years are calendar units.
-fn interval(input: &str) -> Option<String> {
-    use std::fmt::Write;
-    static ISO: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"^-?P(?:([0-9]+)Y)?(?:([0-9]+)M)?(?:([0-9]+)W)?(?:([0-9]+)D)?",
-            r"(?:T(?:([0-9]+)H)?(?:([0-9]+)M)?(?:([0-9]+)(?:[.,]([0-9]{1,3}))?S)?)?$"
-        )).unwrap()
-    });
-    let (months, days, ms) = if let Some(number) = exact_number(input) {
-        (0, 0, number.parse::<i64>().ok()?.unsigned_abs())
-    } else {
-        let parts = ISO.captures(input)?;
-        if input.ends_with(['P', 'T']) {
+// OzmaCRM accepts milliseconds and ISO durations. The OzmaDB JSON converter
+// uses NodaTime's round-trip period, with signed components and s/t/n suffixes.
+// PostgreSQL stores months, days and microseconds separately.
+struct Interval {
+    months: i32,
+    days: i32,
+    micros: i64,
+}
+
+impl Interval {
+    const SECOND: i64 = 1_000_000;
+    const MINUTE: i64 = 60 * Self::SECOND;
+    const HOUR: i64 = 60 * Self::MINUTE;
+    const DAY: i64 = 24 * Self::HOUR;
+
+    fn parse(input: &str) -> Option<Self> {
+        static PERIOD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"^P(?:([+-]?[0-9]+(?:[.,][0-9]+)?)Y)?(?:([+-]?[0-9]+(?:[.,][0-9]+)?)M)?",
+                r"(?:([+-]?[0-9]+(?:[.,][0-9]+)?)W)?(?:([+-]?[0-9]+(?:[.,][0-9]+)?)D)?",
+                r"(?:T(?:([+-]?[0-9]+(?:[.,][0-9]+)?)H)?(?:([+-]?[0-9]+(?:[.,][0-9]+)?)M)?",
+                r"(?:([+-]?[0-9]+(?:[.,][0-9]+)?)S)?(?:([+-]?[0-9]+)s)?(?:([+-]?[0-9]+)t)?(?:([+-]?[0-9]+)n)?)?$"
+            )).unwrap()
+        });
+        static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"^(?:([0-9]+)[. ])?([0-9]+):([0-5][0-9])(?::([0-5][0-9](?:[.,][0-9]+)?))?$").unwrap()
+        });
+        if let Some(number) = exact_number(input) {
+            let (whole, part) = number.split_once('.').unwrap_or((&number, ""));
+            if part.len() > 3 {
+                return None;
+            }
+            let fraction: i64 = format!("{part:0<3}").parse().ok()?;
+            let micros = whole.parse::<i64>().ok()?.checked_mul(1000)?
+                .checked_add(if number.starts_with('-') { -fraction } else { fraction })?;
+            return Some(Self { months: 0, days: 0, micros });
+        }
+        let negative = input.starts_with('-');
+        let mut text = input.strip_prefix(['-', '+']).unwrap_or(input);
+        let clock;
+        if let Some(parts) = CLOCK.captures(text) {
+            clock = format!("P{}DT{}H{}M{}S", parts.get(1).map_or("0", |m| m.as_str()), &parts[2], &parts[3], parts.get(4).map_or("0", |m| m.as_str()));
+            text = &clock;
+        }
+        if text.ends_with(['P', 'T']) || negative && text.contains(['-', '+']) {
             return None;
         }
-        let unit = |i: usize| parts.get(i).map_or("0", |part| part.as_str()).parse::<u64>().ok();
-        let months = unit(1)?.checked_mul(12)?.checked_add(unit(2)?)?;
-        let days = unit(3)?.checked_mul(7)?.checked_add(unit(4)?)?;
-        let fraction = parts.get(8).map_or("0", |part| part.as_str());
-        let seconds = unit(5)?.checked_mul(60)?.checked_add(unit(6)?)?.checked_mul(60)?.checked_add(unit(7)?)?;
-        let ms = seconds.checked_mul(1000)?.checked_add(format!("{fraction:0<3}").parse().ok()?)?;
-        (months, days, ms)
+        let parts = PERIOD.captures(text)?;
+        let mut fractional = false;
+        // Scale before dividing. No partial month or sub-microsecond may
+        // silently disappear when the host converts a typed value.
+        let mut unit = |index: usize, factor: i64| -> Option<i128> {
+            let Some(part) = parts.get(index) else { return Some(0) };
+            let part = part.as_str();
+            let (integer, frac) = part.split_once(['.', ',']).unwrap_or((part, ""));
+            let frac = frac.trim_end_matches('0');
+            let n = format!("{integer}{frac}").parse::<i128>().ok()?;
+            if fractional && n != 0 {
+                return None;
+            }
+            fractional |= !frac.is_empty();
+            let scale = 10_i128.checked_pow(frac.len().try_into().ok()?)?;
+            let value = n.checked_mul(i128::from(factor))?.checked_mul(if negative { -1 } else { 1 })?;
+            (value % scale == 0).then_some(value / scale)
+        };
+        let months = unit(1, 12)?.checked_add(unit(2, 1)?)?;
+        let day = i128::from(Self::DAY);
+        let calendar = unit(3, 7 * Self::DAY)?.checked_add(unit(4, Self::DAY)?)?;
+        let time = unit(5, Self::HOUR)?.checked_add(unit(6, Self::MINUTE)?)?.checked_add(unit(7, Self::SECOND)?)?;
+        let nanos = unit(8, 1_000_000)?.checked_add(unit(9, 100)?)?.checked_add(unit(10, 1)?)?;
+        if nanos % 1000 != 0 {
+            return None;
+        }
+        Some(Self {
+            months: months.try_into().ok()?,
+            days: (calendar / day).try_into().ok()?,
+            micros: (calendar % day).checked_add(time)?.checked_add(nanos / 1000)?.try_into().ok()?,
+        })
+    }
+
+    fn text(&self, wire: bool) -> String {
+        use std::fmt::Write;
+        let months = i64::from(self.months);
+        let days = i64::from(self.days);
+        let time = self.micros;
+        if months == 0 && days == 0 && time == 0 {
+            return "P0D".into();
+        }
+        let negative = !wire && months <= 0 && days <= 0 && time <= 0;
+        let mut out = String::from(if negative { "-P" } else { "P" });
+        let scale = if negative { -1 } else { 1 };
+        for (amount, unit) in [(months / 12, 'Y'), (months % 12, 'M'), (days, 'D')] {
+            if amount != 0 {
+                let _ = write!(out, "{}{unit}", amount * scale);
+            }
+        }
+        if time != 0 {
+            out.push('T');
+            for (amount, unit) in [(time / Self::HOUR, 'H'), (time / Self::MINUTE % 60, 'M')] {
+                if amount != 0 {
+                    let _ = write!(out, "{}{unit}", amount * scale);
+                }
+            }
+            let seconds = time / Self::SECOND % 60;
+            if wire {
+                for (amount, unit) in [(seconds, 'S'), (time / 1000 % 1000, 's'), (time % 1000 * 1000, 'n')] {
+                    if amount != 0 {
+                        let _ = write!(out, "{amount}{unit}");
+                    }
+                }
+            } else if time % Self::MINUTE != 0 {
+                if time < 0 && !negative {
+                    out.push('-');
+                }
+                let _ = write!(out, "{}", seconds.abs());
+                if time % Self::SECOND != 0 {
+                    out.push_str(format!(".{:06}", (time % Self::SECOND).abs()).trim_end_matches('0'));
+                }
+                out.push('S');
+            }
+        }
+        out
+    }
+}
+
+pub(in crate::workbench::ozma) fn interval_text(value: &Value) -> String {
+    value.as_str().and_then(Interval::parse).map_or_else(|| display(value), |interval| interval.text(false))
+}
+
+pub(super) fn same_value(kind: &Value, a: &Value, b: &Value) -> bool {
+    let decimal = |a: &Value, b: &Value| {
+        a == b || matches!((a.as_f64(), b.as_f64()), (Some(x), Some(y)) if x == y && x.abs() <= 9_007_199_254_740_991.)
     };
-    if months == 0 && days == 0 && ms == 0 {
-        return Some("P0D".into());
+    if kind["type"] == "decimal" {
+        return decimal(a, b);
     }
-    let mut out = String::from(if input.starts_with('-') { "-P" } else { "P" });
-    for (amount, unit) in [(months / 12, 'Y'), (months % 12, 'M'), (days, 'D')] {
-        if amount > 0 {
-            write!(out, "{amount}{unit}").ok()?;
-        }
+    if kind["type"] == "array" && kind["subtype"]["type"] == "decimal"
+        && let (Some(a), Some(b)) = (a.as_array(), b.as_array())
+    {
+        return a.len() == b.len() && a.iter().zip(b).all(|(x, y)| decimal(x, y));
     }
-    if ms > 0 {
-        out.push('T');
-        for (amount, unit) in [(ms / 3_600_000, 'H'), (ms / 60_000 % 60, 'M')] {
-            if amount > 0 {
-                write!(out, "{amount}{unit}").ok()?;
-            }
-        }
-        if !ms.is_multiple_of(60_000) {
-            write!(out, "{}", ms / 1000 % 60).ok()?;
-            if !ms.is_multiple_of(1000) {
-                out.push_str(format!(".{:03}", ms % 1000).trim_end_matches('0'));
-            }
-            out.push('S');
-        }
-    }
-    Some(out)
+    a == b
 }
 
 fn valid_uuid(input: &str) -> bool {
@@ -152,7 +244,7 @@ pub(in crate::workbench::ozma) fn parse_value(kind: &Value, input: &str) -> Resu
             .map(|_| Value::from(value))
             .map_err(|_| "Expected a local date and time without a UTC offset.".into()),
         Some("uuid") => valid_uuid(value).then(|| Value::from(value)).ok_or_else(|| "Invalid UUID.".into()),
-        Some("interval") => interval(value).map(Value::from).ok_or_else(|| "Invalid duration.".into()),
+        Some("interval") => Interval::parse(value).map(|period| Value::from(period.text(true))).ok_or_else(|| "Invalid or imprecise duration.".into()),
         _ => Err("Unsupported field type.".into()),
     }
 }
