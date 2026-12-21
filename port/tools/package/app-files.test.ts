@@ -3,7 +3,19 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { copyHoisted, rebuildNativeModule, writeDistEntry } from './app-files.ts';
+import { copyHoisted, rebuildNativeModule, writeDistEntry, writeFeedEntries } from './app-files.ts';
+
+test('a product without an update URL publishes no feed for a portable archive', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'portable-feed-'));
+	try {
+		const archive = join(dir, 'editor.zip');
+		writeFileSync(archive, 'fixture');
+		await writeFeedEntries(archive, { version: '1.2.3', release: 1, commit: 'abc', date: '2026-01-01', quality: 'stable' }, 'win32', 'x64');
+		expect(readdirSync(dir)).toEqual(['editor.zip']);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
 
 // A pnpm store: each package in .pnpm/<name>@<version>/node_modules/<name>, its dependencies linked beside it.
 function pnpmPackage(store: string, name: string, version: string, dependencies: Record<string, string>) {

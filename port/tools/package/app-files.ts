@@ -304,7 +304,8 @@ export function displayVersion(product: { version: string; release: number }) {
 
 // The update archive's feed entries (port/notes.md "Update feed"), written next to `archive`: the archive goes on the
 // release tagged TAG (default v<display version>), the entries on the feeds the GitHub release channels read.
-export async function writeFeedEntries(archive: string, product: { version: string; release: number; commit: string; date: string; quality: string; updateUrl: string }, platform: string, arch: string) {
+export async function writeFeedEntries(archive: string, product: { version: string; release: number; commit: string; date: string; quality: string; updateUrl?: string | null }, platform: string, arch: string) {
+	if (!product.updateUrl) return;
 	const dir = dirname(archive);
 	const prerelease = product.quality !== 'stable';
 	const sha256hash = new Bun.CryptoHasher('sha256').update(await Bun.file(archive).arrayBuffer()).digest('hex');
