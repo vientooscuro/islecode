@@ -156,7 +156,7 @@ impl Arguments {
         let parameters = info["arguments"].as_array().filter(|a| !a.is_empty() && args.is_object())?;
         let attrs = &result["attributes"];
         let enabled = truthy(attrs.get("show_argument_editor")) || truthy(attrs.get("show_argument_button"));
-        let mode_name = (attrs["type"] == "form").then(|| attrs["form_mode_argument"].as_str()).flatten();
+        let mode_name = attrs["form_mode_argument"].as_str();
         if !enabled && mode_name.is_none() {
             return None;
         }
@@ -201,7 +201,9 @@ impl Arguments {
                 }
                 choices.len() >= 2
             });
-        if mode.is_none() {
+        // ArgumentEditor.vue reserves a configured mode even on a table. Only
+        // UserView.vue::formModeButtons for an actual form exposes the switch.
+        if mode.is_none() || attrs["type"] != "form" {
             choices.clear();
         }
         let mut visible = vec![];
@@ -232,7 +234,11 @@ impl Arguments {
     }
 
     pub fn compatible(&self, previous: &Self) -> bool {
-        self.fields.len() == previous.fields.len()
+        self.mode == previous.mode
+            && self.choices == previous.choices
+            && self.confirm == previous.confirm
+            && self.visible == previous.visible
+            && self.fields.len() == previous.fields.len()
             && self
                 .fields
                 .iter()
@@ -261,6 +267,7 @@ pub(super) struct Editor {
     pub scope: usize,
     pub open: bool,
     pub input: Option<usize>,
+    pub typing_history: bool,
     draft: BTreeMap<usize, Value>,
     error: Option<(usize, String)>,
     retry: Option<String>,
@@ -275,6 +282,7 @@ impl Editor {
             scope,
             open: true,
             input: None,
+            typing_history: false,
             draft: BTreeMap::new(),
             error: None,
             retry: None,
@@ -467,13 +475,17 @@ impl View {
                     && wb.ozma.selected(ticket.tab)
                     && let Some(view) = wb.ozma.as_mut().filter(|v| v.ticket() == ticket && v.cache.generation == generation)
                 {
-                    view.apply_arguments(scope, cx);
+                    view.submit_arguments(scope, true, cx);
                 }
             });
         }));
     }
 
     pub(super) fn apply_arguments(&mut self, scope: usize, cx: &mut Context<Workbench>) {
+        self.submit_arguments(scope, false, cx);
+    }
+
+    fn submit_arguments(&mut self, scope: usize, auto: bool, cx: &mut Context<Workbench>) {
         if !self.can_filter(scope) {
             return;
         }
@@ -494,17 +506,39 @@ impl View {
                 }
             }
             Ok(args) => {
-                editor.input = None;
                 editor.error = None;
-                self.reset_input();
-                self.change_arguments(scope, args, PageMove::Filters);
+                let movement = if auto {
+                    PageMove::AutoFilters {
+                        replace: editor.typing_history,
+                    }
+                } else {
+                    PageMove::Filters
+                };
+                if self.args_at(scope) != &args || self.query_at(scope).offset != 0 || (scope == 0 && !self.route.query.search.is_empty()) {
+                    self.leave_argument_input();
+                    self.change_arguments(scope, args, movement);
+                } else if !self.filters_open() {
+                    self.resume_search(cx);
+                    self.load_visible(scope);
+                }
             }
         }
         cx.notify();
     }
 
+    pub(super) fn check_filter_metadata(&mut self, page: &Model) {
+        if self.filters.as_ref().is_some_and(|e| e.scope == page.scope)
+            && !self
+                .arguments_at(page.scope)
+                .zip(page.arguments.as_deref())
+                .is_some_and(|(old, new)| old.compatible(new))
+        {
+            self.drop_filters();
+        }
+    }
+
     pub(super) fn accept_filter_editor(&mut self, model: &Model, movement: PageMove) {
-        let keep = movement == PageMove::Filters
+        let keep = movement.filters()
             && self.filters.as_ref().is_some_and(|e| e.open && e.scope == model.scope)
             && model.arguments.as_ref().is_some_and(|args| !args.visible.is_empty());
         self.filters = keep.then(|| Editor::new(model.scope));
@@ -517,13 +551,13 @@ impl View {
         {
             grid.failed = Some(PageMove::Reload);
         }
-        if request.movement == PageMove::Filters
+        if request.movement.filters()
             && let Some(editor) = self.filters.as_mut().filter(|e| e.scope == request.scope)
         {
             editor.retry = Some(error);
             editor.open = true;
         } else {
-            self.status = if request.movement == PageMove::Filters {
+            self.status = if request.movement.filters() {
                 format!("Unable to apply filters: {error}")
             } else {
                 format!("Unable to change the form mode: {error}")
@@ -577,6 +611,7 @@ impl Workbench {
         let editor = view.filters.as_mut().unwrap();
         let scope = editor.scope;
         editor.open = false;
+        editor.typing_history = false;
         editor.input = None;
         if cancel {
             view.filters = None;

@@ -232,14 +232,16 @@ fn scoped_filters_keep_the_parent_link_and_reset_the_child_after_paging(cx: &mut
     assert_eq!(op["scope"], 1);
     assert_eq!(op["args"], json!({"limit":7,"state":"open"}));
     assert_eq!(op["target"]["args"], op["args"]);
-    assert!(op.get("search").is_none());
-    assert_eq!(op["limit"], 10);
+    assert_eq!(op["search"], "find");
+    assert_eq!(op["autoPage"], true);
+    assert_eq!(op["limit"], 20);
     let mut next = reply(&wb, cx, payload.clone());
     cx.simulate_keystrokes("escape");
     click(cx, "ozma-child-1-next");
     let next_op = sent(&mut next);
     assert_eq!(next_op["args"], op["args"]);
     assert_eq!(next_op["offset"], 10);
+    assert_eq!(next_op["search"], "find");
     let mut reset = reply(&wb, cx, payload);
     click(cx, "ozma-child-1-filters");
     click(cx, "ozma-child-1-arguments-reset");
@@ -272,7 +274,8 @@ fn dates_clear_distinct_defaults_and_escape_discards_only_filter_input(cx: &mut 
     let mut query = open(&wb, cx, json!({"state":"a","date":null}), &view);
     assert!(cx.debug_bounds("ozma-form-mode-b").is_none());
     click(cx, "ozma-filters");
-    assert!(cx.debug_bounds("ozma-argument-state").is_some());
+    assert!(cx.debug_bounds("ozma-argument-state").is_none());
+    assert!(cx.debug_bounds("ozma-argument-chip-state").is_none());
     click(cx, "ozma-argument-date");
     cx.simulate_keystrokes("escape");
     click(cx, "ozma-argument-date");
@@ -437,4 +440,198 @@ fn reference_labels_survive_appends_without_requesting_the_same_ids(cx: &mut gpu
         assert_eq!(v.model_at(0).unwrap().rows.len(), 2);
         assert_eq!(v.arguments_at(0).unwrap().fields[0].label(&json!(7)), "Group");
     });
+}
+
+const LIVE_A: &str = "01234567-89ab-4cde-8fab-000000000011";
+const LIVE_B: &str = "01234567-89ab-4cde-8fab-000000000012";
+
+fn live_open(wb: &Entity<Workbench>, cx: &mut VisualTestContext, view: &Value) -> Request {
+    wb.update_in(cx, |wb, w, cx| {
+        w.activate_window();
+        wb.execute_command(
+            "_isle.ozma.userView",
+            vec![json!({"open":true,"schema":"crm","session":"filter","routingKey":"01234567-89ab-4cde-8fab-000000000013"})],
+            w,
+            cx,
+        )
+    });
+    reply(wb, cx, json!({"view":view,"pageToken":LIVE_A}))
+}
+
+fn live_reload(wb: &Entity<Workbench>, cx: &mut VisualTestContext, token: &str, pending: &mut Request) -> Value {
+    let event = json!({"session":"filter","realtime":{"online":true,"pages":[{"token":token,"kind":"reload"}]}});
+    wb.update_in(cx, |wb, w, cx| wb.execute_command("_isle.ozma.userView", vec![event], w, cx));
+    cx.run_until_parked();
+    advance(cx, 300);
+    let op = sent(pending);
+    assert_eq!(op["realtime"], token);
+    op
+}
+
+fn update(wb: &Entity<Workbench>, cx: &mut VisualTestContext, scope: usize, name: &str, value: Value) {
+    wb.update(cx, |wb, cx| wb.ozma.as_mut().unwrap().update_argument(scope, name, value, cx));
+}
+
+fn query_page() -> Value {
+    page(
+        json!({"show_argument_editor":true}),
+        json!([{"name":"q","argType":{"type":"string"},"optional":true}]),
+    )
+}
+
+#[gpui::test]
+fn changing_paging_modes_keeps_the_same_limit_as_the_live_projection(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    let mut request = live_open(&wb, cx, &view);
+    for (i, (kind, mode, size, rows)) in [
+        ("table", "pages", 10, 15),
+        ("table", "infinite", 50, 1),
+        ("table", "pages", 10, 3),
+        ("menu", "eager", 250, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        click(cx, "ozma-filters");
+        update(&wb, cx, 0, "q", json!(i.to_string()));
+        advance(cx, 500);
+        let op = sent(&mut request);
+        assert_eq!(op["pageMode"], "auto");
+        assert_eq!(op["autoPage"], true);
+        assert_eq!(op["limit"], 50);
+        let token = if i % 2 == 0 { LIVE_B } else { LIVE_A };
+        view["result"]["attributes"] = json!({"type":kind,"show_argument_button":true});
+        if mode == "pages" {
+            view["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":size}});
+        }
+        view["result"]["rows"] = Value::Array(
+            (0..rows.min(size))
+                .map(|r| json!({"mainId":r+1,"domainId":1,"entityIds":{"1":{"id":r+1}},"values":[{"value":"Item"},{"value":"new"},{}]}))
+                .collect(),
+        );
+        let mut refresh = reply(&wb, cx, json!({"view":view,"more":rows>size,"pageToken":token,"pageSize":size}));
+        cx.simulate_keystrokes("escape");
+        let op = live_reload(&wb, cx, token, &mut refresh);
+        assert_eq!(op["args"], json!({"q":i.to_string()}));
+        assert_eq!(op["limit"], size);
+        assert_eq!(op["pageMode"], mode);
+        request = reply(
+            &wb,
+            cx,
+            json!({"view":view,"more":rows>size,"pageToken":if i%2==0 { LIVE_A } else { LIVE_B },"pageSize":size}),
+        );
+    }
+}
+
+#[gpui::test]
+fn incompatible_live_metadata_cannot_transfer_a_dismissed_draft_to_another_field(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["result"]["attributes"]["confirm_argument_changes"] = true.into();
+    view["info"]["arguments"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"other","argType":{"type":"string"},"optional":true}));
+    let mut request = live_open(&wb, cx, &view);
+    click(cx, "ozma-filters");
+    update(&wb, cx, 0, "q", json!("A"));
+    click(cx, "ozma-arguments-close");
+    live_reload(&wb, cx, LIVE_A, &mut request);
+    let mut next = reply(&wb, cx, json!({"view":view,"pageToken":LIVE_B}));
+    click(cx, "ozma-filters");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().argument_value(0, 0), Some(&json!("A"))));
+    click(cx, "ozma-arguments-close");
+    live_reload(&wb, cx, LIVE_B, &mut next);
+    view["info"]["arguments"].as_array_mut().unwrap().reverse();
+    view["result"]["argumentAttributes"] = json!({"q":{"visible":false}});
+    let mut apply = reply(&wb, cx, json!({"view":view,"pageToken":LIVE_A}));
+    click(cx, "ozma-filters");
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().argument_value(0, 0), Some(&Value::Null)));
+    update(&wb, cx, 0, "other", json!("B"));
+    click(cx, "ozma-arguments-apply");
+    assert_eq!(sent(&mut apply)["args"], json!({"other":"B"}));
+}
+
+fn parent_form() -> Value {
+    let mut parent = page(json!({"type":"form","block_sizes":[12]}), json!([]));
+    parent["result"]["columnAttributes"][2] = json!({"control":"user_view","caption":false});
+    parent["result"]["rows"][0]["values"][2]["value"] = json!({"ref":{"name":"tasks"},"args":{"q":"link"}});
+    parent
+}
+
+#[gpui::test]
+fn disabled_related_views_keep_only_the_link_arguments_on_parent_refresh(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut parent = parent_form();
+    let child = query_page();
+    let mut first = open(&wb, cx, json!({}), &parent);
+    let target = sent(&mut first)["target"].clone();
+    let mut pending = reply(&wb, cx, json!({"view":child}));
+    click(cx, "ozma-child-1-filters");
+    update(&wb, cx, 1, "q", json!("edited"));
+    advance(cx, 500);
+    assert_eq!(sent(&mut pending)["args"], json!({"q":"edited"}));
+    let mut reload = reply(&wb, cx, json!({"view":child}));
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-reload");
+    assert_eq!(sent(&mut reload)["scope"], 0);
+    parent["result"]["columnAttributes"][2]["soft_disabled"] = true.into();
+    let mut next = reply(&wb, cx, json!({"view":parent}));
+    let op = sent(&mut next);
+    assert_eq!(op["target"], target);
+    assert_eq!(op["args"], json!({"q":"link"}));
+}
+
+#[gpui::test]
+fn automatic_typing_has_one_back_step_and_omits_unchanged_queries(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let view = query_page();
+    let mut pending = open(&wb, cx, json!({"q":"initial"}), &view);
+    click(cx, "ozma-filters");
+    for text in ["A", "AB", "ABC"] {
+        update(&wb, cx, 0, "q", json!(text));
+        advance(cx, 500);
+        assert_eq!(sent(&mut pending)["args"], json!({"q":text}));
+        pending = reply(&wb, cx, json!({"view":view}));
+        wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().history.len(), 1));
+    }
+    update(&wb, cx, 0, "q", json!("ABC  "));
+    advance(cx, 500);
+    assert!(pending.try_recv().unwrap().is_none());
+    cx.simulate_keystrokes("escape");
+    click(cx, "ozma-back");
+    assert_eq!(sent(&mut pending)["args"], json!({"q":"initial"}));
+}
+
+#[gpui::test]
+fn chosen_size_survives_filters_until_a_new_mode_requires_a_fresh_live_token(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    let mut view = query_page();
+    view["result"]["attributes"]["lazy_load"] = json!({"pagination":{"per_page":10}});
+    let mut first = live_open(&wb, cx, &view);
+    click(cx, "ozma-page-size");
+    click(cx, "ozma-page-size-5");
+    assert_eq!(sent(&mut first)["limit"], 5);
+    let mut change = reply(&wb, cx, json!({"view":view,"pageSize":5,"pageToken":LIVE_B}));
+    click(cx, "ozma-filters");
+    update(&wb, cx, 0, "q", json!("same"));
+    advance(cx, 500);
+    assert_eq!(sent(&mut change)["limit"], 5);
+    let mut next = reply(&wb, cx, json!({"view":view,"pageSize":5,"pageToken":LIVE_A}));
+    update(&wb, cx, 0, "q", json!("new"));
+    advance(cx, 500);
+    assert_eq!(sent(&mut next)["limit"], 5);
+    let mut restart = reply(&wb, cx, json!({"view":query_page(),"pageSize":5,"pageToken":LIVE_B}));
+    let op = sent(&mut restart);
+    assert_eq!(op["autoPage"], true);
+    assert_eq!(op["limit"], 50);
+    assert_eq!(op["args"], json!({"q":"new"}));
+    wb.read_with(cx, |wb, _| assert_eq!(wb.ozma.as_ref().unwrap().route.args, json!({"q":"same"})));
+    let mut pending = reply(&wb, cx, json!({"view":query_page(),"pageSize":50,"pageToken":LIVE_B}));
+    cx.simulate_keystrokes("escape");
+    let live = live_reload(&wb, cx, LIVE_B, &mut pending);
+    assert_eq!(live["pageMode"], "infinite");
+    assert_eq!(live["limit"], 50);
+    assert_eq!(live["args"], op["args"]);
 }

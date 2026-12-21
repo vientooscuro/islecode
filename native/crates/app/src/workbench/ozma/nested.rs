@@ -498,7 +498,8 @@ impl View {
         if !manual && parent != 0 {
             self.nested.recursive_loads += 1;
         }
-        let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
+        // A disabled child has no filter controls. Its link must be the whole query.
+        let saved = self.nested.saved.remove(&slot).filter(|s| !soft_disabled && s.target == target && s.defaults == defaults);
         let (scope, query, restore, applied) = if let Some(saved) = saved {
             (saved.scope, saved.query, saved.restore, saved.applied)
         } else {
@@ -681,6 +682,9 @@ impl View {
         events: Option<super::special::Events>, highlight: bool, cx: &mut Context<Workbench>,
     ) {
         let PageRequest { scope, query, .. } = request;
+        if patch.is_none() {
+            self.check_filter_metadata(&page);
+        }
         let Some(old) = self.model_at(scope) else { return };
         if patch.as_ref().is_some_and(|delta| !delta.compatible(old, &page)) {
             self.retry_full_read(scope);
@@ -759,6 +763,7 @@ impl View {
         *current = Some(model);
         *committed = query;
         self.trim_expanded();
+        self.sync_argument_reset();
         if self.model_at(self.search.scope).is_none() {
             self.search = Default::default();
             self.reset_input();

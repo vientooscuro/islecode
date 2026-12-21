@@ -1,5 +1,5 @@
 //! Only named UserViews and explicit HTTP(S) navigation. A CRM value cannot run an editor command.
-use super::{Layout, PageQuery, Phase, View, Workbench, model};
+use super::{Layout, PageQuery, Phase, View, Workbench, model, pages::PageMove};
 use crate::settings_editor::validation::js_string_to_number;
 use crate::workbench::opener::{OpenOptions, Target};
 use crate::menus::MenuAction;
@@ -192,9 +192,19 @@ impl View {
 
     // UserView.vue::watchState retains the first successful query across changes
     // to the same source. The previous read stays in history, without its live token.
-    pub(super) fn accept_arguments(&mut self, args: Value, filters: bool) {
+    pub(super) fn accept_arguments(&mut self, args: Value, movement: PageMove) {
         let initial = self.route.initial_args.clone().unwrap_or_else(|| Rc::new(self.route.args.clone()));
-        if filters {
+        // As in query.ts::replaceHistory, keep Back anchored at the start of a
+        // typing session. Intermediate reads need neither a grid nor a child snapshot.
+        let mut typing = matches!(movement, PageMove::AutoFilters { .. });
+        if matches!(movement, PageMove::AutoFilters { replace: true }) {
+            if self.history.last().is_some_and(|place| {
+                place.route.args == args && place.route.query.offset == 0 && place.route.query.search.is_empty()
+            }) {
+                self.history.pop();
+                typing = false;
+            }
+        } else if movement.filters() {
             let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
             self.remember_related();
             let related = self.nested.take_saved();
@@ -202,6 +212,9 @@ impl View {
             self.history.push(Location {
                 route: std::mem::replace(&mut self.route, route), layout: self.layout, grid, related, cached: None,
             });
+        }
+        if let Some(editor) = &mut self.filters {
+            editor.typing_history = typing;
         }
         self.route.initial_args = Some(initial);
         if let Some(target) = &mut self.route.target {

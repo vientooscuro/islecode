@@ -258,7 +258,11 @@ impl View {
                     refresh.restart = true;
                 }
                 // An initial query has no previous server type, so this can run only once.
-                let op = self.start_read(request.scope, super::PageQuery::first(request.scope), request.movement, request.args);
+                let mut query = super::PageQuery::first(request.scope);
+                if request.scope != 0 && request.movement.changes_arguments() {
+                    query.search = request.query.search;
+                }
+                let op = self.start_read(request.scope, query, request.movement, request.args);
                 self.send(op);
                 return;
             }
@@ -340,7 +344,7 @@ impl View {
         let Labels { request, mut model, restricted, events, .. } = *page;
         let changed = request.movement.changes_arguments();
         if changed {
-            self.accept_arguments(request.args, request.movement == PageMove::Filters);
+            self.accept_arguments(request.args, request.movement);
         }
         let compatible = !changed && !schema && self.route.query.same_page(&request.query);
         let same_page = self.model.is_some() && compatible;

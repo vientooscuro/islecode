@@ -104,7 +104,10 @@ impl PageQuery {
         let initial = self.mode == Mode::Initial;
         let changed = !initial && (self.source_layout != layout || self.mode != mode);
         let more = data["more"] == true;
-        if changed && data["view"]["result"]["rows"].is_array() && (self.offset != 0 || !self.search.is_empty() || (more && self.page_size < size)) {
+        // driver.js::loadView binds a live token to the resolved mode and requested pageSize.
+        // Never relabel even a short, complete page with a different live identity.
+        let different_token = data["pageToken"].is_string() && data["pageSize"].as_u64().unwrap_or(self.page_size as u64) != size as u64;
+        if changed && data["view"]["result"]["rows"].is_array() && (different_token || self.offset != 0 || !self.search.is_empty() || (more && self.page_size < size)) {
             return false;
         }
         let prefix = self.prefix().filter(|_| !changed);
@@ -144,12 +147,17 @@ pub(super) enum PageMove {
     Append,
     Prefix,
     Filters,
+    AutoFilters { replace: bool },
     FormMode,
 }
 
 impl PageMove {
+    pub fn filters(self) -> bool {
+        matches!(self, Self::Filters | Self::AutoFilters { .. })
+    }
+
     pub fn changes_arguments(self) -> bool {
-        matches!(self, Self::Filters | Self::FormMode)
+        self.filters() || self == Self::FormMode
     }
 }
 
@@ -219,13 +227,19 @@ impl View {
     }
 
     pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
-        let mut query = self.query_at(scope).clone();
-        query.offset = 0;
-        query.loaded = 0;
-        query.more = false;
-        query.continuation = None;
-        if movement == PageMove::Filters {
-            query.search.clear();
+        let old = self.query_at(scope);
+        // Arguments can change the server layout or lazy_load. Let the driver size its
+        // first window before staging the new token. Keep an explicit page-size choice.
+        let mut query = PageQuery::first(scope);
+        if old.paginated() && self.model_at(scope).and_then(|m| declared_size(&m.attrs)).is_some_and(|size| old.page_size != size) {
+            query.mode = Mode::Pages;
+            query.source_layout = old.source_layout;
+            query.page_size = old.page_size;
+        }
+        // UserView.vue::applyUpdatedArguments navigates at the root. Nested reloads
+        // use the existing remoteSearch, even as they start again at the first row.
+        if scope != 0 || !movement.filters() {
+            query.search.clone_from(&old.search);
         }
         self.status.clear();
         let op = self.start_read(scope, query, movement, args);
