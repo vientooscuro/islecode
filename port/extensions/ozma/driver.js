@@ -1037,7 +1037,7 @@ async function connect({ host, user, database }, password = '') {
 			let rowPatch;
 			const sameSize = next && wire === next && source.projection.loaded === visible.length && source.projection.more === more;
 			let permissionsOnly = sameSize && next.empty;
-			if (!permissionsOnly && next && wire === next && next.same && source.wire && !['board', 'timeline', 'menu', 'multi_select'].includes(view.result.attributes?.type)) {
+			if (!permissionsOnly && next && wire === next && next.same && source.wire) {
 				rowPatch = visiblePatch(source, visible);
 				permissionsOnly = sameSize && !rowPatch.moves.length && !rowPatch.indices.length;
 				if (permissionsOnly) rowPatch = undefined;
