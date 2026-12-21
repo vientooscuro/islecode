@@ -170,9 +170,9 @@ function Page() {
           </p>
           <p>
             The downloads and benchmarks on this page are for upstream RSCode. This fork defaults to
-            the Islands layout and IntelliJ IDEA shortcuts. On macOS it builds as{" "}
+            the Islands layout and IntelliJ IDEA shortcuts. Explore the native agents and database tools in{" "}
             <a
-              href="https://github.com/vientooscuro/rscode#islecode"
+              href="https://islecode.dev/"
               className="underline underline-offset-3"
             >
               IsleCode

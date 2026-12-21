@@ -8,9 +8,9 @@ export const collections = [
       {
         name: "App Icon",
         files: [
-          ["AppIcon.png", "512 × 512"],
+          ["assets/rscode/AppIcon.png", "512 × 512"],
           ["assets/icon.png", "256 × 256"],
-          ["AppIcon.ico", "Windows"],
+          ["assets/rscode/AppIcon.ico", "Windows"],
         ],
       },
       { name: "4K Wallpaper", files: [["assets/rscode-wallpaper.png", "3840 × 2160"]] },

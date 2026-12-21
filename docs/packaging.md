@@ -2,13 +2,29 @@
 
 How a build becomes the app a user downloads, and how an installed app replaces itself with a newer one. This file goes one level under [ARCHITECTURE.md](../ARCHITECTURE.md), section "Build, packaging, release". The code is `port/tools/macos/package-app`, `port/tools/linux/package-linux`, `port/tools/package/app-files.ts` and `app/src/update.rs` with `app/src/update/install.rs`. Upstream is `build/gulpfile.vscode.ts` for the package and `src/vs/platform/update` for the service; the part Electron leaves to Squirrel.Mac is ported too. The feed format, the version rules and the publish steps are in `port/notes.md`, section "Milestone 19: product shell, privacy, accessibility, release", entries "Update feed", "Update service", "Packaging" and "Signing": this file does not repeat them.
 
+## IsleCode desktop packages
+
+IsleCode uses the native editor and extension host on each desktop OS. The same source tree provides the upstream RSCode release machinery described below. Use the following package paths for this fork.
+
+| Host | Packaging command | Output under `native/target` |
+| --- | --- | --- |
+| macOS | `port/tools/macos/package-app` | `IsleCode.app` and its ZIP |
+| Linux | `port/tools/linux/package-linux` | `IsleCode-linux-<arch>/islecode`, a tar.gz and a Debian package |
+| Windows | `bun port/tools/windows/package-windows` | `IsleCode-win32-<arch>/islecode.exe` and a ZIP with the executable at its root |
+
+Build the extension host and release binary on the target system first. Keep Bun, the command wrapper and the resources directory with the executable. The packaged smoke command is `APP=<path-to-executable> port/tools/linux/smoke` on Linux and in Git Bash on Windows. It opens an isolated sample workspace, checks Git and Emmet activation and saves an edit.
+
+The shared product in `port/product.json` gives the app its own profile, command and URL protocol. Null URL overrides remove the parent update channels in `port/tools/lib/product.ts::mergeProduct`. The Linux tar.gz, Debian package and Windows ZIP are independent of the RSCode AppImage updater and Inno Setup AppIds. The Windows signing and installer publication jobs require the RSCode product. An IsleCode archive has no automatic update feed.
+
+Outside macOS, `exthost/src/scan.rs::scan_builtin_extensions` and `port/tools/package/shipped-files.ts::shippedBuiltins` omit the Xcode integration and other macOS tools. Editors for local files, database connections, reading logs and inspecting saved graphs remain available. Platform-specific commands and buttons stay out of those editors on Linux and Windows. The Windows path checks support local drive paths. Network shares and device paths are excluded.
+
 ## What lives where
 
 | File | Job |
 |---|---|
 | `port/tools/package/app-files.ts` | The app folder, the same on every OS: `buildProduct`, `copyAppFiles`, `rebuildNativeModule`, `displayVersion`, `writeFeedEntries`. |
 | `port/tools/package/shipped-files.ts` | Which built-in extensions and packages ship. `port/tools/privacy/telemetry-source-check` reads the same list, so the check covers what ships. |
-| `port/product.json`, `port/product.darwin.json` | The port's product values, and what macOS puts over them: a name, bundle id, URL scheme and data folder of its own, and null for the update, download and release notes URLs. `config/src/product.rs` merges them for the app, `port/tools/lib/product.ts` for the packagers and the extension host bundle, which picks the macOS values when it starts. A rename is an edit of `port/product.darwin.json` alone: `port/tools/lib/product.test.ts` fails on a display name written in code. |
+| `port/product.json`, `port/product.darwin.json` | Shared desktop identity and macOS bundle identifier. `config/src/product.rs` merges these for the app and `port/tools/lib/product.ts` for the extension host and packagers. |
 | `port/tools/macos/package-app` | macOS: the bundle around the app folder, Info.plist, the icon, signing, notarization, the update zip, the feed entries. |
 | `port/tools/linux/package-linux` | Linux: the archive folder, the `.tar.gz`, the AppImage and its `.zsync` (`port/tools/linux/appimage`), the `.deb` (`port/tools/linux/deb`), the `.rpm` (`port/tools/linux/rpm`), the feed entries. |
 | `app/src/update.rs` | The update service: states, schedule, the feed check, the download. |
@@ -54,7 +70,7 @@ All of it is in `port/tools/macos/package-app`, in this order. The order is the 
 2. Sign `bun` with the entitlements `allow-jit`, `allow-unsigned-executable-memory` and `disable-library-validation`: JavaScriptCore needs the first two, and bun loads native modules signed by others.
 3. Sign the bundle, with the same entitlements.
 4. With `NOTARIZE=1`: zip, `notarytool submit --wait`, `stapler staple`.
-5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and, for a product with an `updateUrl`, write the feed entries. The macOS product has none, so the app never checks for updates and shows no update item (`app/src/update.rs`, `DisablementReason::MissingConfiguration`). The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
+5. `codesign --verify --deep --strict`. Only when it passes: make the update zip and, for a product with an `updateUrl`, write the feed entries. IsleCode has none, so the app never checks for updates and shows no update item (`app/src/update.rs`, `DisablementReason::MissingConfiguration`). The zip is made with `ditto --norsrc --noextattr`: without them it holds `._` files, other unzippers write them into the bundle, and the seal breaks ("RSCode is damaged"). The script fails when the zip holds one.
 6. `spctl -a`, as the exit code. Where Gatekeeper assessments are disabled it accepts any bundle, so the script reports "not assessed" and exits 3 instead of a pass.
 
 What it needs, by name. No private key and no password is in the repository; `port/notes.md`, "Signing", names the identity and its Team ID:
@@ -71,6 +87,8 @@ To provision or rotate the environment, export the Developer ID Application cert
 
 ### Microsoft Store
 
+This section covers the upstream RSCode Store listing.
+
 Reserve RSCode as an MSIX app in Partner Center. From Product identity copy `Package/Identity/Name`, `Package/Identity/Publisher` and `Package/Properties/PublisherDisplayName` into GitHub Actions repository variables `STORE_IDENTITY_NAME`, `STORE_PUBLISHER` and `STORE_PUBLISHER_DISPLAY_NAME`. These fields go into the public manifest. Set the name last to enable packaging on stable releases.
 
 Run Microsoft Store on `main` to package the latest stable release. The workflow verifies the portable archives against the release digests and creates `store-x64` and `store-arm64`. Extract the two MSIX files from the combined `RSCode-Microsoft-Store` artifact and submit both in one Partner Center submission. Microsoft signs them. The editor runs desktop processes for terminals, language servers and extensions, which is why the manifest requests `runFullTrust`. Check the packaged app, terminal, extension host and opening a folder from the command line on Windows before publishing. Manual runs only package the release.
@@ -81,11 +99,13 @@ Set the repository variable `STORE_AUTO_SUBMIT=true` last. Before approving the 
 
 ### Windows releases
 
+The installer steps in this section apply only to RSCode. IsleCode uses the ZIP artifact.
+
 For Windows, pushing a version tag such as `v1.151.0.2` or `v1.151.0.2-insider` starts the release build in `.github/workflows/windows.yml`. To stage packages before tagging, run Windows on `main` with `release` selected and choose `prerelease` for Insiders. A tag determines the channel and must match the packaged version. Ordinary branch checks stay unsigned. Publishing a GitHub Release remains manual.
 
 Review the commit before approving the `windows-signing` environment. Only the two signing steps read its `CERTUM_EMAIL` and `CERTUM_OTP` secrets. Rotate any exposed TOTP seed with Certum before approving. The `sign` job uses the pinned ssign archive, checks the timestamp and Authenticode trust, and matches the SHA-256 certificate fingerprint in `port/tools/windows/sign.ps1`. Update the fingerprint when renewing the certificate. Publish only the final `win32-x64` artifact from a successful signing job. The one-day `unsigned-win32-x64` artifact is an intermediate input.
 
-After a successful Windows x64 run, GitHub Actions commits the installer to the `windows-installer` branch as `RSCodeUserSetup-x64.exe` using Git LFS. The branch gets the signed installer when signing runs and the unsigned installer for ordinary manual runs. The Microsoft Store workflow still requires archives for both architectures, so publishing a stable release to the Store requires a separately built arm64 archive.
+After a successful RSCode Windows x64 run, GitHub Actions commits the installer to the `windows-installer` branch as `RSCodeUserSetup-x64.exe` using Git LFS. The branch gets the signed installer when signing runs and the unsigned installer for ordinary manual runs. The Microsoft Store workflow still requires archives for both architectures, so publishing a stable release to the Store requires a separately built arm64 archive.
 
 **Trap:** the login keychain stays locked in an ssh session, so codesign with a Developer ID fails there with `errSecInternalComponent`. `inGuiSession` in `port/tools/macos/package-app` writes the commands to a `.command` file that Terminal opens in the GUI session and waits for its exit code. A build machine with no user logged in at the screen cannot sign with a Developer ID.
 

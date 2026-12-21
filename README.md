@@ -24,9 +24,11 @@ This fork includes IsleCode by [vientooscuro](https://github.com/vientooscuro). 
 
 ## IsleCode
 
-This fork of RSCode starts with the Islands layout, Islands Dark theme, Islands Icons and IntelliJ IDEA shortcuts. On macOS the app is called IsleCode. Linux and Windows keep the RSCode name. The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
+This fork of RSCode starts with the Islands layout, Islands Dark theme, Islands Icons and IntelliJ IDEA shortcuts. [Explore IsleCode](https://islecode.dev/) or browse the [screenshot gallery](https://islecode.dev/gallery.html). The [downloads](#download) and [benchmark](#benchmark) refer to upstream RSCode. To run these changes, [build the fork](#build).
 
-On the first macOS launch with the default data and extension directories, if `~/.islecode` does not exist, IsleCode copies settings, keybindings, tasks, snippets, profiles and extensions from `~/.rscode`. The source stays unchanged. Secrets, machine state, `argv.json` and `mcp.json` stay out of the copy. The macOS build uses its own data directory, Keychain services and `islecode://` URLs. Automatic updates are off until IsleCode has a release feed.
+IsleCode has its own name, profile, extension folder and credential service on macOS, Linux and Windows. The editor, Git, databases and native agent chats work independently of Xcode. Configure the Codex or Claude Code CLI to use a provider. The Xcode project navigator, SDK tools, simulators and live previews require macOS and Xcode. Windows uses regular chat sessions and leaves agent-managed worktrees and automated tools disabled.
+
+On the first macOS launch with the default data and extension directories, if `~/.islecode` does not exist, IsleCode copies settings, keybindings, tasks, snippets, profiles and extensions from `~/.rscode`. The source stays unchanged. Secrets, machine state, `argv.json` and `mcp.json` stay out of the copy. Linux and Windows start with a separate profile. Automatic updates are off until IsleCode has a release feed.
 
 ### Work with Islands
 
@@ -293,9 +295,9 @@ VSCODE_GPUI_EXTENSIONS="$PWD/upstream/extensions" IDENTITY=- NOTARIZE=0 port/too
 codesign --verify --deep --strict native/target/IsleCode.app
 ```
 
-The [CI workflow](.github/workflows/ci.yml) defines checks for macOS and Linux. The [Windows workflow](.github/workflows/windows.yml) runs manually.
+For Linux and Windows use a native checkout on each OS. The [Linux workflow](.github/workflows/linux.yml) lists the system packages for Ubuntu 24.04. The [Windows workflow](.github/workflows/windows.yml) uses Git Bash, LF line endings, long path support and 7-Zip. After building the release binary and extension host there, run `port/tools/linux/package-linux` for the Linux archive and Debian package, or `bun port/tools/windows/package-windows` for a Windows ZIP. Keep the whole extracted directory together. Start `islecode` or `islecode.exe` at its root.
 
-`port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+See [packaging](docs/packaging.md#islecode-desktop-packages), [contributing](CONTRIBUTING.md), [security](SECURITY.md) and the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
