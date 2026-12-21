@@ -441,6 +441,7 @@ pub struct Workbench {
     /// Linux: a press on the title bar of a frameless window (title_bar_style.rs `drag_region`).
     title_bar_press: title_bar_style::TitleBarPress,
     /// macOS: the traffic lights are where the islands design has them.
+    #[cfg(target_os = "macos")]
     islands_traffic_lights: bool,
     tool_windows: tool_windows::ToolWindows,
     xcode_navigation: xcode_navigation::Navigation,
@@ -788,6 +789,7 @@ impl Render for Workbench {
         self.sync_update_settings(cx);
         self.welcome_page_frame(window, cx);
         self.follow_customize_layout(window, cx);
+        #[cfg(target_os = "macos")]
         self.sync_traffic_lights(window);
         let viewport = window.viewport_size();
         let window_border = self.theme.color("window.activeBorder");
@@ -944,6 +946,7 @@ impl Workbench {
             metered: Default::default(),
             relauncher: Default::default(),
             title_bar_press: Default::default(),
+            #[cfg(target_os = "macos")]
             islands_traffic_lights: false,
             tool_windows: Default::default(),
             xcode_navigation: Default::default(),
