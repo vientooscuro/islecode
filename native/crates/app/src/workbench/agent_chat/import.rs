@@ -267,11 +267,24 @@ fn read_chat(provider: Provider, path: &Path, roots: &[PathBuf], size: u64) -> O
     file.take(TAIL as u64).read_to_end(&mut bytes).ok()?;
     let mut turns = VecDeque::new();
     let mut pending = None;
+    // The first complete record after a tail seek may belong to another root.
+    let mut confirmed = start == 0;
     let mut total = 0;
     for line in bytes.split(|b| *b == b'\n').skip(usize::from(start != 0)) {
         let Ok(row) = serde_json::from_slice::<Value>(line) else { continue };
-        if row["cwd"].as_str().is_some_and(|p| Path::new(p) != root) {
-            return None;
+        let cwd = if provider == Provider::Codex && matches!(row["type"].as_str(), Some("turn_context" | "session_meta")) {
+            Some(row["payload"]["cwd"].as_str()?)
+        } else {
+            row["cwd"].as_str()
+        };
+        if let Some(cwd) = cwd {
+            if Path::new(cwd) != root {
+                return None;
+            }
+            confirmed = true;
+        }
+        if !confirmed {
+            continue;
         }
         let Some((is_user, text)) = visible(provider, &row) else { continue };
         if is_user {
@@ -387,6 +400,16 @@ mod tests {
         let refreshed = scan_dirs(&codex, &claude, &roots, items);
         assert_eq!(refreshed.len(), 1);
         assert!(Arc::ptr_eq(&refreshed[0], &old));
+        write(
+            &c,
+            vec![
+                json!({"type":"session_meta","payload":{"cwd":root}}),
+                json!({"type":"turn_context","payload":{"cwd":dir.join("other")}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"foreign"}}),
+                json!({"type":"event_msg","payload":{"type":"agent_message","message":"reply"}}),
+            ],
+        );
+        assert!(scan_dirs(&codex, &claude, &roots, vec![]).is_empty());
         fs::remove_file(&c).unwrap();
         assert!(scan_dirs(&codex, &claude, &roots, refreshed).is_empty());
     }

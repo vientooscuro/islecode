@@ -17,10 +17,15 @@ pub(crate) const COMMANDS: &[(&str, &str)] = &[
     ("islecode.agents.task", "New Worktree Task..."),
     ("islecode.agents.review", "Review Worktree Changes"),
     ("islecode.agents.stop", "Stop Active Request"),
+    ("islecode.agents.team", "Send to Both Agents..."),
+    ("islecode.agents.auto", "Run Autonomously in Worktree..."),
+    ("islecode.agents.sync", "Toggle Provider History Sync..."),
     ("islecode.agents.manage", "Manage Chat..."),
 ];
 
 pub(super) enum Manage {
+    Team(bool, bool),
+    Sync,
     Rename,
     Clear,
     Forget,
@@ -63,6 +68,9 @@ impl Workbench {
                 }
                 wb.open_agent_chat(window, cx);
                 match id {
+                    "islecode.agents.team" => wb.confirm_agent_request(true, false, window, cx),
+                    "islecode.agents.auto" => wb.confirm_agent_request(false, true, window, cx),
+                    "islecode.agents.sync" => wb.toggle_agent_sync(cx),
                     "islecode.agents.new" => wb.new_agent_chat(window, cx),
                     "islecode.agents.history" => wb.pick_agent_session(window, cx),
                     "islecode.agents.context" => wb.pick_agent_context(window, cx),
@@ -222,7 +230,8 @@ impl Workbench {
     }
 
     pub(super) fn pick_agent_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self
+        self.sync_agent_history(cx);
+        let mut rows: Vec<(String, String, String)> = self
             .agent_chat
             .chats
             .iter()
@@ -243,8 +252,9 @@ impl Workbench {
                 (label, format!("{} · {state}", provider_name(s.provider)), s.key.clone())
             })
             .collect();
+        self.extend_agent_history_rows(&mut rows);
         self.agent_pick("Switch Chat", rows, window, cx, |wb, key, window, cx| {
-            wb.agent_chat.select_key(&key);
+            wb.select_agent_history(&key);
             wb.selected_agent_changed(window, cx);
         });
     }
@@ -374,6 +384,26 @@ impl Workbench {
         let provider = session.provider;
         let mut rows = vec![];
         let mut add = |label: &str, detail: &str, action| rows.push((label.to_owned(), detail.to_owned(), action));
+        add(
+            if self.agent_sync_enabled() {
+                "Disable Provider History Sync"
+            } else {
+                "Enable Provider History Sync"
+            },
+            "Local conversations for this trusted project",
+            Manage::Sync,
+        );
+        if session.available() {
+            add("Send to Both Agents...", "Draft, peer review and final response", Manage::Team(true, false));
+            if cfg!(unix) && session.root.is_some() {
+                add("Run Autonomously...", "Allow shell commands for this request", Manage::Team(false, true));
+                add(
+                    "Run Both Agents Autonomously...",
+                    "Peer review, then autonomous execution by the selected agent",
+                    Manage::Team(true, true),
+                );
+            }
+        }
         add("Rename Chat...", "", Manage::Rename);
         if session.available() {
             add("Provider Status", "CLI, sign-in and capabilities", Manage::Status);
@@ -503,7 +533,12 @@ impl Workbench {
         };
         if self.agent_chat.add(target) {
             let dest = self.agent_chat.active_mut();
-            dest.attachments.push(ContextItem { label, text: answer, roots });
+            dest.attachments.push(ContextItem {
+                label,
+                text: answer,
+                roots,
+                image: None,
+            });
             self.selected_agent_changed(window, cx);
         }
         cx.notify();
@@ -570,6 +605,8 @@ impl Workbench {
 
     fn manage_agent_action(&mut self, action: Manage, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            Manage::Team(team, auto) => self.confirm_agent_request(team, auto, window, cx),
+            Manage::Sync => self.toggle_agent_sync(cx),
             Manage::Status => self.agent_provider_status(cx),
             Manage::SwitchCli => {
                 let cli = self.agent_cli(cx);
@@ -601,7 +638,13 @@ impl Workbench {
                     && s.attachments.is_empty()
                     && let Some(turn) = s.turns.last().filter(|t| !t.complete)
                 {
-                    s.input.set_value(turn.question.to_string());
+                    if let Some((draft, items)) = s.retry.take() {
+                        s.input.set_value(draft);
+                        s.attachments = items;
+                    } else {
+                        s.input.set_value(turn.question.to_string());
+                    }
+                    s.draft_roots.insert(s.input.undo_depth(), s.context_roots.clone());
                     s.notice = None;
                     self.focus_agent_chat(window, cx);
                 }
@@ -674,6 +717,7 @@ impl Workbench {
                             session.remote = None;
                             session.generation = Arc::new(());
                             session.turns.clear();
+                            session.retry = None;
                             session.context_roots.clear();
                             if session.input.value.is_empty() {
                                 session.input = InputBox::default();
@@ -696,4 +740,39 @@ impl Workbench {
             Manage::Result => self.show_agent_report(),
         }
     }
+}
+
+#[gpui::test]
+fn failed_image_request_restores_the_snapshot_without_regranting_tools(cx: &mut gpui::TestAppContext) {
+    use super::super::islands::tests::{Folder, window};
+    let folder = Folder::new("image-retry");
+    let (wb, cx) = window(&folder, "islands", cx);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(32, 32).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let image = super::media::decode(png.into_inner()).unwrap();
+    wb.update_in(cx, |wb, window, cx| {
+        wb.open_agent_chat(window, cx);
+        let s = wb.agent_chat.active_mut();
+        s.input.set_value("Explain this image".into());
+        s.attachments.push(ContextItem {
+            image: Some(image.clone()),
+            text: "[image]".into(),
+            label: "Clipboard".into(),
+            roots: vec![],
+        });
+        let question = s.question().unwrap();
+        s.submit_context();
+        s.input = InputBox::default();
+        s.turns.push(Turn {
+            question: question.clone().into(),
+            ..Default::default()
+        });
+        s.finish(Err("Stopped".into()));
+        wb.manage_agent_action(Manage::RestorePrompt, window, cx);
+        let s = wb.agent_chat.active();
+        assert_eq!(s.question().unwrap(), question);
+        assert!(Arc::ptr_eq(s.attachments[0].image.as_ref().unwrap(), &image));
+        assert!(s.job.is_none() && s.retry.is_none());
+    });
+    cx.run_until_parked();
 }

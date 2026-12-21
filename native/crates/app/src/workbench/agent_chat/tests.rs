@@ -724,3 +724,75 @@ fn inline_context_follows_clear_undo_redo_and_new_edits(cx: &mut gpui::TestAppCo
         assert!(session.context_roots.is_empty());
     });
 }
+
+#[cfg(unix)]
+#[gpui::test]
+#[ignore = "requires signed-in CLIs, synthetic image and model quota"]
+fn live_team_and_image_transport(cx: &mut gpui::TestAppContext) {
+    use std::time::{Duration, Instant};
+    let folder = Folder::new("agents-image");
+    let (wb, cx) = window(&folder, "islands", cx);
+    cx.executor().allow_parking();
+    run(&wb, "islecode.agents.focus", cx);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(120, 120, image::Rgb([0, 0, 255])))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let image = media::decode(png.into_inner()).unwrap();
+    for provider in [Provider::Codex, Provider::Claude] {
+        let team = provider == Provider::Codex;
+        wb.update(cx, |wb, cx| {
+            wb.workspace_trust.enabled = false;
+            wb.agent_chat.select(provider);
+            let s = wb.agent_chat.active_mut();
+            s.attachments.push(ContextItem {
+                label: "Sample".into(),
+                text: "[Image]".into(),
+                image: Some(image.clone()),
+                roots: vec![],
+            });
+            s.input.insert(
+                None,
+                "In your final response name the dominant color of the attached image in English, one word only.",
+            );
+            wb.submit_agent_request(team, false, cx);
+        });
+        let start = Instant::now();
+        loop {
+            cx.run_until_parked();
+            if wb.read_with(cx, |wb, _| wb.agent_chat.active().job.is_none()) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(150));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        wb.read_with(cx, |wb, _| {
+            let s = wb.agent_chat.active();
+            let turn = s.turns.last().unwrap();
+            assert!(turn.complete, "{provider:?}: {:?}", s.notice);
+            assert!(turn.finished.as_ref().unwrap().to_lowercase().contains("blue"), "{provider:?} missing image");
+            assert_eq!(turn.actions.len(), if team { 2 } else { 0 });
+            assert!(s.remote.is_none() && s.attachments.is_empty());
+        });
+    }
+}
+
+#[gpui::test]
+fn peer_shutdown_after_review_keeps_the_lead_running(cx: &mut gpui::TestAppContext) {
+    let folder = Folder::new("agent-peer");
+    let (wb, cx) = window(&folder, "islands", cx);
+    wb.update(cx, |wb, cx| {
+        let peer = ExtensionLaunch::new(folder.0.join("reviewer"));
+        assert!(peer.claim());
+        let mut job = Job::new("Review");
+        job.peer = Some(peer);
+        let token = job.cancel.clone();
+        let s = wb.agent_chat.active_mut();
+        let key = s.key.clone();
+        s.job = Some(job);
+        s.turns.push(Turn::default());
+        wb.agent_message(&key, &token, Message::Event(Event::CliOrigin(agent_runtime::Origin::Standalone(0))), cx);
+        wb.agent_chat.extensions_changed(&[]);
+        assert!(!token.load(Ordering::Acquire));
+    });
+}

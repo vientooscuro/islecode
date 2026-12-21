@@ -813,7 +813,12 @@ impl Workbench {
             _ => {}
         }
         let lldb_paste = command == "editor.action.clipboardPasteAction" && id == InputId::DebugConsole && self.lldb_input_active();
-        let pasted = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        let clipboard = cx.read_from_clipboard();
+        if id == InputId::AgentChat && command == "editor.action.clipboardPasteAction" && let Some([gpui::ClipboardEntry::Image(image)]) = clipboard.as_ref().map(|i| i.entries()) {
+            self.attach_agent_clipboard_image(image.bytes.clone(), cx);
+            return Some(Outcome::done());
+        }
+        let pasted = clipboard.and_then(|item| item.text()).unwrap_or_default();
         Some(self.edit_input_box(id, window, cx, |input| match command {
             "undo" => input.undo(false),
             "redo" => input.undo(true),

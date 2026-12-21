@@ -270,7 +270,7 @@ pub(in crate::workbench) fn registered_path(root: &Path, key: &str) -> Option<Pa
 }
 
 #[cfg(unix)]
-fn checked_file(root: &Path, relative: &Path) -> Result<Option<fs::File>, String> {
+pub(super) fn checked_file(root: &Path, relative: &Path) -> Result<Option<fs::File>, String> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, open, openat, statat};
     use rustix::io::Errno;
     use std::os::unix::fs::MetadataExt;
@@ -316,7 +316,7 @@ fn checked_file(root: &Path, relative: &Path) -> Result<Option<fs::File>, String
 }
 
 #[cfg(not(unix))]
-fn checked_file(_root: &Path, _relative: &Path) -> Result<Option<fs::File>, String> {
+pub(super) fn checked_file(_root: &Path, _relative: &Path) -> Result<Option<fs::File>, String> {
     Err(UNAVAILABLE.into())
 }
 

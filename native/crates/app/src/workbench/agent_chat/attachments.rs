@@ -49,6 +49,7 @@ impl Session {
         self.notice = error.map(str::to_owned);
         if error.is_none() {
             self.attachments.push(ContextItem {
+                image: None,
                 label,
                 text: text.into(),
                 roots,

@@ -24,6 +24,9 @@ mod actions;
 pub(crate) use actions::COMMANDS;
 mod attachments;
 mod history;
+mod import;
+mod media;
+mod teamwork;
 pub(super) use history::private_storage_key;
 mod selection;
 mod tasks;
@@ -100,6 +103,7 @@ struct Job {
     permission: Option<Approval>,
     allow_reads: bool,
     extension: Option<ExtensionLaunch>,
+    peer: Option<ExtensionLaunch>,
 }
 impl Job {
     fn new(label: impl Into<String>) -> Self {
@@ -110,6 +114,7 @@ impl Job {
             permission: None,
             allow_reads: false,
             extension: None,
+            peer: None,
         }
     }
     fn stop(&mut self) {
@@ -129,6 +134,7 @@ impl Drop for Job {
 }
 
 struct ContextItem {
+    image: Option<agent_runtime::ImageAttachment>,
     label: String,
     text: SharedString,
     roots: Vec<PathBuf>,
@@ -160,6 +166,7 @@ struct Session {
     turns: Vec<Turn>,
     input: InputBox,
     attachments: Vec<ContextItem>,
+    retry: Option<(String, Vec<ContextItem>)>,
     draft_roots: std::collections::BTreeMap<usize, Vec<PathBuf>>,
     job: Option<Job>,
     notice: Option<String>,
@@ -194,6 +201,7 @@ impl Session {
             turns: Vec::new(),
             input: Default::default(),
             attachments: Vec::new(),
+            retry: None,
             draft_roots: Default::default(),
             job: None,
             notice: None,
@@ -249,7 +257,9 @@ impl Session {
         {
             self.context_roots.append(&mut roots);
         }
-        self.context_roots.extend(self.attachments.drain(..).flat_map(|item| item.roots));
+        self.context_roots.extend(self.attachments.iter().flat_map(|item| item.roots.iter().cloned()));
+        let items = std::mem::take(&mut self.attachments);
+        self.retry = items.iter().any(|item| item.image.is_some()).then(|| (self.input.value.clone(), items));
         self.context_roots.sort_unstable();
         self.context_roots.dedup();
     }
@@ -309,6 +319,7 @@ impl Session {
         }
         match result {
             Ok(remote) => {
+                self.retry = None;
                 self.remote = remote;
                 self.notice = None;
             }
@@ -330,6 +341,7 @@ pub(super) struct AgentChat {
     chats: Vec<Session>,
     save: bool,
     storage_ready: bool,
+    imports: import::Imports,
     detail_page: Option<(String, u64)>,
     models: [Option<(Cli, Vec<String>)>; 2],
     #[cfg(test)]
@@ -344,6 +356,7 @@ impl AgentChat {
             chats: vec![Session::new(Provider::Codex)],
             save: false,
             storage_ready: true,
+            imports: Default::default(),
             detail_page: None,
             models: Default::default(),
             #[cfg(test)]
@@ -428,16 +441,22 @@ impl AgentChat {
     }
     pub(super) fn extensions_changed(&mut self, running: &[exthost::scan::ScannedExtension]) {
         for s in &mut self.chats {
-            let present = |path: &Path| {
+            let present = |provider: Provider, path: &Path| {
                 running
                     .iter()
-                    .any(|ext| ext.id.eq_ignore_ascii_case(s.provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
+                    .any(|ext| ext.id.eq_ignore_ascii_case(provider.extension_id()) && ext.location == path && ext.description["isUnderDevelopment"] != true)
             };
-            if s.approved_extension.as_deref().is_some_and(|path| !present(path)) {
+            if s.approved_extension.as_deref().is_some_and(|path| !present(s.provider, path)) {
                 s.approved_extension = None;
             }
             if let Some(job) = &mut s.job
-                && let Some(launch) = job.extension.take_if(|x| !present(&x.path))
+                && let Some(launch) = job.extension.take_if(|x| !present(s.provider, &x.path))
+                && !launch.claim()
+            {
+                job.stop();
+            }
+            if let Some(job) = &mut s.job
+                && let Some(launch) = job.peer.take_if(|x| !present(s.provider.other(), &x.path))
                 && !launch.claim()
             {
                 job.stop();
@@ -476,6 +495,9 @@ impl Workbench {
 
     fn open_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_agent_history();
+        if !self.panel_view_visible(PANEL) {
+            self.sync_agent_history(cx);
+        }
         self.open_panel_view(PANEL, cx);
         self.agent_chat.active_mut().unread = false;
         self.focus_agent_chat(window, cx);
@@ -502,6 +524,7 @@ impl Workbench {
     }
 
     pub(super) fn cancel_agent_jobs(&mut self) {
+        self.agent_chat.imports = Default::default();
         for session in &mut self.agent_chat.chats {
             if let Some(job) = &mut session.job {
                 job.stop();
@@ -526,21 +549,24 @@ impl Workbench {
 
     fn agent_cli(&self, cx: &gpui::App) -> Cli {
         let session = self.agent_chat.active();
+        self.provider_cli(session.provider, Some(session), cx)
+    }
+    fn provider_cli(&self, provider: Provider, session: Option<&Session>, cx: &gpui::App) -> Cli {
         let extension = cx.try_global::<crate::AppState>().and_then(|app| {
             self.extensions
                 .iter()
                 .find(|ext| {
-                    ext.id.eq_ignore_ascii_case(session.provider.extension_id())
+                    ext.id.eq_ignore_ascii_case(provider.extension_id())
                         && ext.location.parent() == Some(app.user_extensions_folder.as_path())
                         && ext.description["isUnderDevelopment"] != true
                 })
                 .map(|ext| ext.location.clone())
         });
         Cli {
-            approved_location: extension.is_some() && session.approved_extension == extension,
+            approved_location: extension.is_some() && session.is_some_and(|s| s.approved_extension == extension),
             profile: self.extensions_viewlet.user.as_ref().map(|user| user.extensions_file.clone()),
             extension,
-            prefer_extension: session.prefer_extension,
+            prefer_extension: session.is_some_and(|s| s.prefer_extension),
         }
     }
 
@@ -555,13 +581,19 @@ impl Workbench {
     }
 
     pub(super) fn send_agent_message(&mut self, cx: &mut Context<Self>) {
+        self.submit_agent_request(false, false, cx);
+    }
+
+    fn submit_agent_request(&mut self, collaborate: bool, autonomous: bool, cx: &mut Context<Self>) {
         self.load_agent_history();
         let chat = &self.agent_chat;
         let session = chat.active();
         if !session.available() || session.detail.is_some() || chat.input_view.marked.is_some() || session.input.value.trim().is_empty() {
             return;
         }
-        let error = if chat.running() >= MAX_RUNNING {
+        let error = if autonomous && (!cfg!(unix) || session.root.is_none() || !self.workspace_trust.is_trusted()) {
+            Some("Choose a trusted worktree task first.")
+        } else if chat.running() >= MAX_RUNNING {
             Some("Wait for an active job or stop one first.")
         } else if !self.agent_can_run(session) {
             Some("This chat contains context from an unavailable or untrusted folder. Restore trust or start a new chat.")
@@ -590,8 +622,16 @@ impl Workbench {
         job.extension = extension.clone();
         let worker = job.cancel.clone();
         let cancel = worker.clone();
+        let team = collaborate.then(|| {
+            let other = session.provider.other();
+            let other_cli = self.provider_cli(other, chat.chats.iter().find(|s| s.provider == other), cx);
+            job.peer = other_cli.extension.clone().map(ExtensionLaunch::new);
+            teamwork::Team::new(question.clone(), job.peer.clone(), other_cli)
+        });
         let mut request = Request {
             cli,
+            autonomous,
+            images: session.attachments.iter().filter_map(|a| a.image.clone()).collect(),
             resume_origin: session.origin.clone(),
             provider: session.provider,
             prompt: session.prompt(&question),
@@ -614,8 +654,18 @@ impl Workbench {
                 if cancel.load(Ordering::Acquire) {
                     return Err("Stopped".into());
                 }
+                let claimed = if let Some(team) = team {
+                    team.exchange(&mut request, &cancel, extension.as_ref(), |event| {
+                        let _ = tx.unbounded_send(Message::Event(event));
+                    })?
+                } else {
+                    false
+                };
                 agent_runtime::run(request, cancel.clone(), |event| {
-                    if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_))) && !extension.as_ref().is_some_and(ExtensionLaunch::claim) {
+                    if matches!(event, Event::CliOrigin(agent_runtime::Origin::Extension(_)))
+                        && !claimed
+                        && !extension.as_ref().is_some_and(ExtensionLaunch::claim)
+                    {
                         cancel.store(true, Ordering::Release);
                     }
                     let _ = tx.unbounded_send(Message::Event(event));
@@ -699,6 +749,7 @@ impl Workbench {
                 match event {
                     Event::Text(text) => turn.answer.push_str(&text),
                     Event::CliOrigin(origin) => {
+                        job.peer = None;
                         if matches!(origin, agent_runtime::Origin::Standalone(_)) {
                             job.extension = None;
                         }
@@ -713,6 +764,7 @@ impl Workbench {
                     }
                     Event::Model(model) => turn.model = Some(model),
                     Event::Status(label) => job.label = label,
+                    Event::Step(label) => turn.actions.push(label),
                     Event::Usage { input, output } => turn.usage = Some((input, output)),
                     Event::Approval {
                         title,

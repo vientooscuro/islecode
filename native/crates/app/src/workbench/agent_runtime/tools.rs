@@ -362,6 +362,7 @@ fn run_shell(script: &str, path: &Path, root: &File, started: Instant, cancel: &
         .checked_sub(started.elapsed())
         .ok_or("Agent request timed out.")?
         .min(Duration::from_secs(120));
+    emit(Event::Step(format!("Shell · {script}")));
     emit(Event::Status("Executing Worktree Command".into()));
     let (abort, _) = AbortHandle::new_pair();
     let result = thread::scope(|scope| {
@@ -392,6 +393,7 @@ fn run_shell(script: &str, path: &Path, root: &File, started: Instant, cancel: &
         ),
         Err(error) => (error.code.map_or_else(|| "Command failed".into(), |code| format!("Exit {code}")), error.message),
     };
+    emit(Event::Step(format!("Worktree Command · {status}")));
     emit(Event::Status(format!("Worktree Command · {status}")));
     let start = output.ceil_char_boundary(output.len().saturating_sub(LIMIT));
     let omitted = if start == 0 { "" } else { "[Earlier output omitted]\n" };
@@ -453,6 +455,9 @@ fn execute(
             }
         };
         if allowed {
+            if autonomous.is_some() {
+                emit(Event::Step(action.title()));
+            }
             emit(Event::Status(action.title()));
             action
                 .perform(root, cancel)
