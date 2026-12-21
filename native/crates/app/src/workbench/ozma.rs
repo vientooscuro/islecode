@@ -2,6 +2,7 @@
 //! the view. Returning a request on that reply avoids exposing a globally callable write command.
 mod board;
 mod cache;
+mod delimited;
 mod edit;
 mod form;
 mod frame;
