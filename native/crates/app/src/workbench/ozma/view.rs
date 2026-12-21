@@ -779,7 +779,10 @@ impl Workbench {
                     .when(!compact, |el| el.child(status)),
             );
         }
-        if !expanded && view.model.is_some() && view.show_controls() {
+        if !expanded && let Some(model) = &view.model && view.show_controls() {
+            if view.detail.is_none() {
+                header = self.ozma_argument_buttons(header, view, model, cx);
+            }
             header = header.child(self.ozma_icon_button("ozma-more", "ellipsis", "View Options", cx, |wb, _, cx| {
                 if let Some(v) = wb.ozma.as_mut() {
                     v.grid.columns.layouts = !v.grid.columns.layouts;
@@ -838,6 +841,9 @@ impl Workbench {
             }
             return body.into_any_element();
         };
+        if !expanded && view.detail.is_none() {
+            body = body.children(self.ozma_argument_chips(view, model, cx));
+        }
         let table_card = view.design.cards() && layout == Layout::Table;
         let mut frame = div()
             .flex()
@@ -970,6 +976,7 @@ impl Workbench {
     }
 
     fn ozma_overlays(&self, mut body: gpui::Stateful<Div>, view: &View, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        body = body.children(self.ozma_argument_panel(view, window, cx));
         if let Some(inspector) = &view.inspector {
             body = body.child(self.ozma_inspector(inspector, cx));
         } else if let Some(select) = &view.selection {

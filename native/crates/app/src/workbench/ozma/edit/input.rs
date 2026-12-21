@@ -251,7 +251,11 @@ impl Workbench {
 
     pub(in crate::workbench) fn commit_ozma_search_composition(&mut self, cx: &mut Context<Self>) {
         if let Some(view) = self.ozma.as_mut().filter(|v| v.text_edit.is_none() && v.picker.is_none() && v.selection.is_none()) {
-            view.search_changed(cx);
+            if view.filters_open() {
+                view.argument_text_changed(cx);
+            } else {
+                view.search_changed(cx);
+            }
             cx.notify();
         }
     }
@@ -280,6 +284,8 @@ impl Workbench {
                 }
             } else if let Some(selection) = &mut view.selection {
                 selection.filter(&view.input.input.value);
+            } else if view.filters_open() {
+                view.argument_text_changed(cx);
             } else if view.text_edit.is_none() {
                 view.search_changed(cx);
             }
@@ -335,6 +341,17 @@ impl Workbench {
         }
         if self.ozma.as_ref().is_some_and(|v| v.calendar.is_some()) {
             return self.ozma_calendar_key(&key.key, cx);
+        }
+        if let Some(view) = self.ozma.as_mut().filter(|v| v.filters_open()) {
+            if view.input.view.marked.is_some() {
+                return false;
+            }
+            match key.key.as_str() {
+                "escape" => self.ozma_dismiss_filters(true, window, cx),
+                "enter" if view.input.focus.is_focused(window) => view.apply_arguments(view.filters.as_ref().unwrap().scope, cx),
+                _ => return false,
+            }
+            return true;
         }
         if key.key == "escape"
             && let Some(view) = self.ozma.as_ref().filter(|v| v.idle() && v.input.view.marked.is_none())
@@ -425,7 +442,7 @@ impl Workbench {
     // become the input target on click without creating competing GPUI input handlers.
     pub(in crate::workbench::ozma) fn ozma_search(&self, view: &View, model: &model::Model, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let scope = model.scope;
-        let active = view.text_edit.is_none() && view.picker.is_none() && view.selection.is_none();
+        let active = !view.filters_active() && view.text_edit.is_none() && view.picker.is_none() && view.selection.is_none();
         if active && view.search.scope == scope {
             return self.ozma_input_field(view, window, cx);
         }
@@ -472,7 +489,8 @@ impl Workbench {
         let edit = view.text_edit.as_ref();
         let p = self.ozma_palette();
         let focused = view.input.focus.is_focused(window);
-        let search = edit.is_none() && view.picker.is_none() && view.selection.is_none();
+        let argument = view.argument_input();
+        let search = edit.is_none() && argument.is_none() && view.picker.is_none() && view.selection.is_none();
         let id = if search && let Some(model) = view.model_at(view.search.scope) {
             model.ui_id("ozma-input")
         } else {
@@ -486,6 +504,8 @@ impl Workbench {
                 view.model_at(target.scope).and_then(|model| {
                     model.user_label(model.attr(target.row?, target.col, "placeholder")).map(str::to_owned)
                 })
+            } else if let Some(argument) = argument {
+                model::label(&argument.attrs["placeholder"]).map(str::to_owned)
             } else if view.picker.as_ref().is_some_and(|p| p.is_reference()) {
                 Some("Search, Paste an ID or QR Code".into())
             } else if view.picker.is_some() {
@@ -513,8 +533,8 @@ impl Workbench {
             .flex()
             .items_center()
             .min_w_0()
-            .when(edit.is_none(), |d| d.flex_1().max_w(px(475.)).child(self.icon("search", 16., 14., p.muted)))
-            .when(edit.is_some(), |d| d.w_full())
+            .when(edit.is_none() && argument.is_none(), |d| d.flex_1().max_w(px(475.)).child(self.icon("search", 16., 14., p.muted)))
+            .when(edit.is_some() || argument.is_some(), |d| d.w_full())
             .h(px(if view.composing_comment() {
                 82.
             } else if edit.is_some_and(|e| e.note.is_some()) {

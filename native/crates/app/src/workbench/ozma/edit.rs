@@ -22,6 +22,22 @@ struct FieldEdit {
     col: usize,
 }
 
+// Only the field variant can reach insert, patch or a domain-bound lookup.
+#[derive(Clone)]
+enum Control {
+    Field(FieldEdit),
+    Argument { ticket: Ticket, scope: usize, index: usize },
+}
+
+impl Control {
+    fn ticket(&self) -> Ticket {
+        match self {
+            Self::Field(edit) => edit.ticket,
+            Self::Argument { ticket, .. } => *ticket,
+        }
+    }
+}
+
 impl View {
     fn commit_field(&mut self, target: &FieldEdit, value: Value, label: Option<String>, cx: &mut Context<Workbench>) -> Result<(), String> {
         if !self.matches(&target.ticket) {
@@ -102,6 +118,49 @@ impl Workbench {
         if let Some(view) = self.ozma.as_mut() {
             view.status = message.into();
             cx.notify();
+        }
+    }
+
+    pub(super) fn ozma_edit_argument(&mut self, scope: usize, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.ozma.as_mut().filter(|v| v.can_filter(scope) && v.filters_open()) else { return };
+        let Some(args) = view.arguments_at(scope).filter(|args| args.allows(index)) else { return };
+        let kind = args.fields[index].kind();
+        let picker = matches!(kind["type"].as_str(), Some("reference" | "enum" | "bool"))
+            || (kind["type"] == "array" && matches!(kind["subtype"]["type"].as_str(), Some("reference" | "enum")));
+        let calendar = matches!(kind["type"].as_str(), Some("date" | "datetime" | "localdatetime"));
+        view.anchor = window.mouse_position();
+        let target = Control::Argument { ticket: view.ticket(), scope, index };
+        if picker || calendar {
+            view.leave_argument_input();
+        }
+        if picker {
+            self.ozma_begin_choices(target, window, cx);
+        } else if calendar {
+            view.calendar = Calendar::new(target, view);
+            window.focus(&self.editor_focus, cx);
+            cx.notify();
+        } else {
+            view.type_argument(scope, index, window, cx);
+        }
+    }
+
+    fn ozma_control_value(&mut self, target: &Control, value: Value, label: Option<String>, cx: &mut Context<Self>) {
+        match target {
+            Control::Field(field) => self.ozma_apply(field, value, label, cx),
+            Control::Argument { ticket, scope, index } => {
+                if self.workspace_trust.is_trusted()
+                    && let Some(view) = self.ozma.as_mut().filter(|v| v.ticket() == *ticket && v.filters_open())
+                    && let Some(arg) = view.model_at_mut(*scope).and_then(|m| m.arguments.as_mut()).and_then(|a| a.fields.get_mut(*index))
+                {
+                    let name = arg.name.clone();
+                    if let (Some(id), Some(label)) = (value.as_i64(), label) {
+                        arg.names.insert(id, label);
+                    }
+                    view.calendar = None;
+                    view.update_argument(*scope, &name, value, cx);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -287,10 +346,10 @@ impl Workbench {
                 let next = model.value(row.unwrap(), col) != true;
                 self.ozma_apply(&target, next.into(), None, cx);
             }
-            Some("bool" | "reference" | "enum") => self.ozma_begin_choices(target, window, cx),
-            Some("array") if matches!(cell.kind["subtype"]["type"].as_str(), Some("enum" | "reference")) => self.ozma_begin_choices(target, window, cx),
+            Some("bool" | "reference" | "enum") => self.ozma_begin_choices(Control::Field(target), window, cx),
+            Some("array") if matches!(cell.kind["subtype"]["type"].as_str(), Some("enum" | "reference")) => self.ozma_begin_choices(Control::Field(target), window, cx),
             Some("date" | "datetime" | "localdatetime") => {
-                view.calendar = Some(Calendar::new(target, model));
+                view.calendar = Calendar::new(Control::Field(target), view);
                 window.focus(&self.editor_focus, cx);
                 cx.notify();
             }

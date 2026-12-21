@@ -30,6 +30,7 @@ struct SavedPage {
     scope: usize,
     restore: Option<Box<super::table::SavedGrid>>,
     target: Value,
+    applied: Option<Value>,
     defaults: Value,
     query: PageQuery,
 }
@@ -39,6 +40,7 @@ struct Child {
     row: usize,
     col: usize,
     target: Value,
+    applied: Option<Value>,
     defaults: Value,
     read_only: bool,
     soft_disabled: bool,
@@ -225,7 +227,11 @@ impl View {
     }
 
     pub(super) fn args_at(&self, scope: usize) -> &Value {
-        self.nested.entries.get(&scope).map_or(&self.route.args, |c| &c.target["args"])
+        self.nested.entries.get(&scope).map_or(&self.route.args, |c| c.applied.as_ref().unwrap_or(&c.target["args"]))
+    }
+
+    pub(super) fn opening_args(&self, scope: usize) -> &Value {
+        self.nested.entries.get(&scope).map_or_else(|| self.route.initial_args.as_deref().unwrap_or(&self.route.args), |c| &c.target["args"])
     }
 
     pub(super) fn defaults_at(&self, scope: usize) -> &Value {
@@ -274,6 +280,7 @@ impl View {
                 scope,
                 restore,
                 target: child.target.clone(),
+                applied: child.applied.clone(),
                 defaults: child.defaults.clone(),
                 query,
             })
@@ -492,11 +499,11 @@ impl View {
             self.nested.recursive_loads += 1;
         }
         let saved = self.nested.saved.remove(&slot).filter(|s| s.target == target && s.defaults == defaults);
-        let (scope, query, restore) = if let Some(saved) = saved {
-            (saved.scope, saved.query, saved.restore)
+        let (scope, query, restore, applied) = if let Some(saved) = saved {
+            (saved.scope, saved.query, saved.restore, saved.applied)
         } else {
             self.nested.serial += 1;
-            (self.nested.serial, PageQuery::initial(PAGE), None)
+            (self.nested.serial, PageQuery::initial(PAGE), None, None)
         };
         self.nested.placements.insert(slot, scope);
         self.nested.entries.insert(
@@ -506,6 +513,7 @@ impl View {
                 row,
                 col,
                 target,
+                applied,
                 defaults,
                 read_only,
                 soft_disabled,
@@ -595,6 +603,7 @@ impl View {
     }
 
     pub(super) fn require_reload(&mut self, scope: usize, message: String, cx: &mut Context<Workbench>) {
+        self.drop_filters();
         self.finish_page(scope, Some(PageMove::Reload));
         // A hidden overlay must not keep the old field as a copy target or
         // intercept the next Retry while its model is unavailable.
@@ -810,7 +819,7 @@ impl View {
     }
 
     pub(super) fn accept_related(&mut self, request: PageRequest, page: Result<Model, String>, events: Option<super::special::Events>, cx: &mut Context<Workbench>) {
-        let PageRequest { scope, query, movement, .. } = request;
+        let PageRequest { scope, query, movement, args, .. } = request;
         let result = page.and_then(|mut model| {
             model.scope = scope;
             let entry = &self.nested.entries[&scope];
@@ -844,7 +853,11 @@ impl View {
                 });
             }
             Ok(model) => {
-                let same_page = entry.query.same_page(&query);
+                let same_page = !movement.changes_arguments() && entry.query.same_page(&query);
+                if movement.changes_arguments() {
+                    // Keep the original link intact for Child::matches and Reset.
+                    entry.applied = Some(args);
+                }
                 entry.detail = if let Some(saved) = entry.restore.take().filter(|_| same_page) {
                     entry.grid.restore(&model, &query, events, *saved)
                 } else {
@@ -861,6 +874,7 @@ impl View {
                 } else if self.search.scope == scope && self.input.input.value.trim() != self.grid_at(scope).filter {
                     self.reset_input();
                 }
+                self.sync_argument_reset();
                 self.watch_scroll(scope, cx);
                 self.queue_visible(scope, self.detail_at(scope).unwrap_or(0));
             }

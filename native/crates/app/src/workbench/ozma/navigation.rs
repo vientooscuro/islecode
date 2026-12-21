@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 pub(super) struct Route {
     pub target: Option<Value>,
     pub args: Value,
+    pub initial_args: Option<Rc<Value>>,
     pub defaults: Value,
     // target.new asks the worker for metadata. Only the initial visit
     // should also create a local draft from those defaults.
@@ -189,6 +190,26 @@ impl View {
         self.route.target.as_ref().and_then(|target| target["schema"].as_str()).unwrap_or(&self.schema)
     }
 
+    // UserView.vue::watchState retains the first successful query across changes
+    // to the same source. The previous read stays in history, without its live token.
+    pub(super) fn accept_arguments(&mut self, args: Value, filters: bool) {
+        let initial = self.route.initial_args.clone().unwrap_or_else(|| Rc::new(self.route.args.clone()));
+        if filters {
+            let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
+            self.remember_related();
+            let related = self.nested.take_saved();
+            let route = Route { target: self.route.target.clone(), ..Default::default() };
+            self.history.push(Location {
+                route: std::mem::replace(&mut self.route, route), layout: self.layout, grid, related, cached: None,
+            });
+        }
+        self.route.initial_args = Some(initial);
+        if let Some(target) = &mut self.route.target {
+            target["args"] = args.clone();
+        }
+        self.route.args = args;
+    }
+
     pub(super) fn remember_reload(&mut self) {
         if self.route.query.search == self.grid.filter.trim() {
             let grid = self.model.as_ref().map(|m| self.grid.remember(m, self.detail));
@@ -247,6 +268,7 @@ impl View {
     }
 
     fn navigate(&mut self) {
+        self.filters = None;
         self.frames.clear();
         self.search = Default::default();
         self.grid.filter.clone_from(&self.route.query.search);

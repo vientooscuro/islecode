@@ -6,9 +6,7 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
-pub(super) use format::{calendar_value, markdown, preview, table_preview};
-#[cfg(test)]
-pub(super) use format::CalendarFormat;
+pub(super) use format::{CalendarFormat, calendar_value, mapping, markdown, preview, table_preview};
 pub(super) mod records;
 pub(super) mod references;
 
@@ -81,6 +79,7 @@ pub struct Model {
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
     pub(super) form_mode: Option<Box<str>>,
+    pub(super) arguments: Option<Box<super::arguments::Arguments>>,
     user_strings: Value,
     pub attrs: Value,
     pub column_attrs: Vec<Value>,
@@ -359,6 +358,7 @@ impl Model {
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
+            arguments: super::arguments::Arguments::parse(info, result, args),
             user_strings: payload["userStrings"].clone(),
             attrs: attributes(source_attrs),
             column_info: columns.clone(),
@@ -519,6 +519,11 @@ impl Model {
             && self.main == page.main
             && self.attrs == page.attrs
             && self.form_mode == page.form_mode
+            && match (&self.arguments, &page.arguments) {
+                (Some(current), Some(next)) => current.compatible(next),
+                (None, None) => true,
+                _ => false,
+            }
             && self.column_info == page.column_info
             && self.column_attrs == page.column_attrs
             && self.delete_allowed == page.delete_allowed

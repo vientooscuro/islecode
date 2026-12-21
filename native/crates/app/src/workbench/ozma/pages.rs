@@ -143,6 +143,14 @@ pub(super) enum PageMove {
     Turn,
     Append,
     Prefix,
+    Filters,
+    FormMode,
+}
+
+impl PageMove {
+    pub fn changes_arguments(self) -> bool {
+        matches!(self, Self::Filters | Self::FormMode)
+    }
 }
 
 pub(super) struct PageRequest {
@@ -207,9 +215,26 @@ impl View {
     }
 
     fn start_move(&mut self, scope: usize, query: PageQuery, movement: PageMove) -> Value {
+        self.start_read(scope, query, movement, self.args_at(scope).clone())
+    }
+
+    pub(super) fn change_arguments(&mut self, scope: usize, args: Value, movement: PageMove) {
+        let mut query = self.query_at(scope).clone();
+        query.offset = 0;
+        query.loaded = 0;
+        query.more = false;
+        query.continuation = None;
+        if movement == PageMove::Filters {
+            query.search.clear();
+        }
+        self.status.clear();
+        let op = self.start_read(scope, query, movement, args);
+        self.send(op);
+    }
+
+    pub(super) fn start_read(&mut self, scope: usize, query: PageQuery, movement: PageMove, args: Value) -> Value {
         self.search.timer = None;
         self.search.queued = false;
-        let args = self.args_at(scope).clone();
         let mode = match query.mode {
             Mode::Initial => "auto",
             Mode::Pages => "pages",
@@ -223,7 +248,7 @@ impl View {
             op["offset"] = query.loaded.into();
         } else if movement == PageMove::Reload && let Some(depth) = query.prefix() {
             op["prefix"] = depth.into();
-        } else if self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
+        } else if !movement.changes_arguments() && self.live.inflight.is_none() && self.query_at(scope).uses_cursor() {
             let cursor = self.query_at_mut(scope).continuation.take();
             if movement == PageMove::Turn && let Some(cursor) = cursor {
                 op["cursor"] = cursor.into();
@@ -231,6 +256,9 @@ impl View {
         }
         if let Some(target) = self.target_at(scope) {
             op["target"] = target.clone();
+            if target["args"] != args {
+                op["target"]["args"] = args.clone();
+            }
         }
         if query.mode == Mode::Initial {
             op["autoPage"] = true.into();
@@ -301,7 +329,7 @@ impl View {
     pub(super) fn pause_search(&mut self, cx: &mut Context<Workbench>) {
         let marked = self.input.view.marked.is_some();
         self.input.view.reset();
-        if marked && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
+        if marked && !self.filters_open() && self.text_edit.is_none() && self.selection.is_none() && self.picker.is_none() {
             self.search_changed(cx);
         }
         self.search.timer = None;
@@ -310,7 +338,7 @@ impl View {
 
     pub(super) fn resume_search(&mut self, cx: &mut Context<Workbench>) {
         let scope = self.search.scope;
-        if self.model_at(scope).is_none() || !self.grid_at(scope).pending_search || self.page_dirty(scope) || self.input.view.marked.is_some() {
+        if self.filters_open() || self.model_at(scope).is_none() || !self.grid_at(scope).pending_search || self.page_dirty(scope) || self.input.view.marked.is_some() {
             return;
         }
         let ticket = self.ticket();

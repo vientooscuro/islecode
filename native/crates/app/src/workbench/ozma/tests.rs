@@ -1,4 +1,5 @@
 use super::*;
+mod arguments;
 mod controls;
 mod grid;
 mod inspect;

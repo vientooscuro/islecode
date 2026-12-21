@@ -7,7 +7,22 @@ const MAX_SOURCES: usize = 8;
 const MAX_IDS: usize = 250;
 const MAX_IDS_PER_SOURCE: usize = 5000;
 
-type Position = (usize, usize);
+#[derive(Clone, Copy, PartialEq)]
+enum Position {
+    Cell(usize, usize),
+    Argument(usize),
+}
+
+fn group(sources: &mut Vec<Source>, source: Value) -> Option<&mut Source> {
+    if let Some(index) = sources.iter().position(|g| g.source == source) {
+        return Some(&mut sources[index]);
+    }
+    if sources.len() >= MAX_SOURCES {
+        return None;
+    }
+    sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
+    sources.last_mut()
+}
 
 struct Source {
     source: Value,
@@ -68,15 +83,31 @@ impl Batch {
                 model.board_labels.insert(id, label.to_owned());
             }
             for &position in positions {
-                model.names.entry(position).or_default().insert(id, label.to_owned());
+                match position {
+                    Position::Cell(row, col) => { model.names.entry((row, col)).or_default().insert(id, label.to_owned()); }
+                    Position::Argument(index) => {
+                        if let Some(args) = &mut model.arguments {
+                            args.fields[index].names.insert(id, label.to_owned());
+                        }
+                    }
+                }
             }
         }
         if self.board {
             model.board.take();
         }
-        for &(row, col) in &self.finish {
-            if model.names.contains_key(&(row, col)) {
-                model.format_cell(row, col);
+        for &position in &self.finish {
+            match position {
+                Position::Cell(row, col) => {
+                    if model.names.contains_key(&(row, col)) {
+                        model.format_cell(row, col);
+                    }
+                }
+                Position::Argument(index) => {
+                    if let Some(args) = &mut model.arguments {
+                        args.fields[index].format();
+                    }
+                }
             }
         }
     }
@@ -118,6 +149,14 @@ impl Model {
     }
 
     pub fn label_batches(&self, home: &str) -> Vec<Batch> {
+        self.collect_label_batches(home, true)
+    }
+
+    pub fn row_label_batches(&self, home: &str) -> Vec<Batch> {
+        self.collect_label_batches(home, false)
+    }
+
+    fn collect_label_batches(&self, home: &str, include_arguments: bool) -> Vec<Batch> {
         let mut batches: Vec<Batch> = vec![];
         if self.attrs["type"] == "board"
             && let Some(col) = self.column_attrs.iter().position(|a| a["board_group"] == true)
@@ -152,22 +191,29 @@ impl Model {
                 let mut missing = values.iter().filter_map(Value::as_i64).filter(|id| names.is_none_or(|labels| !labels.contains_key(id))).peekable();
                 let last = if missing.peek().is_some() {
                     let Ok(source) = self.picker_source(Some(row), col, home) else { continue };
-                    let group = if let Some(index) = sources.iter().position(|g| g.source == source) {
-                        &mut sources[index]
-                    } else if sources.len() < MAX_SOURCES {
-                        sources.push(Source { source, batches: BTreeMap::new(), current: 0 });
-                        sources.last_mut().unwrap()
-                    } else {
-                        continue;
-                    };
-                    group.add(&mut batches, (row, col), missing)
+                    let Some(group) = group(&mut sources, source) else { continue };
+                    group.add(&mut batches, Position::Cell(row, col), missing)
                 } else {
                     None
                 };
                 if let Some(names) = names {
                     labeled.push(((row, col), names, last));
                 } else if let Some(last) = last {
-                    batches[last].finish.push((row, col));
+                    batches[last].finish.push(Position::Cell(row, col));
+                }
+            }
+        }
+        if include_arguments && let Some(arguments) = &self.arguments {
+            for &index in &arguments.visible {
+                let arg = &arguments.fields[index];
+                let Some(value) = arg.value.as_ref() else { continue };
+                let mut ids = value.as_i64().into_iter().chain(value.as_array().into_iter().flatten().filter_map(Value::as_i64)).peekable();
+                if ids.peek().is_none() { continue }
+                let Ok(source) = arg.source(home) else { continue };
+                let Some(group) = group(&mut sources, source) else { continue };
+                let position = Position::Argument(index);
+                if let Some(last) = group.add(&mut batches, position, ids) {
+                    batches[last].finish.push(position);
                 }
             }
         }
@@ -179,12 +225,12 @@ impl Model {
                 let Some(group) = sources.iter().find(|g| g.source == source) else { continue };
                 for id in names.keys() {
                     if let Some(&batch) = group.batches.get(id) {
-                        batches[batch].ids.entry(*id).or_default().push((row, col));
+                        batches[batch].ids.entry(*id).or_default().push(Position::Cell(row, col));
                         last = Some(batch.max(last.unwrap_or(0)));
                     }
                 }
                 if let Some(last) = last {
-                    batches[last].finish.push((row, col));
+                    batches[last].finish.push(Position::Cell(row, col));
                 }
             }
         }

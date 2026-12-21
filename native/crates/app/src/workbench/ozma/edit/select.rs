@@ -297,6 +297,7 @@ impl Workbench {
             if view.selection.take().is_some() || view.picker.take().is_some() {
                 view.reset_input()
             }
+            view.resume_arguments(cx);
             window.focus(&self.editor_focus, cx);
             cx.notify();
         }

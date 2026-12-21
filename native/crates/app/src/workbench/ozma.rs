@@ -1,5 +1,6 @@
 //! A native UserView editor. One outstanding command reply belongs to the connection that opened
 //! the view. Returning a request on that reply avoids exposing a globally callable write command.
+mod arguments;
 mod board;
 mod cache;
 mod edit;
@@ -117,6 +118,7 @@ pub(super) struct View {
     design: Design,
     compact: bool,
     inspector: Option<inspect::Inspector>,
+    filters: Option<arguments::Editor>,
     calendar: Option<Calendar>,
     picker: Option<edit::Picker>,
     anchor: gpui::Point<gpui::Pixels>,
@@ -167,6 +169,7 @@ impl View {
             design: Design::default(),
             compact: false,
             inspector: None,
+            filters: None,
             calendar: None,
             picker: None,
             anchor: Default::default(),
@@ -197,7 +200,7 @@ impl View {
     }
 
     fn idle(&self) -> bool {
-        self.inspector.is_none() && self.idle_except_inspector()
+        self.inspector.is_none() && !self.filters_active() && self.idle_except_inspector()
     }
 
     fn idle_except_inspector(&self) -> bool {
@@ -218,6 +221,7 @@ impl View {
     fn changed(&mut self, cx: &mut Context<Workbench>) {
         self.revision += 1;
         self.inspector = None;
+        self.filters = None;
         self.calendar = None;
         self.status.clear();
         if let Some(model) = &self.model {
@@ -255,6 +259,7 @@ impl View {
         self.cache = Default::default();
         self.phase = Phase::Closed;
         self.nested.expanded.clear();
+        self.drop_filters();
         self.inspector = None;
         if self.selection.take().is_some() {
             self.reset_input();
@@ -602,6 +607,7 @@ impl Workbench {
             && view.selection.is_none()
             && view.picker.is_none()
             && view.calendar.is_none()
+            && !view.filters_active()
             && view.apply_input(false, cx)
         {
             if view.dirty() {
@@ -639,6 +645,7 @@ impl Workbench {
             view.drop_stale_related();
             view.selection = None;
             view.picker = None;
+            view.filters = None;
             view.reset_input();
             view.detail = None;
             if view.route.metadata_only() && view.idle() && view.leave_creation() {
