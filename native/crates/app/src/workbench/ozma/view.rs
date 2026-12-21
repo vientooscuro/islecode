@@ -473,7 +473,7 @@ impl Workbench {
                         |wb, w, cx| wb.ozma_insert(Vec::new(), w, cx),
                     ));
                 }
-                if model.has_panel() || view.allow_csv(model) || !view.catalog.is_empty() {
+                if model.has_panel() || view.has_view_commands(model, false) {
                     toolbar = toolbar.child(self.ozma_panel_buttons(view, model, false, cx));
                 }
             }
@@ -873,9 +873,8 @@ impl Workbench {
                 && (view.dirty()
                     || view.uncertain
                     || view.detail.is_some()
-                    || !view.catalog.is_empty()
                     || model.has_panel()
-                    || view.allow_csv(model)
+                    || view.has_view_commands(model, false)
                     || model.has_creation()
                     || layout == Layout::Table && (model.can_insert() || !view.grid.selected.is_empty())
                     || layout == Layout::Form && (model.can_insert() || model.rows.len() == 1))

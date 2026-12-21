@@ -180,11 +180,15 @@ impl Model {
             {
                 self.defaults.insert(name.to_owned(), value);
             }
+            let select_allowed = self.select_allowed(col, kind, &Value::Null, None, restrictions);
+            if writable && select_allowed && self.csv_field(col, column) {
+                self.csv_columns.push(col);
+            }
             cells.push(Cell {
                 attrs: Value::Null,
                 origin: None,
                 fitted_width: 0,
-                select_allowed: self.select_allowed(col, kind, &Value::Null, None, restrictions),
+                select_allowed,
                 required: writable && !nullable && server_default.is_none(),
                 media: None,
                 rich: None,
@@ -203,6 +207,55 @@ impl Model {
         if cells.iter().any(|c| c.field.is_some()) {
             self.template = Some(cells);
         }
+    }
+
+    // Prepare only the insert projection on the worker. Never copy the loaded rows
+    // or expose edits to the live transaction before the entire file is approved.
+    pub(in crate::workbench::ozma) fn csv_template(&self) -> Self {
+        let mut template = self.template.clone();
+        for (col, cell) in template.iter_mut().flatten().enumerate() {
+            let attrs = &self.column_attrs[col];
+            if !cell.select_allowed || attrs["read_only"] == true || attrs["disabled"] == true || self.column_info[col]["access"]["insert"] == false {
+                cell.field = None;
+                cell.editable = false;
+            }
+        }
+        Self {
+            scope: self.scope,
+            main: self.main.clone(),
+            attrs: self.attrs.clone(),
+            form_mode: self.form_mode.clone(),
+            columns: self.columns.clone(),
+            column_info: self.column_info.clone(),
+            column_attrs: self.column_attrs.clone(),
+            template,
+            csv_columns: self.csv_columns.clone(),
+            defaults: self.defaults.clone(),
+            next_key: self.next_key,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::workbench::ozma) fn csv_row_bytes(&self) -> usize {
+        use crate::workbench::ozma::cache::response_bytes;
+        self.template.iter().flatten().fold(0usize, |bytes, cell| {
+            let default = cell.field.as_ref().and_then(|field| self.defaults.get(&field.1));
+            bytes.saturating_add(std::mem::size_of::<Cell>())
+                .saturating_add(response_bytes(&cell.kind))
+                .saturating_add(response_bytes(&cell.initial))
+                .saturating_add(default.map_or(0, response_bytes))
+        })
+    }
+
+    pub(in crate::workbench::ozma) fn append_csv(&mut self, mut drafts: Self) -> bool {
+        if self.dirty() || self.scope != drafts.scope || self.main != drafts.main || self.next_key + drafts.rows.len() != drafts.next_key {
+            return false;
+        }
+        self.next_key = drafts.next_key;
+        // append offsets aliases and retains the original row count for drafts.
+        drafts.page_token = self.page_token.take();
+        self.append(drafts);
+        true
     }
 
     pub fn has_default(&self, col: usize) -> bool {
@@ -332,14 +385,19 @@ impl Model {
                 self.labels.remove(&field);
             }
         }
-        for locations in self.aliases.values_mut() {
-            for (index, _) in locations {
-                if *index > row {
-                    *index -= 1;
+        // Discard pops drafts from the end. No surviving alias needs to move.
+        if row == self.rows.len() {
+            drop(self.names.split_off(&(row, 0)));
+        } else {
+            for locations in self.aliases.values_mut() {
+                for (index, _) in locations {
+                    if *index > row {
+                        *index -= 1;
+                    }
                 }
             }
         }
-        if !self.names.is_empty() {
+        if row < self.rows.len() && !self.names.is_empty() {
             self.names = std::mem::take(&mut self.names)
                 .into_iter()
                 .filter(|((r, _), _)| *r != row)

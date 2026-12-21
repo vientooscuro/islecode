@@ -4,10 +4,12 @@ mod arguments;
 mod board;
 mod buttons;
 mod cache;
+mod delimited;
 mod edit;
 mod export;
 mod form;
 mod frame;
+mod import;
 mod inspect;
 mod loading;
 mod markup;
@@ -145,6 +147,7 @@ pub(super) struct View {
     search: Search,
     live: realtime::Live,
     status: String,
+    csv_import: std::rc::Weak<import::Selection>,
     revision: u64,
 }
 
@@ -195,6 +198,7 @@ impl View {
             search: Search::default(),
             live: Default::default(),
             status: String::new(),
+            csv_import: Default::default(),
             revision: 0,
         }
     }

@@ -42,7 +42,7 @@ impl Workbench {
             }
         }
         if keys.len() > INLINE || !panel.more.is_empty() || selection && (!panel.desktop.is_empty() || model.has_creation())
-            || scope == 0 && !view.catalog.is_empty() || view.allow_csv(model)
+            || view.has_view_commands(model, selection)
         {
             let face = self.ozma_icon_face(model.ui_id("ozma-actions"), "ellipsis", "More Actions");
             controls = controls.child(self.ozma_dropdown(face, scope, Dropdown::More { selection, shown: INLINE }, cx));

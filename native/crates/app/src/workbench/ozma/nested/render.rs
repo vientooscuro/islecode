@@ -276,12 +276,12 @@ impl Workbench {
             let selected = &child.grid.selected;
             if !selected.is_empty() {
                 body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).px(px(8.)).child(self.ozma_selected_actions(view, m, cx)));
-            } else if m.has_creation() || m.has_panel() || view.allow_csv(m) {
+            } else if m.has_creation() || m.has_panel() || view.has_view_commands(m, false) {
                 let mut tools = div().flex().flex_wrap().items_center().gap(px(4.)).px(px(8.)).py(px(4.));
                 if m.has_creation() && view.can_edit_at(scope) {
                     tools = tools.child(self.ozma_creation_button(view, m, cx));
                 }
-                if m.has_panel() || view.allow_csv(m) {
+                if m.has_panel() || view.has_view_commands(m, false) {
                     tools = tools.child(self.ozma_panel_buttons(view, m, false, cx));
                 }
                 body = body.child(tools);

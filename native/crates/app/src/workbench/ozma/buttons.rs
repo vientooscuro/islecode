@@ -337,6 +337,10 @@ pub(super) fn append_row_buttons(actions: &mut Vec<RowButton>, col: Option<usize
 }
 
 impl View {
+    pub(super) fn has_view_commands(&self, model: &Model, selection: bool) -> bool {
+        model.scope == 0 && !self.catalog.is_empty() || self.allow_csv(model) || !selection && self.offers_import(model)
+    }
+
     pub(super) fn button_ticket(&self) -> ButtonTicket {
         ButtonTicket { view: self.ticket(), generation: self.cache.generation, expanded: self.expanded_scope() }
     }

@@ -47,7 +47,10 @@ fn overflow_respects_empty_legacy_panels_and_opens_links_in_tabs(cx: &mut gpui::
         click(cx, "ozma-actions");
         let origin = wb.read_with(cx, |wb, _| {
             let menu = &wb.context_menu.as_ref().unwrap().levels[0];
-            assert_eq!(menu.actions.len(), 1);
+            let [MenuAction::Command { .. }, MenuAction::Separator, MenuAction::Command { id, .. }] = menu.actions.as_slice() else {
+                panic!("expected one CRM command followed by import")
+            };
+            assert_eq!(id, "ozma.importCsv");
             menu.origin
         });
         cx.executor().advance_clock(std::time::Duration::from_millis(101));

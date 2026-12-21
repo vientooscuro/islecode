@@ -139,6 +139,20 @@ impl Menu {
                         let title = if selection { "Export Selection to CSV…" } else { "Export to CSV…" };
                         items.push(MenuAction::Command { id, title: title.into(), enabled: true, checked: false, alt: None });
                     }
+                    if !selection && !self.in_tab && view.offers_import(model) {
+                        if !items.is_empty() && !view.allow_csv(model) {
+                            items.push(MenuAction::Separator);
+                        }
+                        let (ticket, scope) = (self.ticket, self.scope);
+                        let id = "ozma.importCsv".to_owned();
+                        self.runs.insert(id.clone(), Rc::new(move |wb, _, cx| {
+                            if wb.ozma_button_view(ticket).is_some() {
+                                wb.ozma_import_csv(scope, cx);
+                            }
+                        }));
+                        let enabled = view.can_import_csv(scope);
+                        items.push(MenuAction::Command { id, title: "Import From CSV…".into(), enabled, checked: false, alt: None });
+                    }
                     if !self.in_tab && self.scope == 0 && !view.catalog.is_empty() {
                         if !items.is_empty() {
                             items.push(MenuAction::Separator);

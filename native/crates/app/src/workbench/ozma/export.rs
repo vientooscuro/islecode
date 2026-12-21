@@ -73,7 +73,7 @@ impl View {
 impl Workbench {
     pub(super) fn ozma_export_csv(&mut self, ticket: ButtonTicket, scope: usize, selected: bool, cx: &mut Context<Self>) {
         let Some(view) = self.ozma_button_view(ticket) else { return };
-        let Some(model) = view.model_at(scope).filter(|m| view.allow_csv(m)) else { return };
+        let Some(model) = view.model_at(scope).filter(|m| view.allow_csv(m) && view.scope_available(scope)) else { return };
         if selected == view.grid_at(scope).selected.is_empty() {
             return;
         }
