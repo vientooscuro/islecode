@@ -1,5 +1,5 @@
 //! Provider logs are read-only. Only the provider CLI appends turns by UUID.
-use super::provider_log::{LogState, chat_title, read_chat, read_summary};
+use super::provider_log::{LogState, chat_title, read_chat, read_summary, within};
 use super::*;
 use futures::future::{Either, select};
 #[cfg(test)]
@@ -328,7 +328,7 @@ fn scan_dirs(codex: &Path, claude: &Path, roots: &[PathBuf], old: Vec<Arc<Snapsh
             if cancelled() {
                 return Vec::new();
             }
-            if let Some(previous) = cache.get(&path).filter(|s| s.modified == modified && s.size == size && roots.contains(&s.root)) {
+            if let Some(previous) = cache.get(&path).filter(|s| s.modified == modified && s.size == size && within(&s.root, roots)) {
                 out.push(previous.clone());
             } else if let Some((root, id, turns, state)) = read_summary(provider, &path, roots, size) {
                 out.push(Arc::new(Snapshot {
@@ -524,6 +524,46 @@ mod tests {
         assert!(scan_dirs(&codex, &claude, &roots, vec![], || false).is_empty());
         fs::remove_file(&c).unwrap();
         assert!(scan_dirs(&codex, &claude, &roots, refreshed, || false).is_empty());
+    }
+
+    // A chat started in an app target under the opened repository belongs to that project. A path that only
+    // looks inside the root by its prefix, through `..`, a link or a longer sibling name, does not.
+    #[test]
+    fn history_lists_chats_started_in_a_project_subfolder() {
+        let folder = Folder::new("local-agent-sync-subfolder");
+        let dir = folder.0.canonicalize().unwrap();
+        let root = dir.join("OzmaBot");
+        let target = root.join("App");
+        let outside = dir.join("outside");
+        for path in [&target, &outside, &dir.join("OzmaBot2")] {
+            fs::create_dir_all(path).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let claude = dir.join("projects");
+        let chat = |n: usize, cwd: PathBuf| {
+            let id = format!("12345678-1234-1234-1234-12345678900{n}");
+            let rows = [
+                json!({"cwd":cwd,"sessionId":id,"type":"user","message":{"content":format!("question {n}")}}),
+                json!({"cwd":cwd,"sessionId":id,"type":"assistant","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"answer"}]}}),
+            ];
+            let path = claude.join(format!("project-{n}/{id}.jsonl"));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        };
+        chat(1, target.clone());
+        chat(2, root.join("App/../../outside"));
+        chat(3, root.join("link"));
+        chat(4, dir.join("OzmaBot2"));
+        let roots = std::slice::from_ref(&root);
+        let items = scan_dirs(&dir.join("sessions"), &claude, roots, vec![], || false);
+        assert_eq!(items.iter().map(|s| s.root.clone()).collect::<Vec<_>>(), [target.clone()]);
+        let cached = scan_dirs(&dir.join("sessions"), &claude, roots, items.clone(), || false);
+        assert!(Arc::ptr_eq(&cached[0], &items[0]), "an unchanged subfolder chat stays cached");
+        let mut session = Session::new(Provider::Claude);
+        session.share(target.clone());
+        session.remote = Some(items[0].id.clone());
+        assert!(session.matches_log(&items[0]));
     }
 }
 
