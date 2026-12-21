@@ -1,6 +1,6 @@
 //! Keep a bounded native fallback and the source for explicit activation, including
 //! script-only documents that do not produce any text for the preview.
-use super::{Model, preview::Preview};
+use super::{Model, cache, preview::Preview};
 use crate::markdown::{Block, Inline, Span};
 use quick_xml::{Reader, events::Event};
 use serde_json::{Value, json};
@@ -14,17 +14,30 @@ pub(super) type Cache = std::collections::BTreeMap<String, std::collections::BTr
 pub(super) struct Slot {
     fields: usize,
     result: Option<Resolved>,
+    bytes: usize,
+}
+
+fn slot_bytes(schema: &str, name: &str) -> usize {
+    schema.len() + name.len() + size_of::<Slot>() + 128
+}
+
+fn slot<'a>(cache: &'a mut Cache, bytes: &mut usize, schema: &str, name: &str) -> &'a mut Slot {
+    cache.entry(schema.into()).or_default().entry(name.into()).or_insert_with(|| {
+        *bytes = bytes.saturating_add(slot_bytes(schema, name));
+        Slot::default()
+    })
 }
 
 // Count server fields while parsing each page. A live patch only visits the
 // incoming and discarded rows, even if the same document appears many times.
-pub(super) fn merge(cache: &mut Cache, incoming: Cache) {
+pub(super) fn merge(model: &mut Model, incoming: Cache) {
     for (schema, entries) in incoming {
-        let group = cache.entry(schema).or_default();
         for (name, entry) in entries {
-            let slot = group.entry(name).or_default();
+            let slot = slot(&mut model.frame_markup, &mut model.cache_bytes, &schema, &name);
             slot.fields += entry.fields;
             if entry.result.is_some() {
+                cache::adjust(&mut model.cache_bytes, slot.bytes, entry.bytes);
+                slot.bytes = entry.bytes;
                 slot.result = entry.result;
             }
         }
@@ -43,10 +56,12 @@ pub(super) fn release(model: &mut Model, rows: impl Iterator<Item = usize>) {
             let Some(entry) = group.get_mut(name) else { continue };
             entry.fields = entry.fields.saturating_sub(1);
             if entry.fields == 0 {
+                let bytes = entry.bytes.saturating_add(slot_bytes(schema, name));
                 group.remove(name);
                 if group.is_empty() {
                     cache.remove(schema);
                 }
+                cache::adjust(&mut model.cache_bytes, bytes, 0);
             }
         }
     }
@@ -101,11 +116,12 @@ impl Markup {
     pub fn pending(model: &mut Model) -> Vec<Self> {
         // Limit eager previews, not the number of controls the user can activate.
         let mut cache = Cache::default();
+        let mut bytes = 0;
         let mut out: Vec<Self> = vec![];
         for (row, cells) in model.rows.iter().enumerate() {
             for col in 0..cells.len() {
                 let Some((schema, name)) = preview_ref(model, row, col) else { continue };
-                cache.entry(schema.into()).or_default().entry(name.into()).or_default().fields += 1;
+                slot(&mut cache, &mut bytes, schema, name).fields += 1;
                 if let Some(group) = out.iter_mut().find(|g| g.schema == schema && g.name == name) {
                     group.cells.push((row, col));
                 } else if out.len() < 6 {
@@ -118,6 +134,7 @@ impl Markup {
             }
         }
         model.frame_markup = cache;
+        model.cache_bytes = model.cache_bytes.saturating_add(bytes);
         out
     }
 
@@ -143,14 +160,17 @@ impl Markup {
     }
 
     pub fn apply(self, model: &mut Model, response: &Value) {
-        self.store(model, Cached::read(response));
+        self.store(model, Cached::read(response), cache::response_bytes(response));
     }
 
-    pub fn store(self, model: &mut Model, result: Resolved) {
+    pub fn store(self, model: &mut Model, result: Resolved, bytes: usize) {
         for (row, col) in self.cells {
             model.rows[row][col].rich = result.as_ref().ok().and_then(|doc| doc.blocks.clone());
         }
-        model.frame_markup.entry(self.schema).or_default().entry(self.name).or_default().result = Some(result);
+        let slot = slot(&mut model.frame_markup, &mut model.cache_bytes, &self.schema, &self.name);
+        cache::adjust(&mut model.cache_bytes, slot.bytes, bytes);
+        slot.bytes = bytes;
+        slot.result = Some(result);
     }
 }
 

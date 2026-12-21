@@ -1,4 +1,5 @@
 //! OzmaCRM's user_views/combined.ts binds updates to domain fields, not displayed column names.
+use super::cache;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -27,6 +28,45 @@ struct Record {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Field(Record, String);
+
+// Choosing the current ID can retain a display name on a clean page.
+// Keep its cost with the same field map used by edits, joins and discard.
+#[derive(Default)]
+struct FieldLabels {
+    entries: BTreeMap<Field, String>,
+    bytes: usize,
+}
+
+impl FieldLabels {
+    fn weight(field: &Field, label: &str) -> usize {
+        size_of::<(Field, String)>() + 64 + field.0.schema.len() + field.0.entity.len() + field.1.len() + label.len()
+    }
+
+    fn get(&self, field: &Field) -> Option<&String> {
+        self.entries.get(field)
+    }
+
+    fn insert(&mut self, field: Field, label: String) {
+        let bytes = Self::weight(&field, &label);
+        let len = label.len();
+        if let Some(old) = self.entries.insert(field, label) {
+            cache::adjust(&mut self.bytes, old.len(), len);
+        } else {
+            self.bytes = self.bytes.saturating_add(bytes);
+        }
+    }
+
+    fn remove(&mut self, field: &Field) {
+        if let Some(old) = self.entries.remove(field) {
+            cache::adjust(&mut self.bytes, Self::weight(field, &old), 0);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
 
 #[derive(Clone)]
 pub struct Cell {
@@ -83,7 +123,9 @@ pub struct Action {
 pub struct Model {
     pub scope: usize,
     pub(super) page_token: Option<String>,
+    // Retained data and row charges. snapshot_bytes adds the live lookup directory.
     pub(super) cache_bytes: usize,
+    pub(super) cache_rows: Vec<usize>,
     // A nested creation form displays its defaults without submitting an untouched row.
     pub blank: bool,
     pub(super) frame_markup: super::markup::Cache,
@@ -116,7 +158,7 @@ pub struct Model {
     original_rows: usize,
     next_key: usize,
     defaults: BTreeMap<String, Value>,
-    labels: BTreeMap<Field, String>,
+    labels: FieldLabels,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Cell>>,
     pub(super) panel: super::buttons::Panel,
@@ -126,22 +168,34 @@ pub struct Model {
     changes: BTreeMap<Field, Value>,
 }
 
-pub(super) fn merge_user_strings(target: &mut Value, incoming: Value) {
-    let Value::Object(groups) = incoming else { return };
+// The translation dictionary is cumulative across pages. Return only the
+// storage removed and inserted, without walking unrelated schemas or messages.
+pub(super) fn merge_user_strings(target: &mut Value, incoming: Value) -> (usize, usize) {
+    let Value::Object(groups) = incoming else { return (0, 0) };
+    let (mut removed, mut added) = (0, 0);
     if !target.is_object() {
         *target = json!({});
+        added += cache::member_bytes("userStrings");
     }
     for (schema, messages) in groups {
         let Value::Object(messages) = messages else { continue };
-        if !target[&schema].is_object() {
-            target[&schema] = json!({});
+        let group = &mut target[&schema];
+        if !group.is_object() {
+            *group = json!({});
+            added += cache::member_bytes(&schema);
         }
         for (key, text) in messages {
-            if text.is_string() {
-                target[&schema][&key] = text;
+            let Value::String(text) = text else { continue };
+            if let Some(previous) = group[&key].as_str() {
+                removed += previous.len() * 2;
+            } else {
+                added += cache::member_bytes(&key);
             }
+            added += text.len() * 2;
+            group[&key] = Value::String(text);
         }
     }
+    (removed, added)
 }
 
 pub(super) fn user_label<'a>(strings: &'a Value, value: &'a Value) -> Option<&'a str> {
@@ -337,6 +391,7 @@ impl Model {
             scope: 0,
             page_token: None,
             cache_bytes: usize::MAX,
+            cache_rows: Vec::new(),
             blank: false,
             frame_markup: BTreeMap::new(),
             form_mode: mode.map(Into::into),
@@ -371,7 +426,7 @@ impl Model {
             defaults: BTreeMap::new(),
             board: OnceLock::new(),
 
-            labels: BTreeMap::new(),
+            labels: FieldLabels::default(),
             columns: columns
                 .iter()
                 .enumerate()
@@ -534,6 +589,10 @@ impl Model {
     pub(super) fn append(&mut self, mut page: Self) {
         let start = self.rows.len();
         self.merge_labels(&mut page, |row| row + start);
+        // Local CSV drafts never enter a snapshot. Discard restores the server prefix.
+        if page.original_rows != 0 || page.rows.is_empty() {
+            self.merge_cache_rows(&mut page, None);
+        }
         self.merge_metadata(&mut page);
         self.original_rows += page.original_rows;
         self.rows.extend(page.rows);
@@ -554,15 +613,27 @@ impl Model {
         if page.username.is_some() {
             self.username = page.username.take();
         }
-        self.cache_bytes = self.cache_bytes.saturating_add(page.cache_bytes);
-        self.parents.append(&mut page.parents);
+        // accepts_more verified all existing parent lists. Only newly discovered
+        // entities add ancestry to the retained page.
+        for (key, parents) in std::mem::take(&mut page.parents) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.parents.entry(key) {
+                let added = cache::parents_bytes(entry.key(), &parents);
+                self.cache_bytes = self.cache_bytes.saturating_add(added);
+                entry.insert(parents);
+            }
+        }
         self.board.take();
-        self.board_labels.append(&mut page.board_labels);
+        for (id, label) in std::mem::take(&mut page.board_labels) {
+            self.remember_board_label(id, label);
+        }
         self.changes.append(&mut page.changes);
-        self.labels.append(&mut page.labels);
+        for (field, label) in std::mem::take(&mut page.labels).entries {
+            self.labels.insert(field, label);
+        }
         self.removed.append(&mut page.removed);
-        super::markup::merge(&mut self.frame_markup, std::mem::take(&mut page.frame_markup));
-        merge_user_strings(&mut self.user_strings, page.user_strings.take());
+        super::markup::merge(self, std::mem::take(&mut page.frame_markup));
+        let (removed, added) = merge_user_strings(&mut self.user_strings, page.user_strings.take());
+        cache::adjust(&mut self.cache_bytes, removed, added);
     }
 
     pub(super) fn field_disabled(&self, row: usize, col: usize) -> bool {
@@ -736,7 +807,9 @@ impl Model {
         for (row, col) in self.aliases[field].clone() {
             self.rows[row][col].dirty = self.changes.contains_key(field);
             self.reindex_cell(row, col);
+            let before = self.rows[row][col].display.len();
             self.format_cell(row, col);
+            self.adjust_row(row, before * 2, self.rows[row][col].display.len() * 2);
         }
     }
 }

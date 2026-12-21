@@ -86,8 +86,8 @@ impl View {
         };
         let parse = cx.background_executor().spawn(async move {
             if let Some(mut page) = labels {
-                page.model.cache_bytes = page.model.cache_bytes.saturating_add(super::cache::response_bytes(&data));
                 if page.author {
+                    page.model.cache_bytes = page.model.cache_bytes.saturating_add(super::cache::response_bytes(&data));
                     page.author = false;
                     page.model.username = data["username"].as_str().map(str::to_owned);
                 } else if let Some(markup) = page.markup.pop() {
@@ -166,7 +166,7 @@ impl View {
                             model.arguments = None;
                         }
                         model.page_token = realtime::token(&data["pageToken"]);
-                        model.cache_bytes = super::cache::page_bytes(&data, &model);
+                        model.measure_page(&mut data);
                         // Deltas retain the applied query and its labels in Model::merge_metadata.
                         let full = patch.is_none() && request.movement != PageMove::Append;
                         model.index_labels(&home, full);

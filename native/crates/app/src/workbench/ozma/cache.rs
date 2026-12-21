@@ -1,11 +1,12 @@
 //! Only an explicit Back can reuse a page. Navigation history keeps the cheap
 //! query and presentation state independently, so eviction always falls back to a read.
+mod cost;
 use super::{Grid, Model, Outcome, Phase, View, Workbench, nested::Nested, pages::PageMove};
+pub(super) use cost::{adjust, forbidden, member_bytes, parents_bytes, response_bytes};
 use gpui::{Context, Task};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, VecDeque},
-    mem::{size_of, size_of_val},
     time::{Duration, Instant},
 };
 
@@ -34,33 +35,6 @@ pub(super) struct Cache {
     context_generation: u64,
     pub stale: bool,
     pub(super) discard_reply: bool,
-}
-
-// Estimate on the parsing executor. Account for the source, display strings,
-// row indices and derived cells. Appends and patches add to the estimate.
-pub(super) fn response_bytes(data: &Value) -> usize {
-    fn weight(value: &Value) -> usize {
-        size_of::<Value>() + match value {
-            Value::String(s) => s.len(),
-            Value::Array(items) => items.iter().map(weight).sum(),
-            Value::Object(items) => items.iter().map(|(key, child)| key.len() + 64 + weight(child)).sum(),
-            _ => 0,
-        }
-    }
-    if data["restricted"] == true || !data["error"].is_null() {
-        return usize::MAX;
-    }
-    weight(data).saturating_mul(2)
-}
-
-pub(super) fn page_bytes(data: &Value, model: &Model) -> usize {
-    let rows: usize = model.rows.iter().map(|row| {
-        256 + row.iter().map(|cell| {
-            let media = if cell.media.is_some() { 4096 } else { 0 };
-            size_of_val(cell) + 128 + media + cell.display.len() * 2
-        }).sum::<usize>()
-    }).sum();
-    response_bytes(data).saturating_add(rows).saturating_add(size_of::<Snapshot>())
 }
 
 impl Cache {
@@ -238,7 +212,7 @@ impl View {
         let mut bytes = 0usize;
         for model in self.models() {
             let grid = self.grid_at(model.scope);
-            bytes = bytes.saturating_add(model.cache_bytes);
+            bytes = bytes.saturating_add(model.snapshot_bytes());
             if bytes > BUDGET || grid.failed.is_some() || grid.pending_search || grid.filter.trim() != self.query_at(model.scope).search {
                 return None;
             }

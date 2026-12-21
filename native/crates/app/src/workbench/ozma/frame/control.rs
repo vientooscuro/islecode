@@ -209,8 +209,7 @@ impl Workbench {
                 }
                 let activate = result.is_ok() && activate_in == Some(window.window_handle());
                 let model = view.model_at_mut(address.scope).unwrap();
-                model.cache_bytes = model.cache_bytes.saturating_add(bytes);
-                markup.store(model, result);
+                markup.store(model, result, bytes);
                 view.remeasure_frame(address.scope);
                 if activate {
                     wb.activate_ozma_frame(address, window, cx);

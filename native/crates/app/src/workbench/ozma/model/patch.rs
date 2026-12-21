@@ -45,12 +45,21 @@ impl Model {
     }
 
     fn reorder_rows(&mut self, page: Self, patch: &Patch) {
+        let old_rows = self.rows.len();
         self.append(page);
         if let Some(index) = &mut self.directory {
             index.remap(|row| patch.reverse[row]);
         }
         markup::release(self, patch.reverse.iter().enumerate().filter_map(|(r, to)| to.is_none().then_some(r)));
         self.original_rows = patch.order.len();
+        if self.cache_rows.len() == patch.reverse.len() {
+            for (row, to) in patch.reverse.iter().enumerate() {
+                if to.is_none() {
+                    super::super::cache::adjust(&mut self.cache_bytes, self.cache_rows[row], 0);
+                }
+            }
+            reorder(&mut self.cache_rows, &patch.order);
+        }
         reorder(&mut self.rows, &patch.order);
         reorder(&mut self.row_attrs, &patch.order);
         reorder(&mut self.row_actions, &patch.order);
@@ -59,12 +68,19 @@ impl Model {
         reorder(&mut self.selections, &patch.order);
         self.names = std::mem::take(&mut self.names).into_iter()
             .filter_map(|((r, c), names)| Some(((patch.reverse[r]?, c), names))).collect();
-        self.aliases.retain(|_, positions| {
+        self.aliases.retain(|field, positions| {
+            // A picker override outranks the server pun. An appended row can
+            // reuse the field key without inheriting any of its old aliases.
+            let mut survives = false;
             positions.retain_mut(|(row, _)| {
                 let Some(new) = patch.reverse[*row] else { return false };
+                survives |= *row < old_rows;
                 *row = new;
                 true
             });
+            if !survives {
+                self.labels.remove(field);
+            }
             !positions.is_empty()
         });
     }
@@ -76,6 +92,7 @@ impl Model {
             }
         }
         self.merge_labels(&mut page, |row| indices[row]);
+        self.merge_cache_rows(&mut page, Some(indices));
         self.merge_metadata(&mut page);
         markup::release(self, indices.iter().copied());
         for &row in indices {
@@ -84,6 +101,7 @@ impl Model {
                 if let Some(field) = &cell.field && let Some(positions) = self.aliases.get_mut(field) {
                     positions.retain(|&(r, _)| r != row);
                     if positions.is_empty() {
+                        self.labels.remove(field);
                         self.aliases.remove(field);
                     }
                 }
