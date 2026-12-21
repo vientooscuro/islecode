@@ -37,6 +37,28 @@ impl Selection {
         self.anchor.col.min(self.cursor.col)..=self.anchor.col.max(self.cursor.col)
     }
 
+    // Grid::can_replace_cells guarantees an unfiltered, unsorted source projection.
+    // Only the original placement or an independent child can keep its coordinates.
+    pub(in crate::workbench::ozma) fn survives_replacements(&self, view: &View, old: &Model, page: &Model, indices: &[usize]) -> bool {
+        let same = self.scope == old.scope;
+        if self.down.is_some() || view.cache.stale
+            || !same && (self.scope == 0 || old.scope == 0 || view.nested.contains(self.scope, old.scope) || view.nested.contains(old.scope, self.scope))
+            || [self.scope, old.scope].into_iter().any(|scope| {
+                view.range_grid(scope).is_none_or(|grid| grid.pending_search || !grid.filter.is_empty() || grid.local_filter || grid.order.is_some())
+            })
+        {
+            return false;
+        }
+        let selected = self.rows();
+        indices.iter().enumerate().all(|(index, &row)| {
+            !(same && selected.contains(&row)) && old.same_record(row, page, index)
+                && old.rows[row].iter().zip(&page.rows[index]).enumerate().all(|(col, (a, b))| {
+                    a.origin == b.origin && a.binding() == b.binding() && a.select_allowed == b.select_allowed && a.editable == b.editable
+                        && (old.column_attrs[col]["entry_id"] != true || old.value(row, col) == page.value(index, col))
+                })
+        }) && !view.model_at(self.scope).unwrap().shares_fields(selected, page)
+    }
+
     pub(super) fn highlight(&self, row: usize, col: usize) -> Option<bool> {
         (self.rows().contains(&row) && self.cols().contains(&col)).then_some(self.cursor == Pos { row, col })
     }
@@ -64,7 +86,28 @@ impl View {
     }
 
     pub(super) fn table_range(&self, scope: usize) -> Option<&Selection> {
+        // Keep GPUI's focus node and highlight while awaiting a delta.
+        // Escape can release it, but no command may use the pending coordinates.
+        if let Some(refresh) = &self.live.inflight {
+            let range = self.range.as_deref()?;
+            return (range.scope == scope && range.down.is_none() && !refresh.schema() && !self.cache.stale
+                && self.visible() && range.ticket == self.ticket() && self.model_at(scope).is_some()
+                && range.epoch == self.grid_at(scope).epoch).then_some(range);
+        }
         self.current_range().filter(|range| range.scope == scope)
+    }
+
+    pub(in crate::workbench::ozma) fn focused_table_range(&self, window: &Window) -> Option<&Selection> {
+        let range = self.table_range(self.range.as_deref()?.scope)?;
+        range.focus.is_focused(window).then_some(range)
+    }
+
+    pub(in crate::workbench::ozma) fn restore_live_range(&mut self, mut range: Box<Selection>) {
+        let Some(grid) = self.range_grid(range.scope) else { return };
+        range.ticket = self.ticket();
+        range.epoch = grid.epoch;
+        range.extending = false;
+        self.range = Some(range);
     }
 
     pub(in crate::workbench::ozma) fn range_focus(&self) -> Option<&FocusHandle> {
@@ -205,9 +248,13 @@ impl Workbench {
     }
 
     fn focused_range(&self, window: &Window) -> Option<(&View, &Selection)> {
+        self.focused_table(window).filter(|(view, _)| view.live.inflight.is_none())
+    }
+
+    fn focused_table(&self, window: &Window) -> Option<(&View, &Selection)> {
         let view = self.ozma.as_ref()?;
-        let range = view.current_range()?;
-        if !range.focus.is_focused(window) || !self.workspace_trust.is_trusted() || self.quick_inputs.current().is_some() || self.ozma.draining()
+        let range = view.focused_table_range(window)?;
+        if !self.workspace_trust.is_trusted() || self.quick_inputs.current().is_some() || self.ozma.draining()
             || self.marked_text.is_some() || self.input_composing()
             || !self.ozma.selected(view.tab) || self.editors.active_tab().and_then(TabId::of) != Some(view.tab)
         {
@@ -233,7 +280,10 @@ impl Workbench {
         if !mods.shift && matches!(key.key.as_str(), "backspace" | "delete") {
             return self.ozma_range_clipboard("deleteRight", window, cx);
         }
-        let Some((view, range)) = self.focused_range(window) else { return false };
+        let Some((view, range)) = self.focused_table(window) else { return false };
+        if view.live.inflight.is_some() && key.key != "escape" {
+            return false;
+        }
         let scope = range.scope;
         let grid = view.grid_at(scope);
         let model = view.model_at(scope).unwrap();

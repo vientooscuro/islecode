@@ -26,6 +26,12 @@ impl Model {
         (matches!(left.0.id, Key::Existing(_)) || self.scope == other.scope) && binding(other, index, field) == Some(left)
     }
 
+    // A live delta can touch the same writable field through a join or
+    // a sibling view. Probe the patch keys, never the whole selected range.
+    pub(in crate::workbench::ozma) fn shares_fields(&self, rows: std::ops::RangeInclusive<usize>, patch: &Self) -> bool {
+        patch.aliases.keys().any(|field| self.aliases.get(field).is_some_and(|cells| cells.iter().any(|(row, _)| rows.contains(row))))
+    }
+
     pub fn change(&self, row: usize, col: Option<usize>) -> Option<Change> {
         if let Some(col) = col {
             let field = self.rows.get(row)?.get(col)?.field.as_ref()?;

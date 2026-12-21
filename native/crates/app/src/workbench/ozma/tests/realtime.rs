@@ -442,7 +442,7 @@ fn cache_weight_includes_clean_picker_labels_and_releases_replacements() {
     assert_eq!(model.snapshot_bytes(), original);
 }
 
-fn picker_rows(rows: &[(i64, i64, &str)]) -> Model {
+fn picker_table(rows: &[(i64, i64, &str)]) -> Value {
     let mut view = table(&[]);
     let kind = json!({"type":"reference","entity":{"schema":"crm","name":"people"}});
     view["info"]["domains"]["1"]["caption"]["field"]["fieldType"] = kind.clone();
@@ -451,7 +451,11 @@ fn picker_rows(rows: &[(i64, i64, &str)]) -> Model {
         "mainId":record,"domainId":1,"entityIds":{"1":{"id":record}},
         "values":[{"value":id,"pun":pun},{"value":"new"},{}]
     })).collect());
-    measured(view)
+    view
+}
+
+fn picker_rows(rows: &[(i64, i64, &str)]) -> Model {
+    measured(picker_table(rows))
 }
 
 #[test]
@@ -750,6 +754,140 @@ fn patch_replacements_grow_and_shrink_a_fitted_column(cx: &mut gpui::TestAppCont
             assert_eq!(width(cx), initial);
         }
     }
+}
+
+fn focus_range(cx: &mut VisualTestContext, column: &'static str, row: &'static str) {
+    let point = gpui::point(cx.debug_bounds(column).unwrap().left() + gpui::px(4.), cx.debug_bounds(row).unwrap().center().y);
+    cx.simulate_click(point, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn live_range_keeps_the_keyboard_but_not_reference_metadata_across_unrelated_replacements(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let page = picker_table(&[(1, 11, "One"), (2, 12, "Two"), (3, 13, "Old")]);
+    let mut pending = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":FIRST}));
+    focus_range(cx, "ozma-column-0", "ozma-table-row-0");
+    cx.simulate_keystrokes("shift-down cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("One\nTwo\n"));
+    let focus = wb.read_with(cx, |wb, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(view.copied_refs.is_some());
+        view.range_focus().unwrap().clone()
+    });
+    event(&wb, cx, FIRST, "patch");
+    advance(cx, 280);
+    assert_eq!(sent(&mut pending)["realtime"], FIRST);
+    cx.simulate_keystrokes("down cmd-v");
+    wb.update_in(cx, |wb, w, cx| {
+        assert!(focus.is_focused(w) && wb.ozma.as_ref().unwrap().focus.contains_focused(w, cx));
+        assert!(!wb.ozma.as_ref().unwrap().dirty());
+    });
+    let mut pending = reply(&wb, cx, json!({
+        "session":"one","view":picker_table(&[(3, 14, "Fresh")]),"pageToken":SECOND,
+        "rowPatch":{"base":FIRST,"length":3,"moves":[],"indices":[2]}
+    }));
+    wb.update_in(cx, |wb, w, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert!(focus.is_focused(w) && view.focused_range_scope(w) == Some(0));
+        assert!(view.copied_refs.is_none());
+    });
+    cx.simulate_keystrokes("shift-down ctrl-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("One\nTwo\nFresh\n"));
+    cx.simulate_keystrokes("up cmd-c");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("Two\n"));
+    event(&wb, cx, SECOND, "patch");
+    advance(cx, 280);
+    assert_eq!(sent(&mut pending)["realtime"], SECOND);
+    let _idle = reply(&wb, cx, json!({"session":"one","base":SECOND,"unchanged":true,"pageToken":THIRD}));
+    wb.update_in(cx, |wb, w, _| {
+        let view = wb.ozma.as_ref().unwrap();
+        assert_eq!(view.focused_range_scope(w), Some(0));
+        assert!(view.copied_refs.is_none());
+    });
+}
+
+#[gpui::test]
+fn live_range_never_retargets_a_repeated_paste_after_a_projection_or_focus_change(cx: &mut gpui::TestAppContext) {
+    for case in ["selected", "identity", "join", "reorder", "sorted", "full", "restricted", "focus", "drag", "escape", "search"] {
+        let (wb, cx) = fixture(cx);
+        open(&wb, cx, "one");
+        let mut page = table(&[(1,"One"),(2,"Two")]);
+        if case == "join" {
+            page["result"]["rows"][1]["entityIds"]["1"]["id"] = 1.into();
+        }
+        let mut pending = reply(&wb, cx, json!({"session":"one","view":page,"pageToken":FIRST}));
+        if case == "sorted" {
+            click(cx, "ozma-column-0");
+        }
+        if case == "drag" {
+            let start = cx.debug_bounds("ozma-value-0-0").unwrap().center();
+            cx.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::none());
+            cx.run_until_parked();
+        } else {
+            focus_range(cx, "ozma-column-0", "ozma-table-row-0");
+        }
+        wb.update_in(cx, |wb, w, _| assert_eq!(wb.ozma.as_ref().unwrap().focused_range_scope(w), Some(0)));
+        event(&wb, cx, FIRST, "patch");
+        advance(cx, 280);
+        assert_eq!(sent(&mut pending)["realtime"], FIRST);
+        let mut payload = json!({"session":"one","view":table(&[(2,"Fresh")]),"pageToken":SECOND,
+            "rowPatch":{"base":FIRST,"length":2,"moves":[],"indices":[1]}});
+        match case {
+            "selected" => {
+                cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into())));
+                cx.simulate_keystrokes("cmd-v cmd-v");
+                assert!(!wb.read_with(cx, |wb, _| wb.ozma.as_ref().unwrap().dirty()));
+                payload["view"] = table(&[(1, "Fresh")]);
+                payload["rowPatch"]["indices"] = json!([0]);
+            }
+            "identity" => payload["view"] = table(&[(9, "Fresh")]),
+            "join" => payload["view"]["result"]["rows"][0]["entityIds"]["1"]["id"] = 1.into(),
+            "sorted" | "drag" => {}
+            "reorder" => {
+                payload["view"] = table(&[]);
+                payload["rowPatch"] = json!({"base":FIRST,"length":2,"moves":[[0,1],[1,0]],"indices":[]});
+            }
+            "full" => {
+                payload["view"] = table(&[(1, "One"), (2, "Fresh")]);
+                payload["rowPatch"] = Value::Null;
+            }
+            "restricted" => payload["restricted"] = true.into(),
+            "focus" => wb.update_in(cx, |wb, w, cx| w.focus(&wb.editor_focus, cx)),
+            "escape" => cx.simulate_keystrokes("escape"),
+            "search" => click(cx, "ozma-input"),
+            _ => unreachable!(),
+        }
+        let _idle = reply(&wb, cx, payload);
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("stale".into())));
+        cx.simulate_keystrokes("cmd-v cmd-v");
+        wb.update_in(cx, |wb, w, _| {
+            let view = wb.ozma.as_ref().unwrap();
+            assert!(view.range.is_none() && !view.dirty(), "{case}");
+            if case == "focus" {
+                assert!(wb.editor_focus.is_focused(w));
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn live_range_stays_in_the_focused_sibling_table(cx: &mut gpui::TestAppContext) {
+    let (wb, cx) = fixture(cx);
+    open(&wb, cx, "one");
+    let mut pending = paired_children(&wb, cx);
+    focus_range(cx, "ozma-child-1-column-0", "ozma-child-1-table-row-0");
+    event(&wb, cx, THIRD, "patch");
+    advance(cx, 280);
+    assert_eq!(sent(&mut pending)["scope"], 2);
+    let _idle = reply(&wb, cx, json!({
+        "session":"one","view":table(&[(9,"Fresh")]),"pageToken":FOURTH,
+        "rowPatch":{"base":THIRD,"length":1,"moves":[],"indices":[0]}
+    }));
+    cx.simulate_keystrokes("cmd-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("north\n"));
+    wb.update_in(cx, |wb, w, _| assert_eq!(wb.ozma.as_ref().unwrap().focused_range_scope(w), Some(1)));
 }
 
 #[gpui::test]

@@ -722,6 +722,7 @@ impl View {
         events: Option<super::special::Events>, highlight: bool, cx: &mut Context<Workbench>,
     ) {
         let PageRequest { scope, query, .. } = request;
+        let range = self.range.take();
         if patch.is_none() {
             self.check_filter_metadata(&mut page);
         }
@@ -743,6 +744,7 @@ impl View {
         let widths = patch.as_ref()
             .filter(|p| p.replacements && children.is_empty() && detail.is_none() && grid.can_replace_cells(old, &page, &p.indices))
             .map(|p| grid.replacement_widths(old, &page, p));
+        let range = range.filter(|r| widths.is_some() && patch.as_ref().is_some_and(|p| r.survives_replacements(self, old, &page, &p.indices)));
         let saved = widths.is_none().then(|| grid.remember(old, detail));
         let board = widths.as_ref().and_then(|_| grid.board_scroll.remember(old));
         let dormant = (saved.is_some() && self.search.scope != scope && grid.pending_search)
@@ -819,6 +821,9 @@ impl View {
         self.watch_scroll(scope, cx);
         self.queue_visible(scope, self.detail_at(scope).unwrap_or(0));
         self.finish_related(scope, cx);
+        if let Some(range) = range {
+            self.restore_live_range(range);
+        }
     }
 
     pub(super) fn accept_more(&mut self, request: PageRequest, mut page: Model, cx: &mut Context<Workbench>) {
