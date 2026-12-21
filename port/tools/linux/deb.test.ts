@@ -60,6 +60,22 @@ test.skipIf(skip)('the control file names the package, its version, arch and dep
 	expect(control).not.toMatch(/microsoft|visual-studio/i);
 });
 
+test.skipIf(skip)('the IsleCode package, desktop entry and URL handler use the same identity', () => {
+	const { code, control, read, mode } = build({
+		...stable, applicationName: 'islecode', nameShort: 'IsleCode', nameLong: 'IsleCode',
+		linuxDesktopName: 'com.vientooscuro.islecode', linuxIconName: 'islecode', urlProtocol: 'islecode',
+	});
+	expect(code).toBe(0);
+	expect(field(control, 'Package')).toBe('islecode');
+	expect(field(control, 'Maintainer')).toBe('IsleCode Maintainers <vientooscuro@users.noreply.github.com>');
+	expect(field(control, 'Homepage')).toBe('https://islecode.dev');
+	expect(read('usr/share/appdata/com.vientooscuro.islecode.appdata.xml')).toContain('<url type="homepage">https://islecode.dev</url>');
+	expect(read('usr/share/applications/com.vientooscuro.islecode.desktop')).toContain('Exec=/usr/share/islecode/islecode %F\n');
+	expect(read('usr/share/applications/com.vientooscuro.islecode.UrlHandler.desktop')).toContain('MimeType=x-scheme-handler/islecode;\n');
+	expect(read('DEBIAN/postinst')).toContain('ln -s /usr/share/islecode/bin/islecode /usr/bin/islecode\n');
+	expect(mode('usr/share/islecode/islecode')).toBe(0o755);
+});
+
 test.skipIf(skip)('an insider build sorts before the stable build of the same version', () => {
 	const { code, control } = build({ ...stable, version: '1.150.0-insider', release: 2, quality: 'insider' });
 	expect(code).toBe(0);

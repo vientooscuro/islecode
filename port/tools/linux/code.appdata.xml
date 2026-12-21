@@ -6,7 +6,7 @@
 	<metadata_license>MIT</metadata_license>
 	<project_license>LicenseRef-IsleCode-1.0 AND Apache-2.0 AND MIT</project_license>
 	<name>@@NAME_LONG@@</name>
-	<url type="homepage">https://github.com/vientooscuro/rscode</url>
+	<url type="homepage">https://islecode.dev</url>
 	<summary>Visual Studio Code, rebuilt in Rust</summary>
 	<description>
 		<p>@@NAME_LONG@@ is a Rust and GPUI port of Visual Studio Code: the same editor, workbench and extensions, as a native app without Electron.</p>

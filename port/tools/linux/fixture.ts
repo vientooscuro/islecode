@@ -20,10 +20,12 @@ export function fakeVscodeSrc(dir: string) {
 // A package-linux folder: an ELF named applicationName (a copy of the system's `true`), bin/<applicationName>, the
 // icon, and resources/app/product.json with the fields the script reads.
 export function fakeFolder(dir: string, product: Record<string, unknown> | null) {
+	const name = String(product?.applicationName ?? stable.applicationName);
+	const icon = String(product?.linuxIconName ?? stable.linuxIconName);
 	mkdirSync(dir, { recursive: true });
-	copyFileSync(realpathSync(realTrue()), join(dir, 'rscode'));
-	write(join(dir, 'bin/rscode'), '#!/usr/bin/env sh\nexit 0\n', 0o755);
-	write(join(dir, 'rscode.png'), 'png');
+	copyFileSync(realpathSync(realTrue()), join(dir, name));
+	write(join(dir, 'bin', name), '#!/usr/bin/env sh\nexit 0\n', 0o755);
+	write(join(dir, `${icon}.png`), 'png');
 	write(join(dir, 'resources/app/package.json'), '{}');
 	if (product) {
 		write(join(dir, 'resources/app/product.json'), JSON.stringify(product));
