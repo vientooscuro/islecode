@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 mod format;
 mod group;
 mod patch;
-pub(super) use format::{calendar_value, markdown, preview};
+pub(super) use format::{calendar_value, markdown, preview, table_preview};
 #[cfg(test)]
 pub(super) use format::CalendarFormat;
 pub(super) mod records;
@@ -605,7 +605,7 @@ impl Model {
     }
 
     pub(super) fn column_caption(&self, col: usize) -> &str {
-        self.column_attr(col, "caption").and_then(|caption| self.user_label(caption)).unwrap_or(&self.columns[col])
+        self.field_caption(None, col)
     }
 
     pub fn attr(&self, row: usize, col: usize, key: &str) -> &Value {

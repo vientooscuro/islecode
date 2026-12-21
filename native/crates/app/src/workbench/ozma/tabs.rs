@@ -203,7 +203,7 @@ impl Tabs {
         }
         if tabs.iter().any(|tab| {
             let view = &self.views[tab];
-            !view.idle() || view.dirty() || view.calendar.is_some() || view.input.view.marked.is_some()
+            !view.idle_except_inspector() || view.dirty() || view.calendar.is_some() || view.input.view.marked.is_some()
         }) {
             return false;
         }
@@ -295,6 +295,7 @@ impl Workbench {
             && let Some(view) = self.ozma.get_mut(tab)
         {
             view.frames.hide();
+            view.inspector = None;
             view.pause_search(cx);
         }
         self.ozma.selected = selected;

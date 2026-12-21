@@ -1,6 +1,7 @@
 use super::*;
 mod controls;
 mod grid;
+mod inspect;
 mod realtime;
 mod related;
 mod tabs;

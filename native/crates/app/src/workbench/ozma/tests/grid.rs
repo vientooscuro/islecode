@@ -485,15 +485,22 @@ fn computed_reference_select_checks_the_target_without_a_bound_field() {
 #[test]
 fn scalar_select_access_respects_domain_and_subentity_permissions_without_a_main_field() {
     let mut page = model::tests::response();
-    assert!(Model::parse(&page).unwrap().rows[0][1].select_allowed);
+    let allowed = Model::parse(&page).unwrap();
+    assert!(allowed.rows[0][1].select_allowed);
+    assert_eq!(allowed.inspection_text(0, 1).as_deref(), Some("2"));
     page["permissions"]["crm.deals"]["columnFields"]["weight"]["access"]["select"] = false.into();
     let restricted = Model::parse(&page).unwrap();
     assert!(restricted.rows[0][0].select_allowed);
     assert!(!restricted.rows[0][1].select_allowed);
+    assert!(restricted.inspection_text(0, 1).is_none());
     page["permissions"]["crm.deals"]["columnFields"]["weight"]["access"]["select"] = true.into();
     page["info"]["domains"]["0"]["amount"]["field"]["access"]["select"] = false.into();
-    assert!(!Model::parse(&page).unwrap().rows[0][1].select_allowed);
+    let restricted = Model::parse(&page).unwrap();
+    assert!(!restricted.rows[0][1].select_allowed);
+    assert!(restricted.inspection_text(0, 1).is_none());
     page["info"]["domains"]["0"]["amount"]["field"]["access"]["select"] = true.into();
     page["permissions"]["crm.base"]["access"] = json!({"select":false});
-    assert!(!Model::parse(&page).unwrap().rows[0][1].select_allowed);
+    let restricted = Model::parse(&page).unwrap();
+    assert!(!restricted.rows[0][1].select_allowed);
+    assert!(restricted.inspection_text(0, 1).is_none());
 }

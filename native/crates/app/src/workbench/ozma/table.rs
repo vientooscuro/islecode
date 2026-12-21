@@ -128,6 +128,10 @@ impl Default for Grid {
 }
 
 impl Grid {
+    pub(super) fn shows_cell(&self, row: usize, col: usize) -> bool {
+        self.cols.contains(&col) && self.rows.contains(&row)
+    }
+
     pub fn reset(&mut self, model: &Model) {
         self.replace(None, model, &PageQuery::default(), false, None);
     }
@@ -405,7 +409,7 @@ impl Model {
     }
 }
 
-fn width(view: &View, model: &Model, col: usize) -> f32 {
+pub(super) fn width(view: &View, model: &Model, col: usize) -> f32 {
     if let Some(w) = view.grid_at(model.scope).columns.width(col) {
         return w;
     }

@@ -171,6 +171,14 @@ impl Workbench {
     }
 
     pub(super) fn ozma_widget(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let widget = self.ozma_value(view, model, row, col, form, disabled, window, cx);
+        if disabled {
+            return widget;
+        }
+        self.ozma_inspectable_widget(view, model, row, col, form, widget, cx)
+    }
+
+    fn ozma_value(&self, view: &View, model: &Model, row: usize, col: usize, form: bool, disabled: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.ozma_palette();
         let cell = &model.rows[row][col];
         let value = model.value(row, col);
@@ -186,7 +194,7 @@ impl Workbench {
         }
         let allows_actions = view.allows_actions_at(scope);
         let inactive = if form { attr("soft_disabled") == true } else { model.table_disabled(row, col) };
-        let enabled = view.idle() && allows_actions && !disabled && !model.deleted(row) && !inactive;
+        let enabled = view.idle_except_inspector() && allows_actions && !disabled && !model.deleted(row) && !inactive;
         let text_type = attr("text_type").as_str().unwrap_or("");
         let text_editor = form && kind == "string" && matches!(text_type, "markdown" | "wysiwyg" | "multiline" | "codeeditor");
         // A picker or a related request suspends interaction, not the field's layout.
@@ -204,7 +212,11 @@ impl Workbench {
         }
         // GPUI shapes only a bounded preview for the visible cell. Keep the full value for
         // editing, filtering and form details, even for very long code or JSON fields.
-        let display = if form { &cell.display[..] } else { &cell.display[..cell.display.floor_char_boundary(cell.display.len().min(4096))] };
+        let display = if form {
+            super::model::preview(&cell.display)
+        } else {
+            super::model::table_preview(&cell.display)
+        };
         let selector = id.clone();
         let height = if form && !note { model.control_height(row, col) } else { None };
         let text_area = (show_editor && !note).then(|| height.unwrap_or(if text_type == "multiline" { 80. } else { 160. }));
@@ -216,19 +228,19 @@ impl Workbench {
             None => "",
         };
         let placeholder = if empty { model.user_label(attr("placeholder")).unwrap_or_default() } else { "" };
-        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { display };
+        let value_label = if empty { placeholder } else if form && kind == "bool" { bool_text } else { display.as_ref() };
         let mut content = div()
             .id(id.clone())
             .debug_selector(move || selector.clone())
             .role(if editable { Role::Button } else { Role::Group })
-            .aria_label(format!("{}: {}", model.columns[col], value_label))
+            .aria_label(format!("{}: {}", model.field_caption(Some(row), col), value_label))
             .flex()
             .w_full()
             .min_w_0()
             .gap(px(6.))
             .items_center();
         if model.deleted(row) {
-            return content.line_through().child(div().truncate().child(display.to_owned())).into_any_element();
+            return content.line_through().child(div().truncate().child(display.into_owned())).into_any_element();
         }
         if control == "buttons" {
             return if enabled {
@@ -366,7 +378,10 @@ impl Workbench {
         let has_avatar = attr("avatar") == true || control == "avatar" || (editorial && column_name.is_string() && model.attrs["editorial_avatar_column"] == *column_name);
         let mut text = div()
             .min_w_0()
-            .when(wrap, |e| e.line_height(px(16.)).whitespace_normal().line_clamp(if multiline { 14 } else { 2 }))
+            .when(wrap, |e| {
+                let lines = if multiline { 14 } else { 2 };
+                e.line_height(px(16.)).whitespace_normal().line_clamp(lines).max_h(px(lines as f32 * 16.)).overflow_hidden()
+            })
             .when(!multi && !wrap, |e| e.truncate())
             .when(form || linked || wrap, |e| e.flex_1());
         if form && numeric && attr("text_align").as_str().is_none_or(|s| s == "right") {
@@ -503,7 +518,7 @@ impl Workbench {
                         .bg(back)
                         .text_color(color)
                         .when(view.design.cards(), |el| el.child(div().flex_none().size(px(6.)).rounded_full().bg(color)))
-                        .child(div().min_w_0().truncate().child(display.to_owned())),
+                        .child(div().min_w_0().truncate().child(display.into_owned())),
                 );
             }
             "reference" if editorial && !has_avatar && attr("editorial_plain_cells") != true => {
@@ -518,7 +533,7 @@ impl Workbench {
                         .py(px(4.))
                         .font_weight(FontWeight::MEDIUM)
                         .when(linked, |d| d.text_color(p.link))
-                        .child(display.to_owned()),
+                        .child(display.into_owned()),
                 );
             }
             _ => {
@@ -555,7 +570,7 @@ impl Workbench {
                 if kind == "reference" && linked {
                     text = text.text_color(p.link);
                 }
-                content = content.child(text.child(display.to_owned()));
+                content = content.child(text.child(display.into_owned()));
             }
         }
         if form && !multi {
@@ -571,7 +586,7 @@ impl Workbench {
                         self.ozma_icon_button(model.ui_id(format!("ozma-clear-{row}-{col}")), "close", "Clear", cx, move |wb, _, cx| {
                             wb.ozma_patch(scope, vec![(row, col, Value::Null)], cx)
                         })
-                        .aria_label(format!("Clear {}", model.columns[col]))
+                        .aria_label(format!("Clear {}", model.field_caption(Some(row), col)))
                         .size(px(20.))
                         .focus_visible(move |el| el.border_1().border_color(p.focus)),
                     );
