@@ -226,6 +226,7 @@ impl Workbench {
     }
 
     /// The traffic lights center in the title bar of the design; upstream's sit 10px from the corner.
+    #[cfg(target_os = "macos")]
     pub(super) fn sync_traffic_lights(&mut self, window: &Window) {
         let islands = self.islands_design();
         if self.islands_traffic_lights != islands {
